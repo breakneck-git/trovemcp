@@ -2,10 +2,17 @@
 
 ```toml
 [profiles.<name>]
-write  = ["<collection>", "page:<id>", "*"]
-delete = [...]
-admin  = [...]
+comment = ["<collection>", "page:<id>", "*"]
+write   = [...]
+delete  = [...]
+admin   = [...]
 ```
+
+`comment` comments on pages and changes nothing; `write` changes pages and
+comments too; `delete` moves pages to the trash and back, and nothing else;
+`admin` holds every level. Which levels include which is `INCLUDED_BY`; the
+level each operation needs is `OP_LEVEL`, read by the daemon to decide and by
+the MCP server to offer its tools.
 
 Every key is checked: a key, a level or a collection the file does not know is
 an error, and so is a file that does not parse. Read only by permission: a
@@ -32,7 +39,27 @@ from trove.errors import ConfigInvalid
 
 log = logging.getLogger("trove.profiles")
 
-LEVELS = ("write", "delete", "admin")
+LEVELS = ("comment", "write", "delete", "admin")
+# The levels that hold each level as well: a scope of one of them is a scope of it.
+INCLUDED_BY: Mapping[str, tuple[str, ...]] = MappingProxyType({
+    "comment": ("write", "admin"),
+    "write": ("admin",),
+    "delete": ("admin",),
+    "admin": (),
+})
+# The level each operation on Notion needs. `revert` is not here: it takes the
+# level of the reverse it carries out.
+OP_LEVEL: Mapping[str, str] = MappingProxyType({
+    "add_comment": "comment",
+    "update_page": "write", "create_page": "write", "append_body": "write",
+    "replace_body": "write",
+    "trash_page": "delete", "restore_page": "delete",
+    **{op: "admin" for op in (
+        "update_schema", "update_schema_destructive", "update_database", "create_database",
+        "trash_database", "restore_database", "list_views", "create_view", "update_view",
+        "delete_view",
+    )},
+})
 ALL = "*"
 PAGE_PREFIX = "page:"
 
@@ -40,17 +67,18 @@ PAGE_PREFIX = "page:"
 @dataclass(frozen=True)
 class Profile:
     name: str
+    comment: tuple[str, ...] = ()
     write: tuple[str, ...] = ()
     delete: tuple[str, ...] = ()
     admin: tuple[str, ...] = ()
 
     def scopes(self, level: str) -> tuple[str, ...]:
-        """Where the profile holds `level`: `admin` includes `write` and `delete`
-       ."""
-        own: tuple[str, ...] = getattr(self, level)
-        if level == "admin":
-            return own
-        return own + tuple(scope for scope in self.admin if scope not in own)
+        """Where the profile holds `level`: named for it, or for a level that
+        includes it (`INCLUDED_BY`)."""
+        scopes: list[str] = []
+        for held in (level, *INCLUDED_BY[level]):
+            scopes.extend(s for s in getattr(self, held) if s not in scopes)
+        return tuple(scopes)
 
     def covers(self, level: str, collection: str) -> bool:
         """Whether the profile holds `level` on the pages of `collection`: named, or

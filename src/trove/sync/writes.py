@@ -30,9 +30,13 @@ none, the row is `failed` `not_landed` and the key goes to the new request.
 
 `append_body` (level `write`) is `body_write`'s: markdown appended to the body
 of a page Trove holds, against the `body_version` the caller read.
+`add_comment` (level `comment`, which `write` and `admin` include) is
+`comments`'; it has no revert.
 
 The profile is the daemon's to decide, from the profile file; the request only
-names it. A level on a collection is held by naming it or by `*`; `page:<id>`
+names it; the level each operation needs is the profile file's `OP_LEVEL`. A
+level on a collection is held by naming it, by `*`, or by a level that includes
+it (`INCLUDED_BY`); `page:<id>`
 covers pages outside databases only. The writes of level `admin` — the
 schema, the database, the views — are `writes_admin`'s.
 
@@ -87,7 +91,7 @@ from trove.notion import (
     Stopped,
     WriteUncertain,
 )
-from trove.profiles import ALL, Profile, ProfileStore
+from trove.profiles import ALL, OP_LEVEL, Profile, ProfileStore
 from trove.settings import Settings, Source
 from trove.sync import (
     body_read,
@@ -151,13 +155,11 @@ READS: Mapping[str, frozenset[str]] = {
     "comments": frozenset({"op", "profile", "caller", "page_id"}),
 }
 OPS = (*KEYS, *READS)
-# The level of a profile each operation on a page needs.
-LEVEL: Mapping[str, str] = {
-    "update_page": "write", "create_page": "write", "append_body": "write",
-    "replace_body": "write", "add_comment": "write",
-    "trash_page": "delete", "restore_page": "delete",
-    **{op: "admin" for op in writes_admin.KEYS},
-}
+# The level of a profile each operation needs: the profile file's table, which
+# the MCP server offers its tools by. Every operation but `revert` has one.
+LEVEL: Mapping[str, str] = OP_LEVEL
+if set(LEVEL) != set(KEYS) - {"revert"}:
+    raise RuntimeError(f"operations and levels differ: {sorted((set(KEYS) - {'revert'}) ^ set(LEVEL))}")
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
 _KEEP = object()
 # What undoes each operation.

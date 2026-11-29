@@ -23,23 +23,22 @@ from pathlib import Path
 from typing import Any
 
 from trove.errors import ConfigInvalid, TroveError
-from trove.profiles import ProfileStore
+from trove.profiles import LEVELS, OP_LEVEL, ProfileStore
 from trove.settings import Settings
 from trove.write_values import Refused
 
 PROFILE_ENV = "TROVE_PROFILE"
 CALLER_ENV = "TROVE_CALLER"
 
-# The tools each level of a profile offers. `revert` takes
-# the level of the reverse it carries out, which the daemon checks.
+# The levels that offer `revert`: it takes the level of the reverse it carries
+# out, which the daemon checks. A comment has no revert.
+REVERT_LEVELS = ("write", "delete", "admin")
+# The tools each level of a profile offers: the operations of that level, by the
+# table the daemon decides by.
 LEVEL_TOOLS: Mapping[str, tuple[str, ...]] = {
-    "write": ("update_page", "create_page", "append_body", "replace_body", "add_comment",
-              "revert"),
-    "delete": ("trash_page", "restore_page", "revert"),
-    "admin": (
-        "update_schema", "update_schema_destructive", "update_database", "create_database",
-        "trash_database", "restore_database", "list_views", "create_view", "update_view", "delete_view", "revert",
-    ),
+    level: (*(op for op, needs in OP_LEVEL.items() if needs == level),
+            *(("revert",) if level in REVERT_LEVELS else ()))
+    for level in LEVELS
 }
 WRITE_TOOLS = frozenset(name for names in LEVEL_TOOLS.values() for name in names)
 # What the daemon reads for any client of a server with a socket.

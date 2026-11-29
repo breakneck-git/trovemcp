@@ -266,9 +266,9 @@ tools; the rest appear only when you allow them.
 | `update_page` | changes properties or the icon of a page | profile: `write` |
 | `create_page` | creates a page in a collection, with properties and a body | profile: `write` |
 | `append_body`, `replace_body` | adds to or replaces a page's body from markdown | profile: `write` |
-| `add_comment` | comments on a page or answers a thread | profile: `write` |
+| `add_comment` | comments on a page or answers a thread | profile: `comment` (or `write`, `admin`) |
 | `trash_page`, `restore_page` | moves a page to Notion's trash and back | profile: `delete` |
-| `revert` | undoes one write from the journal | any profile |
+| `revert` | undoes one write from the journal | profile: `write`, `delete` or `admin` |
 | `update_schema`, `update_schema_destructive` | changes a collection's properties; the second may lose values | profile: `admin` |
 | `update_database`, `create_database`, `trash_database`, `restore_database` | a database's title, description, icon and cover; a new one; to the trash and back | profile: `admin` |
 | `list_views`, `create_view`, `update_view`, `delete_view` | the views of a collection | profile: `admin` |
@@ -294,9 +294,16 @@ profiles = "/path/to/profiles.toml"
 ```toml
 # profiles.toml
 [profiles.example-editor]
-write = ["example_db"]                # collections whose pages it may change
+write = ["example_db"]                # collections whose pages it may change and comment on
 delete = ["example_db"]               # ... and move to the trash and back
+
+[profiles.example-reviewer]
+comment = ["*"]                       # comments only: a person decides on each
 ```
+
+Levels: `comment` comments and changes nothing; `write` changes pages and
+comments too; `delete` moves pages to the trash and back and nothing else;
+`admin` holds them all, and the schema, the database and the views besides.
 
 and `TROVE_PROFILE=example-editor` (with `TROVE_CALLER` to name who asks) in
 the `env` of the `trove` server. The integration then needs the Notion

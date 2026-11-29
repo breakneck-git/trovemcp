@@ -786,7 +786,7 @@ def build_server(tools: Tools) -> MCPServer:
         name="add_comment",
         description=(
             "Add a comment to one page through the sync daemon, as the profile "
-            "allows (level write, as update_page on that page); with "
+            "allows (level comment on that page, which write and admin include); with "
             "'discussion_id', one that comments gives for that page, it is a reply "
             "in that thread. Only threads on the page itself can be answered: "
             "threads on blocks of the page cannot. 'text' is markdown "

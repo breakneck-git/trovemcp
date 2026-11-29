@@ -1,0 +1,191 @@
+"""The level `comment` of a profile: it comments and changes nothing else.
+`write` and `admin` include it, `delete` does not. The daemon decides through
+its socket; the server offers the tools by the same file. Notion is the fake on
+127.0.0.1; every id, name and text is invented.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fake_notion import FakeNotion
+from mcp import types
+from test_server_write import READ_TOOLS, Session, _config, _session
+from test_write_daemon import (  # noqa: F401 - fixtures
+    O21,
+    P1,
+    PROFILES,
+    Daemon,
+    daemon,
+    fake,
+    short_dir,
+)
+
+from trove.errors import ConfigInvalid
+from trove.profiles import LEVELS, Profile, parse
+
+LEVELLED = PROFILES + """
+[profiles.commenter]
+comment = ["*"]
+
+[profiles.narrow]
+comment = ["example_db"]
+
+[profiles.writer]
+write = ["example_db"]
+
+[profiles.owner]
+admin = ["example_db"]
+
+[profiles.cleaner]
+delete = ["example_db"]
+"""
+
+
+@pytest.fixture
+def levelled(daemon: Daemon) -> Daemon:  # noqa: F811
+    daemon.profiles_path.write_text(LEVELLED)
+    return daemon
+
+
+def _comment(d: Daemon, profile: str, page_id: str = P1, **extra: object) -> dict:
+    return d.call(op="add_comment", profile=profile, page_id=page_id, text="a note", **extra)
+
+
+# -- a. comment without write ------------------------------------------------------
+
+
+def test_a_comment_profile_comments(levelled: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    answer = _comment(levelled, "commenter")
+
+    assert answer["ok"] is True, answer
+    assert len(fake.comments()) == 1
+
+
+def test_a_comment_profile_is_refused_update_page_by_the_daemon(
+    levelled: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    before = levelled.props(P1)
+
+    answer = levelled.call(profile="commenter", page_id=P1,
+                           expected_version=levelled.version(P1), properties={"Amount": 7})
+
+    assert answer["code"] == "forbidden", answer
+    assert "write" in answer["error"]
+    assert levelled.props(P1) == before
+    assert not [r for r in fake.requests if r[0] == "PATCH"]
+
+
+def test_a_comment_profile_is_refused_create_page_by_the_daemon(
+    levelled: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = levelled.call(op="create_page", profile="commenter",
+                           parent={"collection": "example_db"},
+                           properties={"Name": "Fresh"}, idempotency_key="k-1")
+
+    assert answer["code"] == "forbidden", answer
+    assert fake.posts() == []
+
+
+def test_a_comment_profile_is_refused_the_trash(levelled: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    answer = levelled.call(op="trash_page", profile="commenter", page_id=P1)
+
+    assert answer["code"] == "forbidden", answer
+
+
+# -- b, c, d. which levels include comment --------------------------------------------
+
+
+@pytest.mark.parametrize("profile", ["writer", "owner"])
+def test_write_and_admin_comment_where_they_hold(
+    levelled: Daemon, fake: FakeNotion, profile: str  # noqa: F811
+) -> None:
+    answer = _comment(levelled, profile)
+
+    assert answer["ok"] is True, answer
+
+
+def test_delete_does_not_comment(levelled: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    answer = _comment(levelled, "cleaner")
+
+    assert answer["code"] == "forbidden", answer
+    assert "comment" in answer["error"]
+    assert fake.comments() == []
+
+
+def test_comment_on_a_collection_is_not_comment_elsewhere(
+    levelled: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = _comment(levelled, "narrow", O21)
+
+    assert answer["code"] == "forbidden", answer
+    assert fake.comments() == []
+
+
+# -- e. a reply is checked by the page of its discussion ----------------------------
+
+
+def test_a_reply_at_level_comment_goes_into_the_discussion(
+    levelled: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    first = _comment(levelled, "narrow")
+
+    answer = _comment(levelled, "narrow", discussion_id=first["discussion_id"])
+
+    assert answer["ok"] is True, answer
+    assert len(fake.comments()) == 2
+
+
+def test_a_reply_on_a_page_outside_the_profile_is_refused(
+    levelled: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    there = _comment(levelled, "commenter", O21)
+    assert there["ok"] is True, there
+
+    answer = _comment(levelled, "narrow", O21, discussion_id=there["discussion_id"])
+
+    assert answer["code"] == "forbidden", answer
+    assert len(fake.comments()) == 1
+
+
+# -- f. the file ------------------------------------------------------------------
+
+
+def test_the_key_comment_is_read() -> None:
+    (profile,) = parse('[profiles.p]\ncomment = ["example_db"]\n', {"example_db"}, "p.toml").values()
+
+    assert profile.comment == ("example_db",)
+    assert profile.covers("comment", "example_db")
+    assert not profile.covers("write", "example_db")
+
+
+def test_an_unknown_key_names_comment_among_the_known() -> None:
+    with pytest.raises(ConfigInvalid) as caught:
+        parse('[profiles.p]\ncoment = ["example_db"]\n', {"example_db"}, "p.toml")
+
+    assert "'coment'" in caught.value.reason
+    for level in ("comment", "write", "delete", "admin"):
+        assert level in caught.value.reason
+
+
+@pytest.mark.parametrize("held, includes", [
+    ("comment", {"comment"}),
+    ("write", {"comment", "write"}),
+    ("delete", {"delete"}),
+    ("admin", {"comment", "write", "delete", "admin"}),
+])
+def test_the_levels_a_level_includes(held: str, includes: set[str]) -> None:
+    profile = Profile(name="p", **{held: ("example_db",)})
+
+    assert {level for level in LEVELS if profile.covers(level, "example_db")} == includes
+
+
+# -- g. tools/list ----------------------------------------------------------------
+
+
+def test_a_comment_profile_is_offered_add_comment_and_no_other_write(levelled: Daemon) -> None:
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tools = _session(_config(levelled), body, TROVE_PROFILE="commenter")
+
+    assert set(tools) == READ_TOOLS | {"add_comment"}
