@@ -230,3 +230,13 @@ def test_a_level_with_a_reverse_not_offered_revert_stops_the_import() -> None:
 
     assert done.returncode != 0
     assert "differ: ['delete']" in done.stderr
+
+
+def test_reverses_whose_own_levels_miss_one_offered_revert_stop_the_import() -> None:
+    # Revert decides by the level of the reverse it carries out: keys of every
+    # level are not enough when no reverse is of one of them.
+    done = _import_with("import trove.sync.writes_admin as a\n"
+                        "a.REVERSE = {'update_schema': 'update_page'}")
+
+    assert done.returncode != 0
+    assert "the levels with a reverse and REVERT_LEVELS differ: ['admin']" in done.stderr

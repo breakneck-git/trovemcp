@@ -1,6 +1,6 @@
 """Comments of a page: `add_comment`, a comment
 on the page or a reply in one of its discussions, and `comments`, those of the
-page read live.
+page read live. With `anchor`, both are of one block of the page instead.
 
 The text is markdown of one paragraph, read by the body's converter into the
 `rich_text` of `POST /v1/comments` (`trove.body.inline`), and written back by
@@ -10,6 +10,13 @@ for `update_page`. A reply's discussion is looked for among the comments
 Notion lists on that page: the page it is on is Notion's word, not the
 caller's.
 
+The caller reads a body as markdown and never sees its blocks: a block is named
+by `anchor`, a fragment of its text, as markdown or as plain text, found in the
+page's tree read live (`body_read.tree`: not inside a sub-page or a database).
+It names exactly one block or nothing is sent. Notion lists a block's comments
+only by that block, not by its page: a reply in a block's discussion takes its
+anchor too.
+
 A comment has no revert: Notion lets an integration delete only its own.
 The row keeps the text from the start (`after_json`), the ids once it is
 made. The POST is never sent twice: a second one is a second comment, so a
@@ -18,6 +25,7 @@ lost answer is `outcome_unknown`.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterator
 from functools import partial
 from typing import Any
@@ -44,23 +52,30 @@ from trove.sync.write_journal import (
 from trove.write_values import Refused
 
 
-def add_comment(client: NotionClient, journal: Journal, page_id: str, request: dict) -> dict:
-    """The comment made, on the page or in its discussion `discussion_id`: its
-    id and its discussion's."""
+def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
+                page_id: str, request: dict) -> dict:
+    """The comment made, on the page or on the block of `anchor`, or in its
+    discussion `discussion_id`: its id, its discussion's, and its block's."""
     text = request.get("text")
     if not isinstance(text, str):
         raise Refused("invalid_value", "text must be the comment, a text")
     rich = body.inline(text)
     discussion = request.get("discussion_id")
-    if discussion is None:
-        payload: dict[str, Any] = {"parent": {"page_id": page_id}, "rich_text": rich}
-    elif isinstance(discussion, str) and discussion:
-        payload = {"discussion_id": _discussion(client, page_id, discussion),
-                   "rich_text": rich}
-    else:
+    if discussion is not None and (not isinstance(discussion, str) or not discussion):
         raise Refused("invalid_value", "discussion_id must be the id of a discussion of the "
                       "page, as comments gives it")
-    journal.open("pending", after_json=dumps({"text": text}))
+    anchor = request.get("anchor")
+    block_id = None if anchor is None else _anchored(conn, client, page_id, anchor)
+    on = page_id if block_id is None else block_id
+    if discussion is None:
+        parent = {"page_id": page_id} if block_id is None else {"block_id": block_id}
+        payload: dict[str, Any] = {"parent": parent, "rich_text": rich}
+    else:
+        named = f"page {page_id}" if block_id is None else f"block {block_id} of page {page_id}"
+        payload = {"discussion_id": _discussion(client, on, named, discussion),
+                   "rich_text": rich}
+    where = {} if block_id is None else {"block_id": block_id, "anchor": anchor}
+    journal.open("pending", after_json=dumps({**where, "text": text}))
     if request.get("dry_run"):
         write_id = journal.end("dry_run")
         return {"ok": True, "dry_run": True, "write_id": write_id,
@@ -73,18 +88,23 @@ def add_comment(client: NotionClient, journal: Journal, page_id: str, request: d
         raise failure(exc) from None
     try:
         done = {"comment_id": made["id"], "discussion_id": made.get("discussion_id")}
-        journal.end("done", after_json=dumps({**done, "text": text}))
+        if block_id is not None:
+            done["block_id"] = block_id
+        journal.end("done", after_json=dumps({**done, **where, "text": text}))
     except BaseException as exc:
         journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
         raise
     return {"ok": True, "write_id": journal.id, **done}
 
 
-def read_comments(client: NotionClient, page_id: str) -> dict:
-    """The unresolved comments on the page, oldest first, each one's text
-    as markdown and whether it carries all of it (`lossless`)."""
+def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+                  anchor: Any = None) -> dict:
+    """The unresolved comments on the page, or on the block of `anchor`, oldest
+    first, each one's text as markdown and whether it carries all of it
+    (`lossless`)."""
+    on = page_id if anchor is None else _anchored(conn, client, page_id, anchor)
     out = []
-    for c in _listed(client, page_id):
+    for c in _listed(client, on):
         rendered = body.render([{"type": "paragraph",
                                  "paragraph": {"rich_text": c.get("rich_text") or []}}])
         out.append({"id": c["id"], "discussion_id": c.get("discussion_id"),
@@ -94,14 +114,47 @@ def read_comments(client: NotionClient, page_id: str) -> dict:
     return {"ok": True, "comments": out}
 
 
-def _discussion(client: NotionClient, page_id: str, discussion: str) -> str:
-    """The discussion as Notion names it, found among the page's comments."""
+def _discussion(client: NotionClient, on: str, named: str, discussion: str) -> str:
+    """The discussion as Notion names it, found among the comments of the page
+    or block `on`, which the refusal calls `named`."""
     wanted = discussion.replace("-", "")
-    for comment in _listed(client, page_id):
+    for comment in _listed(client, on):
         if (comment.get("discussion_id") or "").replace("-", "") == wanted:
             return comment["discussion_id"]
-    raise Refused("invalid_value", f"no discussion {discussion} on page {page_id}: the "
-                  "discussions of a page are those comments gives")
+    raise Refused("invalid_value", f"no discussion {discussion} on {named}: the discussions "
+                  "are those comments gives, a block's with its anchor")
+
+
+def _anchored(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+              anchor: Any) -> str:
+    """The id of the one block of the page whose text holds `anchor`."""
+    if not isinstance(anchor, str) or not anchor.strip():
+        raise Refused("invalid_value", "anchor must be a fragment of the text of one block "
+                      "of the page, as read_body gives it")
+    found = [b["id"] for b in _blocks(body_read.tree(conn, client, page_id))
+             if any(anchor in t for t in _texts(b))]
+    if len(found) != 1:
+        raise Refused("invalid_value", f"anchor matches {len(found)} blocks of page "
+                      f"{page_id}: it must be a fragment of the text of exactly one")
+    return found[0]
+
+
+def _blocks(tree: list[dict]) -> Iterator[dict]:
+    """Every block of the tree, each before its children."""
+    for b in tree:
+        yield b
+        yield from _blocks(b.get("children") or [])
+
+
+def _texts(block: dict) -> tuple[str, ...]:
+    """The block's own text as markdown and as plain text; none when it has none."""
+    rich = (block.get(block.get("type") or "") or {}).get("rich_text")
+    if not isinstance(rich, list) or not rich:
+        return ()
+    plain = "".join(r.get("plain_text") or (r.get("text") or {}).get("content") or ""
+                    for r in rich)
+    rendered = body.render([{"type": "paragraph", "paragraph": {"rich_text": rich}}])
+    return rendered.markdown.rstrip("\n"), plain
 
 
 def _listed(client: NotionClient, page_id: str) -> Iterator[dict]:

@@ -199,9 +199,12 @@ class Tools:
         """The body of a page, read live by the daemon."""
         return self.access.send("read_body", {"page_id": page_id})
 
-    def comments(self, page_id: str) -> dict[str, Any]:
-        """The comments of a page, read live by the daemon."""
-        return self.access.send("comments", {"page_id": page_id})
+    def comments(self, page_id: str, anchor: str | None = None) -> dict[str, Any]:
+        """The comments of a page, or of the block of `anchor`, read live by the daemon."""
+        arguments: dict[str, Any] = {"page_id": page_id}
+        if anchor is not None:
+            arguments["anchor"] = anchor
+        return self.access.send("comments", arguments)
 
     def update_page(self, **arguments: Any) -> dict[str, Any]:
         """A change to a page's properties, decided and done by the daemon."""
@@ -608,15 +611,18 @@ def build_server(tools: Tools) -> MCPServer:
                 "'id', 'discussion_id' (the thread it is in: add_comment answers in "
                 "it), 'created_time', 'created_by' (a user id), 'text' as markdown "
                 "of one paragraph and 'lossless': false when the markdown does not "
-                "carry all of it (a colour, underline, a mention). Only the threads "
-                "on the page itself are listed: threads on blocks of the page are "
-                "not. More than 100 requests to Notion is refused with "
-                "too_many_comments."
+                "carry all of it (a colour, underline, a mention). Without 'anchor' "
+                "only the threads on the page itself are listed. With 'anchor', a "
+                "fragment of the text of exactly one block of the page as read_body "
+                "gives it (markdown or plain text; not inside a sub-page or a "
+                "database), the threads on that block are listed instead; an anchor "
+                "found in no block or in more than one is refused with invalid_value. "
+                "More than 100 requests to Notion is refused with too_many_comments."
             ),
             annotations=LIVE_READ,
         )
-        def comments(page_id: str) -> str:
-            return _json(tools.comments(page_id))
+        def comments(page_id: str, anchor: str | None = None) -> str:
+            return _json(tools.comments(page_id, anchor))
 
     if tools.access.profile is None:
         return server
@@ -788,11 +794,16 @@ def build_server(tools: Tools) -> MCPServer:
             "Add a comment to one page through the sync daemon, as the profile "
             "allows (level comment on that page, which write and admin include); with "
             "'discussion_id', one that comments gives for that page, it is a reply "
-            "in that thread. Only threads on the page itself can be answered: "
-            "threads on blocks of the page cannot. 'text' is markdown "
+            "in that thread. With 'anchor', a fragment of the text of exactly one "
+            "block of the page as read_body gives it (markdown or plain text; not "
+            "inside a sub-page or a database), the comment is on that block, and "
+            "a reply in a thread of that block takes the same anchor; an anchor "
+            "found in no block or in more than one is refused with invalid_value "
+            "and nothing is sent. 'text' is markdown "
             "of one paragraph: bold, italic, strikethrough, code spans and links; "
             "a heading, a list, a quote, code or a second paragraph is refused by "
-            "its line. The answer carries 'comment_id' and 'discussion_id'. A "
+            "its line. The answer carries 'comment_id' and 'discussion_id', and "
+            "'block_id' with an anchor. A "
             "comment has no revert; the journal keeps its text. 'dry_run' checks "
             "everything and returns the request it would send. If the answer from "
             "Notion is lost, the comment may or may not be there "
@@ -802,11 +813,14 @@ def build_server(tools: Tools) -> MCPServer:
         annotations=WRITES,
     )
     def add_comment(
-        page_id: str, text: str, discussion_id: str | None = None, dry_run: bool = False
+        page_id: str, text: str, discussion_id: str | None = None,
+        anchor: str | None = None, dry_run: bool = False,
     ) -> str:
         arguments: dict[str, Any] = {"page_id": page_id, "text": text, "dry_run": dry_run}
         if discussion_id is not None:
             arguments["discussion_id"] = discussion_id
+        if anchor is not None:
+            arguments["anchor"] = anchor
         return _json(tools.add_comment(**arguments))
 
     @tool(

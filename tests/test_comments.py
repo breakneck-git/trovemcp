@@ -11,6 +11,7 @@ import json
 
 import pytest
 from fake_notion import FakeNotion
+from test_body import block, other
 from test_write_daemon import (  # noqa: F401 - fixtures
     P1,
     P2,
@@ -307,3 +308,168 @@ def test_a_listing_of_comments_notion_left_without_its_next_page_is_a_notion_err
     assert answer["ok"] is False and answer["code"] == "notion_error", answer
     assert "has_more" in answer["error"]
 
+
+
+# -- a comment on a block of the page ------------------------------------------------
+# The caller sees the body as markdown, not its blocks: `anchor` is a fragment of
+# the text of exactly one block, looked for in the live tree of the page.
+
+
+def _body(fake: FakeNotion, parent: str, blocks: list[dict]) -> None:  # noqa: F811
+    """The blocks under `parent`, each one's children under it, one level per listing."""
+    fake.put_children(parent, [{k: v for k, v in b.items() if k != "children"} for b in blocks])
+    for b in blocks:
+        if b.get("children"):
+            _body(fake, b["id"], b["children"])
+
+
+def _nested(fake: FakeNotion) -> dict:  # noqa: F811
+    """A body whose block "the nested **line**" sits inside a list item; returns it."""
+    inner = block("paragraph", "the nested ", {"type": "text", "text": {"content": "line"},
+                                               "annotations": {"bold": True}})
+    _body(fake, P1, [block("paragraph", "an opening"),
+                     block("bulleted_list_item", "an item", children=[inner])])
+    return inner
+
+
+def _gets_of_blocks(fake: FakeNotion) -> list[str]:  # noqa: F811
+    return [p for m, p, _b, _h in fake.requests if m == "GET" and p.startswith("/v1/blocks/")]
+
+
+def test_an_anchor_puts_the_comment_on_its_block_nested_or_not(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    inner = _nested(fake)
+
+    answer = _comment(daemon, "about it", anchor="nested **line**")
+
+    assert answer["ok"] is True, answer
+    (made,) = fake.comments()
+    assert made["parent"] == {"type": "block_id", "block_id": inner["id"]}
+    assert answer == {"ok": True, "write_id": answer["write_id"], "comment_id": made["id"],
+                      "discussion_id": made["discussion_id"], "block_id": inner["id"]}
+    (row,) = _rows(daemon)
+    assert row["state"] == "done" and row["target_kind"] == "page" and row["target_id"] == P1
+    assert json.loads(row["after_json"]) == {
+        "comment_id": made["id"], "discussion_id": made["discussion_id"],
+        "block_id": inner["id"], "anchor": "nested **line**", "text": "about it"}
+
+
+def test_an_anchor_is_matched_by_the_plain_text_of_a_block_too(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    inner = _nested(fake)
+
+    answer = _comment(daemon, "x", anchor="the nested line")
+
+    assert answer["ok"] is True and answer["block_id"] == inner["id"], answer
+
+
+@pytest.mark.parametrize(("anchor", "found"), [("nowhere", 0), ("an ", 2)])
+def test_an_anchor_of_no_block_or_of_two_is_refused_and_nothing_is_sent(
+    daemon: Daemon, fake: FakeNotion, anchor: str, found: int  # noqa: F811
+) -> None:
+    _nested(fake)
+
+    answer = _comment(daemon, "x", anchor=anchor)
+
+    assert answer["code"] == "invalid_value", answer
+    assert f"matches {found} blocks" in answer["error"]
+    assert fake.comments() == []
+    assert not [r for r in fake.requests if r[:2] == ("POST", "/v1/comments")]
+    (row,) = _rows(daemon)
+    assert row["state"] == "refused"
+
+
+def test_an_anchor_inside_a_sub_page_is_not_found(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    sub = {**other("child_page", {"title": "Sub"}), "has_children": True}
+    _body(fake, P1, [block("paragraph", "top"), sub])
+    fake.put_children(sub["id"], [block("paragraph", "inside the sub-page")])
+
+    answer = _comment(daemon, "x", anchor="inside the sub-page")
+
+    assert answer["code"] == "invalid_value" and "matches 0 blocks" in answer["error"], answer
+    assert fake.comments() == []
+
+
+@pytest.mark.parametrize("anchor", ["", "   ", 7])
+def test_an_anchor_that_is_no_text_is_refused(
+    daemon: Daemon, fake: FakeNotion, anchor: object  # noqa: F811
+) -> None:
+    _nested(fake)
+
+    answer = _comment(daemon, "x", anchor=anchor)
+
+    assert answer["code"] == "invalid_value" and "anchor" in answer["error"], answer
+    assert fake.comments() == []
+
+
+def test_a_thread_of_a_block_is_answered_with_its_anchor_only(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    inner = _nested(fake)
+    first = _comment(daemon, "first", anchor="nested")
+    assert first["ok"] is True, first
+
+    without = _comment(daemon, "reply", discussion_id=first["discussion_id"])
+    assert without["code"] == "invalid_value", without
+    assert len(fake.comments()) == 1
+
+    answer = _comment(daemon, "reply", discussion_id=first["discussion_id"], anchor="nested")
+
+    assert answer["ok"] is True, answer
+    (_, reply) = fake.comments()
+    assert reply["discussion_id"] == first["discussion_id"]
+    assert reply["parent"] == {"type": "block_id", "block_id": inner["id"]}
+    (_, _, sent, _) = [r for r in fake.requests if r[0] == "POST"][-1]
+    assert set(sent) == {"discussion_id", "rich_text"}
+
+
+def test_the_comments_of_a_block_are_read_by_its_anchor(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _nested(fake)
+    _comment(daemon, "on the page")
+    _comment(daemon, "on the block", anchor="nested")
+
+    on_block = daemon.call(op="comments", page_id=P1, anchor="nested")
+    on_page = daemon.call(op="comments", page_id=P1)
+
+    assert [c["text"] for c in on_block["comments"]] == ["on the block"], on_block
+    assert [c["text"] for c in on_page["comments"]] == ["on the page"], on_page
+
+
+def test_an_anchor_not_found_by_comments_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _nested(fake)
+
+    answer = daemon.call(op="comments", page_id=P1, anchor="an ")
+
+    assert answer["code"] == "invalid_value" and "matches 2 blocks" in answer["error"], answer
+
+
+def test_a_profile_without_the_page_is_forbidden_before_the_body_is_read(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _nested(fake)
+
+    answer = daemon.call(op="add_comment", profile="bystander", page_id=P1, text="x",
+                         anchor="nested")
+
+    assert answer["code"] == "forbidden", answer
+    assert _gets_of_blocks(fake) == []
+    assert fake.comments() == []
+
+
+def test_a_dry_run_with_an_anchor_shows_the_block_and_sends_nothing(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    inner = _nested(fake)
+
+    answer = _comment(daemon, "x", anchor="nested", dry_run=True)
+
+    assert answer["notion_request"]["body"]["parent"] == {"block_id": inner["id"]}, answer
+    assert fake.comments() == []

@@ -145,14 +145,14 @@ KEYS: Mapping[str, frozenset[str]] = {
         _COMMON_KEYS | {"page_id", "markdown", "expected_body_version", "position"}
     ),
     "replace_body": frozenset(_COMMON_KEYS | {"page_id", "markdown", "expected_body_version"}),
-    "add_comment": frozenset(_COMMON_KEYS | {"page_id", "text", "discussion_id"}),
+    "add_comment": frozenset(_COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor"}),
     **writes_admin.KEYS,
 }
 # Reads through the daemon (level read): no profile decides them, no row
 # of `writes` is made. A profile or caller named is let be.
 READS: Mapping[str, frozenset[str]] = {
     "read_body": frozenset({"op", "profile", "caller", "page_id"}),
-    "comments": frozenset({"op", "profile", "caller", "page_id"}),
+    "comments": frozenset({"op", "profile", "caller", "page_id", "anchor"}),
 }
 OPS = (*KEYS, *READS)
 # The level of a profile each operation needs: the profile file's table, which
@@ -172,11 +172,13 @@ REVERSE: Mapping[str, str] = {
 
 def _check_tables() -> None:
     """The profile file's tables against the daemon's: an operation without a
-    level, or a level offered `revert` without a reverse, stops the import."""
+    level, or a level offered `revert` without a reverse, stops the import. A
+    revert takes the level of the reverse it carries out: the levels are those
+    of the reverses, not of the operations reverted."""
     ops = set(KEYS) - {"revert"}
     if ops != set(LEVEL):
         raise RuntimeError(f"operations and their levels differ: {sorted(ops ^ set(LEVEL))}")
-    reverted = {LEVEL[op] for op in REVERSE}
+    reverted = {LEVEL[op] for op in REVERSE.values()}
     if reverted != set(REVERT_LEVELS):
         raise RuntimeError(
             "the levels with a reverse and REVERT_LEVELS differ: "
@@ -289,7 +291,8 @@ class WriteService:
             if not isinstance(page_id, str) or not _is_id(page_id):
                 raise Refused("invalid_value", "page_id must be a page id")
             if op == "comments":
-                return comments.read_comments(self._client, _hyphenated(page_id))
+                return comments.read_comments(self._conn, self._client, _hyphenated(page_id),
+                                              request.get("anchor"))
             return body_read.read_body(self._conn, self._client, _hyphenated(page_id))
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)
@@ -343,7 +346,8 @@ class WriteService:
                 return body_write.replace_body(self._conn, self._client, journal, page_id,
                                                request)
             if op == "add_comment":
-                return comments.add_comment(self._client, journal, page_id, request)
+                return comments.add_comment(self._conn, self._client, journal, page_id,
+                                            request)
             expected = request.get("expected_version")
             if expected is not None and (not isinstance(expected, str) or not expected):
                 raise Refused("invalid_value", "expected_version must be a version from query")
@@ -593,7 +597,7 @@ class WriteService:
             raise Refused("invalid_value", "parent.page_id must be a page id")
         parent_id = _hyphenated(parent_id)
         self._stored(parent_id)
-        self._allow_page(profile, "admin", parent_id, every=ALL)
+        self._allow_page(profile, LEVEL["create_database"], parent_id, every=ALL)
         return parent_id
 
     def _allow_page(

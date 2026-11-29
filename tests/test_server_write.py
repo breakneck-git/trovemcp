@@ -759,3 +759,28 @@ def test_a_comment_and_a_reply_are_added_and_read_back_through_the_tools(
     assert reply["discussion_id"] == first["discussion_id"]
     assert [(c["text"], c["discussion_id"]) for c in listed["comments"]] == [
         ("a **note**", first["discussion_id"]), ("reply", first["discussion_id"])]
+
+
+def test_a_comment_on_a_block_is_added_and_read_back_by_its_anchor_through_the_tools(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.put_children(P1, [
+        {"object": "block", "id": "00000000-0000-4000-b000-000000000a01", "type": "paragraph",
+         "has_children": False, "paragraph": {"rich_text": [
+             {"type": "text", "text": {"content": "one line"}, "plain_text": "one line"}]}},
+        {"object": "block", "id": "00000000-0000-4000-b000-000000000a02", "type": "paragraph",
+         "has_children": False, "paragraph": {"rich_text": [
+             {"type": "text", "text": {"content": "another"}, "plain_text": "another"}]}},
+    ])
+
+    async def body(s: Session) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        made = _payload(await s.call("add_comment", page_id=P1, text="here",
+                                     anchor="one line"))
+        on_block = _payload(await s.call("comments", page_id=P1, anchor="one line"))
+        return made, on_block, _payload(await s.call("comments", page_id=P1))
+
+    made, on_block, on_page = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert made["block_id"] == "00000000-0000-4000-b000-000000000a01", made
+    assert [c["text"] for c in on_block["comments"]] == ["here"]
+    assert on_page["comments"] == []
