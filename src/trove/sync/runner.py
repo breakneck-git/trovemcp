@@ -1,0 +1,507 @@
+"""The sync process of one host: `trove-sync`.
+
+One loop, one writer connection open for the whole life of the process. Each
+tick is one pass over every collection, full or incremental, and the next tick
+never starts before the current one ends. A full pass comes every
+`full_interval_s`, when a collection has no mark yet, or when a schema changed
+at start; after a start with marks the first tick is incremental, so the time
+the host was down is caught up first, and the full pass follows.
+
+A 429 slows the host: the pause is what Notion asked for, then the interval
+doubles from the floor up to the cap and comes back after `recover_s` without
+a 429. The passes swallow some 429s, so the runner asks the client whether one
+came, rather than waiting for an exception.
+
+A collection that fails does not stop the tick: its pass has already recorded
+the error. A database failure does: it is everyone's, and the process exits for
+its supervisor to restart.
+
+A full pass that went to the end is followed by the writeback of the dates of
+closed pages (`writeback.py`), then by the Trove export of a host
+that names an `export_dir` (`export.py`); one a stop cut short is
+followed by neither.
+
+A configuration with [write] has the process take writes on its socket too, in
+a thread of its own, on the same writer connection and the same client
+(`writes.py`).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import FrameType
+from typing import Literal
+from urllib.parse import urlsplit
+
+from trove import db, sources
+from trove.config import find_config
+from trove.errors import ConfigInvalid, TroveError
+from trove.notion import API_URL, LOOPBACK, NotionClient
+from trove.settings import Settings, Source, load_settings, token
+from trove.profiles import ProfileStore
+from trove.sync import discover, export, heartbeat, outside, passes, write, writeback
+from trove.sync.write_socket import WriteServer
+from trove.sync.writes import WriteService
+
+log = logging.getLogger("trove.sync")
+
+Kind = Literal["full", "incremental"]
+
+
+class Backoff:
+    """The host's interval between ticks, slowed by 429s.
+
+    A 429 takes the interval to twice the current one, at least `floor_s` and at
+    most `cap_s`; `recover_s` after the last 429 it is back at `base_s`. Times
+    are seconds on any one clock.
+    """
+
+    def __init__(self, base_s: float, floor_s: float, cap_s: float, recover_s: float) -> None:
+        self._base_s = base_s
+        self._floor_s = floor_s
+        self._cap_s = cap_s
+        self._recover_s = recover_s
+        self._current = base_s
+        self._last_429: float | None = None
+
+    @property
+    def active(self) -> bool:
+        """Whether a 429 still holds the host off its base interval."""
+        return self._last_429 is not None
+
+    def interval(self) -> float:
+        return self._current
+
+    def on_429(self, now: float) -> None:
+        self._current = min(self._cap_s, max(self._floor_s, 2 * self._current))
+        self._last_429 = now
+
+    def on_clean(self, now: float) -> None:
+        if self._last_429 is not None and now - self._last_429 >= self._recover_s:
+            self._current = self._base_s
+            self._last_429 = None
+
+
+@dataclass(frozen=True)
+class _Incremental:
+    """The last incremental pass of a collection in this process."""
+
+    started: datetime
+    ok: bool
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def sync_version() -> str:
+    """TROVE_SYNC_VERSION, else the short git sha of the package's checkout,
+    else "unknown"."""
+    named = os.environ.get("TROVE_SYNC_VERSION")
+    if named:
+        return named
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    sha = head.stdout.strip()
+    return sha if head.returncode == 0 and sha else "unknown"
+
+
+class Runner:
+    """Ticks over every collection of `settings`, one at a time.
+
+    `clock` is wall time (an aware datetime); `sleep(seconds)` waits between
+    ticks, and by default is the stop event's wait, so a stop ends it at once.
+    """
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        client: NotionClient,
+        settings: Settings,
+        *,
+        clock: Callable[[], datetime] = _utc_now,
+        sleep: Callable[[float], None] | None = None,
+        exporter: export.Exporter | None = None,
+        heartbeat_url: str | None = None,
+    ) -> None:
+        self._conn = conn
+        self._heartbeat_url = heartbeat_url
+        self._exporter = exporter
+        self._client = client
+        self._settings = settings
+        self._clock = clock
+        self._sleep = sleep
+        self._stop = threading.Event()
+        sync = settings.sync
+        self.backoff = Backoff(
+            settings.host.incremental_interval_s,
+            sync.backoff_floor_s,
+            sync.backoff_cap_s,
+            sync.backoff_recover_s,
+        )
+        self._ticks = 0
+        self._last_full: datetime | None = None
+        self._schema_changed = False
+        self._incremental: dict[str, _Incremental] = {}
+        # source -> (its error as last logged, failed ticks since then, all failed ticks)
+        self._failing: dict[str, tuple[str, int, int]] = {}
+        # The last heartbeat sent: when, and whether it said up.
+        self._beaten: tuple[datetime, bool] | None = None
+
+    # -- start --------------------------------------------------------------
+
+    def start(self) -> None:
+        """Write `sync_meta`, register the [[sources]] overrides, discover the data
+        sources and read the schema of every collection.
+
+        A schema that cannot be read now waits for the next full pass, which
+        reads it again; a changed one makes the first tick a full one. A newly
+        discovered collection has no mark: the first tick is a full one then too.
+        """
+        host = self._settings.host
+        now = write._stamp(self._clock())
+        meta = {
+            "db_schema": str(db.SCHEMA_VERSION),
+            "sync_version": sync_version(),
+            "host": host.name,
+            "role": host.role,
+            "process_started_at": now,
+            "integration": host.integration,
+            "timezone": self._settings.sync.timezone,
+        }
+        with write.transaction(self._conn):
+            for key, value in meta.items():
+                db.set_meta(self._conn, key, value, now)
+        discover.register(self._conn, self._settings)
+        discover.discover(self._conn, self._client, self._settings, now)
+        known = sources.known(self._conn, self._settings)
+        for name, pid, target in sources.unknown_targets(known):
+            log.warning(
+                "%s: relation %s names %r, which is no collection: it is not followed",
+                name, pid, target,
+            )
+        for source in known:
+            write.ensure_source(self._conn, source, None)
+            if sources.is_pages(source):
+                continue  # its schema is the title alone, set by the database
+            try:
+                changed = passes.refresh_schema(self._conn, self._client, source, now)
+            except TroveError as exc:
+                log.warning("%s: schema not read at start: %s", source.name, exc)
+                continue
+            self._schema_changed |= changed
+
+    # -- one tick -----------------------------------------------------------
+
+    def tick(self) -> Kind:
+        """One pass over every collection; which kind it was. A full one begins by
+        discovering the data sources.
+
+        A stop asked for between two collections ends the tick there.
+        """
+        now = self._clock()
+        kind = self._choose(now)
+        in_backoff = self.backoff.active
+        whole = True
+        failures: list[tuple[str, str]] = []
+        if kind == "full":
+            discover.discover(self._conn, self._client, self._settings, write._stamp(now))
+        for source in sources.known(self._conn, self._settings):
+            if self._stop.is_set():
+                whole = False
+                break
+            started = self._clock()
+            at = write._stamp(started)
+            try:
+                if sources.is_pages(source):
+                    outside.outside_pass(self._conn, self._client, self._settings, source, at)
+                elif kind == "full":
+                    passes.full_pass(self._conn, self._client, self._settings, source, at)
+                else:
+                    self._incremental_pass(source, started, at, in_backoff)
+            except TroveError as exc:
+                # The pass has recorded it in sync_state and sync_runs. A
+                # sqlite3.Error is no TroveError: it goes out and ends the process.
+                self._failed(source.name, kind, exc)
+                failures.append((source.name, str(exc)))
+            else:
+                self._passed(source.name)
+        self._ticks += 1
+        if kind == "full" and whole:
+            self._last_full = now
+            self._schema_changed = False
+            if not self._stop.is_set():
+                # Before the export, so that it carries the dates written.
+                writeback.run(self._conn, self._client, self._settings,
+                              write._stamp(self._clock()), self._stop)
+            if self._exporter is not None and not self._stop.is_set():
+                self._exporter.export()
+        if whole and not self._stop.is_set():
+            self._beat(failures)
+        return kind
+
+    def _beat(self, failures: list[tuple[str, str]]) -> None:
+        """Tell the monitor how the tick went: up when no collection failed and
+        the last export passed the contract gate (`export.last_error` empty).
+
+        The first after a start and a change between up and down go at once; the
+        same state again, once `heartbeat_interval_s` has passed since the last."""
+        if not self._heartbeat_url:
+            return
+        row = self._conn.execute(
+            "SELECT value FROM sync_meta WHERE key = ?", (export.ERROR_KEY,)
+        ).fetchone()
+        up, why = heartbeat.verdict(failures, (row[0] if row else "") or "")
+        now = self._clock()
+        if self._beaten is not None:
+            at, was_up = self._beaten
+            interval = self._settings.sync.heartbeat_interval_s
+            if was_up == up and (now - at).total_seconds() < interval:
+                return
+        # One the monitor did not take (a GET still running, an error, no answer in
+        # time) is not sent: the next tick tries again.
+        if heartbeat.send(self._heartbeat_url, up, why):
+            self._beaten = (now, up)
+
+    def close(self) -> None:
+        """Close what the runner reads by besides the writer: the export's reader, which
+        would keep the writer's close from leaving the file in rollback mode."""
+        if self._exporter is not None:
+            self._exporter.close()
+
+    def _failed(self, source: str, kind: Kind, exc: TroveError) -> None:
+        """Warn of a failed pass once per error: a source Notion keeps refusing fails
+        every tick the same way, and a line a tick is thousands a day. The repeats are
+        counted and said with the next line of that source (a changed error, or its
+        recovery); the attempts themselves stay in `sync_runs`."""
+        error = str(exc)
+        last = self._failing.get(source)
+        if last is not None and last[0] == error:
+            self._failing[source] = (error, last[1] + 1, last[2] + 1)
+            return
+        repeated = f" (the previous one repeated {last[1]} more times)" if last and last[1] else ""
+        log.warning("%s: %s pass failed: %s%s", source, kind, error, repeated)
+        self._failing[source] = (error, 0, (last[2] if last else 0) + 1)
+
+    def _passed(self, source: str) -> None:
+        last = self._failing.pop(source, None)
+        if last is not None:
+            log.info("%s: recovered after %d failed ticks", source, last[2])
+
+    def _choose(self, now: datetime) -> Kind:
+        if self._schema_changed or not self._every_source_has_a_mark():
+            return "full"
+        if self._ticks == 0:
+            # After downtime: catch up from the marks first.
+            return "incremental"
+        if self._last_full is None:
+            return "full"
+        if (now - self._last_full).total_seconds() >= self._settings.sync.full_interval_s:
+            return "full"
+        return "incremental"
+
+    def _every_source_has_a_mark(self) -> bool:
+        """Whether every source has a mark to go on from, a source Notion refuses
+        (403 / 404 on its last attempt: not shared with the integration, or removed)
+        aside. Such a source would hold every tick full and never get a mark; it is
+        still tried each tick by its own full pass (`NoBaseline`), so sharing it is
+        picked up, and the rest keep their rhythm."""
+        settled = {
+            row[0]
+            for row in self._conn.execute(
+                "SELECT collection FROM sync_state "
+                "WHERE success_at IS NOT NULL OR full_success_at IS NOT NULL "
+                f"OR attempt_http IN ({', '.join('?' * len(passes.GONE_STATUSES))})",
+                tuple(passes.GONE_STATUSES),
+            )
+        }
+        return all(
+            source.name in settled
+            for source in sources.known(self._conn, self._settings)
+            # The pages keep a rhythm of their own (`outside.outside_pass`).
+            if not sources.is_pages(source)
+        )
+
+    def _incremental_pass(
+        self, source: Source, started: datetime, at: str, in_backoff: bool
+    ) -> None:
+        ok = False
+        try:
+            passes.incremental_pass(
+                self._conn, self._client, self._settings, source, at,
+                baseline_ok=self._baseline_ok(source.name, started, in_backoff),
+            )
+            ok = True
+        except passes.NoBaseline:
+            # Not a failure: nothing to go from, so the collection is read whole.
+            passes.full_pass(self._conn, self._client, self._settings, source, at)
+            return
+        finally:
+            self._incremental[source.name] = _Incremental(started, ok)
+
+    def _baseline_ok(self, collection: str, started: datetime, in_backoff: bool) -> bool:
+        """Whether the pass runs on the base interval without a gap.
+
+        Only when the collection's previous incremental pass in this process
+        succeeded and began at most twice the base interval ago, and no 429
+        backoff held at the start of the tick.
+        """
+        last = self._incremental.get(collection)
+        if in_backoff or last is None or not last.ok:
+            return False
+        gap = timedelta(seconds=2 * self._settings.host.incremental_interval_s)
+        return last.started >= started - gap
+
+    # -- the loop -----------------------------------------------------------
+
+    def run(self, stop: threading.Event) -> None:
+        """Tick until `stop` is set, pausing between ticks as the backoff says."""
+        self._stop = stop
+        sleep = self._sleep or (lambda seconds: stop.wait(seconds))
+        while not stop.is_set():
+            mark = self._client.seq
+            began = self._clock()
+            self.tick()
+            ended = self._clock()
+            took = max(0.0, (ended - began).total_seconds())
+            if self._client.saw_429_since(mark):
+                self.backoff.on_429(ended.timestamp())
+                asked = self._client.retry_after_since(mark) or 0.0
+                pause = max(self.backoff.interval() - took, asked)
+            else:
+                self.backoff.on_clean(ended.timestamp())
+                pause = max(0.0, self.backoff.interval() - took)
+            if stop.is_set():
+                return
+            sleep(pause)
+
+
+def _notion_url() -> str | None:
+    """TROVE_NOTION_URL, for a fake Notion on this machine; None when unset or
+    empty. Any host but loopback is refused, so the token never travels
+    elsewhere by it; the host is taken by urllib.parse, not by substring."""
+    url = os.environ.get("TROVE_NOTION_URL")
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        host = None
+    else:
+        if parts.scheme not in ("http", "https"):
+            host = None
+    if host not in LOOPBACK:
+        raise ConfigInvalid(
+            "TROVE_NOTION_URL",
+            "only an http(s) loopback address (127.0.0.1, ::1, localhost) is allowed",
+        )
+    return url
+
+
+def _stop_on_signals(stop: threading.Event) -> None:
+    """Set `stop` on SIGTERM or SIGINT, from a thread of its own.
+
+    Not from the handler: it runs in the main thread, which may be inside
+    `stop.wait` holding the event's lock, not reentrant, and would wait for
+    itself until launchd's SIGKILL. The handler does nothing; the signal's
+    number goes to a pipe by the wakeup fd, and a thread reading it sets `stop`.
+    Call from the main thread.
+    """
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+
+    def on_signal(_signum: int, _frame: FrameType | None) -> None:
+        pass
+
+    stopping = {signal.SIGTERM.value, signal.SIGINT.value}
+
+    def wait_for_a_signal() -> None:
+        # The wakeup fd carries the number of any signal with a handler.
+        while not stopping & set(os.read(read_end, 64)):
+            pass
+        stop.set()
+
+    # The pipe first: a signal the empty handler takes before it would be lost.
+    # Until the handlers are in, SIGTERM ends the process as by default.
+    threading.Thread(target=wait_for_a_signal, name="trove-sync-stop", daemon=True).start()
+    signal.set_wakeup_fd(write_end, warn_on_full_buffer=False)
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+
+def main() -> None:
+    """`trove-sync`: run the sync of the host TROVE_HOST names until SIGTERM or SIGINT.
+
+    A signal cuts short the pause a 429 asked for and sends no more requests:
+    the pass under way ends as failed, its attempt with the error, and the
+    writer is closed well inside launchd's ExitTimeOut.
+
+    TROVE_NOTION_URL is for tests only: it points the process at a fake Notion
+    on loopback instead of the API.
+    """
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    try:
+        settings = load_settings(find_config())
+        secret = token(settings.host)
+        url = _notion_url()
+    except TroveError as exc:
+        print(f"trove-sync: {exc}", file=sys.stderr)
+        sys.exit(2)
+
+    stop = threading.Event()
+    _stop_on_signals(stop)
+
+    client = NotionClient(
+        secret,
+        version=settings.sync.notion_version,
+        base_url=url or API_URL,
+        rps=settings.sync.rps,
+        stop=stop,
+    )
+    conn = db.open_writer(settings.host.db_path)
+    runner: Runner | None = None
+    server: WriteServer | None = None
+    try:
+        runner = Runner(
+            conn, client, settings,
+            exporter=export.exporter_for(conn, settings, clock=_utc_now),
+            heartbeat_url=heartbeat.url_from(os.environ),
+        )
+        runner.start()
+        if settings.write is not None:
+            profiles = ProfileStore(
+                settings.write.profiles, lambda: sources.names(conn, settings)
+            )
+            server = WriteServer(
+                settings.write.socket, WriteService(conn, client, settings, profiles)
+            )
+            server.start()
+        runner.run(stop)
+    finally:
+        # The socket first: a write under way ends before the writer closes.
+        if server is not None:
+            server.close()
+        if runner is not None:
+            runner.close()
+        db.close_writer(conn, settings.host.db_path)

@@ -1,0 +1,475 @@
+"""Selecting from a collection.
+
+Plain functions over lists of dictionaries: nothing here knows about files,
+configuration or the protocol, which is what makes it cheap to test and cheap
+to reason about.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any, Callable
+
+from trove.config import Collection
+from trove.domain import (
+    DATE_FORMS,
+    Calendar,
+    Reading,
+    compare_date,
+    date_of,
+    resolve_bound,
+)
+from trove.errors import BadCondition
+
+__all__ = ["ANY_OF", "BadCondition", "QueryResult", "condition_fields", "run_query"]
+
+# The one key of a condition that is not a field: a list of conditions, any one of
+# which is enough. A field of this name is shadowed by it.
+ANY_OF = "any_of"
+
+
+@dataclass(frozen=True)
+class QueryResult:
+    """What matched, and how much of it was handed back."""
+
+    count: int
+    items: list[dict[str, Any]]
+
+    @property
+    def returned(self) -> int:
+        return len(self.items)
+
+
+def run_query(
+    items: list[dict[str, Any]],
+    where: dict[str, Any] | None = None,
+    fields: list[str] | None = None,
+    sort: str | None = None,
+    order: str = "asc",
+    limit: int | None = None,
+    offset: int = 0,
+    collection: Collection | None = None,
+    calendar: Calendar | None = None,
+) -> QueryResult:
+    if order not in ("asc", "desc"):
+        raise BadCondition("order", f"expected asc or desc, got {order!r}")
+    # Python would read either of these from the end of the list and answer
+    # something plausible; the caller asked for something else entirely.
+    if limit is not None and limit < 0:
+        raise BadCondition("limit", f"cannot be negative, got {limit}")
+    if offset < 0:
+        raise BadCondition("offset", f"cannot be negative, got {offset}")
+    # Every condition is looked at before any row: `all()` stops at the first one
+    # that fails, so a bad one behind it — or no rows at all — would pass unseen.
+    _validate(where or {}, collection, calendar)
+    _refuse_lone_on_list(items, where or {}, collection)
+    matched = [item for item in items if _matches(item, where or {}, collection, calendar)]
+    if sort:
+        matched = _sorted(matched, sort, order, collection)
+    count = len(matched)
+
+    window = matched[offset:] if offset else matched
+    if limit is not None:
+        window = window[:limit]
+    if fields is not None:
+        window = [_project(item, fields) for item in window]
+    return QueryResult(count=count, items=window)
+
+
+def condition_fields(where: dict[str, Any]) -> list[str]:
+    """Every field a condition names, `any_of` alternatives included, once each.
+
+    What looks at fields rather than at rows (the schema check, the type check, the
+    report of a cut field) must see the ones inside an alternative too, or a
+    condition moved into `any_of` would slip past all three. A form `run_query`
+    refuses is skipped here: refusing it is not this function's job.
+    """
+    found: list[str] = []
+    _collect_fields(where, found)
+    return found
+
+
+def _collect_fields(where: Any, found: list[str]) -> None:
+    if not isinstance(where, dict):
+        return
+    for key, test in where.items():
+        if key == ANY_OF:
+            for alternative in test if isinstance(test, list) else ():
+                _collect_fields(alternative, found)
+        elif key not in found:
+            found.append(key)
+
+
+def _validate(
+    where: dict[str, Any], collection: Collection | None, calendar: Calendar | None
+) -> None:
+    """Refuse a condition the operators cannot read, whatever the rows are."""
+    for field, test in where.items():
+        if field == ANY_OF:
+            _validate_any_of(test, collection, calendar)
+            continue
+        # A stored date is an object, which no plain value equals nor contains: the
+        # answer would be silently empty, and a start with a time would still miss.
+        on_date = collection is not None and bool(collection.date_fields.get(field))
+        if not isinstance(test, dict):
+            if on_date and test is not None:
+                _refuse_on_date(field, "equality")
+            continue
+        for operator, operand in test.items():
+            if operator in _DATE_OPERATORS:
+                if collection is None:
+                    raise BadCondition(field, f"{operator} needs the collection's date rules")
+                if not isinstance(operand, str):
+                    raise BadCondition(
+                        field, f"{operator} expects a date as text, got {operand!r}"
+                    )
+                _bound(field, operator, operand, calendar)
+            elif operator not in _OPERATORS:
+                raise BadCondition(
+                    field, f"unknown operator {operator!r}; known: {_known()}"
+                )
+            elif operator == "exists":
+                _exists(field, None, operand)
+            elif operator == "in":
+                _in(field, None, operand)
+            elif operator == "not_in":
+                _not_in(field, None, operand)
+            if on_date and _cannot_select_by_date(operator, operand):
+                _refuse_on_date(field, f"{operator!r}")
+
+
+def _validate_any_of(
+    operand: Any, collection: Collection | None, calendar: Calendar | None
+) -> None:
+    if not isinstance(operand, list):
+        raise BadCondition(
+            ANY_OF, f"{ANY_OF} expects a list of conditions, got {type(operand).__name__}"
+        )
+    if not operand:
+        raise BadCondition(ANY_OF, f"{ANY_OF} is empty: no alternative, so nothing can match")
+    for index, alternative in enumerate(operand):
+        if not isinstance(alternative, dict):
+            raise BadCondition(
+                ANY_OF,
+                f"{ANY_OF}[{index}] must be a condition, a map of field to test, "
+                f"got {type(alternative).__name__}",
+            )
+        if not alternative:
+            raise BadCondition(
+                ANY_OF, f"{ANY_OF}[{index}] is empty: it would match every item"
+            )
+        _validate(alternative, collection, calendar)
+
+
+def _refuse_lone_on_list(
+    items: list[dict[str, Any]], where: dict[str, Any], collection: Collection | None
+) -> None:
+    """Refuse a lone value (bare or `eq`) on a field that holds a list in any row.
+
+    A list is never equal to a lone value, so the answer would be an empty one that
+    looks like "no such items". Like the date check this looks at every condition,
+    `any_of` alternatives included, before any row is matched; it needs the rows,
+    since only they say that a field holds a list.
+    """
+    for field, test in where.items():
+        if field == ANY_OF:
+            for alternative in test:
+                _refuse_lone_on_list(items, alternative, collection)
+            continue
+        lone = test.get("eq", _NO_EQ) if isinstance(test, dict) else test
+        if isinstance(lone, (list, dict)) or lone is _NO_EQ or _named(field, collection):
+            continue
+        if _lists_in(items, field):
+            hint = (
+                '{"exists": false}' if lone is None else f'{{"contains": {json.dumps(lone)}}}'
+            )
+            raise BadCondition(
+                field,
+                f"{field} holds a list, which no lone value equals, so this would match "
+                f"nothing. Use {hint} to ask whether it "
+                f"{'is empty' if lone is None else 'includes it'}",
+            )
+
+
+_NO_EQ = object()
+
+
+def _lists_in(items: list[dict[str, Any]], field: str) -> bool:
+    return any(isinstance(item.get(field), list) for item in items)
+
+
+def _cannot_select_by_date(operator: str, operand: Any) -> bool:
+    """Operators that answer the same for every date: nothing (eq, in, contains) or
+    everything (not, not_in) — either way the caller asked for a date and got none."""
+    if operator in ("eq", "not"):
+        return operand is not None
+    if operator in ("in", "not_in"):
+        return any(element is not None for element in operand)
+    return operator == "contains"
+
+
+def _refuse_on_date(field: str, what: str) -> None:
+    raise BadCondition(
+        field,
+        f"{field} is a date; {what} on it does not select by date. "
+        'Use {"after": "<date>"} and {"before": "<date>"} (or on_or_after, '
+        'on_or_before) for a range, or null for items with no date',
+    )
+
+
+def _matches(
+    item: dict[str, Any],
+    where: dict[str, Any],
+    collection: Collection | None,
+    calendar: Calendar | None,
+) -> bool:
+    return all(
+        _matches_one(item, field, test, collection, calendar) for field, test in where.items()
+    )
+
+
+def _matches_one(
+    item: dict[str, Any],
+    field: str,
+    test: Any,
+    collection: Collection | None,
+    calendar: Calendar | None,
+) -> bool:
+    if field == ANY_OF:
+        return any(_matches(item, alternative, collection, calendar) for alternative in test)
+    value = item.get(field)
+    named = _named(field, collection)
+    if not isinstance(test, dict):
+        return _same(value, test, named)
+
+    for operator, operand in test.items():
+        if operator in _DATE_OPERATORS:
+            if not _compare_date(item, field, operator, operand, collection, calendar):
+                return False
+            continue
+        check = _OPERATORS.get(operator)
+        if check is None:
+            raise BadCondition(field, f"unknown operator {operator!r}; known: {_known()}")
+        if operator == "eq":
+            if not _same(value, operand, named):
+                return False
+        elif not check(field, value, operand):
+            return False
+    return True
+
+
+def _named(field: str, collection: Collection | None) -> bool:
+    """A field whose list is read by what is in it: a relation (its ids and the titles
+    of its pages, join.py) or the values of a path. A lone value on one means "is one
+    of them", where on any other list it is refused (`_refuse_lone_on_list`)."""
+    return collection is not None and (field in collection.relations or field in collection.joined)
+
+
+def _same(value: Any, operand: Any, named: bool) -> bool:
+    if named and isinstance(value, list) and not isinstance(operand, (list, dict)):
+        return _is_empty(value) if operand is None else operand in _leaves(value)
+    return _stored(value) == operand
+
+
+def _stored(value: Any) -> Any:
+    """The value as the database holds it, for a comparison with a whole list."""
+    return value.stored if isinstance(value, Reading) else value
+
+
+_DATE_OPERATORS = ("before", "after", "on_or_before", "on_or_after")
+# What a comparison of the stored date with the bound (-1, 0, 1) must be.
+_ALLOWED = {
+    "before": (-1,),
+    "after": (1,),
+    "on_or_before": (-1, 0),
+    "on_or_after": (0, 1),
+}
+
+
+def _compare_date(
+    item: dict[str, Any],
+    field: str,
+    operator: str,
+    operand: str,
+    collection: Collection | None,
+    calendar: Calendar | None,
+) -> bool:
+    """Compare a stored date with a bound, as days or as instants (`compare_date`).
+
+    An item with no date is outside every range rather than at one end of it:
+    "no deadline" is not "a deadline in the distant past".
+    """
+    if collection is None:
+        raise BadCondition(field, f"{operator} needs the collection's date rules")
+    stored = date_of(item, field, collection)
+    if stored is None:
+        return False
+    bound = _bound(field, operator, operand, calendar)
+    return compare_date(stored, bound, calendar) in _ALLOWED[operator]
+
+
+def _bound(
+    field: str, operator: str, operand: str, calendar: Calendar | None
+) -> date | datetime:
+    """What a date operand stands for, or the reason it cannot be one.
+
+    A day count too large for any calendar overflows `timedelta` or `date`; left to
+    surface it would be a crash that a briefing, which only expects a refused
+    condition, does not survive.
+    """
+    try:
+        bound = resolve_bound(operand, calendar)
+    except (OverflowError, ValueError):
+        raise BadCondition(
+            field, f"{operator} {operand[:40]!r} is outside the calendar: no such day"
+        ) from None
+    if bound is None:
+        raise BadCondition(field, _unreadable_bound(operator, operand, calendar))
+    return bound
+
+
+def _unreadable_bound(operator: str, operand: str, calendar: Calendar | None) -> str:
+    note = "" if calendar else " (a day word needs today's date, which this query has none of)"
+    return f"{operator} cannot read {operand!r}{note}; it takes {DATE_FORMS}"
+
+
+def _contains(field: str, value: Any, operand: Any) -> bool:
+    """Substring for text, membership for a list — including a nested one."""
+    if isinstance(value, str) and isinstance(operand, str):
+        return operand.casefold() in value.casefold()
+    if isinstance(value, list):
+        return operand in _leaves(value)
+    return False
+
+
+def _leaves(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return [leaf for element in value for leaf in _leaves(element)]
+    return [value]
+
+
+def _is_empty(value: Any) -> bool:
+    """What `exists` and `sort` both call "no value"."""
+    return value in (None, "", [], {})
+
+
+def _exists(field: str, value: Any, operand: Any) -> bool:
+    # "false" is truthy, so anything but a real bool would answer the opposite
+    # of what was asked.
+    if not isinstance(operand, bool):
+        raise BadCondition(
+            field, f"exists expects true or false, got {operand!r}"
+        )
+    return (not _is_empty(value)) is operand
+
+
+def _not(field: str, value: Any, operand: Any) -> bool:
+    """The opposite of `eq` — and for a list, of `contains`: "tags do not include x".
+
+    Without that a list would always differ from a lone value, and the filter would
+    keep every item. An item with no value differs from anything.
+    """
+    if isinstance(value, list) and not isinstance(operand, list):
+        return operand not in _leaves(value)
+    return _stored(value) != operand
+
+
+def _require_list(field: str, operator: str, operand: Any) -> None:
+    if not isinstance(operand, (list, tuple, set)):
+        raise BadCondition(
+            field, f"{operator} expects a list of values, got {type(operand).__name__}"
+        )
+
+
+def _not_in(field: str, value: Any, operand: Any) -> bool:
+    """Outside a list of values; for a list, none of its elements among them."""
+    _require_list(field, "not_in", operand)
+    if isinstance(value, list):
+        return not any(leaf in operand for leaf in _leaves(value))
+    return value not in operand
+
+
+def _in(field: str, value: Any, operand: Any) -> bool:
+    """Membership in a list of alternatives.
+
+    A bare string here would make `in` mean substring, which is `contains` —
+    two operators doing the same thing under different names is how a filter
+    comes back with the wrong rows and no complaint.
+
+    For a list field one element among the alternatives is enough, as `not_in`
+    keeps what has none: a list is never equal to a lone value, so comparing the
+    list itself would answer nothing, silently.
+    """
+    _require_list(field, "in", operand)
+    if isinstance(value, list):
+        return _stored(value) in operand or any(leaf in operand for leaf in _leaves(value))
+    return value in operand
+
+
+# Every operator is handed the field name as well as the value, so a complaint
+# about the condition names the field the caller wrote, not the operator.
+_OPERATORS: dict[str, Callable[[str, Any, Any], bool]] = {
+    "eq": lambda field, value, operand: value == operand,
+    "in": _in,
+    "not": _not,
+    "not_in": _not_in,
+    "contains": _contains,
+    "exists": _exists,
+}
+
+
+def _known() -> str:
+    return ", ".join(sorted([*_OPERATORS, *_DATE_OPERATORS]))
+
+
+def _project(item: dict[str, Any], fields: list[str]) -> dict[str, Any]:
+    """Keep the asked-for fields plus the id and the version, so a result stays
+    traceable and says which state of the page it is."""
+    kept = {key: item[key] for key in ("id", "version") if key in item}
+    kept.update({field: item[field] for field in fields if field in item})
+    return kept
+
+
+def _sortable(item: dict[str, Any], field: str, collection: Collection | None) -> Any:
+    """The value to order by, which for a date field is the date itself.
+
+    A stored date is an object, and comparing those as text orders by whatever
+    key happens to serialise first — in one live workspace that is the *end* of
+    the range, which puts the furthest-future deadline at the top of a list
+    sorted by deadline.
+    """
+    if collection is not None and field in collection.date_fields:
+        return date_of(item, field, collection)
+    return item.get(field)
+
+
+def _sorted(
+    items: list[dict[str, Any]],
+    field: str,
+    order: str,
+    collection: Collection | None,
+) -> list[dict[str, Any]]:
+    """Order by a field, with the items that have no value after the rest.
+
+    `reverse=True` on the whole list would put the empties first; they are set
+    apart before the sort so `desc` only reverses the values that exist.
+    """
+    keyed = [(_sort_key(_sortable(item, field, collection)), item) for item in items]
+    filled = [pair for pair in keyed if pair[0][0] != _EMPTY]
+    empty = [pair for pair in keyed if pair[0][0] == _EMPTY]
+    filled.sort(key=lambda pair: pair[0], reverse=order == "desc")
+    return [item for _, item in filled + empty]
+
+
+_EMPTY = 2
+
+
+def _sort_key(value: Any) -> tuple[int, Any]:
+    """Order values of mixed types without blowing up, empties last."""
+    if _is_empty(value):
+        return (_EMPTY, "")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (0, value)
+    return (1, str(value))

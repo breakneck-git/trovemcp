@@ -1,0 +1,305 @@
+"""`append_body` and `replace_body`: markdown written into a page's body.
+
+The body is read live first and its `body_version` checked against the one
+the caller read: a body changed since is `version_conflict`. Then the
+markdown, parsed to blocks (`trove.body.parse`), goes into the page by
+`PATCH /v1/blocks/{id}/children`: as many blocks as one request carries
+(`trove.body.next_request`: ≤ 100 side by side, two levels of nesting under
+the top one, ≤ 1000 in all), the next request anchored after the last block
+the one before made. Children left out of a request go under their block once
+its id is known: the answer names the blocks of the first level only,
+the ones below are found by `GET /v1/blocks/{id}/children`, one request per
+parent.
+
+A request is never sent twice: a second append is a second copy. A failure in
+the middle leaves the blocks already written; the row and the answer say how
+many of how many (`after_json = {"written": n, "of": m}`), and
+`version_after` is the body read after, or `unknown` when it cannot be read.
+A call again with the same `expected_body_version` meets the changed body and
+is a version conflict, not a copy.
+
+`replace_body` appends the new body at the end, then sends each block of the
+top level before it to the trash (`DELETE /v1/blocks/{id}`): its children
+go with it, and it can be restored. A body the markdown does not carry
+all of is refused: `before_json`, the markdown before, is what a revert writes
+back. After a lost answer to a trash the block is read: in the trash, done;
+not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from functools import partial
+from typing import Any
+
+from trove import body
+from trove.notion import (
+    NotionClient,
+    NotionHTTPError,
+    RateLimited,
+    Stopped,
+    WriteUncertain,
+)
+from trove.sync import body_read
+from trove.sync.write_journal import (
+    LANDED_THEN_FAILED,
+    Failed,
+    Journal,
+    Unknown,
+    dumps,
+    failure,
+    read,
+)
+from trove.sync.write_socket import refusal
+from trove.write_values import Refused
+
+_POSITIONS = ("start", "end")
+
+
+def append_body(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    request: dict,
+) -> dict:
+    """The markdown added to the body at `position`."""
+    return _write(conn, client, journal, page_id, request, replace=False)
+
+
+def replace_body(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    request: dict,
+) -> dict:
+    """The body made the markdown: appended at the end, then the blocks of the
+    top level before it to the trash."""
+    return _write(conn, client, journal, page_id, request, replace=True)
+
+
+def _write(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    request: dict, *, replace: bool,
+) -> dict:
+    """The call, its row opened here and closed by any way out."""
+    blocks, position, expected = _asked(request, replace=replace)
+    op = "replace_body" if replace else "append_body"
+    of = body.size(blocks)
+    if of > body_read.BLOCKS_MAX:
+        raise Refused("body_too_large", f"the markdown makes {of} blocks; {op} "
+                      f"writes at most {body_read.BLOCKS_MAX} in one call")
+    journal.open("pending")
+    writer = _Writer(client, of)
+    try:
+        return _after_open(conn, client, journal, page_id, request, blocks, position,
+                           expected, writer, replace=replace)
+    except (Failed, Refused):
+        raise  # `writes._call` ends the row by its code
+    except BaseException as exc:
+        # Nothing leaves the row pending: what was written is said.
+        if _pending(conn, journal.id):
+            journal.end("failed", reason=(f"{LANDED_THEN_FAILED}: " if writer.sent else "")
+                        + type(exc).__name__, after_json=dumps(writer.progress()))
+        raise
+
+
+def _after_open(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    request: dict, blocks: list[dict[str, Any]], position: Any, expected: str,
+    writer: _Writer, *, replace: bool,
+) -> dict:
+    live = body_read.tree(conn, client, page_id)
+    before = body.render(live)
+    journal.update(before_json=dumps(before.markdown), version_before=before.version)
+    if before.version != expected:
+        raise Failed("version_conflict", "the body has changed since it was read: read it "
+                     "again with read_body and write against its body_version")
+    if replace and not before.lossless:
+        # The markdown before is the journal's and the revert's: it must be all of it.
+        raise Refused("invalid_value", "the body holds what markdown does not carry (a "
+                      "placeholder, a sub-page, a database, a colour, underline, a "
+                      "mention): replace_body would trash it; use append_body or edit it "
+                      "in Notion")
+    # A body read_body cannot read after is one no write can follow.
+    body_read.readable(blocks if replace else [*live, *blocks],
+                       "replace" if replace else "append")
+    anchor = _anchor(position, live)
+    if replace:
+        writer.old = [b["id"] for b in live]
+    if request.get("dry_run"):
+        first = body.next_request(blocks)
+        write_id = journal.end("dry_run")
+        return {"ok": True, "dry_run": True, "write_id": write_id, "blocks": writer.of,
+                **({"trash": len(writer.old)} if replace else {}),
+                "notion_request": {"method": "PATCH", "path": f"/v1/blocks/{page_id}/children",
+                                   "body": _body(first.children, anchor)}}
+    return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
+
+
+def _pending(conn: sqlite3.Connection, write_id: int | None) -> bool:
+    row = conn.execute("SELECT state FROM writes WHERE id = ?", (write_id,)).fetchone()
+    return row is not None and row[0] == "pending"
+
+
+def _carried_out(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    blocks: list[dict[str, Any]], anchor: dict, writer: _Writer,
+) -> dict:
+    try:
+        writer.append(page_id, blocks, anchor)
+        writer.trash_old()
+    except (Failed, Unknown) as exc:
+        version = _version_after(conn, client, page_id)
+        done = {"after_json": dumps(writer.progress()), "version_after": version}
+        said = f"; {writer.said(isinstance(exc, Unknown))}: read the body before writing " \
+            "it again"
+        if isinstance(exc, Unknown):
+            write_id = journal.end("unknown", reason="outcome_unknown", **done)
+            return refusal("outcome_unknown", f"{exc}{said}", write_id)
+        write_id = journal.end("failed", reason=exc.code, **done)
+        return refusal(exc.code, f"{exc.message}{said if writer.sent else ''}", write_id)
+    version = _version_after(conn, client, page_id)
+    journal.end("done", after_json=dumps(writer.progress()), version_after=version)
+    return {"ok": True, "write_id": journal.id, "written": writer.written,
+            **({"trashed": writer.trashed} if writer.old else {}),
+            "body_version": None if version == "unknown" else version}
+
+
+def _asked(request: dict, *, replace: bool) -> tuple[list[dict[str, Any]], Any, str]:
+    markdown = request.get("markdown")
+    if not isinstance(markdown, str) or not (markdown.strip() or replace):
+        raise Refused("invalid_value", "markdown must be the text to append, not empty"
+                      if not replace else "markdown must be the new body, a text")
+    expected = request.get("expected_body_version")
+    if not isinstance(expected, str) or not expected:
+        raise Refused("invalid_value", "expected_body_version is required: the "
+                      "body_version of read_body")
+    position = request.get("position", "end")  # replace_body's keys take none
+    if position not in _POSITIONS and not (
+        isinstance(position, dict) and set(position) == {"after_block"}
+        and isinstance(position["after_block"], str) and position["after_block"]
+    ):
+        raise Refused("invalid_value", 'position must be "start", "end" or '
+                      '{"after_block": "<id of a block of the body>"}')
+    return body.parse(markdown), position, expected
+
+
+def _anchor(position: Any, live: list[dict]) -> dict:
+    """The `position` of the first request; after_block names a block of
+    the body's top level, the one Notion appends beside."""
+    if position in _POSITIONS:
+        return {"type": position}
+    block_id = position["after_block"]
+    tops = {b["id"].replace("-", ""): b["id"] for b in live}
+    if block_id.replace("-", "") not in tops:
+        raise Refused("invalid_value", f"after_block {block_id} is not a block of the "
+                      "body's top level")
+    return {"type": "after_block", "after_block": {"id": tops[block_id.replace("-", "")]}}
+
+
+def _body(payload: list[dict[str, Any]], anchor: dict | None) -> dict:
+    return {"children": payload, **({"position": anchor} if anchor else {})}
+
+
+def _version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> str:
+    try:
+        return body.render(body_read.tree(conn, client, page_id)).version
+    except (Failed, Refused):
+        return "unknown"
+
+
+class _Writer:
+    """The requests of one call and what of it has landed."""
+
+    def __init__(self, client: NotionClient, of: int) -> None:
+        self._client = client
+        self.of = of
+        self.old: list[str] = []  # the blocks of the top level to trash after (replace_body)
+        self.written = 0
+        self.trashed = 0
+        self.sent = False
+
+    def progress(self) -> dict[str, int]:
+        """`after_json`: blocks written of the markdown's, and for a replace
+        the old blocks trashed of how many."""
+        out = {"written": self.written, "of": self.of}
+        return {**out, "trashed": self.trashed, "of_old": len(self.old)} if self.old else out
+
+    def said(self, lost: bool) -> str:
+        least = "at least " if lost else ""  # a lost answer may have landed too
+        out = f"{least}{self.written} of {self.of} blocks were written"
+        if self.old and self.written == self.of:
+            out += f", {least}{self.trashed} of {len(self.old)} old ones trashed"
+        return out
+
+    def trash_old(self) -> None:
+        for block_id in self.old:
+            self._trash(block_id)
+            self.trashed += 1
+
+    def _trash(self, block_id: str) -> None:
+        """DELETE a block: to the trash with its children. After an
+        answer lost, the block is read: in the trash, done; not, once more. A
+        refusal of that once more may be the first DELETE landing late, past the
+        read: the block is read again."""
+        lost = ""
+        for _attempt in (1, 2):
+            self.sent = True
+            try:
+                self._client.delete_block(block_id)
+                return
+            except WriteUncertain as exc:
+                lost = exc.reason
+            except NotionHTTPError as exc:
+                if not lost or not self._in_trash(block_id, lost):
+                    raise failure(exc) from None
+                return
+            except (RateLimited, Stopped) as exc:
+                raise failure(exc) from None
+            if self._in_trash(block_id, lost):
+                return
+        raise Failed("notion_error", f"{lost}, twice; block {block_id} is not in the trash")
+
+    def _in_trash(self, block_id: str, lost: str) -> bool:
+        try:
+            return bool(read(self._client.get_block, block_id).get("in_trash"))
+        except Failed as exc:
+            raise Unknown(f"the answer to the trash of block {block_id} was lost "
+                          f"({lost}) and the block could not be read ({exc.message})") \
+                from None
+
+    def append(self, parent_id: str, blocks: list[dict[str, Any]], anchor: dict | None) -> None:
+        """`blocks` under `parent_id`, the first at `anchor` (None: at the end),
+        request after request, each one's children left out appended after it."""
+        while blocks:
+            request = body.next_request(blocks)
+            ids = self._send(parent_id, _body(request.children, anchor))
+            self.written += request.blocks
+            if len(ids) != len(request.children):
+                # The request landed, but the answer does not say where: no anchor
+                # for the next one, no parent for the children left out.
+                raise Failed("notion_error", f"the answer to an append listed {len(ids)} of "
+                             f"{len(request.children)} new blocks; the rest is not written")
+            blocks = blocks[request.taken:]
+            anchor = {"type": "after_block", "after_block": {"id": ids[-1]}}
+            known: dict[tuple[int, ...], str] = {(i,): block_id for i, block_id in enumerate(ids)}
+            for path, children in request.later:
+                self.append(self._id_of(path, known), children, None)
+
+    def _send(self, parent_id: str, request: dict) -> list[str]:
+        self.sent = True
+        try:
+            answer = self._client.append_block_children(parent_id, request)
+        except WriteUncertain as exc:
+            raise Unknown(f"the answer to an append was lost ({exc.reason})") from None
+        except (NotionHTTPError, RateLimited, Stopped) as exc:
+            raise failure(exc) from None
+        return [b["id"] for b in answer.get("results") or []]
+
+    def _id_of(self, path: tuple[int, ...], known: dict[tuple[int, ...], str]) -> str:
+        """The id of the block made at `path`, by its parent's children."""
+        if path not in known and len(path) > 1:
+            parent = self._id_of(path[:-1], known)
+            listed = read(partial(self._client.block_children, start_cursor=None), parent)
+            for j, child in enumerate(listed.get("results") or []):
+                known[(*path[:-1], j)] = child["id"]
+        if path not in known:
+            raise Failed("notion_error", f"the block written at {list(path)} is not listed "
+                         "where it was written; its children are not written")
+        return known[path]

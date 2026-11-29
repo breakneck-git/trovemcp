@@ -1,0 +1,264 @@
+"""briefing and project_dossier over the sync database.
+
+Every id and value here is invented.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from conftest import SCENARIOS
+from db_fixtures import SyncDb, page_id, schema, settings_for
+
+from trove.catalog import Catalog
+from trove.config import Scenarios, load_scenarios
+from trove.errors import AmbiguousProject, UnknownProject
+from trove.scenarios import briefing, project_dossier
+from trove.sync import write
+
+NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
+LATER = "2026-10-18T08:05:00.000Z"
+
+
+@pytest.fixture
+def cat(sync_db: SyncDb) -> Catalog:
+    return Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
+
+
+@pytest.fixture
+def scenarios(tmp_path: Path) -> Scenarios:
+    path = tmp_path / "scenarios.toml"
+    path.write_text(SCENARIOS)
+    return load_scenarios(path)
+
+
+def test_a_briefing_is_assembled_from_the_sections_the_config_declares(
+    cat: Catalog, scenarios: Scenarios
+) -> None:
+    report = briefing(cat.answer(), scenarios, today="2026-11-01")
+
+    assert [s["title"] for s in report["sections"]] == ["due back", "loans per member"]
+
+
+def test_a_grouped_section_counts_only_the_state_it_asked_for(
+    cat: Catalog, scenarios: Scenarios
+) -> None:
+    grouped = briefing(cat.answer(), scenarios, today="2026-11-01")["sections"][1]
+
+    assert grouped["groups"] == [{"key": "Greta", "value": 1}]
+
+
+def test_today_is_substituted_into_a_date_condition(cat: Catalog, scenarios: Scenarios) -> None:
+    before = briefing(cat.answer(), scenarios, today="2026-10-15")["sections"][0]
+    after = briefing(cat.answer(), scenarios, today="2026-11-01")["sections"][0]
+
+    assert before["count"] == 0
+    assert after["count"] == 1
+    assert after["items"][0]["Name"] == "Drill"
+
+
+def test_a_briefing_section_says_what_its_collection_covers(
+    cat: Catalog, scenarios: Scenarios
+) -> None:
+    report = briefing(cat.answer(), scenarios, today="2026-11-01")
+
+    assert all(section["coverage"] == "full" for section in report["sections"])
+    assert all(section["degraded"] == [] for section in report["sections"])
+
+
+def test_a_section_that_cannot_be_answered_says_why_and_the_rest_answer(
+    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
+) -> None:
+    renamed = schema("loans")
+    renamed["properties"]["Return by"] = {**renamed["properties"].pop("Due"), "name": "Return by"}
+    write.store_schema(sync_db.conn, sync_db.sources["loans"], renamed, LATER)
+
+    overdue, grouped = briefing(cat.answer(), scenarios, today="2026-11-01")["sections"]
+
+    assert "renamed: Due → Return by" in overdue["broken"]
+    assert "items" not in overdue
+    assert grouped["groups"] == [{"key": "Greta", "value": 1}]
+
+
+def test_a_dossier_is_built_from_what_points_at_the_project(
+    cat: Catalog, scenarios: Scenarios
+) -> None:
+    dossier = project_dossier(cat.answer(), scenarios, "Greta")
+
+    assert dossier["project"]["Name"] == "Greta"
+    assert dossier["related"]["loans"]["active"] == 1
+    assert dossier["related"]["loans"]["closed"] == 1
+    assert dossier["related"]["notices"]["count"] == 1
+    assert dossier["built_from"] == "reverse index"
+
+
+def test_a_dossier_counts_what_points_back_not_the_projects_own_field(
+    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
+) -> None:
+    sync_db.put("loans", 13, Name="Water", Status="Done", Member=[page_id(1)])
+
+    dossier = project_dossier(cat.answer(), scenarios, "Greta")
+
+    # The member's own Loans still names two; three point back at it.
+    assert len(dossier["project"]["Loans"]) == 2
+    assert dossier["related"]["loans"]["count"] == 3
+
+
+def test_a_project_can_be_named_by_id(cat: Catalog, scenarios: Scenarios) -> None:
+    assert project_dossier(cat.answer(), scenarios, page_id(1))["project"]["Name"] == "Greta"
+
+
+def test_a_project_is_found_by_the_title_of_its_schema(
+    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
+) -> None:
+    renamed = schema("members")
+    renamed["properties"]["Label"] = {**renamed["properties"].pop("Name"), "name": "Label"}
+    write.store_schema(sync_db.conn, sync_db.sources["members"], renamed, LATER)
+
+    dossier = project_dossier(cat.answer(), scenarios, "Greta")
+
+    assert dossier["project"]["Label"] == "Greta"
+
+
+def test_an_unknown_project_is_named_as_such(cat: Catalog, scenarios: Scenarios) -> None:
+    with pytest.raises(UnknownProject) as raised:
+        project_dossier(cat.answer(), scenarios, "Orchard")
+
+    assert "Orchard" in str(raised.value)
+
+
+def test_two_projects_of_the_same_name_are_a_refusal_not_a_coin_toss(
+    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
+) -> None:
+    sync_db.put("members", 3, Name="Greta", Status="Active")
+
+    with pytest.raises(AmbiguousProject) as raised:
+        project_dossier(cat.answer(), scenarios, "Greta")
+
+    assert page_id(1) in str(raised.value)
+    assert page_id(3) in str(raised.value)
+
+
+def test_a_dossier_flags_the_truncated_fields_of_the_record_it_hands_back(
+    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
+) -> None:
+    sync_db.put("members", 1, Name="Greta", Status="Active",
+                Loans=[page_id(11), page_id(12)], incomplete={"p009": {"known": 2}})
+
+    dossier = project_dossier(cat.answer(), scenarios, "Greta")
+
+    assert dossier["truncated"] == {"fields": ["Loans"], "limit": 25}
+
+
+def test_a_dossier_returns_the_items_and_not_only_how_many(
+    cat: Catalog, scenarios: Scenarios
+) -> None:
+    loans = project_dossier(cat.answer(), scenarios, "Greta")["related"]["loans"]
+
+    assert [item["Name"] for item in loans["items"]] == ["Drill"]
+    assert loans["items"][0]["version"]
+    assert loans["returned"] == 1
+
+
+def test_a_dossier_lists_the_live_work_and_counts_the_rest(
+    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
+) -> None:
+    for n in (13, 14):
+        sync_db.put("loans", n, Name=f"Clear {n}", Status="Done", Member=[page_id(2)])
+
+    loans = project_dossier(cat.answer(), scenarios, "Amos")["related"]["loans"]
+
+    assert loans["listed"] == "active"
+    assert loans["items"] == []
+    assert (loans["active"], loans["closed"], loans["count"]) == (0, 2, 2)
+
+
+def test_how_much_a_dossier_lists_is_declared_in_the_config(
+    cat: Catalog, sync_db: SyncDb, tmp_path: Path
+) -> None:
+    sync_db.put("loans", 13, Name="Weed", Status="Open", Member=[page_id(1)])
+    path = tmp_path / "narrow.toml"
+    path.write_text('[dossier]\nlimit = 1\nprojects_collection = "members"\n')
+
+    loans = project_dossier(cat.answer(), load_scenarios(path), "Greta")["related"]["loans"]
+
+    assert (loans["active"], loans["returned"]) == (2, 1)
+
+
+def test_each_collection_in_a_dossier_says_whether_it_arrived_truncated(
+    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
+) -> None:
+    sync_db.put("loans", 13, Name="Weed", Status="Open", Member=[page_id(1)],
+                incomplete={"p003": {"known": 1}})
+
+    related = project_dossier(cat.answer(), scenarios, "Greta")["related"]
+
+    assert related["loans"]["truncated"] == {"fields": ["Member"], "limit": 25}
+    assert related["notices"]["truncated"] is None
+
+
+@pytest.mark.parametrize(
+    "asked",
+    ['fields = ["Name", "Nmae"]', 'sort = "deadlinee"'],
+)
+def test_a_section_naming_a_field_the_schema_does_not_have_says_so_and_the_rest_answer(
+    cat: Catalog, tmp_path: Path, asked: str
+) -> None:
+    path = tmp_path / "scenarios.toml"
+    path.write_text(
+        SCENARIOS.replace('fields = ["Name", "Due"]\nsort = "Due"', asked).replace(
+            'where = { Due = { before = "$today" } }', ""
+        )
+    )
+
+    typo, grouped = briefing(cat.answer(), load_scenarios(path), today="2026-11-01")["sections"]
+
+    assert "no such field in the schema" in typo["broken"]
+    assert "Name" in typo["broken"] and "Due" in typo["broken"]
+    assert "items" not in typo
+    assert grouped["groups"] == [{"key": "Greta", "value": 1}]
+
+
+def test_a_grouped_section_does_not_check_the_fields_and_sort_it_never_reads(
+    cat: Catalog, tmp_path: Path
+) -> None:
+    # A grouped section answers with its groups: fields and sort play no part,
+    # so a name the schema lacks there breaks nothing.
+    path = tmp_path / "scenarios.toml"
+    path.write_text(
+        SCENARIOS.replace(
+            'group_by = "Member"',
+            'group_by = "Member"\nfields = ["Name", "Nmae"]\nsort = "deadlinee"',
+        )
+    )
+
+    overdue, grouped = briefing(cat.answer(), load_scenarios(path), today="2026-11-01")["sections"]
+
+    assert "broken" not in grouped
+    assert grouped["groups"] == [{"key": "Greta", "value": 1}]
+    assert "broken" not in overdue
+
+
+def test_a_section_showing_a_retyped_window_field_is_degraded_not_broken(
+    cat: Catalog, sync_db: SyncDb, tmp_path: Path
+) -> None:
+    changed = schema("checkins")
+    pid = changed["properties"]["Start"]["id"]
+    changed["properties"]["Start"] = {"id": pid, "name": "Start", "type": "rich_text", "rich_text": {}}
+    assert write.store_schema(sync_db.conn, sync_db.sources["checkins"], changed, LATER)
+    path = tmp_path / "scenarios.toml"
+    path.write_text(
+        SCENARIOS
+        + '\n[[briefing.sections]]\ntitle = "checkins"\ncollection = "checkins"\n'
+        + 'fields = ["Visit", "Start"]\nsort = "Start"\n'
+        + '\n[[briefing.sections]]\ntitle = "checkins since"\ncollection = "checkins"\n'
+        + 'where = { Start = { after = "2026-10-01" } }\n'
+    )
+
+    *_, shown, since = briefing(cat.answer(), load_scenarios(path), today="2026-11-01")["sections"]
+
+    assert "broken" not in shown
+    assert "window: type changed" in shown["degraded"]
+    assert "Start" in since["broken"] and "window" in since["broken"]

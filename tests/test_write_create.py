@@ -1,0 +1,1277 @@
+"""Creating pages through the daemon:
+`create_page` in a collection of the profile, with an icon and a body of
+paragraphs, its idempotency key checked after a lost answer or a daemon that
+died between POST and `done`, and its revert to the trash. Also: a newer row is
+not marked gone by an older answer, and text is cut by the strictest count of a
+character.
+
+The daemon is the one of `test_write_daemon`: a real socket, the sync's own
+database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from fake_notion import BOT_ID, FakeNotion
+from test_write_daemon import (  # noqa: F401 - fixtures
+    DS_MAIN,
+    DS_OTHER,
+    MAIN,
+    NOW,
+    P1,
+    P2,
+    PROFILES,
+    T11,
+    Daemon,
+    fake,
+    page_id,
+    short_dir,
+)
+
+from trove import db
+from trove.sync import passes
+from trove.notion import NotionClient, WriteUncertain
+
+PROFILES_3 = PROFILES + """
+[profiles.cleaner]
+delete = ["example_db"]
+
+[profiles.keeper]
+write = ["example_db"]
+delete = ["example_db"]
+"""
+MAIN_PARENT = {"collection": "example_db"}
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+    d = Daemon(short_dir, fake)
+    d.profiles_path.write_text(PROFILES_3)
+    yield d
+    d.close()
+
+
+def create(d: Daemon, profile: str = "editor", **request: object) -> dict:
+    request.setdefault("parent", MAIN_PARENT)
+    return d.call(op="create_page", profile=profile, **request)
+
+
+def stored(d: Daemon, pid: str) -> dict | None:
+    row = d.conn.execute("SELECT * FROM pages WHERE id = ?", (pid,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def age_page(fake: FakeNotion, page_id: str, seconds: float) -> None:
+    """Move a page's creation `seconds` into the past, with the rows `age` moved."""
+    page = fake.page(page_id)
+    page["created_time"] = db.stamp(
+        datetime.fromisoformat(page["created_time"]) - timedelta(seconds=seconds))
+
+
+def created_ids(fake: FakeNotion) -> list[str]:
+    return [pid for pid in fake.children]
+
+
+def age(d: Daemon, write_id: int, seconds: float) -> None:
+    """Move a row's times `seconds` into the past, as if its POST was lost then."""
+    row = d.conn.execute("SELECT created_at, finished_at FROM writes WHERE id = ?",
+                         (write_id,)).fetchone()
+    shift = timedelta(seconds=seconds)
+
+    def back(stamp: str | None) -> str | None:
+        return None if stamp is None else db.stamp(datetime.fromisoformat(stamp) - shift)
+
+    with d.conn:
+        d.conn.execute("UPDATE writes SET created_at = ?, finished_at = ? WHERE id = ?",
+                       (back(row["created_at"]), back(row["finished_at"]), write_id))
+
+
+# -- 1. create_page ---------------------------------------------------------------
+
+
+def test_create_posts_the_page_writes_it_through_and_journals(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = create(
+        daemon,
+        properties={"Name": "Fresh", "Amount": 5, "Status": "beta", "Owner": [T11]},
+        icon="🌱",
+    )
+
+    assert answer["ok"] is True, answer
+    assert answer["created"] is True
+    (body,) = fake.posts()
+    assert body == {
+        "parent": {"data_source_id": DS_MAIN},
+        "properties": {
+            "enam": {"title": [{"type": "text", "text": {"content": "Fresh"}}]},
+            "eamt": {"number": 5},
+            "ests": {"select": {"name": "Beta"}},
+            "eown": {"relation": [{"id": T11}]},
+        },
+        "icon": {"type": "emoji", "emoji": "🌱"},
+    }
+    (new,) = created_ids(fake)
+    assert answer["id"] == new and new.replace("-", "") in answer["url"]
+    assert answer["page"]["Name"] == "Fresh" and answer["page"]["Status"] == "Beta"
+    assert answer["page"]["version"] == answer["version"]
+    assert answer["diff"] == {"Name": [None, "Fresh"], "Amount": [None, 5],
+                              "Status": [None, "Beta"], "Owner": [None, [T11]]}
+    assert answer["db_fresh"] is True
+
+    # Into the database from the POST's own answer, at the time of that answer.
+    row = stored(daemon, new)
+    assert row is not None and row["version"] == answer["version"]
+    assert row["fetched_at"] is not None and row["gone_at"] is None
+    assert not [p for m, p in daemon.since_mark() if p == f"/v1/pages/{new}"]
+    # The other side of the relation moved with it, at once.
+    back = json.loads(stored(daemon, T11)["props_json"])["xbck"]["relation"]  # type: ignore[index]
+    assert new in [x["id"] for x in back]
+
+    (w,) = daemon.writes()
+    assert w["op"] == "create_page" and w["state"] == "done"
+    assert w["profile"] == "editor" and w["collection"] == "example_db"
+    assert w["target_kind"] == "page" and w["target_id"] == new
+    assert w["id"] == answer["write_id"] and w["version_after"] == answer["version"]
+    assert w["idempotency_key"] is None and w["request_hash"]
+    assert w["before_json"] is None
+    after = json.loads(w["after_json"])
+    assert set(after["properties"]) == {"enam", "eamt", "ests", "eown"}
+    assert after["icon"] == {"type": "emoji", "emoji": "🌱"}
+
+
+def test_create_needs_write_on_that_collection(daemon: Daemon, fake: FakeNotion) -> None:
+    for profile in ("cleaner", "bystander"):
+        answer = create(daemon, profile, properties={"Name": "No"})
+        assert answer["ok"] is False and answer["code"] == "forbidden", answer
+        assert profile in answer["error"] and "example_db" in answer["error"]
+    assert fake.posts() == []
+    assert [(r["state"], r["reason"]) for r in daemon.writes()] == [
+        ("refused", "forbidden"), ("refused", "forbidden"),
+    ]
+
+
+def test_a_collection_trove_does_not_sync_is_unknown(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = create(daemon, parent={"collection": "nowhere"}, properties={"Name": "No"})
+    assert answer["code"] == "unknown_collection", answer
+    assert fake.posts() == []
+
+
+@pytest.mark.parametrize("parent", [
+    {"page_id": 5},
+    "example_db",
+    {"collection": "example_db", "page_id": P1},
+    None,
+])
+def test_a_parent_is_a_collection_or_a_page(
+    daemon: Daemon, fake: FakeNotion, parent: object
+) -> None:
+    answer = create(daemon, parent=parent, properties={"Name": "No"})
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert fake.posts() == []
+
+
+@pytest.mark.parametrize("extra", [
+    {"page_id": P1},
+    {"expected_version": "x"},
+    {"properties": ["Name"]},
+    {"icon": 5},
+    {"body": 5},
+    {"idempotency_key": ""},
+    {"idempotency_key": 7},
+    {"idempotency_key": "k" * 201},
+    {"dry_run": "yes"},
+])
+def test_create_takes_only_its_own_arguments(
+    daemon: Daemon, fake: FakeNotion, extra: dict
+) -> None:
+    answer = create(daemon, **{"properties": {"Name": "No"}, **extra})
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert fake.posts() == []
+
+
+def test_values_are_checked_as_an_update_checks_them(daemon: Daemon, fake: FakeNotion) -> None:
+    assert create(daemon, properties={"Total": 3})["code"] == "read_only_property"
+    assert create(daemon, properties={"Status": "Gamma"})["code"] == "unknown_option"
+    assert create(daemon, properties={"Nope": 1})["code"] == "unknown_property"
+    assert create(daemon, properties={"Files": []})["code"] == "unsupported_type"
+    assert fake.posts() == []
+
+
+def test_create_dry_run_sends_nothing_and_holds_no_key(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = create(daemon, properties={"Name": "Draft"}, body="One.", idempotency_key="k1",
+                    dry_run=True)
+
+    assert answer["ok"] is True and answer["dry_run"] is True, answer
+    assert answer["notion_request"]["method"] == "POST"
+    assert answer["notion_request"]["path"] == "/v1/pages"
+    assert answer["notion_request"]["body"]["children"][0]["type"] == "paragraph"
+    assert answer["diff"] == {"Name": [None, "Draft"]}
+    assert fake.posts() == []
+    (w,) = daemon.writes()
+    assert w["state"] == "dry_run" and w["idempotency_key"] is None
+
+    # The key is free: the real call carries it out.
+    real = create(daemon, properties={"Name": "Draft"}, body="One.", idempotency_key="k1")
+    assert real["ok"] is True and real["created"] is True, real
+    assert len(fake.posts()) == 1
+
+
+def test_a_refused_post_is_failed_and_frees_its_key(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.fail("^/v1/pages$", 400, times=1, method="POST", code="validation_error")
+    answer = create(daemon, properties={"Name": "One"}, idempotency_key="k-fail")
+    assert answer["code"] == "notion_error", answer
+    (w,) = daemon.writes()
+    assert w["state"] == "failed" and w["idempotency_key"] is None
+
+    again = create(daemon, properties={"Name": "One"}, idempotency_key="k-fail")
+    assert again["ok"] is True and again["created"] is True, again
+    assert len(fake.posts()) == 2
+
+
+# -- 2. the idempotency key -------------------------------------------------
+
+
+def test_the_same_key_again_returns_the_same_page_without_notion(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = create(daemon, properties={"Name": "Report 2026-11"}, idempotency_key="rep:2026-11")
+    daemon.mark = len(fake.requests)
+
+    second = create(daemon, properties={"Name": "Report 2026-11"}, idempotency_key="rep:2026-11")
+
+    assert second["ok"] is True and second["created"] is False, second
+    assert second["id"] == first["id"] and second["write_id"] == first["write_id"]
+    assert second["page"]["Name"] == "Report 2026-11"
+    assert second["version"] == first["version"]
+    assert daemon.since_mark() == []
+    assert len(fake.posts()) == 1
+    (w,) = daemon.writes()
+    assert w["idempotency_key"] == "rep:2026-11" and w["state"] == "done"
+
+
+def test_the_same_key_with_another_request_is_a_mismatch(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = create(daemon, properties={"Name": "A"}, idempotency_key="k2")
+    answer = create(daemon, properties={"Name": "B"}, idempotency_key="k2")
+
+    assert answer["ok"] is False and answer["code"] == "idempotency_mismatch", answer
+    assert str(first["write_id"]) in answer["error"]
+    assert len(fake.posts()) == 1
+    rows = daemon.writes()
+    assert [(r["state"], r["reason"], r["idempotency_key"]) for r in rows] == [
+        ("done", None, "k2"), ("refused", "idempotency_mismatch", None),
+    ]
+
+
+# A client that retries a create regenerates its text:
+# another request with the key of a write left without an outcome is looked for
+# as that write asked, once Notion lists fresh pages.
+
+
+def test_a_key_left_unknown_by_a_post_that_did_not_land_moves_to_the_new_request(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-redo")
+    assert first["code"] == "outcome_unknown", first
+    age(daemon, first["write_id"], 3600)
+
+    again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-redo")
+
+    assert again["ok"] is True and again["created"] is True, again
+    (new,) = created_ids(fake)
+    assert again["id"] == new and again["page"]["Name"] == "Draft two"
+    assert len(fake.posts()) == 2
+    rows = {r["id"]: r for r in daemon.writes()}
+    assert (rows[first["write_id"]]["state"], rows[first["write_id"]]["reason"],
+            rows[first["write_id"]]["idempotency_key"]) == ("failed", "not_landed", None)
+    made = rows[again["write_id"]]
+    assert (made["state"], made["idempotency_key"], made["target_id"]) == ("done", "k-redo", new)
+
+
+def test_a_key_left_unknown_by_a_post_that_landed_answers_that_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    first = create(daemon, properties={"Name": "Draft one", "Amount": 3},
+                   idempotency_key="k-landed")
+    assert first["code"] == "outcome_unknown", first
+    (made,) = created_ids(fake)
+    age(daemon, first["write_id"], 61)
+
+    again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-landed")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == made and again["write_id"] == first["write_id"]
+    assert again["input_differed"] is True
+    assert again["page"]["Name"] == "Draft one"
+    assert len(fake.posts()) == 1 and created_ids(fake) == [made]
+    (w,) = daemon.writes()
+    assert (w["state"], w["reason"], w["target_id"]) == ("done", "input_differed", made)
+
+
+def test_another_request_for_a_row_that_learnt_its_page_takes_it_without_a_look(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    first = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-id")
+    (made,) = created_ids(fake)
+    with daemon.conn:  # as if the daemon died after learning the id
+        daemon.conn.execute("UPDATE writes SET state = 'pending', target_id = ?", (made,))
+    age(daemon, first["write_id"], 61)
+    daemon.mark = len(fake.requests)
+
+    again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-id")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == made and again["input_differed"] is True
+    assert not [p for m, p in daemon.since_mark() if p.endswith("/query")]
+    assert len(fake.posts()) == 1
+
+
+def test_another_request_whose_earlier_request_is_refused_now_names_that_write(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Draft one", "Amount": 3},
+                   idempotency_key="k-gone")
+    with daemon.conn:  # the property the first request wrote is gone from the schema
+        row = daemon.conn.execute("SELECT schema_json FROM data_sources WHERE id = ?",
+                                  (DS_MAIN,)).fetchone()
+        held = json.loads(row[0])
+        del held["properties"]["Amount"]
+        daemon.conn.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?",
+                            (json.dumps(held), DS_MAIN))
+    age(daemon, first["write_id"], 61)
+
+    again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-gone")
+
+    assert again["ok"] is False, again
+    assert f"write {first['write_id']}, which holds this idempotency_key" in again["error"]
+    assert len(fake.posts()) == 1
+
+
+def test_a_post_notion_refused_leaves_the_key_to_another_request(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A 400 is known not to have landed: its row is failed and holds no key."""
+    fake.fail("^/v1/pages$", 400, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-400")
+    assert first["code"] == "notion_error", first
+
+    again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-400")
+
+    assert again["ok"] is True and again["created"] is True, again
+    assert again["page"]["Name"] == "Draft two"
+    rows = {r["id"]: r for r in daemon.writes()}
+    assert (rows[first["write_id"]]["state"], rows[first["write_id"]]["idempotency_key"]) == (
+        "failed", None)
+    assert rows[again["write_id"]]["idempotency_key"] == "k-400"
+
+
+def test_another_request_soon_after_a_lost_post_waits_for_the_listing(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-wait")
+    daemon.mark = len(fake.requests)
+
+    soon = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-wait")
+
+    assert soon["code"] == "outcome_unknown" and "retry not before" in soon["error"], soon
+    assert soon["write_id"] == first["write_id"]
+    assert daemon.since_mark() == [] and len(fake.posts()) == 1
+    (w,) = daemon.writes()
+    assert (w["state"], w["idempotency_key"]) == ("unknown", "k-wait")
+
+
+def test_another_request_for_a_row_that_holds_no_request_is_a_mismatch(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A row journaled before the request was kept cannot be looked for as it asked."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-old")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = NULL WHERE id = ?",
+                            (first["write_id"],))
+    age(daemon, first["write_id"], 61)
+
+    again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-old")
+
+    assert again["code"] == "idempotency_mismatch", again
+    assert len(fake.posts()) == 1
+
+
+# The look after a lost POST is by creator: pages of the
+# data source the integration's bot made since the row, that no other row made.
+# Values are not compared: a person may edit the page before the retry.
+
+
+def test_a_landed_page_a_person_edited_is_still_the_one_made(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A landed, its answer lost; a person edits its title;
+    an hour later the retry with text B takes A's page and makes none."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    first = create(daemon, properties={"Name": "A"}, idempotency_key="k-edit")
+    assert first["code"] == "outcome_unknown", first
+    (made,) = created_ids(fake)
+    title = fake.page(made)["properties"]["Name"]["title"][0]
+    title["plain_text"] = title["text"]["content"] = "A edited"
+    age(daemon, first["write_id"], 3600)
+
+    again = create(daemon, properties={"Name": "B"}, idempotency_key="k-edit")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == made and again["input_differed"] is True
+    assert again["page"]["Name"] == "A edited"
+    assert created_ids(fake) == [made] and len(fake.posts()) == 1
+
+
+def test_the_same_request_takes_its_page_a_person_edited(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    first = create(daemon, properties={"Name": "A"}, idempotency_key="k-edit2")
+    (made,) = created_ids(fake)
+    title = fake.page(made)["properties"]["Name"]["title"][0]
+    title["plain_text"] = title["text"]["content"] = "A edited"
+    age(daemon, first["write_id"], 3600)
+
+    again = create(daemon, properties={"Name": "A"}, idempotency_key="k-edit2")
+
+    assert again["ok"] is True and again["created"] is False and again["id"] == made, again
+    assert "input_differed" not in again
+    assert len(fake.posts()) == 1
+
+
+def _a_landed_b_did_not(daemon: Daemon, fake: FakeNotion, key_a: str | None) -> tuple[dict, dict]:
+    """A lands, its answer lost; B does not land, its answer
+    lost too; neither could look then. An hour passes."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=6)
+    a = create(daemon, properties={"Name": "A"},
+               **({"idempotency_key": key_a} if key_a else {}))
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    b = create(daemon, properties={"Name": "B"}, idempotency_key="kb")
+    assert a["code"] == b["code"] == "outcome_unknown", (a, b)
+    assert len(created_ids(fake)) == 1
+    age(daemon, a["write_id"], 3600)
+    age(daemon, b["write_id"], 3600)
+    age_page(fake, created_ids(fake)[0], 3600)
+    return a, b
+
+
+def test_a_retry_while_another_write_is_without_an_outcome_is_ambiguous(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The page the bot made may be the other open write's: neither takes it."""
+    a, b = _a_landed_b_did_not(daemon, fake, "ka")
+    (made,) = created_ids(fake)
+
+    b_again = create(daemon, properties={"Name": "B"}, idempotency_key="kb")
+    assert b_again["code"] == "ambiguous_retry", b_again
+    assert made in b_again["error"]
+    assert f"another write {a['write_id']} left without an outcome may have made it" in (
+        b_again["error"]), b_again
+    assert "more than one page" not in b_again["error"]
+
+    a_again = create(daemon, properties={"Name": "A"}, idempotency_key="ka")
+    assert a_again["code"] == "ambiguous_retry", a_again
+    assert f"another write {b['write_id']} left without an outcome may have made it" in (
+        a_again["error"]), a_again
+    assert created_ids(fake) == [made]
+    assert not daemon.conn.execute(
+        "SELECT 1 FROM writes WHERE target_id = ?", (made,)).fetchone()
+
+
+def test_a_retry_while_a_write_without_a_key_is_without_an_outcome_is_ambiguous(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _a_landed_b_did_not(daemon, fake, None)
+    (made,) = created_ids(fake)
+
+    b_again = create(daemon, properties={"Name": "B"}, idempotency_key="kb")
+
+    assert b_again["code"] == "ambiguous_retry", b_again
+    assert created_ids(fake) == [made]
+    assert not daemon.conn.execute(
+        "SELECT 1 FROM writes WHERE target_id = ?", (made,)).fetchone()
+
+
+def test_an_open_write_older_than_the_page_found_leaves_it_to_its_own(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A write without an outcome whose window began after the page was made cannot
+    have made it: the one row it may be is the one looking."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    a = create(daemon, properties={"Name": "A"}, idempotency_key="ka")
+    (made,) = created_ids(fake)
+    age(daemon, a["write_id"], 3600)
+    fake.page(made)["created_time"] = db.stamp(datetime.now(timezone.utc) - timedelta(hours=1))
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    later = create(daemon, properties={"Name": "B"}, idempotency_key="kb")
+    assert later["code"] == "outcome_unknown", later
+
+    again = create(daemon, properties={"Name": "A"}, idempotency_key="ka")
+
+    assert again["ok"] is True and again["id"] == made, again
+
+
+def _lands_with_its_answer_lost(daemon: Daemon, fake: FakeNotion, key: str) -> tuple[dict, str]:
+    """A keyed create that lands, its answer and the look after it lost; then an hour
+    goes by (the row and the page both), so its retry may look."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    landed = create(daemon, properties={"Name": "Today"}, idempotency_key=key)
+    assert landed["code"] == "outcome_unknown", landed
+    made = created_ids(fake)[-1]
+    age(daemon, landed["write_id"], 3600)
+    age_page(fake, made, 3600)
+    return landed, made
+
+
+def test_a_page_made_a_minute_after_another_write_lost_its_answer_may_be_that_writes(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The upper bound keeps `LOOK_BACK` after `finished_at`: Notion's clock and ours
+    differ, so a page stamped a minute after B lost its answer may be B's."""
+    a, b = _a_landed_b_did_not(daemon, fake, "ka")
+    (made,) = created_ids(fake)
+    lost = daemon.conn.execute(
+        "SELECT finished_at FROM writes WHERE id = ?", (b["write_id"],)).fetchone()[0]
+    fake.page(made)["created_time"] = db.stamp(
+        datetime.fromisoformat(lost) + timedelta(seconds=60))
+
+    again = create(daemon, properties={"Name": "A"}, idempotency_key="ka")
+
+    assert again["code"] == "ambiguous_retry", again
+    assert f"another write {b['write_id']} left without an outcome" in again["error"]
+
+
+def test_a_write_left_without_an_outcome_long_before_the_page_was_made_leaves_it_to_its_own(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A row could have made a page only until its POST was lost (finished_at, less
+    nothing, plus `LOOK_BACK`): one lost two days ago, never landed, is not a
+    candidate for a page made today."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    old = create(daemon, properties={"Name": "Old"})
+    assert old["code"] == "outcome_unknown", old
+    age(daemon, old["write_id"], 2 * 86400)
+    _landed, made = _lands_with_its_answer_lost(daemon, fake, "k-today")
+
+    again = create(daemon, properties={"Name": "Today"}, idempotency_key="k-today")
+
+    assert again["ok"] is True and again["id"] == made, again
+
+
+def test_a_create_that_failed_does_not_make_a_retry_ambiguous(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A row with an outcome made nothing (a mutant with the state filter dropped)."""
+    fake.fail("^/v1/pages$", 400, times=1, method="POST")
+    failed = create(daemon, properties={"Name": "Bad"})
+    assert failed["ok"] is False and failed["code"] != "outcome_unknown", failed
+    _landed, made = _lands_with_its_answer_lost(daemon, fake, "k-after-failed")
+    age(daemon, failed["write_id"], 3600)
+
+    again = create(daemon, properties={"Name": "Today"}, idempotency_key="k-after-failed")
+
+    assert again["ok"] is True and again["id"] == made, again
+
+
+def test_a_write_without_an_outcome_in_another_collection_does_not_make_a_retry_ambiguous(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A page of this collection is not another collection's (a mutant without the
+    collection filter)."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    elsewhere = create(daemon, profile="bystander", parent={"collection": "other_db"},
+                       properties={"Name": "Elsewhere"})
+    assert elsewhere["code"] == "outcome_unknown", elsewhere
+    _landed, made = _lands_with_its_answer_lost(daemon, fake, "k-here")
+    age(daemon, elsewhere["write_id"], 3600)
+
+    again = create(daemon, properties={"Name": "Today"}, idempotency_key="k-here")
+
+    assert again["ok"] is True and again["id"] == made, again
+
+
+def test_users_me_that_fails_leaves_the_outcome_unknown(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Without the bot's id the look cannot tell whose a page is (a mutant without
+    the creator filter)."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail("^/v1/users/me$", 503, times=3)
+
+    answer = create(daemon, properties={"Name": "A"}, idempotency_key="k-me")
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert "/users/me" in answer["error"] or "NotionUnavailable" in answer["error"]
+    assert len(created_ids(fake)) == 1 and len(fake.posts()) == 1
+
+
+def test_a_page_a_person_made_in_the_window_is_not_taken(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Same"}, idempotency_key="k-person")
+    by_person = "00000000-0000-4000-8000-000000000076"
+    fake.put_page(DS_MAIN, {
+        "id": by_person, "last_edited_time": db.utc_now(),
+        "properties": {"Name": {"id": "enam", "type": "title", "title": [{
+            "type": "text", "text": {"content": "Same", "link": None}, "plain_text": "Same",
+            "annotations": {}, "href": None}]}},
+    })
+    age(daemon, first["write_id"], 61)
+
+    again = create(daemon, properties={"Name": "Same"}, idempotency_key="k-person")
+
+    assert again["ok"] is True and again["created"] is True, again
+    assert again["id"] != by_person and len(fake.posts()) == 2
+
+
+def test_two_rows_left_unknown_in_one_window_are_ambiguous(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=2, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=6)
+    one = create(daemon, properties={"Name": "One"}, idempotency_key="k-one")
+    two = create(daemon, properties={"Name": "Two"}, idempotency_key="k-two")
+    assert one["code"] == two["code"] == "outcome_unknown", (one, two)
+    made = created_ids(fake)
+    assert len(made) == 2
+
+    again = create(daemon, properties={"Name": "One"}, idempotency_key="k-one")
+
+    assert again["code"] == "ambiguous_retry", again
+    assert all(pid in again["error"] for pid in made)
+    assert len(fake.posts()) == 2
+
+
+def test_the_bot_is_asked_once(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.fail("^/v1/pages$", 503, times=2, method="POST")
+    create(daemon, properties={"Name": "x"}, idempotency_key="k-b1")
+    create(daemon, properties={"Name": "y"}, idempotency_key="k-b2")
+    assert fake.users_me == 1
+
+
+def test_a_lost_answer_to_a_post_that_landed_finds_the_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+
+    answer = create(daemon, properties={"Name": "Once", "Amount": 3}, idempotency_key="k3")
+
+    assert answer["ok"] is True and answer["created"] is True, answer
+    assert len(fake.posts()) == 1
+    (new,) = created_ids(fake)
+    assert answer["id"] == new and stored(daemon, new) is not None
+    # The look is a query of the collection by creation time, from the row's
+    # own time less two minutes.
+    (query,) = [b for m, p, b, _h in fake.requests if p == f"/v1/data_sources/{DS_MAIN}/query"
+                and m == "POST" and "created_time" in json.dumps(b)]
+    (w,) = daemon.writes()
+    since = datetime.fromisoformat(w["created_at"]) - timedelta(minutes=2)
+    assert query["filter"] == {
+        "timestamp": "created_time", "created_time": {"on_or_after": db.stamp(since)},
+    }
+    assert w["state"] == "done" and w["target_id"] == new
+
+
+def test_a_lost_answer_to_a_post_that_did_not_land_is_unknown_and_never_sent_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    answer = create(daemon, properties={"Name": "Twice?"}, idempotency_key="k4")
+
+    assert answer["ok"] is False and answer["code"] == "outcome_unknown", answer
+    assert str(answer["write_id"]) in answer["error"]
+    assert len(fake.posts()) == 1 and created_ids(fake) == []
+    (w,) = daemon.writes()
+    assert w["state"] == "unknown" and w["idempotency_key"] == "k4"
+
+    # The caller's retry with the key, once Notion has had time to list a fresh
+    # page, looks again, finds nothing, and posts.
+    age(daemon, w["id"], 61)
+    again = create(daemon, properties={"Name": "Twice?"}, idempotency_key="k4")
+    assert again["ok"] is True and again["created"] is True, again
+    assert len(fake.posts()) == 2 and len(created_ids(fake)) == 1
+    (w,) = daemon.writes()
+    assert w["state"] == "done" and w["target_id"] == again["id"]
+    assert w["id"] == again["write_id"]
+
+
+def test_a_lost_answer_and_a_failed_look_then_a_retry_takes_the_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+
+    answer = create(daemon, properties={"Name": "Lost"}, idempotency_key="k5")
+
+    assert answer["code"] == "outcome_unknown", answer
+    (new,) = created_ids(fake)
+
+    again = create(daemon, properties={"Name": "Lost"}, idempotency_key="k5")
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == new and len(fake.posts()) == 1
+    assert stored(daemon, new) is not None
+    assert daemon.writes()[0]["state"] == "done"
+
+
+def test_a_daemon_that_died_after_the_post_is_followed_by_the_look(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = create(daemon, properties={"Name": "Crash"}, idempotency_key="k6")
+    # As if the process died between the POST and anything after it.
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'pending', target_id = NULL, finished_at = NULL, "
+            "after_json = NULL, version_after = NULL"
+        )
+        daemon.conn.execute("DELETE FROM pages WHERE id = ?", (first["id"],))
+    daemon.mark = len(fake.requests)
+
+    again = create(daemon, properties={"Name": "Crash"}, idempotency_key="k6")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == first["id"] and len(fake.posts()) == 1
+    assert stored(daemon, first["id"]) is not None
+    (w,) = daemon.writes()
+    assert w["state"] == "done" and w["target_id"] == first["id"]
+
+
+def test_a_daemon_that_died_after_learning_the_id_takes_that_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = create(daemon, properties={"Name": "Known"}, idempotency_key="k7")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'pending', finished_at = NULL")
+    daemon.mark = len(fake.requests)
+
+    again = create(daemon, properties={"Name": "Known"}, idempotency_key="k7")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == first["id"] and len(fake.posts()) == 1
+    # The id is known: no look through the collection.
+    assert not [p for m, p in daemon.since_mark() if p.endswith("/query")]
+    assert daemon.writes()[0]["state"] == "done"
+
+
+def test_more_than_one_candidate_is_ambiguous_and_nothing_is_made(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = create(daemon, properties={"Name": "Twin"}, idempotency_key="k8")
+    # A twin the integration's bot made, not through Trove: no row of the journal
+    # names it.
+    other = {"id": "00000000-0000-4000-8000-000000000078"}
+    fake.put_page(DS_MAIN, {
+        **other, "last_edited_time": db.utc_now(),
+        "created_by": {"object": "user", "id": BOT_ID},
+        "properties": {"Name": {"id": "enam", "type": "title", "title": [{
+            "type": "text", "text": {"content": "Twin", "link": None}, "plain_text": "Twin",
+            "annotations": {}, "href": None}]}},
+    })
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'pending', target_id = NULL WHERE id = ?",
+            (first["write_id"],),
+        )
+
+    answer = create(daemon, properties={"Name": "Twin"}, idempotency_key="k8")
+
+    assert answer["ok"] is False and answer["code"] == "ambiguous_retry", answer
+    assert first["id"] in answer["error"] and other["id"] in answer["error"]
+    assert len(fake.posts()) == 1
+    w = daemon.writes()[0]
+    assert w["state"] == "unknown" and w["reason"] == "ambiguous_retry"
+    assert w["idempotency_key"] == "k8"
+
+
+def test_a_retry_soon_after_a_lost_post_waits_for_the_listing(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A page just made may not be listed yet: a retry within 60 s of the
+    lost POST that finds nothing posts nothing and says when to come back; the
+    wait counts from the lost POST, not from the last retry."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Soon"}, idempotency_key="k-soon")
+    assert first["code"] == "outcome_unknown", first
+    lost_at = daemon.writes()[0]["finished_at"]
+
+    soon = create(daemon, properties={"Name": "Soon"}, idempotency_key="k-soon")
+
+    assert soon["ok"] is False and soon["code"] == "outcome_unknown", soon
+    assert soon["write_id"] == first["write_id"]
+    assert "retry not before" in soon["error"], soon
+    assert len(fake.posts()) == 1
+    (w,) = daemon.writes()
+    assert w["state"] == "unknown" and w["finished_at"] == lost_at
+
+    # 59 s after the lost POST: still too soon, one second left.
+    age(daemon, w["id"], 59)
+    edge = create(daemon, properties={"Name": "Soon"}, idempotency_key="k-soon")
+    assert edge["code"] == "outcome_unknown" and "retry not before 1 s" in edge["error"], edge
+    assert len(fake.posts()) == 1
+
+    # Past 60 s: the look finds nothing, and the page is made.
+    age(daemon, w["id"], 2)
+    late = create(daemon, properties={"Name": "Soon"}, idempotency_key="k-soon")
+    assert late["ok"] is True and late["created"] is True, late
+    assert len(fake.posts()) == 2 and len(created_ids(fake)) == 1
+
+
+def test_a_retry_finds_a_page_whose_relation_comes_cut(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A relation of 25 or more comes cut in a query: the look reads it whole
+    before it compares, or the page it made would be made again."""
+    fake.cut_long_lists()
+    many = [page_id(100 + i) for i in range(30)]
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+
+    answer = create(daemon, properties={"Name": "Crowd", "Owner": many},
+                    idempotency_key="k-cut")
+    assert answer["code"] == "outcome_unknown", answer
+    (new,) = created_ids(fake)
+    age(daemon, answer["write_id"], 61)
+
+    again = create(daemon, properties={"Name": "Crowd", "Owner": many},
+                   idempotency_key="k-cut")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == new
+    assert len(fake.posts()) == 1 and created_ids(fake) == [new]
+    assert sorted(again["diff"]["Owner"][1]) == sorted(many)
+
+
+def test_a_page_another_write_made_is_no_candidate(daemon: Daemon, fake: FakeNotion) -> None:
+    """The look takes no page the journal holds as another write's target: that
+    page is someone else's, and taking it would let a revert trash it."""
+    a = create(daemon, "keeper", properties={"Name": "Same"}, idempotency_key="ka")
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    b = create(daemon, "keeper", properties={"Name": "Same"}, idempotency_key="kb")
+
+    assert b["ok"] is False and b["code"] == "outcome_unknown", b
+    assert a["id"] not in b["error"]
+    _wa, wb = daemon.writes()
+    assert wb["state"] == "unknown" and wb["target_id"] is None
+
+    reverted = daemon.call(op="revert", profile="keeper", write_id=b["write_id"])
+    assert reverted["ok"] is False, reverted
+    assert fake.patches() == [] and fake.page(a["id"])["in_trash"] is False
+
+    # Its retry, in time, makes a page of its own.
+    age(daemon, wb["id"], 61)
+    again = create(daemon, "keeper", properties={"Name": "Same"}, idempotency_key="kb")
+    assert again["ok"] is True and again["created"] is True, again
+    assert again["id"] != a["id"] and len(fake.posts()) == 3
+
+
+def test_a_page_another_write_only_updated_is_still_a_candidate(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Only a page made through Trove is someone else's for sure: a fresh page the
+    bot made that Trove later updated may be the one the lost POST made."""
+    fresh = "00000000-0000-4000-8000-000000000079"
+    fake.put_page(DS_MAIN, {
+        "id": fresh, "last_edited_time": db.utc_now(),
+        "created_by": {"object": "user", "id": BOT_ID},
+        "properties": {"Name": {"id": "enam", "type": "title", "title": []}},
+    })
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, NOW)
+    updated = daemon.call(profile="editor", page_id=fresh,
+                          expected_version=daemon.version(fresh),
+                          properties={"Name": "Updated"})
+    assert updated["ok"] is True, updated
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    answer = create(daemon, properties={"Name": "Updated"}, idempotency_key="k-upd")
+
+    assert answer["ok"] is True and answer["id"] == fresh, answer
+    assert answer["created"] is True and len(fake.posts()) == 1
+
+
+def test_a_page_made_before_the_window_is_no_candidate(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A page of the bot made long before the row is another write's."""
+    fake.put_page(DS_MAIN, {
+        "id": "00000000-0000-4000-8000-000000000077",
+        "created_by": {"object": "user", "id": BOT_ID},
+        "created_time": "2026-01-01T00:00:00.000Z",
+        "last_edited_time": "2026-01-01T00:00:00.000Z",
+        "properties": {"Name": {"id": "enam", "type": "title", "title": [{
+            "type": "text", "text": {"content": "Old", "link": None}, "plain_text": "Old",
+            "annotations": {}, "href": None}]}},
+    })
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+
+    answer = create(daemon, properties={"Name": "Old"}, idempotency_key="k9")
+
+    assert answer["ok"] is True and answer["id"] in created_ids(fake), answer
+
+
+def test_a_lost_answer_without_a_key_is_looked_for_too(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.fail("^/v1/pages$", 502, times=1, method="POST", applied=True)
+    answer = create(daemon, properties={"Name": "Keyless"})
+    assert answer["ok"] is True and answer["created"] is True, answer
+    assert len(fake.posts()) == 1
+
+
+# -- 3. body: the markdown subset -----------------------------------------
+
+
+def test_a_body_of_paragraphs_goes_in_the_same_post(daemon: Daemon, fake: FakeNotion) -> None:
+    long = "x" * 4500
+    answer = create(daemon, properties={"Name": "With body"},
+                    body=f"First line\nsame paragraph.\n\n\n{long}\n")
+
+    assert answer["ok"] is True, answer
+    (body,) = fake.posts()
+    first, second = body["children"]
+    assert first == {"object": "block", "type": "paragraph", "paragraph": {"rich_text": [
+        {"type": "text", "text": {"content": "First line\nsame paragraph."}}]}}
+    assert [len(t["text"]["content"]) for t in second["paragraph"]["rich_text"]] == [
+        2000, 2000, 500]
+    after = json.loads(daemon.writes()[0]["after_json"])
+    assert after["body"] == len(f"First line\nsame paragraph.\n\n\n{long}\n")
+
+
+def test_the_markdown_subset_goes_in_the_same_post_and_reads_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The body is the converter read_body uses: what read_body gives of the
+    page made is the markdown sent, the subset whole."""
+    markdown = (
+        "# Heading\n\nSome **bold**, *slanted*, ~~gone~~, `code` and "
+        "[a link](https://example.com/)\n\n- item\n\n  - [x] done\n\n1. first\n\n"
+        "> quote\n\n```python\nx = 1\n```\n\n---\n\n<empty-block/>\n"
+    )
+    answer = create(daemon, properties={"Name": "Rich"}, body=markdown)
+
+    assert answer["ok"] is True, answer
+    (post,) = fake.posts()
+    assert [b["type"] for b in post["children"]] == [
+        "heading_1", "paragraph", "bulleted_list_item", "numbered_list_item", "quote", "code",
+        "divider", "paragraph"]
+    assert post["children"][2]["bulleted_list_item"]["children"][0]["type"] == "to_do"
+    read = daemon.call(op="read_body", page_id=answer["page"]["id"])
+    assert (read["markdown"], read["lossless"]) == (markdown, True)
+
+
+@pytest.mark.parametrize(("markdown", "says"), [
+    ("Text\n\n##### Deep", "level 5"),
+    ("An ![image](a.png)", "image"),
+    ("Some <b>html</b>", "inline HTML"),
+    ("- a\n\n  - b\n\n    - c\n\n      - d", "nested deeper than 2"),
+    ("\n\n".join(f"p{n}" for n in range(101)), "101 blocks side by side"),
+])
+def test_what_the_subset_or_one_request_cannot_carry_is_refused(
+    daemon: Daemon, fake: FakeNotion, markdown: str, says: str
+) -> None:
+    answer = create(daemon, properties={"Name": "No"}, body=markdown)
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert says in answer["error"]
+    assert fake.posts() == []
+
+
+def test_plain_signs_and_escaped_markup_are_text(daemon: Daemon, fake: FakeNotion) -> None:
+    markdown = ("5 * 3 = 15, snake_case_name, a - b, 100%\n"
+                "\\*not slanted\\*, \\# not a heading, \\`tick\\`, a\\\\b")
+    answer = create(daemon, properties={"Name": "Signs"}, body=markdown)
+    assert answer["ok"] is True, answer
+    ((block,),) = [b["children"] for b in fake.posts()]
+    assert block["paragraph"]["rich_text"][0]["text"]["content"] == (
+        "5 * 3 = 15, snake_case_name, a - b, 100%\n"
+        "*not slanted*, # not a heading, `tick`, a\\b"
+    )
+
+
+def test_an_escaped_block_sign_starts_a_paragraph(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = create(daemon, properties={"Name": "Esc"}, body="\\# one\n\n\\- two")
+    assert answer["ok"] is True, answer
+    texts = [b["paragraph"]["rich_text"][0]["text"]["content"]
+             for b in fake.posts()[0]["children"]]
+    assert texts == ["# one", "- two"]
+
+
+def test_more_than_100_paragraphs_is_refused(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = create(daemon, properties={"Name": "No"},
+                    body="\n\n".join(f"p{i}" for i in range(101)))
+    assert answer["code"] == "invalid_value" and "100" in answer["error"], answer
+    ok = create(daemon, properties={"Name": "Yes"},
+                body="\n\n".join(f"p{i}" for i in range(100)))
+    assert ok["ok"] is True, ok
+
+
+def test_a_body_read_body_could_not_read_back_is_refused_before_the_post(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    # One request carries it, but read_body would take the page, its top level
+    # and one request per item with children: 1 + 1 + 99 past its 100.
+    def items(n: int) -> str:
+        return "\n\n".join(f"- i{k}\n\n  - c{k}" for k in range(n))
+
+    answer = create(daemon, properties={"Name": "No"}, body=items(99))
+    assert answer["code"] == "body_too_large", answer
+    assert "101 requests" in answer["error"] and "read_body" in answer["error"]
+    assert fake.posts() == []
+    ok = create(daemon, properties={"Name": "Yes"}, body=items(98))
+    assert ok["ok"] is True, ok
+    assert daemon.call(op="read_body", page_id=ok["page"]["id"])["ok"] is True
+
+
+def test_a_request_past_500_kb_is_refused(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = create(daemon, properties={"Name": "No"},
+                    body="\n\n".join("y" * 6000 for _ in range(90)))
+    assert answer["code"] == "invalid_value" and "500" in answer["error"], answer
+    assert fake.posts() == []
+
+
+def test_a_paragraph_past_100_text_objects_is_refused(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = create(daemon, properties={"Name": "No"}, body="z" * 200_001)
+    assert answer["code"] == "invalid_value", answer
+    assert fake.posts() == []
+
+
+# -- 4. revert: to the trash ---------------------------------------------------------
+
+
+def test_revert_of_a_create_moves_the_page_to_the_trash(daemon: Daemon, fake: FakeNotion) -> None:
+    made = create(daemon, "keeper", properties={"Name": "Short-lived"})
+
+    answer = daemon.call(op="revert", profile="keeper", write_id=made["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.patches() == [(f"/v1/pages/{made['id']}", {"in_trash": True})]
+    assert stored(daemon, made["id"])["gone_at"] is not None  # type: ignore[index]
+    rows = daemon.writes()
+    assert [(r["op"], r["state"]) for r in rows] == [("create_page", "done"), ("revert", "done")]
+    assert rows[0]["reverted_by"] == rows[1]["id"]
+    # The revert of that revert brings the page back.
+    back = daemon.call(op="revert", profile="keeper", write_id=answer["write_id"])
+    assert back["ok"] is True and fake.page(made["id"])["in_trash"] is False, back
+
+
+def test_revert_of_a_create_not_yet_in_trove_says_to_wait_for_a_pass(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The write-through of a made page failed (db_fresh: false): the revert has no
+    row to go by until a pass of the sync brings the page in."""
+    made = create(daemon, "keeper", properties={"Name": "Unsynced"})
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM pages WHERE id = ?", (made["id"],))
+
+    answer = daemon.call(op="revert", profile="keeper", write_id=made["write_id"])
+
+    assert answer["ok"] is False and answer["code"] == "unknown_collection", answer
+    assert "the page is not in Trove yet; retry after the next sync pass" in answer["error"]
+    assert fake.patches() == []
+
+
+def test_revert_of_a_create_needs_the_delete_level(daemon: Daemon, fake: FakeNotion) -> None:
+    made = create(daemon, properties={"Name": "Stays"})
+    answer = daemon.call(op="revert", profile="editor", write_id=made["write_id"])
+    assert answer["code"] == "forbidden" and "delete" in answer["error"], answer
+    assert fake.patches() == []
+
+
+def test_the_same_key_after_a_revert_returns_the_page_in_the_trash(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    made = create(daemon, "keeper", properties={"Name": "Gone"}, idempotency_key="k10")
+    daemon.call(op="revert", profile="keeper", write_id=made["write_id"])
+
+    again = create(daemon, "keeper", properties={"Name": "Gone"}, idempotency_key="k10")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == made["id"] and again["page"]["archived"] is True
+    assert len(fake.posts()) == 1
+
+
+# -- the client: POST is never sent twice on its own ------------------------------
+
+
+@pytest.mark.parametrize("status", [500, 503, 529])
+def test_post_of_a_page_is_not_retried_on_5xx(fake: FakeNotion, status: int) -> None:  # noqa: F811
+    fake.fail("^/v1/pages$", status, times=3, method="POST")
+    client = NotionClient("synthetic-token-0000", version="2026-03-11",
+                          base_url=fake.base_url, sleep=lambda s: None, rps=1000)
+    with pytest.raises(WriteUncertain):
+        client.create_page({"parent": {"data_source_id": DS_OTHER}, "properties": {}})
+    assert len(fake.posts()) == 1
+
+
+
+# -- further cases --------------------------------------------------------------
+
+
+def test_a_row_newer_than_the_answer_to_a_trash_is_not_marked_gone(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A pass that read the page after the trash's answer came — the page back in
+    use — wrote a row the older answer must not mark gone."""
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE pages SET fetched_at = '2999-01-01T00:00:00.000Z' WHERE id = ?", (P1,)
+        )
+
+    answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1)
+
+    assert answer["ok"] is True, answer
+    assert stored(daemon, P1)["gone_at"] is None  # type: ignore[index]
+
+
+def test_text_is_cut_by_the_strictest_count_of_a_character(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """2000 characters of a text object, counted in UTF-16 units — the strictest
+    count: an emoji outside the basic plane is two of them, one code point."""
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Notes": "😀" * 1500})
+    assert answer["ok"] is True, answer
+    ((_path, body),) = fake.patches()
+    chunks = [t["text"]["content"] for t in body["properties"]["enot"]["rich_text"]]
+    assert [len(c.encode("utf-16-le")) // 2 for c in chunks] == [2000, 1000]
+    assert "".join(chunks) == "😀" * 1500
+
+
+def test_text_that_needs_more_than_100_objects_is_refused(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Notes": "a" * 199_999 + "😀"})
+    assert answer["code"] == "invalid_value" and "Notes" in answer["error"], answer
+    assert fake.patches() == []
+
+
+# -- template ------------------------------------------------------
+
+
+def test_a_default_template_goes_in_the_post_and_the_answer_says_notion_fills_the_body(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = create(daemon, properties={"Name": "From the default"}, template="default")
+
+    assert answer["ok"] is True and answer["created"] is True, answer
+    (body,) = fake.posts()
+    assert body["template"] == {"type": "default"}
+    assert "children" not in body
+    # Notion applies the template after it answers; the body is empty in the answer.
+    assert answer["template"] == {"type": "default", "body": "filled by Notion after this answer"}
+
+
+def test_a_template_by_id_is_sent_hyphenated(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = create(daemon, properties={"Name": "From one"}, template=P2.replace("-", "").upper())
+
+    assert answer["ok"] is True, answer
+    (body,) = fake.posts()
+    assert body["template"] == {"type": "template_id", "template_id": P2}
+    assert answer["template"]["type"] == "template_id"
+    assert answer["template"]["template_id"] == P2
+
+
+def test_a_dry_run_shows_the_template_it_would_send(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = create(daemon, properties={"Name": "Draft"}, template="default", dry_run=True)
+
+    assert answer["notion_request"]["body"]["template"] == {"type": "default"}
+    assert fake.posts() == []
+
+
+def test_a_template_with_a_body_is_refused_before_notion(daemon: Daemon, fake: FakeNotion) -> None:
+    """Notion refuses content with a template — the template provides it."""
+    answer = create(daemon, properties={"Name": "Both"}, template="default", body="One.")
+
+    assert answer["code"] == "invalid_value" and "body" in answer["error"], answer
+    assert "takes no template" not in answer["error"]
+    assert fake.posts() == []
+
+
+def test_a_template_under_a_page_is_refused(daemon: Daemon, fake: FakeNotion) -> None:
+    """A template is one of a data source's: a page under a page takes none."""
+    daemon.profiles_path.write_text(PROFILES_3 + '\n[profiles.pager]\nwrite = ["*"]\n')
+    answer = create(daemon, profile="pager", parent={"page_id": P1},
+                    properties={"title": "Under"}, template="default")
+
+    assert answer["code"] == "invalid_value" and "collection" in answer["error"], answer
+    assert "takes no template" not in answer["error"]
+    assert fake.posts() == []
+
+
+@pytest.mark.parametrize("template", [5, "", "nope", {"type": "default"}, "1234"])
+def test_a_template_is_default_or_a_page_id(
+    daemon: Daemon, fake: FakeNotion, template: object
+) -> None:
+    answer = create(daemon, properties={"Name": "No"}, template=template)
+
+    assert answer["code"] == "invalid_value" and '"default"' in answer["error"], answer
+    assert fake.posts() == []
+
+
+def test_a_template_notion_does_not_have_is_its_refusal(daemon: Daemon, fake: FakeNotion) -> None:
+    """An unknown template id is 404 object_not_found; nothing is made."""
+    answer = create(daemon, properties={"Name": "Lost"},
+                    template="0000000000004000a000000000000099")
+
+    assert answer["code"] == "notion_error", answer
+    (w,) = daemon.writes()
+    assert w["state"] == "failed"
+
+
+def test_the_same_key_with_another_template_is_a_mismatch(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = create(daemon, properties={"Name": "Keyed"}, template="default", idempotency_key="t1")
+    assert first["ok"] is True, first
+
+    again = create(daemon, properties={"Name": "Keyed"}, template=P2, idempotency_key="t1")
+
+    assert again["code"] == "idempotency_mismatch", again
+    assert len(fake.posts()) == 1
+
+
+def test_a_request_without_a_template_hashes_as_before_templates(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A request without a template hashes to a fixed key, so a row journalled
+    without one keeps it."""
+    answer = create(daemon, properties={"Name": "Keyed"}, icon="🌱", body="One.",
+                    idempotency_key="old")
+    assert answer["ok"] is True, answer
+
+    (w,) = daemon.writes()
+    assert w["request_hash"] == (
+        "f7945aa8e85b042edd03551ff2fb15cb5a73a604c5c294e24d81ad71e91ccd15")
+
+
+def test_the_same_key_with_the_same_template_returns_the_same_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = create(daemon, properties={"Name": "Keyed"}, template=P2, idempotency_key="t2")
+    again = create(daemon, properties={"Name": "Keyed"}, template=P2.replace("-", ""),
+                   idempotency_key="t2")
+
+    assert first["ok"] is True and first["created"] is True, first
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == first["id"] and again["version"] == first["version"]
+    assert len(fake.posts()) == 1

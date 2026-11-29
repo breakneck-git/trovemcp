@@ -1,0 +1,521 @@
+"""`append_body` through the sync daemon:
+markdown parsed to blocks and appended to a page's body by
+`PATCH /v1/blocks/{id}/children`, against the `body_version` the caller
+read. What it writes is read back with `read_body`: the contract is the body as
+Notion then holds it. Notion is the fake on 127.0.0.1; every id and text is
+invented.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fake_notion import FakeNotion
+from test_body import block, other
+from test_read_body import _put
+from test_write_daemon import (  # noqa: F401 - fixtures
+    P1,
+    Daemon,
+    daemon,
+    fake,
+    short_dir,
+)
+
+from trove.sync import body_read
+
+
+def _read(daemon: Daemon) -> dict:  # noqa: F811
+    answer = daemon.call(op="read_body", page_id=P1)
+    assert answer["ok"] is True, answer
+    return answer
+
+
+def _append(daemon: Daemon, markdown: str, **extra: object) -> dict:  # noqa: F811
+    if "expected_body_version" not in extra:
+        extra["expected_body_version"] = _read(daemon)["body_version"]
+    return daemon.call(op="append_body", profile="editor", page_id=P1, markdown=markdown,
+                       **extra)
+
+
+def _row(daemon: Daemon) -> dict:  # noqa: F811
+    rows = [r for r in daemon.writes() if r["op"] == "append_body"]
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+# -- what is written ----------------------------------------------------------
+
+
+def test_markdown_is_appended_at_the_end_and_read_back(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+    before = _read(daemon)
+
+    answer = _append(daemon, "new\n\n- a\n\n  - b\n\n    - c\n")
+
+    after = _read(daemon)
+    assert after["markdown"] == "old\n\nnew\n\n- a\n\n  - b\n\n    - c\n"
+    assert answer == {"ok": True, "write_id": answer["write_id"], "written": 4,
+                      "body_version": after["body_version"]}
+    assert len(fake.appends()) == 1
+    row = _row(daemon)
+    assert row["state"] == "done" and row["target_id"] == P1
+    assert json.loads(row["after_json"]) == {"written": 4, "of": 4}
+    assert json.loads(row["before_json"]) == "old\n"
+    assert (row["version_before"], row["version_after"]) == (
+        before["body_version"], after["body_version"])
+
+
+def test_start_and_after_a_block(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    first, last = block("paragraph", "first"), block("paragraph", "last")
+    _put(fake, P1, [first, last])
+
+    assert _append(daemon, "top", position="start")["ok"] is True
+    answer = _append(daemon, "middle", position={"after_block": first["id"]})
+
+    assert answer["ok"] is True, answer
+    assert _read(daemon)["markdown"] == "top\n\nfirst\n\nmiddle\n\nlast\n"
+
+
+def test_after_a_block_that_is_not_on_the_top_level_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    inner = block("bulleted_list_item", "inner")
+    _put(fake, P1, [block("bulleted_list_item", "outer", children=[inner])])
+
+    answer = _append(daemon, "x", position={"after_block": inner["id"]})
+
+    assert answer["code"] == "invalid_value" and "top level" in answer["error"], answer
+    assert fake.appends() == []
+
+
+def test_a_long_text_goes_in_requests_in_order(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept last")])
+    markdown = "\n\n".join(f"p{n}" for n in range(250))
+
+    answer = _append(daemon, markdown, position="start")
+
+    assert answer["written"] == 250, answer
+    assert _read(daemon)["markdown"] == markdown + "\n\nkept last\n"
+    sent = fake.appends()
+    assert [len(body["children"]) for _parent, body in sent] == [100, 100, 50]
+    assert sent[0][1]["position"] == {"type": "start"}
+    # Each next request goes after the last block the one before made.
+    first = daemon.client.block_children(P1)
+    ids = [b["id"] for b in first["results"]]
+    ids += [b["id"] for b in daemon.client.block_children(
+        P1, start_cursor=first["next_cursor"])["results"]]
+    assert [body["position"] for _parent, body in sent[1:]] == [
+        {"type": "after_block", "after_block": {"id": ids[99]}},
+        {"type": "after_block", "after_block": {"id": ids[199]}}]
+    assert json.loads(_row(daemon)["after_json"]) == {"written": 250, "of": 250}
+
+
+def test_nesting_deeper_than_one_request_carries_goes_under_the_ids(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    markdown = "- a\n\n  - b\n\n    - c\n\n      - d\n\n        - e\n"
+
+    answer = _append(daemon, markdown)
+
+    assert answer["written"] == 5, answer
+    assert _read(daemon)["markdown"] == markdown
+    (top, rest) = fake.appends()
+    assert top[0] == P1 and rest[1]["children"][0]["bulleted_list_item"]["rich_text"][0][
+        "text"]["content"] == "d"
+    assert "position" not in rest[1]
+
+
+def test_children_left_out_go_under_the_right_sibling(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    markdown = ("- a\n\n  - b1\n\n    - c1\n\n      - d1\n\n  - b2\n\n    - c2\n\n"
+                "      - d2\n")
+
+    assert _append(daemon, markdown)["written"] == 7
+    assert _read(daemon)["markdown"] == markdown
+
+
+def test_more_than_a_hundred_children_go_in_a_second_request(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    markdown = "- list\n\n" + "\n\n".join(f"  - i{n}" for n in range(150)) + "\n"
+
+    answer = _append(daemon, markdown)
+
+    assert answer["written"] == 151, answer
+    assert _read(daemon)["markdown"] == markdown
+    assert [len(body["children"]) for _parent, body in fake.appends()] == [1, 50]
+
+
+def test_children_past_a_hundred_under_several_items_follow_each_one(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    markdown = "\n\n".join(f"- item{k}\n\n" + "\n\n".join(f"  - c{n}" for n in range(120))
+                           for k in range(8)) + "\n"
+
+    answer = _append(daemon, markdown)
+
+    assert answer["written"] == 8 * 121, answer
+    assert _read(daemon)["markdown"] == markdown
+    tails = [(parent, len(body["children"])) for parent, body in fake.appends()[1:]]
+    assert [n for _parent, n in tails] == [20] * 8 and len({p for p, _n in tails}) == 8
+
+
+# -- what is refused -----------------------------------------------------------
+
+
+def test_a_body_changed_since_it_was_read_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    version = _read(daemon)["body_version"]
+    _put(fake, P1, [block("paragraph", "someone wrote")])
+
+    answer = _append(daemon, "mine", expected_body_version=version)
+
+    assert answer["code"] == "version_conflict", answer
+    assert fake.appends() == []
+    assert _row(daemon)["state"] == "failed"
+
+
+def test_more_than_a_thousand_blocks_is_body_too_large(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = _append(daemon, "\n\n".join(f"p{n}" for n in range(1001)))
+
+    assert answer["code"] == "body_too_large" and "1001" in answer["error"], answer
+    assert fake.appends() == []
+
+
+@pytest.mark.parametrize(("extra", "says"), [
+    ({"markdown": "  \n"}, "markdown"),
+    ({"markdown": "![i](https://example.com/i.png)"}, "image"),
+    ({"expected_body_version": None}, "expected_body_version"),
+    ({"position": "middle"}, "position"),
+    ({"position": {"after_block": ""}}, "position"),
+    ({"body": "x"}, "body"),
+])
+def test_what_append_body_does_not_take_is_invalid_value(
+    daemon: Daemon, fake: FakeNotion, extra: dict, says: str  # noqa: F811
+) -> None:
+    request = {"markdown": "x", "expected_body_version": _read(daemon)["body_version"], **extra}
+    request = {k: v for k, v in request.items() if v is not None}
+
+    answer = daemon.call(op="append_body", profile="editor", page_id=P1, **request)
+
+    assert answer["code"] == "invalid_value" and says in answer["error"], answer
+    assert fake.appends() == []
+
+
+def test_a_page_in_the_trash_is_not_written(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    version = _read(daemon)["body_version"]
+    trashed = daemon.call(op="trash_page", profile="wide", page_id=P1)
+    assert trashed["ok"] is True, trashed
+
+    answer = _append(daemon, "x", expected_body_version=version)
+
+    assert answer["code"] == "unknown_collection", answer
+    assert fake.appends() == []
+
+
+def test_a_profile_without_write_on_the_collection_is_forbidden(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = daemon.call(op="append_body", profile="bystander", page_id=P1, markdown="x",
+                         expected_body_version=_read(daemon)["body_version"])
+
+    assert answer["code"] == "forbidden", answer
+    assert fake.appends() == []
+
+
+def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    answer = _append(daemon, "new", dry_run=True)
+
+    assert answer["ok"] is True and answer["dry_run"] is True, answer
+    assert answer["notion_request"]["path"] == f"/v1/blocks/{P1}/children"
+    assert answer["notion_request"]["body"]["position"] == {"type": "end"}
+    assert fake.appends() == []
+    assert _row(daemon)["state"] == "dry_run"
+
+
+def test_the_revert_of_an_append_puts_the_body_back(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+    done = _append(daemon, "new")
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert _read(daemon)["markdown"] == "old\n"
+
+
+# -- a failure in the middle -----------------------------------------------------
+
+
+def test_a_failure_in_the_middle_says_what_was_written(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    version = _read(daemon)["body_version"]
+    fake.fail(f"/v1/blocks/{P1}/children$", 400, 1, method="PATCH", after=1)
+    markdown = "\n\n".join(f"p{n}" for n in range(250))
+
+    answer = _append(daemon, markdown, expected_body_version=version)
+
+    assert answer["code"] == "notion_error", answer
+    assert "100 of 250 blocks were written" in answer["error"]
+    row = _row(daemon)
+    assert row["state"] == "failed"
+    assert json.loads(row["after_json"]) == {"written": 100, "of": 250}
+    assert row["version_after"] == _read(daemon)["body_version"]
+    # The same call again meets the body it changed: no copy of the first hundred.
+    again = _append(daemon, markdown, expected_body_version=version)
+    assert again["code"] == "version_conflict", again
+
+
+def test_a_lost_answer_is_unknown_and_not_sent_again(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.fail(f"/v1/blocks/{P1}/children$", 502, 1, method="PATCH", applied=True)
+
+    answer = _append(daemon, "new")
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert "at least 0 of 1 blocks were written" in answer["error"]
+    assert len(fake.appends()) == 1
+    assert _row(daemon)["state"] == "unknown"
+    assert _read(daemon)["markdown"] == "new\n"
+
+
+def test_a_body_not_read_after_leaves_its_version_unknown(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    version = _read(daemon)["body_version"]
+    # The read before the write goes through, the read after it does not.
+    fake.fail(f"/v1/blocks/{P1}$", 404, 1, method="GET", after=1)
+
+    answer = _append(daemon, "new", expected_body_version=version)
+
+    assert answer["ok"] is True and answer["body_version"] is None, answer
+    assert _row(daemon)["version_after"] == "unknown"
+
+
+# -- create_page, the same converter -------------------------------------------------
+
+
+def test_create_page_carries_two_levels_under_the_top_one(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = daemon.call(op="create_page", profile="editor", parent={"collection": "example_db"},
+                         properties={"Name": "Deep"}, body="- a\n\n  - b\n\n    - c\n")
+
+    assert answer["ok"] is True, answer
+    read = daemon.call(op="read_body", page_id=answer["page"]["id"])
+    assert read["markdown"] == "- a\n\n  - b\n\n    - c\n"
+
+
+def test_an_unchanged_placeholder_page_is_left_alone(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A block outside the subset stays as it is: the append adds beside it."""
+    _put(fake, P1, [other("child_page", {"title": "Sub"})])
+
+    assert _append(daemon, "beside")["ok"] is True
+    assert _read(daemon)["markdown"].endswith("\n\nbeside\n")
+
+
+def test_an_answer_that_lists_fewer_blocks_is_a_failure_that_says_what_was_written(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    version = _read(daemon)["body_version"]
+    real = daemon.client.append_block_children
+
+    def short(block_id: str, body: dict) -> dict:
+        answer = real(block_id, body)
+        return {**answer, "results": answer["results"][:1]}
+
+    monkeypatch.setattr(daemon.client, "append_block_children", short)
+    markdown = "\n\n".join(f"p{n}" for n in range(250))
+
+    answer = _append(daemon, markdown, expected_body_version=version)
+
+    assert answer["code"] == "notion_error", answer
+    assert "listed 1 of 100 new blocks" in answer["error"]
+    assert "100 of 250 blocks were written" in answer["error"]
+    assert len(fake.appends()) == 1
+    row = _row(daemon)
+    assert row["state"] == "failed"
+    assert json.loads(row["after_json"]) == {"written": 100, "of": 250}
+    monkeypatch.undo()
+    assert _append(daemon, markdown, expected_body_version=version)["code"] == "version_conflict"
+
+
+def test_a_written_block_its_parent_does_not_list_leaves_its_children_unwritten(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    version = _read(daemon)["body_version"]
+    real = daemon.client.block_children
+
+    def none_under_blocks(block_id: str, start_cursor: str | None = None) -> dict:
+        answer = real(block_id, start_cursor=start_cursor)
+        return answer if block_id == P1 else {**answer, "results": []}
+
+    monkeypatch.setattr(daemon.client, "block_children", none_under_blocks)
+
+    answer = _append(daemon, "- a\n\n  - b\n\n    - c\n\n      - d\n",
+                     expected_body_version=version)
+
+    assert answer["code"] == "notion_error" and "not listed" in answer["error"], answer
+    assert json.loads(_row(daemon)["after_json"]) == {"written": 3, "of": 4}
+
+
+def test_nothing_after_the_write_leaves_the_row_pending(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    real = daemon.client.append_block_children
+
+    def broken(block_id: str, body: dict) -> dict:
+        real(block_id, body)
+        raise RuntimeError("after the request")
+
+    monkeypatch.setattr(daemon.client, "append_block_children", broken)
+
+    version = _read(daemon)["body_version"]
+    # The daemon answers nothing then, as after any write (writes.py, the same guard).
+    with pytest.raises(ValueError):
+        _append(daemon, "new", expected_body_version=version)
+
+    row = _row(daemon)
+    assert row["state"] == "failed", row
+    assert row["reason"] == "after the write landed: RuntimeError"
+    assert json.loads(row["after_json"]) == {"written": 0, "of": 1}
+
+
+def test_nothing_before_the_write_leaves_the_row_pending(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    version = _read(daemon)["body_version"]
+
+    def broken(*_args: object, **_kwargs: object) -> dict:
+        raise RuntimeError("while reading")
+
+    monkeypatch.setattr(daemon.client, "block_children", broken)
+    with pytest.raises(ValueError):
+        _append(daemon, "new", expected_body_version=version)
+
+    row = _row(daemon)
+    assert (row["state"], row["reason"]) == ("failed", "RuntimeError"), row
+    assert fake.appends() == []
+
+
+# -- a body read_body could not read after -------------------------------------
+
+
+def test_an_append_after_which_the_body_takes_more_requests_to_read_is_refused_first(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    # Read after: the page, its children, the children of each new item: 4 > 3.
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    monkeypatch.setattr(body_read, "GETS_MAX", 3)
+
+    answer = _append(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n", expected_body_version=version)
+
+    assert answer["code"] == "body_too_large" and "read_body" in answer["error"], answer
+    assert fake.appends() == []
+
+
+def test_an_append_after_which_the_body_reads_in_as_many_requests_is_written(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    monkeypatch.setattr(body_read, "GETS_MAX", 3)
+
+    answer = _append(daemon, "- a\n\n  - a1\n- b\n", expected_body_version=version)
+
+    assert answer["ok"] is True, answer
+    assert _read(daemon)["markdown"] == "kept\n\n- a\n\n  - a1\n\n- b\n"
+
+
+def test_an_append_after_which_the_body_holds_more_blocks_than_read_body_reads_is_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept"), block("paragraph", "too")])
+    version = _read(daemon)["body_version"]
+    monkeypatch.setattr(body_read, "BLOCKS_MAX", 3)
+
+    answer = _append(daemon, "x\n\ny\n", expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert fake.appends() == []
+
+
+def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    # Read after: the page and its children in pages of 100 — 101 take two.
+    _put(fake, P1, [])
+    version = _read(daemon)["body_version"]
+    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+
+    answer = _append(daemon, "\n\n".join(f"p{k}" for k in range(101)),
+                     expected_body_version=version)
+    assert answer["code"] == "body_too_large" and "3 requests" in answer["error"], answer
+    assert fake.appends() == []
+
+    answer = _append(daemon, "\n\n".join(f"p{k}" for k in range(100)),
+                     expected_body_version=version)
+    assert answer["ok"] is True, answer
+    assert _read(daemon)["markdown"].count("\n\n") == 99
+
+
+def test_an_append_after_which_the_body_holds_as_many_blocks_as_read_body_reads_is_written(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept"), block("paragraph", "too")])
+    version = _read(daemon)["body_version"]
+    monkeypatch.setattr(body_read, "BLOCKS_MAX", 3)
+
+    answer = _append(daemon, "x\n", expected_body_version=version)
+
+    assert answer["ok"] is True, answer
+    assert _read(daemon)["markdown"] == "kept\n\ntoo\n\nx\n"
+
+
+def test_a_block_notion_says_has_children_is_counted_as_its_read_even_with_none(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    # read_body asks for the children of each block with has_children, listed
+    # or not: 1 + 1 + 2 now, and the new item with its child one more: 5 > 4.
+    empty = [{**block("toggle", "t"), "has_children": True} for _ in range(2)]
+    _put(fake, P1, empty)
+    for b in empty:
+        fake.put_children(b["id"], [])
+    monkeypatch.setattr(body_read, "GETS_MAX", 4)
+    version = _read(daemon)["body_version"]
+
+    answer = _append(daemon, "- y\n\n  - z\n", expected_body_version=version)
+
+    assert answer["code"] == "body_too_large" and "5 requests" in answer["error"], answer
+    assert fake.appends() == []
+
+
+def test_a_sub_page_with_children_is_not_counted_as_a_read(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    # read_body does not read into a sub-page, has_children or not: the page and
+    # its top level are 2, at GETS_MAX, before and after the append.
+    sub = {**other("child_page", {"title": "Sub"}), "has_children": True}
+    _put(fake, P1, [sub])
+    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    version = _read(daemon)["body_version"]
+
+    answer = _append(daemon, "x\n", expected_body_version=version)
+
+    assert answer["ok"] is True, answer
+

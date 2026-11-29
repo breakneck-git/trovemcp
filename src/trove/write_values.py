@@ -1,0 +1,384 @@
+"""Values of a write, in the form `query` answers with, turned into the API's,
+and told apart from what a page holds.
+
+The type of each property comes from the schema the sync keeps
+(`data_sources.schema_json`); the code knows no collection and no property.
+No new select, multi_select or status option is ever made: a name the schema
+lacks is refused, a name that matches one but for case and the spaces around it
+is written as the schema spells it.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from types import MappingProxyType
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from trove.errors import TroveError
+from trove.flatten import READ_ONLY_TYPES, flatten_value
+from trove.settings import bare
+
+# The property types that carry a list of options.
+OPTION_KINDS = ("select", "multi_select", "status")
+
+# A text object holds at most 2000 characters, and a property or a
+# block at most 100 of them: 200 000 characters is the most one write
+# carries. Notion does not say in what it counts a character; a chunk is cut by
+# the strictest count, UTF-16 units, which holds under any other.
+TEXT_CHUNK = 2000
+TEXT_OBJECTS_MAX = 100
+TEXT_MAX = TEXT_CHUNK * TEXT_OBJECTS_MAX
+# A request is at most 500 KB, counted as 500 000 bytes of its JSON, the
+# stricter reading.
+REQUEST_BYTES_MAX = 500_000
+# A relation write takes at most 100 pages.
+RELATION_MAX = 100
+UNSUPPORTED_TYPES = frozenset({"files", "verification", "place"})
+
+
+class Refused(TroveError):
+    """A write refused before it reached Notion: `code` names the reason."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+
+
+def only(what: str, keys: Iterable[str], allowed: Collection[str]) -> None:
+    """Refused `invalid_value` naming every key of `keys` not in `allowed`."""
+    extra = set(keys) - set(allowed)
+    if extra:
+        raise Refused("invalid_value", f"{what} takes no {', '.join(sorted(extra))}")
+
+
+@dataclass(frozen=True)
+class Planned:
+    """One property of a write: its schema entry, the API value and the flat value
+    the page should have after it."""
+
+    pid: str
+    name: str
+    kind: str
+    api: Any
+    flat: Any
+
+
+def resolve(schema: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """The schema entry of a property named by name or by id."""
+    properties = schema.get("properties") or {}
+    for name, prop in properties.items():
+        if isinstance(prop, dict) and key in (name, prop.get("id")):
+            return {**prop, "name": prop.get("name", name)}
+    raise Refused("unknown_property", f"no property {key!r}; known: {', '.join(sorted(properties))}")
+
+
+def plan(prop: Mapping[str, Any], value: Any) -> Planned:
+    """The API value of `value` for the schema entry `prop`; Refused if it cannot be."""
+    name, kind = prop["name"], prop.get("type")
+    if not isinstance(kind, str):
+        raise Refused("unsupported_type", f"{name} has no type in the schema")
+    if kind in READ_ONLY_TYPES:
+        raise Refused("read_only_property", f"{name} is a {kind}: Notion computes it")
+    if kind in UNSUPPORTED_TYPES:
+        raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
+    convert = _CONVERT.get(kind)
+    if convert is None:
+        raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
+    api, flat = convert(prop, value)
+    return Planned(pid=prop["id"], name=name, kind=kind, api=api, flat=flat)
+
+
+def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
+    """The write of a raw property object as a page held it: what a revert sends
+    to put it back. Text keeps its annotations, links and
+    mentions; an option goes by its id, which survives a rename."""
+    kind = raw["type"]
+    value = raw.get(kind)
+    if kind in ("title", "rich_text"):
+        api: Any = [_rich_item(item) for item in value or []]
+        if len(api) > TEXT_OBJECTS_MAX:
+            raise Refused(
+                "invalid_value", f"{name}: {len(api)} text objects to put back; "
+                f"one write carries at most {TEXT_OBJECTS_MAX}",
+            )
+    elif kind in ("number", "checkbox", "url", "email", "phone_number"):
+        api = value
+    elif kind in ("select", "status"):
+        api = None if value is None else _option_ref(value)
+    elif kind == "multi_select":
+        api = [_option_ref(v) for v in value or []]
+    elif kind == "date":
+        api = None if value is None else {
+            k: value[k] for k in ("start", "end", "time_zone") if value.get(k) is not None
+        }
+    elif kind in ("relation", "people"):
+        api = [{"id": v["id"]} for v in value or []]
+        if kind == "relation" and len(api) > RELATION_MAX:
+            raise Refused(
+                "invalid_value",
+                f"{name}: {len(api)} pages to put back; a relation takes at most {RELATION_MAX}",
+            )
+    else:
+        raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
+    return Planned(pid=pid, name=name, kind=kind, api=api, flat=flatten_value(raw))
+
+
+def _rich_item(item: Mapping[str, Any]) -> dict[str, Any]:
+    """A rich text object as a page holds it, without what only a read carries
+    (`plain_text`, `href`)."""
+    kind = item.get("type")
+    out: dict[str, Any] = {"type": kind, kind: item.get(kind)}
+    if kind == "text":
+        text = item.get("text") or {}
+        out["text"] = {"content": text.get("content", ""), "link": text.get("link")}
+    if item.get("annotations"):
+        out["annotations"] = item["annotations"]
+    return out
+
+
+def _option_ref(option: Mapping[str, Any]) -> dict[str, Any]:
+    return {"id": option["id"]} if option.get("id") else {"name": option["name"]}
+
+
+def landed(planned: Planned, prop: Mapping[str, Any] | None) -> bool:
+    """Whether a property as read from a page holds what `planned` writes."""
+    if not isinstance(prop, Mapping) or prop.get("type") != planned.kind:
+        return False
+    now = flatten_value(prop)
+    if planned.kind == "date":
+        return _same_date(now, planned.flat)
+    if planned.kind in ("relation", "people"):
+        return sorted(bare(i) for i in now) == sorted(bare(i) for i in planned.flat)
+    return now == planned.flat
+
+
+def plain(prop: Mapping[str, Any]) -> bool:
+    """Whether a title or rich text holds nothing but plain text: no link, no
+    mention, no equation, no style. Writing a string over anything else loses it."""
+    kind = prop.get("type")
+    if not isinstance(kind, str):
+        return True
+    for item in prop.get(kind) or []:
+        if item.get("type") != "text" or (item.get("text") or {}).get("link"):
+            return False
+        annotations = item.get("annotations") or {}
+        if any(annotations.get(k) for k in ("bold", "italic", "strikethrough", "underline", "code")):
+            return False
+        if annotations.get("color", "default") != "default":
+            return False
+    return True
+
+
+def _expect(ok: bool, prop: Mapping[str, Any], wanted: str) -> None:
+    if not ok:
+        raise Refused(
+            "invalid_value", f"{prop['name']} ({prop.get('type')}) takes {wanted}"
+        )
+
+
+@dataclass(frozen=True)
+class Span:
+    """A stretch of text with its marks (`annotations` of the API, only those
+    set) and its link."""
+
+    text: str
+    marks: Mapping[str, Any] = MappingProxyType({})
+    href: str | None = None
+
+
+def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
+    """Plain text, or spans, as the rich text of one property or one block: text
+    objects of at most `TEXT_CHUNK` UTF-16 units, a code point never split, at
+    most `TEXT_OBJECTS_MAX` of them in all; Refused past that."""
+    spans = [Span(value)] if isinstance(value, str) else value
+    out: list[dict[str, Any]] = []
+    for span in spans:
+        for chunk in _chunks(span.text):
+            text: dict[str, Any] = {"content": chunk}
+            if span.href is not None:
+                text["link"] = {"url": span.href}
+            item: dict[str, Any] = {"type": "text", "text": text}
+            if span.marks:
+                item["annotations"] = dict(span.marks)
+            out.append(item)
+    if len(out) > TEXT_OBJECTS_MAX:
+        length = sum(len(span.text) for span in spans)
+        raise Refused(
+            "invalid_value",
+            f"{name}: {length} characters in {len(out)} text objects; one write carries "
+            f"at most {TEXT_MAX} ({TEXT_OBJECTS_MAX} text objects of {TEXT_CHUNK}, an "
+            "emoji counted as two)",
+        )
+    return out
+
+
+def _chunks(value: str) -> list[str]:
+    chunks: list[str] = []
+    start = units = 0
+    for i, char in enumerate(value):
+        width = 2 if ord(char) > 0xFFFF else 1
+        if units + width > TEXT_CHUNK:
+            chunks.append(value[start:i])
+            start, units = i, 0
+        units += width
+    if start < len(value):
+        chunks.append(value[start:])
+    return chunks
+
+
+def _text(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    _expect(isinstance(value, str), prop, "a string")
+    return rich_text(prop["name"], value), value
+
+
+def _number(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    _expect(
+        value is None
+        or (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)),
+        prop, "a number or null",
+    )
+    return value, value
+
+
+def _checkbox(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    _expect(isinstance(value, bool), prop, "true or false")
+    return value, value
+
+
+def _string_or_null(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    _expect(value is None or isinstance(value, str), prop, "a string or null")
+    return value, value
+
+
+def _option(prop: Mapping[str, Any], name: Any) -> str:
+    """The option's name as the schema spells it; Refused when there is none."""
+    _expect(isinstance(name, str), prop, "an option name")
+    wanted = name.strip().casefold()
+    options = ((prop.get(prop["type"]) or {}).get("options")) or []
+    for option in options:
+        if isinstance(option, dict) and str(option.get("name", "")).strip().casefold() == wanted:
+            return option["name"]
+    known = ", ".join(str(o.get("name")) for o in options if isinstance(o, dict))
+    raise Refused(
+        "unknown_option",
+        f"{prop['name']} has no option {name!r}; known: {known or 'none'} "
+        "(a new option is a change of the schema)",
+    )
+
+
+def _select(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    if value is None:
+        return None, None
+    name = _option(prop, value)
+    return {"name": name}, name
+
+
+def _multi_select(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    _expect(isinstance(value, list), prop, "a list of option names")
+    names = [_option(prop, v) for v in value]
+    return [{"name": n} for n in names], sorted(names)
+
+
+def _moment(text: Any) -> bool:
+    if not isinstance(text, str):
+        return False
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _zone(name: Any) -> ZoneInfo | None:
+    """The IANA zone of that name; None when it is no zone."""
+    if not isinstance(name, str) or not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
+def _date(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    if value is None:
+        return None, None
+    form = "{start, end?, time_zone?} or null, start an ISO 8601 date"
+    _expect(isinstance(value, dict) and set(value) <= {"start", "end", "time_zone"}, prop, form)
+    _expect(_moment(value.get("start")), prop, form)
+    _expect(value.get("end") is None or _moment(value.get("end")), prop, form)
+    _expect(value.get("time_zone") is None or _zone(value["time_zone"]) is not None, prop, form)
+    flat = {"start": value["start"], "end": value.get("end"), "time_zone": value.get("time_zone")}
+    return dict(value), flat
+
+
+def _ids(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    _expect(
+        isinstance(value, list) and all(isinstance(v, str) and v for v in value),
+        prop, "a list of ids",
+    )
+    if prop["type"] == "relation" and len(value) > RELATION_MAX:
+        raise Refused(
+            "invalid_value", f"{prop['name']}: a relation takes at most {RELATION_MAX} pages"
+        )
+    return [{"id": v} for v in value], sorted(value)
+
+
+_CONVERT = {
+    "title": _text,
+    "rich_text": _text,
+    "number": _number,
+    "checkbox": _checkbox,
+    "url": _string_or_null,
+    "email": _string_or_null,
+    "phone_number": _string_or_null,
+    "select": _select,
+    "status": _select,
+    "multi_select": _multi_select,
+    "date": _date,
+    "relation": _ids,
+    "people": _ids,
+}
+
+
+def _same_date(now: Any, wanted: Any) -> bool:
+    """Two dates by meaning, not by their strings: Notion reads back a time
+    written with `time_zone` as the local time there with its offset, and no
+    time_zone. Each side's own zone places its times without an offset; a
+    read that names another zone than the one written is another date."""
+    if now is None or wanted is None:
+        return now is None and wanted is None
+    read_zone = now.get("time_zone") or None
+    written_zone = wanted.get("time_zone") or None
+    if read_zone is not None and read_zone != written_zone:
+        return False
+    return all(
+        _same_bound(now.get(k), read_zone, wanted.get(k), written_zone)
+        for k in ("start", "end")
+    )
+
+
+def _same_bound(a: str | None, a_zone: str | None, b: str | None, b_zone: str | None) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    if not _timed(a) or not _timed(b):
+        # A date without a time is equal only to the same date without a time.
+        return not _timed(a) and not _timed(b) and a == b
+    return _instant(a, a_zone) == _instant(b, b_zone)
+
+
+def _timed(text: str) -> bool:
+    return "T" in text
+
+
+def _instant(text: str, zone: str | None) -> datetime:
+    """The moment of a date with a time: by its offset; without one, local time in
+    `zone`, or UTC with no zone. Fractions of a second are dropped."""
+    moment = datetime.fromisoformat(text).replace(microsecond=0)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=(_zone(zone) if zone else None) or UTC)
+    return moment.astimezone(UTC)

@@ -1,0 +1,761 @@
+"""Writes as the agent meets them.
+
+The server is a real process speaking the protocol over stdio; the daemon is
+the one of `test_write_daemon`, its socket served from this process, its sync
+filled from the fake Notion. The server reads `TROVE_PROFILE` and
+`TROVE_CALLER`, offers write tools by the profile file, passes a write to the
+daemon's socket and reads the journal from the database, read only. Every
+name and id is invented: `example_db`, `example_people`, `other_db`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socketserver
+import subprocess
+import sys
+import threading
+from collections.abc import Awaitable, Callable, Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from db_fixtures import settings_toml
+from fake_notion import FakeNotion, database_of
+from mcp import ClientSession, StdioServerParameters, types
+from mcp.client.stdio import stdio_client
+from test_write_daemon import (  # noqa: F401 - fixtures
+    MAIN,
+    OTHER,
+    P1,
+    P2,
+    PEOPLE,
+    PROFILES,
+    Daemon,
+    fake,
+    short_dir,
+)
+
+from trove.catalog import Catalog
+from trove.scenarios import Scenarios
+from trove.server import Tools
+from trove.write_access import Access
+from trove.write_values import Refused
+
+# With [write] in trove.toml: read_body reads Notion through the daemon.
+READ_TOOLS = {"describe", "query", "aggregate", "briefing", "project_dossier", "status",
+              "writes", "read_body", "comments"}
+WRITE_TOOLS = {"update_page", "create_page", "append_body", "replace_body", "add_comment",
+               "revert"}
+CALLER = "nightly-job"
+
+
+def _config(daemon: Daemon, *, write: bool = True, socket_path: Path | None = None) -> Path:
+    text = settings_toml(daemon.root / "t.db", (MAIN, PEOPLE, OTHER))
+    if write:
+        sock = socket_path or daemon.socket_path
+        text += (f"\n[write]\nsocket = {json.dumps(str(sock))}\n"
+                 f"profiles = {json.dumps(str(daemon.profiles_path))}\n")
+    path = daemon.root / "trove.toml"
+    path.write_text(text)
+    return path
+
+
+def _env(config: Path, **extra: str) -> dict[str, str]:
+    env = {**os.environ, "TROVE_CONFIG": str(config), "TROVE_HOST": "example-host"}
+    for key in ("TROVE_DB", "TROVE_PROFILE", "TROVE_CALLER"):
+        env.pop(key, None)
+    return {**env, **extra}
+
+
+class Session:
+    """One stdio session: the client, and the notifications it was sent."""
+
+    def __init__(self, client: ClientSession, changed: asyncio.Event) -> None:
+        self.client = client
+        self.changed = changed
+
+    async def tools(self) -> dict[str, types.Tool]:
+        return {t.name: t for t in (await self.client.list_tools()).tools}
+
+    async def call(self, tool: str, **arguments: Any) -> types.CallToolResult:
+        return await self.client.call_tool(tool, arguments)
+
+
+def _session(config: Path, body: Callable[[Session], Awaitable[Any]], **env: str) -> Any:
+    async def run() -> Any:
+        changed = asyncio.Event()
+
+        async def on_message(message: Any) -> None:
+            if isinstance(message, types.ToolListChangedNotification):
+                changed.set()
+
+        params = StdioServerParameters(
+            command=sys.executable, args=["-m", "trove.server"], env=_env(config, **env)
+        )
+        async with stdio_client(params) as (read, write_):
+            async with ClientSession(read, write_, message_handler=on_message) as client:
+                await client.initialize()
+                return await body(Session(client, changed))
+
+    return asyncio.run(run())
+
+
+def _payload(result: types.CallToolResult) -> dict[str, Any]:
+    assert not result.is_error, result.content[0].text
+    return json.loads(result.content[0].text)
+
+
+def _refusal(result: types.CallToolResult) -> str:
+    assert result.is_error, result.content[0].text
+    return result.content[0].text
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+    d = Daemon(short_dir, fake)
+    yield d
+    d.close()
+
+
+# -- 10. tools/list by profile ----------------------------------------------
+
+
+def test_without_a_profile_no_write_tool_is_offered(daemon: Daemon) -> None:
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tools = _session(_config(daemon), body)
+
+    assert set(tools) == READ_TOOLS
+    assert all(t.annotations and t.annotations.read_only_hint for t in tools.values())
+
+
+def test_a_profile_that_writes_is_offered_update_page(daemon: Daemon) -> None:
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert set(tools) == READ_TOOLS | WRITE_TOOLS
+    annotations = tools["update_page"].annotations
+    assert annotations is not None and annotations.read_only_hint is False
+    assert set(tools["update_page"].input_schema["required"]) == {"page_id", "expected_version"}
+
+
+def test_a_profile_with_no_level_is_offered_no_write_tool(daemon: Daemon) -> None:
+    daemon.profiles_path.write_text(PROFILES + "\n[profiles.reader]\n")
+
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    assert set(_session(_config(daemon), body, TROVE_PROFILE="reader")) == READ_TOOLS
+
+
+def test_an_edit_of_the_profile_file_is_announced_as_list_changed(daemon: Daemon) -> None:
+    narrowed = PROFILES.replace('[profiles.editor]\nwrite = ["example_db"]',
+                                "[profiles.editor]")
+    assert narrowed != PROFILES
+
+    async def body(s: Session) -> list[Any]:
+        seen = [set(await s.tools())]
+        daemon.profiles_path.write_text(narrowed)
+        _payload(await s.call("status"))
+        await asyncio.wait_for(s.changed.wait(), 5)
+        seen.append(set(await s.tools()))
+        s.changed.clear()
+        daemon.profiles_path.write_text(PROFILES)
+        _payload(await s.call("status"))
+        await asyncio.wait_for(s.changed.wait(), 5)
+        seen.append(set(await s.tools()))
+        return seen
+
+    first, narrowed_set, widened = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert "update_page" in first
+    assert "update_page" not in narrowed_set
+    assert "update_page" in widened
+
+
+def test_the_server_says_it_announces_tool_changes(daemon: Daemon) -> None:
+    async def body(s: Session) -> Any:
+        return s.client.initialize_result
+
+    result = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert result.capabilities.tools is not None
+    assert result.capabilities.tools.list_changed is True
+
+
+def _start(config: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "trove.server"], env=_env(config, **env),
+        input="", capture_output=True, text=True, timeout=30,
+    )
+
+
+def test_a_profile_not_in_the_file_stops_the_server_at_start(daemon: Daemon) -> None:
+    done = _start(_config(daemon), TROVE_PROFILE="nobody")
+
+    assert done.returncode != 0
+    assert "no profile 'nobody'" in done.stderr
+
+
+def test_a_profile_without_a_write_table_stops_the_server_at_start(daemon: Daemon) -> None:
+    done = _start(_config(daemon, write=False), TROVE_PROFILE="editor")
+
+    assert done.returncode != 0
+    assert "[write]" in done.stderr
+
+
+def test_a_broken_profile_file_stops_the_server_at_start(daemon: Daemon) -> None:
+    daemon.profiles_path.write_text("[profiles.editor\n")
+
+    done = _start(_config(daemon), TROVE_PROFILE="editor")
+
+    assert done.returncode != 0
+    assert "profile" in done.stderr
+
+
+# -- update_page through the daemon -----------------------------------------
+
+
+def test_update_page_goes_through_the_daemon_and_the_journal_reads_it(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    version = daemon.version(P1)
+    # A row of another page, which the journal of P1 leaves out.
+    daemon.call(profile="editor", page_id=P2, expected_version=daemon.version(P2),
+                properties={"Done": True}, dry_run=True)
+
+    async def body(s: Session) -> tuple[dict, dict, dict, dict]:
+        dry = _payload(await s.call(
+            "update_page", page_id=P1, expected_version=version,
+            properties={"Status": "Beta"}, dry_run=True,
+        ))
+        done = _payload(await s.call(
+            "update_page", page_id=P1, expected_version=version,
+            properties={"Status": "Beta", "Done": True},
+        ))
+        journal = _payload(await s.call("writes", page_id=P1.replace("-", "")))
+        mine = _payload(await s.call("writes", caller=CALLER, limit=1))
+        return dry, done, journal, mine
+
+    dry, done, journal, mine = _session(
+        _config(daemon), body, TROVE_PROFILE="editor", TROVE_CALLER=CALLER
+    )
+
+    assert dry["dry_run"] is True
+    assert dry["notion_request"]["method"] == "PATCH"
+    assert done["ok"] is True and done["page"]["Status"] == "Beta"
+    assert done["diff"]["Done"] == [False, True]
+    assert fake.patches() == [(f"/v1/pages/{P1}", {"properties": {
+        "ests": {"select": {"name": "Beta"}}, "edon": {"checkbox": True},
+    }})]
+    rows = daemon.writes()
+    assert [(r["state"], r["profile"], r["caller"]) for r in rows] == [
+        ("dry_run", "editor", "test-caller"),
+        ("dry_run", "editor", CALLER), ("done", "editor", CALLER),
+    ]
+    assert "freshness" in journal
+    assert [w["id"] for w in journal["writes"]] == [done["write_id"], dry["write_id"]]
+    latest = journal["writes"][0]
+    assert latest["state"] == "done" and latest["target_id"] == P1
+    assert latest["before"]["properties"]["ests"]["select"]["name"] == "Alpha"
+    assert latest["after"]["properties"]["ests"]["select"]["name"] == "Beta"
+    assert [w["id"] for w in mine["writes"]] == [done["write_id"]]
+
+
+def test_a_refusal_of_the_daemon_is_a_tool_error_led_by_its_code(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    version = daemon.version(P1)
+
+    async def body(s: Session) -> str:
+        return _refusal(await s.call(
+            "update_page", page_id=P1, expected_version=version, properties={"Done": True},
+        ))
+
+    text = _session(_config(daemon), body, TROVE_PROFILE="bystander")
+
+    assert text.startswith("forbidden: ")
+    assert fake.patches() == []
+    assert [r["state"] for r in daemon.writes()] == ["refused"]
+
+
+def test_a_daemon_that_is_down_is_sync_down(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    version = daemon.version(P1)
+    config = _config(daemon)
+    daemon.server.close()
+
+    async def body(s: Session) -> str:
+        return _refusal(await s.call(
+            "update_page", page_id=P1, expected_version=version, properties={"Done": True},
+        ))
+
+    text = _session(config, body, TROVE_PROFILE="editor")
+
+    assert text.startswith("sync_down: ")
+    assert fake.patches() == []
+    assert daemon.writes() == []
+
+
+def test_the_profile_file_is_read_again_before_a_call(daemon: Daemon) -> None:
+    """A write after the file broke reaches the daemon, which refuses it:
+    the server does not keep deciding by the file it started with."""
+    version = daemon.version(P2)
+
+    async def body(s: Session) -> str:
+        daemon.profiles_path.write_text("[profiles.editor\n")
+        return _refusal(await s.call(
+            "update_page", page_id=P2, expected_version=version, properties={"Done": True},
+        ))
+
+    text = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert text.startswith("config_invalid: ")
+    assert text.count("is not usable") == 1, text
+    assert str(daemon.profiles_path) in text
+
+
+def test_without_a_profile_update_page_called_by_name_writes_nothing(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    version = daemon.version(P1)
+
+    async def body(s: Session) -> str:
+        return _refusal(await s.call(
+            "update_page", page_id=P1, expected_version=version, properties={"Done": True},
+        ))
+
+    _session(_config(daemon), body)
+
+    assert fake.patches() == []
+    assert daemon.writes() == []
+
+
+# -- a daemon that answers wrong ---------------------------------------------
+
+
+class Stub:
+    """A socket in place of the daemon's: it reads the request line and sends
+    `reply`, then closes."""
+
+    def __init__(self, path: Path, reply: bytes) -> None:
+        self.requests: list[bytes] = []
+        stub = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                stub.requests.append(self.rfile.readline())
+                self.wfile.write(reply)
+
+        self._server = socketserver.UnixStreamServer(str(path), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def _stubbed(daemon: Daemon, reply: bytes) -> tuple[str, Stub]:
+    stub = Stub(daemon.root / "stub.sock", reply)
+    try:
+        async def body(s: Session) -> types.CallToolResult:
+            return await s.call(
+                "update_page", page_id=P1, expected_version="v", properties={"Done": True},
+            )
+
+        result = _session(
+            _config(daemon, socket_path=daemon.root / "stub.sock"), body, TROVE_PROFILE="editor"
+        )
+    finally:
+        stub.close()
+    assert result.is_error, result.content[0].text
+    return result.content[0].text, stub
+
+
+@pytest.mark.parametrize("reply", [b"", b"not json\n", b'{"ok": tr'])
+def test_a_daemon_that_gives_no_answer_says_the_write_may_have_landed(
+    daemon: Daemon, reply: bytes
+) -> None:
+    text, stub = _stubbed(daemon, reply)
+
+    assert len(stub.requests) == 1
+    assert text.startswith("sync_down: ")
+    assert "it may have landed: see `writes`" in text
+
+
+def test_a_refusal_without_a_code_is_an_error(daemon: Daemon) -> None:
+    text, stub = _stubbed(daemon, b'{"ok": false}\n')
+
+    assert len(stub.requests) == 1
+    assert text.startswith("sync_down: ")
+
+
+# -- the journal -------------------------------------------------------------
+
+
+def test_writes_takes_at_most_a_hundred(daemon: Daemon) -> None:
+    async def body(s: Session) -> str:
+        return _refusal(await s.call("writes", limit=101))
+
+    assert "limit" in _session(_config(daemon), body)
+
+
+def test_writes_since_leaves_out_what_came_before(daemon: Daemon) -> None:
+    version = daemon.version(P1)
+    daemon.call(profile="editor", page_id=P1, expected_version=version,
+                properties={"Done": True}, dry_run=True)
+
+    async def body(s: Session) -> tuple[dict, dict]:
+        return (_payload(await s.call("writes", since="2000-01-01T00:00:00Z")),
+                _payload(await s.call("writes", since="2999-01-01")))
+
+    early, late = _session(_config(daemon), body)
+
+    assert len(early["writes"]) == 1 and early["writes"][0]["state"] == "dry_run"
+    assert late["writes"] == []
+
+
+# -- the trash and revert ------------------------------
+
+DELETE_TOOLS = {"trash_page", "restore_page", "revert"}
+CLEANER = '\n[profiles.cleaner]\ndelete = ["example_db"]\n'
+
+
+def test_a_profile_that_deletes_is_offered_the_trash_and_revert(daemon: Daemon) -> None:
+    daemon.profiles_path.write_text(PROFILES + CLEANER)
+
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="cleaner")
+
+    assert set(tools) == READ_TOOLS | DELETE_TOOLS
+    for name in DELETE_TOOLS:
+        annotations = tools[name].annotations
+        assert annotations is not None and annotations.read_only_hint is False
+    assert set(tools["trash_page"].input_schema["required"]) == {"page_id"}
+    assert set(tools["restore_page"].input_schema["required"]) == {"page_id"}
+    assert set(tools["revert"].input_schema["required"]) == {"write_id"}
+    # The trash keeps a page 30 days, and nothing deletes for good.
+    assert "30 days" in (tools["trash_page"].description or "")
+    assert "30 days" in (tools["restore_page"].description or "")
+
+
+def test_trash_and_its_revert_go_through_the_daemon(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    daemon.profiles_path.write_text(PROFILES + CLEANER)
+
+    async def body(s: Session) -> tuple[dict, dict, str]:
+        trashed = _payload(await s.call("trash_page", page_id=P1))
+        reverted = _payload(await s.call("revert", write_id=trashed["write_id"]))
+        twice = _refusal(await s.call("revert", write_id=trashed["write_id"]))
+        return trashed, reverted, twice
+
+    trashed, reverted, twice = _session(
+        _config(daemon), body, TROVE_PROFILE="cleaner", TROVE_CALLER=CALLER
+    )
+
+    assert trashed["ok"] is True and trashed["diff"] == {"in_trash": [False, True]}
+    assert reverted["ok"] is True and reverted["diff"] == {"in_trash": [True, False]}
+    assert twice.startswith("invalid_value: ")
+    assert fake.patches() == [(f"/v1/pages/{P1}", {"in_trash": True}),
+                              (f"/v1/pages/{P1}", {"in_trash": False})]
+    assert [(r["op"], r["state"], r["caller"]) for r in daemon.writes()] == [
+        ("trash_page", "done", CALLER), ("revert", "done", CALLER), ("revert", "refused", CALLER),
+    ]
+
+
+def test_an_unknown_outcome_reaches_the_agent_with_its_write_id(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    version = daemon.version(P1)
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+    fake.fail(f"/v1/pages/{P1}$", 500, times=3, method="GET", after=1)
+
+    async def body(s: Session) -> str:
+        return _refusal(await s.call(
+            "update_page", page_id=P1, expected_version=version, properties={"Done": True},
+        ))
+
+    text = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    (row,) = daemon.writes()
+    assert text.startswith("outcome_unknown: ")
+    assert f"write {row['id']}" in text
+    assert row["state"] == "unknown"
+
+
+def test_the_revert_tool_warns_that_undoing_a_restore_checks_no_version(
+    daemon: Daemon,
+) -> None:
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    text = _session(_config(daemon), body, TROVE_PROFILE="editor")["revert"].description or ""
+    assert "checks no version" in text and "30 days" in text
+
+
+def test_create_page_is_offered_with_its_key_and_goes_through_the_daemon(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    async def body(s: Session) -> tuple[dict, dict, dict]:
+        tools = await s.tools()
+        made = _payload(await s.call(
+            "create_page", parent={"collection": "example_db"},
+            properties={"Name": "From the agent"}, icon="🌱", body="One.\n\nTwo.",
+            idempotency_key="agent:1",
+        ))
+        again = _payload(await s.call(
+            "create_page", parent={"collection": "example_db"},
+            properties={"Name": "From the agent"}, icon="🌱", body="One.\n\nTwo.",
+            idempotency_key="agent:1",
+        ))
+        return tools, made, again
+
+    tools, made, again = _session(
+        _config(daemon), body, TROVE_PROFILE="editor", TROVE_CALLER=CALLER
+    )
+
+    tool = tools["create_page"]
+    assert tool.annotations is not None and tool.annotations.read_only_hint is False
+    assert set(tool.input_schema["required"]) == {"parent", "properties"}
+    # Without a key a create is not idempotent, and the description says so.
+    assert "idempotency_key" in (tool.description or "")
+    assert "not idempotent" in (tool.description or "")
+    # The look after a lost answer compares properties and the icon, not the body.
+    assert "values are not compared" in (tool.description or "")
+    # A page under a page is outside databases: its title only, no key.
+    assert '{"page_id": "<id>"}' in (tool.description or "")
+    assert "outside databases" in (tools["update_page"].description or "")
+    assert made["ok"] is True and made["created"] is True, made
+    assert again["created"] is False and again["id"] == made["id"]
+    assert len(fake.posts()) == 1
+    assert len(fake.children[made["id"]]) == 2
+    (row,) = daemon.writes()
+    assert row["op"] == "create_page" and row["caller"] == CALLER
+
+
+def test_create_page_takes_a_template_and_says_notion_fills_the_body_later(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    async def body(s: Session) -> tuple[dict, dict]:
+        tools = await s.tools()
+        made = _payload(await s.call(
+            "create_page", parent={"collection": "example_db"},
+            properties={"Name": "From the template"}, template="default",
+        ))
+        return tools, made
+
+    tools, made = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    tool = tools["create_page"]
+    assert "template" in tool.input_schema["properties"]
+    assert "template" not in tool.input_schema["required"]
+    text = tool.description or ""
+    assert "'template'" in text and '"default"' in text and "after" in text
+    assert made["ok"] is True and made["template"]["type"] == "default", made
+    (post,) = fake.posts()
+    assert post["template"] == {"type": "default"}
+
+
+# -- admin ----------------------------------------------------------------------
+
+ADMIN_TOOLS = {
+    "update_schema", "update_schema_destructive", "update_database", "create_database",
+    "trash_database", "restore_database", "list_views", "create_view", "update_view",
+    "delete_view", "revert",
+}
+OWNER = '\n[profiles.owner]\nadmin = ["example_db"]\n'
+CONFIRM = "anthropic/requiresUserInteraction"
+
+
+def test_admin_is_offered_its_tools_and_those_of_write_and_delete(daemon: Daemon) -> None:
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="owner")
+
+    assert set(tools) == READ_TOOLS | WRITE_TOOLS | DELETE_TOOLS | ADMIN_TOOLS
+    for name in ADMIN_TOOLS:
+        annotations = tools[name].annotations
+        # list_views reads Notion live; the rest write.
+        assert annotations is not None, name
+        assert annotations.read_only_hint is (name == "list_views"), name
+    # Only the change that loses values asks a person each time.
+    destructive = tools["update_schema_destructive"]
+    assert (destructive.meta or {}).get(CONFIRM) is True
+    assert destructive.annotations is not None and destructive.annotations.destructive_hint
+    # And the delete of a view, which nothing brings back.
+    assert sorted(n for n, t in tools.items() if (t.meta or {}).get(CONFIRM)) == [
+        "delete_view", "update_schema_destructive"]
+    assert set(tools["update_schema"].input_schema["required"]) == {
+        "collection", "changes", "expected_schema_hash"}
+    assert "no revert" in (destructive.description or "")
+    assert "describe" in (tools["update_schema"].description or "")
+    assert set(tools["update_view"].input_schema["required"]) == {"view_id"}
+    assert "clear" in tools["update_view"].input_schema["properties"]
+
+
+def test_a_writer_is_offered_no_admin_tool(daemon: Daemon) -> None:
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="editor")
+    assert not (set(tools) & (ADMIN_TOOLS - {"revert"}))
+
+
+def test_update_schema_takes_the_hash_describe_gives_and_goes_through_the_daemon(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+
+    async def body(s: Session) -> tuple[dict, dict]:
+        described = _payload(await s.call("describe"))
+        changed = _payload(await s.call(
+            "update_schema", collection="example_db",
+            changes=[{"op": "rename_property", "property": "Notes", "name": "Remarks"}],
+            expected_schema_hash=described["collections"]["example_db"]["schema_hash"],
+        ))
+        views = _payload(await s.call("list_views", collection="example_db"))
+        return changed, views
+
+    changed, views = _session(_config(daemon), body, TROVE_PROFILE="owner",
+                              TROVE_CALLER=CALLER)
+
+    assert changed["ok"] is True, changed
+    assert "Remarks" in fake.source(MAIN.data_source_id)["properties"]
+    assert [v["name"] for v in views["views"]] == ["Default view"]
+    (row,) = daemon.writes()
+    assert row["op"] == "update_schema" and row["caller"] == CALLER
+
+
+def test_update_database_clears_the_icon_through_the_server(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A null argument never reaches the daemon: `clear` does."""
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+    database = fake.database(database_of(MAIN.data_source_id))
+    database["icon"] = {"type": "emoji", "emoji": "🗂"}
+
+    async def body(s: Session) -> dict:
+        return _payload(await s.call("update_database", collection="example_db",
+                                     clear=["icon"]))
+
+    answer = _session(_config(daemon), body, TROVE_PROFILE="owner")
+
+    assert answer["ok"] is True, answer
+    assert database["icon"] is None
+
+
+# -- read_body --------------------------------------------
+
+
+def test_without_a_write_table_read_body_is_not_offered(daemon: Daemon) -> None:
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    assert set(_session(_config(daemon, write=False), body)) == READ_TOOLS - {"read_body",
+                                                                              "comments"}
+
+
+def test_read_body_says_it_reads_notion_through_the_daemon(daemon: Daemon) -> None:
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tool = _session(_config(daemon), body)["read_body"]
+
+    assert tool.annotations is not None and tool.annotations.read_only_hint is True
+    assert tool.annotations.open_world_hint is True
+    assert "[write]" in (tool.description or "")
+    assert tool.input_schema["required"] == ["page_id"]
+
+
+def test_read_body_without_a_profile_goes_through_the_daemon(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.put_children(P1, [{
+        "object": "block", "id": "00000000-0000-4000-8000-000000000601", "type": "paragraph",
+        "has_children": False,
+        "paragraph": {"color": "default", "rich_text": [{
+            "type": "text", "text": {"content": "row body", "link": None}, "href": None,
+            "plain_text": "row body", "annotations": {
+                "bold": True, "italic": False, "strikethrough": False, "underline": False,
+                "code": False, "color": "default"}}]},
+    }])
+    daemon.profiles_path.write_text("[profiles.editor\n")
+
+    async def body(s: Session) -> dict[str, Any]:
+        return _payload(await s.call("read_body", page_id=P1))
+
+    answer = _session(_config(daemon), body)
+
+    assert answer["markdown"] == "**row body**\n"
+    assert answer["lossless"] is True and len(answer["body_version"]) == 64
+    assert daemon.writes() == []
+
+
+def test_read_body_refused_by_the_daemon_is_led_by_its_code(daemon: Daemon) -> None:
+    async def body(s: Session) -> str:
+        return _refusal(await s.call("read_body", page_id=database_of(MAIN.data_source_id)))
+
+    assert _session(_config(daemon), body, TROVE_PROFILE="editor").startswith("invalid_value: ")
+
+
+def test_read_body_with_the_daemon_down_is_sync_down_and_nothing_was_read(daemon: Daemon) -> None:
+    config = _config(daemon)
+    daemon.server.close()
+
+    async def body(s: Session) -> str:
+        return _refusal(await s.call("read_body", page_id=P1))
+
+    text = _session(config, body)
+
+    assert text.startswith("sync_down: ") and "nothing was read" in text, text
+
+
+def test_without_a_profile_a_write_is_forbidden_before_the_socket_and_a_read_goes(
+    daemon: Daemon,
+) -> None:
+    """The guard is the server's own (Access.send): with the socket known for
+    read_body, a write without a profile never reaches the daemon."""
+    stub = Stub(daemon.root / "stub.sock", b'{"ok": true, "markdown": ""}\n')
+    try:
+        access = Access(socket_path=daemon.root / "stub.sock")
+        tools = Tools(Catalog(daemon.settings, now=lambda: datetime.now(UTC)), Scenarios(), access)
+        with pytest.raises(Refused) as refused:
+            tools.update_page(page_id=P1, expected_version="v", properties={"Done": True})
+        assert refused.value.code == "forbidden"
+        assert stub.requests == []
+        assert tools.read_body(P1) == {"ok": True, "markdown": ""}
+    finally:
+        stub.close()
+    assert [json.loads(line) for line in stub.requests] == [{"op": "read_body", "page_id": P1}]
+
+
+# -- comments ------------------------------------------------
+
+
+def test_a_comment_and_a_reply_are_added_and_read_back_through_the_tools(
+    daemon: Daemon,
+) -> None:
+    async def body(s: Session) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        first = _payload(await s.call("add_comment", page_id=P1, text="a **note**"))
+        reply = _payload(await s.call("add_comment", page_id=P1, text="reply",
+                                      discussion_id=first["discussion_id"]))
+        return first, reply, _payload(await s.call("comments", page_id=P1))
+
+    first, reply, listed = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert reply["discussion_id"] == first["discussion_id"]
+    assert [(c["text"], c["discussion_id"]) for c in listed["comments"]] == [
+        ("a **note**", first["discussion_id"]), ("reply", first["discussion_id"])]

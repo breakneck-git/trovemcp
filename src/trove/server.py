@@ -1,0 +1,1103 @@
+"""The MCP surface: tools over stdio, every answer wrapped in an envelope.
+
+Nothing here reaches the network and nothing here writes. The server reads the
+sync database through one `Catalog`; each tool call takes one `Answer`,
+so its items and its freshness come from one selection of `sync_state`. A write
+tool, offered only to a profile that may write (`write_access`), passes its call
+to the sync daemon's socket.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
+from functools import wraps
+from typing import Any
+
+from mcp.server.lowlevel.server import NotificationOptions
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.stdio import stdio_server
+from mcp.types import CallToolResult, InputRequiredResult, ToolAnnotations
+from mcp.types import Tool as MCPTool
+
+from trove.aggregate import aggregate as aggregate_items
+from trove.aggregate import group_fields
+from trove.catalog import Answer, Catalog
+from trove.config import Scenarios, find_config, load_scenarios
+from trove.db import PAGES
+from trove.describe import about
+from trove.describe import describe as describe_database
+from trove.domain import select_state
+from trove.errors import CollectionUnavailable, TroveError
+from trove.join import annotate, cut_fields, group_view, narrow
+from trove.query import condition_fields, run_query
+from trove.scenarios import briefing as build_briefing
+from trove.scenarios import project_dossier as build_dossier
+from trove.settings import load_settings
+from trove.write_access import WRITE_TOOLS, Access
+from trove.write_values import Refused
+
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+# A write changes what is there in Notion; the journal can take it back.
+WRITES = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True
+)
+
+# A read of Notion itself, through the daemon: list_views, read_body.
+LIVE_READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
+# A change that loses data asks a person each time (delete_view too): the mark is
+# on the tool.
+CONFIRM = {"anthropic/requiresUserInteraction": True}
+
+# How many `sync_runs` rows `status` reports.
+RUNS_IN_STATUS = 10
+
+
+class Tools:
+    """The six tools as plain functions of one Catalog, each returning its answer.
+
+    The envelope's `freshness` is that of the oldest collection the answer
+    touched, and is taken after the items: a collection reread on the way is
+    reported by the stamps of that reread.
+    """
+
+    def __init__(self, catalog: Catalog, scenarios: Scenarios, access: Access | None = None) -> None:
+        self._catalog = catalog
+        self._scenarios = scenarios
+        self.access = access or Access()
+
+    def describe(self) -> dict[str, Any]:
+        answer = self._catalog.answer()
+        payload = describe_database(answer)
+        return _wrap(answer, _registered(answer), payload)
+
+    def query(
+        self,
+        collection: str,
+        where: dict[str, Any] | None = None,
+        fields: list[str] | None = None,
+        sort: str | None = None,
+        order: str = "asc",
+        limit: int | None = 50,
+        offset: int = 0,
+        state: str = "any",
+    ) -> dict[str, Any]:
+        answer = self._catalog.answer()
+        spec = answer.collection(collection)
+        loaded = answer.load(collection)
+        where = where or {}
+        answer.check_condition(collection, where, [*(fields or []), *([sort] if sort else [])])
+        items = select_state(loaded.comparable(where, cut_fields(answer, collection, condition_fields(where))), spec, state)
+        narrowed = narrow(answer, collection, items, where, answer.calendar())
+        result = run_query(
+            narrowed.items, fields=fields, sort=sort, order=order,
+            limit=limit, offset=offset, collection=spec, calendar=answer.calendar(),
+        )
+        returned = {item.get("id") for item in result.items}
+        pages = [item for item in loaded.items if item["id"] in returned]
+        conditioned = cut_fields(answer, collection, condition_fields(where))
+        block = about(answer, collection, pages, conditioned, items)
+        annotate(block, narrowed.notes)
+        return _wrap(answer, _touched(answer, [block]) + narrowed.read, {
+            **_own_freshness(block),
+            "count": result.count,
+            "returned": result.returned,
+            "items": result.items,
+        })
+
+    def aggregate(
+        self,
+        collection: str,
+        group_by: str | list[str],
+        metric: str = "count",
+        value_field: str | None = None,
+        where: dict[str, Any] | None = None,
+        state: str = "any",
+        include_empty: bool = False,
+        bucket: str | None = None,
+    ) -> dict[str, Any]:
+        answer = self._catalog.answer()
+        spec = answer.collection(collection)
+        loaded = answer.load(collection)
+        where = where or {}
+        fields = group_fields(group_by)
+        answer.check_condition(
+            collection, where, [value_field] if value_field else [], grouped=fields
+        )
+        candidates = select_state(loaded.comparable(where, cut_fields(answer, collection, condition_fields(where))), spec, state)
+        narrowed = narrow(answer, collection, candidates, where, answer.calendar())
+        items = narrowed.items
+        grouped = group_view(answer, collection, items, fields)
+
+        targets = {field: spec.relations[field] for field in fields if field in spec.relations}
+        resolve = {
+            field: (answer.title_resolver(target))
+            for field, target in targets.items()
+        }
+        result = aggregate_items(
+            grouped.items,
+            group_by=group_by,
+            metric=metric,
+            value_field=value_field,
+            resolve=resolve,
+            include_empty=include_empty,
+            collection=grouped.collection,
+            bucket=bucket,
+            calendar=answer.calendar(),
+        )
+        conditioned = cut_fields(answer, collection, condition_fields(where))
+        block = about(answer, collection, items, conditioned, candidates)
+        annotate(block, narrowed.notes, grouped.notes)
+        touched = (
+            _touched(answer, [block]) + list(targets.values()) + narrowed.read + grouped.read
+        )
+        return _wrap(answer, touched, {
+            **_own_freshness(block),
+            "group_by": result.group_by,
+            "metric": result.metric,
+            "item_count": result.item_count,
+            "without_value": result.without_value,
+            "unresolved": result.unresolved,
+            "groups": result.groups,
+            **({"bucket": result.bucket} if result.bucket else {}),
+            **({"partly_unresolved": result.partly_unresolved} if result.partly_unresolved else {}),
+            **(
+                {"counted_in_several_groups": result.counted_in_several_groups}
+                if result.counted_in_several_groups else {}
+            ),
+        })
+
+    def briefing(self, today: str | None = None) -> dict[str, Any]:
+        answer = self._catalog.answer()
+        today = today or answer.calendar().today.isoformat()
+        payload = build_briefing(answer, self._scenarios, today)
+        touched = _touched(answer, payload["sections"])
+        return _wrap(answer, touched or _registered(answer), payload)
+
+    def project_dossier(self, project: str) -> dict[str, Any]:
+        answer = self._catalog.answer()
+        payload = build_dossier(answer, self._scenarios, project)
+        touched = [self._scenarios.projects()]
+        return _wrap(answer, touched + _touched(answer, payload["related"].values()), payload)
+
+    def writes(
+        self,
+        since: str | None = None,
+        page_id: str | None = None,
+        caller: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """The journal of writes, newest first."""
+        answer = self._catalog.answer()
+        rows = answer.writes(since, page_id, caller, limit)
+        return _wrap(answer, _registered(answer), {"count": len(rows), "writes": rows})
+
+    def read_body(self, page_id: str) -> dict[str, Any]:
+        """The body of a page, read live by the daemon."""
+        return self.access.send("read_body", {"page_id": page_id})
+
+    def comments(self, page_id: str) -> dict[str, Any]:
+        """The comments of a page, read live by the daemon."""
+        return self.access.send("comments", {"page_id": page_id})
+
+    def update_page(self, **arguments: Any) -> dict[str, Any]:
+        """A change to a page's properties, decided and done by the daemon."""
+        return self.access.send("update_page", arguments)
+
+    def create_page(self, **arguments: Any) -> dict[str, Any]:
+        """A new page, made by the daemon."""
+        return self.access.send("create_page", arguments)
+
+    def append_body(self, **arguments: Any) -> dict[str, Any]:
+        """Markdown appended to a page's body, by the daemon."""
+        return self.access.send("append_body", arguments)
+
+    def replace_body(self, **arguments: Any) -> dict[str, Any]:
+        """A page's body replaced with markdown, by the daemon."""
+        return self.access.send("replace_body", arguments)
+
+    def add_comment(self, **arguments: Any) -> dict[str, Any]:
+        """A comment added to a page, by the daemon."""
+        return self.access.send("add_comment", arguments)
+
+    def trash_page(self, **arguments: Any) -> dict[str, Any]:
+        """A page moved to the trash, by the daemon."""
+        return self.access.send("trash_page", arguments)
+
+    def restore_page(self, **arguments: Any) -> dict[str, Any]:
+        """A page taken out of the trash, by the daemon."""
+        return self.access.send("restore_page", arguments)
+
+    def revert(self, **arguments: Any) -> dict[str, Any]:
+        """A journalled write undone, by the daemon."""
+        return self.access.send("revert", arguments)
+
+    def admin(self, op: str, **arguments: Any) -> dict[str, Any]:
+        """The schema, the database and the views of a collection."""
+        return self.access.send(op, arguments)
+
+    def status(self) -> dict[str, Any]:
+        """`sync_state` of every collection, the latest `sync_runs`,
+        `sync_meta` and what degrades answers now."""
+        answer = self._catalog.answer()
+        states: dict[str, Any] = {}
+        for name in answer.names:
+            try:
+                states[name] = answer.state(name)
+            except CollectionUnavailable as exc:
+                states[name] = {"broken": exc.reason}
+        return _wrap(answer, _registered(answer), {
+            "sync_state": states,
+            "sync_runs": answer.runs(RUNS_IN_STATUS),
+            "sync_meta": answer.meta(),
+            "problems": answer.problems(),
+        })
+
+
+def _registered(answer: Answer) -> list[str]:
+    """The collections the sync has a `sync_state` row for; one without is named
+    in its own block, and the envelope is of the rest. None at all is a refusal.
+
+    `pages` is not among them while any other is: its own block says how it
+    stands, and a lag of its search must not mark every answer stale."""
+    held = []
+    for name in answer.names:
+        if name == PAGES:
+            continue
+        try:
+            answer.state(name)
+        except CollectionUnavailable:
+            continue
+        held.append(name)
+    return held or answer.names
+
+
+def _touched(answer: Answer, blocks: Iterable[dict[str, Any]]) -> list[str]:
+    """The collections behind these collection blocks: each block's own, and the
+    windowed one its `outside_window` read. A block that is `broken` touched none."""
+    names: list[str] = []
+    for block in blocks:
+        if "broken" in block:
+            continue
+        names.append(block["collection"])
+        relations = answer.collection(block["collection"]).relations
+        # A key that is a path (join.Notes) is read through collections in `joined_with`
+        # or the answer's own `read`.
+        names += [relations[field] for field, ids in (block.get("outside_window") or {}).items()
+                  if ids is not None and field in relations]
+        names += block.get("joined_with") or []
+    return names
+
+
+def _own_freshness(block: dict[str, Any]) -> dict[str, Any]:
+    """A collection block for the top level of an answer: query and aggregate answer
+    with it there, where `freshness` is the oldest the answer touched, so the
+    collection's own goes as `collection_freshness`."""
+    out = dict(block)
+    out["collection_freshness"] = out.pop("freshness")
+    return out
+
+
+def _wrap(answer: Answer, touched: list[str], payload: dict[str, Any]) -> dict[str, Any]:
+    """The answer under the envelope of the oldest collection it touched."""
+    names = list(dict.fromkeys(touched))
+    envelope = answer.freshness(names).envelope()
+    return {"freshness": envelope, **{k: v for k, v in payload.items() if k != "freshness"}}
+
+
+def _json(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False)
+
+
+class _Coded(ToolError):
+    """A refusal of a write: its text leads with its code, so it
+    crosses without the `Error executing tool <name>: ` the SDK puts before others."""
+
+
+class _Server(MCPServer):
+    """The server whose list of tools follows the profile file.
+
+    The file is read again on `tools/list` and before every call; a call that
+    finds the profile's write tools changed sends `notifications/tools/list_changed`
+    first, and the client lists the tools again.
+    """
+
+    def __init__(self, access: Access, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._access = access
+        self._offered = access.tools()
+
+    async def list_tools(self) -> list[MCPTool]:
+        self._offered = self._access.tools()
+        hidden = WRITE_TOOLS - self._offered
+        return [t for t in await super().list_tools() if t.name not in hidden]
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        offered = self._access.tools()
+        if offered != self._offered:
+            self._offered = offered
+            if context is not None:
+                await context.request_context.session.send_tool_list_changed()
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as exc:
+            if isinstance(exc.__cause__, _Coded):
+                raise exc.__cause__ from None
+            raise
+
+    async def run_stdio_async(self) -> None:
+        # MCPServer's own run says nothing of list_changed in its capabilities.
+        lowlevel = self._lowlevel_server
+        async with stdio_server() as (read_stream, write_stream):
+            await lowlevel.run(
+                read_stream, write_stream,
+                lowlevel.create_initialization_options(NotificationOptions(tools_changed=True)),
+            )
+
+
+def build_server(tools: Tools) -> MCPServer:
+    server = _Server(
+        tools.access,
+        name="trove",
+        version="0.1.0",
+        instructions=(
+            "Answers questions over the local database of a Notion sync. "
+            "It holds page properties, not page bodies: use the id and url in a "
+            "result to read a page body through `read_body` where it is offered, "
+            "or through a Notion client. Every answer "
+            "carries `freshness` — when the sync last read the data without error, "
+            "how old that is, and a warning when it has fallen behind — and each "
+            "collection block says what a schema change took from it (`degraded`)."
+        ),
+    )
+
+    def tool(**registration: Any) -> Callable[[Callable[..., str]], Callable[..., str]]:
+        """`server.tool`, with refusals delivered as text.
+
+        The SDK hands a client the message of a `ToolError` and hides any
+        other exception behind `Error executing tool <name>`. A refusal is an
+        answer — it names the collection, the field or the operator that was
+        wrong — so it has to cross as a `ToolError`, or the agent learns only
+        that something failed.
+        """
+        register = server.tool(**registration)
+
+        def decorate(fn: Callable[..., str]) -> Callable[..., str]:
+            @wraps(fn)
+            def guarded(*args: Any, **kwargs: Any) -> str:
+                try:
+                    return fn(*args, **kwargs)
+                except Refused as exc:
+                    raise _Coded(str(exc)) from None
+                except TroveError as exc:
+                    raise ToolError(str(exc)) from None
+
+            return register(guarded)
+
+        return decorate
+
+    @tool(
+        name="describe",
+        description=(
+            "The shape of the database: which collections exist, how many items "
+            "each holds, what fields they carry, whether a collection covers "
+            "the whole corpus or a time window, and which collections cannot be "
+            "read. Each collection also gives its Notion data_source_id and, per "
+            "stored property, `properties`: the Notion type, `options` of a select, "
+            "multi_select or status, and the `target` of a relation (a collection "
+            "name, else the data source id). Call this before querying an "
+            "unfamiliar workspace."
+        ),
+        annotations=READ_ONLY,
+    )
+    def describe() -> str:
+        return _json(tools.describe())
+
+    @tool(
+        name="query",
+        description=(
+            "Select items from one collection. 'where' maps a field to a value "
+            "for equality, or to an operator object: {\"in\": [...]}, "
+            "{\"contains\": \"text\"} (substring in text, membership in a list), "
+            "{\"exists\": true}, {\"before\": \"2026-01-01\"}, {\"after\": ...}, "
+            "and the inclusive {\"on_or_before\": ...}, {\"on_or_after\": ...}. "
+            "A date bound may be a day word counted from today in the sync "
+            "timezone: today, today+7d, today-30d, start_of_week (Monday), "
+            "start_of_month, start_of_quarter; any other text that is not a "
+            "date is refused. A stored date with a time is compared as the day "
+            "it falls on in that timezone (23:30Z is the next day at +02:00), "
+            "which changes what before/after answer on a datetime field "
+            "compared with a date; a bound with a time compares instants. "
+            "A lone value (or eq) on a field that holds a list, such as tags, is "
+            "refused rather than answered with nothing: use {\"contains\": value}. "
+            "A relation field is compared with the title of the page it points at "
+            "as well as with its id: {\"Author\": \"Ada Corran\"}, {\"Author\": "
+            "{\"in\": [\"Ada Corran\", \"Hal Brierley\"]}}, with every operator here. "
+            "A path through relations, field names joined by dots, reads a value of "
+            "another collection: on reviews {\"Manuscript.Author\": \"Ada Corran\"} "
+            "is the author of the reviewed manuscript, {\"Manuscript.Author.Imprint\": "
+            "...} that author's imprint. A path reaches a set of values (a manuscript "
+            "may have several authors) and is read like a list field; a date at its end cannot be "
+            "selected here. A path works in where and group_by only. "
+            "Negations: {\"not\": value} (for a list field: does not contain it; "
+            "an item with no value passes) and {\"not_in\": [...]}. "
+            "Alternatives: {\"any_of\": [{...}, {...}]} keeps an item that "
+            "satisfies any one of the listed conditions (inside one, all must "
+            "hold); it sits beside other fields, which still all must hold. "
+            "'state' is active, closed or any; 'order' is asc or desc, and a "
+            "date field sorts by its date rather than by the object around it. "
+            "The answer reports how many items "
+            "matched as well as how many were returned, so a truncated result is "
+            "never mistaken for the whole of it."
+        ),
+        annotations=READ_ONLY,
+    )
+    def query(
+        collection: str,
+        where: dict[str, Any] | None = None,
+        fields: list[str] | None = None,
+        sort: str | None = None,
+        order: str = "asc",
+        limit: int | None = 50,
+        offset: int = 0,
+        state: str = "any",
+    ) -> str:
+        return _json(tools.query(collection, where, fields, sort, order, limit, offset, state))
+
+    @tool(
+        name="aggregate",
+        description=(
+            "Group a whole collection and measure each group: metric is count, "
+            "sum, min, max, avg or median, and anything but count needs a "
+            "value_field (avg and median need numbers, count only the numbers a "
+            "group has, and are null for a group with none). 'group_by' is a "
+            "field or a list of two, e.g. [\"Imprint\", \"Stage\"]: with a list "
+            "each group is {\"key\": {\"Imprint\": ..., \"Stage\": ...}, \"value\": n}, "
+            "a field holding several values (a relation, a multi-select) puts the "
+            "item in each pair it makes, and an item empty in either field is "
+            "counted in 'without_value'. "
+            "Grouping by a relation field keys the groups by the name of what "
+            "the relation points at rather than by its id. An item belonging to "
+            "several groups is counted in each, so group totals can exceed "
+            "item_count. An item whose reference leads to a page the database lacks is "
+            "counted in 'unresolved'; one that also has a reference that leads somewhere "
+            "stays in its groups and is counted in 'partly_unresolved' (present when "
+            "not 0). 'group_by' may also be a path through relations, field "
+            "names joined by dots: on reviews \"Manuscript.Author\" groups by the "
+            "author of the reviewed manuscript and \"Manuscript.Author.Imprint\" by "
+            "that author's imprint (a review of a manuscript with two authors is counted "
+            "in both, and the answer says how many reviews in "
+            "'counted_in_several_groups'); a path ending "
+            "in a date can take a 'bucket'. This is the tool for questions about the shape of the "
+            "whole corpus. For a date field, 'bucket' groups by when instead of "
+            "by the stored text: day (\"2026-10-21\"), week (the Monday it starts "
+            "on, \"2026-10-19\"), month (\"2026-10\"), quarter (\"2026-Q4\"), "
+            "weekday (1..7, Monday is 1) or hour (0..23), read in the sync "
+            "timezone as 'where' dates are, and listed in calendar order. A "
+            "date with no time has no hour. An item with no date is counted in "
+            "'without_value'. 'bucket' on a field that is not a date is refused."
+        ),
+        annotations=READ_ONLY,
+    )
+    def aggregate(
+        collection: str,
+        group_by: str | list[str],
+        metric: str = "count",
+        value_field: str | None = None,
+        where: dict[str, Any] | None = None,
+        state: str = "any",
+        include_empty: bool = False,
+        bucket: str | None = None,
+    ) -> str:
+        return _json(tools.aggregate(
+            collection, group_by, metric, value_field, where, state, include_empty, bucket
+        ))
+
+    @tool(
+        name="briefing",
+        description=(
+            "The standing sections the config declares — what is live, what is "
+            "overdue, what is waiting. Which sections exist is a property of the "
+            "config rather than of the server. 'today' defaults to the "
+            "current date in the sync timezone and is what date conditions are "
+            "measured against."
+        ),
+        annotations=READ_ONLY,
+    )
+    def briefing(today: str | None = None) -> str:
+        return _json(tools.briefing(today))
+
+    @tool(
+        name="project_dossier",
+        description=(
+            "Everything pointing at one project, named by id or by title. Built "
+            "from the items that point back to it; a field the sync could not "
+            "read whole is named in 'truncated'. Works only when trove.toml names "
+            "the collection that holds projects in [dossier] projects_collection."
+        ),
+        annotations=READ_ONLY,
+    )
+    def project_dossier(project: str) -> str:
+        return _json(tools.project_dossier(project))
+
+    @tool(
+        name="status",
+        description=(
+            "When the sync last ran and how: its state per collection, its "
+            "latest runs, its own metadata, and what degrades answers now."
+        ),
+        annotations=READ_ONLY,
+    )
+    def status() -> str:
+        return _json(tools.status())
+
+    @tool(
+        name="writes",
+        description=(
+            "The journal of writes made through Trove, newest first: one row a "
+            "call, refusals and dry runs included, with who asked (profile, "
+            "caller), what it touched, its state (pending, done, refused, failed, "
+            "unknown, dry_run) and the reason of a refusal, the write that "
+            "reverted it, and the raw property objects before and after. 'since' is a date or a moment (read in the sync "
+            "timezone without an offset); 'page_id' and 'caller' narrow the rows; "
+            "'limit' is 1 to 100."
+        ),
+        annotations=READ_ONLY,
+    )
+    def writes(
+        since: str | None = None,
+        page_id: str | None = None,
+        caller: str | None = None,
+        limit: int = 50,
+    ) -> str:
+        return _json(tools.writes(since, page_id, caller, limit))
+
+    if tools.access.reads_live:
+        @tool(
+            name="read_body",
+            description=(
+                "The body of one page as markdown — any page Notion lets the sync's "
+                "token read, a row of a collection or a page outside databases. "
+                "Trove's database holds no bodies: the sync daemon reads the blocks "
+                "from Notion now, which is why the tool is here only when trove.toml "
+                "has a [write] table naming the daemon's socket; no profile is needed. "
+                "The answer: 'markdown' (paragraphs, headings 1-4, lists, to-dos, "
+                "quotes, code, rules, bold, italic, strikethrough, code spans, links; "
+                "a block it cannot carry is a placeholder <!-- notion:<type> <id> -->), "
+                "'body_version' to pass to a write of the body, and 'lossless': false "
+                "when the markdown does not carry all of the body (a placeholder, a "
+                "colour, underline, a mention). A body of more than 1000 blocks or "
+                "100 requests to Notion is refused with body_too_large."
+            ),
+            annotations=LIVE_READ,
+        )
+        def read_body(page_id: str) -> str:
+            return _json(tools.read_body(page_id))
+
+        @tool(
+            name="comments",
+            description=(
+                "The unresolved comments on one page, oldest first, read live from "
+                "Notion by the sync daemon (the tool is here only when trove.toml has "
+                "a [write] table naming its socket; no profile is needed). Each one: "
+                "'id', 'discussion_id' (the thread it is in: add_comment answers in "
+                "it), 'created_time', 'created_by' (a user id), 'text' as markdown "
+                "of one paragraph and 'lossless': false when the markdown does not "
+                "carry all of it (a colour, underline, a mention). Only the threads "
+                "on the page itself are listed: threads on blocks of the page are "
+                "not. More than 100 requests to Notion is refused with "
+                "too_many_comments."
+            ),
+            annotations=LIVE_READ,
+        )
+        def comments(page_id: str) -> str:
+            return _json(tools.comments(page_id))
+
+    if tools.access.profile is None:
+        return server
+
+    @tool(
+        name="update_page",
+        description=(
+            "Change properties or the icon of one page through the sync daemon, "
+            "as the profile this server runs under allows. 'properties' maps a "
+            "property name or id to a value in the form query answers with: text "
+            "for title and rich_text, a number, true/false, an option name for "
+            "select and status (an option the schema lacks is refused, never "
+            "made), a list of names for multi_select, {start, end?, time_zone?} "
+            "or null for a date, a list of page ids for a relation or people. "
+            "Formulas, rollups and other computed properties are refused. "
+            "'expected_version' is the version query gave for the page; if the "
+            "page changed since, nothing is written (version_conflict). 'icon' is "
+            "one emoji. A page outside databases has one property, its title. "
+            "'dry_run' checks everything and returns the request it "
+            "would send, writing nothing. 'allow_flatten' lets a write replace "
+            "formatted text with plain text. The answer carries the page as "
+            "query would show it now, its new version and what changed; a "
+            "refusal starts with its code."
+        ),
+        annotations=WRITES,
+    )
+    def update_page(
+        page_id: str,
+        expected_version: str,
+        properties: dict[str, Any] | None = None,
+        icon: str | None = None,
+        dry_run: bool = False,
+        allow_flatten: bool = False,
+    ) -> str:
+        return _json(tools.update_page(
+            page_id=page_id, expected_version=expected_version, properties=properties,
+            icon=icon, dry_run=dry_run, allow_flatten=allow_flatten,
+        ))
+
+    @tool(
+        name="create_page",
+        description=(
+            "Make one page in a collection Trove syncs, or under a page, through "
+            "the sync daemon, as the profile this server runs under allows (level "
+            "write). 'parent' is {\"collection\": \"<name>\"} or "
+            "{\"page_id\": \"<id>\"}: a page under a page (a row's too) is a page "
+            "outside databases, whose one property is its title, and takes no "
+            "'idempotency_key' — after a lost answer it is not looked for. "
+            "'properties' maps a property name or "
+            "id to a value in the same form as update_page takes. 'icon' is one "
+            "emoji. 'body' is the page's text in markdown, the subset read_body "
+            "gives: paragraphs, headings 1-4, lists, to-dos (- [ ]), quotes, fenced "
+            "code with a language, rules (---), bold, italic, strikethrough, code "
+            "spans, links, <empty-block/> for an empty paragraph; a backslash before "
+            "a sign writes the sign itself. Anything else (an image, HTML, a heading "
+            "of level 5) is refused by its line, and so is a body one request cannot "
+            "carry: more than 100 blocks side by side or nesting deeper than 2 levels; "
+            "one read_body could not read back (more than 100 requests to Notion, "
+            "about one per block with children) is body_too_large. "
+            "'idempotency_key' (up to 200 "
+            "characters, chosen from what the page means, e.g. '<import-batch>:<row>') "
+            "makes a repeat return the same page with created: false instead of "
+            "a second one, even after a lost answer; without it a create is not "
+            "idempotent and a repeat makes another page. After a lost answer the "
+            "page is looked for among the collection's fresh pages that this "
+            "integration made and no other write did; values are not compared, so "
+            "a page edited since is still found. A repeat with the key and other "
+            "values: after a page made, idempotency_mismatch; after a lost answer, "
+            "the same look — found, that page with input_differed: true; none, the "
+            "new values are made. "
+            "'template' is \"default\" (the collection's default template) or the "
+            "id of a template page of the collection; only with a collection "
+            "parent and without 'body', for the template provides the content. "
+            "Notion applies it after it answers: the body is empty at first and "
+            "filled within seconds, so read_body or append_body after that; the "
+            "answer's 'template' says so. A collection without a default template, "
+            "or an id Notion does not have, is Notion's refusal. "
+            "'dry_run' checks "
+            "everything and returns the request it would send. The answer carries "
+            "the page's id, url, the page as query would show it and its version; "
+            "revert moves it to the trash. A refusal starts with its code."
+        ),
+        annotations=WRITES,
+    )
+    def create_page(
+        parent: dict[str, Any],
+        properties: dict[str, Any],
+        icon: str | None = None,
+        body: str | None = None,
+        template: str | None = None,
+        idempotency_key: str | None = None,
+        dry_run: bool = False,
+    ) -> str:
+        return _json(tools.create_page(
+            parent=parent, properties=properties, icon=icon, body=body,
+            template=template, idempotency_key=idempotency_key, dry_run=dry_run,
+        ))
+
+    @tool(
+        name="append_body",
+        description=(
+            "Add markdown to the body of one page through the sync daemon, as the "
+            "profile this server runs under allows (level write). 'markdown' is "
+            "the subset create_page takes for 'body'; anything else is refused by "
+            "its line. 'expected_body_version' is the body_version read_body gave: "
+            "a body changed since is not written (version_conflict). 'position' is "
+            "\"end\" (the default), \"start\" or {\"after_block\": \"<id>\"} with "
+            "the id of a block of the body's top level, as a placeholder of "
+            "read_body names it. A long text goes in several requests to Notion, "
+            "in order; at most 1000 blocks in one call, and none after which "
+            "read_body could not read the body back (more than 1000 blocks or 100 "
+            "requests to Notion): body_too_large, before anything is sent. If a "
+            "request fails in the middle, what was written stays: the refusal and "
+            "the journal say how many blocks of how many, and a call again with "
+            "the same expected_body_version is a version_conflict — read the body "
+            "first. 'dry_run' checks everything and returns the first request it "
+            "would send. The answer carries 'written' and the new 'body_version'. "
+            "revert puts back the body as it was before, if it has not changed "
+            "since. A refusal starts with its code."
+        ),
+        annotations=WRITES,
+    )
+    def append_body(
+        page_id: str,
+        markdown: str,
+        expected_body_version: str,
+        position: str | dict[str, str] = "end",
+        dry_run: bool = False,
+    ) -> str:
+        return _json(tools.append_body(
+            page_id=page_id, markdown=markdown, expected_body_version=expected_body_version,
+            position=position, dry_run=dry_run,
+        ))
+
+    @tool(
+        name="replace_body",
+        description=(
+            "Make the body of one page the given markdown through the sync daemon, "
+            "as the profile allows (level write): the markdown (the subset "
+            "append_body takes; empty empties the body) is appended at the end, "
+            "then every block of the body before it goes to Notion's trash, its "
+            "children with it — restorable there, not deleted. "
+            "'expected_body_version' is the body_version read_body gave: a body "
+            "changed since is not written (version_conflict). A body read_body "
+            "gives with 'lossless': false (a placeholder, a sub-page, a database, "
+            "a colour, underline, a mention) is refused: replacing it would trash "
+            "what markdown cannot write back; use append_body. A body read_body "
+            "could not read back (more than 1000 blocks or 100 requests to Notion) "
+            "is refused with body_too_large before anything is sent. If a request fails "
+            "in the middle, the refusal and the journal say how many new blocks "
+            "were written and how many old ones trashed. 'dry_run' checks "
+            "everything and returns the first request it would send. revert "
+            "writes back the body before, if it has not changed since; the blocks "
+            "then are new ones. A refusal starts with its code."
+        ),
+        annotations=WRITES,
+    )
+    def replace_body(
+        page_id: str, markdown: str, expected_body_version: str, dry_run: bool = False
+    ) -> str:
+        return _json(tools.replace_body(
+            page_id=page_id, markdown=markdown, expected_body_version=expected_body_version,
+            dry_run=dry_run,
+        ))
+
+    @tool(
+        name="add_comment",
+        description=(
+            "Add a comment to one page through the sync daemon, as the profile "
+            "allows (level write, as update_page on that page); with "
+            "'discussion_id', one that comments gives for that page, it is a reply "
+            "in that thread. Only threads on the page itself can be answered: "
+            "threads on blocks of the page cannot. 'text' is markdown "
+            "of one paragraph: bold, italic, strikethrough, code spans and links; "
+            "a heading, a list, a quote, code or a second paragraph is refused by "
+            "its line. The answer carries 'comment_id' and 'discussion_id'. A "
+            "comment has no revert; the journal keeps its text. 'dry_run' checks "
+            "everything and returns the request it would send. If the answer from "
+            "Notion is lost, the comment may or may not be there "
+            "(outcome_unknown): look before adding it again. A refusal starts with "
+            "its code."
+        ),
+        annotations=WRITES,
+    )
+    def add_comment(
+        page_id: str, text: str, discussion_id: str | None = None, dry_run: bool = False
+    ) -> str:
+        arguments: dict[str, Any] = {"page_id": page_id, "text": text, "dry_run": dry_run}
+        if discussion_id is not None:
+            arguments["discussion_id"] = discussion_id
+        return _json(tools.add_comment(**arguments))
+
+    @tool(
+        name="trash_page",
+        description=(
+            "Move one page to Notion's trash through the sync daemon, as the "
+            "profile allows (level delete). Notion keeps a page in the trash for "
+            "30 days and then deletes it for good; until then restore_page or "
+            "revert brings it back. Nothing in Trove deletes a page for good. "
+            "'expected_version', if given, is the version query gave: a page "
+            "changed since is not trashed (version_conflict). 'dry_run' checks "
+            "everything and returns the request it would send."
+        ),
+        annotations=WRITES,
+    )
+    def trash_page(
+        page_id: str, expected_version: str | None = None, dry_run: bool = False
+    ) -> str:
+        return _json(tools.trash_page(
+            page_id=page_id, expected_version=expected_version, dry_run=dry_run,
+        ))
+
+    @tool(
+        name="restore_page",
+        description=(
+            "Take one page out of Notion's trash through the sync daemon, as the "
+            "profile allows (level delete). A page more than 30 days in the trash "
+            "is deleted for good by Notion and cannot be restored: Notion's "
+            "refusal comes back as notion_error. 'dry_run' checks everything and "
+            "returns the request it would send."
+        ),
+        annotations=WRITES,
+    )
+    def restore_page(page_id: str, dry_run: bool = False) -> str:
+        return _json(tools.restore_page(page_id=page_id, dry_run=dry_run))
+
+    @tool(
+        name="revert",
+        description=(
+            "Undo one done write from the journal ('writes'), by its write_id: an "
+            "update_page gets back the values the page held before it, formatting "
+            "included, if the page has not changed since (else version_conflict: "
+            "undo by hand); a create_page goes to the trash; a trash_page is "
+            "restored, a restore_page trashed; a "
+            "revert is undone the same way. The revert of a restore checks no "
+            "version: it moves the page to the trash even if it was edited after "
+            "the restore; from there restore_page brings it back for 30 days. "
+            "A change of a schema gets back its names, configurations, title and "
+            "icon (not an added property or option); a database its fields, a trash "
+            "of it is restored; a made view is deleted, an updated one gets back its "
+            "fields; a destructive schema change and a deleted view have none. "
+            "The profile needs the level of what "
+            "the revert does (write for an update, delete for the trash, a create "
+            "included, admin for a schema, a database or a view). A write "
+            "already reverted, or one whose outcome is unknown, is refused. "
+            "'dry_run' checks everything and returns the request it would send."
+        ),
+        annotations=WRITES,
+    )
+    def revert(write_id: int, dry_run: bool = False) -> str:
+        return _json(tools.revert(write_id=write_id, dry_run=dry_run))
+
+    _schema_changes = (
+        "'changes' is a list, each {\"op\": ...}: add_property {name, type, config?} — "
+        "config in the API's schema form, e.g. {\"format\": \"percent\"} for a number; "
+        "rename_property {property, name}; set_config {property, config} — a formula's "
+        "expression, a rollup's function, a number's format (not the options of a select: "
+        "add_options; not what a relation points to: update_schema_destructive); add_options {property, options: "
+        "[{name, color?, description?, group?}]} for select, multi_select and status "
+        "(group: To-do, In progress or Complete); set_title {title}; set_icon {icon: "
+        "emoji or null}. 'property' is a name or an id. 'expected_schema_hash' is the "
+        "schema_hash describe gives for the collection: a schema changed since is "
+        "version_conflict and nothing is written. Up to 100 options; Notion's own "
+        "limits (a schema of 50 KB) come back as notion_error. "
+    )
+
+    @tool(
+        name="update_schema",
+        description=(
+            "Change the schema of one collection Trove syncs, through the sync daemon, "
+            "as the profile allows (level admin): one PATCH of its data source. "
+            + _schema_changes
+            + "'dry_run' checks everything and returns the request it would send. The "
+            "answer carries the new schema and its schema_hash. revert puts back names, "
+            "configurations, the title and the icon; it does not take away an added "
+            "property (that is update_schema_destructive) or an added option (by hand "
+            "in Notion). A refusal starts with its code."
+        ),
+        annotations=WRITES,
+    )
+    def update_schema(
+        collection: str, changes: list[dict[str, Any]], expected_schema_hash: str,
+        dry_run: bool = False,
+    ) -> str:
+        return _json(tools.admin(
+            "update_schema", collection=collection, changes=changes,
+            expected_schema_hash=expected_schema_hash, dry_run=dry_run,
+        ))
+
+    @tool(
+        name="update_schema_destructive",
+        description=(
+            "Delete a property of a collection or change its type, through the sync "
+            "daemon, as the profile allows (level admin). Values are lost: a deleted "
+            "property takes its values out of every page, and a changed type can leave "
+            "them unreadable. A person confirms each call. There is no revert: a "
+            "deleted property comes back only by hand in Notion. 'changes' is a list of "
+            "{\"op\": \"delete_property\", property}, {\"op\": \"change_type\", "
+            "property, type, config?} and {\"op\": \"set_config\", property, config} "
+            "of a relation pointed at another data source or made one-way; the title "
+            "is neither deleted nor converted. "
+            "'expected_schema_hash' is the schema_hash describe gives. 'dry_run' "
+            "returns the request it would send."
+        ),
+        annotations=WRITES,
+        meta=CONFIRM,
+    )
+    def update_schema_destructive(
+        collection: str, changes: list[dict[str, Any]], expected_schema_hash: str,
+        dry_run: bool = False,
+    ) -> str:
+        return _json(tools.admin(
+            "update_schema_destructive", collection=collection, changes=changes,
+            expected_schema_hash=expected_schema_hash, dry_run=dry_run,
+        ))
+
+    @tool(
+        name="update_database",
+        description=(
+            "Change the database that holds a collection: its title, description, "
+            "icon (one emoji), cover (an image URL), is_inline, is_locked (locked from "
+            "editing in the Notion app); 'clear' lists what to empty (icon, cover). "
+            "Level admin on every collection of that "
+            "database: a database holding a data source Trove does not sync is "
+            "refused. revert puts back what it changed. 'dry_run' returns the request "
+            "it would send."
+        ),
+        annotations=WRITES,
+    )
+    def update_database(
+        collection: str, title: str | None = None, description: str | None = None,
+        icon: str | None = None, cover: str | None = None, is_inline: bool | None = None,
+        is_locked: bool | None = None, clear: list[str] | None = None,
+        dry_run: bool = False,
+    ) -> str:
+        return _json(tools.admin(
+            "update_database", collection=collection, title=title, description=description,
+            icon=icon, cover=cover, is_inline=is_inline, is_locked=is_locked, clear=clear,
+            dry_run=dry_run,
+        ))
+
+    @tool(
+        name="create_database",
+        description=(
+            "Make a database under a page through the sync daemon (level admin over "
+            "'*', or over a page:<id> at or above the parent; 'pages' is not enough). "
+            "'parent' is {\"page_id\": \"<id>\"} of a page Trove holds. 'title' "
+            "names the database, and its collection is named after it. 'properties' "
+            "is the schema in the form of the Notion API, {name: {<type>: "
+            "<configuration>}}, as update_schema's config, with one title property. "
+            "Trove syncs the new collection at once; the answer gives its name: to "
+            "write its pages, name it in the profile. A lost answer is not looked "
+            "for: outcome_unknown, look in Notion before making it again. revert "
+            "moves the database to the trash. 'dry_run' returns the request it "
+            "would send."
+        ),
+        annotations=WRITES,
+    )
+    def create_database(
+        parent: dict[str, Any], title: str, properties: dict[str, Any],
+        dry_run: bool = False,
+    ) -> str:
+        return _json(tools.admin(
+            "create_database", parent=parent, title=title, properties=properties,
+            dry_run=dry_run,
+        ))
+
+    @tool(
+        name="trash_database",
+        description=(
+            "Move the database that holds a collection to Notion's trash, with every "
+            "collection in it, through the sync daemon (level admin on each of them). "
+            "restore_database or revert brings it back while Notion keeps it. "
+            "'dry_run' returns the request it would send."
+        ),
+        annotations=WRITES,
+    )
+    def trash_database(collection: str, dry_run: bool = False) -> str:
+        return _json(tools.admin("trash_database", collection=collection, dry_run=dry_run))
+
+    @tool(
+        name="restore_database",
+        description=(
+            "Take the database that holds a collection out of Notion's trash (level "
+            "admin on each collection in it). 'dry_run' returns the request it would send."
+        ),
+        annotations=WRITES,
+    )
+    def restore_database(collection: str, dry_run: bool = False) -> str:
+        return _json(tools.admin("restore_database", collection=collection, dry_run=dry_run))
+
+    @tool(
+        name="list_views",
+        description=(
+            "Every view of a collection as Notion holds it now — linked views in other "
+            "pages too: id, name, type, filter, sorts, quick_filters, configuration "
+            "(level admin). Views are not in Trove's database: this reads Notion."
+        ),
+        annotations=LIVE_READ,
+    )
+    def list_views(collection: str) -> str:
+        return _json(tools.admin("list_views", collection=collection))
+
+    @tool(
+        name="create_view",
+        description=(
+            "Make a view of a collection in the database that holds it (level admin). "
+            "'type': table, board, list, calendar, timeline, gallery, form, chart or "
+            "map. 'filter' in the form of a query filter of the Notion API, 'sorts' a "
+            "list of {property, direction}, 'configuration' the view type's layout, "
+            "'position' {type: start|end|after_view, view_id?}. A lost answer is not "
+            "sent again: see list_views. revert deletes the view. 'dry_run' returns "
+            "the request it would send."
+        ),
+        annotations=WRITES,
+    )
+    def create_view(
+        collection: str, name: str, type: str, filter: dict[str, Any] | None = None,
+        sorts: list[dict[str, Any]] | None = None,
+        quick_filters: dict[str, Any] | None = None,
+        configuration: dict[str, Any] | None = None, position: dict[str, Any] | None = None,
+        dry_run: bool = False,
+    ) -> str:
+        return _json(tools.admin(
+            "create_view", collection=collection, name=name, type=type, filter=filter,
+            sorts=sorts, quick_filters=quick_filters, configuration=configuration,
+            position=position, dry_run=dry_run,
+        ))
+
+    @tool(
+        name="update_view",
+        description=(
+            "Change a view's name, filter, sorts, quick_filters or configuration "
+            "(level admin on the collection it shows). Only the fields given are "
+            "written; 'clear' lists the fields to empty (filter, sorts, quick_filters, "
+            "configuration). revert puts back what it changed, if the view has not "
+            "changed since. 'dry_run' returns the request it would send."
+        ),
+        annotations=WRITES,
+    )
+    def update_view(
+        view_id: str, name: str | None = None, filter: dict[str, Any] | None = None,
+        sorts: list[dict[str, Any]] | None = None,
+        quick_filters: dict[str, Any] | None = None,
+        configuration: dict[str, Any] | None = None, clear: list[str] | None = None,
+        dry_run: bool = False,
+    ) -> str:
+        return _json(tools.admin(
+            "update_view", view_id=view_id, name=name, filter=filter, sorts=sorts,
+            quick_filters=quick_filters, configuration=configuration, clear=clear,
+            dry_run=dry_run,
+        ))
+
+    @tool(
+        name="delete_view",
+        description=(
+            "Delete a view (level admin on the collection it shows). A person "
+            "confirms each call. There is no revert: the journal keeps the view as it was ('before' in writes), from "
+            "which create_view can make it again. Notion refuses to delete a "
+            "database's last view. 'dry_run' returns the request it would send."
+        ),
+        annotations=WRITES,
+        meta=CONFIRM,
+    )
+    def delete_view(view_id: str, dry_run: bool = False) -> str:
+        return _json(tools.admin("delete_view", view_id=view_id, dry_run=dry_run))
+
+    return server
+
+
+def main() -> None:
+    try:
+        path = find_config()
+        settings = load_settings(path)
+        scenarios = load_scenarios(path)
+        catalog = Catalog(settings, now=lambda: datetime.now(UTC))
+        access = Access.from_env(settings, os.environ, lambda: catalog.names)
+    except TroveError as exc:
+        raise SystemExit(str(exc)) from None
+    build_server(Tools(catalog, scenarios, access)).run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

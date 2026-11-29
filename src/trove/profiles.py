@@ -1,0 +1,181 @@
+"""The profile file: who may write what.
+
+```toml
+[profiles.<name>]
+write  = ["<collection>", "page:<id>", "*"]
+delete = [...]
+admin  = [...]
+```
+
+Every key is checked: a key, a level or a collection the file does not know is
+an error, and so is a file that does not parse. Read only by permission: a
+profile has no level it does not name. The daemon decides by this file and
+reads it again whenever its mtime, size or inode moves; a broken file refuses
+every write until it is mended, for the version before it may have been wider.
+The MCP server reads it with the same code.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import threading
+import tomllib
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+from trove.errors import ConfigInvalid
+
+log = logging.getLogger("trove.profiles")
+
+LEVELS = ("write", "delete", "admin")
+ALL = "*"
+PAGE_PREFIX = "page:"
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    write: tuple[str, ...] = ()
+    delete: tuple[str, ...] = ()
+    admin: tuple[str, ...] = ()
+
+    def scopes(self, level: str) -> tuple[str, ...]:
+        """Where the profile holds `level`: `admin` includes `write` and `delete`
+       ."""
+        own: tuple[str, ...] = getattr(self, level)
+        if level == "admin":
+            return own
+        return own + tuple(scope for scope in self.admin if scope not in own)
+
+    def covers(self, level: str, collection: str) -> bool:
+        """Whether the profile holds `level` on the pages of `collection`: named, or
+        `*`. A `page:<id>` is pages outside databases only, never a collection's
+        rows."""
+        scopes = self.scopes(level)
+        return collection in scopes or ALL in scopes
+
+
+def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile]:
+    """The profiles of a file's text; ConfigInvalid names what is wrong."""
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigInvalid(where, str(exc)) from None
+    for key in raw:
+        if key != "profiles":
+            raise ConfigInvalid(where, f"the file has no table {key!r}; known: profiles")
+    table = raw.get("profiles", {})
+    if not isinstance(table, dict):
+        raise ConfigInvalid(where, "profiles must be written as [profiles.<name>]")
+    profiles: dict[str, Profile] = {}
+    for name, entry in table.items():
+        label = f"[profiles.{name}]"
+        if not isinstance(entry, dict):
+            raise ConfigInvalid(where, f"{label} must be a table")
+        for key in entry:
+            if key not in LEVELS:
+                raise ConfigInvalid(
+                    where, f"{label} has no key {key!r}; known: {', '.join(LEVELS)}"
+                )
+        levels = {level: _scopes(entry.get(level, []), label, level, known, where)
+                  for level in LEVELS}
+        profiles[name] = Profile(name=name, **levels)
+    return MappingProxyType(profiles)
+
+
+def _scopes(
+    value: Any, label: str, level: str, known: Collection[str], where: str
+) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ConfigInvalid(where, f"{label} {level} must be a list of strings")
+    for scope in value:
+        if scope == ALL:
+            continue
+        if scope.startswith(PAGE_PREFIX):
+            if not scope[len(PAGE_PREFIX):].strip():
+                raise ConfigInvalid(where, f"{label} {level} {scope!r} names no page")
+            continue
+        if scope not in known:
+            raise ConfigInvalid(
+                where,
+                f"{label} {level} names {scope!r}, which is no collection; "
+                f"known: {', '.join(sorted(known))}",
+            )
+    return tuple(value)
+
+
+@dataclass(frozen=True)
+class Loaded:
+    """The file at `path` as last read: its profiles, or why it cannot be used;
+    and the sha256 of the bytes read (None when nothing could be read)."""
+
+    path: str
+    profiles: Mapping[str, Profile] | None
+    sha: str | None
+    error: str | None
+
+    def profile(self, name: str) -> Profile:
+        """The named profile; ConfigInvalid when the file is broken or lacks it."""
+        if self.profiles is None:
+            raise ConfigInvalid(self.path, self.error or "unreadable")
+        found = self.profiles.get(name)
+        if found is None:
+            raise ConfigInvalid(
+                self.path,
+                f"no profile {name!r}; known: {', '.join(sorted(self.profiles)) or 'none'}",
+            )
+        return found
+
+
+class ProfileStore:
+    """The profile file at `path`, read again whenever it or the set of collections
+    changes. `known` gives the collections as they are now: one the sync discovers
+    after the start may be named at once."""
+
+    def __init__(self, path: Path, known: Callable[[], Collection[str]]) -> None:
+        self._path = Path(path)
+        self._known = known
+        self._lock = threading.Lock()
+        self._stamp: tuple[int, int, int, frozenset[str]] | None = None
+        self._loaded: Loaded | None = None
+
+    def load(self) -> Loaded:
+        """The file as it is now: read again when its mtime, size or inode moved."""
+        with self._lock:
+            try:
+                st = os.stat(self._path)
+            except OSError as exc:
+                self._stamp = None
+                self._loaded = Loaded(str(self._path), None, None, exc.strerror or str(exc))
+                return self._loaded
+            known = frozenset(self._known())
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino, known)
+            if self._loaded is not None and stamp == self._stamp:
+                return self._loaded
+            self._stamp = stamp
+            self._loaded = self._read(known)
+            if self._loaded.error is not None:
+                # Read again only when the file or the collections moved: once each.
+                # A profile naming a collection renamed away or excluded lands here.
+                log.error("profiles %s cannot be used: %s", self._path, self._loaded.error)
+            return self._loaded
+
+    def _read(self, known: frozenset[str]) -> Loaded:
+        try:
+            data = self._path.read_bytes()
+        except OSError as exc:
+            return Loaded(str(self._path), None, None, exc.strerror or str(exc))
+        sha = hashlib.sha256(data).hexdigest()
+        try:
+            text = data.decode("utf-8")
+            profiles = parse(text, known, str(self._path))
+        except UnicodeDecodeError:
+            return Loaded(str(self._path), None, sha, "not UTF-8")
+        except ConfigInvalid as exc:
+            return Loaded(str(self._path), None, sha, exc.reason)
+        return Loaded(str(self._path), profiles, sha, None)

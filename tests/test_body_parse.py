@@ -1,0 +1,317 @@
+"""Markdown read back into blocks: the
+subset `render` writes, parsed by CommonMark (markdown-it-py ≥ 4, CommonMark
+0.31) into blocks of the API. The round trip is the contract: a body rendered
+`lossless` parses into blocks of the same `body_version`; one that is not
+lossless says so honestly — it does not come back the same. Every text is
+invented.
+"""
+
+from __future__ import annotations
+
+import random
+from typing import Any
+
+import pytest
+from test_body import block, other, text
+
+from trove.body import next_request, parse, render, size
+from trove.write_values import Refused
+
+
+def _back(blocks: list[dict[str, Any]]) -> tuple[bool, bool]:
+    """(lossless, came back the same) for blocks rendered and parsed again."""
+    out = render(blocks)
+    try:
+        again = render(parse(out.markdown))
+    except Refused:
+        return out.lossless, False
+    return out.lossless, again.version == out.version and again.markdown == out.markdown
+
+
+# -- the round trip --------------------------------------------------------------
+
+
+def test_every_block_of_the_subset_comes_back() -> None:
+    blocks = [
+        block("heading_1", "Title", is_toggleable=False),
+        block("heading_4", "Low", is_toggleable=False),
+        block("paragraph", "two\nlines", text(" bold", bold=True), " ",
+              text("l", href="https://example.com/a_(b)")),
+        block("paragraph"),
+        block("bulleted_list_item", "a", children=[
+            block("numbered_list_item", "n", children=[block("paragraph", "under")]),
+            block("to_do", "t", checked=True),
+        ]),
+        block("to_do", "open", checked=False),
+        block("quote", "said", children=[block("bulleted_list_item", "item")]),
+        block("code", "if x:\n    return `y`\n```", language="python", caption=[]),
+        block("code", "plain  ", language="plain text", caption=[]),
+        other("divider"),
+    ]
+    assert _back(blocks) == (True, True)
+
+
+@pytest.mark.parametrize("runs", [
+    (text("(b)", bold=True), "c"),
+    ("a", text("(b)", bold=True)),
+    ("a", text(".b.", italic=True), "c"),
+    ("snake", text("_case", italic=True)),
+])
+def test_emphasis_that_does_not_flank_is_not_lossless_and_does_not_come_back(runs: tuple) -> None:
+    assert _back([block("paragraph", *runs)]) == (False, False)
+
+
+def test_a_close_against_an_open_of_the_same_sign_is_not_lossless() -> None:
+    """`*b(*` then `**|-**`, `***`: CommonMark reads one delimiter run of seven."""
+    runs = (text("b(", italic=True), text("|-", bold=True, italic=True), text("+", bold=True))
+    assert _back([block("paragraph", *runs)]) == (False, False)
+
+
+@pytest.mark.parametrize("runs", [
+    ("x", text("b", bold=True), "y"),
+    ("pre", text("x", strikethrough=True), "post"),
+    (text("(b)", bold=True), "\u20ac"),
+    (text("\u00a0b", bold=True),),
+    ("\u00a0a\u00a0\n\u2003b\u00a0",),
+    ("a*b_c [d] `e` <f> ~g~ \\h &amp; |j",),
+    ("# not\n- a heading\n1. nor\n> a list\n+ x\n= y\n2) z",),
+    (text("a``b", code=True), " ", text(" lead", code=True)),
+])
+def test_text_that_is_lossless_comes_back(runs: tuple) -> None:
+    assert _back([block("paragraph", *runs)]) == (True, True)
+
+
+def test_a_language_notion_lacks_is_plain_text() -> None:
+    (code,) = parse("```brainfudge\n+\n```\n")
+    assert code["code"]["language"] == "plain text"
+
+
+def test_long_text_is_cut_into_objects_of_two_thousand() -> None:
+    (para,) = parse("x" * 4500 + "\n")
+    assert [len(r["text"]["content"]) for r in para["paragraph"]["rich_text"]] == [2000, 2000, 500]
+
+
+def test_random_text_rendered_lossless_always_comes_back() -> None:
+    """Runs of signs, spaces and marks at random: whatever `render` calls
+    lossless, CommonMark reads back as it was."""
+    rng = random.Random(20261123)
+    alphabet = list("ab *_`~[]()<>&\\#-+=.!|:\t\n\u00a0\u20ac\u00ab1")
+    marks = ({}, {"bold": True}, {"italic": True}, {"strikethrough": True},
+             {"code": True}, {"bold": True, "italic": True})
+    lossless = 0
+    for _ in range(3000):
+        runs = [
+            text("".join(rng.choice(alphabet) for _ in range(rng.randint(1, 5))),
+                 href=rng.choice([None, None, "https://example.com/p",
+                                  "https://example.com/a b(c)", "/" + PAGE_HEX, "/abc", "relative/p"]),
+                 **rng.choice(marks))
+            for _ in range(rng.randint(1, 4))
+        ]
+        kind = rng.choice(["paragraph", "heading_2", "bulleted_list_item", "to_do", "quote"])
+        fields: dict[str, Any] = (
+            {"is_toggleable": False} if kind == "heading_2"
+            else {"checked": True} if kind == "to_do" else {})
+        kept, same = _back([block("paragraph", "x"), block(kind, *runs, **fields)])
+        assert same or not kept, runs
+        lossless += kept
+    assert lossless > 1000
+
+
+def test_random_trees_rendered_lossless_always_come_back() -> None:
+    """Blocks nested at random, code of fences and indents, items with no text."""
+    rng = random.Random(11)
+    signs = list("ab #-*1.>`")
+    code_signs = [*"ab *`~#-1.\n> ", "```", "~~~", "    "]
+    nesting = ("bulleted_list_item", "numbered_list_item", "to_do", "quote")
+
+    def tree(depth: int) -> list[dict[str, Any]]:
+        out = []
+        for _ in range(rng.randint(1, 3)):
+            kind = rng.choice(["paragraph", "heading_1", "heading_3", *nesting, "code",
+                               "divider"])
+            if kind == "divider":
+                out.append(other("divider"))
+            elif kind == "code":
+                content = "".join(rng.choice(code_signs) for _ in range(rng.randint(0, 8)))
+                out.append(block("code", content, caption=[],
+                                 language=rng.choice(["python", "plain text", "visual basic"])))
+            else:
+                fields: dict[str, Any] = (
+                    {"is_toggleable": False} if kind.startswith("heading")
+                    else {"checked": rng.random() < 0.5} if kind == "to_do" else {})
+                kids = (tree(depth + 1) if kind in nesting and depth < 3 and rng.random() < 0.5
+                        else None)
+                words = "".join(rng.choice(signs) for _ in range(rng.randint(0, 4)))
+                out.append(block(kind, *([words] if words else []), children=kids, **fields))
+        return out
+
+    lossless = 0
+    for _ in range(3000):
+        blocks = tree(0)
+        kept, same = _back(blocks)
+        assert same or not kept, render(blocks).markdown
+        lossless += kept
+    assert lossless > 2000
+
+
+def test_an_item_with_no_text_keeps_its_children() -> None:
+    blocks = [block("bulleted_list_item", children=[
+        block("heading_3", "h", is_toggleable=False)])]
+    assert render(blocks).markdown == "-\n  ### h\n"
+    assert _back(blocks) == (True, True)
+    under_paragraph = [block("bulleted_list_item", children=[block("paragraph", "p")])]
+    assert _back(under_paragraph) == (False, False)
+
+
+def test_a_heading_ending_in_signs_of_its_close_keeps_them() -> None:
+    blocks = [block("heading_2", "C #", is_toggleable=False)]
+    assert render(blocks).markdown == "## C \\#\n"
+    assert _back(blocks) == (True, True)
+
+
+def test_an_empty_line_inside_a_paragraph_is_not_lossless() -> None:
+    assert _back([block("paragraph", "a\n\nb")]) == (False, False)
+
+
+PAGE_HEX = "00000000000040008000000000000031"
+PAGE_UUID = "00000000-0000-4000-8000-000000000031"
+BLOCK_HEX = "00000000000040008000000000000032"
+
+
+@pytest.mark.parametrize(("href", "taken"), [
+    (f"/{PAGE_HEX}", True), (f"/{PAGE_HEX}#{BLOCK_HEX}", True), (f"/{PAGE_UUID}", False),
+    ("//evil.example/x", False), ("#frag", False), (f"/{PAGE_HEX}#{BLOCK_HEX}x", False),
+    ("/abc", False), ("/", False), ("//e.x", False), ("/../x", False),
+    (f"/{PAGE_HEX}#x", False), (f"/{PAGE_HEX}?v=1", False), ("relative/page", False),
+])
+def test_a_link_from_notion_s_root_comes_back_only_as_notion_takes_it(
+    href: str, taken: bool
+) -> None:
+    """Notion writes and gives back `/<32 hex>` and `/<32 hex>#<32 hex>` as they
+    are; a uuid with hyphens, a query, any other path it answers 400, so
+    `parse` refuses them and `render` is not lossless."""
+    assert _back([block("paragraph", "see ", text("page", href=href))]) == (taken, taken)
+
+
+def test_a_link_comes_back_as_it_was_written() -> None:
+    for href in ("https://example.com/a b(c)", "https://example.com/?a=1&amp;b=<2>\\"):
+        blocks = [block("paragraph", text("l", href=href))]
+        assert _back(blocks) == (True, True), href
+        (para,) = parse(render(blocks).markdown)
+        assert para["paragraph"]["rich_text"][0]["text"]["link"] == {"url": href}
+
+
+def test_a_mark_inside_the_same_mark_keeps_it_to_the_end() -> None:
+    (para,) = parse("**a **b** c**\n")
+    runs = [(r["text"]["content"], r["annotations"]["bold"])
+            for r in para["paragraph"]["rich_text"]]
+    assert runs == [("a b c", True)]
+
+
+@pytest.mark.parametrize(("info", "language"), [
+    ("python extra", "python"), ("visual basic", "visual basic"), ("Rust {.x}", "rust"),
+])
+def test_the_language_of_code_is_its_info_or_the_first_word(info: str, language: str) -> None:
+    (code,) = parse(f"```{info}\nx\n```\n")
+    assert code["code"]["language"] == language
+
+
+# -- what is refused -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(("markdown", "line", "label"), [
+    ("[1]: https://example.com\n\ntext\n", 1, "1"),
+    ('text\n\n[ref]: /url "t"\n', 3, "ref"),
+])
+def test_a_link_reference_definition_is_refused_not_lost(
+    markdown: str, line: int, label: str
+) -> None:
+    with pytest.raises(Refused) as refused:
+        parse(markdown)
+    assert refused.value.code == "invalid_value"
+    assert f"body line {line}: a link reference definition [{label}]:" in refused.value.message
+
+
+@pytest.mark.parametrize(("markdown", "says"), [
+    ("##### five\n", "level 5"),
+    ("![i](https://example.com/i.png)\n", "image"),
+    ("a <b>x</b>\n", "inline HTML"),
+    ("<div>x</div>\n", "HTML"),
+    ("<!-- notion:image 00000000-0000-4000-8000-000000000001 -->\n", "does not carry"),
+    ('[l](https://example.com/ "title")\n', "title"),
+    ("[x](relative/page)\n", "whole URL"),
+    ("[x](/abc)\n", "whole URL"),
+    ("[x](/)\n", "whole URL"),
+    ("[x](//e.x)\n", "whole URL"),
+    ("[x](/../x)\n", "whole URL"),
+    ("[x](/00000000000040008000000000000031#x)\n", "whole URL"),
+])
+def test_what_the_subset_lacks_is_refused_by_its_line(markdown: str, says: str) -> None:
+    with pytest.raises(Refused) as refused:
+        parse("ok\n\n" + markdown)
+    assert refused.value.code == "invalid_value"
+    assert "body line 3" in refused.value.message and says in refused.value.message
+
+
+# -- the layout of an append ------------------------------------------------------
+
+
+def test_a_request_holds_at_most_a_thousand_blocks_and_leaves_the_rest_for_later() -> None:
+    tree = parse("\n\n".join(
+        f"- item{k}\n\n" + "\n\n".join(f"  - c{n}" for n in range(100)) for k in range(12)))
+    assert size(tree) == 1212
+
+    request = next_request(tree)
+
+    assert request.taken == 12 and request.blocks <= 1000
+    held = [len(b["bulleted_list_item"].get("children", [])) for b in request.children]
+    assert held[:9] == [100] * 9 and held[9:] == [0, 0, 0]
+    assert [(path, len(kids)) for path, kids in request.later] == [
+        ((9,), 100), ((10,), 100), ((11,), 100)]
+
+
+def test_a_request_holds_two_levels_under_the_top_one() -> None:
+    request = next_request(parse("- a\n\n  - b\n\n    - c\n\n      - d\n"))
+
+    (a,) = request.children
+    (b,) = a["bulleted_list_item"]["children"]
+    (c,) = b["bulleted_list_item"]["children"]
+    assert "children" not in c["bulleted_list_item"]
+    assert [(path, len(kids)) for path, kids in request.later] == [((0, 0, 0), 1)]
+
+
+# -- more round trips --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("href", [
+    "https://example.com/a\\b",          # a backslash before a letter
+    "https://example.com/a\\*b",         # one CommonMark would read as an escape
+    "https://example.com/?q=&amp;x",     # an entity CommonMark would decode
+    "https://example.com/?q=&#38;x",     # a numeric one
+    "https://example.com/a>b",           # a sign that closes <...>
+])
+def test_a_link_with_what_commonmark_reads_otherwise_comes_back_the_same(href: str) -> None:
+    blocks = [block("paragraph", text("l", href=href))]
+
+    assert _back(blocks) == (True, True), render(blocks).markdown
+    (para,) = parse(render(blocks).markdown)
+    assert para["paragraph"]["rich_text"][0]["text"]["link"] == {"url": href}
+
+
+@pytest.mark.parametrize(("line", "checked"), [
+    ("- [X] done\n", True), ("- [x] done\n", True), ("- [ ] open\n", False)])
+def test_a_task_box_is_checked_by_x_of_either_case(line: str, checked: bool) -> None:
+    (todo,) = parse(line)
+
+    assert todo["type"] == "to_do" and todo["to_do"]["checked"] is checked
+
+
+@pytest.mark.parametrize("markdown", [
+    "[](https://example.com/p)\n", "ok\n\n[](https://example.com/q)\n",
+    "text before [](https://example.com/r)\n"])
+def test_a_link_with_no_text_is_refused_by_its_line_not_lost(markdown: str) -> None:
+    with pytest.raises(Refused) as refused:
+        parse(markdown)
+
+    line = markdown.count("\n")
+    assert f"body line {line}: a link with no text" in refused.value.message

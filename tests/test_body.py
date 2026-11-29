@@ -1,0 +1,275 @@
+"""A page body read as markdown: the blocks
+of a page, children attached, rendered as markdown in the subset the converter
+writes back, with `body_version` over the normalized tree and `lossless` false
+where the markdown cannot carry the block. Every id and text is invented.
+"""
+
+from __future__ import annotations
+
+import itertools
+from typing import Any
+
+from trove.body import render
+
+_N = itertools.count(1)
+
+
+def _id() -> str:
+    return f"00000000-0000-4000-c000-{next(_N):012d}"
+
+
+def text(content: str, *, href: str | None = None, **marks: Any) -> dict[str, Any]:
+    annotations = {"bold": False, "italic": False, "strikethrough": False,
+                   "underline": False, "code": False, "color": "default"}
+    annotations.update(marks)
+    return {"type": "text", "text": {"content": content, "link": {"url": href} if href else None},
+            "annotations": annotations, "plain_text": content, "href": href}
+
+
+def block(kind: str, *runs: dict[str, Any] | str, children: list[dict] | None = None,
+          **fields: Any) -> dict[str, Any]:
+    rich = [text(r) if isinstance(r, str) else r for r in runs]
+    body: dict[str, Any] = {"rich_text": rich, "color": "default", **fields}
+    out = {"object": "block", "id": _id(), "type": kind, kind: body,
+           "has_children": bool(children), "created_time": "2026-01-01T00:00:00.000Z",
+           "last_edited_time": "2026-01-01T00:00:00.000Z", "in_trash": False}
+    if children:
+        out["children"] = children
+    return out
+
+
+def other(kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"object": "block", "id": _id(), "type": kind, kind: payload or {},
+            "has_children": False}
+
+
+def md(*blocks: dict[str, Any]) -> str:
+    return render(list(blocks)).markdown
+
+
+# -- blocks of the subset -----------------------------------------------------
+
+
+def test_paragraphs_are_separated_by_a_blank_line() -> None:
+    assert md(block("paragraph", "One"), block("paragraph", "Two")) == "One\n\nTwo\n"
+
+
+def test_headings_one_to_four() -> None:
+    assert md(*(block(f"heading_{n}", f"H{n}", is_toggleable=False) for n in (1, 2, 3, 4))) == (
+        "# H1\n\n## H2\n\n### H3\n\n#### H4\n"
+    )
+
+
+def test_lists_and_to_dos_nest_by_the_width_of_their_marker() -> None:
+    body = md(
+        block("bulleted_list_item", "a", children=[block("bulleted_list_item", "a1")]),
+        block("numbered_list_item", "b", children=[block("paragraph", "b text")]),
+        block("to_do", "c", checked=True),
+        block("to_do", "d", checked=False),
+    )
+    assert body == "- a\n\n  - a1\n\n1. b\n\n   b text\n\n- [x] c\n\n- [ ] d\n"
+
+
+def test_a_quote_carries_its_children_inside() -> None:
+    body = md(block("quote", "said\ntwice", children=[block("bulleted_list_item", "item")]))
+    assert body == "> said\n> twice\n>\n> - item\n"
+
+
+def test_code_keeps_its_language_and_a_fence_longer_than_its_backticks() -> None:
+    body = md(
+        block("code", "print(1)\n```", language="python", caption=[]),
+        block("code", "plain", language="plain text", caption=[]),
+    )
+    assert body == "````python\nprint(1)\n```\n````\n\n```\nplain\n```\n"
+
+
+def test_a_divider_is_a_rule() -> None:
+    assert md(block("paragraph", "a"), other("divider"), block("paragraph", "b")) == (
+        "a\n\n---\n\nb\n"
+    )
+
+
+def test_an_empty_paragraph_is_kept_as_its_own_tag() -> None:
+    assert md(block("paragraph", "a"), block("paragraph"), block("paragraph", "b")) == (
+        "a\n\n<empty-block/>\n\nb\n"
+    )
+
+
+# -- inline -------------------------------------------------------------------
+
+
+def test_marks_and_links_are_markdown() -> None:
+    body = md(block(
+        "paragraph",
+        text("bold", bold=True), " ", text("slant", italic=True), " ",
+        text("gone", strikethrough=True), " ", text("x()", code=True), " ",
+        text("site", href="https://example.com/a"),
+    ))
+    assert body == "**bold** *slant* ~~gone~~ `x()` [site](https://example.com/a)\n"
+
+
+def test_runs_with_the_same_marks_are_one_span_and_spaces_stay_outside() -> None:
+    body = md(block("paragraph", "a", text(" b", bold=True), text("c ", bold=True), "d"))
+    assert body == "a **bc** d\n"
+
+
+def test_signs_markdown_would_read_are_escaped() -> None:
+    body = md(block("paragraph", "a*b_c [d] `e` <f> ~g~ \\h &i |j"),
+              block("paragraph", "# not\n- a heading\n1. nor\n> a list"))
+    assert body == (
+        "a\\*b\\_c \\[d\\] \\`e\\` \\<f\\> \\~g\\~ \\\\h \\&i \\|j\n\n"
+        "\\# not\n\\- a heading\n1\\. nor\n\\> a list\n"
+    )
+
+
+def test_a_code_span_holding_backticks_takes_a_longer_fence() -> None:
+    assert md(block("paragraph", text("a`b", code=True))) == "``a`b``\n"
+
+
+# -- what the markdown cannot carry --------------------------------------------
+
+
+def test_a_block_out_of_the_subset_is_a_placeholder_and_not_lossless() -> None:
+    image = other("image", {"type": "external", "external": {"url": "https://example.com/i.png"}})
+    page = other("child_page", {"title": "Sub"})
+    body = render([block("paragraph", "a"), image, page])
+    assert body.markdown == (
+        f"a\n\n<!-- notion:image {image['id']} -->\n\n<!-- notion:child_page {page['id']} -->\n"
+    )
+    assert body.lossless is False
+
+
+def test_a_toggle_heading_is_out_of_the_subset() -> None:
+    heading = block("heading_2", "T", is_toggleable=True)
+    body = render([heading])
+    assert body.markdown == f"<!-- notion:heading_2 {heading['id']} -->\n"
+    assert body.lossless is False
+
+
+def test_a_paragraph_with_children_is_out_of_the_subset() -> None:
+    para = block("paragraph", "p", children=[block("paragraph", "under")])
+    body = render([para])
+    assert body.markdown == f"<!-- notion:paragraph {para['id']} -->\n"
+    assert body.lossless is False
+
+
+def test_colour_underline_and_mentions_show_their_text_but_are_not_lossless() -> None:
+    mention = {"type": "mention", "mention": {"type": "user", "user": {"id": _id()}},
+               "annotations": text("")["annotations"], "plain_text": "@Someone", "href": None}
+    for runs, colour in (
+        ((text("u", underline=True),), "default"),
+        ((text("c", color="red"),), "default"),
+        (("plain",), "blue_background"),
+        ((mention,), "default"),
+    ):
+        body = render([block("paragraph", *runs, color=colour)])
+        assert body.lossless is False, runs
+    assert render([block("paragraph", mention)]).markdown == "@Someone\n"
+
+
+def test_the_subset_alone_is_lossless() -> None:
+    body = render([
+        block("heading_1", "T", is_toggleable=False),
+        block("paragraph", text("b", bold=True), " and ", text("l", href="https://example.com/")),
+        block("bulleted_list_item", "x", children=[block("to_do", "y", checked=False)]),
+        block("code", "z", language="go", caption=[]),
+        other("divider"),
+    ])
+    assert body.lossless is True
+
+
+# -- body_version --------------------------------------------------------------
+
+
+def test_the_version_ignores_ids_and_times() -> None:
+    assert render([block("paragraph", "a")]).version == render([block("paragraph", "a")]).version
+
+
+def test_the_version_moves_with_what_the_body_holds() -> None:
+    base = render([block("paragraph", "a"), block("to_do", "t", checked=False)]).version
+    for changed in (
+        [block("paragraph", "b"), block("to_do", "t", checked=False)],
+        [block("paragraph", text("a", bold=True)), block("to_do", "t", checked=False)],
+        [block("paragraph", text("a", href="https://example.com/")),
+         block("to_do", "t", checked=False)],
+        [block("paragraph", text("a", color="red")), block("to_do", "t", checked=False)],
+        [block("paragraph", "a"), block("to_do", "t", checked=True)],
+        [block("quote", "a"), block("to_do", "t", checked=False)],
+        [block("paragraph", "a", children=[block("to_do", "t", checked=False)])],
+    ):
+        assert render(changed).version != base, changed
+
+
+def test_a_placeholder_moves_the_version_by_its_id() -> None:
+    assert render([other("image")]).version != render([other("image")]).version
+
+
+def test_runs_split_differently_are_the_same_version() -> None:
+    assert render([block("paragraph", "ab")]).version == render(
+        [block("paragraph", "a", "b")]
+    ).version
+
+
+def test_code_differing_only_in_indent_is_another_version() -> None:
+    def version(code: str) -> str:
+        return render([block("code", code, language="python", caption=[])]).version
+
+    assert version("if x:\n    return 1") != version("if x:\nreturn 1")
+    assert version("x = 1  ") != version("x = 1")
+    assert md(block("code", "if x:\n    return 1  ", language="python", caption=[])) == (
+        "```python\nif x:\n    return 1  \n```\n"
+    )
+
+
+def test_code_split_into_runs_differently_is_the_same_version() -> None:
+    def version(*runs: str) -> str:
+        return render([block("code", *runs, language="go", caption=[])]).version
+
+    assert version("a := ", "1") == version("a := 1")
+
+
+def test_a_change_inside_a_nested_item_moves_the_version() -> None:
+    def version(inner: str) -> str:
+        return render([block("bulleted_list_item", "a",
+                             children=[block("bulleted_list_item", inner)])]).version
+
+    assert version("one") != version("two")
+
+
+def test_the_language_of_code_moves_the_version() -> None:
+    def version(language: str) -> str:
+        return render([block("code", "x", language=language, caption=[])]).version
+
+    assert version("python") != version("go")
+
+
+# -- emphasis that CommonMark would not read back --------------------------------
+
+
+def test_emphasis_that_does_not_flank_is_not_lossless() -> None:
+    for runs in (
+        (text("(b)", bold=True), "c"),
+        ("a", text("(b)", bold=True)),
+        ("a", text(".b.", italic=True), "c"),
+        ("snake", text("_case", italic=True)),
+        ("a", text("+b+", italic=True), "c"),
+        ("a", text("\u00abb\u00bb", bold=True), "c"),
+    ):
+        assert render([block("paragraph", *runs)]).lossless is False, runs
+
+
+def test_emphasis_inside_a_word_flanks_and_is_lossless() -> None:
+    for runs, expected in (
+        (("x", text("b", bold=True), "y"), "x**b**y\n"),
+        (("pre", text("x", strikethrough=True), "post"), "pre~~x~~post\n"),
+        ((text("(b)", bold=True), " c"), "**(b)** c\n"),
+        ((text("b", bold=True, italic=True),), "***b***\n"),
+        (("a", text("b", bold=True, italic=True), "c"), "a***b***c\n"),
+        # A no-break space at a line's edge is a character reference: it flanks.
+        ((text("\u00a0b", bold=True),), "**&#xA0;b**\n"),
+        (("\u00a0a\u00a0",), "&#xA0;a&#xA0;\n"),
+        (("a ", text("l", href="https://example.com/", bold=True), " b"),
+         "a [**l**](https://example.com/) b\n"),
+    ):
+        body = render([block("paragraph", *runs)])
+        assert (body.markdown, body.lossless) == (expected, True), runs

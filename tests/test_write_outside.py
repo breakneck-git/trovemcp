@@ -1,0 +1,406 @@
+"""Pages outside databases are written: their title by `update_page`, a new one
+under a page by `create_page`.
+The area is `pages`, `*`, or `page:<id>` of a page up the chain of parents — through
+blocks, and through a row and its database; a collection's area gives no right
+to the pages under its rows. `trash_page`, `restore_page` and `revert` take level
+`delete` (a revert, the level of its reverse) over the same area; the schema never."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fake_notion import FakeNotion
+from test_write_daemon import (  # noqa: F401 - fixtures
+    DS_MAIN,
+    NOW,
+    P1,
+    PROFILES,
+    Daemon,
+    fake,
+    short_dir,
+)
+
+from trove import db, sources
+from trove.sync import outside
+
+
+def _id(n: int) -> str:
+    return f"00000000-0000-4000-8000-0000000a{n:04d}"
+
+
+ROOT = _id(1)        # under the workspace
+CHILD = _id(2)       # ROOT > CHILD
+BLOCK = _id(3)       # ROOT > a toggle block
+DEEP = _id(4)        # ROOT > BLOCK > DEEP
+STRAY = _id(5)       # under the workspace, beside ROOT
+UNDER_ROW = _id(6)   # ROOT > database of example_db > row P1 > UNDER_ROW
+WORKSPACE = {"type": "workspace", "workspace": True}
+
+PROFILE_TEXT = PROFILES + f"""
+[profiles.loose]
+write = ["pages"]
+
+[profiles.star]
+write = ["*"]
+
+[profiles.root]
+write = ["page:{ROOT}"]
+
+[profiles.bare_root]
+write = ["page:{ROOT.replace("-", "")}"]
+
+[profiles.rows]
+write = ["example_db"]
+delete = ["example_db"]
+
+[profiles.root_delete]
+write = ["page:{ROOT}"]
+delete = ["page:{ROOT}"]
+
+[profiles.all]
+write = ["pages"]
+delete = ["pages"]
+admin = ["pages"]
+"""
+
+
+def _title(text: str) -> dict:
+    return {"title": {"id": "title", "type": "title", "title": [
+        {"type": "text", "plain_text": text, "text": {"content": text}}]}}
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+    def loose(pid: str, text: str, parent: dict) -> None:
+        fake.put_loose_page({"id": pid, "last_edited_time": NOW, "properties": _title(text)},
+                            parent)
+
+    loose(ROOT, "Root", WORKSPACE)
+    loose(CHILD, "Child", {"type": "page_id", "page_id": ROOT})
+    fake.put_block(BLOCK, {"type": "page_id", "page_id": ROOT})
+    loose(DEEP, "Deep", {"type": "block_id", "block_id": BLOCK})
+    loose(STRAY, "Stray", WORKSPACE)
+    loose(UNDER_ROW, "Under a row", {"type": "page_id", "page_id": P1})
+    parent = ROOT  # a chain of 17 under ROOT: _id(100) … _id(116)
+    for n in range(17):
+        loose(_id(100 + n), "Link", {"type": "page_id", "page_id": parent})
+        parent = _id(100 + n)
+    fake.database(fake.source(DS_MAIN)["parent"]["database_id"])["parent"] = {
+        "type": "page_id", "page_id": ROOT}
+    d = Daemon(short_dir, fake)
+    d.profiles_path.write_text(PROFILE_TEXT)
+    pages = sources.named(d.conn, d.settings, db.PAGES)
+    assert pages is not None
+    outside.outside_pass(d.conn, d.client, d.settings, pages, NOW)
+    d.mark = len(fake.requests)
+    yield d
+    d.close()
+
+
+def asked_after_setup(d: Daemon) -> list[tuple[str, str]]:
+    return [(m, p) for m, p, _b, _h in d.fake.requests[d.mark:]]
+
+
+def retitle(d: Daemon, pid: str, profile: str, text: str = "Renamed") -> dict:
+    return d.call(op="update_page", profile=profile, page_id=pid,
+                  expected_version=d.version(pid), properties={"title": text})
+
+
+def stored_title(d: Daemon, pid: str) -> str:
+    props = d.props(pid)
+    return "".join(part["plain_text"] for part in props["title"]["title"])
+
+
+# -- update_page --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("profile", ["loose", "star"])
+def test_pages_or_star_retitle_a_page_outside_databases(daemon: Daemon, profile: str) -> None:
+    answer = retitle(daemon, STRAY, profile)
+
+    assert answer["ok"] is True, answer
+    assert [p for p, _b in daemon.fake.patches()] == [f"/v1/pages/{STRAY}"]
+    assert stored_title(daemon, STRAY) == "Renamed"
+    assert answer["version"] == daemon.version(STRAY)
+    (row,) = daemon.writes()
+    assert row["state"] == "done" and row["collection"] == db.PAGES
+
+
+@pytest.mark.parametrize("pid", [ROOT, CHILD, DEEP, UNDER_ROW])
+def test_a_page_scope_covers_the_page_and_all_under_it(daemon: Daemon, pid: str) -> None:
+    """Up the chain of parents: pages, blocks, a row and its database."""
+    answer = retitle(daemon, pid, "root")
+
+    assert answer["ok"] is True, answer
+    assert stored_title(daemon, pid) == "Renamed"
+
+
+def test_a_page_scope_is_matched_without_hyphens_too(daemon: Daemon) -> None:
+    assert retitle(daemon, CHILD, "bare_root")["ok"] is True
+
+
+def test_a_page_scope_does_not_cover_a_page_beside_it(daemon: Daemon) -> None:
+    answer = retitle(daemon, STRAY, "root")
+
+    assert answer["code"] == "forbidden", answer
+    assert answer["error"] == (
+        f"forbidden: profile 'root' has no write on page {STRAY}: it is not under "
+        f"page:{ROOT}"
+    )
+    assert daemon.fake.patches() == []
+
+
+def test_the_area_of_a_collection_gives_no_right_to_pages_under_its_rows(
+    daemon: Daemon,
+) -> None:
+    answer = retitle(daemon, UNDER_ROW, "rows")
+
+    assert answer["code"] == "forbidden", answer
+    assert asked_after_setup(daemon) == []
+
+
+def test_a_chain_longer_than_16_parents_is_not_covered(daemon: Daemon) -> None:
+    """The chain is followed no deeper than 16 levels: _id(115) is 16 parents
+    below ROOT, _id(116) is 17."""
+    assert retitle(daemon, _id(115), "root")["ok"] is True
+    answer = retitle(daemon, _id(116), "root")
+    assert answer["code"] == "forbidden", answer
+    assert "16" in answer["error"]
+
+
+def test_a_parent_the_integration_cannot_read_ends_the_chain(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.fail(f"^/v1/blocks/{BLOCK}$", 404, times=1, method="GET", code="object_not_found")
+
+    answer = retitle(daemon, DEEP, "root")
+
+    assert answer["code"] == "forbidden", answer
+    assert f"block {BLOCK}" in answer["error"]
+    assert fake.patches() == []
+
+
+def test_a_parent_rate_limited_is_no_refusal_of_the_area(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A 429 past the retries on a link says nothing of the area: notion_error,
+    not forbidden, and nothing written."""
+    fake.fail(f"^/v1/blocks/{BLOCK}$", 429, times=10, method="GET", retry_after="0",
+              code="rate_limited")
+
+    answer = retitle(daemon, DEEP, "root")
+
+    assert answer["code"] == "notion_error", answer
+    assert "rate_limited" in answer["error"]
+    assert fake.patches() == []
+
+
+# -- create_page --------------------------------------------------------------
+
+
+def created(d: Daemon) -> list[dict]:
+    return [body for m, p, body, _h in d.fake.requests[d.mark:]
+            if m == "POST" and p == "/v1/pages"]
+
+
+@pytest.mark.parametrize("parent", [ROOT, CHILD, UNDER_ROW])
+def test_a_page_is_made_under_a_page_of_the_area(daemon: Daemon, parent: str) -> None:
+    answer = daemon.call(op="create_page", profile="root", parent={"page_id": parent},
+                         properties={"title": "New"}, icon="🌱")
+
+    assert answer["ok"] is True and answer["created"] is True, answer
+    (body,) = created(daemon)
+    assert body["parent"] == {"page_id": parent}
+    assert body["properties"] == {"title": {"title": [
+        {"type": "text", "text": {"content": "New"}}]}}
+    assert stored_title(daemon, answer["id"]) == "New"
+    (row,) = daemon.writes()
+    assert row["state"] == "done" and row["collection"] == db.PAGES
+    assert row["target_id"] == answer["id"]
+
+
+def test_a_page_under_a_row_is_not_made_by_the_area_of_its_collection(
+    daemon: Daemon,
+) -> None:
+    answer = daemon.call(op="create_page", profile="rows", parent={"page_id": P1},
+                         properties={"title": "New"})
+
+    assert answer["code"] == "forbidden", answer
+    assert created(daemon) == []
+
+
+def test_a_page_is_not_made_under_a_page_out_of_the_area(daemon: Daemon) -> None:
+    answer = daemon.call(op="create_page", profile="root", parent={"page_id": STRAY},
+                         properties={"title": "New"})
+
+    assert answer["code"] == "forbidden", answer
+    assert created(daemon) == []
+
+
+def test_a_parent_trove_does_not_hold_is_unknown(daemon: Daemon) -> None:
+    answer = daemon.call(op="create_page", profile="star", parent={"page_id": _id(999)},
+                         properties={"title": "New"})
+
+    assert answer["code"] == "unknown_collection", answer
+    assert asked_after_setup(daemon) == []
+
+
+def test_an_idempotency_key_under_a_page_is_refused(daemon: Daemon) -> None:
+    """The look after a lost answer is by collection; under a page there is none."""
+    answer = daemon.call(op="create_page", profile="star", parent={"page_id": ROOT},
+                         properties={"title": "New"}, idempotency_key="k1")
+
+    assert answer["code"] == "invalid_value", answer
+    assert "idempotency_key" in answer["error"]
+    assert asked_after_setup(daemon) == []
+
+
+def test_a_lost_answer_under_a_page_is_outcome_unknown_without_a_look(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """No key, no look; the outcome stays unknown."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+
+    answer = daemon.call(op="create_page", profile="star", parent={"page_id": ROOT},
+                         properties={"title": "New"})
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert [m for m, _p in asked_after_setup(daemon)].count("POST") == 1
+    assert not any("/query" in p or p == "/v1/search" for _m, p in asked_after_setup(daemon))
+    (row,) = daemon.writes()
+    assert row["state"] == "unknown"
+
+
+def test_a_page_is_not_made_in_the_collection_pages_itself(daemon: Daemon) -> None:
+    answer = daemon.call(op="create_page", profile="all", parent={"collection": db.PAGES},
+                         properties={"title": "New"})
+
+    assert answer["code"] == "invalid_value", answer
+    assert "page_id" in answer["error"]
+    assert asked_after_setup(daemon) == []
+
+
+# -- trash_page, restore_page, revert -----------------------------------------
+
+
+def gone(d: Daemon, pid: str) -> bool:
+    row = d.conn.execute("SELECT gone_at FROM pages WHERE id = ?", (pid,)).fetchone()
+    return row[0] is not None
+
+
+def trash(d: Daemon, pid: str, profile: str) -> dict:
+    return d.call(op="trash_page", profile=profile, page_id=pid,
+                  expected_version=d.version(pid))
+
+
+@pytest.mark.parametrize(("profile", "pid"), [
+    ("all", STRAY), ("root_delete", CHILD), ("root_delete", UNDER_ROW),
+])
+def test_a_page_of_the_area_is_trashed_and_restored(
+    daemon: Daemon, profile: str, pid: str
+) -> None:
+    answer = trash(daemon, pid, profile)
+
+    assert answer["ok"] is True, answer
+    assert daemon.fake.patches() == [(f"/v1/pages/{pid}", {"in_trash": True})]
+    assert gone(daemon, pid)
+    assert daemon.fake.page(pid)["in_trash"] is True
+
+    back = daemon.call(op="restore_page", profile=profile, page_id=pid)
+
+    assert back["ok"] is True, back
+    assert daemon.fake.patches()[-1] == (f"/v1/pages/{pid}", {"in_trash": False})
+    assert not gone(daemon, pid)
+    assert [r["collection"] for r in daemon.writes()] == [db.PAGES, db.PAGES]
+
+
+@pytest.mark.parametrize(("profile", "pid"), [
+    ("root_delete", STRAY),   # beside the page:<id>
+    ("root", CHILD),          # write, not delete
+    ("rows", UNDER_ROW),      # a collection's area, not the pages under its rows
+    ("loose", STRAY),         # `pages` at write only
+])
+def test_a_page_out_of_the_delete_area_is_not_trashed(
+    daemon: Daemon, profile: str, pid: str
+) -> None:
+    answer = trash(daemon, pid, profile)
+
+    assert answer["code"] == "forbidden", answer
+    assert daemon.fake.patches() == []
+    assert not gone(daemon, pid)
+
+
+def test_a_page_out_of_the_delete_area_is_not_restored(daemon: Daemon) -> None:
+    assert trash(daemon, CHILD, "all")["ok"] is True
+
+    answer = daemon.call(op="restore_page", profile="root", page_id=CHILD)
+
+    assert answer["code"] == "forbidden", answer
+    assert len(daemon.fake.patches()) == 1
+    assert gone(daemon, CHILD)
+
+
+def test_a_trash_outside_databases_is_reverted(daemon: Daemon) -> None:
+    done = trash(daemon, CHILD, "root_delete")
+
+    answer = daemon.call(op="revert", profile="root_delete", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert daemon.fake.patches()[-1] == (f"/v1/pages/{CHILD}", {"in_trash": False})
+    assert not gone(daemon, CHILD)
+
+
+def test_a_retitle_outside_databases_is_reverted(daemon: Daemon) -> None:
+    done = retitle(daemon, CHILD, "root")
+
+    answer = daemon.call(op="revert", profile="root", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert stored_title(daemon, CHILD) == "Child"
+    assert daemon.fake.page(CHILD)["properties"]["title"]["title"][0]["plain_text"] == "Child"
+
+
+def test_a_page_made_under_a_page_is_reverted_to_the_trash(daemon: Daemon) -> None:
+    made = daemon.call(op="create_page", profile="root_delete", parent={"page_id": ROOT},
+                       properties={"title": "New"})
+
+    answer = daemon.call(op="revert", profile="root_delete", write_id=made["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert daemon.fake.patches() == [(f"/v1/pages/{made['id']}", {"in_trash": True})]
+    assert gone(daemon, made["id"])
+
+
+@pytest.mark.parametrize(("profile", "what"), [
+    ("root", "create"),        # the revert of a create is a trash: level delete
+    ("root_delete", "stray"),  # the page is beside the page:<id>
+])
+def test_a_revert_outside_databases_needs_the_area_of_its_reverse(
+    daemon: Daemon, profile: str, what: str
+) -> None:
+    if what == "create":
+        done = daemon.call(op="create_page", profile="root", parent={"page_id": ROOT},
+                           properties={"title": "New"})
+    else:
+        done = retitle(daemon, STRAY, "loose")
+    assert done["ok"] is True, done
+    patches = len(daemon.fake.patches())
+
+    answer = daemon.call(op="revert", profile=profile, write_id=done["write_id"])
+
+    assert answer["code"] == "forbidden", answer
+    assert len(daemon.fake.patches()) == patches
+
+
+# -- never --------------------------------------------------------------------
+
+
+def test_the_schema_of_pages_is_not_changed(daemon: Daemon) -> None:
+    answer = daemon.call(op="update_schema", profile="all", collection=db.PAGES,
+                         changes=[{"op": "add_property", "name": "X", "type": "rich_text"}],
+                         expected_schema_hash="any")
+
+    assert answer["ok"] is False and answer["code"] == "unsupported_type", answer
+    assert asked_after_setup(daemon) == []

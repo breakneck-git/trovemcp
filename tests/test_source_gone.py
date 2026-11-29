@@ -1,0 +1,265 @@
+"""A data source removed or unshared: from the sync's request to the MCP's refusal.
+
+The sync keeps the HTTP status of Notion's answer to the data source itself — GET
+or query — in `sync_state.attempt_http`: 403 / 404 sets it, a successful answer of
+either clears it, nothing else touches it, and a pass does not reset it when it
+begins. The MCP refuses the collection by that status, not by the text of
+`attempt_error`. Notion is the fake on 127.0.0.1; the database is the synthetic
+one of `db_fixtures`, written further by the sync's own passes. Every id and value
+here is invented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from db_fixtures import SyncDb, build, ds_id, page_id, schema, settings_for
+from fake_notion import FakeNotion
+
+from trove.catalog import Catalog
+from trove.errors import CollectionUnavailable
+from trove.notion import NotionClient, NotionHTTPError, NotionUnavailable, RateLimited
+from trove.sync import passes
+
+NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
+T1 = "2026-10-18T08:01:00.000Z"
+T2 = "2026-10-18T08:02:00.000Z"
+T3 = "2026-10-18T08:03:00.000Z"
+PROJECTS_DS = ds_id(2)
+
+
+@pytest.fixture
+def sync(tmp_path: Path) -> Iterator[SyncDb]:
+    sync = build(tmp_path / "trove.db")
+    yield sync
+    sync.close()
+
+
+@pytest.fixture
+def fake() -> Iterator[FakeNotion]:
+    with FakeNotion() as fake:
+        fake.add_source(PROJECTS_DS, schema("members"))
+        yield fake
+
+
+@pytest.fixture
+def cat(sync: SyncDb) -> Catalog:
+    return Catalog(settings_for(sync.path), now=lambda: NOW_DT)
+
+
+def client_for(fake: FakeNotion) -> NotionClient:
+    return NotionClient("t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+
+
+def incremental(sync: SyncDb, client: NotionClient, at: str) -> None:
+    source = sync.sources["members"]
+    passes.incremental_pass(sync.conn, client, settings_for(sync.path), source, at)
+
+
+def full(sync: SyncDb, client: NotionClient, at: str) -> None:
+    source = sync.sources["members"]
+    passes.full_pass(sync.conn, client, settings_for(sync.path), source, at)
+
+
+def state(sync: SyncDb) -> dict:
+    return dict(sync.conn.execute(
+        "SELECT * FROM sync_state WHERE collection = 'members'"
+    ).fetchone())
+
+
+def remove_source(sync: SyncDb, fake: FakeNotion, status: int = 404) -> None:
+    """The data source went between passes: the incremental query answers `status`."""
+    fake.fail(r"/query$", status, times=1, code="object_not_found")
+    with pytest.raises(NotionHTTPError):
+        incremental(sync, client_for(fake), T1)
+
+
+@pytest.mark.parametrize("status", [404, 403])
+def test_query_refused_marks_the_source_gone(sync, fake, cat, status) -> None:
+    mark = len(fake.requests)
+    remove_source(sync, fake, status)
+
+    # An incremental pass asks only by query: GET of the data source is not sent.
+    assert [m for m, *_ in fake.requests[mark:]] == ["POST"]
+    assert state(sync)["attempt_http"] == status
+    with pytest.raises(CollectionUnavailable) as caught:
+        cat.answer().load("members")
+    assert str(status) in caught.value.reason
+    assert cat.answer().load("loans").items
+
+
+def test_get_refused_marks_the_source_gone(sync, fake, cat) -> None:
+    fake.fail(rf"/data_sources/{PROJECTS_DS}$", 404, times=1, code="object_not_found")
+    with pytest.raises(NotionHTTPError):
+        full(sync, client_for(fake), T1)
+
+    assert state(sync)["attempt_http"] == 404
+    with pytest.raises(CollectionUnavailable):
+        cat.answer().load("members")
+
+
+def test_restored_source_is_served_again(sync, fake, cat) -> None:
+    remove_source(sync, fake)
+
+    incremental(sync, client_for(fake), T2)
+
+    assert state(sync)["attempt_http"] is None
+    assert cat.answer().load("members").items
+
+
+def test_successful_get_clears_the_mark(sync, fake, cat) -> None:
+    remove_source(sync, fake)
+    # GET answers, the listing does not: the data source is there again.
+    fake.fail(r"/query$", 500, times=10)
+    with pytest.raises(NotionUnavailable):
+        full(sync, client_for(fake), T2)
+
+    assert state(sync)["attempt_http"] is None
+    assert cat.answer().load("members").items
+
+
+class _Watching(NotionClient):
+    """A client that looks at the MCP's answer just before each request about the
+    data source is sent."""
+
+    def __init__(self, fake: FakeNotion, cat: Catalog) -> None:
+        super().__init__("t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+        self.cat = cat
+        self.seen: list[tuple[str | None, int | None, str]] = []
+
+    def _look(self) -> None:
+        answer = self.cat.answer()
+        row = answer._state("members")
+        try:
+            answer.load("members")
+            reason = "served"
+        except CollectionUnavailable as exc:
+            reason = exc.reason
+        self.seen.append((row["attempt_error"], row["attempt_http"], reason))
+
+    def get_data_source(self, ds_id: str) -> dict:
+        self._look()
+        return super().get_data_source(ds_id)
+
+    def query_data_source(self, ds_id: str, **kwargs) -> dict:
+        self._look()
+        return super().query_data_source(ds_id, **kwargs)
+
+
+@pytest.mark.parametrize("run", [incremental, full])
+def test_refusal_holds_while_the_next_pass_runs(sync, fake, cat, run) -> None:
+    remove_source(sync, fake)
+    watching = _Watching(fake, cat)
+
+    run(sync, watching, T2)
+
+    # At the first request of the pass the attempt's error is cleared, the status
+    # is not: still a refusal, and its text says why.
+    error, http, reason = watching.seen[0]
+    assert (error, http) == (None, 404)
+    assert reason != "served" and "404" in reason
+    # The data source answered: the collection is served again (a full pass over
+    # the empty fake has marked its rows gone, so there may be none).
+    cat.answer().load("members")
+
+
+@pytest.mark.parametrize("before", [None, 404])
+def test_other_refusals_leave_the_mark(sync, fake, before) -> None:
+    if before is not None:
+        remove_source(sync, fake, before)
+    fake.fail(r"/query$", 400, times=1, code="validation_error")
+
+    with pytest.raises(NotionHTTPError):
+        incremental(sync, client_for(fake), T2)
+
+    assert state(sync)["attempt_http"] == before
+
+
+@pytest.mark.parametrize(
+    ("status", "raised"), [(429, RateLimited), (500, NotionUnavailable), (503, NotionUnavailable)]
+)
+@pytest.mark.parametrize("before", [None, 404])
+def test_limits_and_outages_leave_the_mark(sync, fake, cat, status, raised, before) -> None:
+    if before is not None:
+        remove_source(sync, fake, before)
+    fake.fail(r"/query$", status, times=10, retry_after="0")
+
+    with pytest.raises(raised):
+        incremental(sync, client_for(fake), T2)
+
+    assert state(sync)["attempt_http"] == before
+    if before is None:
+        # Notion out of reach: the rows are served, as stale.
+        assert cat.answer().load("members").items
+
+
+def _long_listing(fake: FakeNotion) -> None:
+    """105 pages: the listing is two pages, 100 and 5."""
+    for n in range(1, 106):
+        fake.put_page(PROJECTS_DS, {**_page(n), "last_edited_time": "2026-10-18T08:00:30.000Z"})
+
+
+def _queries(fake: FakeNotion, mark: int) -> int:
+    return sum(1 for m, path, *_ in fake.requests[mark:] if m == "POST" and path.endswith("/query"))
+
+
+@pytest.mark.parametrize("run", [incremental, full])
+@pytest.mark.parametrize("status", [404, 403])
+def test_refusal_on_a_later_page_marks_the_source_gone(sync, fake, run, status) -> None:
+    _long_listing(fake)
+    # The first page of the listing is answered, the second is refused.
+    fake.fail(r"/query$", status, times=1, after=1, code="object_not_found")
+    mark = len(fake.requests)
+
+    with pytest.raises(NotionHTTPError):
+        run(sync, client_for(fake), T2)
+
+    assert _queries(fake, mark) == 2
+    assert state(sync)["attempt_http"] == status
+
+
+@pytest.mark.parametrize("run", [incremental, full])
+@pytest.mark.parametrize("status", [404, 403])
+def test_later_page_refusal_follows_a_cleared_mark(sync, fake, run, status) -> None:
+    _long_listing(fake)
+    remove_source(sync, fake)
+    run(sync, client_for(fake), T2)
+    assert state(sync)["attempt_http"] is None
+    fake.fail(r"/query$", status, times=1, after=1, code="object_not_found")
+    mark = len(fake.requests)
+
+    with pytest.raises(NotionHTTPError):
+        run(sync, client_for(fake), T3)
+
+    assert _queries(fake, mark) == 2
+    assert state(sync)["attempt_http"] == status
+
+
+def test_page_gone_is_not_the_source_gone(sync, fake, cat) -> None:
+    # The fake lists member 1 only; member 2 is read by id and answers 404.
+    fake.put_page(PROJECTS_DS, _page(1))
+
+    full(sync, client_for(fake), T3)
+
+    assert fake.requests[-1][1].endswith(f"/pages/{page_id(2)}")
+    assert state(sync)["attempt_http"] is None
+    assert state(sync)["attempt_error"] is None
+    assert cat.answer().load("members").items
+
+
+def _page(n: int) -> dict:
+    return {
+        "id": page_id(n),
+        "object": "page",
+        "parent": {"type": "data_source_id", "data_source_id": PROJECTS_DS},
+        "created_time": "2026-10-01T09:00:00.000Z",
+        "last_edited_time": "2026-10-17T10:00:00.000Z",
+        "in_trash": False,
+        "archived": False,
+        "properties": {
+            "Name": {"id": "p006", "type": "title", "title": []},
+        },
+    }

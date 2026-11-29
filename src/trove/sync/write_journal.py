@@ -1,0 +1,177 @@
+"""What every write of the daemon shares: its row of the
+journal `writes`, the ways a call ends, a read of Notion and the text of its
+refusal, and the check of a profile's level on a collection."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable
+from typing import Any
+
+from trove import db
+from trove.notion import (
+    NotionHTTPError,
+    NotionIncomplete,
+    NotionUnavailable,
+    RateLimited,
+    Stopped,
+)
+from trove.profiles import PAGE_PREFIX, Profile
+from trove.sync import write
+from trove.write_values import Refused
+
+# The reason of a row whose write landed and whose daemon broke after it.
+LANDED_THEN_FAILED = "after the write landed"
+
+
+class Failed(Exception):
+    """The call ends as `failed`: Notion refused or could not be reached.
+    `status` is the HTTP status of a refusal, None for any other failure."""
+
+    def __init__(self, code: str, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+
+class Unknown(Exception):
+    """The call ends as `unknown`: the answer to the write was lost and the read
+    that would tell whether it landed failed."""
+
+
+class Ambiguous(Exception):
+    """More than one page could be the one a lost POST made, or the one page
+    could be `other`'s, another write left without an outcome: nothing is made, the
+    row stays `unknown`."""
+
+    def __init__(self, ids: list[str], other: int | None = None) -> None:
+        super().__init__(", ".join(ids))
+        self.ids = ids
+        self.other = other
+
+
+def dumps(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+class Journal:
+    """The `writes` row of one call."""
+
+    def __init__(self, conn: sqlite3.Connection, **fields: Any) -> None:
+        self._conn = conn
+        self.id: int | None = None
+        self._fields = fields
+        self.created_at: str | None = None
+        # The row this call reverts: its own row's `reverts` when it opens, and
+        # the reverted row's `reverted_by` when this one is done.
+        self.reverts: int | None = None
+        # A taken row ended `unknown` keeps the time of its lost POST until this
+        # call sends one of its own.
+        self.keeps_lost_at = False
+
+    def take(self, row: sqlite3.Row) -> None:
+        """Go on with a row an earlier call left open, instead of a row of its own."""
+        self.id, self.created_at = row["id"], row["created_at"]
+        self.keeps_lost_at = True
+
+    def note(self, **fields: Any) -> None:
+        """Fields of the row learnt along the way, written with it."""
+        self._fields.update(fields)
+
+    def open(self, state: str, **fields: Any) -> int:
+        row = {**self._fields, **fields, "state": state, "created_at": db.utc_now(),
+               **({"reverts": self.reverts} if self.reverts is not None else {})}
+        self.created_at = row["created_at"]
+        if state != "pending":
+            row["finished_at"] = row["created_at"]
+        columns = ", ".join(row)
+        with write.transaction(self._conn):
+            cursor = self._conn.execute(
+                f"INSERT INTO writes({columns}) VALUES ({', '.join('?' * len(row))})",
+                tuple(row.values()),
+            )
+        self.id = cursor.lastrowid
+        return self.id  # type: ignore[return-value]
+
+    def update(self, **fields: Any) -> None:
+        """Write fields into the open row, its state left as it is."""
+        with write.transaction(self._conn):
+            self._conn.execute(
+                f"UPDATE writes SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
+                (*fields.values(), self.id),
+            )
+
+    def close(self, state: str, **fields: Any) -> None:
+        row = {**fields, "state": state}
+        if not (state == "unknown" and self.keeps_lost_at):
+            row["finished_at"] = db.utc_now()
+        with write.transaction(self._conn):
+            self._conn.execute(
+                f"UPDATE writes SET {', '.join(f'{k} = ?' for k in row)} WHERE id = ?",
+                (*row.values(), self.id),
+            )
+            if state == "done" and self.reverts is not None:
+                self._conn.execute(
+                    "UPDATE writes SET reverted_by = ? WHERE id = ?", (self.id, self.reverts)
+                )
+
+    def end(self, state: str, **fields: Any) -> int:
+        """Close the open row, or write the call's only row when none is open."""
+        if self.id is None:
+            return self.open(state, **fields)
+        self.close(state, **fields)
+        return self.id
+
+
+def read(call: Callable[[str], Any], oid: str, *, unreadable_none: bool = False) -> Any:
+    """One read of Notion for a write; its failure ends the call `failed`
+    (`notion_error`, or `sync_down` when the daemon stops). With `unreadable_none`
+    a 403 or 404 — the integration cannot read it — is None instead."""
+    try:
+        return call(oid)
+    except NotionHTTPError as exc:
+        if unreadable_none and exc.status in (403, 404):
+            return None
+        raise failure(exc) from None
+    except (RateLimited, NotionUnavailable, NotionIncomplete, Stopped) as exc:
+        raise failure(exc) from None
+
+
+def failure(
+    exc: NotionHTTPError | RateLimited | NotionUnavailable | NotionIncomplete | Stopped,
+) -> Failed:
+    """What a request Notion refused, or that was never sent, ends a call as: the
+    one mapping of the daemon's reads and writes. A write's lost answer
+    (WriteUncertain) is its caller's to look into."""
+    if isinstance(exc, NotionHTTPError):
+        return Failed("notion_error", notion_error(exc), exc.status)
+    if isinstance(exc, RateLimited):
+        return Failed("notion_error", f"rate_limited: {exc}")
+    if isinstance(exc, Stopped):
+        return Failed("sync_down", "the daemon is stopping")
+    return Failed("notion_error", str(exc))
+
+
+def notion_error(exc: NotionHTTPError) -> str:
+    """`HTTP 400 code: Notion's words`; a part Notion did not send is left out."""
+    text = f"HTTP {exc.status}" + (f" {exc.code}" if exc.code else "")
+    return text + (f": {exc.message}" if exc.message else "")
+
+
+def forbidden(name: Any, profile: Profile, collection: str, level: str) -> str:
+    text = f"profile {name!r} has no {level} on {collection!r}"
+    pages = [scope for scope in profile.scopes(level) if scope.startswith(PAGE_PREFIX)]
+    if pages:
+        text += (
+            "; " + ", ".join(repr(scope) for scope in pages)
+            + " covers pages outside databases only, not the rows of a collection"
+        )
+    return text
+
+
+def allow(profile: Profile, level: str, collection: str) -> None:
+    """Refused `forbidden` unless the profile covers the collection at `level`."""
+    if not profile.covers(level, collection):
+        raise Refused("forbidden", forbidden(profile.name, profile, collection, level))

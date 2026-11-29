@@ -1,0 +1,325 @@
+"""Grouping a whole collection into an answer.
+
+This is the part a paged API cannot do: the shape of a corpus is a property of
+all of it at once, and it collapses into a handful of rows that an agent can
+actually read.
+"""
+
+from __future__ import annotations
+
+import itertools
+import statistics
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from trove.config import Collection
+from trove.domain import BUCKETS, Calendar, Reached, bucket_of, date_of
+from trove.errors import BadCondition, TroveError
+
+
+@dataclass(frozen=True)
+class AggregateResult:
+    """Group totals, plus how many items went into them.
+
+    The numbers can differ on purpose. An item belonging to several groups is
+    counted in each, so group totals may exceed `item_count`; an item with
+    nothing to group by belongs to no group at all, and `without_value` is
+    what keeps it from vanishing from the answer.
+
+    `unresolved` counts a third case, and it is not the second one: the field
+    holds a reference and the reference leads nowhere. Merged into
+    `without_value` it read as "these items have no author", when the truth
+    is "these items name an author the database does not hold".
+
+    `counted_in_several_groups` counts the items that a path put in more than one group
+    of its axis (a review of a manuscript with two authors): the reason group totals exceed
+    `item_count`. It is not in the answer when it is 0.
+
+    `partly_unresolved` counts a fourth: an item that has a reference leading nowhere
+    beside one that leads somewhere. It stays in the groups of the ones that lead
+    somewhere, and is counted here too, so a lost link is not invisible; an item in
+    `unresolved` is not counted again. It is not in the answer when it is 0.
+
+    With two fields a group is a pair, and its key says both: `{"key": {"Imprint":
+    "Greywether", "Stage": "Editing"}, "value": 3}`. An item with nothing in either field,
+    or naming something the database lacks, belongs to no complete pair and is
+    counted in `without_value` or `unresolved` (the latter wins when both apply).
+    """
+
+    group_by: str | list[str]
+    metric: str
+    item_count: int
+    without_value: int
+    unresolved: int
+    groups: list[dict[str, Any]]
+    bucket: str | None = None
+    partly_unresolved: int = 0
+    counted_in_several_groups: int = 0
+
+
+class BadAggregate(TroveError):
+    pass
+
+
+METRICS = ("count", "sum", "min", "max", "avg", "median")
+_MEAN = ("avg", "median")
+
+
+def group_fields(group_by: Any) -> list[str]:
+    """The fields to group by, from a name or a list of one or two distinct names."""
+    if isinstance(group_by, str):
+        return [group_by]
+    if not isinstance(group_by, (list, tuple)):
+        raise BadCondition("group_by", "takes a field name or a list of field names")
+    if not group_by:
+        raise BadCondition("group_by", "needs at least one field")
+    if not all(isinstance(field, str) for field in group_by):
+        raise BadCondition("group_by", "takes field names, as text")
+    if len(group_by) > 2:
+        raise BadCondition("group_by", f"takes at most two fields, got {len(group_by)}")
+    if len(set(group_by)) < len(group_by):
+        raise BadCondition("group_by", f"names {group_by[0]} twice")
+    return list(group_by)
+
+
+def aggregate(
+    items: list[dict[str, Any]],
+    group_by: str | list[str],
+    metric: str = "count",
+    value_field: str | None = None,
+    resolve: Callable[[Any], list[str]] | dict[str, Callable[[Any], list[str]]] | None = None,
+    include_empty: bool = False,
+    collection: Collection | None = None,
+    bucket: str | None = None,
+    calendar: Calendar | None = None,
+) -> AggregateResult:
+    """Group by one field (a name) or two (a list), and measure each group.
+
+    `resolve` turns a relation's value into names: one function for a single
+    field, or a map of field to function for several.
+    """
+    if metric not in METRICS:
+        raise BadAggregate(f"unknown metric {metric!r}; known: {', '.join(METRICS)}")
+    if metric != "count" and value_field is None:
+        raise BadAggregate(f"metric {metric!r} needs a value_field to work on")
+    fields = group_fields(group_by)
+    cut = _check_bucket(fields, bucket, collection) if bucket is not None else None
+    if metric in _MEAN:
+        _check_numbers(items, metric, value_field)
+    resolvers = [resolve.get(field) if isinstance(resolve, dict) else resolve for field in fields]
+
+    buckets: dict[tuple[Any, ...], list[Any]] = {}
+    without_value = 0
+    unresolved = 0
+    partly = 0
+    several = 0
+    for item in items:
+        axes: list[list[Any]] = []
+        missing = lost = half = spread = False
+        for field, resolver in zip(fields, resolvers):
+            raw = _group_value(item, field, collection, bucket if field == cut else None, calendar)
+            keys = _keys(raw, resolver)
+            if keys == [None]:
+                # A path that met a link to a page the database lacks says so itself.
+                if (resolver is not None and _leaves(raw)) or getattr(raw, "lost", False):
+                    lost = True
+                else:
+                    missing = True
+            elif _loses_a_link(raw, resolver):
+                half = True
+            spread = spread or (isinstance(raw, Reached) and len(keys) > 1)
+            for key in keys:
+                _check_groupable(field, key, in_list=isinstance(raw, list))
+            axes.append(keys)
+        unresolved += lost
+        without_value += missing and not lost
+        partly += half and not lost
+        several += spread
+        for combo in itertools.product(*axes):
+            if None in combo and not include_empty:
+                continue
+            buckets.setdefault(combo, []).append(_value(item, value_field))
+
+    if bucket:
+        # A series is read in calendar order, not by size: the cut axis first.
+        first = fields.index(cut)
+        ordered = sorted(buckets, key=lambda c: tuple(
+            _series_key(k) for k in (c[first], *c[:first], *c[first + 1:])
+        ))
+    else:
+        ordered = sorted(
+            buckets,
+            key=lambda c: (-_rank(_apply(metric, buckets[c])), "|".join(_label(k) for k in c)),
+        )
+    groups = [
+        {
+            "key": combo[0] if isinstance(group_by, str) else dict(zip(fields, combo)),
+            "value": _apply(metric, buckets[combo]),
+        }
+        for combo in ordered
+    ]
+    return AggregateResult(
+        group_by=group_by if isinstance(group_by, str) else fields,
+        metric=metric,
+        item_count=len(items),
+        without_value=without_value,
+        unresolved=unresolved,
+        groups=groups,
+        bucket=bucket,
+        partly_unresolved=partly,
+        counted_in_several_groups=several,
+    )
+
+
+def _series_key(key: Any) -> tuple[bool, str, Any]:
+    """Empty last; values of one kind in their own order, kinds apart — a field that
+    changed type holds a number and a text in the same column, which cannot be
+    compared."""
+    kind = "number" if isinstance(key, (int, float)) and not isinstance(key, bool) else type(key).__name__
+    return (key is None, kind, 0 if key is None else key)
+
+
+def _check_bucket(fields: list[str], bucket: Any, collection: Collection | None) -> str:
+    """A bucket cuts one date; the field it cuts is the date among the fields."""
+    if bucket not in BUCKETS:
+        raise BadCondition(fields[0], f"unknown bucket {bucket!r}; known: {', '.join(BUCKETS)}")
+    dates = [f for f in fields if collection is not None and f in collection.date_fields]
+    if not dates:
+        names = ", ".join(fields)
+        raise BadCondition(
+            fields[0],
+            f"bucket {bucket} needs a date field and {names} {'is' if len(fields) == 1 else 'are'} "
+            "not a date (the ones trove.toml declares in date_fields)",
+        )
+    if len(dates) > 1:
+        raise BadCondition(
+            dates[1],
+            f"bucket {bucket} is ambiguous: {dates[0]} and {dates[1]} are both dates; "
+            "group by one of them",
+        )
+    return dates[0]
+
+
+def _check_numbers(items: list[dict[str, Any]], metric: str, value_field: str | None) -> None:
+    """avg and median of text would be a silent null; refuse it before grouping."""
+    for item in items:
+        value = item.get(value_field)
+        if value in (None, "", []):
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise BadCondition(
+                value_field or "value_field",
+                f"{metric} needs a number and {value_field} holds {type(value).__name__} "
+                f"({str(value)[:30]!r})",
+            )
+
+
+def _group_value(
+    item: dict[str, Any],
+    group_by: str,
+    collection: Collection | None,
+    bucket: str | None = None,
+    calendar: Calendar | None = None,
+) -> Any:
+    """What an item is grouped by: for a date field the date itself as text,
+    read by the rule the collection declares, as `query` orders and filters it —
+    or, with a bucket, the bucket of the calendar that date falls in.
+
+    A stored date is an object, which cannot be a group key; an empty one is
+    an item with no value, like any other empty field.
+    """
+    if collection is not None and group_by in collection.date_fields:
+        if group_by in collection.joined:
+            # A date at the end of a path: one date per page the path reaches.
+            reached = item.get(group_by)
+            if reached is None:
+                reached = Reached()
+            held = [d for d in reached if isinstance(d, str)]
+            days = [bucket_of(d, bucket, calendar) if bucket else d for d in held]
+            return Reached(
+                list(dict.fromkeys(day for day in days if day is not None)),
+                lost=getattr(reached, "lost", False),
+            )
+        stored = date_of(item, group_by, collection)
+        if bucket and stored is not None:
+            return bucket_of(stored, bucket, calendar)
+        return None if bucket else stored
+    return item.get(group_by)
+
+
+def _check_groupable(group_by: str, key: Any, in_list: bool) -> None:
+    """BadCondition for a value that cannot be a group, rather than a TypeError.
+
+    Only a date object held directly by the field is cured by declaring the field
+    in date_fields; the same object inside a list (a rollup of dates) is not, since
+    the declared rule reads a date out of a field, not out of a list.
+    """
+    if isinstance(key, dict) and "start" in key and not in_list:
+        raise BadCondition(
+            group_by,
+            "the field holds a date but is not declared a date in trove.toml "
+            "([sources.date_fields]); it cannot be grouped by",
+        )
+    if isinstance(key, (dict, list)):
+        raise BadCondition(group_by, "the field's value is composite; it cannot be grouped by")
+
+
+def _loses_a_link(raw: Any, resolve: Callable[[Any], list[str]] | None) -> bool:
+    """Whether a value that leads somewhere also holds a reference that leads nowhere:
+    a path says so itself, a relation is asked about each of its ids."""
+    if getattr(raw, "lost", False):
+        return True
+    if resolve is None:
+        return False
+    leaves = list(dict.fromkeys(_leaves(raw)))
+    return len(leaves) > 1 and any(not resolve(leaf) for leaf in leaves)
+
+
+def _keys(value: Any, resolve: Callable[[Any], list[str]] | None) -> list[Any]:
+    """Which groups one item belongs to.
+
+    A relation holds several ids, so an item can land in several groups; an
+    item with nothing there belongs to the group of items with nothing there.
+    """
+    if resolve is not None:
+        names = resolve(value)
+        return names or [None]
+    if isinstance(value, list):
+        return list(value) or [None]
+    return [value if value not in ("", None) else None]
+
+
+def _value(item: dict[str, Any], value_field: str | None) -> Any:
+    return item.get(value_field) if value_field else 1
+
+
+def _apply(metric: str, values: list[Any]) -> Any:
+    numbers = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if metric == "count":
+        return len(values)
+    if metric == "sum":
+        return sum(numbers)
+    if metric == "min":
+        return min(numbers) if numbers else None
+    if metric == "max":
+        return max(numbers) if numbers else None
+    if metric == "avg":
+        return sum(numbers) / len(numbers) if numbers else None
+    if metric == "median":
+        return statistics.median(numbers) if numbers else None
+    raise BadAggregate(f"unknown metric {metric!r}; known: {', '.join(METRICS)}")
+
+
+def _rank(value: Any) -> float:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+
+def _label(key: Any) -> str:
+    return "" if key is None else str(key)
+
+
+def _leaves(value: Any) -> list[Any]:
+    """Whether the field held a reference at all, however deeply nested."""
+    if isinstance(value, list):
+        return [leaf for element in value for leaf in _leaves(element)]
+    return [] if value in ("", None) else [value]

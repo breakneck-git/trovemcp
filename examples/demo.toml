@@ -1,0 +1,101 @@
+# The demo that ships with this repository: a small publishing house that does
+# not exist, as a sync database. Generate it, then point the server here:
+#
+#     python3 examples/make_demo_db.py
+#     TROVE_HOST=demo TROVE_CONFIG=examples/demo.toml uv run trove
+#
+# The file differs from trove.example.toml at the repository root only in the host, the
+# sources and the properties they name. Nothing about the server changes between
+# them, which is the point. db_path is read from the directory the server runs
+# in, so start it from the repository root (or set TROVE_DB).
+
+[sync]
+# At most one heartbeat (TROVE_HEARTBEAT_URL) per this many seconds while the
+# state stays the same; a change between up and down goes at once.
+# heartbeat_interval_s = 60
+
+[hosts.demo]
+role = "replica"
+db_path = "examples/demo.db"
+incremental_interval_s = 30
+integration = "demo"
+
+# Roles are addressed by property id, as in a real file; the ids here are the
+# ones make_demo_db.py gives the invented schemas.
+
+[[sources]]
+name = "manuscripts"
+data_source_id = "00000000-0000-4000-8000-0000000000d1"
+archived_fields = []
+archived_rollup = "mRet"  # Author retired
+status_field = "mStage"  # Stage
+closed_status = ["Printed", "Withdrawn"]
+
+[sources.relations]
+"mAuth" = "authors"  # Author
+"mImp" = "imprints"  # Imprint (a rollup of the author's imprint)
+
+[sources.date_fields]
+"mDue" = "start"  # Due date
+"mPrint" = "start"  # Sent to print
+
+[[sources]]
+name = "authors"
+data_source_id = "00000000-0000-4000-8000-0000000000d2"
+archived_fields = ["aRet"]  # Retired
+
+[sources.relations]
+"aImp" = "imprints"  # Imprint
+"aMan" = "manuscripts"  # Manuscripts
+
+[[sources]]
+name = "imprints"
+data_source_id = "00000000-0000-4000-8000-0000000000d3"
+archived_fields = ["iShut"]  # Closed down
+
+[sources.relations]
+"iAuth" = "authors"  # Authors
+
+[[sources]]
+name = "reviews"
+data_source_id = "00000000-0000-4000-8000-0000000000d4"
+archived_fields = []
+# Not the whole corpus: the sync keeps a rolling window. The boundary travels
+# with the answer.
+coverage = "window"
+window_field = "rRecv"  # Received
+
+[sources.relations]
+"rMan" = "manuscripts"  # Manuscript
+
+[sources.date_fields]
+"rRecv" = "start"  # Received
+
+# How many items a dossier lists before reporting the rest as a count, and which
+# collection a dossier is about (required: there is no default). Here a dossier
+# is an author's: the manuscripts written under that pen name.
+[dossier]
+limit = 10
+projects_collection = "authors"
+
+# What a standing briefing is made of. Sections are declared rather than built
+# in, so a different workspace gets a different briefing without new code.
+[[briefing.sections]]
+title = "in copyedit"
+collection = "manuscripts"
+fields = ["Title", "Editor", "Word count"]
+sort = "Word count"
+limit = 10
+where = { Stage = "Copyedit" }
+
+[[briefing.sections]]
+title = "reviews by week"
+collection = "reviews"
+group_by = "Received"
+bucket = "week"
+
+[[briefing.sections]]
+title = "in the works by editor"
+collection = "manuscripts"
+state = "active"
+group_by = "Editor"

@@ -1,0 +1,209 @@
+"""The full-run wrapper: one run per machine, the rest queue behind it."""
+import importlib.util
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+WRAPPER = Path(__file__).resolve().parent.parent / "tools" / "full_test_run.py"
+
+
+def run_wrapper(lock, cmd, *extra, **popen):
+    return subprocess.Popen(
+        [sys.executable, str(WRAPPER), "--lock-path", str(lock), "--cmd", cmd, *extra],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **popen,
+    )
+
+
+def py(code):
+    # --cmd is parsed with shlex, so the program goes in as one quoted word.
+    return f'{sys.executable} -c "{code}"'
+
+
+def wait_for(path, timeout=10):
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path} never appeared"
+        time.sleep(0.02)
+
+
+def test_exit_code_is_the_runs_exit_code(tmp_path):
+    proc = run_wrapper(tmp_path / "lock", py("raise SystemExit(3)"))
+    proc.communicate(timeout=30)
+    assert proc.returncode == 3
+
+
+def test_extra_arguments_reach_the_run(tmp_path):
+    proc = run_wrapper(tmp_path / "lock", py("import sys; print(sys.argv[1:])"),
+                       "-k", "smoke")
+    out, _ = proc.communicate(timeout=30)
+    assert "['-k', 'smoke']" in out
+
+
+def test_second_run_waits_for_the_first(tmp_path):
+    lock = tmp_path / "lock"
+    first_in, first_out = tmp_path / "first_in", tmp_path / "first_out"
+    second_in = tmp_path / "second_in"
+    stamp = "import time; open('{}', 'w').write(str(time.monotonic()))"
+
+    first = run_wrapper(lock, py(
+        stamp.format(first_in) + "; time.sleep(1.0); " + stamp.format(first_out)))
+    wait_for(first_in)
+    second = run_wrapper(lock, py(stamp.format(second_in)))
+    second_text, _ = second.communicate(timeout=30)
+    first.communicate(timeout=30)
+
+    assert first.returncode == second.returncode == 0
+    assert float(second_in.read_text()) >= float(first_out.read_text())
+    assert "waiting" in second_text and f"cwd {WRAPPER.parent.parent}" in second_text
+
+
+def test_lock_outlives_a_killed_wrapper(tmp_path):
+    """The run inherits the lock: killing only the wrapper must not let a
+    second run start on top of the orphaned first one."""
+    lock = tmp_path / "lock"
+    first_in, first_out = tmp_path / "first_in", tmp_path / "first_out"
+    second_in = tmp_path / "second_in"
+    stamp = "import time; open('{}', 'w').write(str(time.monotonic()))"
+
+    first = run_wrapper(lock, py(
+        stamp.format(first_in) + "; time.sleep(1.0); " + stamp.format(first_out)))
+    wait_for(first_in)
+    os.kill(first.pid, signal.SIGKILL)
+    # Not communicate(): the orphaned run holds the pipe open until it ends.
+    first.wait()
+    assert first.stdout
+    first.stdout.close()
+    second = run_wrapper(lock, py(stamp.format(second_in)))
+    second.communicate(timeout=30)
+
+    wait_for(first_out)
+    assert float(second_in.read_text()) >= float(first_out.read_text())
+
+
+GRANDCHILD_PARENT = """
+import os, subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+open(sys.argv[1] + ".tmp", "w").write(str(child.pid))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+child.wait()
+"""
+
+PROBE = """
+import os, sys, time
+pid = int(open(sys.argv[1]).read())
+verdict = "alive"
+for _ in range(40):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        verdict = "dead"
+        break
+    time.sleep
+open(sys.argv[2], "w").write(verdict)
+"""
+
+
+def test_interrupted_wrapper_takes_the_whole_run_down_before_freeing_the_lock(tmp_path):
+    """uv -> pytest is a chain: SIGINT to the wrapper must end the grandchild
+    too, because freeing the lock lets the next run start on top of it."""
+    lock, pidfile, verdict = tmp_path / "lock", tmp_path / "pid", tmp_path / "verdict"
+    parent, probe = tmp_path / "parent.py", tmp_path / "probe.py"
+    parent.write_text(GRANDCHILD_PARENT)
+    probe.write_text(PROBE)
+
+    first = run_wrapper(lock, f"{sys.executable} {parent} {pidfile}")
+    wait_for(pidfile)
+    grandchild = int(pidfile.read_text())
+    try:
+        first.send_signal(signal.SIGINT)
+        first.wait(timeout=15)
+        assert first.stdout
+        first.stdout.close()
+        second = run_wrapper(lock, f"{sys.executable} {probe} {pidfile} {verdict}")
+        second.communicate(timeout=30)
+        assert verdict.read_text() == "dead"
+    finally:
+        try:
+            os.kill(grandchild, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_run_over_the_ceiling_is_killed_whole_and_exits_124(tmp_path):
+    """A hung run must not hold the machine's queue forever."""
+    lock, pidfile = tmp_path / "lock", tmp_path / "pid"
+    parent = tmp_path / "parent.py"
+    parent.write_text(GRANDCHILD_PARENT)
+
+    first = run_wrapper(lock, f"{sys.executable} {parent} {pidfile}",
+                        "--max-minutes", "0.03")
+    try:
+        out, _ = first.communicate(timeout=15)
+        assert first.returncode == 124
+        assert "CEILING" in out
+        grandchild = int(pidfile.read_text())
+        for _ in range(40):
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("the run's grandchild survived the ceiling")
+    finally:
+        if first.poll() is None:
+            first.kill()
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_symlinked_lock_is_refused_and_its_target_left_alone(tmp_path):
+    """The lock sits in a shared /tmp: a planted symlink must not make the
+    wrapper truncate whatever it points at."""
+    victim = tmp_path / "victim.txt"
+    victim.write_text("precious data")
+    lock = tmp_path / "lock"
+    lock.symlink_to(victim)
+
+    proc = run_wrapper(lock, py("print('the run happened')"))
+    out, _ = proc.communicate(timeout=30)
+
+    assert proc.returncode == 125
+    assert "the run happened" not in out
+    assert victim.read_text() == "precious data"
+
+
+def test_lock_lives_outside_the_repo():
+    spec = importlib.util.spec_from_file_location("full_test_run", WRAPPER)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert not Path(module.LOCK_PATH).resolve().is_relative_to(module.ROOT)
+
+
+def test_the_default_lock_names_no_one_elses_tool():
+    spec = importlib.util.spec_from_file_location("full_test_run", WRAPPER)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert Path(module.LOCK_PATH).name == "trove-full-test-run.lock"
+
+
+def test_the_lock_path_comes_from_the_environment_without_the_option(tmp_path):
+    """A machine whose projects share one queue names its lock once, in the
+    environment; --lock-path still wins over it."""
+    lock = tmp_path / "shared.lock"
+    env = {**os.environ, "TROVE_FULL_RUN_LOCK": str(lock)}
+    proc = subprocess.Popen(
+        [sys.executable, str(WRAPPER), "--cmd", py("print(1)")],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+    )
+    out, _ = proc.communicate(timeout=30)
+    assert proc.returncode == 0, out
+    assert lock.exists()

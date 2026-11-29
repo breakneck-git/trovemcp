@@ -1,0 +1,728 @@
+"""A page body as markdown.
+
+`render` takes the blocks of a page as Notion gives them, each block's
+children attached under its own key `children`, and answers three things:
+
+- `markdown` — CommonMark in the subset the converter writes back: paragraphs,
+  headings 1–4, bulleted, numbered and to-do items (GFM `- [ ]`), quotes,
+  fenced code with its language, the rule; bold, italic, struck, code spans and
+  links inside text. An empty paragraph is `<empty-block/>`. A block out
+  of the subset is a placeholder `<!-- notion:<type> <id> -->`, and so is a
+  block of the subset holding children markdown cannot hold (a paragraph, a
+  heading) or a toggle heading;
+- `lossless` — false when the markdown does not carry all the body: a
+  placeholder, a colour, underline, a mention or an equation, a caption of code,
+  marks inside code, a heading of more than one line, an emphasis delimiter
+  that does not flank where it stands (`a**(b)**`). `replace_body` refuses
+  such a body: its markdown cannot put it back;
+- `version` — `body_version`: sha256 of the normalized tree. It holds the type,
+  the text by runs of the same marks and link, colour and underline too,
+  a to-do's tick, code's language and its text whole, every space kept, the
+  nesting; a placeholder by its block's id.
+  It holds no time and no other id.
+
+The normalized text is the text markdown can carry: split into lines, spaces
+and tabs at the ends of a line dropped, the spaces at the edges of a marked run
+taken out of its marks, runs of the same marks merged. `render` writes that
+text, so its markdown read back is the same tree (the parser, next commit).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import unicodedata
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, NamedTuple
+
+from trove.write_values import Refused, Span, rich_text
+
+HEADINGS = {f"heading_{n}": n for n in (1, 2, 3, 4)}
+LIST_ITEMS = ("bulleted_list_item", "numbered_list_item", "to_do")
+# The blocks markdown carries, and those of them whose children it carries too.
+SUBSET = frozenset({"paragraph", *HEADINGS, *LIST_ITEMS, "quote", "code", "divider"})
+NESTING = frozenset({*LIST_ITEMS, "quote"})
+EMPTY_PARAGRAPH = "<empty-block/>"
+# Code without a language (Notion's "plain text") is a fence with no info string.
+PLAIN_CODE = "plain text"
+
+_SPACE = " \t"
+# Signs CommonMark reads anywhere in text; a backslash makes each a sign (all
+# are ASCII punctuation).
+_INLINE_SIGNS = frozenset("\\`*_[]<>~|&")
+# A line that would start a block: a heading, a list item, a setext underline,
+# a quote (`>` is escaped anywhere already).
+_LINE_START = re.compile(r"^([#+=-])|^(\d{1,9})([.)])")
+_BACKTICKS = re.compile(r"`+")
+_ENTITY = re.compile(r"&(#?\w+);")
+_HEADING_CLOSE = re.compile(r"(^|[ \t])(#+)$")
+# Whitespace other than a space or a tab at the edge of a line: a reader strips
+# it (CommonMark trims a paragraph by Unicode whitespace), so it is written as
+# a character reference.
+_EDGE_START = re.compile(r"^[^\S \t]+")
+_EDGE_END = re.compile(r"[^\S \t]+$")
+
+
+@dataclass(frozen=True)
+class Body:
+    markdown: str
+    version: str
+    lossless: bool
+
+
+@dataclass(frozen=True)
+class _Run:
+    """A stretch of text with the same marks and link; `kind` is text, mention
+    or equation."""
+
+    text: str
+    bold: bool = False
+    italic: bool = False
+    strikethrough: bool = False
+    underline: bool = False
+    code: bool = False
+    color: str = "default"
+    href: str | None = None
+    kind: str = "text"
+
+    def key(self) -> tuple[Any, ...]:
+        return (self.bold, self.italic, self.strikethrough, self.underline, self.code,
+                self.color, self.href, self.kind)
+
+    def plain_marks(self) -> bool:
+        return not self.underline and self.color == "default" and self.kind == "text"
+
+    def dump(self) -> list[Any]:
+        return [self.text, *self.key()]
+
+
+def render(blocks: Sequence[Mapping[str, Any]]) -> Body:
+    out = _Out()
+    lines = out.blocks(blocks)
+    tree = [_normal(b) for b in blocks]
+    digest = hashlib.sha256(
+        json.dumps(tree, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+    return Body("".join(line + "\n" for line in lines), digest, out.lossless)
+
+
+# -- the normalized text --------------------------------------------------------
+
+
+def _runs(rich: Sequence[Mapping[str, Any]]) -> list[_Run]:
+    runs = []
+    for item in rich:
+        marks = item.get("annotations") or {}
+        kind = item.get("type") or "text"
+        if kind == "text":
+            content = (item.get("text") or {}).get("content", item.get("plain_text", ""))
+        else:
+            content = item.get("plain_text", "")
+        runs.append(_Run(
+            content, bold=bool(marks.get("bold")), italic=bool(marks.get("italic")),
+            strikethrough=bool(marks.get("strikethrough")),
+            underline=bool(marks.get("underline")), code=bool(marks.get("code")),
+            color=marks.get("color") or "default", kind=kind,
+            # A block as Notion gives it has `href`; one to write, its text's link.
+            href=item.get("href") or ((item.get("text") or {}).get("link") or {}).get("url"),
+        ))
+    return runs
+
+
+def _lines(rich: Sequence[Mapping[str, Any]]) -> list[list[_Run]]:
+    """The text of a block as lines of merged runs (see the module)."""
+    lines: list[list[_Run]] = [[]]
+    for run in _runs(rich):
+        for n, part in enumerate(run.text.split("\n")):
+            if n:
+                lines.append([])
+            if part:
+                lines[-1].append(_Run(part, *run.key()))
+    return [_merged(_edges(_trimmed(line))) for line in lines]
+
+
+def _trimmed(line: list[_Run]) -> list[_Run]:
+    line = list(line)
+    while line and not (first := line[0]).code and first.text.lstrip(_SPACE) != first.text:
+        rest = first.text.lstrip(_SPACE)
+        line[0:1] = [_Run(rest, *first.key())] if rest else []
+    while line and not (last := line[-1]).code and last.text.rstrip(_SPACE) != last.text:
+        rest = last.text.rstrip(_SPACE)
+        line[-1:] = [_Run(rest, *last.key())] if rest else []
+    return line
+
+
+def _edges(line: list[_Run]) -> list[_Run]:
+    """Spaces at the edges of a bold, slanted, struck or linked run moved out of it."""
+    out = []
+    for run in line:
+        if run.code or not (run.bold or run.italic or run.strikethrough or run.href):
+            out.append(run)
+            continue
+        core = run.text.strip(_SPACE)
+        if not core:
+            out.append(_Run(run.text, underline=run.underline, color=run.color))
+            continue
+        head = run.text[: len(run.text) - len(run.text.lstrip(_SPACE))]
+        tail = run.text[len(run.text.rstrip(_SPACE)):]
+        if head:
+            out.append(_Run(head, underline=run.underline, color=run.color))
+        out.append(_Run(core, *run.key()))
+        if tail:
+            out.append(_Run(tail, underline=run.underline, color=run.color))
+    return out
+
+
+def _merged(line: list[_Run]) -> list[_Run]:
+    out: list[_Run] = []
+    for run in line:
+        if out and out[-1].key() == run.key() and run.kind == "text":
+            out[-1] = _Run(out[-1].text + run.text, *run.key())
+        else:
+            out.append(run)
+    return out
+
+
+def _normal(block: Mapping[str, Any]) -> dict[str, Any]:
+    kind = block.get("type", "")
+    payload = block.get(kind) or {}
+    children = [_normal(c) for c in block.get("children") or []]
+    if not _carried(block):
+        return {"t": kind, "id": block.get("id"), "children": children}
+    node: dict[str, Any] = {"t": kind, "color": payload.get("color") or "default",
+                            "children": children}
+    if kind == "code":
+        # Code keeps every space: its text whole, not the lines of prose.
+        runs = [r for r in _runs(payload.get("rich_text") or []) if r.text]
+        node["runs"] = [run.dump() for run in _merged(runs)]
+    elif kind != "divider":
+        node["lines"] = [[run.dump() for run in line] for line in _lines(payload.get("rich_text") or [])]
+    if kind == "to_do":
+        node["checked"] = bool(payload.get("checked"))
+    if kind == "code":
+        node["language"] = payload.get("language") or PLAIN_CODE
+        node["caption"] = [run.dump() for run in _runs(payload.get("caption") or [])]
+    return node
+
+
+def _carried(block: Mapping[str, Any]) -> bool:
+    """Whether markdown carries the block as itself, not as a placeholder."""
+    kind = block.get("type", "")
+    if kind not in SUBSET:
+        return False
+    if kind in HEADINGS and (block.get(kind) or {}).get("is_toggleable"):
+        return False
+    return kind in NESTING or not (block.get("children") or block.get("has_children"))
+
+
+# -- markdown -------------------------------------------------------------------
+
+
+class _Out:
+    def __init__(self) -> None:
+        self.lossless = True
+
+    def blocks(self, blocks: Sequence[Mapping[str, Any]]) -> list[str]:
+        lines: list[str] = []
+        for block in blocks:
+            if lines:
+                lines.append("")
+            lines += self.block(block)
+        return lines
+
+    def block(self, block: Mapping[str, Any]) -> list[str]:
+        kind = block.get("type", "")
+        payload = block.get(kind) or {}
+        if not _carried(block):
+            self.lossless = False
+            return [f"<!-- notion:{kind} {block.get('id')} -->"]
+        if (payload.get("color") or "default") != "default":
+            self.lossless = False
+        if kind == "divider":
+            return ["---"]
+        if kind == "code":
+            return self.code(payload)
+        text = [self.line(line) for line in _lines(payload.get("rich_text") or [])]
+        if len(text) > 1 and not all(text):
+            # An empty line ends a paragraph: markdown holds no empty line in one.
+            self.lossless = False
+        if kind == "paragraph":
+            return text if any(text) else [EMPTY_PARAGRAPH]
+        if kind in HEADINGS:
+            if len(text) > 1:
+                self.lossless = False
+            # A run of `#` at the end after a space would close the heading.
+            title = _HEADING_CLOSE.sub(r"\1\\\2", " ".join(text))
+            return [("#" * HEADINGS[kind] + " " + title).rstrip()]
+        children = self.blocks(block.get("children") or [])
+        if kind == "quote":
+            inner = text + ([""] + children if children else [])
+            if children and not any(text):
+                self.lossless = False
+            return ["> " + line if line else ">" for line in inner]
+        marker = {"bulleted_list_item": "- ", "numbered_list_item": "1. "}.get(kind)
+        if marker is None:
+            marker = "- [x] " if payload.get("checked") else "- [ ] "
+        indent = " " * (2 if kind == "to_do" else len(marker))
+        first, *rest = text
+        out = [(marker + first).rstrip()] + [indent + line for line in rest]
+        if children:
+            # An item that starts blank takes its content from the next line: a
+            # blank line there would end it.
+            if any(text) or kind == "to_do":
+                out.append("")
+            elif (block.get("children") or [{}])[0].get("type") == "paragraph":
+                # ...and a paragraph there would be read as the item's own text.
+                self.lossless = False
+            out += [indent + line if line else "" for line in children]
+        return out
+
+    def code(self, payload: Mapping[str, Any]) -> list[str]:
+        runs = _runs(payload.get("rich_text") or [])
+        if any(r.key() != _Run("").key() for r in runs) or payload.get("caption"):
+            self.lossless = False
+        content = "".join(r.text for r in runs)
+        longest = max((len(m) for m in _BACKTICKS.findall(content)), default=0)
+        fence = "`" * max(3, longest + 1)
+        language = payload.get("language") or PLAIN_CODE
+        info = "" if language == PLAIN_CODE else language
+        return [fence + info, *content.split("\n"), fence]
+
+    def line(self, runs: list[_Run]) -> str:
+        # Text pieces as strings, emphasis delimiters as (sign, opens) — to check
+        # each delimiter flanks where it stands.
+        out: list[str | tuple[str, bool]] = []
+        for n, run in enumerate(runs):
+            if not run.plain_marks():
+                self.lossless = False
+            signs = [s for s, on in (("**", run.bold), ("*", run.italic),
+                                     ("~~", run.strikethrough)) if on]
+            if run.href:
+                # `![` would open an image.
+                if out and isinstance(out[-1], str) and out[-1].endswith("!") \
+                        and not runs[n - 1].code:
+                    out[-1] = out[-1][:-1] + "\\!"
+                out.append("[")
+            out += [(s, True) for s in signs]
+            out.append(_code_span(run.text) if run.code
+                       else _escaped(run.text, start=n == 0, end=n == len(runs) - 1))
+            out += [(s, False) for s in reversed(signs)]
+            if run.href:
+                out.append(f"]({_url(run.href)})")
+                # `parse` writes back only a link Notion takes (`_LINK`).
+                if not _LINK.match(run.href):
+                    self.lossless = False
+        if not _flanking(out):
+            self.lossless = False
+        return "".join(p if isinstance(p, str) else p[0] for p in out)
+
+
+def _flanking(pieces: Sequence[str | tuple[str, bool]]) -> bool:
+    """Whether every emphasis delimiter flanks as CommonMark reads it: an opener
+    left-flanking, a closer right-flanking. A delimiter run is the delimiters of
+    one sign standing side by side; its neighbours are the characters around it
+    in the line, an escaping backslash too."""
+    text = "".join(p if isinstance(p, str) else p[0] for p in pieces)
+    at = 0
+    spans = []
+    for p in pieces:
+        size = len(p if isinstance(p, str) else p[0])
+        if not isinstance(p, str):
+            spans.append((at, at + size, p[1]))
+        at += size
+    for n, (start, end, opens) in enumerate(spans):
+        sign = text[start]
+        left = right = n
+        while left > 0 and spans[left - 1][1] == start and text[start - 1] == sign:
+            left -= 1
+            start = spans[left][0]
+        while right + 1 < len(spans) and spans[right + 1][0] == end and text[end] == sign:
+            right += 1
+            end = spans[right][1]
+        # A close of one run against an open of the next is one delimiter run:
+        # CommonMark cannot tell where one ends.
+        if len({spans[k][2] for k in range(left, right + 1)}) > 1:
+            return False
+        before = text[start - 1] if start else ""
+        after = text[end] if end < len(text) else ""
+        near, far = (after, before) if opens else (before, after)
+        if _space(near) or (_punct(near) and not (_space(far) or _punct(far))):
+            return False
+    return True
+
+
+def _space(c: str) -> bool:
+    """CommonMark's Unicode whitespace; a line's edge counts as one."""
+    return not c or c in "\t\n\f\r" or unicodedata.category(c) == "Zs"
+
+
+def _punct(c: str) -> bool:
+    """CommonMark's Unicode punctuation: categories P and S (all of ASCII's)."""
+    return bool(c) and unicodedata.category(c)[0] in "PS"
+
+
+def _escaped(text: str, *, start: bool, end: bool) -> str:
+    out = "".join("\\" + c if c in _INLINE_SIGNS else c for c in text)
+    if start:
+        out = _LINE_START.sub(lambda m: "\\" + m[1] if m[1] else m[2] + "\\" + m[3], out, count=1)
+        out = _EDGE_START.sub(lambda m: _entities(m[0]), out)
+    if end:
+        out = _EDGE_END.sub(lambda m: _entities(m[0]), out)
+    return out
+
+
+def _entities(text: str) -> str:
+    return "".join(f"&#x{ord(c):X};" for c in text)
+
+
+def _code_span(text: str) -> str:
+    longest = max((len(m) for m in _BACKTICKS.findall(text)), default=0)
+    ticks = "`" * (longest + 1)
+    # A span of spaces alone is read as it is; any other loses one space at each
+    # end when it has one at both: the pad keeps its own.
+    edged = text.startswith(("`", " ")) or text.endswith(("`", " "))
+    pad = " " if edged and text.strip(" ") else ""
+    return f"{ticks}{pad}{text}{pad}{ticks}"
+
+
+def _url(href: str) -> str:
+    """A link's destination as CommonMark reads it back the same: in `<>`, its
+    signs escaped, when it holds a space, a bracket, a backslash or an entity."""
+    if any(c in href for c in " ()<>\\") or _ENTITY.search(href):
+        return "<" + re.sub(r"([\\<>&])", r"\\\1", href) + ">"
+    return href
+
+
+# -- markdown read back: the blocks to write (append_body, create_page) ----------
+
+# The languages Notion takes for code (the block reference); another is
+# written as plain text.
+LANGUAGES = frozenset({
+    "abap", "arduino", "bash", "basic", "c", "clojure", "coffeescript", "c++", "c#", "css",
+    "dart", "diff", "docker", "elixir", "elm", "erlang", "flow", "fortran", "f#", "gherkin",
+    "glsl", "go", "graphql", "groovy", "haskell", "html", "java", "javascript", "json",
+    "julia", "kotlin", "latex", "less", "lisp", "livescript", "lua", "makefile", "markdown",
+    "markup", "matlab", "mermaid", "nix", "objective-c", "ocaml", "pascal", "perl", "php",
+    "plain text", "powershell", "prolog", "protobuf", "python", "r", "reason", "ruby", "rust",
+    "sass", "scala", "scheme", "scss", "shell", "sql", "swift", "typescript", "vb.net",
+    "verilog", "vhdl", "visual basic", "webassembly", "xml", "yaml", "java/c/c++/c#",
+})
+# What CommonMark reads beside the subset and the converter cannot write.
+_TASK = re.compile(r"^\[([ xX])\](?:[ \t]+|$)")
+_INLINE_MARKS = {"strong": "bold", "em": "italic", "s": "strikethrough"}
+_DEFINITION = re.compile(r"^ {0,3}\[((?:[^\]\\]|\\.)+)\]:")
+# A link Notion takes: a whole URL, its scheme first, or a page of Notion's own
+# from its root, `/<32 hex>`, and a block of it, `/<32 hex>#<32 hex>`, kept as
+# they are. Notion answers 400 to a uuid with hyphens, a query, any other
+# path, `//host`: refused here first.
+_LINK = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|/[0-9a-f]{32}(?:#[0-9a-f]{32})?\Z)")
+
+
+def parse(markdown: str) -> list[dict[str, Any]]:
+    """The blocks a markdown body makes, in the subset `render` writes:
+    each a block of the API with its children under its key `children`; text
+    cut into objects of 2000 characters. Anything else is `invalid_value`
+    naming its line and what it is: a block or a mark out of the subset, a
+    placeholder of a block markdown does not carry."""
+    tokens = _tokens(markdown, _BODY)
+    return _Parser(tokens, _BODY).blocks(0, len(tokens))[0]
+
+
+def inline(text: str) -> list[dict[str, Any]]:
+    """The `rich_text` of a comment: markdown of one paragraph,
+    the marks and links `parse` reads inside one; a block, a second paragraph
+    or what the subset lacks is `invalid_value` naming its line."""
+    tokens = _tokens(text, _COMMENT)
+    parser = _Parser(tokens, _COMMENT)
+    if tokens and tokens[0].type != "paragraph_open":
+        raise parser.refused(tokens[0], f"a {_kind(tokens[0])}")
+    if len(tokens) > 3:
+        extra = tokens[3]
+        raise parser.refused(extra, "a second paragraph" if extra.type == "paragraph_open"
+                             else f"a {_kind(extra)}")
+    spans = parser.inline(tokens[1]) if tokens else []
+    if not spans:
+        raise Refused("invalid_value", "text must be the comment, not empty")
+    return rich_text("the comment", spans)
+
+
+class _Where(NamedTuple):
+    """What a refusal names: the text's name and what it may hold."""
+
+    name: str
+    subset: str
+
+
+_BODY = _Where("body", "the subset is paragraphs, headings 1-4, lists, to-dos, quotes, code, "
+               "rules, bold, italic, strikethrough, code spans and links")
+_COMMENT = _Where("text", "a comment takes one paragraph of text: bold, italic, "
+                  "strikethrough, code spans and links")
+
+
+def _tokens(markdown: str, where: _Where) -> list[Any]:
+    from markdown_it import MarkdownIt
+
+    reader = MarkdownIt("commonmark").enable("strikethrough")
+    # A link is written to Notion as it was written, not percent-encoded.
+    reader.normalizeLink = lambda url: url  # type: ignore[method-assign]
+    env: dict[str, Any] = {}
+    tokens = reader.parse(markdown, env)
+    if env.get("references"):
+        raise _definition(markdown, env["references"], where)
+    return tokens
+
+
+def _kind(tok: Any) -> str:
+    return "heading" if tok.type == "heading_open" else tok.type.removesuffix("_open")
+
+
+def _definition(markdown: str, references: Mapping[str, Any], where: _Where) -> Refused:
+    """A link reference definition: CommonMark reads it into no token, so it
+    would be lost without a word (`[label]: url`)."""
+    from markdown_it.common.utils import normalizeReference
+
+    for n, line in enumerate(markdown.split("\n"), 1):
+        found = _DEFINITION.match(line)
+        if found and normalizeReference(found[1]) in references:
+            return Refused("invalid_value", f"{where.name} line {n}: a link reference definition "
+                           f"[{found[1]}]: is not in the subset; write the link inline, "
+                           "[text](url)")
+    return Refused("invalid_value", f"{where.name}: a link reference definition is not in the "
+                   "subset; write the link inline, [text](url)")
+
+
+class _Parser:
+    def __init__(self, tokens: Sequence[Any], where: _Where) -> None:
+        self.t = tokens
+        self.where = where
+
+    def refused(self, tok: Any, what: str) -> Refused:
+        line = f"{self.where.name} line {tok.map[0] + 1}: " if tok.map else f"{self.where.name}: "
+        return Refused("invalid_value", f"{line}{what}; {self.where.subset}")
+
+    def blocks(self, i: int, stop: int) -> tuple[list[dict[str, Any]], int]:
+        out: list[dict[str, Any]] = []
+        while i < stop:
+            block, i = self.block(i)
+            out += block
+        return out, i
+
+    def close(self, i: int) -> int:
+        """The index after the close of the token opened at `i`."""
+        depth = 0
+        for j in range(i, len(self.t)):
+            depth += self.t[j].nesting
+            if depth == 0:
+                return j + 1
+        return len(self.t)
+
+    def block(self, i: int) -> tuple[list[dict[str, Any]], int]:
+        tok = self.t[i]
+        kind = tok.type
+        if kind == "paragraph_open":
+            return [_block("paragraph", self.inline(self.t[i + 1]))], i + 3
+        if kind == "heading_open":
+            level = int(tok.tag[1])
+            if level > 4:
+                raise self.refused(tok, f"a heading of level {level}: Notion has levels 1 to 4")
+            return [_block(f"heading_{level}", self.inline(self.t[i + 1]),
+                           is_toggleable=False)], i + 3
+        if kind == "hr":
+            return [{"object": "block", "type": "divider", "divider": {}}], i + 1
+        if kind in ("fence", "code_block"):
+            return [_code(tok)], i + 1
+        if kind == "html_block":
+            if tok.content.strip() == EMPTY_PARAGRAPH:
+                return [_block("paragraph", [])], i + 1
+            raise self.refused(tok, f"HTML {tok.content.strip()[:40]!r}"
+                           + (": a block markdown does not carry cannot be written back"
+                              if tok.content.lstrip().startswith("<!-- notion:") else ""))
+        if kind == "blockquote_open":
+            end = self.close(i)
+            return [self.holder("quote", i + 1, end - 1)], end
+        if kind in ("bullet_list_open", "ordered_list_open"):
+            end = self.close(i)
+            items: list[dict[str, Any]] = []
+            j = i + 1
+            while j < end - 1:
+                item_end = self.close(j)
+                kind_of = "numbered_list_item" if kind == "ordered_list_open" else "bulleted_list_item"
+                items.append(self.holder(kind_of, j + 1, item_end - 1))
+                j = item_end
+            return items, end
+        raise self.refused(tok, f"a {kind.removesuffix('_open')} is not in the subset")
+
+    def holder(self, kind: str, i: int, stop: int) -> dict[str, Any]:
+        """A list item or a quote: its first paragraph is its text, the rest its
+        children; with no paragraph first, no text."""
+        fields: dict[str, Any] = {}
+        text: list[Span] = []
+        if i < stop and self.t[i].type == "paragraph_open":
+            inline = self.t[i + 1]
+            task = _TASK.match(inline.content) if kind == "bulleted_list_item" else None
+            if task:
+                kind = "to_do"
+                fields["checked"] = task[1] != " "
+                inline = _without_task(inline)
+            text = self.inline(inline)
+            i += 3
+        children, _ = self.blocks(i, stop)
+        block = _block(kind, text, **fields)
+        if children:
+            block["children"] = children
+        return block
+
+    def inline(self, tok: Any) -> list[Span]:
+        spans: list[Span] = []
+        # How deep each mark is open: `**a **b** c**` is bold within bold.
+        marks: dict[str, int] = {}
+        href: str | None = None
+        linked = False  # the open link has text
+        for child in tok.children or []:
+            kind = child.type
+            if kind in ("text", "softbreak", "hardbreak", "code_inline"):
+                text = "\n" if kind.endswith("break") else child.content
+                linked = linked or bool(text)
+                own = {m: True for m, depth in marks.items() if depth}
+                if kind == "code_inline":
+                    own["code"] = True
+                if spans and spans[-1].marks == own and spans[-1].href == href:
+                    spans[-1] = Span(spans[-1].text + text, own, href)
+                else:
+                    spans.append(Span(text, own, href))
+            elif kind.removesuffix("_open") in _INLINE_MARKS:
+                mark = _INLINE_MARKS[kind.removesuffix("_open")]
+                marks[mark] = marks.get(mark, 0) + 1
+            elif kind.removesuffix("_close") in _INLINE_MARKS:
+                marks[_INLINE_MARKS[kind.removesuffix("_close")]] -= 1
+            elif kind == "link_open":
+                if child.attrGet("title"):
+                    raise self.refused(tok, "a link title: Notion keeps no title of a link")
+                href = str(child.attrGet("href"))
+                if not _LINK.match(href):
+                    raise self.refused(tok, f"a link to {href!r}: Notion takes a whole URL, "
+                                   "such as https://example.com/page, or /<page id>")
+                linked = False
+            elif kind == "link_close":
+                # Notion keeps a link on its text only: one with none would be lost.
+                if not linked:
+                    raise self.refused(tok, f"a link with no text to {href!r}: write its "
+                                       "text, [text](url)")
+                href = None
+            elif kind == "html_inline":
+                raise self.refused(tok, f"inline HTML {child.content!r}")
+            else:
+                raise self.refused(tok, f"{kind} is not in the subset")
+        return [Span(s.text, {m: True for m in s.marks}, s.href) for s in spans if s.text]
+
+
+def _without_task(tok: Any) -> Any:
+    """The paragraph of a task item with its `[ ]` taken off its first text."""
+    children = list(tok.children or [])
+    head = children[0]
+    rest = _TASK.sub("", head.content, count=1)
+    copy = head.copy(content=rest)
+    return tok.copy(children=[copy, *children[1:]])
+
+
+def _block(kind: str, spans: Sequence[Span], **fields: Any) -> dict[str, Any]:
+    return {"object": "block", "type": kind,
+            kind: {"rich_text": rich_text(kind, spans), **fields}}
+
+
+def _code(tok: Any) -> dict[str, Any]:
+    # The info string whole when Notion knows it ("visual basic"), else its
+    # first word, as CommonMark reads the language ("python extra").
+    info = tok.info.strip().lower() if tok.type == "fence" else ""
+    language = info if info in LANGUAGES else (info.split() or [""])[0]
+    content = tok.content.removesuffix("\n")
+    return {"object": "block", "type": "code", "code": {
+        "rich_text": rich_text("code", content), "caption": [],
+        "language": language if language in LANGUAGES else PLAIN_CODE,
+    }}
+
+
+# One request to Notion carries at most this many blocks in an array, this many
+# levels of nesting and this many blocks in all.
+REQUEST_ARRAY_MAX = 100
+REQUEST_LEVELS_MAX = 2
+REQUEST_BLOCKS_MAX = 1000
+
+
+# A block left out of a request: the children still to append under the block
+# at `path` — indices into the request's blocks, then into each one's children.
+Later = tuple[tuple[int, ...], list[dict[str, Any]]]
+
+
+class Request(NamedTuple):
+    children: list[dict[str, Any]]  # the payload's `children`
+    taken: int  # how many of the blocks side by side it holds
+    blocks: int  # how many blocks it holds in all
+    later: list[Later]
+
+
+def size(tree: Sequence[Mapping[str, Any]]) -> int:
+    """How many blocks `parse`'s tree holds, its children's children too."""
+    return sum(1 + size(b.get("children") or []) for b in tree)
+
+
+def next_request(blocks: Sequence[Mapping[str, Any]]) -> Request:
+    """The `children` of the next request for `blocks` side by side (`parse`'s
+    tree): as many of the first ones as one request carries, each
+    with its children inside down to two levels — fewer when that is too many
+    blocks. Gives the payload, how many of `blocks` it holds and, in order, the
+    children left out, to append under their block once its id is known."""
+    payload: list[dict[str, Any]] = []
+    later: list[Later] = []
+    count = 0
+    for i, block in enumerate(blocks[:REQUEST_ARRAY_MAX]):
+        for levels in range(REQUEST_LEVELS_MAX, -1, -1):
+            api, n, rest = _in_request(block, levels, (i,))
+            if count + n <= REQUEST_BLOCKS_MAX:
+                break
+        else:
+            break
+        payload.append(api)
+        later += rest
+        count += n
+    return Request(payload, len(payload), count, later)
+
+
+def _in_request(
+    block: Mapping[str, Any], levels: int, path: tuple[int, ...]
+) -> tuple[dict[str, Any], int, list[Later]]:
+    """The block with its children down to `levels`, at most 100 to an array; how
+    many blocks that is; the children left out."""
+    kind = block["type"]
+    api = {k: v for k, v in block.items() if k != "children"}
+    kids = list(block.get("children") or [])
+    if not kids:
+        return api, 1, []
+    if levels == 0:
+        return api, 1, [(path, kids)]
+    inner = [_in_request(kid, levels - 1, (*path, j))
+             for j, kid in enumerate(kids[:REQUEST_ARRAY_MAX])]
+    api[kind] = {**api[kind], "children": [kid for kid, _n, _rest in inner]}
+    rest = [item for _kid, _n, kid_rest in inner for item in kid_rest]
+    if len(kids) > REQUEST_ARRAY_MAX:
+        rest.append((path, kids[REQUEST_ARRAY_MAX:]))
+    return api, 1 + sum(n for _kid, n, _rest in inner), rest
+
+
+def one_request(tree: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The blocks `parse` gives as the `children` of one request. Refused
+    `invalid_value` when they do not fit one request."""
+    if len(tree) > REQUEST_ARRAY_MAX:
+        raise Refused("invalid_value", f"body: {len(tree)} blocks side by side; one "
+                      f"request carries at most {REQUEST_ARRAY_MAX}")
+    request = next_request(tree)
+    if request.later or request.taken < len(tree):
+        raise Refused(
+            "invalid_value",
+            f"body: blocks nested deeper than {REQUEST_LEVELS_MAX} levels under the top "
+            f"one, more than {REQUEST_ARRAY_MAX} side by side or more than "
+            f"{REQUEST_BLOCKS_MAX} in all; one request carries at most that",
+        )
+    return request.children

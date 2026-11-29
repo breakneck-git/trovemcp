@@ -1,0 +1,817 @@
+"""Level `admin` through the daemon: the
+schema of a collection, its database, its views, and the revert of each.
+
+The daemon is the one of `test_write_daemon`: a real socket, the sync's own
+database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fake_notion import FakeNotion, database_of
+from test_write_daemon import (  # noqa: F401 - fixtures
+    DS_MAIN,
+    DS_OTHER,
+    DS_PEOPLE,
+    P1,
+    PROFILES,
+    Daemon,
+    fake,
+    short_dir,
+)
+
+from trove.version import schema_hash
+
+PROFILES_4 = PROFILES + """
+[profiles.owner]
+admin = ["example_db"]
+
+[profiles.keeper]
+write = ["example_db"]
+delete = ["example_db"]
+"""
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+    d = Daemon(short_dir, fake)
+    d.profiles_path.write_text(PROFILES_4)
+    yield d
+    d.close()
+
+
+def stored_hash(d: Daemon, ds_id: str = DS_MAIN) -> str:
+    row = d.conn.execute("SELECT schema_json FROM data_sources WHERE id = ?", (ds_id,)).fetchone()
+    return schema_hash(json.loads(row[0])["properties"])
+
+
+# -- admin holds write and delete ----------------------------------------
+
+
+def test_admin_on_a_collection_writes_and_trashes_its_pages(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = daemon.call(profile="owner", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Done": True})
+    assert answer["ok"] is True, answer
+
+    answer = daemon.call(op="trash_page", profile="owner", page_id=P1)
+    assert answer["ok"] is True, answer
+    assert fake.page(P1)["in_trash"] is True
+
+
+# -- update_schema -------------------------------------
+
+
+def schema_call(d: Daemon, changes: list[dict], *, profile: str = "owner",
+                op: str = "update_schema", **request: object) -> dict:
+    request.setdefault("expected_schema_hash", stored_hash(d))
+    return d.call(op=op, profile=profile, collection="example_db", changes=changes, **request)
+
+
+def source_patches(fake: FakeNotion) -> list[object]:
+    return [body for path, body in fake.patches() if path == f"/v1/data_sources/{DS_MAIN}"]
+
+
+def test_update_schema_patches_the_data_source_and_writes_it_through(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    before = stored_hash(daemon)
+    answer = schema_call(daemon, [
+        {"op": "add_property", "name": "Size", "type": "number",
+         "config": {"format": "percent"}},
+        {"op": "rename_property", "property": "Notes", "name": "Remarks"},
+        {"op": "add_options", "property": "Status", "options": [
+            {"name": "Gamma", "color": "green"}]},
+        {"op": "set_config", "property": "Total", "config": {"expression": "2 + 2"}},
+        {"op": "set_title", "title": "Examples"},
+        {"op": "set_icon", "icon": "🧪"},
+    ])
+
+    assert answer["ok"] is True, answer
+    assert source_patches(fake) == [{
+        "properties": {
+            "Size": {"number": {"format": "percent"}},
+            "enot": {"name": "Remarks"},
+            # The complete list: the options held, by id, and the new one.
+            "ests": {"select": {"options": [
+                {"id": "opt-a"}, {"id": "opt-b"}, {"name": "Gamma", "color": "green"}]}},
+            "etot": {"formula": {"expression": "2 + 2"}},
+        },
+        "title": [{"type": "text", "text": {"content": "Examples"}}],
+        "icon": {"type": "emoji", "emoji": "🧪"},
+    }]
+    live = fake.source(DS_MAIN)["properties"]
+    assert [o["name"] for o in live["Status"]["select"]["options"]] == ["Alpha", "Beta", "Gamma"]
+    # Written through: the next describe and update_schema see the new schema.
+    assert stored_hash(daemon) == answer["schema_hash"] != before
+    assert answer["schema_hash"] == schema_hash(live)
+    assert answer["db_fresh"] is True
+    assert "Remarks" in answer["schema"] and "Notes" not in answer["schema"]
+    assert answer["diff"]["Notes"][1]["name"] == "Remarks"
+    assert answer["diff"]["Size"][0] is None
+
+    (row,) = daemon.writes()
+    assert row["state"] == "done" and row["op"] == "update_schema"
+    assert row["target_kind"] == "data_source" and row["target_id"] == DS_MAIN
+    assert row["collection"] == "example_db" and row["profile"] == "owner"
+    assert row["version_before"] == before and row["version_after"] == answer["schema_hash"]
+    kept = json.loads(row["before_json"])
+    assert kept["properties"]["enot"]["name"] == "Notes"
+    assert kept["properties"]["etot"]["formula"] == {"expression": "1 + 1"}
+    assert kept["title"] == [] and kept["icon"] is None
+
+
+def test_update_schema_at_another_hash_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.source(DS_MAIN)["properties"]["Extra"] = {
+        "id": "eext", "name": "Extra", "type": "checkbox", "checkbox": {}}
+    answer = schema_call(daemon, [{"op": "rename_property", "property": "Notes",
+                                   "name": "Remarks"}])
+
+    assert answer["code"] == "version_conflict", answer
+    assert "Extra" in answer["error"]
+    assert source_patches(fake) == []
+    assert daemon.writes()[0]["state"] == "refused"
+
+
+def test_update_schema_needs_admin(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = schema_call(daemon, [{"op": "set_title", "title": "x"}], profile="keeper")
+    assert answer["code"] == "forbidden", answer
+    assert "admin" in answer["error"]
+    assert source_patches(fake) == []
+
+
+@pytest.mark.parametrize(("change", "says"), [
+    ({"op": "add_property", "name": "Amount", "type": "number"}, "already"),
+    ({"op": "add_property", "name": "Press", "type": "button"}, "button"),
+    ({"op": "rename_property", "property": "Notes", "name": "Amount"}, "already"),
+    ({"op": "rename_property", "property": "Ghost", "name": "x"}, "Ghost"),
+    ({"op": "add_options", "property": "Amount", "options": [{"name": "x"}]}, "select"),
+    ({"op": "add_options", "property": "Status", "options": [{"name": " alpha "}]}, "already"),
+    ({"op": "set_config", "property": "Status", "config": {"options": []}}, "add_options"),
+    ({"op": "set_config", "property": "Owner", "config": {
+        "data_source_id": DS_OTHER, "type": "single_property", "single_property": {}}},
+     "update_schema_destructive"),
+    ({"op": "delete_property", "property": "Notes"}, "update_schema_destructive"),
+    ({"op": "change_type", "property": "Notes", "type": "number"}, "update_schema_destructive"),
+    ({"op": "drop_everything"}, "drop_everything"),
+    ({"op": "rename_property", "property": "Notes", "name": "A", "type": "number"},
+     "rename_property takes no type"),
+])
+def test_update_schema_refuses_what_it_does_not_do(
+    daemon: Daemon, fake: FakeNotion, change: dict, says: str
+) -> None:
+    answer = schema_call(daemon, [change])
+    assert answer["ok"] is False, answer
+    assert answer["code"] in ("invalid_value", "unknown_property"), answer
+    assert says in answer["error"]
+    assert source_patches(fake) == []
+
+
+def test_two_changes_of_one_property_are_refused(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = schema_call(daemon, [
+        {"op": "rename_property", "property": "Notes", "name": "A"},
+        {"op": "rename_property", "property": "enot", "name": "B"},
+    ])
+    assert answer["code"] == "invalid_value", answer
+    assert source_patches(fake) == []
+
+
+def test_update_schema_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = schema_call(daemon, [{"op": "rename_property", "property": "Notes",
+                                   "name": "Remarks"}], dry_run=True)
+    assert answer["ok"] is True and answer["dry_run"] is True, answer
+    assert answer["notion_request"] == {
+        "method": "PATCH", "path": f"/v1/data_sources/{DS_MAIN}",
+        "body": {"properties": {"enot": {"name": "Remarks"}}},
+    }
+    assert source_patches(fake) == []
+    assert daemon.writes()[0]["state"] == "dry_run"
+
+
+def test_a_lost_answer_to_a_schema_write_that_landed_is_done(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 502, 1, method="PATCH", applied=True)
+    answer = schema_call(daemon, [{"op": "rename_property", "property": "Notes",
+                                   "name": "Remarks"}])
+    assert answer["ok"] is True, answer
+    assert len(source_patches(fake)) == 1
+    assert daemon.writes()[0]["state"] == "done"
+
+
+def test_a_lost_answer_to_a_schema_write_that_did_not_land_is_failed(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 502, 1, method="PATCH")
+    answer = schema_call(daemon, [{"op": "rename_property", "property": "Notes",
+                                   "name": "Remarks"}])
+    assert answer["code"] == "notion_error", answer
+    assert "did not land" in answer["error"]
+    assert len(source_patches(fake)) == 1
+    assert daemon.writes()[0]["state"] == "failed"
+
+
+def test_a_lost_answer_and_a_failed_read_is_unknown(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 502, 1, method="PATCH", applied=True)
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 404, 1, method="GET", after=1)
+    answer = schema_call(daemon, [{"op": "rename_property", "property": "Notes",
+                                   "name": "Remarks"}])
+    assert answer["code"] == "outcome_unknown", answer
+    assert daemon.writes()[0]["state"] == "unknown"
+
+
+# -- update_schema_destructive ------------------------------
+
+
+def test_destructive_changes_delete_and_change_type(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = schema_call(daemon, [
+        {"op": "delete_property", "property": "Site"},
+        {"op": "change_type", "property": "Notes", "type": "number",
+         "config": {"format": "number"}},
+    ], op="update_schema_destructive")
+
+    assert answer["ok"] is True, answer
+    assert source_patches(fake) == [{"properties": {
+        "eurl": None, "enot": {"number": {"format": "number"}}}}]
+    live = fake.source(DS_MAIN)["properties"]
+    assert "Site" not in live and live["Notes"]["type"] == "number"
+    (row,) = daemon.writes()
+    assert row["op"] == "update_schema_destructive" and row["state"] == "done"
+    assert json.loads(row["before_json"])["properties"]["eurl"]["type"] == "url"
+
+
+def test_a_relation_points_elsewhere_only_by_the_destructive_change(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A relation's target, or two-way into one-way, loses its values
+    or its other side — set_config of update_schema_destructive, a person confirms."""
+    config = {"data_source_id": DS_OTHER, "type": "single_property", "single_property": {}}
+    answer = schema_call(daemon, [{"op": "set_config", "property": "Owner", "config": config}],
+                         op="update_schema_destructive")
+    assert answer["ok"] is True, answer
+    assert source_patches(fake) == [{"properties": {"eown": {"relation": config}}}]
+    assert fake.source(DS_MAIN)["properties"]["Owner"]["relation"]["data_source_id"] == DS_OTHER
+
+
+# The mode of a relation is the shape of its config: single_property or
+# dual_property, `type` optional. Two-way into one-way by either shape is destructive.
+TO_ONE_WAY = [
+    {"data_source_id": DS_PEOPLE, "single_property": {}},
+    {"single_property": {}},
+]
+
+
+@pytest.mark.parametrize("config", TO_ONE_WAY)
+def test_a_two_way_relation_into_one_way_is_not_the_safe_change(
+    daemon: Daemon, fake: FakeNotion, config: dict
+) -> None:
+    answer = schema_call(daemon, [{"op": "set_config", "property": "Owner", "config": config}])
+    assert answer["code"] == "invalid_value", answer
+    assert "update_schema_destructive" in answer["error"]
+    assert source_patches(fake) == []
+    assert fake.source(DS_MAIN)["properties"]["Owner"]["relation"]["type"] == "dual_property"
+
+
+@pytest.mark.parametrize("op", ["update_schema", "update_schema_destructive"])
+@pytest.mark.parametrize("config", [
+    {"database_id": "00000000-0000-4000-8000-0000000000d9", "single_property": {}},
+    {"database_id": "00000000-0000-4000-8000-0000000000d9"},
+])
+def test_a_relation_config_takes_only_its_target_and_mode(
+    daemon: Daemon, fake: FakeNotion, config: dict, op: str
+) -> None:
+    """A relation is pointed by data_source_id: any other key, database_id
+    too, is refused before it could point the relation elsewhere unconfirmed."""
+    owner = fake.source(DS_MAIN)["properties"]["Owner"]
+    owner["relation"] = {"data_source_id": DS_PEOPLE, "type": "single_property",
+                         "single_property": {}}
+    with daemon.conn:  # the schema Trove holds is the one-way relation too
+        row = daemon.conn.execute("SELECT schema_json FROM data_sources WHERE id = ?",
+                                  (DS_MAIN,)).fetchone()
+        held = json.loads(row[0])
+        held["properties"]["Owner"]["relation"] = dict(owner["relation"])
+        daemon.conn.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?",
+                            (json.dumps(held), DS_MAIN))
+    answer = schema_call(daemon, [{"op": "set_config", "property": "Owner", "config": config}],
+                         op=op)
+    assert answer["code"] == "invalid_value", answer
+    assert "database_id" in answer["error"]
+    assert source_patches(fake) == []
+
+
+@pytest.mark.parametrize("config", TO_ONE_WAY)
+def test_a_two_way_relation_into_one_way_is_the_destructive_change(
+    daemon: Daemon, fake: FakeNotion, config: dict
+) -> None:
+    answer = schema_call(daemon, [{"op": "set_config", "property": "Owner", "config": config}],
+                         op="update_schema_destructive")
+    assert answer["ok"] is True, answer
+    assert source_patches(fake) == [{"properties": {"eown": {"relation": config}}}]
+
+
+@pytest.mark.parametrize(("change", "says"), [
+    ({"op": "set_config", "property": "Total", "config": {"expression": "3"}}, "update_schema"),
+    ({"op": "set_config", "property": "Owner", "config": {"data_source_id": DS_PEOPLE}},
+     "update_schema"),
+    ({"op": "delete_property", "property": "Name"}, "title"),
+    ({"op": "change_type", "property": "Name", "type": "rich_text"}, "title"),
+    ({"op": "change_type", "property": "Notes", "type": "title"}, "title"),
+    ({"op": "rename_property", "property": "Notes", "name": "x"}, "update_schema"),
+])
+def test_destructive_refuses_the_title_and_the_rest(
+    daemon: Daemon, fake: FakeNotion, change: dict, says: str
+) -> None:
+    answer = schema_call(daemon, [change], op="update_schema_destructive")
+    assert answer["code"] == "invalid_value", answer
+    assert says in answer["error"]
+    assert source_patches(fake) == []
+
+
+# -- revert of the schema -------------------------------------------------
+
+
+def test_revert_puts_back_names_configuration_title_and_icon(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.source(DS_MAIN)["icon"] = {"type": "emoji", "emoji": "📦"}
+    fake.source(DS_MAIN)["title"] = [{"type": "text", "text": {"content": "Old"},
+                                      "plain_text": "Old", "annotations": {"bold": True},
+                                      "href": None}]
+    first = schema_call(daemon, [
+        {"op": "rename_property", "property": "Notes", "name": "Remarks"},
+        {"op": "set_config", "property": "Total", "config": {"expression": "2 + 2"}},
+        {"op": "set_title", "title": "New"},
+        {"op": "set_icon", "icon": None},
+    ])
+    assert first["ok"] is True, first
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert source_patches(fake)[-1] == {
+        "properties": {"enot": {"name": "Notes"}, "etot": {"formula": {"expression": "1 + 1"}}},
+        "title": [{"type": "text", "text": {"content": "Old", "link": None},
+                   "annotations": {"bold": True}}],
+        "icon": {"type": "emoji", "emoji": "📦"},
+    }
+    live = fake.source(DS_MAIN)
+    assert "Notes" in live["properties"] and live["icon"]["emoji"] == "📦"
+    rows = daemon.writes()
+    assert rows[-1]["op"] == "revert" and rows[-1]["state"] == "done"
+    assert rows[-1]["target_kind"] == "data_source"
+    assert rows[0]["reverted_by"] == rows[-1]["id"]
+    assert stored_hash(daemon) == answer["schema_hash"]
+
+    # The revert of a revert writes the change again.
+    again = daemon.call(op="revert", profile="owner", write_id=answer["write_id"])
+    assert again["ok"] is True, again
+    assert "Remarks" in fake.source(DS_MAIN)["properties"]
+
+
+@pytest.mark.parametrize(("changes", "op", "says"), [
+    ([{"op": "add_property", "name": "Size", "type": "number"}], "update_schema",
+     "update_schema_destructive"),
+    ([{"op": "add_options", "property": "Status", "options": [{"name": "Gamma"}]}],
+     "update_schema", "by hand in Notion"),
+    ([{"op": "delete_property", "property": "Site"}], "update_schema_destructive",
+     "by hand"),
+])
+def test_revert_refuses_what_would_lose_or_cannot_bring_back_data(
+    daemon: Daemon, fake: FakeNotion, changes: list[dict], op: str, says: str
+) -> None:
+    first = schema_call(daemon, changes, op=op)
+    assert first["ok"] is True, first
+    patches = len(source_patches(fake))
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert says in answer["error"]
+    assert len(source_patches(fake)) == patches
+    assert daemon.writes()[0]["reverted_by"] is None
+
+
+def test_revert_of_a_schema_changed_since_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = schema_call(daemon, [{"op": "rename_property", "property": "Notes",
+                                  "name": "Remarks"}])
+    fake.source(DS_MAIN)["properties"]["Extra"] = {
+        "id": "eext", "name": "Extra", "type": "checkbox", "checkbox": {}}
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["code"] == "version_conflict", answer
+    assert len(source_patches(fake)) == 1
+
+
+def test_revert_of_a_schema_change_needs_admin(daemon: Daemon, fake: FakeNotion) -> None:
+    first = schema_call(daemon, [{"op": "rename_property", "property": "Notes",
+                                  "name": "Remarks"}])
+    answer = daemon.call(op="revert", profile="keeper", write_id=first["write_id"])
+    assert answer["code"] == "forbidden", answer
+    assert len(source_patches(fake)) == 1
+
+
+def test_admin_on_star_covers_the_collection_and_on_another_does_not(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    daemon.profiles_path.write_text(
+        PROFILES_4 + '\n[profiles.star]\nadmin = ["*"]\n[profiles.near]\nadmin = ["other_db"]\n'
+    )
+    answer = schema_call(daemon, [{"op": "set_title", "title": "x"}], profile="near")
+    assert answer["code"] == "forbidden", answer
+    assert source_patches(fake) == []
+
+    answer = schema_call(daemon, [{"op": "set_title", "title": "x"}], profile="star")
+    assert answer["ok"] is True, answer
+    assert len(source_patches(fake)) == 1
+
+
+# -- the database ---------------------------------------------
+
+DB_MAIN = database_of(DS_MAIN)
+
+
+def db_patches(fake: FakeNotion, db_id: str = DB_MAIN) -> list[object]:
+    return [body for path, body in fake.patches() if path == f"/v1/databases/{db_id}"]
+
+
+def test_update_database_patches_the_database_of_the_collection(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = daemon.call(op="update_database", profile="owner", collection="example_db",
+                         title="Examples", description="Made up", icon="🗂",
+                         cover="https://example.com/cover.png", is_inline=True,
+                         is_locked=True)
+
+    assert answer["ok"] is True, answer
+    assert db_patches(fake) == [{
+        "title": [{"type": "text", "text": {"content": "Examples"}}],
+        "description": [{"type": "text", "text": {"content": "Made up"}}],
+        "icon": {"type": "emoji", "emoji": "🗂"},
+        "cover": {"type": "external", "external": {"url": "https://example.com/cover.png"}},
+        "is_inline": True,
+        "is_locked": True,
+    }]
+    assert answer["database"]["id"] == DB_MAIN
+    assert answer["database"]["title"] == "Examples"
+    assert answer["diff"]["is_locked"] == [False, True]
+    assert answer["diff"]["title"] == ["", "Examples"]
+    (row,) = daemon.writes()
+    assert row["op"] == "update_database" and row["state"] == "done"
+    assert row["target_kind"] == "database" and row["target_id"] == DB_MAIN
+    assert row["collection"] == "example_db"
+    assert json.loads(row["before_json"])["is_locked"] is False
+
+
+def test_update_database_takes_something_to_write(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = daemon.call(op="update_database", profile="owner", collection="example_db")
+    assert answer["code"] == "invalid_value", answer
+    assert "nothing to write" in answer["error"]
+    assert db_patches(fake) == []
+
+
+def test_update_database_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = daemon.call(op="update_database", profile="owner", collection="example_db",
+                         is_locked=True, dry_run=True)
+    assert answer["ok"] is True and answer["dry_run"] is True, answer
+    assert answer["notion_request"] == {
+        "method": "PATCH", "path": f"/v1/databases/{DB_MAIN}", "body": {"is_locked": True}}
+    assert db_patches(fake) == []
+
+
+def test_a_database_with_a_collection_out_of_the_profile_is_forbidden(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The trash takes the whole database: every data source in it is the
+    profile's to administer, or none is touched."""
+    fake.add_source("00000000-0000-4000-8000-0000000000e9",
+                    {"title": [], "properties": {}}, database_id=DB_MAIN)
+    for op in ("trash_database", "update_database"):
+        answer = daemon.call(op=op, profile="owner", collection="example_db", is_locked=True)
+        if op == "trash_database":
+            answer = daemon.call(op=op, profile="owner", collection="example_db")
+        assert answer["code"] == "forbidden", answer
+        assert "e9" in answer["error"]
+    assert db_patches(fake) == []
+
+
+def test_a_database_with_a_synced_collection_the_profile_does_not_administer_is_forbidden(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Both data sources are synced; the profile is admin on one: a write to
+    their database is a write to the other, and is refused."""
+    fake.source(DS_OTHER)["parent"] = {"type": "database_id", "database_id": DB_MAIN}
+    fake.database(DB_MAIN)["data_sources"].append({"id": DS_OTHER, "name": ""})
+    for request in ({"op": "update_database", "is_locked": True}, {"op": "trash_database"},
+                    {"op": "restore_database"}):
+        answer = daemon.call(profile="owner", collection="example_db", **request)
+        assert answer["code"] == "forbidden", answer
+        assert "other_db" in answer["error"]
+    assert db_patches(fake) == []
+
+
+def test_a_collection_out_of_a_database_has_none_to_administer(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.source(DS_MAIN)["parent"] = {"type": "data_source_id", "data_source_id": DS_OTHER}
+    answer = daemon.call(op="trash_database", profile="owner", collection="example_db")
+    assert answer["code"] == "invalid_value", answer
+    assert "not in a database" in answer["error"]
+    assert db_patches(fake) == []
+
+
+def test_update_database_clears_the_icon_and_the_cover_it_names(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The MCP server drops null arguments: `clear` is how a client clears them."""
+    fake.database(DB_MAIN)["icon"] = {"type": "emoji", "emoji": "🗂"}
+    fake.database(DB_MAIN)["cover"] = {"type": "external",
+                                       "external": {"url": "https://example.com/c.png"}}
+    answer = daemon.call(op="update_database", profile="owner", collection="example_db",
+                         clear=["icon", "cover"])
+    assert answer["ok"] is True, answer
+    assert db_patches(fake) == [{"icon": None, "cover": None}]
+    assert fake.database(DB_MAIN)["icon"] is None and fake.database(DB_MAIN)["cover"] is None
+
+    answer = daemon.call(op="revert", profile="owner", write_id=answer["write_id"])
+    assert answer["ok"] is True, answer
+    assert fake.database(DB_MAIN)["icon"] == {"type": "emoji", "emoji": "🗂"}
+    assert fake.database(DB_MAIN)["cover"] == {
+        "type": "external", "external": {"url": "https://example.com/c.png"}}
+
+
+@pytest.mark.parametrize(("request_", "says"), [
+    ({"clear": ["title"]}, "clear"),
+    ({"clear": "icon"}, "clear"),
+    ({"clear": ["icon"], "icon": "🗂"}, "icon"),
+])
+def test_update_database_clear_takes_icon_and_cover_not_given(
+    daemon: Daemon, fake: FakeNotion, request_: dict, says: str
+) -> None:
+    answer = daemon.call(op="update_database", profile="owner", collection="example_db",
+                         **request_)
+    assert answer["code"] == "invalid_value", answer
+    assert says in answer["error"]
+    assert db_patches(fake) == []
+
+
+def test_trash_and_restore_database(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = daemon.call(op="trash_database", profile="owner", collection="example_db")
+    assert answer["ok"] is True, answer
+    assert fake.database(DB_MAIN)["in_trash"] is True
+    assert answer["diff"] == {"in_trash": [False, True]}
+
+    answer = daemon.call(op="restore_database", profile="owner", collection="example_db")
+    assert answer["ok"] is True, answer
+    assert fake.database(DB_MAIN)["in_trash"] is False
+    assert db_patches(fake) == [{"in_trash": True}, {"in_trash": False}]
+    assert [r["op"] for r in daemon.writes()] == ["trash_database", "restore_database"]
+
+
+def test_trash_database_needs_admin(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = daemon.call(op="trash_database", profile="keeper", collection="example_db")
+    assert answer["code"] == "forbidden", answer
+    assert db_patches(fake) == []
+
+
+def test_revert_of_database_writes(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.database(DB_MAIN)["title"] = [{"type": "text", "text": {"content": "Old"},
+                                        "plain_text": "Old", "annotations": {}, "href": None}]
+    first = daemon.call(op="update_database", profile="owner", collection="example_db",
+                        title="New", is_locked=True)
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+    assert answer["ok"] is True, answer
+    assert db_patches(fake)[-1] == {
+        "title": [{"type": "text", "text": {"content": "Old", "link": None}}],
+        "is_locked": False,
+    }
+    assert fake.database(DB_MAIN)["is_locked"] is False
+
+    trashed = daemon.call(op="trash_database", profile="owner", collection="example_db")
+    answer = daemon.call(op="revert", profile="owner", write_id=trashed["write_id"])
+    assert answer["ok"] is True, answer
+    assert fake.database(DB_MAIN)["in_trash"] is False
+    rows = daemon.writes()
+    assert rows[0]["reverted_by"] == rows[1]["id"]
+    assert rows[2]["reverted_by"] == rows[3]["id"]
+
+
+def test_revert_of_a_database_changed_since_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = daemon.call(op="update_database", profile="owner", collection="example_db",
+                        is_locked=True)
+    fake.database(DB_MAIN)["is_locked"] = False
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+    assert answer["code"] == "version_conflict", answer
+    assert "is_locked" in answer["error"]
+    assert len(db_patches(fake)) == 1
+
+
+# -- views ------------------------------------------------------
+
+
+def views_of(fake: FakeNotion, ds_id: str = DS_MAIN) -> list[dict]:
+    return [v for v in fake.views().values() if v["data_source_id"] == ds_id]
+
+
+def view_requests(fake: FakeNotion) -> list[tuple[str, str, object]]:
+    return [(m, p, b) for m, p, b, _h in fake.requests
+            if p.startswith("/v1/views") and m != "GET"]
+
+
+def test_list_views_reads_every_view_of_the_collection(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = daemon.call(op="list_views", profile="owner", collection="example_db")
+
+    assert answer["ok"] is True, answer
+    (view,) = answer["views"]
+    assert view["name"] == "Default view" and view["type"] == "table"
+    assert view["database_id"] == DB_MAIN and view["data_source_id"] == DS_MAIN
+    assert {"id", "url", "filter", "sorts", "quick_filters", "configuration"} <= set(view)
+    # A read: no row in the journal of writes.
+    assert daemon.writes() == []
+
+
+def test_list_views_needs_admin(daemon: Daemon) -> None:
+    answer = daemon.call(op="list_views", profile="keeper", collection="example_db")
+    assert answer["code"] == "forbidden", answer
+
+
+def test_create_view_posts_into_the_collection_s_database(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = daemon.call(op="create_view", profile="owner", collection="example_db",
+                         name="Open", type="board",
+                         filter={"property": "Done", "checkbox": {"equals": False}},
+                         sorts=[{"property": "Due", "direction": "ascending"}],
+                         position={"type": "start"})
+
+    assert answer["ok"] is True, answer
+    assert view_requests(fake) == [("POST", "/v1/views", {
+        "data_source_id": DS_MAIN, "database_id": DB_MAIN, "name": "Open", "type": "board",
+        "filter": {"property": "Done", "checkbox": {"equals": False}},
+        "sorts": [{"property": "Due", "direction": "ascending"}],
+        "position": {"type": "start"},
+    })]
+    view = answer["view"]
+    assert view["name"] == "Open" and view["id"] in fake.views()
+    (row,) = daemon.writes()
+    assert row["op"] == "create_view" and row["state"] == "done"
+    assert row["target_kind"] == "view" and row["target_id"] == view["id"]
+    assert row["collection"] == "example_db"
+
+
+@pytest.mark.parametrize(("request_", "says"), [
+    ({"type": "board"}, "name"),
+    ({"name": "x", "type": "spreadsheet"}, "type"),
+    ({"name": "x", "type": "dashboard"}, "dashboard"),
+    ({"name": "x", "type": "table", "sorts": "Due"}, "sorts"),
+])
+def test_create_view_checks_its_request(
+    daemon: Daemon, fake: FakeNotion, request_: dict, says: str
+) -> None:
+    answer = daemon.call(op="create_view", profile="owner", collection="example_db", **request_)
+    assert answer["code"] == "invalid_value", answer
+    assert says in answer["error"]
+    assert view_requests(fake) == []
+
+
+def test_a_lost_answer_to_create_view_is_unknown(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.fail("/v1/views$", 502, 1, method="POST", applied=True)
+    answer = daemon.call(op="create_view", profile="owner", collection="example_db",
+                         name="Open", type="table")
+    assert answer["code"] == "outcome_unknown", answer
+    assert "list_views" in answer["error"]
+    assert len(view_requests(fake)) == 1
+    assert daemon.writes()[0]["state"] == "unknown"
+
+
+def test_update_view_patches_only_what_is_given(daemon: Daemon, fake: FakeNotion) -> None:
+    (view,) = views_of(fake)
+    answer = daemon.call(op="update_view", profile="owner", view_id=view["id"],
+                         name="Everything", filter=None)
+    assert answer["ok"] is True, answer
+    assert view_requests(fake) == [("PATCH", f"/v1/views/{view['id']}",
+                                    {"name": "Everything", "filter": None})]
+    assert answer["diff"] == {"name": ["Default view", "Everything"], "filter": [None, None]}
+    (row,) = daemon.writes()
+    assert row["target_kind"] == "view" and row["collection"] == "example_db"
+
+
+def test_a_view_of_a_collection_out_of_the_profile_is_forbidden(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    (view,) = views_of(fake, DS_PEOPLE)
+    for op, extra in (("update_view", {"name": "x"}), ("delete_view", {})):
+        answer = daemon.call(op=op, profile="owner", view_id=view["id"], **extra)
+        assert answer["code"] == "forbidden", answer
+    assert view_requests(fake) == []
+
+
+def test_a_view_of_a_data_source_trove_does_not_sync_is_unknown(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    (view,) = views_of(fake)
+    view["data_source_id"] = "00000000-0000-4000-8000-0000000000e9"
+    answer = daemon.call(op="delete_view", profile="owner", view_id=view["id"])
+    assert answer["code"] == "unknown_collection", answer
+    assert view_requests(fake) == []
+
+
+def test_delete_view_and_its_row(daemon: Daemon, fake: FakeNotion) -> None:
+    made = daemon.call(op="create_view", profile="owner", collection="example_db",
+                       name="Open", type="table")
+    answer = daemon.call(op="delete_view", profile="owner", view_id=made["view"]["id"])
+    assert answer["ok"] is True, answer
+    assert made["view"]["id"] not in fake.views()
+    row = daemon.writes()[-1]
+    assert row["op"] == "delete_view" and row["state"] == "done"
+    assert json.loads(row["before_json"])["name"] == "Open"
+
+    answer = daemon.call(op="revert", profile="owner", write_id=row["id"])
+    assert answer["code"] == "invalid_value", answer
+    assert "before" in answer["error"]
+
+
+def test_a_lost_answer_to_a_delete_that_landed_is_done_and_not_sent_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    made = daemon.call(op="create_view", profile="owner", collection="example_db",
+                       name="Open", type="table")
+    view_id = made["view"]["id"]
+    fake.fail(f"/v1/views/{view_id}$", 502, 1, method="DELETE", applied=True)
+
+    answer = daemon.call(op="delete_view", profile="owner", view_id=view_id)
+
+    assert answer["ok"] is True, answer
+    assert view_id not in fake.views()
+    sent = [(m, p) for m, p, _b, _h in fake.requests if p == f"/v1/views/{view_id}"]
+    # The view read for its collection, the DELETE once, the read that finds it gone.
+    assert [m for m, _p in sent] == ["GET", "DELETE", "GET"]
+    assert daemon.writes()[-1]["state"] == "done"
+
+
+def test_the_last_view_is_notion_s_to_refuse(daemon: Daemon, fake: FakeNotion) -> None:
+    (view,) = views_of(fake)
+    answer = daemon.call(op="delete_view", profile="owner", view_id=view["id"])
+    assert answer["code"] == "notion_error", answer
+    assert daemon.writes()[0]["state"] == "failed"
+
+
+def test_revert_of_create_view_deletes_it(daemon: Daemon, fake: FakeNotion) -> None:
+    made = daemon.call(op="create_view", profile="owner", collection="example_db",
+                       name="Open", type="table")
+    answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"])
+    assert answer["ok"] is True, answer
+    assert made["view"]["id"] not in fake.views()
+    assert view_requests(fake)[-1][:2] == ("DELETE", f"/v1/views/{made['view']['id']}")
+    rows = daemon.writes()
+    assert rows[0]["reverted_by"] == rows[1]["id"]
+    # A delete has no revert: the revert of this revert is refused.
+    again = daemon.call(op="revert", profile="owner", write_id=answer["write_id"])
+    assert again["code"] == "invalid_value", again
+
+
+def test_revert_of_update_view_puts_back_its_fields(daemon: Daemon, fake: FakeNotion) -> None:
+    (view,) = views_of(fake)
+    view["sorts"] = [{"property": "Due", "direction": "descending"}]
+    first = daemon.call(op="update_view", profile="owner", view_id=view["id"],
+                        name="Everything", sorts=None)
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+    assert answer["ok"] is True, answer
+    assert view_requests(fake)[-1] == ("PATCH", f"/v1/views/{view['id']}", {
+        "name": "Default view", "sorts": [{"property": "Due", "direction": "descending"}]})
+
+    first = daemon.call(op="update_view", profile="owner", view_id=view["id"], name="Again")
+    fake.views()[view["id"]]["name"] = "Someone else's"
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+    assert answer["code"] == "version_conflict", answer
+
+
+def test_update_view_clears_the_fields_it_names(daemon: Daemon, fake: FakeNotion) -> None:
+    """The MCP server drops null arguments: `clear` is how a client clears a field."""
+    (view,) = views_of(fake)
+    view["filter"] = {"property": "Done", "checkbox": {"equals": True}}
+    answer = daemon.call(op="update_view", profile="owner", view_id=view["id"],
+                         clear=["filter", "sorts"])
+    assert answer["ok"] is True, answer
+    assert view_requests(fake) == [("PATCH", f"/v1/views/{view['id']}",
+                                    {"filter": None, "sorts": None})]
+    assert fake.views()[view["id"]]["filter"] is None
+
+    answer = daemon.call(op="update_view", profile="owner", view_id=view["id"], clear=["name"])
+    assert answer["code"] == "invalid_value", answer
+
+    answer = daemon.call(op="update_view", profile="owner", view_id=view["id"],
+                         filter={"property": "Done", "checkbox": {"equals": True}},
+                         clear=["filter"])
+    assert answer["code"] == "invalid_value", answer
+    assert "given and named in clear" in answer["error"]
+    assert len(view_requests(fake)) == 1

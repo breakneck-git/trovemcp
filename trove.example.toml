@@ -1,0 +1,155 @@
+# trove.example.toml — a complete config over a workspace that does not exist.
+# Copy it to trove.toml (or point TROVE_CONFIG at your copy) and put in the ids
+# of your own workspace. trove.toml is in .gitignore: your ids stay out of git.
+#
+# Every id below is invented (00000000-…); every property id ("exStat", …) stands
+# for the one the Notion API gives the property. The config is found via
+# TROVE_CONFIG, then ./trove.toml, then ~/.config/trove/trove.toml.
+
+# -- the sync ----------------------------------------------------------------------
+# Defaults live in settings.py; list only the keys you change.
+[sync]
+# The zone, as a fixed offset ±HH:MM, in which "today", day and hour buckets and
+# the window of a windowed source are counted. No zone names, no summer time.
+# timezone = "+00:00"    # the default: UTC
+# At most one heartbeat (TROVE_HEARTBEAT_URL) per this many seconds while the
+# state stays the same; a change between up and down goes at once.
+# heartbeat_interval_s = 60    # the default
+
+# -- hosts -------------------------------------------------------------------------
+# TROVE_HOST picks one; TROVE_DB replaces its db_path. role and integration are
+# labels written to the database. The Notion token comes from the environment.
+# export_dir, if set, is where every whole full pass writes one JSON file per
+# collection; no key, no export.
+[hosts.laptop]
+role = "primary"
+db_path = "trove.db"
+# export_dir = "export"
+incremental_interval_s = 30
+integration = "example-integration"
+
+# -- writing -----------------------------------------------------------------------
+# By default Trove only reads. Writing takes a [write] table, a profiles file you
+# write yourself, and TROVE_PROFILE in the server's environment (see README).
+# [write]
+# socket = "/path/to/write.sock"
+# profiles = "/path/to/profiles.toml"
+
+# -- sources -----------------------------------------------------------------------
+# The data sources the sync reads. Roles are addressed by property id,
+# percent-encoded as the API sends it; the name beside each is a comment, since a
+# rename keeps the id. archived_fields is mandatory: [] says "no archive".
+
+# Requests: a status resolves them, a checkbox shelves them, a relation ties
+# each to a place.
+[[sources]]
+name = "example_db"  # Example DB
+data_source_id = "00000000-0000-4000-8000-0000000000e1"
+archived_fields = ["exShelf"]  # Shelved
+status_field = "exStat"  # Status
+closed_status = ["Resolved"]
+
+[sources.relations]
+"exSpot" = "example_places"  # Place
+
+[sources.date_fields]
+"exDue" = "start"  # Needed by
+created_time = ""
+last_edited_time = ""
+
+# Writeback (optional, off unless you uncomment it): after each whole full pass
+# the sync itself writes the date a closed item closed into this property. It is
+# a write to Notion that goes past the profiles of [write], so the integration
+# needs Update content, and nothing but this table switches it on.
+# [sources.writeback]
+# completed_field = "exDone"  # Closed on
+
+# Places: an archive checkbox and the requests that point here.
+[[sources]]
+name = "example_places"  # Example places
+data_source_id = "00000000-0000-4000-8000-0000000000e2"
+archived_fields = ["exGone"]  # Closed
+
+[sources.relations]
+"exReqs" = "example_db"  # Requests
+
+[sources.date_fields]
+created_time = ""
+last_edited_time = ""
+
+# A log of trips to places, read by a moving window over a date field rather
+# than whole.
+[[sources]]
+name = "example_log"  # Example log
+data_source_id = "00000000-0000-4000-8000-0000000000e3"
+archived_fields = []
+coverage = "window"
+window_field = "exStart"  # Start
+
+[sources.relations]
+"exSpot" = "example_places"  # Place
+
+[sources.date_fields]
+"exStart" = "start"  # Start
+created_time = ""
+last_edited_time = ""
+
+# Pages outside any database: synced, kept out of the export.
+[[sources]]
+name = "pages"
+export = false
+
+# -- dossier -----------------------------------------------------------------------
+# project_dossier: how many items it lists before reporting the rest as a count,
+# and which source a dossier is about (required for the tool: no default). Here
+# a dossier is a place's: the requests and the log records that point at it.
+[dossier]
+limit = 10
+projects_collection = "example_places"
+
+# -- briefing ----------------------------------------------------------------------
+# A standing briefing is declared here, section by section, so another workspace
+# gets another briefing without new code. "$today" is today's date.
+[[briefing.sections]]
+title = "overdue"
+collection = "example_db"
+state = "active"
+fields = ["Name", "Needed by", "Owner"]
+sort = "Needed by"
+where = { "Needed by" = { before = "$today" } }
+
+[[briefing.sections]]
+title = "open items by place"
+collection = "example_db"
+state = "active"
+group_by = "Place"
+
+# A date field cut into weeks; the week is counted in [sync] timezone.
+[[briefing.sections]]
+title = "log by week"
+collection = "example_log"
+group_by = "Start"
+bucket = "week"
+
+# -- export contract ---------------------------------------------------------------
+# What the readers of the export rely on: a set of files that breaks it is not
+# published, and `trove-export-check --config trove.toml <export folder>` checks a
+# folder against it. Keys are field names; types follow the property's Notion type:
+# a title or rich text is a str; a status, select, date, number or url may be
+# null; a relation, multi-select or people field is a list.
+[export.contract.example_db.wrapper]
+"export_generated_at" = ["str"]
+"freshness.success_at" = ["str", "null"]
+"items" = ["list"]
+
+[export.contract.example_db.item]
+"id" = ["str"]
+"Name" = ["str"]
+"Status" = ["str", "null"]
+"Owner" = ["list"]
+"Place" = ["list"]
+"Needed by" = ["dict", "null"]
+
+[export.contract.example_log.item]
+"id" = ["str"]
+"Start" = ["dict"]  # a reader that needs the date takes nothing else

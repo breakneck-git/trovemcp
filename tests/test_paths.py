@@ -1,0 +1,571 @@
+"""A relation named by what it points at, and a path through relations.
+
+`{"Member": "Greta"}` compares with the title of the related page as well as with
+its id; `Loan.Member` on a checkin is the member of the checkin's loan, and
+`Loan.Member.Branch` the branch of that. Over the synthetic database of
+`db_fixtures.build`: checkin 41 -> loan 11 -> member 1 (Greta) -> branch 31 (Hill).
+
+Every id and value here is invented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from db_fixtures import SyncDb, page_id, with_member_branches
+
+from trove.catalog import Catalog
+from trove.config import Scenarios
+from trove.errors import BadCondition, CollectionUnavailable
+from trove.server import Tools
+
+NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
+EARLIER = "2026-10-18T07:30:00.000Z"
+
+
+@pytest.fixture
+def tools(sync_db: SyncDb) -> Iterator[Tools]:
+    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
+    yield Tools(cat, Scenarios())
+    cat.close()
+
+
+def _count(tools: Tools, collection: str, where: dict[str, Any]) -> int:
+    return tools.query(collection, where=where)["count"]
+
+
+# --- a relation named by the title of what it points at ---------------------------
+
+
+@pytest.mark.parametrize(
+    "where, count",
+    [
+        ({"Member": "Greta"}, 2),
+        ({"Member": {"eq": "Greta"}}, 2),
+        ({"Member": {"contains": "Greta"}}, 2),
+        ({"Member": {"in": ["Greta", "Nothing"]}}, 2),
+        ({"Member": {"not": "Greta"}}, 0),
+        ({"Member": {"not_in": ["Greta"]}}, 0),
+        ({"Member": {"not": "Amos"}}, 2),
+        ({"any_of": [{"Member": "Greta"}, {"Name": "no such loan"}]}, 2),
+        ({"Member": "Amos"}, 0),
+        ({"Member": "Nothing is called this"}, 0),
+        ({"Member": {"contains": page_id(1)}}, 2),
+        ({"Member": page_id(1)}, 2),
+        ({"Member": {"exists": True}}, 2),
+    ],
+)
+def test_a_relation_is_compared_with_the_title_of_the_page_it_points_at(
+    tools: Tools, where: dict[str, Any], count: int
+) -> None:
+    assert _count(tools, "loans", where) == count
+
+
+def test_a_query_by_member_name_still_answers_with_the_ids(tools: Tools) -> None:
+    answer = tools.query("loans", where={"Member": "Greta"}, sort="Name")
+
+    assert [item["Member"] for item in answer["items"]] == [[page_id(1)], [page_id(1)]]
+
+
+def test_an_aggregate_filtered_by_member_name_still_groups_by_the_name(tools: Tools) -> None:
+    answer = tools.aggregate("loans", "Member", where={"Member": "Greta"})
+
+    assert answer["groups"] == [{"key": "Greta", "value": 2}]
+    assert tools.aggregate("loans", "Status", where={"Member": "Greta"})["item_count"] == 2
+
+
+def test_a_briefing_section_can_filter_by_a_member_name(sync_db: SyncDb) -> None:
+    section = {"title": "garden", "collection": "loans", "where": {"Member": "Greta"}}
+    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
+
+    got = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-18")["sections"][0]
+
+    assert got["count"] == 2
+
+
+def test_a_briefing_section_that_reads_another_collection_is_as_old_as_it(sync_db: SyncDb) -> None:
+    section = {"title": "by member", "collection": "checkins", "group_by": "Loan.Member"}
+    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
+    sync_db.succeed("members", EARLIER)
+
+    briefing = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-18")
+
+    assert briefing["sections"][0]["joined_with"] == ["loans", "members"]
+    assert briefing["freshness"]["success_at"] == EARLIER
+
+
+def test_a_name_filter_is_as_old_as_the_collection_it_read(tools: Tools, sync_db: SyncDb) -> None:
+    sync_db.succeed("members", EARLIER)
+
+    assert tools.query("loans", where={"Member": "Greta"})["freshness"]["success_at"] == EARLIER
+
+
+# --- a path through relations ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "where, count",
+    [
+        ({"Loan.Member": "Greta"}, 1),
+        ({"Loan.Member": "Amos"}, 0),
+        ({"Loan.Member": {"not": "Amos"}}, 1),
+        ({"Loan.Member": {"in": ["Amos", "Greta"]}}, 1),
+        ({"Loan.Member.Branch": "Hill"}, 1),
+        ({"Loan.Member.Branch": "Avon"}, 0),
+        ({"Loan.Status": "Open"}, 1),
+        ({"Loan.Status": "Done"}, 0),
+        ({"Loan.Name": {"contains": "Drill"}}, 1),
+        ({"Loan.Fee": 3}, 1),
+        ({"any_of": [{"Loan.Member": "Amos"}, {"Loan.Member.Branch": "Hill"}]}, 1),
+        ({"Loan.Member": {"exists": True}}, 1),
+    ],
+)
+def test_where_follows_a_path_to_the_value_at_its_end(
+    tools: Tools, where: dict[str, Any], count: int
+) -> None:
+    assert _count(tools, "checkins", where) == count
+
+
+def test_a_path_through_a_checkin_with_no_loan_is_empty_not_a_failure(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("checkins", 42, Visit="Idle", Start="2026-10-17T10:00:00+02:00")
+
+    assert _count(tools, "checkins", {"Loan.Member": {"exists": False}}) == 1
+    assert _count(tools, "checkins", {"Loan.Member": {"not": "Greta"}}) == 1
+
+
+def test_a_path_that_reaches_several_values_is_a_set_like_a_list_field(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(1), page_id(2)],
+                Due="2026-10-20", Fee=3)
+
+    assert _count(tools, "checkins", {"Loan.Member": "Amos"}) == 1
+    assert _count(tools, "checkins", {"Loan.Member": "Greta"}) == 1
+    # "does not include", as for a list field: one of the two is Greta.
+    assert _count(tools, "checkins", {"Loan.Member": {"not": "Greta"}}) == 0
+    assert _count(tools, "checkins", {"Loan.Member": {"not_in": ["Nothing"]}}) == 1
+
+
+def test_aggregate_groups_by_a_path(tools: Tools) -> None:
+    by_member = tools.aggregate("checkins", "Loan.Member")
+    by_branch = tools.aggregate("checkins", "Loan.Member.Branch")
+    by_state = tools.aggregate("checkins", "Loan.Status")
+
+    assert by_member["groups"] == [{"key": "Greta", "value": 1}]
+    assert by_member["group_by"] == "Loan.Member"
+    assert by_branch["groups"] == [{"key": "Hill", "value": 1}]
+    assert by_state["groups"] == [{"key": "Open", "value": 1}]
+
+
+def test_aggregate_counts_a_checkin_in_every_member_its_loan_has(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(1), page_id(2)])
+    sync_db.put("checkins", 42, Visit="Idle", Start="2026-10-17T10:00:00+02:00")
+
+    answer = tools.aggregate("checkins", "Loan.Member")
+
+    assert answer["groups"] == [{"key": "Amos", "value": 1}, {"key": "Greta", "value": 1}]
+    assert answer["item_count"] == 2
+    assert answer["without_value"] == 1
+
+
+def test_aggregate_groups_by_a_path_beside_another_field(tools: Tools) -> None:
+    answer = tools.aggregate("checkins", ["Loan.Member", "Visit"])
+
+    assert answer["groups"] == [{"key": {"Loan.Member": "Greta", "Visit": "Drill back"}, "value": 1}]
+
+
+def test_aggregate_buckets_a_path_that_ends_in_a_date(tools: Tools) -> None:
+    month = tools.aggregate("checkins", "Loan.Due", bucket="month")
+    plain = tools.aggregate("checkins", "Loan.Due")
+
+    assert month["groups"] == [{"key": "2026-10", "value": 1}]
+    assert month["bucket"] == "month"
+    assert plain["groups"] == [{"key": "2026-10-20", "value": 1}]
+
+
+def test_aggregate_buckets_the_own_date_of_a_pair_with_a_path(tools: Tools) -> None:
+    answer = tools.aggregate("checkins", ["Loan.Member", "Start"], bucket="hour")
+
+    assert answer["groups"] == [{"key": {"Loan.Member": "Greta", "Start": 7}, "value": 1}]
+
+
+def test_a_bucket_with_a_date_path_and_a_date_field_is_ambiguous(tools: Tools) -> None:
+    with pytest.raises(BadCondition, match="ambiguous"):
+        tools.aggregate("checkins", ["Loan.Due", "Start"], bucket="day")
+
+
+def test_a_grouped_briefing_section_can_group_by_a_path(sync_db: SyncDb) -> None:
+    section = {"title": "by member", "collection": "checkins", "group_by": "Loan.Member"}
+    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
+
+    got = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-18")["sections"][0]
+
+    assert got["groups"] == [{"key": "Greta", "value": 1}]
+
+
+def test_a_path_answer_is_as_old_as_every_collection_on_the_way(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.succeed("members", EARLIER)
+
+    where = tools.query("checkins", where={"Loan.Member": "Greta"})
+    group = tools.aggregate("checkins", "Loan.Member")
+
+    assert where["freshness"]["success_at"] == EARLIER
+    assert group["freshness"]["success_at"] == EARLIER
+    assert group["collection_freshness"]["success_at"] == "2026-10-18T08:00:00.000Z"
+
+
+def test_a_cut_relation_at_the_first_step_of_a_path_is_reported(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("checkins", 43, Visit="Cut", Start="2026-10-17T11:00:00+02:00",
+                Loan=[page_id(11)], incomplete={"p016": {"known": 1}})
+
+    assert tools.query("checkins", where={"Loan.Member": "Nothing"})["truncated"] == {
+        "fields": ["Loan"], "limit": 25
+    }
+
+
+# --- what a path cannot be ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path, words",
+    [
+        ("Loan.Nope", "Nope.*Name"),
+        ("Nope.Member", "Nope"),
+        ("Loan.Status.Member", "Status.*not a relation"),
+        ("Loan.Member.Nope", "Nope"),
+        ("Loan.", "Loan"),
+        (".Member", "Member"),
+        ("Loan..Member", "Loan"),
+    ],
+)
+def test_a_bad_path_is_refused_by_where_and_by_group_by(
+    tools: Tools, path: str, words: str
+) -> None:
+    with pytest.raises(BadCondition, match=words):
+        tools.query("checkins", where={path: "x"})
+    with pytest.raises(BadCondition, match=words):
+        tools.aggregate("checkins", path)
+
+
+def test_a_path_is_refused_where_it_cannot_work(tools: Tools) -> None:
+    with pytest.raises(BadCondition, match="Loan.Member.*path.*where and group_by"):
+        tools.query("checkins", fields=["Loan.Member"])
+    with pytest.raises(BadCondition, match="Loan.Member.*path.*where and group_by"):
+        tools.query("checkins", sort="Loan.Member")
+    with pytest.raises(BadCondition, match="Loan.Fee.*path.*where and group_by"):
+        tools.aggregate("checkins", "Visit", metric="sum", value_field="Loan.Fee")
+
+
+def test_a_date_at_the_end_of_a_path_is_not_selectable_in_where(tools: Tools) -> None:
+    with pytest.raises(BadCondition, match="Loan.Due.*date.*bucket"):
+        tools.query("checkins", where={"Loan.Due": {"before": "2026-11-01"}})
+
+
+def test_a_path_through_a_collection_the_sync_cannot_read_is_refused_not_empty(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.conn.execute("DELETE FROM sync_state WHERE collection = 'members'")
+
+    with pytest.raises(CollectionUnavailable, match="members"):
+        tools.query("checkins", where={"Loan.Member": "Greta"})
+    with pytest.raises(CollectionUnavailable, match="members"):
+        tools.aggregate("checkins", "Loan.Member.Branch")
+
+
+def test_a_field_whose_own_name_has_a_dot_is_a_field_not_a_path(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    from db_fixtures import schema
+
+    from trove.sync import write
+
+    named = schema("checkins", {"Loan.Member": ("lodd", "number")})
+    assert write.store_schema(sync_db.conn, sync_db.sources["checkins"], named, EARLIER)
+    sync_db.put("checkins", 44, Visit="Dotted", Start="2026-10-17T12:00:00+02:00",
+                raw={"lodd": {"id": "lodd", "type": "number", "number": 7}})
+
+    assert tools.query("checkins", where={"Loan.Member": 7})["count"] == 1
+
+
+# --- a list operand on a relation, a lost link, a cut or a window beyond
+# --- the first step of a path -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "where, count",
+    [
+        ({"Member": [page_id(1)]}, 2),
+        ({"Member": {"eq": [page_id(1)]}}, 2),
+        ({"Member": {"in": [[page_id(1)]]}}, 2),
+        ({"Member": {"in": [[page_id(1)], "Nothing"]}}, 2),
+        ({"Member": {"not": [page_id(1)]}}, 0),
+        ({"Member": [page_id(2)]}, 0),
+        ({"Member": {"not": [page_id(2)]}}, 2),
+    ],
+)
+def test_a_list_operand_on_a_relation_is_compared_with_the_stored_ids(
+    tools: Tools, where: dict[str, Any], count: int
+) -> None:
+    assert _count(tools, "loans", where) == count
+
+
+def _lost_links(sync_db: SyncDb) -> None:
+    """Checkin 42 -> loan 99, which the database lacks; checkin 43 -> loan 14 -> member 98, ditto."""
+    sync_db.put("loans", 14, Name="Orphan", Status="Open", Member=[page_id(98)])
+    sync_db.put("checkins", 42, Visit="Lost loan", Start="2026-10-17T10:00:00+02:00",
+                Loan=[page_id(99)])
+    sync_db.put("checkins", 43, Visit="Lost member", Start="2026-10-17T11:00:00+02:00",
+                Loan=[page_id(14)])
+
+
+@pytest.mark.parametrize("path", ["Loan", "Loan.Member", "Loan.Member.Branch"])
+def test_aggregate_counts_a_lost_link_on_a_path_as_unresolved_not_as_no_value(
+    tools: Tools, sync_db: SyncDb, path: str
+) -> None:
+    _lost_links(sync_db)
+
+    answer = tools.aggregate("checkins", path)
+
+    assert answer["unresolved"] == (2 if path != "Loan" else 1)
+    assert answer["without_value"] == 0
+    assert tools.aggregate("loans", "Member")["unresolved"] == 1
+
+
+def test_a_lost_link_at_the_end_of_a_path_that_is_a_date_is_unresolved(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    _lost_links(sync_db)
+
+    answer = tools.aggregate("checkins", "Loan.Due", bucket="month")
+
+    assert answer["groups"] == [{"key": "2026-10", "value": 1}]
+    # Checkin 42's loan is lost; checkin 43's loan is held and has no target date (its lost
+    # member is not on this path).
+    assert (answer["without_value"], answer["unresolved"]) == (1, 1)
+
+
+def test_where_does_not_read_a_lost_link_as_no_value(tools: Tools, sync_db: SyncDb) -> None:
+    """Like a lone relation whose page is missing: it still names something, so it is not
+    empty, and it is not Greta."""
+    _lost_links(sync_db)
+
+    assert _count(tools, "checkins", {"Loan.Member": {"exists": False}}) == 0
+    assert _count(tools, "checkins", {"Loan.Member": {"exists": True}}) == 3
+    assert _count(tools, "checkins", {"Loan.Member": "Greta"}) == 1
+    assert _count(tools, "checkins", {"Loan.Member": {"not": "Greta"}}) == 2
+    assert _count(tools, "checkins", {"Loan.Member": {"not_in": ["Greta"]}}) == 2
+    # The same of a lone relation, before any path.
+    assert _count(tools, "loans", {"Member": {"exists": False}}) == 0
+
+
+def test_two_members_in_one_branch_count_a_checkin_once_in_that_branch(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("members", 3, Name="Shed", Status="Active",
+                raw={"p019": {"id": "p019", "type": "relation",
+                              "relation": [{"id": page_id(31)}], "has_more": False}})
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(1), page_id(3)])
+
+    answer = tools.aggregate("checkins", "Loan.Member.Branch")
+
+    assert answer["groups"] == [{"key": "Hill", "value": 1}]
+
+
+def _cut_loan_member(sync_db: SyncDb) -> None:
+    """Loan 11's Member could not be read whole."""
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(1)],
+                Due="2026-10-20", Fee=3, incomplete={"p003": {"known": 1}})
+
+
+def test_a_cut_relation_beyond_the_first_step_of_a_path_is_reported(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    _cut_loan_member(sync_db)
+    cut = {"fields": ["Loan.Member"], "limit": 25}
+
+    assert tools.query("loans", where={"Member": "Amos"})["truncated"] == {
+        "fields": ["Member"], "limit": 25
+    }
+    queried = tools.query("checkins", where={"Loan.Member": "Amos"})
+    assert (queried["count"], queried["truncated"]) == (0, cut)
+    assert tools.aggregate("checkins", "Loan.Member")["truncated"] == cut
+    assert tools.aggregate("checkins", "Loan.Member.Branch")["truncated"] == cut
+
+
+def test_a_cut_beyond_the_first_step_reaches_a_briefing_section(sync_db: SyncDb) -> None:
+    _cut_loan_member(sync_db)
+    sections = (
+        {"title": "grouped", "collection": "checkins", "group_by": "Loan.Member"},
+        {"title": "plain", "collection": "checkins", "where": {"Loan.Member": "Amos"}},
+    )
+    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
+
+    grouped, plain = Tools(cat, Scenarios(briefing_sections=sections)).briefing(
+        "2026-10-18"
+    )["sections"]
+
+    assert grouped["truncated"] == plain["truncated"] == {"fields": ["Loan.Member"], "limit": 25}
+
+
+def test_the_ids_outside_the_window_beyond_the_first_step_are_reported(
+    sync_db: SyncDb,
+) -> None:
+    """Member 3 -> loan 13 -> its Checkins: one in the window, one older (`with_loan_checkins`)."""
+    from db_fixtures import with_loan_checkins
+
+    old = page_id(49)
+    cat = Catalog(with_loan_checkins(sync_db, old), now=lambda: NOW_DT)
+    sync_db.put("members", 3, Name="Shed", Status="Active", Loans=[page_id(13)])
+    tools = Tools(cat, Scenarios())
+
+    direct = tools.aggregate("loans", "Checkins")
+    over_path = tools.aggregate("members", "Loans.Checkins")
+
+    assert direct["outside_window"]["Checkins"]["ids"] == [old]
+    assert over_path["outside_window"]["Loans.Checkins"] == {
+        "count": 1, "ids": [old], "truncated": False
+    }
+    assert over_path["truncated"]["fields"] == ["Loans.Checkins"]
+    queried = tools.query("members", where={"Loans.Checkins": "Drill back"})
+    assert queried["outside_window"]["Loans.Checkins"]["ids"] == [old]
+
+
+def test_what_a_schema_change_took_from_a_collection_on_the_path_is_reported(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    from db_fixtures import schema
+
+    from trove.sync import write
+
+    gone = schema("loans")
+    del gone["properties"]["Status"]
+    assert write.store_schema(sync_db.conn, sync_db.sources["loans"], gone, EARLIER)
+
+    answers = [
+        tools.query("checkins", where={"Loan.Member": "Greta"}),
+        tools.aggregate("checkins", "Loan.Member"),
+    ]
+
+    for answer in answers:
+        assert any(line.startswith("loans: status") for line in answer["degraded"])
+
+
+def test_a_path_does_not_read_a_value_of_another_type_on_its_first_relation_as_empty(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """Checkin 41's Loan holds a number while the schema says relation (the column was
+    changed, the page not reread yet): as for a lone field, such a row does not satisfy
+    a condition on the path, instead of reading as a path that reaches nothing."""
+    sync_db.put("checkins", 41, Visit="Drill back", Start="2026-10-17T09:00:00+02:00",
+                raw={"p016": {"id": "p016", "type": "number", "number": 7}})
+
+    assert _count(tools, "checkins", {"Loan": {"exists": False}}) == 0
+    assert _count(tools, "checkins", {"Loan.Member": {"exists": False}}) == 0
+    assert _count(tools, "checkins", {"Loan.Member.Branch": {"not": "Hill"}}) == 0
+    # A condition on another field keeps the row.
+    assert _count(tools, "checkins", {"Visit": "Drill back"}) == 1
+
+
+def _half_lost(sync_db: SyncDb) -> None:
+    """Loan 14 -> member 1 (held) and member 98 (the database lacks it); checkin 43 -> loan 14."""
+    sync_db.put("loans", 14, Name="Half", Status="Open", Member=[page_id(1), page_id(98)])
+    sync_db.put("checkins", 43, Visit="Half lost", Start="2026-10-17T11:00:00+02:00",
+                Loan=[page_id(14)])
+
+
+@pytest.mark.parametrize(
+    "collection, group_by, group, partly",
+    [
+        ("loans", "Member", {"key": "Greta", "value": 3}, 1),
+        ("checkins", "Loan.Member", {"key": "Greta", "value": 2}, 1),
+        ("checkins", "Loan.Member.Branch", {"key": "Hill", "value": 2}, 1),
+    ],
+)
+def test_aggregate_shows_a_link_lost_beside_a_held_one_without_moving_the_group(
+    tools: Tools, sync_db: SyncDb, collection: str, group_by: str, group: dict[str, Any],
+    partly: int,
+) -> None:
+    _half_lost(sync_db)
+
+    answer = tools.aggregate(collection, group_by)
+
+    assert answer["groups"] == [group]
+    assert (answer["without_value"], answer["unresolved"]) == (0, 0)
+    assert answer["partly_unresolved"] == partly
+
+
+def test_an_aggregate_with_every_link_held_has_no_partly_unresolved(tools: Tools) -> None:
+    assert "partly_unresolved" not in tools.aggregate("loans", "Member")
+
+
+def test_aggregate_says_when_a_path_counts_a_checkin_in_more_than_one_group(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(1), page_id(2)])
+
+    answer = tools.aggregate("checkins", "Loan.Member")
+
+    assert sum(group["value"] for group in answer["groups"]) > answer["item_count"]
+    assert answer["counted_in_several_groups"] == 1
+
+
+def test_aggregate_does_not_say_it_when_a_path_puts_each_checkin_in_one_group(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    assert "counted_in_several_groups" not in tools.aggregate("checkins", "Loan.Member")
+    # Two members of one branch: the checkin is in that branch once.
+    sync_db.put("members", 3, Name="Shed", Status="Active",
+                raw={"p019": {"id": "p019", "type": "relation",
+                              "relation": [{"id": page_id(31)}], "has_more": False}})
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(1), page_id(3)])
+
+    assert "counted_in_several_groups" not in tools.aggregate("checkins", "Loan.Member.Branch")
+
+
+# --- what a grouped briefing section says it left out or counted twice ---------------
+
+
+def _section(sync_db: SyncDb, section: dict[str, Any]) -> dict[str, Any]:
+    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
+    tools = Tools(cat, Scenarios(briefing_sections=(section,)))
+    return tools.briefing("2026-10-18")["sections"][0]
+
+
+def test_a_grouped_briefing_section_says_how_many_items_hold_a_lost_link(sync_db: SyncDb) -> None:
+    sync_db.put("loans", 14, Name="Half", Status="Open", Member=[page_id(1), page_id(99)])
+
+    section = _section(sync_db, {"title": "t", "collection": "loans", "group_by": "Member"})
+
+    assert section["partly_unresolved"] == 1
+    assert "counted_in_several_groups" not in section
+
+
+def test_a_grouped_briefing_section_says_how_many_checkins_count_in_several_groups(
+    sync_db: SyncDb,
+) -> None:
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(1), page_id(2)])
+
+    section = _section(sync_db, {"title": "t", "collection": "checkins", "group_by": "Loan.Member"})
+
+    assert section["counted_in_several_groups"] == 1
+    assert "partly_unresolved" not in section
+
+
+def test_a_grouped_briefing_section_leaves_both_counts_out_when_they_are_zero(
+    sync_db: SyncDb,
+) -> None:
+    section = _section(sync_db, {"title": "t", "collection": "loans", "group_by": "Member"})
+
+    assert "partly_unresolved" not in section
+    assert "counted_in_several_groups" not in section

@@ -1,0 +1,770 @@
+"""The MCP side of the sync database: collections held in memory in flat form.
+
+The file is opened read-only. A collection is reread only when its
+`sync_state.data_rev` moved — not on `PRAGMA data_version`, which every commit
+of `synced_at` or `success_at` moves too. Freshness comes from `sync_state` on
+every answer.
+
+Consistency with a live writer (WAL: one read transaction is one snapshot):
+
+- An answer takes ONE selection of `sync_state` (`Catalog.answer()`); its
+  `data_rev`, stamps and `window_start` all come from it. Reading freshness
+  separately after the items would let the sync commit pages and its success
+  in between, and the envelope would claim a pass whose pages the items lack.
+- A collection whose `data_rev` differs from the cached one is reread in one
+  `BEGIN … COMMIT`: its `sync_state` row, its schema, its live pages. The cache
+  and the answer take `data_rev` and the stamps from the row read inside that
+  transaction, not from the selection.
+- Every read is `fetchall()` and every transaction is closed in `finally`: a
+  half-read cursor keeps its snapshot, and the writer's checkpoint stays busy.
+- The MCP server runs a synchronous tool in a worker thread, so answers overlap.
+  The one connection and the cache are used under one lock: a selection, and a
+  check of the cache with its reread, each hold it whole.
+
+Refusals: no file is `DatabaseNotFound` when the Catalog is made. A file the
+sync does not hold open in a directory the reader cannot write fails on
+the first query, not on connect; that is `DatabaseNotHeld`, raised per call —
+the connection is dropped and the next call tries again. A file of a
+`db_schema` this code does not read is `DatabaseSchema`, also per answer: older
+than `MIN_READ_SCHEMA`, the sync migrates it on start and the next answer reads
+it; newer, its writer's `db_read_schema` says whether a reader of this version
+reads it still (a migration that only adds). A busy or locked file is
+`DatabaseBusy`, to ask again. Any other refusal of SQLite is `DatabaseUnreadable`: a TroveError, so the client reads the sentence rather
+than the SDK's bare "Error executing tool <name>".
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from trove import db
+from trove.config import Collection
+from trove.domain import Calendar
+from trove.errors import (
+    BadCondition,
+    CollectionUnavailable,
+    DatabaseBusy,
+    DatabaseNotFound,
+    DatabaseNotHeld,
+    DatabaseSchema,
+    DatabaseUnreadable,
+    TroveError,
+    UnknownCollection,
+    UnknownType,
+)
+from trove.flatten import PageMeta, flatten_page, flatten_value, page_url
+from trove.join import Path as JoinPath
+from trove.join import parse_path
+from trove.query import condition_fields
+from trove.schema_map import (
+    PAGE_KEYS,
+    WINDOW_FIELD,
+    WINDOW_FIELD_GONE,
+    WINDOW_LINE,
+    SchemaMap,
+    resolve,
+    window_line,
+)
+from trove.settings import Settings, Source, bare, offset_zone
+from trove.sources import merge
+from trove.version import schema_hash
+
+# What SQLite reports on the first query when the file has no -wal / -shm and
+# the reader may not create them: the sync is not holding the database open.
+NOT_HELD = frozenset(
+    {
+        "SQLITE_READONLY_DIRECTORY",
+        "SQLITE_CANTOPEN",
+        "SQLITE_READONLY_RECOVERY",
+        "SQLITE_READONLY_CANTINIT",
+    }
+)
+
+# `attempt_http` the sync records when the data source itself, GET or query,
+# answers 403 / 404: it is removed or no longer shared with the integration.
+# A Notion outage or a 429 leaves it alone, and the rows are served as
+# stale.
+_SOURCE_GONE = frozenset({403, 404})
+
+_STATE_COLUMNS = (
+    "collection", "attempt_at", "attempt_kind", "attempt_error", "attempt_http",
+    "success_at", "full_success_at", "full_error", "pages_live", "window_start", "data_rev",
+)
+_STATES = f"SELECT {', '.join(_STATE_COLUMNS)} FROM sync_state"
+_RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
+# How many rows of the journal `writes` answers with at most.
+WRITES_MAX = 100
+
+
+@dataclass(frozen=True)
+class Loaded:
+    items: list[dict[str, Any]]
+    # page id -> names of the fields the sync could not read whole.
+    incomplete: dict[str, set[str]]
+    # What of this collection's answer is degraded by a change of its schema.
+    degraded: list[str] = field(default_factory=list)
+    # Values whose type in the page is not the schema's (the column was changed and
+    # the page not reread yet): counted. They stay in `items` by their own type.
+    type_mismatch: int = 0
+    # page id -> names of the fields holding such a value.
+    mismatched: dict[str, set[str]] = field(default_factory=dict)
+    # Fields of a type the flattener has no rule for -> those types. They are in the
+    # schema and in no item, so a condition on one cannot be answered.
+    unsupported: dict[str, set[str]] = field(default_factory=dict)
+
+    def comparable(
+        self, where: dict[str, Any], fields: Iterable[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """The items a condition can be tested on: a row whose value of a field in
+        `where` is of another type than the schema's does not satisfy it.
+        The caller selects from these and answers with the rows as they are.
+
+        `fields` are the fields the condition stands on when that is not just the names
+        in it: a path stands on its first relation (`join.cut_fields`)."""
+        if not self.mismatched:
+            return self.items
+        asked = set(condition_fields(where) if fields is None else fields)
+        return [item for item in self.items if not self.mismatched.get(item["id"], set()) & asked]
+
+
+@dataclass(frozen=True)
+class Freshness:
+    success_at: str | None
+    age_minutes: int | None
+    stale: bool
+    warning: str | None
+    full_success_at: str | None
+    attempt_error: str | None
+    # Why `full_success_at` is old (listing failed, deletions not applied);
+    # it does not make the data stale.
+    full_error: str | None
+
+    def envelope(self) -> dict[str, Any]:
+        return {
+            "success_at": self.success_at,
+            "age_minutes": self.age_minutes,
+            "stale": self.stale,
+            "warning": self.warning,
+            "full_success_at": self.full_success_at,
+            "attempt_error": self.attempt_error,
+            "full_error": self.full_error,
+        }
+
+
+@dataclass(frozen=True)
+class _Cached:
+    data_rev: int
+    state: dict[str, Any]
+    schema: SchemaMap
+    spec: Collection
+    loaded: Loaded
+    # `schema_hash` of the stored properties.
+    schema_hash: str
+    # `data_sources.id` and the stored properties as the API sent them (describe).
+    source_id: str
+    properties: dict[str, Any]
+    # What it was read as: a collection name may pass to another data source.
+    source: Source
+
+
+class Catalog:
+    def __init__(self, settings: Settings, *, now: Callable[[], datetime]) -> None:
+        self._settings = settings
+        self._path = Path(settings.host.db_path)
+        self._now = now
+        if not self._path.is_file():
+            raise DatabaseNotFound(self._path)
+        self._conn: sqlite3.Connection | None = None
+        self._cache: dict[str, _Cached] = {}
+        # Guards _conn and _cache; reentrant, as a refusal inside a read closes.
+        self._lock = threading.RLock()
+
+    @property
+    def names(self) -> list[str]:
+        """The collections synced now (`trove.sources`)."""
+        return self.answer().names
+
+    def answer(self) -> Answer:
+        """One answer's view: a single selection of `sync_state` shared by every
+        call on it. Every read goes through one, so a tool that loads items and
+        reports freshness cannot take them from two selections."""
+        with self._lock, self._reading() as conn:
+            found, needs = _schema_version(conn)
+            if not db.readable(found, needs):
+                raise DatabaseSchema(self._path, found, db.MIN_READ_SCHEMA, db.SCHEMA_VERSION)
+            # One selection: the states and the set of collections agree.
+            conn.execute("BEGIN")
+            done = False
+            try:
+                rows = conn.execute(_STATES).fetchall()
+                stored = conn.execute("SELECT id, collection FROM data_sources").fetchall()
+                done = True
+            finally:
+                if conn.in_transaction:
+                    conn.execute("COMMIT" if done else "ROLLBACK")
+        known = merge(self._settings, [(r[0], r[1]) for r in stored])
+        return Answer(
+            self, {row["collection"]: dict(row) for row in rows}, {s.name: s for s in known}
+        )
+
+    def check_condition(
+        self, name: str, where: dict[str, Any], fields: Iterable[str] = ()
+    ) -> None:
+        """BadCondition for a field the collection's schema does not have."""
+        self.answer().check_condition(name, where, fields)
+
+    def problems(self) -> list[str]:
+        """What degrades answers right now, one line each, for `status`."""
+        return self.answer().problems()
+
+    def calendar(self, today: str | None = None) -> Calendar:
+        """The one meaning of "today" and of a day: the date in the `[sync] timezone`
+        at this moment, or the date a caller names. Query, aggregate and the
+        briefing all take it from here, so none can disagree with another."""
+        zone = offset_zone(self._settings.sync.timezone)
+        if today is None:
+            return Calendar(zone=zone, today=self._now().astimezone(zone).date())
+        try:
+            return Calendar(zone=zone, today=date.fromisoformat(today))
+        except ValueError:
+            raise BadCondition("today", f"expected a date such as 2026-10-21, got {today!r}") from None
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+
+    def _connection(self) -> sqlite3.Connection:
+        if self._conn is None:
+            conn = db.open_reader(self._path)
+            try:
+                # connect() succeeds on a file nobody holds; the first query does not.
+                conn.execute("SELECT count(*) FROM sqlite_master").fetchall()
+            except sqlite3.DatabaseError as exc:
+                conn.close()
+                raise self._refusal(exc) from None
+            self._conn = conn
+        return self._conn
+
+    @contextmanager
+    def _reading(self) -> Iterator[sqlite3.Connection]:
+        """The connection for one read; a refusal drops it so the next call retries."""
+        conn = self._connection()
+        try:
+            yield conn
+        except sqlite3.DatabaseError as exc:
+            refusal = self._refusal(exc)
+            if isinstance(refusal, DatabaseNotHeld):
+                self.close()
+            raise refusal from None
+
+    def _refusal(self, exc: sqlite3.DatabaseError) -> TroveError:
+        """The refusal a client reads for what SQLite raised. A ProgrammingError is
+        a bug here, not a state of the file: it is raised as it is."""
+        if isinstance(exc, sqlite3.ProgrammingError):
+            raise exc
+        code = getattr(exc, "sqlite_errorname", None) or ""
+        if code in NOT_HELD:
+            return DatabaseNotHeld(self._path, code)
+        if code.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
+            return DatabaseBusy(self._path, code)
+        return DatabaseUnreadable(self._path, str(exc))
+
+    def _reload(self, name: str, wanted: Source) -> _Cached:
+        with self._reading() as conn:
+            conn.execute("BEGIN")
+            done = False
+            try:
+                state = conn.execute(_STATES + " WHERE collection = ?", (name,)).fetchall()
+                source = conn.execute(
+                    "SELECT id, schema_json, schema_prev_json FROM data_sources "
+                    "WHERE collection = ?",
+                    (name,),
+                ).fetchall()
+                pages = []
+                if source:
+                    pages = conn.execute(
+                        "SELECT id, props_json, version, last_edited_time, created_time, "
+                        "incomplete_json FROM pages "
+                        "WHERE data_source_id = ? AND gone_at IS NULL ORDER BY id",
+                        (source[0]["id"],),
+                    ).fetchall()
+                done = True
+            finally:
+                if conn.in_transaction:
+                    conn.execute("COMMIT" if done else "ROLLBACK")
+        if not state:
+            raise CollectionUnavailable(name, "no sync_state row: the sync has not registered it")
+        if not source:
+            raise CollectionUnavailable(name, "no data_sources row: the sync has not registered it")
+        if source[0]["schema_json"] is None:
+            raise CollectionUnavailable(name, "the sync has not read its schema yet")
+        try:
+            schema = SchemaMap.from_json(source[0]["schema_json"], source[0]["schema_prev_json"])
+        except ValueError as exc:
+            raise CollectionUnavailable(name, f"its schema cannot be read: {exc}") from None
+        spec, degraded = resolve(wanted, schema)
+        properties = json.loads(source[0]["schema_json"]).get("properties") or {}
+        row = dict(state[0])
+        return _Cached(
+            data_rev=row["data_rev"],
+            state=row,
+            schema=schema,
+            spec=spec,
+            loaded=_flat(name, pages, schema, degraded),
+            schema_hash=schema_hash(properties),
+            source_id=source[0]["id"],
+            properties=properties,
+            source=wanted,
+        )
+
+
+class Answer:
+    """The view of one answer, built on one selection of `sync_state`."""
+
+    def __init__(
+        self, catalog: Catalog, states: dict[str, dict[str, Any]], known: dict[str, Source]
+    ) -> None:
+        self._catalog = catalog
+        self._states = states
+        self._known = known
+
+    @property
+    def names(self) -> list[str]:
+        return list(self._known)
+
+    def _source(self, name: str) -> Source:
+        try:
+            return self._known[name]
+        except KeyError:
+            raise UnknownCollection(name, self.names) from None
+
+    def load(self, name: str) -> Loaded:
+        return self._current(name).loaded
+
+    def coverage(self, name: str) -> str:
+        """What the collection covers, from trove.toml: known without reading it."""
+        return self._source(name).coverage
+
+    def freshness(self, names: Iterable[str]) -> Freshness:
+        """The oldest stamps among the collections; a missing one is the oldest."""
+        rows = [self._state(name) for name in names]
+        if not rows:
+            raise ValueError("freshness of no collection")
+        threshold = self._catalog._settings.sync.stale_after_minutes
+        return _freshness(rows, self._catalog._now(), threshold)
+
+    def calendar(self, today: str | None = None) -> Calendar:
+        return self._catalog.calendar(today)
+
+    def window_start(self, name: str) -> str | None:
+        return self._state(name)["window_start"]
+
+    def state(self, name: str) -> dict[str, Any]:
+        return dict(self._state(name))
+
+    def writes(
+        self, since: str | None, page_id: str | None, caller: str | None, limit: int
+    ) -> list[dict[str, Any]]:
+        """Rows of the journal of writes, newest first; `before`
+        and `after` are the raw property objects the row holds as JSON."""
+        if isinstance(limit, bool) or not 1 <= limit <= WRITES_MAX:
+            raise BadCondition("limit", f"takes 1 to {WRITES_MAX}, got {limit!r}")
+        clauses, args = [], []
+        if since is not None:
+            clauses.append("created_at >= ?")
+            args.append(self._moment(since))
+        if page_id is not None:
+            clauses.append("lower(replace(target_id, '-', '')) = ?")
+            args.append(bare(page_id))
+        if caller is not None:
+            clauses.append("caller = ?")
+            args.append(caller)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM writes {where} ORDER BY id DESC LIMIT ?"
+        with self._catalog._lock, self._catalog._reading() as conn:
+            rows = conn.execute(sql, (*args, limit)).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            for key in ("before", "after"):
+                raw = item.pop(f"{key}_json")
+                item[key] = None if raw is None else json.loads(raw)
+            out.append(item)
+        return out
+
+    def _moment(self, text: str) -> str:
+        """A bound of `since` in the journal's time format; a moment without an
+        offset is read in the sync timezone, as dates in `where` are."""
+        try:
+            moment = datetime.fromisoformat(text)
+        except (TypeError, ValueError):
+            raise BadCondition(
+                "since", f"expected a date or a moment such as 2026-10-21T09:00:00Z, got {text!r}"
+            ) from None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=self.calendar().zone)
+        return db.stamp(moment)
+
+    def runs(self, limit: int) -> list[dict[str, Any]]:
+        """The latest `sync_runs` rows, newest first."""
+        with self._catalog._lock, self._catalog._reading() as conn:
+            return [dict(row) for row in conn.execute(_RUNS, (limit,)).fetchall()]
+
+    def meta(self) -> dict[str, str]:
+        """`sync_meta` as key -> value; it holds no secret (`db.META_KEYS`)."""
+        with self._catalog._lock, self._catalog._reading() as conn:
+            rows = conn.execute("SELECT key, value FROM sync_meta ORDER BY key").fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def collection(self, name: str) -> Collection:
+        """How the collection is described, its roles turned from ids into names.
+
+        A role on a field the schema lacks, or of a type it cannot read, is left
+        out here; `degraded()` says so.
+        """
+        return self._current(name).spec
+
+    def schema_hash(self, name: str) -> str:
+        """The hash of the collection's stored properties: the
+        `expected_schema_hash` of a change of its schema."""
+        return self._current(name).schema_hash
+
+    def data_source_id(self, name: str) -> str:
+        return self._current(name).source_id
+
+    def configured_source_id(self, name: str) -> str:
+        """The data source id of a known collection as the file or the sync's
+        discovery spells it; no read of the collection, so a broken one has it."""
+        return self._source(name).data_source_id
+
+    def stored_properties(self, name: str) -> dict[str, Any]:
+        """The collection's properties as the sync stored them, by name."""
+        return self._current(name).properties
+
+    def degraded(self, name: str) -> list[str]:
+        """What a schema change takes from this collection's answer: the
+        roles switched off, values of another type, the window that stands still.
+
+        The window line also comes from the sync's `full_error`: a field that is
+        back keeps the window frozen until the next full pass.
+        """
+        cached = self._current(name)
+        lines = list(cached.loaded.degraded)
+        if not any(line.startswith(WINDOW_LINE) for line in lines):
+            error = self._state(name)["full_error"] or ""
+            pid = self._source(name).window_field
+            if pid is not None and error.startswith(WINDOW_FIELD):
+                lines.append(window_line(cached.schema, pid, gone=error == WINDOW_FIELD_GONE))
+        return lines
+
+    def has_field(self, name: str, field_name: str) -> bool:
+        """Whether the schema of the collection (or the page itself) has the field."""
+        return field_name in PAGE_KEYS or self._current(name).schema.id_of(field_name) is not None
+
+    def field_problem(self, name: str, field_name: str) -> str | None:
+        """Why the collection cannot answer for this field, or None when it can: a
+        type the flattener has no rule for, or no such field (renamed, with the new
+        name, or gone, with the fields there are)."""
+        cached = self._current(name)
+        if field_name in cached.loaded.unsupported:
+            return f"type {', '.join(sorted(cached.loaded.unsupported[field_name]))} is not supported"
+        if self.has_field(name, field_name):
+            return None
+        return _missing(cached.schema, field_name)
+
+    def path(self, name: str, text: str) -> JoinPath | None:
+        """The path a field name stands for (join.py), None for a field."""
+        return parse_path(self, name, text)
+
+    def check_condition(
+        self,
+        name: str,
+        where: dict[str, Any],
+        fields: Iterable[str] = (),
+        grouped: Iterable[str] = (),
+    ) -> None:
+        """BadCondition for a field the schema does not have: renamed (with the new
+        name) or gone, with the fields there are. `where` is the conditions; `fields`
+        are the other names a caller asked for (fields, sort, value_field), checked
+        for existence alone, and `grouped` those of group_by. A path is a field name
+        in `where` and in `grouped`; anywhere else it is refused. The server asks
+        before `run_query`.
+
+        The window field of a windowed collection that is no longer a date is refused
+        in `where` like a gone column: the window no longer cuts on it, so a
+        condition on it would be answered from rows the window does not bound. As a
+        field it is still shown, by the type of its own value.
+        """
+        cached = self._current(name)
+        schema = cached.schema
+        source = self._source(name)
+        window = source.window_field if source.coverage == "window" else None
+        # (name, is a condition, may be a path)
+        asked = [(field_name, True, True) for field_name in condition_fields(where)]
+        asked += [(field_name, False, True) for field_name in grouped]
+        asked += [(field_name, False, False) for field_name in fields]
+        for field_name, is_condition, path_ok in asked:
+            if self.path(name, field_name) is not None:
+                if not path_ok:
+                    raise BadCondition(
+                        field_name,
+                        f"{field_name} is a path through relations; a path works in where "
+                        "and group_by only",
+                    )
+                continue
+            if field_name in cached.loaded.unsupported:
+                kinds = ", ".join(sorted(cached.loaded.unsupported[field_name]))
+                raise BadCondition(field_name, f"type {kinds} is not supported")
+            pid = schema.id_of(field_name)
+            if is_condition and pid is not None and pid == window and schema.type_of(pid) != "date":
+                raise BadCondition(
+                    field_name, f"{window_line(schema, pid, gone=False)}; no condition is taken on it"
+                )
+            if field_name in PAGE_KEYS or pid is not None:
+                continue
+            raise BadCondition(field_name, _missing(schema, field_name))
+
+    def problems(self) -> list[str]:
+        """Every collection's degradation or refusal as `<collection>: <line>`."""
+        out: list[str] = []
+        for name in self.names:
+            try:
+                out.extend(f"{name}: {line}" for line in self.degraded(name))
+            except CollectionUnavailable as exc:
+                out.append(f"{name}: {exc.reason}")
+        return out
+
+    def titles(self, name: str, value: Any) -> list[str]:
+        """The titles a relation value points at in collection `name`, the title field
+        taken from the schema."""
+        return self.title_resolver(name)(value)
+
+    def title_resolver(self, name: str) -> Callable[[Any], list[str]]:
+        """`titles` for many values of one collection: the id-to-title map is built
+        once, on the first value, not for every value; a collection no value points
+        into is never read."""
+        known: dict[str, Any] = {}
+
+        def titles(value: Any) -> list[str]:
+            if not known:
+                cached = self._current(name)
+                known["field"] = cached.schema.title_name()
+                known["by_id"] = {item["id"]: item for item in cached.loaded.items}
+            found: list[str] = []
+            for item_id in _leaf_strings(value):
+                item = known["by_id"].get(item_id)
+                if item is None:
+                    continue
+                title = item.get(known["field"])
+                if title is not None and title not in found:
+                    found.append(title)
+            return found
+
+        return titles
+
+    def _state(self, name: str) -> dict[str, Any]:
+        self._source(name)
+        row = self._states.get(name)
+        if row is None:
+            raise CollectionUnavailable(name, "no sync_state row: the sync has not registered it")
+        return row
+
+    def _current(self, name: str) -> _Cached:
+        state = self._state(name)
+        status = state["attempt_http"]
+        if status in _SOURCE_GONE:
+            # Mid-pass the attempt's error is cleared and the status stands: the
+            # refusal still says why.
+            error = state["attempt_error"] or f"Notion answered {status}"
+            raise CollectionUnavailable(name, f"the data source is gone: {error}")
+        with self._catalog._lock:
+            cache = self._catalog._cache
+            cached = cache.get(name)
+            wanted = self._source(name)
+            if cached is None or cached.data_rev != state["data_rev"] or cached.source != wanted:
+                cached = self._catalog._reload(name, wanted)
+                cache[name] = cached
+                # The reread is newer than the selection: this answer reports its stamps.
+                self._states[name] = cached.state
+        return cached
+
+
+def _missing(schema: SchemaMap, field_name: str) -> str:
+    """What a condition on a field the schema lacks is told: the new name of a renamed
+    one, or the fields there are."""
+    new = schema.renamed(field_name)
+    if new:
+        return f"renamed: {field_name} → {new}"
+    have = ", ".join(sorted(set(schema.names().values()) | PAGE_KEYS))
+    return f"no such field in the schema; there are: {have}"
+
+
+def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list[str]) -> Loaded:
+    names = schema.names()
+    items: list[dict[str, Any]] = []
+    incomplete: dict[str, set[str]] = {}
+    mismatched: dict[str, set[str]] = {}
+    unsupported: dict[str, set[str]] = {}
+    for page in pages:
+        meta = PageMeta(
+            id=page["id"],
+            url=page_url(page["id"]),
+            created_time=page["created_time"],
+            last_edited_time=page["last_edited_time"],
+            # A trashed page is stored with gone_at and is not read here.
+            in_trash=False,
+            version=page["version"],
+        )
+        props: dict[str, Any] = json.loads(page["props_json"])
+        try:
+            item = _flatten(props, meta, names, unsupported)
+        except ValueError as exc:
+            raise CollectionUnavailable(name, f"page {page['id']}: {exc}") from None
+        # A value of another type than the schema now says stays as the page has it;
+        # only a condition on the field passes it by (`Loaded.comparable`).
+        for pid, prop in props.items():
+            field_name = names.get(pid)
+            if (
+                field_name in item
+                and field_name not in PAGE_KEYS
+                and isinstance(prop, dict)
+                and prop.get("type") != schema.type_of(pid)
+            ):
+                mismatched.setdefault(page["id"], set()).add(field_name)
+        items.append(item)
+        if page["incomplete_json"]:
+            fields = {
+                field
+                for pid in json.loads(page["incomplete_json"])
+                if (field := schema.name_of(pid)) is not None
+            }
+            if fields:
+                incomplete[page["id"]] = fields
+    lines = list(degraded)
+    lines += [
+        f"{field_name}: type {kind} is not supported"
+        for field_name, kinds in unsupported.items()
+        for kind in sorted(kinds)
+    ]
+    count = sum(len(fields) for fields in mismatched.values())
+    if count:
+        lines.append(f"values of another type: {count} (until the collection is read again)")
+    return Loaded(
+        items=items, incomplete=incomplete, degraded=lines, type_mismatch=count,
+        mismatched=mismatched, unsupported=unsupported,
+    )
+
+
+def _flatten(
+    props: dict[str, Any], meta: PageMeta, names: dict[str, str], unsupported: dict[str, set[str]]
+) -> dict[str, Any]:
+    """The flat page; a field of a type the flattener has no rule for is left out and
+    noted in `unsupported`, the rest of the page is read."""
+    try:
+        return flatten_page(props, meta, names)
+    except UnknownType:
+        pass
+    readable: dict[str, Any] = {}
+    for pid, prop in props.items():
+        try:
+            flatten_value(prop)
+        except UnknownType as exc:
+            if pid in names and names[pid] not in PAGE_KEYS:
+                unsupported.setdefault(names[pid], set()).add(str(exc.type))
+            continue
+        readable[pid] = prop
+    return flatten_page(readable, meta, names)
+
+
+def _schema_version(conn: sqlite3.Connection) -> tuple[int, int | None]:
+    """`db_schema` of the file, 0 for one without `sync_meta`, and the oldest
+    schema its writer says a reader needs (`db_read_schema`), None from a
+    writer before it; read with fetchall, as every read here, so no statement is
+    left holding a snapshot."""
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_meta'"
+    ).fetchall():
+        return 0, None
+    meta = dict(conn.execute(
+        "SELECT key, value FROM sync_meta WHERE key IN ('db_schema', 'db_read_schema')"
+    ).fetchall())
+    try:
+        found = int(meta.get("db_schema", 0))
+        needs = int(meta["db_read_schema"]) if "db_read_schema" in meta else None
+    except ValueError:
+        raise sqlite3.DatabaseError(f"sync_meta schema is {meta!r}") from None
+    return found, needs
+
+
+def _moment(stamp: str | None) -> datetime | None:
+    if not isinstance(stamp, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def _oldest(stamps: list[str | None]) -> str | None:
+    """The earliest stamp; None when any is missing or unreadable — that one is older."""
+    oldest: tuple[datetime, str] | None = None
+    for stamp in stamps:
+        moment = _moment(stamp)
+        if moment is None or stamp is None:
+            return None
+        if oldest is None or moment < oldest[0]:
+            oldest = (moment, stamp)
+    return oldest[1] if oldest else None
+
+
+def _errors(rows: list[dict[str, Any]], key: str) -> str | None:
+    found = [f"{row['collection']}: {row[key]}" for row in rows if row[key]]
+    return "; ".join(found) or None
+
+
+def _freshness(rows: list[dict[str, Any]], now: datetime, threshold: float) -> Freshness:
+    success_at = _oldest([row["success_at"] for row in rows])
+    full_success_at = _oldest([row["full_success_at"] for row in rows])
+    attempt_error = _errors(rows, "attempt_error")
+    full_error = _errors(rows, "full_error")
+    moment = _moment(success_at)
+    age = None if moment is None else int((now - moment).total_seconds() // 60)
+    too_old = age is not None and age > threshold
+    if attempt_error:
+        warning = f"the last sync attempt failed: {attempt_error}"
+    elif age is None:
+        missing = [row["collection"] for row in rows if _moment(row["success_at"]) is None]
+        warning = f"no successful sync pass yet for {', '.join(missing)}: age unknown"
+    elif too_old:
+        warning = f"data is {age} minutes old, threshold is {threshold:g}"
+    else:
+        warning = None
+    return Freshness(
+        success_at=success_at,
+        age_minutes=age,
+        stale=bool(attempt_error) or age is None or too_old,
+        warning=warning,
+        full_success_at=full_success_at,
+        attempt_error=attempt_error,
+        full_error=full_error,
+    )
+
+
+def _leaf_strings(value: Any) -> list[str]:
+    """A relation value of any nesting depth flattened into the ids it holds."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [leaf for element in value for leaf in _leaf_strings(element)]
+    return []

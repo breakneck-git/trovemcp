@@ -1,0 +1,148 @@
+"""Failures the agent is meant to read.
+
+A traceback tells the agent nothing it can act on. Every failure here names
+what was wrong and, where there is a choice, what the valid choices were.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+
+class TroveError(Exception):
+    """Base for every failure the server reports to the caller."""
+
+
+class UnknownCollection(TroveError):
+    def __init__(self, name: str, available: list[str]) -> None:
+        super().__init__(
+            f"unknown collection {name!r}; available: {', '.join(sorted(available))}"
+        )
+        self.name = name
+        self.available = available
+
+
+class CollectionUnavailable(TroveError):
+    """A collection is configured but cannot be read right now."""
+
+    def __init__(self, name: str, reason: str) -> None:
+        super().__init__(f"collection {name!r} cannot be read: {reason}")
+        self.name = name
+        self.reason = reason
+
+
+class UnknownType(TroveError):
+    """A Notion property type the flattener has no rule for."""
+
+    def __init__(self, type: str | None) -> None:
+        super().__init__(f"unknown Notion property type: {type!r}")
+        self.type = type
+
+
+class BadCondition(TroveError):
+    def __init__(self, field: str, detail: str) -> None:
+        super().__init__(f"condition on {field!r}: {detail}")
+
+
+class ConfigNotFound(TroveError):
+    def __init__(self, looked_in: list[str]) -> None:
+        super().__init__(
+            "no trove config found; set TROVE_CONFIG or put trove.toml in one of: "
+            + ", ".join(looked_in)
+        )
+        self.looked_in = looked_in
+
+
+class UnknownProject(TroveError):
+    def __init__(self, wanted: str) -> None:
+        super().__init__(f"no project matches {wanted!r} by id or by name")
+        self.wanted = wanted
+
+
+class DossierNotConfigured(TroveError):
+    """No collection is named as the one that holds projects: there is no default."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "project_dossier needs the collection that holds projects: "
+            'set [dossier] projects_collection = "<collection name>" in trove.toml'
+        )
+
+
+class AmbiguousProject(TroveError):
+    """More than one project answers to the same name."""
+
+    def __init__(self, wanted: str, ids: list[str]) -> None:
+        super().__init__(
+            f"{len(ids)} projects are named {wanted!r}; ask by id: {', '.join(ids)}"
+        )
+        self.wanted = wanted
+        self.ids = ids
+
+
+class ConfigInvalid(TroveError):
+    """The config was found but cannot be read as trove.toml."""
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(f"config {path} is not usable: {reason}")
+        self.path = path
+        self.reason = reason
+
+
+class DatabaseNotFound(TroveError):
+    def __init__(self, path: Path | str) -> None:
+        super().__init__(
+            f"sync database {path} does not exist; the sync writer creates it"
+        )
+        self.path = str(path)
+
+
+class DatabaseNotHeld(DatabaseNotFound):
+    """The file is there, but the sync does not hold it open and the reader may
+    not create its -wal / -shm."""
+
+    def __init__(self, path: Path | str, code: str | None) -> None:
+        TroveError.__init__(
+            self,
+            f"sync database {path} is there, but the sync does not hold it open "
+            f"({code}); start the sync, then ask again",
+        )
+        self.path = str(path)
+        self.code = code
+
+
+class DatabaseSchema(TroveError):
+    """The file's `db_schema` is not one this server reads."""
+
+    def __init__(self, path: Path | str, found: int, lowest: int, highest: int) -> None:
+        remedy = (
+            "start trove-sync of this version, it migrates the file, then ask again"
+            if found < lowest
+            else "the sync is newer than this server: update the server"
+        )
+        super().__init__(
+            f"sync database {path} has schema {found}, this server reads schemas "
+            f"{lowest} to {highest}; {remedy}"
+        )
+        self.path = str(path)
+        self.found = found
+        self.lowest = lowest
+        self.highest = highest
+
+
+class DatabaseBusy(TroveError):
+    """SQLite found the file busy or locked past the wait: a moment, not a fault."""
+
+    def __init__(self, path: Path | str, code: str) -> None:
+        super().__init__(f"sync database {path} is busy ({code}); ask again in a moment")
+        self.path = str(path)
+        self.code = code
+
+
+class DatabaseUnreadable(TroveError):
+    """SQLite refused a read for a reason other than the sync not holding the file."""
+
+    def __init__(self, path: Path | str, detail: str) -> None:
+        super().__init__(f"sync database {path} cannot be read: {detail}")
+        self.path = str(path)
+        self.detail = detail

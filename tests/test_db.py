@@ -1,0 +1,746 @@
+"""The sync database: schema, writer, read-only reader.
+
+Every id and value here is invented.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import multiprocessing
+import os
+import re
+import sqlite3
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from trove import db
+from trove.errors import DatabaseNotFound, TroveError
+
+NOW = "2026-10-17T07:30:00.000Z"
+SOURCE = "00000000-0000-4000-8000-0000000000d1"
+
+SPEC_COLUMNS = {
+    "data_sources": [
+        "id", "collection", "title", "schema_json", "schema_at", "schema_prev_json",
+    ],
+    "pages": [
+        "id", "data_source_id", "props_json", "version", "last_edited_time",
+        "created_time", "synced_at", "gone_at", "incomplete_json", "fetched_at",
+    ],
+    "sync_state": [
+        "collection", "attempt_at", "attempt_kind", "attempt_error", "success_at",
+        "full_success_at", "full_error", "pages_live", "window_start", "data_rev",
+        "attempt_http",
+    ],
+    "sync_runs": [
+        "id", "kind", "collection", "started_at", "finished_at", "ok", "error",
+        "requests", "http_429", "pages_read", "pages_upserted", "pages_gone",
+        "gone_refuted", "gone_unchecked", "pages_pruned", "rel_seen", "rel_moved", "rel_reread", "rel_deferred",
+        "seen_lag_max_s",
+    ],
+    "sync_meta": ["key", "value", "updated_at"],
+    "writes": [
+        "id", "created_at", "finished_at", "profile", "profiles_sha", "caller", "op",
+        "target_kind", "target_id", "collection", "idempotency_key", "request_hash",
+        "state", "reason", "before_json", "after_json", "version_before", "version_after",
+        "notion_request_id", "reverted_by", "reverts",
+    ],
+}
+
+
+@pytest.fixture
+def db_path(tmp_path: Path) -> Path:
+    return tmp_path / "trove.db"
+
+
+def test_tables_and_columns_match_spec(db_path: Path) -> None:
+    conn = db.open_writer(db_path)
+    for table, expected in SPEC_COLUMNS.items():
+        got = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+        assert got == expected, table
+
+
+def test_writer_enables_wal(db_path: Path) -> None:
+    conn = db.open_writer(db_path)
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+
+
+def test_migrate_is_idempotent(db_path: Path) -> None:
+    db.open_writer(db_path).close()
+    conn = db.open_writer(db_path)
+    row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
+    assert row[0] == "6"
+    assert db.migrate(conn) == db.SCHEMA_VERSION == 6
+
+
+def test_reader_cannot_write(db_path: Path) -> None:
+    db.open_writer(db_path).close()
+    reader = db.open_reader(db_path)
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        reader.execute(
+            "INSERT INTO sync_meta(key, value, updated_at) VALUES ('x', 'y', 'z')"
+        )
+
+
+def test_reader_sees_writer_commits(db_path: Path) -> None:
+    writer = db.open_writer(db_path)
+    reader = db.open_reader(db_path)
+    before = reader.execute("PRAGMA data_version").fetchone()[0]
+    assert reader.execute("SELECT count(*) FROM data_sources WHERE id != 'pages'").fetchone()[0] == 0
+
+    writer.execute(
+        "INSERT INTO data_sources(id, collection) VALUES (?, 'widgets')", (SOURCE,)
+    )
+
+    assert reader.execute("PRAGMA data_version").fetchone()[0] != before
+    row = reader.execute("SELECT collection FROM data_sources WHERE id=?", (SOURCE,))
+    assert row.fetchone()[0] == "widgets"
+
+
+def test_reader_missing_file_is_loud(db_path: Path) -> None:
+    with pytest.raises(DatabaseNotFound) as caught:
+        db.open_reader(db_path)
+    assert isinstance(caught.value, TroveError)
+    assert str(db_path) in str(caught.value)
+    assert not db_path.exists()
+
+
+def test_meta_rejects_unknown_key(db_path: Path) -> None:
+    conn = db.open_writer(db_path)
+    with pytest.raises(ValueError):
+        db.set_meta(conn, "token", "not-a-real-secret", NOW)
+    db.set_meta(conn, "host", "testhost", NOW)
+    row = conn.execute(
+        "SELECT value, updated_at FROM sync_meta WHERE key='host'"
+    ).fetchone()
+    assert tuple(row) == ("testhost", NOW)
+
+
+def test_export_meta_keys_are_allowed(db_path: Path) -> None:
+    conn = db.open_writer(db_path)
+    db.set_meta(conn, "export.last_at", "2026-10-25T00:00:00.000Z", NOW)
+    db.set_meta(conn, "export.last_error", "", NOW)
+    rows = dict(conn.execute("SELECT key, value FROM sync_meta WHERE key LIKE 'export.%'"))
+    assert rows == {"export.last_at": "2026-10-25T00:00:00.000Z", "export.last_error": ""}
+
+
+# -- further cases ----------------------------------------------------------
+
+PLAN_DDL = """
+CREATE TABLE data_sources(id TEXT PRIMARY KEY, collection TEXT NOT NULL UNIQUE,
+  title TEXT, schema_json TEXT, schema_at TEXT, schema_prev_json TEXT);
+CREATE TABLE pages(id TEXT PRIMARY KEY,
+  data_source_id TEXT NOT NULL REFERENCES data_sources(id),
+  props_json TEXT NOT NULL, version TEXT NOT NULL, last_edited_time TEXT NOT NULL,
+  created_time TEXT NOT NULL, synced_at TEXT NOT NULL, gone_at TEXT,
+  incomplete_json TEXT, fetched_at TEXT);
+CREATE INDEX pages_by_source ON pages(data_source_id);
+CREATE TABLE sync_state(collection TEXT PRIMARY KEY, attempt_at TEXT,
+  attempt_kind TEXT, attempt_error TEXT, success_at TEXT, full_success_at TEXT,
+  full_error TEXT, pages_live INTEGER NOT NULL DEFAULT 0, window_start TEXT,
+  data_rev INTEGER NOT NULL DEFAULT 0, attempt_http INTEGER);
+CREATE TABLE sync_runs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, collection TEXT,
+  started_at TEXT NOT NULL, finished_at TEXT, ok INTEGER NOT NULL DEFAULT 0, error TEXT,
+  requests INTEGER NOT NULL DEFAULT 0, http_429 INTEGER NOT NULL DEFAULT 0,
+  pages_read INTEGER NOT NULL DEFAULT 0, pages_upserted INTEGER NOT NULL DEFAULT 0,
+  pages_gone INTEGER NOT NULL DEFAULT 0, gone_refuted INTEGER NOT NULL DEFAULT 0,
+  gone_unchecked INTEGER NOT NULL DEFAULT 0, pages_pruned INTEGER NOT NULL DEFAULT 0,
+  rel_seen INTEGER NOT NULL DEFAULT 0, rel_moved INTEGER NOT NULL DEFAULT 0,
+  rel_reread INTEGER NOT NULL DEFAULT 0, rel_deferred INTEGER NOT NULL DEFAULT 0,
+  seen_lag_max_s REAL);
+CREATE INDEX sync_runs_by_start ON sync_runs(started_at);
+CREATE TABLE sync_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE writes(id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, finished_at TEXT,
+  profile TEXT, profiles_sha TEXT, caller TEXT, op TEXT NOT NULL,
+  target_kind TEXT, target_id TEXT, collection TEXT,
+  idempotency_key TEXT UNIQUE, request_hash TEXT,
+  state TEXT NOT NULL
+    CHECK (state IN ('pending', 'done', 'refused', 'failed', 'unknown', 'dry_run')),
+  reason TEXT, before_json TEXT, after_json TEXT,
+  version_before TEXT, version_after TEXT,
+  notion_request_id TEXT, reverted_by INTEGER REFERENCES writes(id), reverts INTEGER REFERENCES writes(id));
+CREATE INDEX writes_by_target ON writes(target_id);
+CREATE INDEX writes_by_created ON writes(created_at);
+"""
+
+
+def _squash(sql: str) -> str:
+    return " ".join(sql.split())
+
+
+def test_stored_ddl_equals_the_plan(db_path: Path) -> None:
+    conn = db.open_writer(db_path)
+    stored = {
+        row[0]: _squash(row[1])
+        for row in conn.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL")
+    }
+    planned = {}
+    for statement in PLAN_DDL.split(";\n"):
+        if statement.strip():
+            name = re.search(r"CREATE (?:TABLE|INDEX) (\w+)", statement).group(1)
+            planned[name] = _squash(statement)
+    assert stored == planned
+
+
+def test_writer_refuses_a_database_newer_than_the_code(db_path: Path) -> None:
+    db.open_writer(db_path).close()
+    raw = sqlite3.connect(db_path)
+    raw.execute(
+        "UPDATE sync_meta SET value=? WHERE key='db_schema'", (str(db.SCHEMA_VERSION + 1),)
+    )
+    raw.commit()
+    raw.close()
+    with pytest.raises(RuntimeError, match="newer"):
+        db.open_writer(db_path)
+
+
+def test_v5_database_gets_the_row_a_revert_reverts_keeping_its_writes(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A database the code of schema 5 left, with a write and the revert of it.
+    with monkeypatch.context() as m:
+        m.setattr(db, "SCHEMA_VERSION", 5)
+        old = db.open_writer(db_path)
+    assert "reverts" not in [r[1] for r in old.execute("PRAGMA table_info(writes)")]
+    old.execute("INSERT INTO writes(id, created_at, op, state) VALUES (1, ?, 'update_page', "
+                "'done')", (NOW,))
+    old.execute("INSERT INTO writes(id, created_at, op, state) VALUES (2, ?, 'revert', "
+                "'done')", (NOW,))
+    old.execute("UPDATE writes SET reverted_by = 2 WHERE id = 1")
+    old.commit()
+    old.close()
+
+    conn = db.open_writer(db_path)
+
+    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "6"
+    assert [tuple(r) for r in conn.execute("SELECT id, reverted_by, reverts FROM writes")] == [
+        (1, 2, None), (2, None, None)]
+    # Opened again: nothing more to do, no error.
+    conn.close()
+    assert db.migrate(db.open_writer(db_path)) == 6
+
+
+def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: Path) -> None:
+    # A database the code of schema 1 left: its DDL, its meta, rows in every table.
+    raw = sqlite3.connect(db_path)
+    v1 = (
+        PLAN_DDL.replace(", attempt_http INTEGER", "")
+        .replace(", fetched_at TEXT", "")
+        .split("CREATE TABLE writes")[0]
+    )
+    assert "attempt_http" not in v1 and "fetched_at" not in v1 and "writes" not in v1
+    raw.executescript(v1)
+    raw.executescript(f"""
+        INSERT INTO sync_meta VALUES ('db_schema', '1', '{NOW}');
+        INSERT INTO data_sources(id, collection) VALUES ('{SOURCE}', 'loans');
+        INSERT INTO pages(id, data_source_id, props_json, version, last_edited_time,
+          created_time, synced_at) VALUES ('p1', '{SOURCE}', '{{}}', 'v', '{NOW}', '{NOW}', '{NOW}');
+        INSERT INTO sync_state(collection, attempt_at, attempt_error, pages_live, data_rev)
+          VALUES ('loans', '{NOW}', 'Notion answered 404 (object_not_found)', 1, 7);
+        INSERT INTO sync_runs(kind, collection, started_at, ok) VALUES ('full', 'loans', '{NOW}', 1);
+    """)
+    raw.commit()
+    raw.close()
+
+    conn = db.open_writer(db_path)
+
+    row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
+    assert row[0] == str(db.SCHEMA_VERSION)
+    state = dict(conn.execute("SELECT * FROM sync_state WHERE collection = 'loans'").fetchone())
+    assert state == {
+        "collection": "loans", "attempt_at": NOW, "attempt_kind": None,
+        "attempt_error": "Notion answered 404 (object_not_found)", "success_at": None,
+        "full_success_at": None, "full_error": None, "pages_live": 1, "window_start": None,
+        "data_rev": 7, "attempt_http": None,
+    }
+    assert [tuple(r) for r in conn.execute("SELECT id FROM pages")] == [("p1",)]
+    assert [tuple(r) for r in conn.execute("SELECT collection FROM data_sources WHERE id != 'pages'")] == [("loans",)]
+    assert conn.execute("SELECT count(*) FROM sync_runs").fetchone()[0] == 1
+    # The migrated file is the same as a new one.
+    stored = conn.execute("SELECT sql FROM sqlite_master WHERE name='sync_state'").fetchone()[0]
+    fresh = db.open_writer(db_path.with_name("fresh.db"))
+    new = fresh.execute("SELECT sql FROM sqlite_master WHERE name='sync_state'").fetchone()[0]
+    assert _squash(stored) == _squash(new)
+
+
+def test_utc_now_has_the_database_format() -> None:
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", db.utc_now())
+
+
+@pytest.mark.parametrize("name", ["a#b.db", "a?b.db", "%41.db", "sp ace.db"])
+def test_reader_opens_exactly_the_file_it_is_given(tmp_path: Path, name: str) -> None:
+    path = tmp_path / name
+    writer = db.open_writer(path)
+    writer.execute(
+        "INSERT INTO data_sources(id, collection) VALUES (?, 'widgets')", (SOURCE,)
+    )
+    before = sorted(p.name for p in tmp_path.iterdir())
+
+    reader = db.open_reader(path)
+
+    assert reader.execute("SELECT collection FROM data_sources WHERE id != 'pages'").fetchone()[0] == "widgets"
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        reader.execute("DELETE FROM data_sources")
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def _open_new_database(path: str, barrier, results) -> None:
+    try:
+        barrier.wait(timeout=10)
+        conn = db.open_writer(Path(path))
+        version = conn.execute(
+            "SELECT value FROM sync_meta WHERE key='db_schema'"
+        ).fetchone()[0]
+        conn.close()
+        results.put(("ok", version))
+    except BaseException as exc:  # reported to the parent, which asserts on it
+        results.put(("error", repr(exc)))
+
+
+def test_two_processes_can_create_the_same_database(tmp_path: Path) -> None:
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("needs fork for a cheap simultaneous start")
+    ctx = multiprocessing.get_context("fork")
+    for round_ in range(10):
+        path = tmp_path / f"new{round_}.db"
+        barrier = ctx.Barrier(2)
+        results = ctx.Queue()
+        procs = [
+            ctx.Process(target=_open_new_database, args=(str(path), barrier, results))
+            for _ in range(2)
+        ]
+        for proc in procs:
+            proc.start()
+        outcomes = [results.get(timeout=30) for _ in procs]
+        for proc in procs:
+            proc.join(timeout=30)
+        want = ("ok", str(db.SCHEMA_VERSION))
+        assert outcomes == [want, want], f"round {round_}: {outcomes}"
+
+
+def test_a_migration_with_a_trigger_body_runs_whole(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A trigger body has its own ';' before END: it is one statement, not two.
+    v_next = """
+CREATE TABLE audit(page TEXT NOT NULL);
+CREATE TRIGGER pages_audit AFTER INSERT ON pages BEGIN
+  INSERT INTO audit(page) VALUES (new.id);
+END;
+CREATE INDEX audit_by_page ON audit(page); CREATE INDEX audit_by_page2 ON audit(page);
+"""
+    monkeypatch.setattr(db, "SCHEMA_VERSION", db.SCHEMA_VERSION + 1)
+    monkeypatch.setitem(db._MIGRATIONS, db.SCHEMA_VERSION, v_next)
+
+    conn = db.open_writer(db_path)
+
+    conn.execute("INSERT INTO data_sources(id, collection) VALUES (?, 'loans')", (SOURCE,))
+    conn.execute(
+        "INSERT INTO pages(id, data_source_id, props_json, version, last_edited_time,"
+        " created_time, synced_at) VALUES ('p1', ?, '{}', 'v', ?, ?, ?)",
+        (SOURCE, NOW, NOW, NOW),
+    )
+    assert [tuple(r) for r in conn.execute("SELECT page FROM audit")] == [("p1",)]
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%audit%'")}
+    assert names == {"audit", "pages_audit", "audit_by_page", "audit_by_page2"}
+
+
+def test_a_migration_ending_in_an_incomplete_statement_is_refused_whole(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The trigger lost its END: the text after the last complete ';' must not
+    # be dropped in silence, and nothing of the migration may stay applied.
+    v_next = """
+CREATE TABLE audit(page TEXT NOT NULL);
+CREATE TRIGGER pages_audit AFTER INSERT ON pages BEGIN
+  INSERT INTO audit(page) VALUES (new.id);
+"""
+    db.open_writer(db_path).close()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", db.SCHEMA_VERSION + 1)
+    monkeypatch.setitem(db._MIGRATIONS, db.SCHEMA_VERSION, v_next)
+
+    with pytest.raises(ValueError, match="incomplete statement.*CREATE TRIGGER pages_audit"):
+        db.open_writer(db_path)
+
+    raw = sqlite3.connect(db_path)
+    try:
+        version = raw.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
+        audit = raw.execute("SELECT name FROM sqlite_master WHERE name LIKE '%audit%'").fetchall()
+    finally:
+        raw.close()
+    assert version == (str(db.SCHEMA_VERSION - 1),)  # the version before the refused one
+    assert audit == []
+
+
+def _spy_connections(monkeypatch: pytest.MonkeyPatch) -> list[sqlite3.Connection]:
+    opened: list[sqlite3.Connection] = []
+    real = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        conn = real(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(db.sqlite3, "connect", connect)
+    return opened
+
+
+def _is_closed(conn: sqlite3.Connection) -> bool:
+    try:
+        conn.execute("SELECT 1")
+    except sqlite3.ProgrammingError:
+        return True
+    return False
+
+
+def test_writer_closes_its_connection_when_migrate_fails(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db.open_writer(db_path).close()
+    raw = sqlite3.connect(db_path)
+    raw.execute(
+        "UPDATE sync_meta SET value=? WHERE key='db_schema'", (str(db.SCHEMA_VERSION + 1),)
+    )
+    raw.commit()
+    raw.close()
+    opened = _spy_connections(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="newer"):
+        db.open_writer(db_path)
+
+    assert len(opened) == 1
+    assert _is_closed(opened[0])
+
+
+def test_writer_refuses_a_file_that_stays_out_of_wal(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An in-memory database answers `memory` to the switch, as a filesystem
+    # without shared memory answers `delete`: the writer must not go on.
+    opened = _spy_connections(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="WAL.*memory"):
+        db.open_writer(Path(":memory:"))
+
+    assert len(opened) == 1
+    assert _is_closed(opened[0])
+
+
+# The MCP server reads under an account that may not write into the database's
+# directory: 0550 here stands for that account.
+@pytest.fixture
+def read_only_dir(db_path: Path) -> Iterator[Callable[[], None]]:
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    folder = db_path.parent
+
+    def lock() -> None:
+        folder.chmod(0o550)
+
+    yield lock
+    folder.chmod(0o750)
+
+
+def _header_mode(path: Path) -> int:
+    """Byte 18 of the file header: 1 is rollback journal, 2 is WAL."""
+    with open(path, "rb") as file:
+        return file.read(19)[18]
+
+
+def _db_files(path: Path) -> list[str]:
+    return sorted(p.name for p in path.parent.iterdir())
+
+
+def _writer_with_a_row(path: Path) -> sqlite3.Connection:
+    writer = db.open_writer(path)
+    writer.execute("INSERT INTO data_sources(id, collection) VALUES (?, 'widgets')", (SOURCE,))
+    return writer
+
+
+def test_closed_writer_leaves_a_file_a_reader_opens_without_writing_the_directory(
+    db_path: Path, read_only_dir: Callable[[], None], caplog: pytest.LogCaptureFixture
+) -> None:
+    writer = _writer_with_a_row(db_path)
+
+    with caplog.at_level(logging.INFO, logger="trove.db"):
+        db.close_writer(writer, db_path)
+    read_only_dir()
+
+    reader = db.open_reader(db_path)
+    assert reader.execute("SELECT collection FROM data_sources WHERE id != 'pages'").fetchone()[0] == "widgets"
+    assert _db_files(db_path) == ["trove.db"]
+    assert _header_mode(db_path) == 1
+    assert "left in rollback mode" in caplog.text
+
+
+def test_closing_writer_keeps_wal_at_once_while_a_reader_holds_the_file(
+    db_path: Path, read_only_dir: Callable[[], None], caplog: pytest.LogCaptureFixture
+) -> None:
+    writer = _writer_with_a_row(db_path)
+    reader = db.open_reader(db_path)
+    reader.execute("SELECT count(*) FROM data_sources WHERE id != 'pages'").fetchone()
+
+    started = time.monotonic()
+    with caplog.at_level(logging.INFO, logger="trove.db"):
+        db.close_writer(writer, db_path)
+    assert time.monotonic() - started < 0.5
+
+    assert _db_files(db_path) == ["trove.db", "trove.db-shm", "trove.db-wal"]
+    assert "kept WAL: a reader holds it" in caplog.text
+    reader.close()
+    read_only_dir()
+    again = db.open_reader(db_path)
+    assert again.execute("SELECT collection FROM data_sources WHERE id != 'pages'").fetchone()[0] == "widgets"
+
+
+def test_reader_left_open_over_a_stop_sees_rows_after_the_writer_returns_to_wal(
+    db_path: Path, read_only_dir: Callable[[], None]
+) -> None:
+    db.close_writer(_writer_with_a_row(db_path), db_path)
+    read_only_dir()
+    reader = db.open_reader(db_path)
+    assert reader.execute("SELECT count(*) FROM data_sources WHERE id != 'pages'").fetchone()[0] == 1
+
+    db_path.parent.chmod(0o750)
+    writer = db.open_writer(db_path)
+    assert writer.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    writer.execute(
+        "INSERT INTO data_sources(id, collection) VALUES (?, 'gadgets')",
+        ("00000000-0000-4000-8000-0000000000d2",),
+    )
+    read_only_dir()
+
+    assert reader.execute("SELECT count(*) FROM data_sources WHERE id != 'pages'").fetchone()[0] == 2
+    db_path.parent.chmod(0o750)
+    writer.close()
+
+
+def test_repair_turns_a_wal_header_without_its_files_into_rollback(
+    db_path: Path, read_only_dir: Callable[[], None]
+) -> None:
+    # A plain close by the last connection removes -wal and -shm but keeps the
+    # WAL header: the state a reader leaving mid-switch puts close_writer in.
+    _writer_with_a_row(db_path).close()
+    assert _db_files(db_path) == ["trove.db"]
+    assert _header_mode(db_path) == 2
+
+    db._repair_wal_header(db_path)
+
+    assert _db_files(db_path) == ["trove.db"]
+    assert _header_mode(db_path) == 1
+    read_only_dir()
+    reader = db.open_reader(db_path)
+    assert reader.execute("SELECT collection FROM data_sources WHERE id != 'pages'").fetchone()[0] == "widgets"
+
+
+def test_closing_writer_mid_transaction_raises_and_still_leaves_a_readable_file(
+    db_path: Path, read_only_dir: Callable[[], None], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The switch fails on the open transaction, not on a reader; close() then
+    # ends it as the last connection and keeps the WAL header. (A transaction
+    # that already wrote gets no error: SQLite answers `wal` and stays.)
+    writer = _writer_with_a_row(db_path)
+    writer.execute("BEGIN IMMEDIATE")
+
+    with caplog.at_level(logging.INFO, logger="trove.db"):
+        with pytest.raises(sqlite3.OperationalError, match="within a transaction"):
+            db.close_writer(writer, db_path)
+
+    assert _db_files(db_path) == ["trove.db"]
+    assert _header_mode(db_path) == 1
+    assert "left in rollback mode" in caplog.text
+    read_only_dir()
+    reader = db.open_reader(db_path)
+    assert reader.execute("SELECT collection FROM data_sources WHERE id != 'pages'").fetchone()[0] == "widgets"
+
+
+def test_closing_writer_mid_transaction_that_wrote_still_leaves_a_readable_file(
+    db_path: Path, read_only_dir: Callable[[], None], caplog: pytest.LogCaptureFixture
+) -> None:
+    # A transaction that already wrote: the switch raises nothing and answers
+    # `wal` (SQLite 3.49.1), close() ends the transaction as the last
+    # connection and keeps the WAL header without -wal. Only the repair after
+    # it leaves rollback mode; the uncommitted row is gone.
+    writer = _writer_with_a_row(db_path)
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute(
+        "INSERT INTO data_sources(id, collection) VALUES (?, 'gadgets')",
+        ("00000000-0000-4000-8000-0000000000d2",),
+    )
+    assert writer.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "wal"
+
+    with caplog.at_level(logging.INFO, logger="trove.db"):
+        db.close_writer(writer, db_path)
+
+    assert _db_files(db_path) == ["trove.db"]
+    assert _header_mode(db_path) == 1
+    assert "left in rollback mode" in caplog.text
+    read_only_dir()
+    reader = db.open_reader(db_path)
+    rows = reader.execute("SELECT collection FROM data_sources WHERE id != 'pages'").fetchall()
+    assert [row[0] for row in rows] == ["widgets"]
+
+
+class _ReaderLeavesDuringSwitch(sqlite3.Connection):
+    """A writer whose reader closes right after the switch to rollback failed."""
+
+    reader: sqlite3.Connection | None = None
+    switch_failed = False
+
+    def execute(self, sql, *args):
+        try:
+            return super().execute(sql, *args)
+        except sqlite3.OperationalError:
+            if sql == "PRAGMA journal_mode=DELETE":
+                self.switch_failed = True
+            raise
+        finally:
+            if sql == "PRAGMA journal_mode=DELETE" and self.reader is not None:
+                self.reader.close()
+
+
+def test_closing_writer_repairs_the_file_when_the_reader_leaves_mid_switch(
+    db_path: Path, read_only_dir: Callable[[], None]
+) -> None:
+    _writer_with_a_row(db_path).close()
+    writer = sqlite3.connect(db_path, factory=_ReaderLeavesDuringSwitch, isolation_level=None)
+    assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    writer.reader = db.open_reader(db_path)
+    writer.reader.execute("SELECT count(*) FROM data_sources WHERE id != 'pages'").fetchone()
+
+    db.close_writer(writer, db_path)
+
+    assert writer.switch_failed
+    assert _db_files(db_path) == ["trove.db"]
+    assert _header_mode(db_path) == 1
+    read_only_dir()
+    reader = db.open_reader(db_path)
+    assert reader.execute("SELECT collection FROM data_sources WHERE id != 'pages'").fetchone()[0] == "widgets"
+
+
+def test_the_writer_says_the_oldest_schema_a_reader_reads_the_file_with(
+    db_path: Path,
+) -> None:
+    # V6 only adds a column a reader of 5 does not ask for.
+    conn = db.open_writer(db_path)
+    meta = dict(conn.execute("SELECT key, value FROM sync_meta").fetchall())
+    assert (meta["db_schema"], meta["db_read_schema"]) == ("6", "5")
+    assert db.reader_needs(6) == 5 and db.reader_needs(5) == 5
+
+
+def test_a_file_at_the_current_schema_without_the_word_gets_it_when_opened(
+    db_path: Path,
+) -> None:
+    db.open_writer(db_path).close()
+    raw = sqlite3.connect(db_path)
+    raw.execute("DELETE FROM sync_meta WHERE key = 'db_read_schema'")
+    raw.commit()
+    raw.close()
+
+    conn = db.open_writer(db_path)
+
+    row = conn.execute("SELECT value FROM sync_meta WHERE key = 'db_read_schema'").fetchone()
+    assert row[0] == "5"
+
+
+def test_the_word_for_readers_comes_in_the_same_transaction_as_the_schema(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A reader between the migration and anything after it sees both or neither.
+    with monkeypatch.context() as m:
+        m.setattr(db, "SCHEMA_VERSION", 5)
+        db.open_writer(db_path).close()
+    conn = sqlite3.connect(db_path, isolation_level=None)
+    conn.execute("DELETE FROM sync_meta WHERE key = 'db_read_schema'")  # a writer before the mark
+
+    assert db._migrate_one(conn) == 6
+
+    meta = dict(conn.execute("SELECT key, value FROM sync_meta").fetchall())
+    assert (meta["db_schema"], meta["db_read_schema"]) == ("6", "5")
+
+
+def test_a_writer_overtaken_by_a_newer_one_leaves_its_word_for_readers_alone(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Writer A, code 7 (V7 only adds), ends its migrations; before it says what
+    # readers need, writer B, code 8 (V8 renames a column), takes the file to 8.
+    db.open_writer(db_path).close()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 7)
+    monkeypatch.setitem(db._MIGRATIONS, 7, "ALTER TABLE writes ADD COLUMN extra TEXT;")
+    monkeypatch.setattr(db, "_ADDITIVE", frozenset({6, 7}))
+    real_locked = db.locked
+    overtaken = []
+
+    def writer_b() -> None:
+        b = sqlite3.connect(db_path, isolation_level=None)
+        b.execute("BEGIN IMMEDIATE")
+        b.execute("ALTER TABLE writes RENAME COLUMN extra TO renamed")
+        b.execute("UPDATE sync_meta SET value = '8' WHERE key IN ('db_schema', 'db_read_schema')")
+        b.execute("COMMIT")
+        b.close()
+
+    @contextlib.contextmanager
+    def locked(conn: sqlite3.Connection) -> Iterator[None]:
+        at = conn.execute("SELECT value FROM sync_meta WHERE key = 'db_schema'").fetchone()[0]
+        if at == "7" and not overtaken:
+            overtaken.append(True)
+            writer_b()
+        with real_locked(conn):
+            yield
+
+    monkeypatch.setattr(db, "locked", locked)
+
+    with pytest.raises(RuntimeError, match="newer than this code"):
+        db.open_writer(db_path)
+
+    raw = sqlite3.connect(db_path)
+    meta = dict(raw.execute("SELECT key, value FROM sync_meta").fetchall())
+    assert (meta["db_schema"], meta["db_read_schema"]) == ("8", "8")
+
+
+# -- who may read the file -----------------------------------------------------------
+
+
+def _others(path: Path) -> int:
+    return path.stat().st_mode & 0o007
+
+
+def test_a_new_database_and_its_wal_files_are_not_readable_by_others(tmp_path: Path) -> None:
+    """The database holds the workspace's data: under the usual umask 022 it would
+    come out 0644, readable by every account on the machine."""
+    path = tmp_path / "trove.db"
+    old = os.umask(0o022)
+    try:
+        conn = db.open_writer(path)
+        try:
+            conn.execute("CREATE TABLE probe (a)")
+            files = [path, Path(f"{path}-wal"), Path(f"{path}-shm")]
+            assert all(f.exists() for f in files)
+            assert [_others(f) for f in files] == [0, 0, 0]
+        finally:
+            conn.close()
+    finally:
+        os.umask(old)
+
+
+def test_an_existing_database_readable_by_others_is_closed_to_them(tmp_path: Path) -> None:
+    path = tmp_path / "trove.db"
+    db.open_writer(path).close()
+    path.chmod(0o644)
+
+    db.open_writer(path).close()
+
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+def test_an_in_memory_database_leaves_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(RuntimeError, match="WAL"):
+        db.open_writer(Path(":memory:"))
+
+    assert list(tmp_path.iterdir()) == []

@@ -1,0 +1,386 @@
+"""The server as the agent meets it: a real process speaking the real protocol,
+over the synthetic sync database of `db_fixtures`.
+
+Every id and value here is invented, apart from the property id that
+test_r3_archive_checkbox reads out of the shipped trove.example.toml.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from db_fixtures import NOW, SyncDb, page_id, schema, settings_for, settings_toml
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+from trove import db
+from trove.settings import load_settings
+from trove.sync import write
+from trove.version import page_version
+
+EXAMPLE_TOML = Path(__file__).resolve().parents[1] / "trove.example.toml"
+LATER = "2026-10-18T08:05:00.000Z"
+TOOLS = {"describe", "query", "aggregate", "briefing", "project_dossier", "status", "writes"}
+
+
+def _env(config: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {**os.environ, "TROVE_CONFIG": str(config), "TROVE_HOST": "example-host"}
+    env.pop("TROVE_DB", None)
+    return {**env, **(extra or {})}
+
+
+def _calls(
+    config: Path, calls: list[tuple[str, dict[str, Any]]], env: dict[str, str] | None = None
+) -> tuple[list[str], list[Any]]:
+    """The tool names the server offers and the result of each call, in one session."""
+
+    async def run():
+        params = StdioServerParameters(
+            command=sys.executable, args=["-m", "trove.server"], env=_env(config, env)
+        )
+        async with stdio_client(params) as (read, write_):
+            async with ClientSession(read, write_) as session:
+                await session.initialize()
+                tools = await session.list_tools()
+                results = [await session.call_tool(tool, args) for tool, args in calls]
+                return [t.name for t in tools.tools], results
+
+    return asyncio.run(run())
+
+
+def _call(config: Path, tool: str, arguments: dict[str, Any] | None = None, **env: str):
+    names, results = _calls(config, [(tool, arguments or {})], env or None)
+    return names, results[0]
+
+
+def _payload(result: Any) -> dict[str, Any]:
+    assert not result.is_error, result.content[0].text
+    return json.loads(result.content[0].text)
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+
+def test_the_test_config_reads_back_as_the_fixture_settings(
+    server_config: Path, db_file: Path
+) -> None:
+    assert load_settings(server_config, "example-host") == settings_for(db_file)
+
+
+def test_the_server_offers_its_tools_over_stdio(server_config: Path) -> None:
+    names, _ = _call(server_config, "describe")
+
+    assert set(names) == TOOLS
+
+
+def test_describe_answers_over_stdio(server_config: Path) -> None:
+    _, result = _call(server_config, "describe")
+
+    payload = _payload(result)
+    assert payload["collections"]["loans"]["count"] == 2
+    assert payload["collections"]["notices"]["count"] == 1
+
+
+def test_every_answer_carries_the_freshness_envelope(server_config: Path) -> None:
+    _, result = _call(server_config, "describe")
+
+    payload = _payload(result)
+    assert payload["freshness"]["success_at"] == NOW
+    assert "stale" in payload["freshness"]
+
+
+def test_query_answers_over_stdio(server_config: Path) -> None:
+    _, result = _call(
+        server_config, "query", {"collection": "loans", "state": "active", "fields": ["Name"]}
+    )
+
+    payload = _payload(result)
+    assert payload["count"] == 1
+    assert payload["returned"] == 1
+    assert {i["Name"] for i in payload["items"]} == {"Drill"}
+
+
+def test_a_limited_query_says_how_much_it_left_behind(server_config: Path) -> None:
+    _, result = _call(server_config, "query", {"collection": "loans", "limit": 1})
+
+    payload = _payload(result)
+    assert payload["count"] == 2
+    assert payload["returned"] == 1
+
+
+def test_a_query_against_an_unknown_collection_lists_the_real_ones(
+    server_config: Path,
+) -> None:
+    _, result = _call(server_config, "query", {"collection": "taks"})
+
+    text = result.content[0].text
+    assert result.is_error
+    assert "taks" in text
+    assert "loans" in text
+
+
+def test_aggregate_groups_by_a_relation_under_its_name(server_config: Path) -> None:
+    _, result = _call(server_config, "aggregate", {"collection": "loans", "group_by": "Member"})
+
+    payload = _payload(result)
+    assert payload["groups"] == [{"key": "Greta", "value": 2}]
+    assert payload["item_count"] == 2
+
+
+def test_aggregate_can_count_only_the_live_work(server_config: Path) -> None:
+    _, result = _call(
+        server_config,
+        "aggregate",
+        {"collection": "loans", "group_by": "Member", "state": "active"},
+    )
+
+    payload = _payload(result)
+    assert payload["groups"] == [{"key": "Greta", "value": 1}]
+
+
+def test_briefing_answers_over_stdio(server_config: Path) -> None:
+    _, result = _call(server_config, "briefing", {"today": "2026-11-01"})
+
+    payload = _payload(result)
+    assert [s["title"] for s in payload["sections"]] == ["due back", "loans per member"]
+    assert [i["Name"] for i in payload["sections"][0]["items"]] == ["Drill"]
+
+
+def test_a_dossier_answers_over_stdio(server_config: Path) -> None:
+    _, result = _call(server_config, "project_dossier", {"project": "Greta"})
+
+    payload = _payload(result)
+    assert payload["project"]["Name"] == "Greta"
+    assert payload["related"]["loans"]["active"] == 1
+    assert payload["related"]["loans"]["closed"] == 1
+    assert payload["built_from"] == "reverse index"
+
+
+def test_a_dossier_without_a_projects_collection_names_the_key_to_set(
+    db_file: Path, tmp_path: Path
+) -> None:
+    """No product default for where projects live: the config must say."""
+    config = tmp_path / "server.toml"
+    config.write_text(settings_toml(db_file))
+
+    _, (dossier, query) = _calls(
+        config,
+        [("project_dossier", {"project": "Greta"}), ("query", {"collection": "loans"})],
+    )
+
+    assert dossier.is_error
+    assert "[dossier] projects_collection" in dossier.content[0].text
+    assert not query.is_error
+
+
+def test_the_dossier_tool_says_it_needs_the_projects_collection_key(server_config: Path) -> None:
+    async def run():
+        params = StdioServerParameters(
+            command=sys.executable, args=["-m", "trove.server"], env=_env(server_config)
+        )
+        async with stdio_client(params) as (read, write_):
+            async with ClientSession(read, write_) as session:
+                await session.initialize()
+                return (await session.list_tools()).tools
+
+    (tool,) = [t for t in asyncio.run(run()) if t.name == "project_dossier"]
+    assert "[dossier] projects_collection" in (tool.description or "")
+
+
+def test_an_answer_says_when_the_field_it_read_may_be_truncated(
+    server_config: Path, sync_db: SyncDb
+) -> None:
+    sync_db.put("members", 3, Name="Cellar", Loans=[page_id(11)],
+                incomplete={"p009": {"known": 1}})
+
+    _, result = _call(server_config, "aggregate", {"collection": "members", "group_by": "Loans"})
+
+    assert _payload(result)["truncated"] == {"fields": ["Loans"], "limit": 25}
+
+
+def test_a_windowed_answer_carries_the_boundary_not_just_the_word(
+    server_config: Path, sync_db: SyncDb
+) -> None:
+    plus2 = timezone(timedelta(hours=2))
+    write.prune_window(sync_db.conn, sync_db.sources["checkins"], "p015",
+                       datetime(2026, 10, 11, tzinfo=plus2), plus2)
+
+    _, result = _call(server_config, "query", {"collection": "checkins"})
+
+    payload = _payload(result)
+    assert payload["coverage"] == "window"
+    assert payload["window_start"] == "2026-10-10T22:00:00.000Z"
+    assert payload["window_note"] == "the database holds no records before the window"
+
+
+def test_envelope_keys(server_config: Path) -> None:
+    """Every one of the six tools: the oldest stamps on top, and each collection
+    block with its `degraded`; entries with its `window_start`."""
+    names, results = _calls(
+        server_config,
+        [
+            ("describe", {}),
+            ("query", {"collection": "loans", "fields": ["Name"]}),
+            ("query", {"collection": "checkins"}),
+            ("aggregate", {"collection": "loans", "group_by": "Member"}),
+            ("briefing", {"today": "2026-11-01"}),
+            ("project_dossier", {"project": "Greta"}),
+            ("status", {}),
+        ],
+    )
+    assert set(names) == TOOLS
+    describe, loans, entries, grouped, briefing, dossier, status = map(_payload, results)
+    for payload in (describe, loans, entries, grouped, briefing, dossier, status):
+        assert payload["freshness"]["success_at"] == NOW
+        assert payload["freshness"]["full_success_at"] == NOW
+
+    for block in (*describe["collections"].values(), *briefing["sections"],
+                  *dossier["related"].values()):
+        assert block["degraded"] == []
+        assert block["freshness"]["success_at"] == NOW
+    # query and aggregate carry their block at the top: its own stamps beside the oldest.
+    for block in (loans, entries, grouped):
+        assert block["degraded"] == []
+        assert block["collection_freshness"]["success_at"] == NOW
+    assert "window_start" in describe["collections"]["checkins"]
+    assert "window_start" in entries
+    assert "window_start" in status["sync_state"]["checkins"]
+    # A page carries its version, a projection too.
+    assert all(item["version"] for item in loans["items"] + entries["items"])
+    assert all(item["version"] for item in dossier["related"]["loans"]["items"])
+
+
+def test_condition_on_old_name_hints_rename(server_config: Path, sync_db: SyncDb) -> None:
+    renamed = schema("loans")
+    props = renamed["properties"]
+    props["Score"] = {**props.pop("Fee"), "name": "Score"}
+    assert write.store_schema(sync_db.conn, sync_db.sources["loans"], renamed, LATER)
+
+    _, result = _call(server_config, "query", {"collection": "loans", "where": {"Fee": 3}})
+
+    assert result.is_error
+    assert "renamed: Fee → Score" in result.content[0].text
+
+
+def test_a_value_of_another_type_does_not_satisfy_a_condition(
+    server_config: Path, sync_db: SyncDb
+) -> None:
+    """Fee became a text; the page still holds the number 3."""
+    retyped = schema("loans")
+    retyped["properties"]["Fee"] = {"id": "p005", "name": "Fee", "type": "rich_text",
+                                       "rich_text": {}}
+    assert write.store_schema(sync_db.conn, sync_db.sources["loans"], retyped, LATER)
+
+    _, results = _calls(
+        server_config,
+        [
+            ("query", {"collection": "loans", "where": {"Fee": 3}}),
+            ("query", {"collection": "loans", "where": {"Name": "Drill"}}),
+        ],
+    )
+    on_points, on_name = map(_payload, results)
+
+    assert on_points["count"] == 0
+    assert any(line.startswith("values of another type") for line in on_points["degraded"])
+    # A condition on another field still finds the row, value as the page has it.
+    assert [item["Fee"] for item in on_name["items"]] == [3]
+
+
+def test_stale_is_warning_not_refusal(server_config: Path, sync_db: SyncDb) -> None:
+    hour_ago = _stamp(datetime.now(UTC) - timedelta(hours=1))
+    sync_db.succeed("loans", hour_ago)
+
+    _, result = _call(server_config, "query", {"collection": "loans"})
+
+    payload = _payload(result)
+    assert payload["count"] == 2
+    assert payload["freshness"]["stale"] is True
+    assert payload["freshness"]["success_at"] == hour_ago
+    assert "minutes old" in payload["freshness"]["warning"]
+
+
+def test_r3_archive_checkbox(tmp_path: Path) -> None:
+    """Five synthetic places, two with the archive checkbox ticked; the checkbox is
+    the property id the shipped trove.example.toml names for its places."""
+    source = load_settings(EXAMPLE_TOML, "laptop").source("example_places")
+    assert len(source.archived_fields) == 1
+    archive = source.archived_fields[0]
+    path = tmp_path / "trove.db"
+    conn = db.open_writer(path)
+    write.ensure_source(conn, source, title="Places")
+    write.store_schema(conn, source, {"object": "data_source", "properties": {
+        "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
+        "Closed": {"id": archive, "name": "Closed", "type": "checkbox", "checkbox": {}},
+    }}, NOW)
+    for n in range(5):
+        props = {
+            "title": {"id": "title", "type": "title", "title": [
+                {"type": "text", "text": {"content": f"Place {n}", "link": None},
+                 "annotations": {}, "plain_text": f"Place {n}"}]},
+            archive: {"id": archive, "type": "checkbox", "checkbox": n < 2},
+        }
+        page = {"id": page_id(60 + n), "created_time": NOW, "last_edited_time": NOW}
+        write.upsert_page(conn, source, page, props, page_version(props), None, NOW)
+    write.record_attempt(conn, "example_places", "full", NOW, None)
+    write.record_success(conn, "example_places", NOW)
+    conn.close()
+
+    _, results = _calls(
+        EXAMPLE_TOML,
+        [
+            ("query", {"collection": "example_places", "state": "active", "fields": ["Name"]}),
+            ("query", {"collection": "example_places", "state": "any"}),
+        ],
+        {"TROVE_DB": str(path), "TROVE_HOST": "laptop"},
+    )
+    active, every = map(_payload, results)
+
+    assert active["count"] == 3
+    assert {i["Name"] for i in active["items"]} == {"Place 2", "Place 3", "Place 4"}
+    assert every["count"] == 5
+
+
+def test_a_database_of_an_older_schema_is_refused_in_words(tmp_path: Path) -> None:
+    """A file the sync has not migrated yet (db_schema 1, no attempt_http)."""
+    path = tmp_path / "trove.db"
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.execute("PRAGMA journal_mode=WAL")
+    for statement in db._MIGRATIONS[1].split(";\n"):
+        if statement.strip():
+            conn.execute(statement)
+    db.set_meta(conn, "db_schema", "1", NOW)
+    conn.execute("INSERT INTO sync_state(collection, success_at) VALUES ('loans', ?)", (NOW,))
+    conn.close()
+    config = tmp_path / "server.toml"
+    config.write_text(settings_toml(path))
+
+    _, results = _calls(config, [("query", {"collection": "loans"}), ("status", {})])
+
+    for result in results:
+        text = result.content[0].text
+        assert result.is_error
+        # Not the SDK's bare "Error executing tool <name>": the refusal in words.
+        assert "schema 1" in text
+        assert f"reads schemas {db.MIN_READ_SCHEMA} to {db.SCHEMA_VERSION}" in text
+
+
+def test_no_database_stops_the_server_at_start(tmp_path: Path) -> None:
+    config = tmp_path / "server.toml"
+    config.write_text(settings_toml(tmp_path / "absent.db"))
+
+    done = subprocess.run(
+        [sys.executable, "-m", "trove.server"], env=_env(config), input="",
+        capture_output=True, text=True, timeout=60,
+    )
+
+    assert done.returncode != 0
+    assert "absent.db does not exist" in done.stderr

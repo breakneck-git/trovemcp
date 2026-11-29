@@ -1,0 +1,804 @@
+"""The read-only Notion client, against a fake Notion on 127.0.0.1.
+
+No test here touches the network beyond loopback. Time is a fake clock that only
+`sleep` advances, so back-off and the rate cap cost no real waiting.
+"""
+
+from __future__ import annotations
+
+import inspect
+import threading
+import time
+
+import pytest
+from fake_notion import FakeNotion
+
+from trove.errors import TroveError
+from trove.notion import (
+    LOOPBACK,
+    NotionClient,
+    NotionHTTPError,
+    NotionIncomplete,
+    NotionUnavailable,
+    RateLimited,
+    RequestStats,
+    Stopped,
+)
+
+DS = "00000000-0000-4000-8000-0000000000f1"
+TOKEN = "secret-xyz"
+VERSION = "2026-03-11"
+
+
+class FakeTime:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def page_id(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+def stamp(n: int) -> str:
+    return f"2026-10-17T07:{n // 60 % 60:02d}:{n % 60:02d}.000Z"
+
+
+def make_page(n: int, **properties: dict) -> dict:
+    return {"id": page_id(n), "last_edited_time": stamp(n), "properties": properties}
+
+
+@pytest.fixture
+def time_() -> FakeTime:
+    return FakeTime()
+
+
+@pytest.fixture
+def fake(time_: FakeTime):
+    with FakeNotion(clock=time_.clock) as fake:
+        fake.add_source(DS, {"title": [], "properties": {}})
+        yield fake
+
+
+def client_for(fake: FakeNotion, time_: FakeTime, **kwargs) -> NotionClient:
+    return NotionClient(
+        TOKEN,
+        version=VERSION,
+        base_url=fake.base_url,
+        sleep=time_.sleep,
+        clock=time_.clock,
+        **kwargs,
+    )
+
+
+def header(headers: dict[str, str], name: str) -> str | None:
+    for key, value in headers.items():
+        if key.lower() == name.lower():
+            return value
+    return None
+
+
+def test_sends_version_and_token_headers(fake: FakeNotion, time_: FakeTime) -> None:
+    client_for(fake, time_).query_data_source(DS, filter=None)
+    method, path, body, headers = fake.requests[0]
+    assert (method, path) == ("POST", f"/v1/data_sources/{DS}/query")
+    assert header(headers, "Authorization") == f"Bearer {TOKEN}"
+    assert header(headers, "Notion-Version") == VERSION
+    assert header(headers, "Content-Type") == "application/json"
+    assert body == {"page_size": 100}
+
+
+def test_iter_query_follows_cursor(fake: FakeNotion, time_: FakeTime) -> None:
+    for n in range(1, 251):
+        fake.put_page(DS, make_page(n))
+    client = client_for(fake, time_)
+
+    got = list(client.iter_query(DS, None))
+
+    assert len(got) == 250
+    assert len({page["id"] for _, page in got}) == 250
+    assert len(fake.requests) == 3
+    # Each page carries the number of the request that brought it.
+    assert [seq for seq, _ in got] == [1] * 100 + [2] * 100 + [3] * 50
+    assert client.seq == 3
+
+
+class _SecondThreadInTheGap:
+    """The client's opener: right after the first query is answered, and
+    before iter_query sees the answer, another thread sends a request of its own
+    on the same client and finishes it."""
+
+    def __init__(self, client: NotionClient) -> None:
+        self._client = client
+        self._real = client._opener
+        self._done = False
+
+    def open(self, request, timeout=None):
+        response = self._real.open(request, timeout=timeout)
+        if not self._done and request.full_url.endswith("/query"):
+            self._done = True
+            other = threading.Thread(target=self._client.get_page, args=(page_id(1),))
+            other.start()
+            other.join()
+        return response
+
+
+def test_iter_query_numbers_pages_by_its_own_request_under_another_thread(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.put_page(DS, make_page(1))
+    client = client_for(fake, time_)
+    client._opener = _SecondThreadInTheGap(client)
+
+    got = list(client.iter_query(DS, None))
+
+    # The query was request 1, the other thread's read request 2.
+    assert client.seq == 2
+    assert [seq for seq, _ in got] == [1]
+
+
+def test_iter_query_numbers_pages_by_its_own_request_after_this_thread_sent_another(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    # The consumer reads a page of its own between two pages of one answer:
+    # the second page still came with the query, not with that read.
+    fake.put_page(DS, make_page(1))
+    fake.put_page(DS, make_page(2))
+    client = client_for(fake, time_)
+
+    got = []
+    for seq, _ in client.iter_query(DS, None):
+        got.append(seq)
+        if len(got) == 1:
+            client.get_page(page_id(1))
+
+    assert client.seq == 2
+    assert got == [1, 1]
+
+
+def test_iter_query_sends_the_filter_on_every_request(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    for n in range(1, 151):
+        fake.put_page(DS, make_page(n))
+    flt = {"timestamp": "last_edited_time", "last_edited_time": {"on_or_after": stamp(11)}}
+
+    got = list(client_for(fake, time_).iter_query(DS, flt))
+
+    assert len(got) == 140
+    assert [req[2]["filter"] for req in fake.requests] == [flt, flt]
+
+
+def test_429_respects_retry_after(fake: FakeNotion, time_: FakeTime) -> None:
+    fake.put_page(DS, make_page(1))
+    fake.fail(r"/query$", 429, times=1, retry_after="2")
+    client = client_for(fake, time_)
+
+    result = client.query_data_source(DS, filter=None)
+
+    assert [p["id"] for p in result["results"]] == [page_id(1)]
+    assert time_.sleeps == [2]
+    assert client.stats() == RequestStats(requests=2, http_429=1)
+
+
+def test_429_without_header_backs_off(fake: FakeNotion, time_: FakeTime) -> None:
+    fake.fail(r"/query$", 429, times=2)
+    client_for(fake, time_).query_data_source(DS, filter=None)
+    assert time_.sleeps == [0.5, 1.0]
+
+
+def test_429_with_unreadable_header_backs_off(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.fail(r"/query$", 429, times=1, retry_after="soon")
+    client_for(fake, time_).query_data_source(DS, filter=None)
+    assert time_.sleeps == [0.5]
+
+
+def test_429_after_all_retries_is_rate_limited(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.fail(r"/query$", 429, times=10, retry_after="7")
+    client = client_for(fake, time_)
+    with pytest.raises(RateLimited) as caught:
+        client.query_data_source(DS, filter=None)
+    assert caught.value.retry_after_s == 7
+    assert len(fake.requests) == 3
+    assert time_.sleeps == [7, 7]
+    assert client.stats().http_429 == 3
+
+
+def test_5xx_retried_then_unavailable(fake: FakeNotion, time_: FakeTime) -> None:
+    fake.fail(r"/query$", 500, times=10)
+    with pytest.raises(NotionUnavailable):
+        client_for(fake, time_).query_data_source(DS, filter=None)
+    # Three attempts and no fourth.
+    assert len(fake.requests) == 3
+    assert time_.sleeps == [0.5, 1.0]
+
+
+def test_5xx_then_success(fake: FakeNotion, time_: FakeTime) -> None:
+    fake.fail(r"/query$", 503, times=1)
+    result = client_for(fake, time_).query_data_source(DS, filter=None)
+    assert result["results"] == []
+    assert time_.sleeps == [0.5]
+
+
+def test_network_error_is_retried_then_unavailable(time_: FakeTime) -> None:
+    with FakeNotion() as gone:
+        url = gone.base_url
+    client = NotionClient(
+        TOKEN,
+        version=VERSION,
+        base_url=url,
+        sleep=time_.sleep,
+        clock=time_.clock,
+    )
+    with pytest.raises(NotionUnavailable):
+        client.get_page(page_id(1))
+    assert time_.sleeps == [0.5, 1.0]
+    assert client.stats().requests == 3
+
+
+def test_4xx_not_retried(fake: FakeNotion, time_: FakeTime) -> None:
+    client = client_for(fake, time_)
+    with pytest.raises(NotionHTTPError) as caught:
+        client.get_page(page_id(404))
+    assert caught.value.status == 404
+    assert caught.value.code == "object_not_found"
+    assert len(fake.requests) == 1
+    assert time_.sleeps == []
+
+
+def test_rate_is_capped(fake: FakeNotion, time_: FakeTime) -> None:
+    client = client_for(fake, time_, rps=3.0)
+    for _ in range(10):
+        client.query_data_source(DS, filter=None)
+    gaps = [b - a for a, b in zip(fake.request_times, fake.request_times[1:])]
+    assert len(gaps) == 9
+    assert all(gap >= 1 / 3 - 1e-9 for gap in gaps)
+
+
+def test_seq_and_saw_429_since(fake: FakeNotion, time_: FakeTime) -> None:
+    client = client_for(fake, time_)
+    client.query_data_source(DS, filter=None)
+    mark = client.seq
+    assert mark == 1
+    assert client.saw_429_since(0) is False
+
+    fake.fail(r"/query$", 429, times=1)
+    client.query_data_source(DS, filter=None)
+
+    assert client.seq == 3  # the 429 and its retry are both requests
+    assert client.saw_429_since(mark) is True
+    assert client.saw_429_since(client.seq) is False
+
+
+def test_retry_after_since(fake: FakeNotion, time_: FakeTime) -> None:
+    client = client_for(fake, time_)
+    fake.fail(r"/query$", 429, times=1, retry_after="9")
+    client.query_data_source(DS, filter=None)
+    mark = client.seq
+    assert client.retry_after_since(mark) is None  # the 429 came before the mark
+
+    fake.fail(r"/query$", 429, times=1, retry_after="2")
+    client.query_data_source(DS, filter=None)
+    fake.fail(r"/query$", 429, times=1, retry_after="5")
+    client.query_data_source(DS, filter=None)
+    fake.fail(r"/query$", 429, times=1, retry_after="3")
+    client.query_data_source(DS, filter=None)
+
+    assert client.retry_after_since(mark) == 5
+    assert client.retry_after_since(0) == 9
+    assert client.retry_after_since(client.seq) is None
+
+
+def test_retry_after_since_counts_529_and_the_back_off_step(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    client = client_for(fake, time_)
+    fake.fail(r"/query$", 529, times=1, retry_after="4")
+    client.query_data_source(DS, filter=None)
+    assert client.retry_after_since(0) == 4
+
+    mark = client.seq
+    fake.fail(r"/query$", 429, times=1)  # no header: the first back-off step
+    client.query_data_source(DS, filter=None)
+    assert client.retry_after_since(mark) == 0.5
+
+
+def test_retry_after_since_ignores_a_blocked_429(fake: FakeNotion, time_: FakeTime) -> None:
+    client = client_for(fake, time_)
+    fake.fail(r"/query$", 429, times=1, retry_after="60", code="public_api_request_blocked")
+    with pytest.raises(NotionHTTPError):
+        client.query_data_source(DS, filter=None)
+    assert client.retry_after_since(0) is None
+
+
+def test_reset_stats_keeps_seq_monotonic(fake: FakeNotion, time_: FakeTime) -> None:
+    client = client_for(fake, time_)
+    client.query_data_source(DS, filter=None)
+    client.reset_stats()
+    assert client.stats() == RequestStats(requests=0, http_429=0)
+    client.query_data_source(DS, filter=None)
+    assert client.stats().requests == 1
+    assert client.seq == 2
+
+
+def test_error_text_has_no_token(fake: FakeNotion, time_: FakeTime) -> None:
+    caught: list[Exception] = []
+
+    def collect(call) -> None:
+        with pytest.raises(TroveError) as info:
+            call()
+        caught.append(info.value)
+
+    client = client_for(fake, time_)
+    collect(lambda: client.get_page(page_id(404)))
+    fake.fail(r"/query$", 500, times=3)
+    collect(lambda: client.query_data_source(DS, filter=None))
+    fake.fail(r"/query$", 429, times=3, retry_after="1")
+    collect(lambda: client.query_data_source(DS, filter=None))
+    with FakeNotion() as gone:
+        url = gone.base_url
+    dead = NotionClient(
+        TOKEN, version=VERSION, base_url=url, sleep=time_.sleep, clock=time_.clock
+    )
+    collect(lambda: dead.get_page(page_id(1)))
+
+    assert {type(e) for e in caught} == {NotionHTTPError, NotionUnavailable, RateLimited}
+    for exc in caught:
+        assert TOKEN not in str(exc)
+        assert TOKEN not in repr(exc)
+        assert "Bearer" not in str(exc)
+    assert TOKEN not in repr(client)
+
+
+def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
+    """Writes go through the daemon alone: PATCH and POST of a
+    page, PATCH of a data source and a database, POST of a database and
+    the views of level admin, PATCH of the children of a block, which
+    appends to a body, DELETE of a block, which sends it to the trash.
+    Nothing goes away for good: a page or a block goes to the trash,
+    only a view is deleted."""
+    public = {
+        name
+        for name, member in inspect.getmembers(NotionClient)
+        if not name.startswith("_") and callable(member)
+    }
+    assert public == {
+        "query_data_source",
+        "iter_query",
+        "get_page",
+        "get_block",
+        "block_children",
+        "append_block_children",
+        "delete_block",
+        "list_comments",
+        "create_comment",
+        "get_self",
+        "get_property_item",
+        "get_data_source",
+        "search_data_sources",
+        "iter_search_pages",
+        "stats",
+        "reset_stats",
+        "saw_429_since",
+        "retry_after_since",
+        "iter_query_at",
+        "received_at",
+        "patch_page",
+        "create_page",
+        "patch_data_source",
+        "get_database",
+        "patch_database",
+        "create_database",
+        "list_views",
+        "get_view",
+        "create_view",
+        "patch_view",
+        "delete_view",
+        "priority",
+        "waiting_priority",
+    }
+
+
+def test_reads_page_data_source_and_property_item(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.put_page(DS, make_page(1))
+    fake.put_property_items(
+        page_id(1), "p_rel", [{"object": "property_item", "n": n} for n in range(20)]
+    )
+    client = client_for(fake, time_)
+
+    assert client.get_page(page_id(1))["id"] == page_id(1)
+    assert client.get_data_source(DS)["id"] == DS
+    first = client.get_property_item(page_id(1), "p_rel")
+    assert len(first["results"]) == 20 and first["has_more"] is False
+    assert fake.requests[-1][1] == f"/v1/pages/{page_id(1)}/properties/p_rel"
+
+
+def test_property_item_follows_the_cursor_it_is_given(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.put_page(DS, make_page(1))
+    fake.put_property_items(
+        page_id(1), "p_rel", [{"object": "property_item", "n": n} for n in range(250)]
+    )
+    client = client_for(fake, time_)
+
+    first = client.get_property_item(page_id(1), "p_rel")
+    second = client.get_property_item(
+        page_id(1), "p_rel", start_cursor=first["next_cursor"]
+    )
+    rest = client.get_property_item(
+        page_id(1), "p_rel", start_cursor=second["next_cursor"]
+    )
+
+    assert len(first["results"]) == 100 and first["has_more"] is True
+    assert len(second["results"]) == 100 and second["has_more"] is True
+    assert len(rest["results"]) == 50 and rest["has_more"] is False
+    assert "start_cursor=" in fake.requests[-1][1]
+
+
+def test_search_data_sources_reads_every_page(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    for n in range(2, 122):
+        fake.add_source(f"00000000-0000-4000-8000-{n:012d}", {"title": []})
+    found = client_for(fake, time_).search_data_sources()
+    assert len(found) == 121  # the 120 above and DS
+    searches = [req for req in fake.requests if req[1] == "/v1/search"]
+    assert len(searches) == 2
+    assert searches[0][2]["filter"] == {"value": "data_source", "property": "object"}
+
+
+# The fake is shared by other tests, so what it promises is pinned here.
+
+
+def test_fake_filters_and_hides_trashed_pages(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    dated = {"date": {"start": "2026-10-12"}}
+    fake.put_page(DS, make_page(1, p_start=dated))
+    fake.put_page(DS, make_page(2, p_start={"date": None}))
+    fake.put_page(DS, make_page(3, p_start={"date": {"start": "2026-10-01"}}))
+    fake.put_page(DS, make_page(4))
+    fake.trash(page_id(4))
+    client = client_for(fake, time_)
+
+    def ids(flt):
+        return [p["id"] for _, p in client.iter_query(DS, flt)]
+
+    recent = {"property": "p_start", "date": {"on_or_after": "2026-10-10"}}
+    empty = {"property": "p_start", "date": {"is_empty": True}}
+    edited = {
+        "timestamp": "last_edited_time",
+        "last_edited_time": {"on_or_after": stamp(2)},
+    }
+    assert ids(None) == [page_id(1), page_id(2), page_id(3)]
+    assert ids(recent) == [page_id(1)]
+    assert ids({"or": [recent, empty]}) == [page_id(1), page_id(2)]
+    assert ids({"and": [edited, {"or": [recent, empty]}]}) == [page_id(2)]
+    assert client.get_page(page_id(4))["in_trash"] is True
+
+
+def test_fake_deleted_page_is_404_and_odd_requests_are_400(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.put_page(DS, make_page(1))
+    fake.delete(page_id(1))
+    client = client_for(fake, time_)
+    with pytest.raises(NotionHTTPError) as gone:
+        client.get_page(page_id(1))
+    assert gone.value.status == 404
+
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(
+        f"{fake.base_url}/pages", data=b"{}", method="PATCH"
+    )
+    with pytest.raises(urllib.error.HTTPError) as odd:
+        urllib.request.urlopen(request)
+    assert odd.value.code == 400
+
+
+# -- further cases ----------------------------------------------------------
+
+
+def test_property_id_as_returned_by_the_api_is_not_encoded_again(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.put_page(DS, make_page(1))
+    # The API hands ids out percent-encoded ("%3AUPp") and decodes them on the way in.
+    fake.put_property_items(page_id(1), ":UPp", [{"object": "property_item"}])
+
+    answer = client_for(fake, time_).get_property_item(page_id(1), "%3AUPp")
+
+    assert len(answer["results"]) == 1
+    assert fake.requests[-1][1] == f"/v1/pages/{page_id(1)}/properties/%3AUPp"
+
+
+def test_iter_query_raises_when_the_listing_is_incomplete(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    for n in range(1, 13):
+        fake.put_page(DS, make_page(n))
+    fake.limit_results(DS, 10)
+    seen = []
+    with pytest.raises(NotionIncomplete):
+        for _, page in client_for(fake, time_).iter_query(DS, None):
+            seen.append(page["id"])
+    assert len(seen) == 10  # what was read is still handed over
+
+
+def test_iter_query_stops_at_the_first_page_marked_incomplete(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    # Notion marks every page of a cut result, not only the last one.
+    for n in range(1, 201):
+        fake.put_page(DS, make_page(n))
+    fake.limit_results(DS, 150)
+    with pytest.raises(NotionIncomplete):
+        list(client_for(fake, time_).iter_query(DS, None))
+    queries = [r for r in fake.requests if r[1].endswith("/query")]
+    assert len(queries) == 1
+
+
+def test_iter_query_raises_when_has_more_comes_without_a_cursor(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    for n in range(1, 151):
+        fake.put_page(DS, make_page(n))
+    fake.drop_next_cursor()
+    seen = []
+    with pytest.raises(NotionIncomplete):
+        for _, page in client_for(fake, time_).iter_query(DS, None):
+            seen.append(page["id"])
+    assert len(seen) == 100  # the first page is still handed over
+
+
+def test_iter_query_raises_when_the_answer_has_no_has_more(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    # A missing key is not "no more rows": the listing may be cut short.
+    for n in range(1, 151):
+        fake.put_page(DS, make_page(n))
+    fake.drop_has_more()
+    seen = []
+    with pytest.raises(NotionIncomplete) as caught:
+        for _, page in client_for(fake, time_).iter_query(DS, None):
+            seen.append(page["id"])
+    assert len(seen) == 100  # the first page is still handed over
+    assert TOKEN not in str(caught.value)
+
+
+def test_search_raises_when_has_more_comes_without_a_cursor(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    for n in range(2, 122):
+        fake.add_source(f"00000000-0000-4000-8000-{n:012d}", {"title": []})
+    fake.drop_next_cursor()
+    with pytest.raises(NotionIncomplete):
+        client_for(fake, time_).search_data_sources()
+
+
+def test_search_raises_when_the_answer_has_no_has_more(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    for n in range(2, 122):
+        fake.add_source(f"00000000-0000-4000-8000-{n:012d}", {"title": []})
+    fake.drop_has_more()
+    with pytest.raises(NotionIncomplete):
+        client_for(fake, time_).search_data_sources()
+
+
+def test_search_raises_when_the_answer_is_marked_incomplete(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    # A cut search must never pass for the whole list of data sources.
+    fake.cut_search()
+    with pytest.raises(NotionIncomplete):
+        client_for(fake, time_).search_data_sources()
+    assert len([r for r in fake.requests if r[1] == "/v1/search"]) == 1
+
+
+def test_redirect_is_not_followed_and_the_token_does_not_travel(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    with FakeNotion() as elsewhere:
+        elsewhere.add_source(DS, {"title": []})
+        fake.put_page(DS, make_page(1))
+        fake.fail(
+            r"/pages/", 302, times=1, location=f"{elsewhere.base_url}/pages/{page_id(1)}"
+        )
+        with pytest.raises(NotionHTTPError) as caught:
+            client_for(fake, time_).get_page(page_id(1))
+        assert caught.value.status == 302
+        assert elsewhere.requests == []
+
+
+def test_529_is_retried_like_429(fake: FakeNotion, time_: FakeTime) -> None:
+    fake.fail(r"/query$", 529, times=1, retry_after="3", code="service_overload")
+    client = client_for(fake, time_)
+    client.query_data_source(DS, filter=None)
+    assert time_.sleeps == [3]
+    assert client.stats().http_429 == 1
+
+
+def test_a_blocked_429_is_not_retried(fake: FakeNotion, time_: FakeTime) -> None:
+    fake.fail(r"/query$", 429, times=5, code="public_api_request_blocked")
+    client = client_for(fake, time_)
+    with pytest.raises(NotionHTTPError) as caught:
+        client.query_data_source(DS, filter=None)
+    assert (caught.value.status, caught.value.code) == (429, "public_api_request_blocked")
+    assert len(fake.requests) == 1
+    assert time_.sleeps == []
+    # A block is not load: it must not read as a reason to slow down.
+    assert client.stats().http_429 == 0
+    assert client.saw_429_since(0) is False
+
+
+def test_retry_after_since_keeps_a_bounded_list(fake: FakeNotion, time_: FakeTime) -> None:
+    # Ever shorter pauses: none matches or exceeds the one before, so without
+    # a bound each 429 would stay for the life of the process.
+    client = client_for(fake, time_)
+    for n in range(200):
+        fake.fail(r"/query$", 429, times=1, retry_after=str(1000 - n))
+        client.query_data_source(DS, filter=None)
+    mark = client.seq  # the last 429 is request mark - 1, its retry mark
+
+    assert len(client._429_pauses) <= 64
+    assert client.retry_after_since(mark - 2) == 801  # the latest 429 is kept
+    assert client.retry_after_since(mark) is None
+
+
+def test_stop_cuts_a_retry_after_pause_short(fake: FakeNotion) -> None:
+    # Real time: the wait is the stop event's, as in the process.
+    fake.fail(r"/query$", 429, times=3, retry_after="30")
+    stop = threading.Event()
+    client = NotionClient(TOKEN, version=VERSION, base_url=fake.base_url, stop=stop)
+    timer = threading.Timer(0.3, stop.set)
+    timer.start()
+    began = time.monotonic()
+    try:
+        with pytest.raises(Stopped):
+            client.query_data_source(DS, filter=None)
+    finally:
+        timer.cancel()
+    assert time.monotonic() - began < 2
+    assert len(fake.requests) == 1  # the 429; no attempt after the stop
+
+
+def test_a_stopped_client_sends_nothing(fake: FakeNotion, time_: FakeTime) -> None:
+    stop = threading.Event()
+    stop.set()
+    client = client_for(fake, time_, stop=stop)
+    with pytest.raises(Stopped):
+        client.get_page(page_id(1))
+    assert fake.requests == []
+
+
+def test_stop_is_checked_between_pages_of_a_listing(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    for n in range(1, 251):
+        fake.put_page(DS, make_page(n))
+    stop = threading.Event()
+    client = client_for(fake, time_, stop=stop)
+    listing = client.iter_query(DS, None)
+    for _ in range(100):
+        next(listing)
+    stop.set()  # SIGTERM while the first page of the listing is written
+
+    with pytest.raises(Stopped):
+        next(listing)
+    assert len(fake.requests) == 1
+
+
+class _RecordingTimeout:
+    def __init__(self, real) -> None:
+        self._real = real
+        self.timeouts: list[float | None] = []
+
+    def open(self, request, timeout=None):
+        self.timeouts.append(timeout)
+        return self._real.open(request, timeout=timeout)
+
+
+def test_a_socket_waits_at_most_10_s_by_default(fake: FakeNotion) -> None:
+    # A SIGTERM does not break a blocked recv (PEP 475): a request already
+    # out may hold the stop that long, and launchd waits 20 s (ExitTimeOut).
+    client = NotionClient(TOKEN, version=VERSION, base_url=fake.base_url)
+    opener = _RecordingTimeout(client._opener)
+    client._opener = opener  # type: ignore[assignment]
+    client.get_data_source(DS)
+    assert opener.timeouts == [10]
+
+
+def test_stopped_is_a_trove_error() -> None:
+    # The runner takes it as one pass's failure, the attempt records it, and
+    # the process leaves through its loop with the writer closed.
+    assert issubclass(Stopped, TroveError)
+
+
+def test_loopback_does_not_go_through_a_proxy(
+    fake: FakeNotion, time_: FakeTime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    assert client_for(fake, time_).query_data_source(DS, filter=None)["results"] == []
+
+
+class _RecordingProxy:
+    """An HTTP proxy on 127.0.0.1 that only notes what reached it."""
+
+    def __init__(self) -> None:
+        import http.server
+
+        seen = self.seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                seen.append((self.path, header(dict(self.headers), "Authorization")))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self) -> "_RecordingProxy":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "[::1]", "localhost"])
+def test_every_loopback_host_goes_past_the_proxy(
+    time_: FakeTime, monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    with _RecordingProxy() as proxy:
+        monkeypatch.setenv("http_proxy", proxy.url)
+        monkeypatch.setenv("HTTP_PROXY", proxy.url)
+        # Port 9 (discard) has no listener: past the proxy the read fails.
+        client = NotionClient(
+            TOKEN, version=VERSION, base_url=f"http://{host}:9/v1",
+            sleep=time_.sleep, clock=time_.clock, max_retries=1,
+        )
+        try:
+            client.get_page(page_id(1))
+        except NotionUnavailable:
+            pass
+        assert proxy.seen == []
+
+
+def test_loopback_hosts_are_the_runner_s() -> None:
+    from trove.sync import runner
+
+    assert set(LOOPBACK) == {"127.0.0.1", "::1", "localhost"}
+    assert runner.LOOPBACK is LOOPBACK

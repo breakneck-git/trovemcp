@@ -1,0 +1,716 @@
+"""Passes over one collection.
+
+A full pass lists the whole collection, writes every page in its own transaction
+and only then — after a listing that came back whole and without an error — reads
+the pages it did not see by id and marks gone those Notion confirms deleted:
+a page missing because of a failure cannot be told from a deleted one, so
+a failed pass marks nothing.
+
+A windowed collection is listed only from the start of its window, rows
+without the window's date included; older rows are cut without `gone_at`, and only
+rows inside the window can be marked gone.
+
+Every full pass reads the schema first. A windowed collection whose window
+field is gone or no longer a date is not listed at all: nothing is cut or marked
+gone and the window stands still until the field is back.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone, tzinfo
+
+from trove import db, sources
+from trove.flatten import strip_volatile
+from trove.notion import (
+    NotionClient,
+    NotionHTTPError,
+    NotionIncomplete,
+    NotionUnavailable,
+    RateLimited,
+    RequestStats,
+    Stopped,
+)
+from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
+from trove.settings import Settings, Source, bare, offset_zone
+from trove.sync import relations, write
+from trove.sync.pages import before_window, by_id, flagged_gone
+from trove.sync.write import RunCounters
+from trove.version import page_version
+
+
+def _before(moment: str | datetime, span: timedelta) -> str:
+    """`span` before `moment`, in the database's time format."""
+    if isinstance(moment, str):
+        moment = datetime.fromisoformat(moment)
+    then = moment.astimezone(timezone.utc) - span
+    return then.strftime("%Y-%m-%dT%H:%M:%S.") + f"{then.microsecond // 1000:03d}Z"
+
+
+def window_start(now: datetime, tz: tzinfo, days: int) -> datetime:
+    """Local midnight of today in `tz`, `days` days back: today's unfinished day is in.
+
+    The zone is the configured one, never the host's.
+    """
+    midnight = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight - timedelta(days=days)
+
+
+def window_filter(field_id: str, start: datetime) -> dict:
+    """The window as a query filter: the date from `start` on, or no date at all."""
+    return {
+        "or": [
+            {"property": field_id, "date": {"on_or_after": start.isoformat()}},
+            {"property": field_id, "date": {"is_empty": True}},
+        ]
+    }
+
+
+def refresh_schema(
+    conn: sqlite3.Connection, client: NotionClient, source: Source, now: str
+) -> bool:
+    """Read the data source's schema and keep it, its title too; whether its
+    properties changed. A failed read keeps the title stored before."""
+    try:
+        schema = client.get_data_source(source.data_source_id)
+    except NotionHTTPError as exc:
+        _mark_source(conn, source, exc)
+        raise
+    _mark_source(conn, source, None)
+    write.ensure_source(conn, source, title_text(schema))
+    return write.store_schema(conn, source, schema, now)
+
+
+def title_text(schema: dict) -> str:
+    """The data source's title as plain text; an untitled one is ""."""
+    return "".join(part.get("plain_text") or "" for part in schema.get("title") or [])
+
+
+def _mark_source(
+    conn: sqlite3.Connection, source: Source, refused: NotionHTTPError | None
+) -> None:
+    """Keep what the data source itself answered, GET or query: a 403 /
+    404 marks it removed or unshared, a successful answer clears the mark. Any
+    other refusal says nothing of the data source and leaves the mark as it is."""
+    if refused is None:
+        write.record_source_http(conn, source.name, None)
+    elif refused.status in GONE_STATUSES:
+        write.record_source_http(conn, source.name, refused.status)
+
+
+def _query(
+    conn: sqlite3.Connection, client: NotionClient, source: Source, flt: dict | None
+) -> Iterator[tuple[int, str, dict]]:
+    """`client.iter_query_at`, keeping the data source's mark by the query's answers.
+
+    The mark is cleared once, by the first answer that came back; an empty
+    listing clears it when it ends.
+    """
+    pages = client.iter_query_at(source.data_source_id, filter=flt)
+    answered = False
+    while True:
+        try:
+            item = next(pages)
+        except StopIteration:
+            break
+        except NotionHTTPError as exc:
+            _mark_source(conn, source, exc)
+            raise
+        if not answered:
+            _mark_source(conn, source, None)
+            answered = True
+        yield item
+    if not answered:
+        _mark_source(conn, source, None)
+
+
+def window_usable(schema: dict, field_id: str) -> str | None:
+    """None when the window field is in the schema as a date; else why it cannot cut.
+
+    Ids are compared as they are: settings hold them in the API's encoded form,
+    the form the filter and the window's cut look them up by.
+    """
+    for prop in (schema.get("properties") or {}).values():
+        if isinstance(prop, dict) and prop.get("id") == field_id:
+            return None if prop.get("type") == "date" else WINDOW_FIELD_RETYPED
+    return WINDOW_FIELD_GONE
+
+
+def incremental_filter(
+    source: Source, schema: dict, since: str, start: datetime | None
+) -> dict:
+    """The query filter of an incremental pass: pages edited from `since` on.
+
+    A windowed collection also asks for its window from `start`, which the
+    caller takes from the same window as the full pass; when the window field
+    cannot be filtered on, only the edit time is asked for.
+    """
+    edited = {"timestamp": "last_edited_time", "last_edited_time": {"on_or_after": since}}
+    if source.coverage != "window" or source.window_field is None:
+        return edited
+    if start is None:
+        raise ValueError(f"{source.name} is windowed: the window's start is required")
+    if window_usable(schema, source.window_field) is not None:
+        return edited
+    return {"and": [edited, window_filter(source.window_field, start)]}
+
+
+class _WindowUnusable(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+_Window = tuple[str, datetime, tzinfo]
+
+
+def _window(settings: Settings, source: Source, now: str) -> _Window | None:
+    """The window's date field, start and zone; None for a collection kept whole."""
+    if source.coverage != "window" or source.window_field is None:
+        return None
+    tz = offset_zone(settings.sync.timezone)
+    start = window_start(datetime.fromisoformat(now), tz, settings.sync.window_days)
+    return source.window_field, start, tz
+
+
+def windows_of(conn: sqlite3.Connection, settings: Settings, now: str) -> dict[str, _Window]:
+    """The window of each windowed collection by name, as of `now`."""
+    return {
+        s.name: w
+        for s in sources.known(conn, settings)
+        if (w := _window(settings, s, now)) is not None
+    }
+
+
+def full_pass(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    source: Source,
+    now: str,
+) -> RunCounters:
+    """Read the schema, list the whole collection and write it; `now` is the
+    start of the pass.
+
+    An exception partway, an interrupt included, is recorded (attempt,
+    `full_error`, a failed run) and raised again; what was read before it stays
+    written, `gone_at` is untouched. A window field that cannot cut is no
+    exception: the pass stops before listing, or where Notion refused the
+    filter, and records the reason as `full_error` alone.
+    """
+    write.ensure_source(conn, source, None)
+    write.record_attempt(conn, source.name, "full", now, None)
+    counters = RunCounters()
+    before = client.stats()
+    try:
+        refresh_schema(conn, client, source, now)
+        window = _window(settings, source, now)
+        if window is not None:
+            _check_window(conn, source, window[0])
+        try:
+            seen = _list(conn, client, settings, source, now, window, counters)
+        except NotionHTTPError as exc:
+            # A filter on a field that went after the schema was read: read the
+            # schema again, and if the field is still fine the error stands.
+            if window is None or exc.code != "validation_error":
+                raise
+            refresh_schema(conn, client, source, now)
+            _check_window(conn, source, window[0])
+            raise
+        if window is not None:
+            # Leaving the window is not a deletion. The rows older than it
+            # are cut before `live` is taken, so every row left in it is either
+            # in the window or without a date: only those meet the listing.
+            counters.pages_pruned = write.prune_window(conn, source, *window)
+        live = {
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM pages WHERE data_source_id = ? AND gone_at IS NULL",
+                (source.data_source_id,),
+            )
+        }
+        gone, left_window = _confirmed_gone(
+            client, source, live - seen, now, settings.sync.gone_check_max, counters, window
+        )
+        counters.pages_pruned += write.prune_ids(conn, source, left_window)
+        counters.pages_gone = write.mark_gone(conn, source, gone, now)
+    except _WindowUnusable as exc:
+        # Not a failure to reach Notion: the attempt stays clean, the full pass
+        # did not run.
+        error, attempt_failed = exc.reason, False
+    except BaseException as exc:
+        # BaseException too: an interrupted pass must not be left looking clean,
+        # since the attempt row was reset to "no error" when the pass began.
+        _finish(conn, client, source, now, counters, before, _describe(exc))
+        raise
+    else:
+        error, attempt_failed = None, True
+    try:
+        _finish(conn, client, source, now, counters, before, error, attempt_failed)
+    except BaseException as exc:
+        # An end that committed stands, though the process was interrupted
+        # right after it; one rolled back makes the pass a failure.
+        if not _full_ended(conn, source, now):
+            _finish(conn, client, source, now, counters, before, _describe(exc))
+        raise
+    write.prune_runs(conn, _before(now, timedelta(days=settings.sync.runs_keep_days)))
+    return counters
+
+
+def _describe(exc: BaseException) -> str:
+    """An exception as the attempt and the journal record it."""
+    return str(exc) or type(exc).__name__
+
+
+class NoBaseline(Exception):
+    """No pass of the collection has succeeded yet: an incremental pass has no
+    edit time to ask from, and the caller runs a full pass instead."""
+
+    def __init__(self, collection: str) -> None:
+        super().__init__(f"{collection}: no successful pass yet")
+        self.collection = collection
+
+
+def incremental_pass(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    source: Source,
+    started_at: str,
+    *,
+    baseline_ok: bool = False,
+) -> RunCounters:
+    """List the pages edited since the last successful pass, less the overlap,
+    and write them; `started_at` is the start of the pass.
+
+    The bound is the later of `success_at` and `full_success_at`; with neither
+    there is NoBaseline and nothing is asked. A windowed collection asks only
+    for its window, as the full pass does, unless the stored schema says the
+    window field cannot be filtered on; a filter Notion refuses as invalid has
+    the schema read again and the listing asked once more. Nothing is marked gone and
+    no listed page is cut: deletions and the window's cut are the full pass's;
+    only a page of the other side of a relation, read by id with its
+    date now before the window, is cut on the spot.
+
+    A page written with a changed relation has the pages that left or joined it
+    read by id at the end of the pass: Notion moves their side of the relation
+    without moving their edit time (`relations.reread_reverse`). A listing
+    that fails partway has them read too before its error is raised, since the
+    next pass takes the pages already written for repeats.
+
+    `baseline_ok` is the scheduler's word that the pass runs on the base
+    interval without a gap and outside a 429 backoff: only then does it write
+    `seen_lag_max_s`; otherwise NULL, so catching up never reads as lag.
+
+    Only a pass that read the whole listing moves `success_at`. An exception
+    partway is recorded (attempt, a failed run) and raised again; what was
+    written before it stays. A pass that changed no page writes no row of its
+    own: its counters go to the hour's `incremental_idle` row.
+    """
+    since = _since(conn, source, settings.sync.overlap_s)
+    write.record_attempt(conn, source.name, "incremental", started_at, None)
+    counters = RunCounters()
+    reverse = _Reverse()
+    lag_from = datetime.fromisoformat(started_at) if baseline_ok else None
+    before = client.stats()
+    try:
+        try:
+            _incremental_listing(
+                conn, client, settings, source, started_at, since, counters, reverse, lag_from
+            )
+        except Exception as exc:
+            # The pages A written before the failure are stored with their new
+            # relation and the next pass takes them for repeats: their other
+            # side is read now. Not when Notion is out of reach or
+            # limiting, or the sync is stopping — then each B counts as
+            # deferred — and not at all when the database itself failed. The
+            # error stands.
+            if not isinstance(exc, sqlite3.Error):
+                _other_side(
+                    conn, client, settings, started_at, reverse, counters,
+                    read=not isinstance(exc, (RateLimited, NotionUnavailable, Stopped)),
+                )
+            raise
+        # A's data is read whole by now: a B that fails is deferred, never an
+        # error of this pass.
+        _other_side(conn, client, settings, started_at, reverse, counters, read=True)
+    except BaseException as exc:
+        _finish_incremental(conn, client, source, started_at, counters, before, _describe(exc))
+        raise
+    try:
+        _finish_incremental(conn, client, source, started_at, counters, before, None)
+    except BaseException as exc:
+        # An end that committed stands, though the process was interrupted
+        # right after it; one rolled back makes the pass a failure.
+        if not _incremental_ended(conn, source, started_at):
+            _finish_incremental(
+                conn, client, source, started_at, counters, before, _describe(exc)
+            )
+        raise
+    return counters
+
+
+def _incremental_listing(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    source: Source,
+    started_at: str,
+    since: str,
+    counters: RunCounters,
+    reverse: _Reverse,
+    lag_from: datetime | None,
+) -> None:
+    """List and write the pages edited from `since` on, as incremental_pass says."""
+    window = _window(settings, source, started_at)
+    start = window[1] if window is not None else None
+    flt = incremental_filter(source, write.stored_schema(conn, source), since, start)
+    read_before = counters.pages_read
+    try:
+        _write_listing(
+            conn, client, settings, source, started_at, flt, counters,
+            repeats=True, reverse=reverse, lag_from=lag_from,
+        )
+    except NotionHTTPError as exc:
+        # A window field that went after the schema was read: read it again,
+        # and if the field can no longer filter, ask by the edit time alone,
+        # once. The same filter again means the error stands.
+        if window is None or exc.code != "validation_error":
+            raise
+        refresh_schema(conn, client, source, started_at)
+        again = incremental_filter(source, write.stored_schema(conn, source), since, start)
+        if again == flt:
+            raise
+        # The repeat asks by the edit time alone, which takes in every page the
+        # refused query would have listed: those already read are listed again,
+        # and counting them twice would make `pages_read` more than the pages
+        # there are. What was written stays written; only the count starts over.
+        counters.pages_read = read_before
+        _write_listing(
+            conn, client, settings, source, started_at, again, counters,
+            repeats=True, reverse=reverse, lag_from=lag_from,
+        )
+
+
+def _other_side(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    started_at: str,
+    reverse: _Reverse,
+    counters: RunCounters,
+    *,
+    read: bool,
+) -> None:
+    """Read the other side of the relations the pass changed into `counters`."""
+    windows = windows_of(conn, settings, started_at)
+    other_side = relations.reread_reverse(
+        conn, client, settings, reverse.pending, reverse.read_at, started_at,
+        windows=windows, read=read,
+    )
+    counters.rel_reread = other_side.rel_reread
+    counters.rel_moved = other_side.rel_moved
+    counters.rel_deferred = other_side.rel_deferred
+    counters.pages_pruned = other_side.pages_pruned
+
+
+def _since(conn: sqlite3.Connection, source: Source, overlap_s: float) -> str:
+    """The incremental pass's lower bound: the later success mark less the overlap."""
+    row = conn.execute(
+        "SELECT success_at, full_success_at FROM sync_state WHERE collection = ?",
+        (source.name,),
+    ).fetchone()
+    marks = [datetime.fromisoformat(mark) for mark in (row or ()) if mark]
+    if not marks:
+        raise NoBaseline(source.name)
+    return _before(max(marks), timedelta(seconds=overlap_s))
+
+
+def _finish_incremental(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    source: Source,
+    started_at: str,
+    counters: RunCounters,
+    before: RequestStats,
+    error: str | None,
+) -> None:
+    """Record the end of an incremental pass in one transaction."""
+    after = client.stats()
+    counters.requests = after.requests - before.requests
+    counters.http_429 = after.http_429 - before.http_429
+    with write.transaction(conn):
+        write.record_attempt(conn, source.name, "incremental", started_at, error)
+        if error is None:
+            write.record_success(conn, source.name, started_at)
+        if error is None and counters.pages_upserted == 0:
+            write.add_idle(conn, source.name, write.hour_of(started_at), counters)
+        else:
+            write.write_run(
+                conn, "incremental", source.name, started_at, db.utc_now(),
+                error is None, error, counters,
+            )
+
+
+def _incremental_ended(conn: sqlite3.Connection, source: Source, started_at: str) -> bool:
+    """Whether the clean end of the incremental pass begun at `started_at` committed.
+
+    Read from the database: an interrupt can land between COMMIT and any flag.
+    """
+    row = conn.execute(
+        "SELECT success_at FROM sync_state WHERE collection = ?", (source.name,)
+    ).fetchone()
+    return row is not None and row[0] == started_at
+
+
+def _full_ended(conn: sqlite3.Connection, source: Source, now: str) -> bool:
+    """Whether the end of the full pass begun at `now` committed: its journal row is
+    there. Not by `full_success_at`, which an end with a window unusable leaves."""
+    row = conn.execute(
+        "SELECT 1 FROM sync_runs WHERE kind = 'full' AND collection = ? AND started_at = ?",
+        (source.name, now),
+    ).fetchone()
+    return row is not None
+
+
+def _check_window(conn: sqlite3.Connection, source: Source, field_id: str) -> None:
+    """Raise _WindowUnusable when the stored schema says the window cannot cut."""
+    reason = window_usable(write.stored_schema(conn, source), field_id)
+    if reason is not None:
+        raise _WindowUnusable(reason)
+
+
+def _list(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    source: Source,
+    now: str,
+    window: _Window | None,
+    counters: RunCounters,
+) -> set[str]:
+    """List the collection, or its window, and write every page; the ids seen."""
+    flt = window_filter(window[0], window[1]) if window is not None else None
+    return _write_listing(conn, client, settings, source, now, flt, counters, repeats=False)
+
+
+def _write_listing(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    source: Source,
+    now: str,
+    flt: dict | None,
+    counters: RunCounters,
+    *,
+    repeats: bool,
+    reverse: _Reverse | None = None,
+    lag_from: datetime | None = None,
+) -> set[str]:
+    """Write every page the query lists; the ids seen.
+
+    With `repeats`, a page stored at the same `version` and `last_edited_time`
+    only has `synced_at` moved: its cut fields are not read again.
+    With `reverse`, the request that brought each page is noted, and so are the
+    pages on the other side of each relation that changed. With `lag_from`, the
+    pass's start, `seen_lag_max_s` takes the largest `lag_from − last_edited_time`
+    of the pages listed at a version other than the stored one.
+    """
+    seen: set[str] = set()
+    schema = write.stored_schema(conn, source) if reverse is not None else {}
+    for seq, fetched_at, page in _query(conn, client, source, flt):
+        counters.pages_read += 1
+        seen.add(page["id"])
+        if reverse is not None:
+            reverse.read_at[page["id"]] = max(reverse.read_at.get(page["id"], 0), seq)
+        # `version` is taken from the page as listed, before any field is
+        # completed: it comes out the same whether completing succeeds.
+        version = page_version(strip_volatile(by_id(page["properties"])))
+        if repeats and write.unchanged(
+            conn, source, page, version, settings.sync.relation_page_limit
+        ):
+            write.touch_page(conn, page["id"], now)
+            continue
+        if lag_from is not None and _stored_version(conn, page["id"]) != version:
+            lag = (lag_from - datetime.fromisoformat(page["last_edited_time"])).total_seconds()
+            if counters.seen_lag_max_s is None or lag > counters.seen_lag_max_s:
+                counters.seen_lag_max_s = lag
+        props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
+        props = strip_volatile(props)
+        if reverse is not None:
+            old, old_cut = _stored(conn, page["id"])
+            moved = relations.diff(old, props, schema, incomplete, old_cut)
+            counters.rel_seen += bool(moved)
+            for b in moved:
+                reverse.pending[b] = max(reverse.pending.get(b, 0), seq)
+        result = write.upsert_page(
+            conn, source, page, props, version, incomplete, now, fetched_at=fetched_at
+        )
+        counters.pages_upserted += result.changed
+    return seen
+
+
+@dataclass
+class _Reverse:
+    """What an incremental pass gathers for the other side of a relation:
+    page B → number of the request that brought the latest A pointing at it, and
+    each listed page → number of the request that brought it."""
+
+    pending: dict[str, int] = field(default_factory=dict)
+    read_at: dict[str, int] = field(default_factory=dict)
+
+
+def _stored_version(conn: sqlite3.Connection, page_id: str) -> str | None:
+    """The page's stored `version`; None for a new page."""
+    found = conn.execute("SELECT version FROM pages WHERE id = ?", (page_id,)).fetchone()
+    return found["version"] if found is not None else None
+
+
+def _stored(
+    conn: sqlite3.Connection, page_id: str
+) -> tuple[dict | None, dict | None]:
+    """The page's stored properties and cut fields; (None, None) for a new page."""
+    found = conn.execute(
+        "SELECT props_json, incomplete_json FROM pages WHERE id = ?", (page_id,)
+    ).fetchone()
+    if found is None:
+        return None, None
+    cut = found["incomplete_json"]
+    return json.loads(found["props_json"]), json.loads(cut) if cut else None
+
+
+GONE_STATUSES = (403, 404)
+# Parents that are never a data source: the page left every collection.
+_ELSEWHERE = ("page_id", "workspace", "block_id")
+
+
+def _left_source(page: dict, source: Source) -> bool | None:
+    """Whether the page now lives outside `source`; None if `parent` is unreadable.
+    A page outside databases left `pages` when a data source took it in."""
+    parent = page.get("parent")
+    if not isinstance(parent, dict):
+        return None
+    kind = parent.get("type")
+    if sources.is_pages(source):
+        if kind == "data_source_id":
+            return True
+        return False if kind in _ELSEWHERE else None
+    if kind in _ELSEWHERE:
+        return True
+    if kind == "data_source_id":
+        ds_id = parent.get("data_source_id")
+        if isinstance(ds_id, str) and ds_id:
+            return bare(ds_id) != bare(source.data_source_id)
+    return None
+
+
+def _confirmed_gone(
+    client: NotionClient,
+    source: Source,
+    candidates: set[str],
+    now: str,
+    limit: int,
+    counters: RunCounters,
+    window: _Window | None = None,
+) -> tuple[list[str], list[str]]:
+    """The candidates Notion itself confirms deleted from `source`, read by id,
+    and those of a windowed collection that are live but left its window.
+
+    A listing has no guaranteed order and may skip a page, so being absent from
+    it proves nothing. Gone: 404, 403, a trash or archive flag, or a
+    parent that is not this collection; a parent of unknown shape is not.
+    A live page of a windowed collection whose date, as read by id, is now
+    before the window left it: it is cut, not refuted and not gone.
+    At most `limit` are read, in an order that changes with the start of the
+    pass, so no candidate holds a place for good; the rest, and everything
+    after a read that fails, wait for the next full pass.
+    """
+    order = sorted(candidates, key=lambda i: hashlib.sha256((now + i).encode()).hexdigest())
+    gone: list[str] = []
+    left_window: list[str] = []
+    # Counted down as each is read, so an interrupt partway leaves the true count.
+    counters.gone_unchecked = len(order)
+    for page_id in order[:limit]:
+        try:
+            page = client.get_page(page_id)
+        except NotionHTTPError as exc:
+            if exc.status not in GONE_STATUSES:
+                break
+            gone.append(page_id)
+            counters.gone_unchecked -= 1
+            continue
+        except (NotionUnavailable, RateLimited):
+            break
+        counters.gone_unchecked -= 1
+        if flagged_gone(page) or _left_source(page, source):
+            gone.append(page_id)
+        elif window is not None and before_window(page, *window):
+            left_window.append(page_id)
+        else:
+            counters.gone_refuted += 1
+    return gone, left_window
+
+
+def _finish(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    source: Source,
+    now: str,
+    counters: RunCounters,
+    before: RequestStats,
+    error: str | None,
+    attempt_failed: bool = True,
+) -> None:
+    """Record the end of a full pass; `attempt_failed=False` keeps `error` off the attempt."""
+    after = client.stats()
+    counters.requests = after.requests - before.requests
+    counters.http_429 = after.http_429 - before.http_429
+    # One transaction: the state never says a pass ended that the journal lacks.
+    with write.transaction(conn):
+        write.record_attempt(
+            conn, source.name, "full", now, error if attempt_failed else None
+        )
+        write.record_full(conn, source.name, now, error)
+        write.write_run(
+            conn, "full", source.name, now, db.utc_now(), error is None, error, counters
+        )
+
+
+def write_through(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    source: Source,
+    schema: dict,
+    page: dict,
+    fetched_at: str | None,
+    stored: sqlite3.Row | None,
+) -> bool:
+    """A page just read back after a write into the database, then the other side
+    of each relation that moved: what the daemon and the sync's
+    writeback do with a page they wrote. `stored` is the row Trove held before,
+    None for a new page. Whether the row was written."""
+    now = db.utc_now()
+    try:
+        props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
+    except NotionIncomplete:
+        return False
+    props = strip_volatile(props)
+    version = page_version(strip_volatile(by_id(page["properties"])))
+    write.upsert_page(conn, source, page, props, version, incomplete, now, fetched_at=fetched_at)
+    old = json.loads(stored["props_json"]) if stored is not None else {}
+    old_cut = (
+        json.loads(stored["incomplete_json"])
+        if stored is not None and stored["incomplete_json"] else None
+    )
+    moved = relations.diff(old, props, schema, incomplete, old_cut)
+    if moved:
+        relations.reread_reverse(
+            conn, client, settings, {b: 0 for b in moved}, {}, now,
+            windows=windows_of(conn, settings, now),
+        )
+    return True

@@ -1,0 +1,490 @@
+"""The sync's writeback: after a whole full pass, a page closed by
+its status whose completion date is empty gets that date, the page's
+`last_edited_time`, by one PATCH. Off unless a source names the date in
+`[sources.writeback]`; only the `primary` host writes. Every page is read by GET
+first: one no longer closed, or whose date is already set, is left as it is, so a
+lost answer is never written twice. A failure is the writeback's own `sync_runs`
+row and stops neither the pass nor the export.
+
+Notion is the fake on 127.0.0.1; every id and value here is invented.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from fake_notion import FakeNotion
+
+from trove import db
+from trove.notion import NotionClient
+from trove.settings import Host, Settings, Source, SyncSettings
+from trove.sync import outside, writeback
+from trove.sync.runner import Runner
+
+DS = "00000000-0000-4000-8000-0000000000c1"
+TOKEN = "synthetic-token-0000"
+T0 = datetime(2026, 10, 17, 7, 0, tzinfo=timezone.utc)
+EDITED = "2026-10-16T10:00:00.000Z"
+SCHEMA = {"title": [], "properties": {
+    "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
+    "Status": {"id": "wsts", "name": "Status", "type": "status", "status": {}},
+    "Closed At": {"id": "wcls", "name": "Closed At", "type": "date", "date": {}},
+}}
+SOURCE = Source(name="example_db", data_source_id=DS, status_field="wsts",
+                closed_status=("Done", "Dropped"), writeback_field="wcls")
+
+
+def page_id(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+def page(n: int, status: str, closed: str | None = None, edited: str = EDITED) -> dict:
+    return {
+        "id": page_id(n),
+        "created_time": "2026-10-01T09:00:00.000Z",
+        "last_edited_time": edited,
+        "properties": {
+            "Name": {"id": "title", "type": "title", "title": [
+                {"type": "text", "text": {"content": f"p{n}"}, "plain_text": f"p{n}"}]},
+            "Status": {"id": "wsts", "type": "status", "status": {"name": status}},
+            "Closed At": {"id": "wcls", "type": "date",
+                          "date": {"start": closed} if closed else None},
+        },
+    }
+
+
+def settings_for(source: Source = SOURCE, *, role: str = "primary", quota: int = 50) -> Settings:
+    return Settings(
+        sync=SyncSettings(writeback_max_per_pass=quota),
+        host=Host(name="example-host", role=role, db_path=Path("unused.db"),  # type: ignore[arg-type]
+                  incremental_interval_s=30, integration="Trove test"),
+        sources=(source,),
+    )
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = T0
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+class SpyExporter:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def export(self) -> bool:
+        self.calls += 1
+        return True
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.fixture
+def fake():
+    with FakeNotion() as fake:
+        fake.add_source(DS, SCHEMA)
+        yield fake
+
+
+@pytest.fixture
+def conn(tmp_path: Path):
+    conn = db.open_writer(tmp_path / "trove.db")
+    yield conn
+    conn.close()
+
+
+def client_for(fake: FakeNotion) -> NotionClient:
+    return NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url,
+                        sleep=lambda s: None)
+
+
+def runner(conn: sqlite3.Connection, fake: FakeNotion, settings: Settings | None = None,
+           exporter: SpyExporter | None = None, clock: Clock | None = None) -> Runner:
+    clock = clock or Clock()
+    r = Runner(conn, client_for(fake), settings or settings_for(), clock=clock,
+               sleep=clock.sleep, exporter=exporter)
+    r.start()
+    return r
+
+
+def patches(fake: FakeNotion) -> list[tuple[str, dict]]:
+    return [(path, body) for method, path, body, _ in fake.requests
+            if method == "PATCH" and path.startswith("/v1/pages/")]
+
+
+def gets(fake: FakeNotion) -> list[str]:
+    return [path for method, path, _, _ in fake.requests
+            if method == "GET" and path.startswith("/v1/pages/")]
+
+
+def runs(conn: sqlite3.Connection) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM sync_runs WHERE kind = 'writeback' ORDER BY id")]
+
+
+def closed_at(fake: FakeNotion, n: int) -> dict | None:
+    return fake.page(page_id(n))["properties"]["Closed At"]["date"]
+
+
+# -- what is written -------------------------------------------------------------
+
+
+def test_a_closed_page_without_its_date_gets_its_last_edit_as_the_date(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    fake.put_page(DS, page(2, "Dropped"))
+
+    assert runner(conn, fake).tick() == "full"
+
+    assert sorted(path for path, _ in patches(fake)) == [
+        f"/v1/pages/{page_id(1)}", f"/v1/pages/{page_id(2)}"]
+    for _, body in patches(fake):
+        assert body == {"properties": {"wcls": {"date": {"start": EDITED}}}}
+    assert closed_at(fake, 1)["start"] == EDITED
+    (row,) = runs(conn)
+    assert row["collection"] == "example_db" and row["ok"] == 1 and row["error"] is None
+    assert row["pages_read"] == 2 and row["pages_upserted"] == 2
+    assert row["requests"] == 6  # a check, a PATCH and a read back each
+
+
+def test_an_open_page_and_one_with_its_date_are_left_alone(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "In progress"))
+    fake.put_page(DS, page(2, "Done", closed="2026-10-01"))
+
+    runner(conn, fake).tick()
+
+    assert patches(fake) == [] and gets(fake) == []
+    (row,) = runs(conn)
+    assert row["ok"] == 1 and row["pages_read"] == 0 and row["pages_upserted"] == 0
+
+
+def test_writeback_is_off_unless_a_source_names_its_date(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+
+    runner(conn, fake, settings_for(replace(SOURCE, writeback_field=None))).tick()
+
+    assert patches(fake) == [] and runs(conn) == []
+
+
+def test_a_replica_does_not_write(conn: sqlite3.Connection, fake: FakeNotion) -> None:
+    fake.put_page(DS, page(1, "Done"))
+
+    runner(conn, fake, settings_for(role="replica")).tick()
+
+    assert patches(fake) == [] and runs(conn) == []
+
+
+def test_an_incremental_tick_does_not_write(conn: sqlite3.Connection, fake: FakeNotion) -> None:
+    clock = Clock()
+    r = runner(conn, fake, clock=clock)
+    assert r.tick() == "full"
+    fake.put_page(DS, page(1, "Done", edited="2026-10-17T07:00:05.000Z"))
+    clock.sleep(15)
+
+    assert r.tick() == "incremental"
+
+    assert patches(fake) == [] and len(runs(conn)) == 1
+
+
+# -- the GET before the PATCH ----------------------------------------------------
+
+
+def test_a_page_reopened_since_the_pass_is_not_written(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    runner(conn, fake, settings_for(replace(SOURCE, writeback_field=None))).tick()
+    fake.put_page(DS, page(1, "In progress", edited="2026-10-17T06:00:00.000Z"))
+
+    writeback.run(conn, client_for(fake), settings_for(), "2026-10-17T07:01:00.000Z")
+
+    assert gets(fake) == [f"/v1/pages/{page_id(1)}"] and patches(fake) == []
+    (row,) = runs(conn)
+    assert row["ok"] == 1 and row["pages_read"] == 1 and row["pages_upserted"] == 0
+
+
+def test_a_page_whose_date_was_set_since_the_pass_is_not_written(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    runner(conn, fake, settings_for(replace(SOURCE, writeback_field=None))).tick()
+    fake.put_page(DS, page(1, "Done", closed="2026-10-15", edited="2026-10-17T06:00:00.000Z"))
+
+    writeback.run(conn, client_for(fake), settings_for(), "2026-10-17T07:01:00.000Z")
+
+    assert patches(fake) == []
+    assert closed_at(fake, 1) == {"start": "2026-10-15"}
+
+
+def test_a_lost_answer_is_not_written_again(conn: sqlite3.Connection, fake: FakeNotion) -> None:
+    """The PATCH landed and its answer was lost: the next full pass reads the date
+    and the page is no candidate; even were it one, the GET would show the date."""
+    fake.put_page(DS, page(1, "Done"))
+    fake.fail(r"/v1/pages/", 502, times=1, method="PATCH", applied=True)
+    clock = Clock()
+    r = runner(conn, fake, clock=clock)
+
+    r.tick()
+    clock.sleep(900)
+    assert r.tick() == "full"
+
+    assert len(patches(fake)) == 1
+    assert closed_at(fake, 1)["start"] == EDITED
+    first, second = runs(conn)
+    assert first["ok"] == 0 and "did not say whether the write landed" in first["error"]
+    assert second["ok"] == 1 and second["pages_upserted"] == 0
+
+
+# -- failures and the quota -------------------------------------------------------
+
+
+@pytest.mark.parametrize(("status", "code"), [
+    (401, "unauthorized"), (403, "restricted_resource"), (429, "public_api_request_blocked"),
+])
+def test_a_refused_write_is_a_failed_row_and_the_export_still_goes(
+    conn: sqlite3.Connection, fake: FakeNotion, status: int, code: str
+) -> None:
+    """401, 403 and 429 would answer every page alike: the first ends the writeback."""
+    fake.put_page(DS, page(1, "Done"))
+    fake.put_page(DS, page(2, "Done"))
+    fake.fail(r"/v1/pages/", status, times=100, method="PATCH", code=code)
+    spy = SpyExporter()
+
+    assert runner(conn, fake, exporter=spy).tick() == "full"
+
+    assert spy.calls == 1
+    (row,) = runs(conn)
+    assert row["ok"] == 0 and "stopped at page" in row["error"], row["error"]
+    assert row["pages_read"] == 1 and row["gone_unchecked"] == 1
+    assert {path for path, _ in patches(fake)} == {f"/v1/pages/{page_id(1)}"}
+    full = conn.execute("SELECT ok FROM sync_runs WHERE kind = 'full' AND collection = ?",
+                        ("example_db",)).fetchone()
+    assert full["ok"] == 1
+
+
+def test_the_quota_leaves_the_rest_for_the_next_full_pass(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    for n in (1, 2, 3):
+        fake.put_page(DS, page(n, "Done"))
+    clock = Clock()
+    r = runner(conn, fake, settings_for(quota=2), clock=clock)
+
+    r.tick()
+    assert len(patches(fake)) == 2
+    first = runs(conn)[0]
+    assert first["ok"] == 1 and first["pages_upserted"] == 2 and first["gone_unchecked"] == 1
+
+    clock.sleep(900)
+    r.tick()
+    assert len(patches(fake)) == 3
+    assert all(closed_at(fake, n) for n in (1, 2, 3))
+
+
+def test_a_stop_during_the_last_collection_writes_nothing(
+    conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass went over every collection, but the stop came while the last was
+    read: the process is ending, and the writeback is not started."""
+    fake.put_page(DS, page(1, "Done"))
+    r = runner(conn, fake)
+    real = outside.outside_pass  # the pages outside databases come last
+
+    def then_stop(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        finally:
+            r._stop.set()
+
+    monkeypatch.setattr(outside, "outside_pass", then_stop)
+    r.tick()
+
+    assert patches(fake) == [] and gets(fake) == [] and runs(conn) == []
+
+
+def test_a_page_gone_from_notion_is_not_read(conn: sqlite3.Connection, fake: FakeNotion) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    clock = Clock()
+    r = runner(conn, fake, settings_for(replace(SOURCE, writeback_field=None)), clock=clock)
+    r.tick()
+    fake.trash(page_id(1))
+
+    r2 = runner(conn, fake, clock=clock)  # a restart: incremental first, then full
+    r2.tick()
+    clock.sleep(900)
+    assert r2.tick() == "full"
+
+    assert conn.execute("SELECT gone_at FROM pages WHERE id = ?", (page_id(1),)).fetchone()[0]
+    assert patches(fake) == []
+    (row,) = runs(conn)  # the pass's own GET found it gone; the writeback reads none
+    assert row["ok"] == 1 and row["pages_read"] == 0
+
+
+# -- the pages written are read back ------------------------------------------------
+
+
+def stored_date(conn: sqlite3.Connection, n: int) -> dict | None:
+    import json
+
+    row = conn.execute("SELECT props_json FROM pages WHERE id = ?", (page_id(n),)).fetchone()
+    return json.loads(row["props_json"])["wcls"]["date"]
+
+
+def test_a_page_written_is_read_back_into_the_database_before_the_export(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    seen: list[dict | None] = []
+
+    class Looking(SpyExporter):
+        def export(self) -> bool:
+            seen.append(stored_date(conn, 1))
+            return super().export()
+
+    runner(conn, fake, exporter=Looking()).tick()
+
+    assert seen == [{"start": EDITED, "end": None, "time_zone": None}]
+    assert gets(fake) == [f"/v1/pages/{page_id(1)}"] * 2  # the check, then the read back
+
+
+def test_a_page_written_but_not_read_back_waits_for_the_next_pass(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    fake.fail(rf"/v1/pages/{page_id(1)}$", 400, times=1, method="GET", after=1)
+
+    runner(conn, fake).tick()
+
+    assert closed_at(fake, 1)["start"] == EDITED
+    assert stored_date(conn, 1) is None
+    (row,) = runs(conn)
+    assert row["ok"] == 1 and row["pages_upserted"] == 1
+
+
+# -- one page refused ---------------------------------------------------------------
+
+
+def test_a_page_notion_refuses_is_passed_over_and_the_rest_are_written(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    for n in (1, 2, 3):
+        fake.put_page(DS, page(n, "Done"))
+    fake.fail(rf"/v1/pages/{page_id(1)}$", 400, times=100, method="PATCH",
+              code="validation_error")
+
+    runner(conn, fake).tick()
+
+    assert closed_at(fake, 1) is None
+    assert closed_at(fake, 2)["start"] == closed_at(fake, 3)["start"] == EDITED
+    (row,) = runs(conn)
+    assert row["ok"] == 0 and row["pages_upserted"] == 2 and row["gone_unchecked"] == 1
+    assert page_id(1) in row["error"] and "HTTP 400 validation_error" in row["error"]
+
+
+def test_a_page_refused_does_not_hold_back_another_source(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    other_ds = "00000000-0000-4000-8000-0000000000c2"
+    fake.add_source(other_ds, SCHEMA)
+    fake.put_page(DS, page(1, "Done"))
+    fake.put_page(other_ds, page(2, "Done"))
+    fake.fail(rf"/v1/pages/{page_id(1)}$", 404, times=100, method="PATCH")
+    other = replace(SOURCE, name="other_db", data_source_id=other_ds)
+    settings = replace(settings_for(), sources=(SOURCE, other))
+
+    runner(conn, fake, settings).tick()
+
+    assert closed_at(fake, 2)["start"] == EDITED
+
+
+def test_a_page_moved_to_the_trash_since_the_pass_is_not_written(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    runner(conn, fake, settings_for(replace(SOURCE, writeback_field=None))).tick()
+    fake.trash(page_id(1))
+
+    writeback.run(conn, client_for(fake), settings_for(), "2026-10-17T07:01:00.000Z")
+
+    assert gets(fake) == [f"/v1/pages/{page_id(1)}"] and patches(fake) == []
+    (row,) = runs(conn)
+    assert row["ok"] == 1 and row["pages_read"] == 1 and row["pages_upserted"] == 0
+
+
+def test_a_stop_midway_leaves_the_rest_unread(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    import threading
+
+    for n in (1, 2, 3):
+        fake.put_page(DS, page(n, "Done"))
+    runner(conn, fake, settings_for(replace(SOURCE, writeback_field=None))).tick()
+    client = client_for(fake)
+    stop = threading.Event()
+    real = client.patch_page
+
+    def patch_then_stop(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        finally:
+            stop.set()
+
+    client.patch_page = patch_then_stop  # type: ignore[method-assign]
+
+    writeback.run(conn, client, settings_for(), "2026-10-17T07:01:00.000Z", stop)
+
+    assert len(patches(fake)) == 1
+    (row,) = runs(conn)
+    assert row["pages_upserted"] == 1 and row["gone_unchecked"] == 2
+
+
+def test_a_page_written_that_fails_on_its_way_into_the_database_counts_as_written(
+    conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from trove.notion import NotionUnavailable
+
+    for n in (1, 2):
+        fake.put_page(DS, page(n, "Done"))
+
+    def broken(*args, **kwargs):
+        raise NotionUnavailable("relations could not be read")
+
+    monkeypatch.setattr(writeback.passes, "write_through", broken)
+
+    runner(conn, fake).tick()
+
+    assert closed_at(fake, 1)["start"] == closed_at(fake, 2)["start"] == EDITED
+    (row,) = runs(conn)
+    assert row["ok"] == 1 and row["pages_upserted"] == 2 and row["gone_unchecked"] == 0
+
+
+def test_a_database_error_on_the_way_in_is_not_swallowed(
+    conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken database is no failure of Notion: it goes out and ends the process,
+    as in every pass."""
+    fake.put_page(DS, page(1, "Done"))
+    runner(conn, fake, settings_for(replace(SOURCE, writeback_field=None))).tick()
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(writeback.passes, "write_through", broken)
+
+    with pytest.raises(sqlite3.OperationalError):
+        writeback.run(conn, client_for(fake), settings_for(), "2026-10-17T07:01:00.000Z")

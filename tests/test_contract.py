@@ -1,0 +1,461 @@
+"""The readers' contract of the export and its gate.
+
+The contract is the deployment's: [export.contract] of trove.toml. The one here is
+test data, `CONTRACT_TOML`, read the way trove.toml is read. The databases are
+`db_fixtures.build_for_readers`, whose export meets it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from db_fixtures import SyncDb, build_for_readers, settings_for, settings_toml
+
+from trove.errors import ConfigInvalid
+from trove.settings import Settings, load_export_contract, load_settings
+from trove.sync import contract, export
+from trove.sync.export import Exporter, exporter_for
+
+NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
+LATER_DT = datetime(2026, 10, 18, 8, 5, tzinfo=UTC)
+LATER = "2026-10-18T08:05:00.000Z"
+
+CONTRACT_TOML = """
+[export.contract.members.item]
+id = ["str"]
+Name = ["str"]
+Joined = ["dict", "null"]
+"Paid up" = ["bool"]
+
+[export.contract.checkins.wrapper]
+export_generated_at = ["str"]
+"freshness.success_at" = ["str", "null"]
+items = ["list"]
+count = ["number"]
+
+[export.contract.checkins.item]
+id = ["str"]
+Start = ["dict", "null"]
+"Late days" = ["number", "null"]
+Condition = ["str", "null"]
+
+[export.contract.loans.item]
+id = ["str"]
+Stage = ["str", "null"]
+Tags = ["list"]
+
+[export.contract.branches.wrapper]
+"freshness.success_at" = ["str", "null"]
+
+[export.contract.branches.item]
+id = ["str"]
+Disused = ["bool"]
+Seats = ["number", "null"]
+
+[export.contract.notices.item]
+id = ["str"]
+Posted = ["dict", "null"]
+
+[export.contract.pages.item]
+id = ["str"]
+title = ["str"]
+archived = ["bool"]
+"""
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Path:
+    path = tmp_path / "trove.toml"
+    path.write_text(CONTRACT_TOML, "utf-8")
+    return path
+
+
+@pytest.fixture
+def given(config: Path) -> contract.Contract:
+    return load_export_contract(config)
+
+
+def _settings(sync: SyncDb, out: Path, given: contract.Contract) -> Settings:
+    plain = settings_for(sync.path)
+    return dataclasses.replace(
+        plain, host=dataclasses.replace(plain.host, export_dir=out), export_contract=given
+    )
+
+
+def _export(sync: SyncDb, out: Path, given: contract.Contract, at: datetime = NOW_DT) -> bool:
+    exporter = Exporter(sync.conn, _settings(sync, out, given), clock=lambda: at)
+    try:
+        return exporter.export()
+    finally:
+        exporter.close()
+
+
+def _meta(sync: SyncDb) -> dict[str, str]:
+    return dict(sync.conn.execute("SELECT key, value FROM sync_meta").fetchall())
+
+
+def _files(out: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in out.glob("*.json")}
+
+
+def _check(config: Path, out: Path) -> int:
+    return contract.main(["--config", str(config), str(out)])
+
+
+@pytest.fixture
+def out(tmp_path: Path) -> Path:
+    folder = tmp_path / "export"
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def readers_db(tmp_path: Path):
+    (tmp_path / "a").mkdir()
+    sync = build_for_readers(tmp_path / "a" / "trove.db")
+    yield sync
+    sync.close()
+
+
+def _answer(**over: Any) -> dict[str, Any]:
+    answer: dict[str, Any] = {
+        "export_generated_at": "2026-10-18T08:00:00.000Z",
+        "freshness": {"success_at": "2026-10-18T08:00:00.000Z"},
+        "count": 0,
+        "items": [],
+    }
+    answer.update(over)
+    return answer
+
+
+# -- the contract is the deployment's ------------------------------------------------
+
+
+def test_with_no_contract_every_set_is_published(readers_db: SyncDb, out: Path) -> None:
+    """Trove names no readers of its own: a config without [export.contract] publishes
+    whatever the sources give, whatever they are called."""
+    assert settings_for(readers_db.path).export_contract == {}
+    readers_db.fail("notices", LATER, "Could not find database", http=404)
+
+    assert _export(readers_db, out, {}) is True
+
+    assert "notices.json" in _files(out)
+    assert " contract" not in _meta(readers_db).get("export.last_error", "")
+
+
+def test_the_sync_reads_the_contract_with_its_settings(
+    tmp_path: Path, given: contract.Contract
+) -> None:
+    path = tmp_path / "full.toml"
+    path.write_text(settings_toml(tmp_path / "t.db") + CONTRACT_TOML, "utf-8")
+    assert load_settings(path, "example-host").export_contract == given
+
+
+def test_the_contract_is_read_from_the_config(given: contract.Contract) -> None:
+    assert set(given) == {"members", "checkins", "loans", "branches", "notices", "pages"}
+    assert given["checkins"].wrapper["freshness.success_at"] == ("str", "null")
+    assert given["branches"].wrapper == {"freshness.success_at": ("str", "null")}
+    assert given["loans"].item["Stage"] == ("str", "null")
+    assert given["notices"].wrapper == {}
+
+
+@pytest.mark.parametrize("text", [
+    '[export.contract.x.item]\nid = ["string"]\n',
+    '[export.contract.x.item]\nid = []\n',
+    '[export.contract.x.item]\nid = "str"\n',
+    '[export.contract.x]\nitems = {id = ["str"]}\n',
+    '[export]\ncontracts = {}\n',
+])
+def test_a_contract_the_check_cannot_take_is_refused(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "trove.toml"
+    path.write_text(text, "utf-8")
+    with pytest.raises(ConfigInvalid):
+        load_export_contract(path)
+
+
+def test_the_check_without_a_contract_says_it_checked_nothing(
+    readers_db: SyncDb, out: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _export(readers_db, out, {})
+    empty = tmp_path / "empty.toml"
+    empty.write_text("", "utf-8")
+
+    assert _check(empty, out) == 1
+    assert "no [export.contract]" in capsys.readouterr().out
+
+
+def test_the_check_of_a_config_that_is_not_there_fails(
+    out: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _check(tmp_path / "nowhere.toml", out) == 1
+    assert "nowhere.toml" in capsys.readouterr().out
+
+
+def test_the_check_reads_trove_config_without_the_flag(
+    readers_db: SyncDb, out: Path, given: contract.Contract, config: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _export(readers_db, out, given)
+    monkeypatch.setenv("TROVE_CONFIG", str(config))
+    assert contract.main([str(out)]) == 0
+    (out / "loans.json").unlink()
+    assert contract.main([str(out)]) == 1
+
+
+def test_an_export_without_a_contract_is_said_at_the_start(
+    readers_db: SyncDb, out: Path, given: contract.Contract, caplog: pytest.LogCaptureFixture
+) -> None:
+    for contract_given in ({}, given):
+        caplog.clear()
+        settings = _settings(readers_db, out, contract_given)
+        exporter = exporter_for(readers_db.conn, settings, clock=lambda: NOW_DT)
+        assert exporter is not None
+        exporter.close()
+        said = "export published without a readers' contract" in caplog.text
+        assert said is (not contract_given)
+
+
+EXAMPLE_TOML = Path(__file__).resolve().parents[1] / "trove.example.toml"
+
+
+def test_the_example_config_carries_a_contract_over_its_own_sources() -> None:
+    """The shipped example shows the gate: a contract over sources it exports."""
+    settings = load_settings(EXAMPLE_TOML, "laptop")
+    assert settings.export_contract
+    assert set(settings.export_contract) <= {s.name for s in settings.sources if s.export}
+
+
+def test_the_example_contract_refuses_a_log_record_without_its_start() -> None:
+    """The example's log contract takes Start only as a date object, as a reader
+    that stops on anything else would: the gate refuses what it refuses."""
+    key = "Start"
+    given = load_settings(EXAMPLE_TOML, "laptop").export_contract
+    whole = {"id": "00000000-0000-4000-8000-0000000000e9",
+             "Start": {"start": "2026-10-12", "end": None, "time_zone": None}}
+    assert contract.check(given, "example_log", _answer(items=[whole], count=1)) == []
+
+    problems = contract.check(given, "example_log", _answer(items=[{**whole, key: None}], count=1))
+
+    assert len(problems) == 1 and f"`{key}`" in problems[0], problems
+
+
+# -- the gate and the check ----------------------------------------------------------
+
+
+def test_a_set_without_a_key_the_readers_take_is_not_published(
+    readers_db: SyncDb, out: Path, tmp_path: Path, given: contract.Contract
+) -> None:
+    key = "Stage"
+    assert _export(readers_db, out, given) is True
+    before = _files(out)
+    (tmp_path / "b").mkdir()
+    cut = build_for_readers(tmp_path / "b" / "trove.db", without={"loans": {key}})
+    try:
+        assert _export(cut, out, given, LATER_DT) is False
+
+        assert _files(out) == before  # the readers stay on the last whole set
+        assert list(out.glob(".*")) == []
+        recorded = _meta(cut)
+        assert recorded["export.last_error"].startswith(f"{LATER} contract: loans")
+        assert f"`{key}`" in recorded["export.last_error"]
+        assert "export.last_at" not in recorded
+    finally:
+        cut.close()
+
+
+def test_the_synthetic_export_meets_the_contract(
+    readers_db: SyncDb, out: Path, given: contract.Contract, config: Path
+) -> None:
+    assert _export(readers_db, out, given) is True
+
+    # Every file of the set has rows to check, pages outside databases too: the
+    # contract names the form of their items.
+    assert "pages" in given
+    for path in out.glob("*.json"):
+        answer = json.loads(path.read_text("utf-8"))
+        assert answer["items"], f"{path.name}: the synthetic set has rows"
+        assert contract.check(given, path.stem, answer) == []
+    assert contract.check_dir(given, out) == []
+    assert _check(config, out) == 0
+
+
+def test_an_empty_collection_is_no_failure(given: contract.Contract) -> None:
+    assert contract.check(given, "loans", _answer()) == []
+
+
+def test_a_missing_item_key_is_a_problem(given: contract.Contract) -> None:
+    item = {"id": "x", "Tags": []}  # no `Stage`
+
+    problems = contract.check(given, "loans", _answer(items=[item], count=1))
+
+    assert len(problems) == 1
+    assert "loans" in problems[0] and "`Stage`" in problems[0] and "missing" in problems[0]
+
+
+def test_a_value_of_another_type_is_a_problem(given: contract.Contract) -> None:
+    entry = {"id": "x", "Start": "2026-10-17", "Late days": 1, "Condition": None}
+
+    problems = contract.check(given, "checkins", _answer(items=[entry], count=1))
+
+    assert len(problems) == 1
+    assert "`Start`" in problems[0] and "str" in problems[0]
+
+
+def test_a_bool_is_not_a_number(given: contract.Contract) -> None:
+    entry = {"id": "x", "Start": None, "Late days": True, "Condition": None}
+
+    assert any("`Late days`" in p
+               for p in contract.check(given, "checkins", _answer(items=[entry])))
+
+
+def test_a_missing_wrapper_key_is_a_problem(given: contract.Contract) -> None:
+    answer = _answer()
+    del answer["freshness"]
+
+    problems = contract.check(given, "checkins", answer)
+
+    assert any("`freshness.success_at`" in p for p in problems)
+
+
+def test_a_collection_out_of_the_contract_has_no_problems(given: contract.Contract) -> None:
+    assert contract.check(given, "example_db", {"items": [{"id": 1}]}) == []
+
+
+def test_a_broken_file_is_published_but_the_check_fails(
+    readers_db: SyncDb, out: Path, given: contract.Contract, config: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    readers_db.fail("notices", LATER, "Could not find database", http=404)
+
+    assert _export(readers_db, out, given, LATER_DT) is True  # the set goes out
+
+    assert set(json.loads((out / "notices.json").read_text("utf-8"))) == {
+        "export_generated_at", "broken"
+    }
+    assert _check(config, out) == 1
+    printed = capsys.readouterr().out
+    assert "notices" in printed and "broken" in printed and "Could not find database" in printed
+
+
+@pytest.mark.parametrize("name", ["members", "pages"])  # the first and the last
+def test_the_check_wants_every_contract_file(
+    readers_db: SyncDb, out: Path, given: contract.Contract, config: Path,
+    capsys: pytest.CaptureFixture[str], name: str,
+) -> None:
+    _export(readers_db, out, given)
+    (out / f"{name}.json").unlink()
+
+    assert _check(config, out) == 1
+    assert f"{name}.json" in capsys.readouterr().out
+
+
+def test_the_check_wants_one_stamp(
+    readers_db: SyncDb, out: Path, given: contract.Contract
+) -> None:
+    _export(readers_db, out, given)
+    loans = json.loads((out / "loans.json").read_text("utf-8"))
+    loans["export_generated_at"] = LATER
+    (out / "loans.json").write_text(json.dumps(loans), "utf-8")
+
+    assert any("export_generated_at" in p for p in contract.check_dir(given, out))
+
+
+def test_the_check_names_a_file_that_is_no_json(
+    readers_db: SyncDb, out: Path, given: contract.Contract
+) -> None:
+    _export(readers_db, out, given)
+    (out / "branches.json").write_text("{cut", "utf-8")
+
+    assert any("branches.json" in p for p in contract.check_dir(given, out))
+
+
+def test_the_check_of_a_missing_folder_fails(
+    tmp_path: Path, config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _check(config, tmp_path / "nowhere") == 1
+    assert "nowhere" in capsys.readouterr().out
+
+
+def test_the_check_is_installed_as_a_command(
+    readers_db: SyncDb, out: Path, given: contract.Contract, config: Path
+) -> None:
+    script = Path(sys.executable).parent / "trove-export-check"
+    assert script.is_file(), "the trove-export-check entry point is not installed"
+    _export(readers_db, out, given)
+    run = [str(script), "--config", str(config), str(out)]
+
+    good = subprocess.run(run, capture_output=True, text=True, check=False)
+    (out / "loans.json").unlink()
+    bad = subprocess.run(run, capture_output=True, text=True, check=False)
+
+    assert (good.returncode, good.stdout) == (0, "")
+    assert bad.returncode == 1 and "loans.json" in bad.stdout
+
+
+def test_a_breach_past_the_first_item_is_found(given: contract.Contract) -> None:
+    good = {"id": "a", "Disused": False, "Seats": None}
+    bad = {"id": "b", "Disused": "no", "Seats": 4}
+
+    problems = contract.check(given, "branches", _answer(items=[good, good, bad], count=3))
+
+    assert problems == ["branches: item `Disused` is str, not bool in 1 of 3 (first b)"]
+
+
+def test_a_contract_collection_left_out_of_the_set_is_not_published(
+    readers_db: SyncDb, out: Path, given: contract.Contract
+) -> None:
+    """A source turned `export = false` or renamed would drop its file silently: the
+    readers would lose it, and the old file would go as one no longer exported."""
+    assert _export(readers_db, out, given) is True
+    before = _files(out)
+    settings = _settings(readers_db, out, given)
+    settings = dataclasses.replace(settings, sources=tuple(
+        dataclasses.replace(s, export=False) if s.name == "checkins" else s
+        for s in settings.sources
+    ))
+    exporter = Exporter(readers_db.conn, settings, clock=lambda: LATER_DT)
+    try:
+        assert exporter.export() is False
+    finally:
+        exporter.close()
+
+    assert _files(out) == before
+    error = _meta(readers_db)["export.last_error"]
+    assert error.startswith(f"{LATER} contract: ") and "checkins" in error
+
+
+def test_an_export_of_an_earlier_version_without_a_manifest_is_written_over(
+    readers_db: SyncDb, out: Path, given: contract.Contract
+) -> None:
+    """An installation upgraded from a version that kept no manifest: its files
+    carry `export_generated_at`, they are the export's, and the set goes out."""
+    assert _export(readers_db, out, given) is True
+    (out / export.MANIFEST).unlink()
+    names = sorted(_files(out))
+
+    assert _export(readers_db, out, given, LATER_DT) is True
+
+    for name in names:
+        assert json.loads((out / name).read_text("utf-8"))["export_generated_at"] == LATER
+    head, *listed = (out / export.MANIFEST).read_text("utf-8").splitlines()
+    assert head == "# trove export manifest v1" and listed == names
+    assert _meta(readers_db)["export.last_error"] == ""
+
+
+def test_someone_elses_file_of_a_contract_collection_is_named_in_the_error(
+    readers_db: SyncDb, out: Path, given: contract.Contract
+) -> None:
+    (out / "loans.json").write_text('{"mine": true}')
+
+    assert _export(readers_db, out, given) is False
+
+    assert (out / "loans.json").read_text() == '{"mine": true}'
+    error = _meta(readers_db)["export.last_error"]
+    assert "loans.json in the export folder is not the export's" in error

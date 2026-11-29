@@ -1,0 +1,346 @@
+"""A relation read by the title of what it points at, and a path through relations.
+
+The database keeps a relation as page ids, one collection per table of pages; the
+join is made here, in memory, over the collections the sync already holds, and the
+schema stays as the sync wrote it.
+
+- `{"Author": "Ada Corran"}` on a relation compares with the title of the related
+  page as well as with its id, with every operator `query` has.
+- `Manuscript.Author` on a review is the author of the reviewed manuscript,
+  `Manuscript.Author.Imprint` that author's imprint: field names joined by dots, every
+  name but the last a relation. A path reaches a set of values (a manuscript has
+  several authors), so it is read like a field
+  that holds a list. A real field of that name beats a path.
+
+A path works in `where` and in `group_by`; a date at the end of one can be cut by a
+`bucket` there, and is not selectable in `where`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
+
+from trove.config import Collection
+from trove.domain import Calendar, Reached, Reading, date_of, outside_entry
+from trove.errors import BadCondition, CollectionUnavailable
+from trove.flatten import CAP
+from trove.query import condition_fields, run_query
+
+if TYPE_CHECKING:
+    from trove.catalog import Answer
+
+
+@dataclass(frozen=True)
+class Step:
+    """One relation of a path: field `field` of collection `source`, into `target`."""
+
+    source: str
+    field: str
+    target: str
+
+
+@dataclass(frozen=True)
+class Path:
+    text: str
+    steps: tuple[Step, ...]
+    # The collection the last name belongs to, and that name.
+    collection: str
+    last: str
+
+
+@dataclass(frozen=True)
+class Notes:
+    """What an answer must say about the collections beyond the first step of a path, in
+    the words it uses for the first one: a relation cut by the sync (`truncated`, the
+    path up to and including it), ids older than the window (`outside_window`, same
+    keys) and what a schema change took from a collection on the way (`degraded`)."""
+
+    truncated: list[str] = field(default_factory=list)
+    outside: dict[str, dict[str, Any] | None] = field(default_factory=dict)
+    degraded: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Narrowed:
+    items: list[dict[str, Any]]
+    # The collections other than the queried one that the answer was made from.
+    read: list[str] = field(default_factory=list)
+    notes: Notes = field(default_factory=Notes)
+
+
+@dataclass(frozen=True)
+class Grouped:
+    """What to group: items carrying the value of each path, and the collection
+    description that knows the paths are lists (and which of them are dates)."""
+
+    items: list[dict[str, Any]]
+    collection: Collection
+    read: list[str] = field(default_factory=list)
+    notes: Notes = field(default_factory=Notes)
+
+
+def annotate(block: dict[str, Any], *notes: Notes) -> None:
+    """Put the notes into a collection block (`describe.about`) beside what it says of the
+    queried collection's own fields."""
+    cut = [name for each in notes for name in each.truncated]
+    if cut:
+        truncated = block.get("truncated") or {"fields": [], "limit": CAP}
+        block["truncated"] = {**truncated, "fields": list(dict.fromkeys([*truncated["fields"], *cut]))}
+    outside = {name: entry for each in notes for name, entry in each.outside.items()}
+    if outside:
+        block["outside_window"] = {**(block.get("outside_window") or {}), **outside}
+    lines = [line for each in notes for line in each.degraded]
+    if lines:
+        block["degraded"] = list(dict.fromkeys([*block["degraded"], *lines]))
+
+
+def parse_path(answer: Answer, name: str, text: str) -> Path | None:
+    """The path `text` stands for in collection `name`, or None when it is a field
+    (a name with a dot in it is a field when the schema has it) or has no dot.
+
+    BadCondition for one that cannot be followed: a name the collection lacks, a name
+    in the middle that is not a relation, an empty name. A collection on the way that
+    the sync cannot read is `CollectionUnavailable`, raised by the read.
+    """
+    if "." not in text or answer.has_field(name, text):
+        return None
+    parts = text.split(".")
+    if not all(parts):
+        raise BadCondition(text, "a path is field names joined by dots, none of them empty")
+    steps: list[Step] = []
+    here = name
+    for part in parts[:-1]:
+        problem = answer.field_problem(here, part)
+        if problem:
+            raise BadCondition(text, f"{part} in {here}: {problem}")
+        target = answer.collection(here).relations.get(part)
+        if target is None:
+            raise BadCondition(
+                text, f"{part} is not a relation of {here}, so the path cannot go on through it"
+            )
+        steps.append(Step(here, part, target))
+        here = target
+    problem = answer.field_problem(here, parts[-1])
+    if problem:
+        raise BadCondition(text, f"{parts[-1]} in {here}: {problem}")
+    return Path(text, tuple(steps), here, parts[-1])
+
+
+def cut_fields(answer: Answer, name: str, fields: list[str]) -> list[str]:
+    """The fields of `name` whose being cut can change what a condition on `fields`
+    selects: a path stands on the first relation it follows."""
+    out: list[str] = []
+    for each in fields:
+        path = answer.path(name, each)
+        first = path.steps[0].field if path and path.steps else each
+        if first not in out:
+            out.append(first)
+    return out
+
+
+def narrow(
+    answer: Answer,
+    name: str,
+    items: list[dict[str, Any]],
+    where: dict[str, Any],
+    calendar: Calendar | None = None,
+) -> Narrowed:
+    """The items satisfying `where`, as they are, with relations and paths read as
+    described above.
+
+    The condition is run over copies that carry what the join found, so the items
+    that come back are the pages themselves: a relation still holds its ids.
+    """
+    spec = answer.collection(name)
+    if not where:
+        return Narrowed(items)
+    fields = condition_fields(where)
+    paths = {text: path for text in fields if (path := answer.path(name, text)) is not None}
+    names = [each for each in fields if each in spec.relations]
+    for path in paths.values():
+        if path.last in answer.collection(path.collection).date_fields:
+            raise BadCondition(
+                path.text,
+                f"{path.last} at the end of the path is a date; a date reached through "
+                "a path is grouped with group_by and a bucket, and cannot be selected "
+                "in where",
+            )
+    if not paths and not names:
+        return Narrowed(run_query(items, where=where, collection=spec, calendar=calendar).items)
+
+    index = _Index(answer)
+    copies = []
+    for item in items:
+        copy = dict(item)
+        for each in names:
+            target = spec.relations[each]
+            ids = _ids(item.get(each))
+            copy[each] = Reading([*ids, *index.titles_of(target, ids)], item.get(each))
+        for text, path in paths.items():
+            copy[text] = _as_condition_reads(*index.reach(path, item))
+        copies.append(copy)
+    view = replace(spec, joined=(*spec.joined, *paths))
+    kept = {c["id"] for c in run_query(copies, where=where, collection=view, calendar=calendar).items}
+    return Narrowed([item for item in items if item["id"] in kept], index.read, index.notes())
+
+
+def group_view(
+    answer: Answer, name: str, items: list[dict[str, Any]], fields: list[str]
+) -> Grouped:
+    """`items` ready to be grouped by `fields`: each path among them carries the list
+    of values it reaches, under its own text."""
+    spec = answer.collection(name)
+    paths = {text: path for text in fields if (path := answer.path(name, text)) is not None}
+    if not paths:
+        return Grouped(items, spec)
+    index = _Index(answer)
+    dates = {
+        text: "" for text, path in paths.items()
+        if path.last in answer.collection(path.collection).date_fields
+    }
+    view = replace(
+        spec, joined=(*spec.joined, *paths), date_fields={**spec.date_fields, **dates}
+    )
+    copies = [
+        {**item, **{text: _as_group(*index.reach(path, item)) for text, path in paths.items()}}
+        for item in items
+    ]
+    return Grouped(copies, view, index.read, index.notes())
+
+
+class _Index:
+    """The pages and titles of the collections one call reads, each built once."""
+
+    def __init__(self, answer: Answer) -> None:
+        self._answer = answer
+        self._pages: dict[str, dict[str, dict[str, Any]]] = {}
+        self._titles: dict[str, dict[str, str]] = {}
+        # path -> for each step, the pages it reached from every item, by id.
+        self._trails: dict[Path, list[dict[str, dict[str, Any]]]] = {}
+        self.read: list[str] = []
+
+    def pages(self, name: str) -> dict[str, dict[str, Any]]:
+        if name not in self._pages:
+            self._pages[name] = {item["id"]: item for item in self._answer.load(name).items}
+            self._note(name)
+        return self._pages[name]
+
+    def titles(self, name: str) -> dict[str, str]:
+        if name not in self._titles:
+            title = self._answer.collection(name).title_field
+            self._titles[name] = {
+                page_id: page[title] for page_id, page in self.pages(name).items()
+                if isinstance(page.get(title), str)
+            }
+        return self._titles[name]
+
+    def titles_of(self, target: str, ids: list[str]) -> list[str]:
+        known = self.titles(target)
+        return list(dict.fromkeys(known[each] for each in ids if each in known))
+
+    def reach(self, path: Path, item: dict[str, Any]) -> tuple[list[Any], list[str]]:
+        """What the path reaches from `item`, each value once in the order met, and the
+        ids of the pages on the way the database does not hold (lost links)."""
+        trail = self._trails.setdefault(path, [{} for _ in path.steps])
+        pages = [item]
+        lost: dict[str, None] = {}
+        for depth, step in enumerate(path.steps):
+            by_id = self.pages(step.target)
+            reached: dict[str, dict[str, Any]] = {}
+            for page in pages:
+                for page_id in _ids(page.get(step.field)):
+                    if page_id in by_id:
+                        reached[page_id] = by_id[page_id]
+                    else:
+                        lost[page_id] = None
+            pages = list(reached.values())
+            trail[depth].update(reached)
+        values: list[Any] = []
+        for page in pages:
+            for value in self._values(path, page, lost):
+                if value not in values:
+                    values.append(value)
+        return values, list(lost)
+
+    def _values(self, path: Path, page: dict[str, Any], lost: dict[str, None]) -> list[Any]:
+        spec = self._answer.collection(path.collection)
+        if path.last in spec.relations:
+            target = spec.relations[path.last]
+            ids = _ids(page.get(path.last))
+            held = self.pages(target)
+            lost.update((each, None) for each in ids if each not in held)
+            return self.titles_of(target, ids)
+        if path.last in spec.date_fields:
+            stored = date_of(page, path.last, spec)
+            return [] if stored is None else [stored]
+        return [value for value in _flat(page.get(path.last)) if value not in ("", None)]
+
+    def notes(self) -> Notes:
+        """What the pages reached beyond the first step say of the answer: for each step
+        (depth 1 is the pages the first relation reached), the field read there cut on
+        any of them, ids it holds beyond a window, and the collection's degradations."""
+        notes = Notes()
+        for path, trail in self._trails.items():
+            parts = path.text.split(".")
+            for depth, reached in enumerate(trail, start=1):
+                collection = path.steps[depth - 1].target
+                name = parts[depth]
+                prefix = ".".join(parts[: depth + 1])
+                incomplete = self._answer.load(collection).incomplete
+                cut = any(name in incomplete.get(page_id, ()) for page_id in reached)
+                if cut and prefix not in notes.truncated:
+                    notes.truncated.append(prefix)
+                target = self._answer.collection(collection).relations.get(name)
+                if target is not None and self._answer.coverage(target) == "window":
+                    notes.outside[prefix] = self._outside(target, name, reached)
+                notes.degraded.extend(
+                    line for line in (
+                        f"{collection}: {each}" for each in self._answer.degraded(collection)
+                    ) if line not in notes.degraded
+                )
+        return notes
+
+    def _outside(
+        self, target: str, name: str, reached: dict[str, dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        try:
+            held = self._answer.load(target).items
+        except CollectionUnavailable:
+            return None
+        ids = {item["id"] for item in held}
+        found = {
+            leaf: None for page in reached.values()
+            for leaf in _ids(page.get(name)) if leaf not in ids
+        }
+        return outside_entry(list(found))
+
+    def _note(self, name: str) -> None:
+        if name not in self.read:
+            self.read.append(name)
+
+
+def _as_condition_reads(values: list[Any], lost: list[str]) -> Reached:
+    """A path's value in `where`: a lost link stays as the id it held, so the item is not
+    empty and is nothing it names — as a lone relation whose page is missing reads."""
+    return Reached([*values, *lost], lost=bool(lost))
+
+
+def _as_group(values: list[Any], lost: list[str]) -> Reached:
+    """A path's value in `group_by`: what it reached; a lost link is `unresolved`."""
+    return Reached(values, lost=bool(lost))
+
+
+def _ids(value: Any) -> list[str]:
+    """A relation value of any nesting depth as the ids it holds."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [leaf for element in value for leaf in _ids(element)]
+    return []
+
+
+def _flat(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return [leaf for element in value for leaf in _flat(element)]
+    return [value]

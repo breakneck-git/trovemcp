@@ -1,0 +1,185 @@
+"""A collection's schema as the MCP side reads it: property id <-> name and type.
+
+The sync keeps the data source object from the API in `data_sources.schema_json`;
+pages are keyed by property id, answers by name. The id is what
+stays when a column is renamed, so every role in trove.toml is an id and is
+turned into a name here.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from trove.config import Collection
+from trove.settings import Source
+
+
+@dataclass(frozen=True)
+class _Property:
+    pid: str
+    name: str
+    kind: str
+
+
+class SchemaMap:
+    def __init__(self, properties: list[_Property], previous: list[_Property]) -> None:
+        self._by_id = {p.pid: p for p in properties}
+        self._by_name = {p.name: p for p in properties}
+        # The journal of former names, oldest first: it only feeds hints.
+        self._previous = {p.name: p for p in previous}
+        titles = [p.name for p in properties if p.kind == "title"]
+        if len(titles) != 1:
+            raise ValueError(f"the schema has {len(titles)} title properties, not one")
+        self._title = titles[0]
+
+    @classmethod
+    def from_json(cls, schema_json: str, prev_json: str | None) -> SchemaMap:
+        """ValueError for a schema that cannot be read: the collection is then
+        unavailable, the others are not."""
+        previous: list[_Property] = []
+        if prev_json:
+            try:
+                previous = _properties(prev_json)
+            except ValueError:
+                # Only a hint is lost; the current schema is what the answer is made of.
+                pass
+        return cls(_properties(schema_json), previous)
+
+    def name_of(self, pid: str) -> str | None:
+        prop = self._by_id.get(pid)
+        return prop.name if prop else None
+
+    def id_of(self, name: str) -> str | None:
+        prop = self._by_name.get(name)
+        return prop.pid if prop else None
+
+    def type_of(self, pid: str) -> str | None:
+        prop = self._by_id.get(pid)
+        return prop.kind if prop else None
+
+    def renamed(self, old_name: str) -> str | None:
+        """The current name of the property that was once called `old_name` (same
+        id); None if it is gone or was not renamed, or there is no such hint."""
+        prop = self._previous.get(old_name)
+        current = self._by_id.get(prop.pid) if prop else None
+        return current.name if current and current.name != old_name else None
+
+    def former_name(self, pid: str) -> str | None:
+        """The last name the property gave up, as the journal keeps it."""
+        names = [prop.name for prop in self._previous.values() if prop.pid == pid]
+        return names[-1] if names else None
+
+    def title_name(self) -> str:
+        """The name of the property of type `title`; every data source has one."""
+        return self._title
+
+    def names(self) -> dict[str, str]:
+        return {pid: prop.name for pid, prop in self._by_id.items()}
+
+
+def _properties(text: str) -> list[_Property]:
+    try:
+        schema: Any = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"schema_json is not JSON: {exc}") from None
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict):
+        raise ValueError("schema_json has no properties table")  # noqa: TRY004
+    out = []
+    for name, prop in props.items():
+        if not isinstance(prop, dict):
+            raise ValueError(f"schema property {name!r} is not an object")  # noqa: TRY004
+        pid, kind = prop.get("id"), prop.get("type")
+        if not isinstance(pid, str) or not isinstance(kind, str):
+            raise ValueError(f"schema property {name!r} has no id or no type")  # noqa: TRY004
+        # The key is the name; the object's own `name` says the same when present.
+        out.append(_Property(pid=pid, name=prop.get("name", name), kind=kind))
+    return out
+
+
+# Keys a flat item takes from the page itself, not from a property: a role in
+# trove.toml may name one of them (`created_time` as a date field).
+PAGE_KEYS = frozenset({"id", "url", "created_time", "last_edited_time", "archived", "version"})
+
+# What each role of trove.toml can stand on: the types of the schema it reads.
+_ARCHIVE = frozenset({"checkbox", "formula"})
+_ROLLUP = frozenset({"rollup"})
+_STATUS = frozenset({"status", "select"})
+_DATES = frozenset({"date", "created_time", "last_edited_time"})
+_RELATIONS = frozenset({"relation", "rollup"})
+
+_GONE = "field deleted"
+_RETYPED = "type changed"
+# What a full pass leaves in full_error when the window field cannot cut; the
+# server reads them back to keep the window line while the window stands still.
+WINDOW_FIELD = "window field"
+WINDOW_FIELD_GONE = f"{WINDOW_FIELD} deleted"
+WINDOW_FIELD_RETYPED = f"{WINDOW_FIELD}: {_RETYPED}"
+WINDOW_LINE = "window:"
+
+
+def window_line(sm: SchemaMap, pid: str, *, gone: bool) -> str:
+    """The `degraded` line for a window field that cannot cut."""
+    if not gone:
+        return f"{WINDOW_LINE} {_RETYPED}"
+    name = sm.name_of(pid) or sm.former_name(pid) or pid
+    return f"{WINDOW_LINE} field {name} deleted"
+
+
+def resolve(source: Source, sm: SchemaMap) -> tuple[Collection, list[str]]:
+    """The collection's roles turned from property ids into names.
+
+    A role on an id the schema lacks, or on one of a type the role cannot read,
+    is switched off, and its line goes in the list: the answer says what it
+    does not do instead of failing. The window is a role too.
+    """
+    lines: list[str] = []
+
+    def named(pid: str | None, label: str, types: frozenset[str], tail: str) -> str | None:
+        if pid is None:
+            return None
+        if pid in PAGE_KEYS:
+            return pid
+        kind = sm.type_of(pid)
+        if kind is None:
+            lines.append(f"{label}: {_GONE} ({tail})")
+        elif kind not in types:
+            lines.append(f"{label}: {_RETYPED} ({tail})")
+        else:
+            return sm.name_of(pid)
+        return None
+
+    archived = tuple(
+        n for p in source.archived_fields
+        if (n := named(p, "archive", _ARCHIVE, "archive is not filtered")) is not None
+    )
+    rollup = named(source.archived_rollup, "archive", _ROLLUP, "archive is not filtered")
+    status = named(source.status_field, "status", _STATUS, "status is not counted")
+    dates = {
+        n: kind for p, kind in source.date_fields.items()
+        if (n := named(p, "dates", _DATES, "the field is not read as a date")) is not None
+    }
+    relations = {
+        n: target for p, target in source.relations.items()
+        if (n := named(p, "relations", _RELATIONS, "the relation is not followed")) is not None
+    }
+    if source.coverage == "window" and source.window_field is not None:
+        kind = sm.type_of(source.window_field)
+        if kind != "date":
+            lines.append(window_line(sm, source.window_field, gone=kind is None))
+
+    collection = Collection(
+        name=source.name,
+        title_field=sm.title_name(),
+        coverage=source.coverage,
+        status_field=status,
+        closed_status=source.closed_status,
+        archived_rollup=rollup,
+        archived_fields=archived,
+        date_fields=dates,
+        relations=relations,
+    )
+    # Several fields of one role can give the same line: say it once.
+    return collection, list(dict.fromkeys(lines))

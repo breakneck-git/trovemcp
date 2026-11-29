@@ -1,0 +1,543 @@
+"""The Trove export: after a whole full pass the sync writes one file per
+collection into `export_dir`, the answer of MCP `query` with no limit, published whole
+or not at all.
+
+Over the synthetic database of `db_fixtures.build`; the export directory is a fresh
+one per test. Every id and value here is invented.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import errno
+import json
+import os
+import shutil
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from db_fixtures import SyncDb, build_for_readers, ds_id, settings_for
+
+from trove import db
+from trove.catalog import Catalog
+from trove.config import Scenarios
+from trove.errors import DatabaseBusy
+from trove.server import Tools
+from trove.settings import Settings, Source
+from trove.sync import export
+from trove.sync.export import Exporter, exporter_for
+
+NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
+FIRST = "2026-10-18T08:00:00.000Z"
+LATER = "2026-10-18T08:05:00.000Z"
+LATER_DT = datetime(2026, 10, 18, 8, 5, tzinfo=UTC)
+# Every collection synced, the pages outside databases too: the export covers
+# what the sync syncs (`sources.known`).
+EXPORTED = ["loans", "members", "notices", "branches", "checkins", "pages"]
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = NOW_DT
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@pytest.fixture
+def sync_db(tmp_path: Path) -> Iterator[SyncDb]:
+    """The synthetic database given the properties the export's readers read: the
+    export of the plain one breaks the readers' contract, and its gate publishes nothing."""
+    folder = tmp_path / "sync"
+    folder.mkdir()
+    sync = build_for_readers(folder / "trove.db")
+    yield sync
+    sync.close()
+
+
+@pytest.fixture
+def out(tmp_path: Path) -> Path:
+    folder = tmp_path / "export"
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def settings(sync_db: SyncDb, out: Path) -> Settings:
+    plain = settings_for(sync_db.path)
+    return dataclasses.replace(plain, host=dataclasses.replace(plain.host, export_dir=out))
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def ex(sync_db: SyncDb, settings: Settings, clock: Clock) -> Iterator[Exporter]:
+    exporter = exporter_for(sync_db.conn, settings, clock=clock)
+    assert exporter is not None
+    yield exporter
+    exporter.close()
+
+
+def meta(sync_db: SyncDb) -> dict[str, str]:
+    return dict(sync_db.conn.execute("SELECT key, value FROM sync_meta").fetchall())
+
+
+def files(out: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in out.glob("*.json")}
+
+
+def test_export_file_is_the_query_answer(ex: Exporter, settings: Settings, out: Path) -> None:
+    assert ex.export() is True
+
+    cat = Catalog(settings, now=lambda: NOW_DT)
+    tools = Tools(cat, Scenarios())
+    for name in EXPORTED:
+        got = json.loads((out / f"{name}.json").read_text("utf-8"))
+        got.pop("export_generated_at")
+        assert got == tools.query(name, limit=None, state="any")
+    cat.close()
+    assert sorted(files(out)) == sorted(f"{name}.json" for name in EXPORTED)
+
+
+def test_every_kind_of_value_goes_out_as_the_readers_take_it(ex: Exporter, out: Path) -> None:
+    """A reader takes the values from the set, not from Notion: a date, a text, a
+    multi-select, a number, a checkbox and a url, each in the form MCP gives."""
+    assert ex.export() is True
+
+    (notice,) = json.loads((out / "notices.json").read_text("utf-8"))["items"]
+    assert notice["Posted"]["start"] == "2026-10-12"
+    assert notice["Body"] == "Closed on Mondays"
+    assert notice["Audience"] == ["members"]
+    (entry,) = json.loads((out / "checkins.json").read_text("utf-8"))["items"]
+    assert entry["Late days"] == 2
+    assert entry["Damaged"] is False
+    assert entry["Photo"] == "https://example.invalid/drill.jpg"
+    assert entry["Condition"] == "Worn"
+
+
+def test_pages_marked_not_exported_has_no_file_and_loses_the_old_one(
+    sync_db: SyncDb, ex: Exporter, settings: Settings, out: Path, clock: Clock
+) -> None:
+    """`pages` is turned off as any collection is: an override with export = false."""
+    assert ex.export() is True
+    assert (out / "pages.json").exists()
+    off = Source(name=db.PAGES, data_source_id=db.PAGES, export=False)
+    settings = dataclasses.replace(settings, sources=(*settings.sources, off))
+    exporter = Exporter(sync_db.conn, settings, clock=clock)
+    try:
+        assert exporter.export() is True
+    finally:
+        exporter.close()
+
+    assert sorted(files(out)) == sorted(f"{name}.json" for name in EXPORTED if name != "pages")
+
+
+def test_a_source_not_exported_has_no_file(sync_db: SyncDb, settings: Settings,
+                                           out: Path, clock: Clock) -> None:
+    """`export = false` on a source no reader takes keeps it out of the set."""
+    private = Source(name="private", data_source_id=ds_id(9), export=False)
+    settings = dataclasses.replace(settings, sources=(*settings.sources, private))
+    exporter = Exporter(sync_db.conn, settings, clock=clock)
+    try:
+        assert exporter.export() is True
+    finally:
+        exporter.close()
+
+    assert sorted(files(out)) == sorted(f"{name}.json" for name in EXPORTED)
+
+
+def test_every_file_carries_one_stamp(ex: Exporter, sync_db: SyncDb, out: Path) -> None:
+    ex.export()
+
+    stamps = {json.loads(body)["export_generated_at"] for body in files(out).values()}
+    assert stamps == {FIRST}
+    recorded = meta(sync_db)
+    assert recorded["export.last_at"] == FIRST
+    assert recorded["export.last_error"] == ""
+
+
+def test_files_are_640_and_no_tmp_left(ex: Exporter, out: Path) -> None:
+    ex.export()
+
+    assert {oct(p.stat().st_mode & 0o777) for p in out.glob("*.json")} == {"0o640"}
+    assert list(out.glob(".*")) == []
+
+
+@pytest.mark.parametrize("left", [
+    pytest.param('{"export_generated_at": "2026-10-01T00:00:00.000Z", "it', id="cut"),
+    pytest.param("", id="empty"),
+])
+def test_a_tmp_file_the_export_left_with_0644_does_not_lend_its_mode_to_the_export(
+    ex: Exporter, out: Path, left: str
+) -> None:
+    """A temporary file a killed export left keeps its mode under O_TRUNC: the
+    export makes its own file instead. A cut one begins as every export file does;
+    an empty one is all a crash right after its creation leaves."""
+    stale = out / ".loans.json.tmp"
+    stale.write_text(left)
+    stale.chmod(0o644)
+
+    assert ex.export() is True
+
+    assert oct((out / "loans.json").stat().st_mode & 0o777) == "0o640"
+    assert not stale.exists()
+
+
+@pytest.mark.parametrize("name", [".loans.json.tmp", f".{export.MANIFEST}.tmp"])
+def test_a_tmp_name_taken_by_someone_else_refuses_the_export(
+    ex: Exporter, sync_db: SyncDb, out: Path, name: str
+) -> None:
+    """A file at a tmp name that does not begin as the export's tmps do is someone
+    else's: it is neither removed nor written over, and nothing is published."""
+    theirs = out / name
+    theirs.write_text("theirs")
+
+    assert ex.export() is False
+
+    assert theirs.read_text() == "theirs"
+    assert files(out) == {}
+    assert [p.name for p in out.glob(".*")] == [name]
+    error = meta(sync_db)["export.last_error"]
+    assert name in error and "not the export's" in error
+
+
+def test_a_link_at_a_tmp_name_is_someone_elses(
+    ex: Exporter, sync_db: SyncDb, out: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "elsewhere"
+    target.write_text("")
+    (out / ".members.json.tmp").symlink_to(target)
+
+    assert ex.export() is False
+
+    assert (out / ".members.json.tmp").is_symlink()
+    assert target.read_text() == ""
+    assert ".members.json.tmp" in meta(sync_db)["export.last_error"]
+
+
+def test_the_manifest_begins_with_its_format(ex: Exporter, out: Path) -> None:
+    assert ex.export() is True
+
+    lines = (out / export.MANIFEST).read_text("utf-8").splitlines()
+    assert lines == ["# trove export manifest v1", *sorted(f"{n}.json" for n in EXPORTED)]
+
+
+def test_a_manifest_without_the_format_line_is_someone_elses(
+    ex: Exporter, sync_db: SyncDb, out: Path
+) -> None:
+    """A file named as the manifest that does not begin with its format line is not
+    read for a list of the export's files: nothing it names is removed or written
+    over, it stays as it is, and the export says why."""
+    (out / "members.json").write_text('{"export_generated_at": "x"}')
+    (out / "foo.json").write_text("{}")
+    theirs = "members.json\nfoo.json\n"
+    (out / export.MANIFEST).write_text(theirs)
+
+    assert ex.export() is False
+
+    assert (out / export.MANIFEST).read_text() == theirs
+    assert (out / "members.json").read_text() == '{"export_generated_at": "x"}'
+    assert (out / "foo.json").read_text() == "{}"
+    assert sorted(files(out)) == ["foo.json", "members.json"]
+    assert list(out.glob(".*")) == []
+    error = meta(sync_db)["export.last_error"]
+    assert export.MANIFEST in error and "not the export's" in error
+
+
+def test_a_link_at_the_manifest_is_someone_elses(
+    ex: Exporter, sync_db: SyncDb, out: Path, tmp_path: Path
+) -> None:
+    """Even one to a file that begins as the manifest does."""
+    target = tmp_path / "elsewhere"
+    target.write_text("# trove export manifest v1\nmembers.json\n")
+    (out / export.MANIFEST).symlink_to(target)
+
+    assert ex.export() is False
+
+    assert (out / export.MANIFEST).is_symlink()
+    assert target.read_text() == "# trove export manifest v1\nmembers.json\n"
+    assert files(out) == {}
+    assert export.MANIFEST in meta(sync_db)["export.last_error"]
+
+
+def test_a_gone_collection_is_published_broken(
+    ex: Exporter, sync_db: SyncDb, out: Path, clock: Clock
+) -> None:
+    ex.export()
+    sync_db.fail("notices", LATER, "Could not find database", http=404)  # its rows are held
+    clock.now = LATER_DT
+
+    assert ex.export() is True
+
+    notes = json.loads((out / "notices.json").read_text("utf-8"))
+    assert set(notes) == {"export_generated_at", "broken"}
+    assert "Could not find database" in notes["broken"]
+    assert {json.loads(body)["export_generated_at"] for body in files(out).values()} == {LATER}
+    assert json.loads((out / "loans.json").read_text("utf-8"))["items"]  # the rest hold data
+    assert list(out.glob(".*")) == []
+    recorded = meta(sync_db)
+    assert recorded["export.last_at"] == LATER
+    assert recorded["export.last_error"].startswith(f"{LATER} notices: ")
+
+
+def test_a_database_refusal_publishes_nothing(
+    ex: Exporter, sync_db: SyncDb, out: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ex.export()
+    before = files(out)
+    real = Tools.query
+
+    def busy_on_notes(self: Tools, collection: str, **kwargs: Any) -> dict[str, Any]:
+        if collection == "notices":
+            raise DatabaseBusy(sync_db.path, "SQLITE_BUSY")
+        return real(self, collection, **kwargs)
+
+    monkeypatch.setattr(Tools, "query", busy_on_notes)
+    clock.now = LATER_DT
+
+    assert ex.export() is False
+
+    assert files(out) == before
+    assert list(out.glob(".*")) == []
+    recorded = meta(sync_db)
+    assert recorded["export.last_error"].startswith(f"{LATER} notices: ")
+    assert recorded["export.last_at"] == FIRST
+
+
+def test_a_failing_collection_with_data_is_exported_with_its_error(
+    ex: Exporter, sync_db: SyncDb, out: Path
+) -> None:
+    sync_db.fail("notices", LATER, "HTTP 500")  # no http=: the rows are still served
+
+    assert ex.export() is True
+
+    notes = json.loads((out / "notices.json").read_text("utf-8"))
+    # The freshness of an answer names the collection beside its error (catalog._errors).
+    assert notes["collection_freshness"]["attempt_error"] == "notices: HTTP 500"
+
+
+def test_write_failure_records_error_and_sync_goes_on(
+    ex: Exporter, sync_db: SyncDb, out: Path
+) -> None:
+    shutil.rmtree(out)  # the directory is gone
+
+    assert ex.export() is False  # and nothing is raised
+
+    recorded = meta(sync_db)
+    assert recorded["export.last_error"].startswith(f"{FIRST} ")
+    assert str(out) in recorded["export.last_error"]  # the OSError names the path
+    assert "export.last_at" not in recorded  # nothing was ever published
+
+
+def _short_writes(monkeypatch: pytest.MonkeyPatch, *, then_full_disk: bool) -> None:
+    """write(2) takes half of what it is given, as it may on a full disk; with
+    `then_full_disk` the next call on that file fails as a full disk does."""
+    real = os.write
+    written: set[int] = set()
+
+    def short(fd: int, data: bytes) -> int:
+        file = os.fstat(fd).st_ino  # an fd number is reused by the next file
+        if then_full_disk and file in written:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        written.add(file)
+        return real(fd, bytes(data[: max(1, len(data) // 2)]))
+
+    monkeypatch.setattr(export.os, "write", short)
+
+
+def test_a_short_write_on_a_full_disk_publishes_nothing(
+    ex: Exporter, sync_db: SyncDb, out: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ex.export()
+    before = files(out)
+    clock.now = LATER_DT
+    _short_writes(monkeypatch, then_full_disk=True)
+
+    assert ex.export() is False
+
+    assert files(out) == before
+    assert list(out.glob(".*")) == []
+    recorded = meta(sync_db)
+    assert recorded["export.last_error"].startswith(f"{LATER} ")
+    assert recorded["export.last_at"] == FIRST
+
+
+def test_short_writes_still_write_the_whole_file(
+    ex: Exporter, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _short_writes(monkeypatch, then_full_disk=False)
+
+    assert ex.export() is True
+
+    for body in files(out).values():
+        assert json.loads(body)["export_generated_at"] == FIRST
+
+
+def test_a_file_the_export_did_not_write_is_left_alone(ex: Exporter, out: Path) -> None:
+    """The folder may hold other files: only what the export itself published
+    before is ever removed."""
+    (out / "foo.json").write_text("{}")
+    (out / "keep.txt").write_text("x")
+
+    assert ex.export() is True
+    assert ex.export() is True
+
+    assert (out / "foo.json").read_text() == "{}"
+    assert (out / "keep.txt").exists()
+
+
+def test_a_file_of_the_same_name_the_export_did_not_write_survives(
+    ex: Exporter, sync_db: SyncDb, out: Path
+) -> None:
+    """A file named like a collection's, not in the manifest, is someone else's:
+    that collection is not published over it, the rest are, and the journal says why."""
+    (out / "loans.json").write_text('{"mine": true}')
+
+    assert ex.export() is True
+
+    assert (out / "loans.json").read_text() == '{"mine": true}'
+    assert json.loads((out / "members.json").read_text("utf-8"))["items"]
+    assert "loans.json" not in (out / export.MANIFEST).read_text("utf-8").split()
+    assert list(out.glob(".*")) == []
+    error = meta(sync_db)["export.last_error"]
+    assert "loans" in error and "not the export's" in error
+
+
+@pytest.mark.parametrize("given", [
+    pytest.param("[" * 200_000, id="deep-nesting"),
+    pytest.param('{"other": 1, "export_generated_at": "x"}', id="stamp-not-first"),
+    pytest.param('[{"export_generated_at": "x"}]', id="not-an-object"),
+    pytest.param('{"generated": "x"}', id="no-stamp-key"),
+])
+def test_a_file_without_a_manifest_that_is_not_an_export_is_someone_elses(
+    ex: Exporter, sync_db: SyncDb, out: Path, given: str
+) -> None:
+    (out / "members.json").write_text(given)
+
+    assert ex.export() is True
+
+    assert (out / "members.json").read_text() == given
+    assert "members.json" not in (out / export.MANIFEST).read_text("utf-8").split()
+
+
+def test_a_big_file_without_a_manifest_is_judged_by_its_head(
+    ex: Exporter, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An export file of an earlier version is known by how it begins: the export
+    reads its first bytes, not the whole of a file that may be anyone's."""
+    with (out / "members.json").open("wb") as file:
+        file.write(b'{"export_generated_at": "2026-10-01T00:00:00.000Z", "items": [')
+        file.truncate(256 * 1024 * 1024)  # sparse: big on paper, nothing on disk
+    real = os.read
+    taken: list[int] = []
+
+    def counted(fd: int, n: int) -> bytes:
+        data = real(fd, n)
+        taken.append(len(data))
+        return data
+
+    monkeypatch.setattr(export.os, "read", counted)
+
+    assert ex.export() is True
+
+    assert sum(taken) <= 64
+    assert json.loads((out / "members.json").read_text("utf-8"))["export_generated_at"] == FIRST
+
+
+def test_a_link_to_an_export_file_is_someone_elses(
+    ex: Exporter, out: Path, tmp_path: Path
+) -> None:
+    """A symlink is never taken for the export's, whatever it points at."""
+    target = tmp_path / "elsewhere.json"
+    target.write_text('{"export_generated_at": "x"}')
+    (out / "members.json").symlink_to(target)
+
+    assert ex.export() is True
+
+    assert (out / "members.json").is_symlink()
+    assert target.read_text() == '{"export_generated_at": "x"}'
+
+
+def test_a_crash_before_the_manifest_leaves_the_published_files_the_exports(
+    sync_db: SyncDb, ex: Exporter, settings: Settings, out: Path, clock: Clock,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sync dies after the files are renamed and before the manifest names
+    them: they are still the export's, and one no longer exported goes."""
+    real = os.replace
+    renamed: list[str] = []
+
+    def dies_at_the_last_manifest(src: Any, dst: Any) -> None:
+        if Path(dst).name == export.MANIFEST and renamed:
+            raise OSError("killed")
+        real(src, dst)
+        if Path(dst).suffix == ".json":
+            renamed.append(Path(dst).name)
+
+    monkeypatch.setattr(export.os, "replace", dies_at_the_last_manifest)
+    assert ex.export() is False
+    assert (out / "loans.json").exists()
+    monkeypatch.setattr(export.os, "replace", real)
+    off = Source(name="loans", data_source_id=ds_id(1), export=False)
+    without = dataclasses.replace(
+        settings, sources=tuple(s for s in settings.sources if s.name != "loans") + (off,)
+    )
+    clock.now = LATER_DT
+    exporter = Exporter(sync_db.conn, without, clock=clock)
+    try:
+        assert exporter.export() is True
+    finally:
+        exporter.close()
+
+    assert not (out / "loans.json").exists()
+    assert json.loads((out / "members.json").read_text("utf-8"))["export_generated_at"] == LATER
+    assert meta(sync_db)["export.last_error"] == ""
+
+
+def test_a_file_the_export_published_before_is_written_over(
+    ex: Exporter, out: Path, clock: Clock
+) -> None:
+    assert ex.export() is True
+    clock.now = LATER_DT
+
+    assert ex.export() is True
+
+    assert json.loads((out / "loans.json").read_text("utf-8"))["export_generated_at"] == LATER
+
+
+def test_a_file_no_longer_exported_is_removed(
+    sync_db: SyncDb, ex: Exporter, settings: Settings, out: Path, clock: Clock
+) -> None:
+    assert ex.export() is True
+    assert (out / "loans.json").exists()
+    off = Source(name="loans", data_source_id=ds_id(1), export=False)
+    without = dataclasses.replace(
+        settings, sources=tuple(s for s in settings.sources if s.name != "loans") + (off,)
+    )
+    exporter = Exporter(sync_db.conn, without, clock=clock)
+    try:
+        assert exporter.export() is True
+    finally:
+        exporter.close()
+
+    assert not (out / "loans.json").exists()
+
+
+def test_no_export_dir_no_exporter(sync_db: SyncDb) -> None:
+    assert exporter_for(sync_db.conn, settings_for(sync_db.path), clock=Clock()) is None
+
+
+def test_close_releases_the_reader(ex: Exporter, sync_db: SyncDb) -> None:
+    ex.export()
+    ex.close()
+    ex.close()  # twice is fine
+
+    db.close_writer(sync_db.conn, sync_db.path)
+
+    assert not sync_db.path.with_name(f"{sync_db.path.name}-wal").exists()

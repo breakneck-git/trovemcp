@@ -1,0 +1,585 @@
+"""The Notion client: 3 requests a second, retries, a request count.
+
+It reads, and it writes a page by PATCH and makes one by POST for the daemon's
+write side. A read is retried on 5xx, a network error and an answer that is
+not JSON; a write never is, for it may have landed: it raises
+WriteUncertain and the caller reads the page to see. 429 is retried for both.
+A request asked for under `priority()` takes the next free slot before any
+request without it. The token goes into one header and nowhere else — not into
+an exception, a repr or a log line.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from http.client import HTTPException
+from typing import Any
+from urllib.parse import quote, urlencode, urlsplit
+
+from trove import db
+from trove.errors import TroveError
+
+_BACKOFF_BASE_S = 0.5
+# The most 429 pauses kept for `retry_after_since`; past it the oldest goes.
+_429_PAUSES_KEPT = 64
+API_URL = "https://api.notion.com/v1"
+# Hosts of this machine, as urlsplit gives them: requests to them skip any proxy.
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+class NotionHTTPError(TroveError):
+    """A 4xx other than 429: a request Notion refuses; retrying cannot help."""
+
+    def __init__(self, status: int, code: str | None, message: str | None = None) -> None:
+        super().__init__(
+            f"Notion answered {status}" + (f" ({code})" if code else "")
+        )
+        self.status = status
+        self.code = code
+        # Notion's own words, as it sent them; not in str(): the sync's
+        # journal keeps the short form.
+        self.message = message
+
+
+class NotionUnavailable(TroveError):
+    """The network failed or Notion answered 5xx on every attempt."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"Notion is unavailable: {reason}")
+        self.reason = reason
+
+
+class WriteUncertain(TroveError):
+    """A write got no answer that says what became of it: 5xx (529 too), a
+    network error or an answer that is not JSON. It may have landed, so it
+    is never sent again blindly; the caller reads the page to see."""
+
+    def __init__(self, reason: str, status: int | None = None) -> None:
+        super().__init__(f"Notion did not say whether the write landed: {reason}")
+        self.reason = reason
+        self.status = status
+
+
+class RateLimited(TroveError):
+    """Notion answered 429 on every attempt."""
+
+    def __init__(self, retry_after_s: float) -> None:
+        super().__init__(
+            f"Notion is rate limiting; it asked to wait {retry_after_s:g} s"
+        )
+        self.retry_after_s = retry_after_s
+
+
+class NotionIncomplete(TroveError):
+    """A listing cannot be trusted to be whole: Notion cut it at its per-query result
+    limit, or said has_more without a next_cursor, or left has_more out."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"Notion returned an incomplete listing: {reason}")
+        self.reason = reason
+
+
+class Stopped(TroveError):
+    """The sync was asked to stop: a pause was cut short, or a request was
+    not sent at all."""
+
+    def __init__(self) -> None:
+        super().__init__("the sync was asked to stop")
+
+
+@dataclass(frozen=True)
+class RequestStats:
+    requests: int
+    http_429: int
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow nothing: urllib would resend the Authorization header to Location."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+class _Retry(Exception):
+    """One attempt failed in a way worth another attempt."""
+
+    def __init__(self, reason: str, pause_s: float, status: int | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.pause_s = pause_s
+        self.status = status
+
+
+def _backoff(attempt: int) -> float:
+    return _BACKOFF_BASE_S * (2**attempt)
+
+
+def _retry_after(raw: str | None, attempt: int) -> float:
+    """Seconds Notion asked for, or the back-off step if it said nothing usable."""
+    try:
+        seconds = float(raw) if raw is not None else -1.0
+    except ValueError:
+        seconds = -1.0
+    return seconds if seconds >= 0 else _backoff(attempt)
+
+
+def next_cursor(answer: dict) -> str | None:
+    """The cursor of the next page; None only when Notion says has_more is false."""
+    has_more = answer.get("has_more")
+    if has_more is False:
+        return None
+    if has_more is not True:
+        raise NotionIncomplete("no has_more in the answer")
+    cursor = answer.get("next_cursor")
+    if not cursor:
+        raise NotionIncomplete("has_more without next_cursor")
+    return cursor
+
+
+class NotionClient:
+    def __init__(
+        self,
+        token: str,
+        *,
+        version: str,
+        base_url: str = API_URL,
+        rps: float = 3.0,
+        max_retries: int = 3,
+        sleep: Callable[[float], object] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        timeout_s: float = 10,
+        stop: threading.Event | None = None,
+    ) -> None:
+        """`stop`, once set, has no request sent and cuts the pause between
+        attempts short, both with Stopped; by default the pause is its wait.
+        A request already out is not cut: `timeout_s` bounds each socket
+        operation of it, below launchd's 20 s ExitTimeOut."""
+        self._token = token
+        self._version = version
+        self._base_url = base_url.rstrip("/")
+        self._interval_s = 1.0 / rps
+        self._attempts = max_retries
+        self._stop = stop
+        if sleep is None:
+            sleep = stop.wait if stop is not None else time.sleep
+        self._sleep = sleep
+        self._clock = clock
+        self._timeout_s = timeout_s
+        self._lock = threading.Lock()
+        # The slot: one request at a time goes through the throttle, a waiting
+        # priority request first.
+        self._slot = threading.Condition()
+        self._slot_busy = False
+        self._priority_waiting = 0
+        self._last_sent: float | None = None
+        self._requests = 0
+        self._http_429 = 0
+        self._last_429_seq = 0
+        # (seq, pause) of the 429s that no later-numbered 429 matches or
+        # exceeds in pause: the largest pause after any mark is among them.
+        # Only the latest _429_PAUSES_KEPT stay.
+        self._429_pauses: list[tuple[int, float]] = []
+        self.seq = 0
+        # The number of the last request this thread sent: `seq` may already
+        # count one another thread sent since.
+        self._mine = threading.local()
+        # Loopback (the fake Notion in tests) must not go through a proxy.
+        host = urlsplit(self._base_url).hostname
+        handlers: list[Any] = [_NoRedirect()]
+        if host in LOOPBACK:
+            handlers.append(urllib.request.ProxyHandler({}))
+        self._opener = urllib.request.build_opener(*handlers)
+
+    def __repr__(self) -> str:
+        return f"NotionClient(base_url={self._base_url!r}, version={self._version!r})"
+
+    # -- reads --------------------------------------------------------------
+
+    def query_data_source(
+        self,
+        ds_id: str,
+        *,
+        filter: dict | None,
+        start_cursor: str | None = None,
+        page_size: int = 100,
+    ) -> dict:
+        body: dict[str, Any] = {"page_size": page_size}
+        if filter is not None:
+            body["filter"] = filter
+        if start_cursor is not None:
+            body["start_cursor"] = start_cursor
+        return self._call("POST", f"/data_sources/{quote(ds_id, safe='')}/query", body)
+
+    def iter_query(self, ds_id: str, filter: dict | None) -> Iterator[tuple[int, dict]]:
+        """Every page of a query, each with the number of the request that brought it."""
+        for seq, _at, page in self.iter_query_at(ds_id, filter):
+            yield seq, page
+
+    def iter_query_at(
+        self, ds_id: str, filter: dict | None
+    ) -> Iterator[tuple[int, str, dict]]:
+        """Every page of a query, each with the number of the request that brought
+        it and when its answer came (`received_at`)."""
+        def send(cursor: str | None) -> dict:
+            return self.query_data_source(ds_id, filter=filter, start_cursor=cursor)
+
+        yield from self._listing(send)
+
+    def _listing(
+        self, send: Callable[[str | None], dict]
+    ) -> Iterator[tuple[int, str, dict]]:
+        """Every result of a paged listing, each with the number of the request
+        that brought it and when its answer came. `send(cursor)` asks for one
+        page. An answer marked incomplete (query and search docs,
+        `request_status`: Notion stops at a result limit) raises NotionIncomplete
+        after its results: a short listing must never pass as whole."""
+        cursor: str | None = None
+        while True:
+            answer = send(cursor)
+            seq = self._mine.seq
+            at = self._mine.at
+            for result in answer["results"]:
+                yield seq, at, result
+            status = answer.get("request_status")
+            if isinstance(status, dict) and status.get("type") == "incomplete":
+                raise NotionIncomplete(str(status.get("incomplete_reason") or "result limit"))
+            cursor = next_cursor(answer)
+            if cursor is None:
+                return
+
+    def get_page(self, page_id: str) -> dict:
+        return self._call("GET", f"/pages/{quote(page_id, safe='')}")
+
+    def get_block(self, block_id: str) -> dict:
+        """A block: its `parent` leads up the chain of a page."""
+        return self._call("GET", f"/blocks/{quote(block_id, safe='')}")
+
+    def block_children(self, block_id: str, start_cursor: str | None = None) -> dict:
+        """One page of the children of a page or a block, up to 100 (retrieve block
+        children): its `next_cursor` asks for the next. One level: a child's own
+        children are a request of their own."""
+        query: dict[str, Any] = {"page_size": 100}
+        if start_cursor is not None:
+            query["start_cursor"] = start_cursor
+        return self._call("GET", f"/blocks/{quote(block_id, safe='')}/children?" + urlencode(query))
+
+    def list_comments(self, block_id: str, start_cursor: str | None = None) -> dict:
+        """One page of the unresolved comments on a page or a block, up to 100,
+        oldest first: its `next_cursor` asks for the next."""
+        query: dict[str, Any] = {"block_id": block_id, "page_size": 100}
+        if start_cursor is not None:
+            query["start_cursor"] = start_cursor
+        return self._call("GET", "/comments?" + urlencode(query))
+
+    def get_self(self) -> dict:
+        """The user the token is: for an integration, its bot."""
+        return self._call("GET", "/users/me")
+
+    # -- writes -------------------------------------------------------------
+
+    def patch_page(self, page_id: str, body: dict) -> dict:
+        """PATCH a page (patch-page): its answer is the page as it now is.
+
+        Never sent twice on its own: 5xx, 529, a network error or an answer that
+        is not JSON raise WriteUncertain at once. A 429 waits and goes again."""
+        return self._call("PATCH", f"/pages/{quote(page_id, safe='')}", body, write=True)
+
+    def append_block_children(self, block_id: str, body: dict) -> dict:
+        """PATCH the children of a page or a block: `{children, position}`;
+        the answer lists the new blocks of the first level. Never sent twice on
+        its own: a second append is a second copy."""
+        return self._call("PATCH", f"/blocks/{quote(block_id, safe='')}/children", body, write=True)
+
+    def delete_block(self, block_id: str) -> dict:
+        """DELETE a block: to the trash, its children with it; the
+        answer is the block. Never sent twice on its own."""
+        return self._call("DELETE", f"/blocks/{quote(block_id, safe='')}", None, write=True)
+
+    def create_comment(self, body: dict) -> dict:
+        """POST a comment: on a page by `parent.page_id`, or a reply by
+        `discussion_id`; the answer is the comment. Never sent twice on its own:
+        a second POST is a second comment."""
+        return self._call("POST", "/comments", body, write=True)
+
+    def create_page(self, body: dict) -> dict:
+        """POST a page (post-page): its answer is the new page. Never sent
+        twice on its own, as `patch_page`: a second POST is a second page."""
+        return self._call("POST", "/pages", body, write=True)
+
+    def patch_data_source(self, ds_id: str, body: dict) -> dict:
+        """PATCH a data source: schema, title, icon, trash. Never sent
+        twice on its own, as `patch_page`."""
+        return self._call("PATCH", f"/data_sources/{quote(ds_id, safe='')}", body, write=True)
+
+    def get_database(self, db_id: str) -> dict:
+        return self._call("GET", f"/databases/{quote(db_id, safe='')}")
+
+    def patch_database(self, db_id: str, body: dict) -> dict:
+        """PATCH a database. Never sent twice on its own."""
+        return self._call("PATCH", f"/databases/{quote(db_id, safe='')}", body, write=True)
+
+    def create_database(self, body: dict) -> dict:
+        """POST a database with its first data source and view. Never sent
+        twice on its own: a second POST is a second database."""
+        return self._call("POST", "/databases", body, write=True)
+
+    def list_views(self, ds_id: str) -> list[str]:
+        """The ids of every view of a data source, linked ones too."""
+        ids: list[str] = []
+        cursor: str | None = None
+        while True:
+            query = {"data_source_id": ds_id, "page_size": 100}
+            if cursor is not None:
+                query["start_cursor"] = cursor
+            answer = self._call("GET", "/views?" + urlencode(query))
+            ids.extend(item["id"] for item in answer.get("results") or [])
+            cursor = next_cursor(answer)
+            if cursor is None:
+                return ids
+
+    def get_view(self, view_id: str) -> dict:
+        return self._call("GET", f"/views/{quote(view_id, safe='')}")
+
+    def create_view(self, body: dict) -> dict:
+        """POST a view. Never sent twice on its own: a second POST is a
+        second view."""
+        return self._call("POST", "/views", body, write=True)
+
+    def patch_view(self, view_id: str, body: dict) -> dict:
+        """PATCH a view. Never sent twice on its own."""
+        return self._call("PATCH", f"/views/{quote(view_id, safe='')}", body, write=True)
+
+    def delete_view(self, view_id: str) -> dict:
+        """DELETE a view. Never sent twice on its own."""
+        return self._call("DELETE", f"/views/{quote(view_id, safe='')}", None, write=True)
+
+    @contextmanager
+    def priority(self) -> Iterator[None]:
+        """Requests this thread sends inside take the next free slot before any
+        request sent without it (a waiting write goes before the sync)."""
+        before = getattr(self._mine, "priority", False)
+        self._mine.priority = True
+        try:
+            yield
+        finally:
+            self._mine.priority = before
+
+    def waiting_priority(self) -> int:
+        """How many priority requests wait for a slot now."""
+        with self._slot:
+            return self._priority_waiting
+
+    def received_at(self) -> str | None:
+        """When the answer to this thread's last request came, in the database's
+        time format; None before any."""
+        return getattr(self._mine, "at", None)
+
+    def get_property_item(
+        self, page_id: str, property_id: str, start_cursor: str | None = None
+    ) -> dict:
+        # Ids come back from the API already percent-encoded ("%3AUPp"); '%' stays.
+        path = f"/pages/{quote(page_id, safe='')}/properties/{quote(property_id, safe='%')}"
+        if start_cursor is not None:
+            path += "?" + urlencode({"start_cursor": start_cursor})
+        return self._call("GET", path)
+
+    def get_data_source(self, ds_id: str) -> dict:
+        return self._call("GET", f"/data_sources/{quote(ds_id, safe='')}")
+
+    def _search(self, body: dict) -> Iterator[tuple[int, str, dict]]:
+        def send(cursor: str | None) -> dict:
+            page = {**body, "page_size": 100}
+            if cursor is not None:
+                page["start_cursor"] = cursor
+            return self._call("POST", "/search", page)
+
+        return self._listing(send)
+
+    def search_data_sources(self) -> list[dict]:
+        """Every data source search finds. A cut answer raises
+        NotionIncomplete: discovery never takes part of the list for all of it."""
+        return [
+            found
+            for _seq, _at, found in self._search(
+                {"filter": {"value": "data_source", "property": "object"}}
+            )
+        ]
+
+    def iter_search_pages(self) -> Iterator[tuple[str, dict]]:
+        """Every page search finds, last edited first, each with when its
+        answer came; pages of data sources among them. A cut answer
+        (`request_status`) raises NotionIncomplete after its pages."""
+        for _seq, at, page in self._search(
+            {
+                "filter": {"value": "page", "property": "object"},
+                "sort": {"timestamp": "last_edited_time", "direction": "descending"},
+            }
+        ):
+            yield at, page
+
+    # -- counters -----------------------------------------------------------
+
+    def stats(self) -> RequestStats:
+        with self._lock:
+            return RequestStats(self._requests, self._http_429)
+
+    def reset_stats(self) -> None:
+        """Zero the counters. `seq` keeps counting: it numbers requests for good."""
+        with self._lock:
+            self._requests = 0
+            self._http_429 = 0
+
+    def saw_429_since(self, mark: int) -> bool:
+        """Whether a 429 came back on any request numbered after `mark`."""
+        return self._last_429_seq > mark
+
+    def retry_after_since(self, mark: int) -> float | None:
+        """The longest pause a 429 or 529 numbered after `mark` asked for, in
+        seconds (the back-off step where it named none); None if there was none.
+
+        Of the 429s since a mark more than _429_PAUSES_KEPT ever shorter
+        pauses back, the oldest are forgotten: the answer is the longest kept."""
+        with self._lock:
+            after = [pause for seq, pause in self._429_pauses if seq > mark]
+        return max(after) if after else None
+
+    # -- transport ----------------------------------------------------------
+
+    def _call(
+        self, method: str, path: str, body: dict | None = None, *, write: bool = False
+    ) -> dict:
+        for attempt in range(self._attempts):
+            try:
+                return self._send(method, path, body, attempt, write)
+            except _Retry as retry:
+                if attempt + 1 == self._attempts:
+                    if retry.status == 429:
+                        raise RateLimited(retry.pause_s) from None
+                    raise NotionUnavailable(retry.reason) from None
+                self._sleep(retry.pause_s)
+        raise NotionUnavailable("no attempts were made")  # max_retries < 1
+
+    def _check_stop(self) -> None:
+        if self._stop is not None and self._stop.is_set():
+            raise Stopped()
+
+    def _throttle(self) -> None:
+        """Wait until the previous request is at least one interval behind."""
+        if self._last_sent is not None:
+            wait = self._last_sent + self._interval_s - self._clock()
+            if wait > 0:
+                self._sleep(wait)
+        self._last_sent = self._clock()
+
+    @contextmanager
+    def _turn(self) -> Iterator[None]:
+        """Hold the slot: wait while another request holds it, or while a priority
+        request waits for it and this one is not one."""
+        priority = getattr(self._mine, "priority", False)
+        with self._slot:
+            if priority:
+                self._priority_waiting += 1
+            try:
+                while self._slot_busy or (not priority and self._priority_waiting):
+                    self._slot.wait()
+                self._slot_busy = True
+            finally:
+                if priority:
+                    self._priority_waiting -= 1
+        try:
+            yield
+        finally:
+            with self._slot:
+                self._slot_busy = False
+                self._slot.notify_all()
+
+    def _send(
+        self, method: str, path: str, body: dict | None, attempt: int, write: bool = False
+    ) -> dict:
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(
+            self._base_url + path,
+            data=data,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Notion-Version": self._version,
+                "Content-Type": "application/json",
+            },
+        )
+        with self._turn():
+            self._throttle()
+            # After the wait: with the stop event's wait it ends at once on a stop.
+            self._check_stop()
+            with self._lock:
+                self.seq += 1
+                self._requests += 1
+                seq = self.seq
+        self._mine.seq = seq
+        try:
+            with self._opener.open(request, timeout=self._timeout_s) as response:
+                payload = response.read()
+            self._mine.at = db.utc_now()
+            return json.loads(payload)
+        except urllib.error.HTTPError as err:
+            self._mine.at = db.utc_now()
+            status = err.code
+            code, message = _error_body(err) if status < 500 else (None, None)
+            if status == 429 and code == "public_api_request_blocked":
+                # Not load but a block: waiting does not help, and it is no reason
+                # for the sync to slow down, so it is not counted as a 429.
+                raise NotionHTTPError(status, code, message) from None
+            if write and (status >= 500 or (status == 409 and code == "conflict_error")):
+                # 529 too: that it did not apply the write, nothing says.
+                # 409 conflict_error: "potentially due to a data collision".
+                raise WriteUncertain(f"HTTP {status}", status) from None
+            if status in (429, 529):  # 529 service_overload is rate limiting too
+                pause = _retry_after(err.headers.get("Retry-After"), attempt)
+                with self._lock:
+                    self._http_429 += 1
+                    self._last_429_seq = seq
+                    # Answers of parallel requests may come back out of order.
+                    while (
+                        self._429_pauses
+                        and self._429_pauses[-1][0] < seq
+                        and self._429_pauses[-1][1] <= pause
+                    ):
+                        self._429_pauses.pop()
+                    self._429_pauses.append((seq, pause))
+                    del self._429_pauses[:-_429_PAUSES_KEPT]
+                raise _Retry("rate limited", pause, 429) from None
+            if status >= 500:
+                raise _Retry(f"HTTP {status}", _backoff(attempt), status) from None
+            raise NotionHTTPError(status, code, message) from None
+        except (urllib.error.URLError, HTTPException, OSError) as err:
+            # Named by type: the text of a URLError can carry the URL.
+            reason = f"network error ({type(err).__name__})"
+            if write:
+                raise WriteUncertain(reason) from None
+            raise _Retry(reason, _backoff(attempt)) from None
+        except ValueError:
+            if write:
+                raise WriteUncertain("answer is not JSON") from None
+            raise _Retry("answer is not JSON", _backoff(attempt)) from None
+
+
+def _error_body(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
+    """`code` and `message` of an error answer; None for what is not there."""
+    try:
+        body = json.loads(err.read())
+    except (ValueError, OSError):
+        return None, None
+    if not isinstance(body, dict):
+        return None, None
+    code, message = body.get("code"), body.get("message")
+    return (
+        code if isinstance(code, str) else None,
+        message if isinstance(message, str) else None,
+    )

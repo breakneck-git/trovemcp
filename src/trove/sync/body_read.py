@@ -1,0 +1,132 @@
+"""`read_body`: the body of a page, read live.
+
+Level read: any page the token reads, a row of a collection or a page outside
+databases; no profile decides it and no row of `writes` is made. The
+id is asked of Notion as a block: a page is `child_page`; a database, a
+data source or a block of another type is `invalid_value`. Then the tree,
+one level per request: `GET /v1/blocks/{id}/children` by pages of 100,
+and again for each block that has children — but a sub-page or a database
+inside, whose content is not this page's body. The children of a block go
+under its key `children`, and `trove.body` renders the tree.
+
+A call reads at most `BLOCKS_MAX` blocks in at most `GETS_MAX` requests, the
+first one of the page included; past either it stops at once with
+`body_too_large`: a body that big is no answer for an agent to read whole.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from functools import partial
+from typing import Any
+
+from trove import body
+from trove.notion import NotionClient, next_cursor
+from trove.sync.write_journal import Failed, read
+from trove.write_values import Refused
+
+BLOCKS_MAX = 1000
+GETS_MAX = 100
+# A block of these is a page or a database of its own: its children are not the body.
+_OWN_CONTENT = frozenset({"child_page", "child_database"})
+
+
+class _Reader:
+    def __init__(self, client: NotionClient) -> None:
+        self._client = client
+        self.gets = 0
+        self.blocks = 0
+
+    def get(self, call: Any, oid: str) -> dict:
+        """One GET, counted; its failure is `write_journal.read`'s `Failed`."""
+        if self.gets >= GETS_MAX:
+            raise _too_large()
+        self.gets += 1
+        result: dict = read(call, oid)
+        return result
+
+    def children(self, block_id: str) -> list[dict]:
+        out: list[dict] = []
+        cursor: str | None = None
+        while True:
+            answer = self.get(partial(self._client.block_children, start_cursor=cursor), block_id)
+            results = answer.get("results") or []
+            self.blocks += len(results)
+            if self.blocks > BLOCKS_MAX:
+                raise _too_large()
+            out += results
+            cursor = next_cursor(answer)
+            if cursor is None:
+                break
+        for child in out:
+            if child.get("has_children") and child.get("type") not in _OWN_CONTENT:
+                child["children"] = self.children(child["id"])
+        return out
+
+
+def reads(tree: list[dict]) -> tuple[int, int]:
+    """(requests, blocks) read_body would take to read a body of `tree`, the
+    blocks of its top level each with its children under `children`: the page,
+    each page of 100 of its children, and so of each block that has some."""
+    gets, blocks = 1, 0
+
+    def level(children: list[dict]) -> None:
+        nonlocal gets, blocks
+        gets += max(1, -(-len(children) // 100))
+        blocks += len(children)
+        for child in children:
+            # read_body asks for the children of a block Notion says has some,
+            # even when the listing comes back empty; a new block has them listed.
+            if (child.get("has_children") or child.get("children")) \
+                    and child.get("type") not in _OWN_CONTENT:
+                level(child.get("children") or [])
+
+    level(tree)
+    return gets, blocks
+
+
+def readable(tree: list[dict], after: str) -> None:
+    """Refused `body_too_large` when read_body could not read a body of `tree`
+    (`reads`): no write could follow it. `after` names the write."""
+    gets, blocks = reads(tree)
+    if gets > GETS_MAX or blocks > BLOCKS_MAX:
+        raise Refused("body_too_large", f"after this {after} the body would hold {blocks} "
+                      f"blocks and take {gets} requests to read; read_body reads at most "
+                      f"{BLOCKS_MAX} in {GETS_MAX}, and no write could follow it")
+
+
+def _too_large() -> Refused:
+    return Refused(
+        "body_too_large",
+        f"the body holds more than {BLOCKS_MAX} blocks or takes more than {GETS_MAX} "
+        "requests to read; read_body reads no more in one call",
+    )
+
+
+def read_body(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> dict[str, Any]:
+    """The page's body: `markdown`, `body_version`, `lossless`; Refused, or
+    `Failed` when Notion refuses or cannot be reached."""
+    rendered = body.render(tree(conn, client, page_id))
+    return {"ok": True, "markdown": rendered.markdown, "body_version": rendered.version,
+            "lossless": rendered.lossless}
+
+
+def tree(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> list[dict]:
+    """The blocks of the page's body as Notion gives them, each one's children
+    under its key `children`. `conn` names the data sources Trove syncs: Notion
+    knows no block by their id."""
+    reader = _Reader(client)
+    try:
+        target = reader.get(client.get_block, page_id)
+    except Failed as exc:
+        known = conn.execute("SELECT 1 FROM data_sources WHERE id = ?", (page_id,)).fetchone()
+        # Notion refused the id (no block of it), not the call: a 429 or a
+        # broken connection is said as it is.
+        if known is not None and exc.status in (400, 403, 404):
+            raise Refused("invalid_value", f"{page_id} is a data source, not a page") from None
+        raise
+    kind = target.get("type")
+    if kind != "child_page":
+        what = "a database" if kind == "child_database" else f"a block of type {kind!r}"
+        raise Refused("invalid_value", f"{page_id} is {what}, not a page")
+    return reader.children(page_id)

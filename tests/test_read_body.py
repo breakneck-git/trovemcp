@@ -1,0 +1,256 @@
+"""`read_body` through the sync daemon: the tree of blocks of any page the token
+reads, walked live through
+`GET /v1/blocks/{id}/children`, rendered as `trove.body` renders it. Level read:
+no profile is needed nor read, a broken profile file does not stop it, and no
+row of `writes` is made. Notion is the fake on 127.0.0.1; every id and text is
+invented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fake_notion import FakeNotion, database_of
+from test_body import block, other
+from test_write_daemon import (  # noqa: F401 - fixtures
+    DS_MAIN,
+    EDITED,
+    P1,
+    Daemon,
+    fake,
+    page_id,
+    short_dir,
+)
+
+from trove.body import render
+from trove.notion import Stopped
+
+LOOSE = page_id(501)
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+    fake.put_loose_page({
+        "id": LOOSE, "last_edited_time": EDITED,
+        "properties": {"title": {"id": "title", "type": "title", "title": []}},
+    })
+    d = Daemon(short_dir, fake)
+    yield d
+    d.close()
+
+
+def _put(fake: FakeNotion, parent: str, blocks: list[dict]) -> None:  # noqa: F811
+    """The blocks under `parent` in the fake, each block's own children under it:
+    Notion lists one level per request, the children key is the reader's."""
+    fake.put_children(parent, [{k: v for k, v in b.items() if k != "children"} for b in blocks])
+    for b in blocks:
+        if b.get("children"):
+            _put(fake, b["id"], b["children"])
+
+
+def _read(daemon: Daemon, pid: str, **extra: object) -> dict:
+    return daemon.call(op="read_body", page_id=pid, **extra)
+
+
+def _gets(daemon: Daemon) -> list[str]:
+    return [path for method, path in daemon.since_mark() if method == "GET"]
+
+
+def test_a_body_is_read_through_every_level_and_rendered(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    blocks = [
+        block("heading_1", "Plan", is_toggleable=False),
+        block("bulleted_list_item", "a", children=[
+            block("bulleted_list_item", "a1", children=[block("to_do", "deep", checked=True)]),
+        ]),
+        block("paragraph", "end"),
+    ]
+    _put(fake, LOOSE, blocks)
+
+    answer = _read(daemon, LOOSE)
+
+    expected = render(blocks)
+    assert answer == {"ok": True, "markdown": expected.markdown,
+                      "body_version": expected.version, "lossless": True}
+    assert "\n    - [x] deep\n" in answer["markdown"]
+    assert daemon.writes() == []
+
+
+def test_a_row_of_a_collection_is_a_page_too(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    _put(fake, P1, [block("paragraph", "row body")])
+
+    assert _read(daemon, P1)["markdown"] == "row body\n"
+
+
+def test_an_empty_body_is_empty_markdown(daemon: Daemon) -> None:
+    answer = _read(daemon, LOOSE)
+
+    assert (answer["markdown"], answer["lossless"]) == ("", True)
+    assert answer["body_version"] == render([]).version
+
+
+def test_no_profile_is_needed_and_a_broken_profile_file_does_not_stop_it(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, LOOSE, [block("paragraph", "x")])
+    daemon.profiles_path.write_text("[profiles.editor\n")
+
+    assert _read(daemon, LOOSE)["markdown"] == "x\n"
+    assert _read(daemon, LOOSE, profile="nobody")["markdown"] == "x\n"
+    refused = daemon.call(op="update_page", page_id=P1, expected_version=daemon.version(P1),
+                          properties={"Done": True})
+    assert refused["code"] == "config_invalid", refused
+    assert [w["op"] for w in daemon.writes()] == ["update_page"]
+
+
+def test_a_long_level_is_read_page_by_page(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    blocks = [block("paragraph", f"p{n}") for n in range(150)]
+    _put(fake, LOOSE, blocks)
+
+    answer = _read(daemon, LOOSE)
+
+    assert answer["body_version"] == render(blocks).version
+    assert _gets(daemon) == [
+        f"/v1/blocks/{LOOSE}",
+        f"/v1/blocks/{LOOSE}/children?page_size=100",
+        f"/v1/blocks/{LOOSE}/children?page_size=100&start_cursor=100",
+    ]
+
+
+def test_a_sub_page_and_a_database_inside_are_not_walked_into(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    sub = {**other("child_page", {"title": "Sub"}), "has_children": True}
+    inline = {**other("child_database", {"title": "Inline"}), "has_children": True}
+    toggle = {**other("toggle", {"rich_text": [], "color": "default"}), "has_children": True}
+    _put(fake, LOOSE, [sub, inline, toggle])
+    fake.put_children(toggle["id"], [block("paragraph", "hidden")])
+
+    answer = _read(daemon, LOOSE)
+
+    assert answer["lossless"] is False
+    assert _gets(daemon) == [
+        f"/v1/blocks/{LOOSE}",
+        f"/v1/blocks/{LOOSE}/children?page_size=100",
+        f"/v1/blocks/{toggle['id']}/children?page_size=100",
+    ]
+    # The text under a toggle is no markdown, but a change to it moves the version.
+    before = answer["body_version"]
+    fake.put_children(toggle["id"], [block("paragraph", "changed")])
+    assert _read(daemon, LOOSE)["body_version"] != before
+
+
+@pytest.mark.parametrize("target", ["database", "data_source", "block"])
+def test_an_id_that_is_not_a_page_is_invalid_value(
+    daemon: Daemon, fake: FakeNotion, target: str  # noqa: F811
+) -> None:
+    toggle = page_id(777)
+    fake.put_block(toggle, {"type": "page_id", "page_id": LOOSE})
+    pid = {"database": database_of(DS_MAIN), "data_source": DS_MAIN, "block": toggle}[target]
+
+    answer = _read(daemon, pid)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "not a page" in answer["error"]
+    assert daemon.writes() == []
+
+
+def test_a_page_notion_does_not_give_is_its_error_as_it_is(daemon: Daemon) -> None:
+    answer = _read(daemon, page_id(9999))
+
+    assert answer["code"] == "notion_error", answer
+    assert "404 object_not_found" in answer["error"]
+
+
+def test_more_than_a_thousand_blocks_is_body_too_large(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, LOOSE, [block("paragraph", f"p{n}") for n in range(1001)])
+
+    answer = _read(daemon, LOOSE)
+
+    assert answer["code"] == "body_too_large", answer
+    assert "1000 blocks" in answer["error"] and "100 requests" in answer["error"]
+    assert len(_gets(daemon)) == 12
+
+
+def test_a_thousand_blocks_are_read(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    _put(fake, LOOSE, [block("paragraph", f"p{n}") for n in range(1000)])
+
+    assert _read(daemon, LOOSE)["markdown"].count("\n\n") == 999
+
+
+def test_more_than_a_hundred_requests_is_body_too_large(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    # Each item holds the next: a request for each of 99, after the page's own two.
+    items = [block("bulleted_list_item", "leaf")]
+    for n in range(99):
+        items = [block("bulleted_list_item", f"i{n}", children=items)]
+    _put(fake, LOOSE, items)
+
+    answer = _read(daemon, LOOSE)
+
+    assert answer["code"] == "body_too_large", answer
+    assert len(_gets(daemon)) == 100
+
+
+def test_a_hundred_requests_are_read(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    items = [block("bulleted_list_item", "leaf")]
+    for n in range(98):
+        items = [block("bulleted_list_item", f"i{n}", children=items)]
+    _put(fake, LOOSE, items)
+
+    assert "leaf" in _read(daemon, LOOSE)["markdown"]
+    assert len(_gets(daemon)) == 100
+
+
+def test_read_body_takes_no_other_key(daemon: Daemon) -> None:
+    answer = _read(daemon, LOOSE, markdown="x")
+
+    assert answer["code"] == "invalid_value" and "markdown" in answer["error"], answer
+
+
+def test_a_page_id_is_required(daemon: Daemon) -> None:
+    assert daemon.call(op="read_body")["code"] == "invalid_value"
+
+
+@pytest.mark.parametrize("op", ["read_body", "comments"])
+@pytest.mark.parametrize("page_id", ["../../users/me", "abc", "x" * 32, "a/b?c=d"])
+def test_a_page_id_that_is_not_an_id_is_refused_and_nothing_is_asked(
+    daemon: Daemon, op: str, page_id: str
+) -> None:
+    """The id goes into the path of a Notion request: anything but a page id
+    could ask for another endpoint."""
+    daemon.mark = len(daemon.fake.requests)
+
+    answer = daemon.call(op=op, page_id=page_id)
+
+    assert answer["code"] == "invalid_value" and "page id" in answer["error"], answer
+    assert daemon.since_mark() == []
+
+
+def test_a_data_source_that_cannot_be_asked_now_is_not_called_a_data_source(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.fail(f"/v1/blocks/{DS_MAIN}$", 429, times=50, retry_after="0")
+
+    answer = _read(daemon, DS_MAIN)
+
+    assert answer["code"] == "notion_error" and "rate_limited" in answer["error"], answer
+
+
+def test_a_daemon_stopping_is_sync_down(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stopped(*_args: object, **_kwargs: object) -> dict:
+        raise Stopped()
+
+    monkeypatch.setattr(daemon.client, "get_block", stopped)
+
+    answer = _read(daemon, LOOSE)
+
+    assert answer["code"] == "sync_down" and "stopping" in answer["error"], answer

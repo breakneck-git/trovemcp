@@ -1,0 +1,211 @@
+"""The shape of the sync database, and the block every answer carries about the
+collection it read (the answer envelope)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any
+
+from trove.catalog import Answer
+from trove.db import PAGES
+from trove.domain import outside_entry
+from trove.errors import CollectionUnavailable
+from trove.flatten import CAP
+from trove.settings import bare
+from trove.write_values import OPTION_KINDS
+
+_JSON_TYPES = {
+    dict: "object",
+    list: "array",
+    str: "string",
+    bool: "boolean",
+    int: "number",
+    float: "number",
+    type(None): "null",
+}
+
+WINDOW_NOTE = "the database holds no records before the window"
+
+
+def describe(answer: Answer) -> dict[str, Any]:
+    collections: dict[str, Any] = {}
+    by_source = {
+        bare(answer.configured_source_id(name)): name
+        for name in answer.names if name != PAGES
+    }
+    for name in answer.names:
+        try:
+            loaded = answer.load(name)
+            block = about(answer, name, loaded.items)
+        except CollectionUnavailable as exc:
+            collections[name] = {"broken": exc.reason}
+            continue
+        collections[name] = {
+            "broken": None,
+            "count": len(loaded.items),
+            "fields": _fields(loaded.items),
+            # `pages` is not a data source: it has no Notion id.
+            "data_source_id": None if name == PAGES else answer.data_source_id(name),
+            "properties": _properties(answer, name, by_source),
+            # What update_schema takes as expected_schema_hash.
+            "schema_hash": answer.schema_hash(name),
+            **block,
+        }
+    return {"collections": collections}
+
+
+def about(
+    answer: Answer,
+    name: str,
+    items: list[dict[str, Any]],
+    conditioned: Iterable[str] = (),
+    candidates: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """What a caller needs in order to judge an answer from this collection.
+
+    It travels with every answer rather than living only in `describe`: a count
+    taken through a field the sync could not read whole is wrong in a way that
+    looks right, and an agent that never called `describe` has no way to suspect
+    it. `items` are the pages the answer is made of; `conditioned` and
+    `candidates` as for `truncation`.
+    """
+    spec = answer.collection(name)
+    block: dict[str, Any] = {
+        "collection": name,
+        "coverage": spec.coverage,
+        "truncated": truncation(answer, name, items, conditioned, candidates),
+        "degraded": answer.degraded(name),
+    }
+    if spec.coverage == "window":
+        block["window_start"] = answer.window_start(name)
+        block["window_note"] = WINDOW_NOTE
+    outside = outside_window(answer, name, items)
+    if outside is not None:
+        block["outside_window"] = outside
+    # Taken last: the reads above may have reread the collection, and this
+    # answer then reports the stamps of that reread.
+    block["freshness"] = answer.freshness([name]).envelope()
+    return block
+
+
+def truncation(
+    answer: Answer,
+    name: str,
+    items: list[dict[str, Any]],
+    conditioned: Iterable[str] = (),
+    candidates: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """The fields the sync could not read whole (`incomplete_json`) that the
+    answer rests on: those of `items`, the pages it is made of, and each field of
+    `conditioned` — what it selected or counted the pages by — that is cut on any
+    of `candidates`, the pages it selected from. A page whose cut field would
+    have matched is not among `items`, and only this says it may be missing.
+
+    One place builds this block, because it travels with every answer that reads
+    a collection and drifting copies of it would each say something slightly
+    different. A relation that is merely 25 long is whole: the sync read it to
+    the end, and only a field it could not finish is named here.
+
+    A cut field is usually rescued by the other side of the relation. Not when
+    that side is a windowed collection: there neither side is whole, and
+    the answer says so.
+    """
+    incomplete = answer.load(name).incomplete
+    cut: list[str] = []
+    for item in items:
+        for field in sorted(incomplete.get(item.get("id", ""), ())):
+            if field not in cut:
+                cut.append(field)
+    asked = set(conditioned)
+    for item in candidates or ():
+        for field in sorted(incomplete.get(item.get("id", ""), set()) & asked):
+            if field not in cut:
+                cut.append(field)
+    if not cut:
+        return None
+    block: dict[str, Any] = {"fields": cut, "limit": CAP}
+    relations = answer.collection(name).relations
+    windowed = [
+        field for field in cut
+        if field in relations and answer.coverage(relations[field]) == "window"
+    ]
+    if windowed:
+        block["no_complete_side"] = windowed
+    return block
+
+
+def outside_window(
+    answer: Answer, name: str, items: list[dict[str, Any]]
+) -> dict[str, dict[str, Any] | None] | None:
+    """Ids a relation of `items` holds into a windowed collection that are not in
+    the database: entries older than the window, not missing ones. None
+    when the collection has no relation into a window; a field's None when the
+    windowed collection cannot be read, so which ids are outside is not known.
+
+    A field is `{"count": all of them, "ids": the first OUTSIDE_SAMPLE, "truncated":
+    whether ids is fewer than count}`."""
+    relations = answer.collection(name).relations
+    into = {field: target for field, target in relations.items()
+            if answer.coverage(target) == "window"}
+    if not into:
+        return None
+    marked: dict[str, dict[str, Any] | None] = {}
+    for field, target in into.items():
+        try:
+            held = {item["id"] for item in answer.load(target).items}
+        except CollectionUnavailable:
+            marked[field] = None
+            continue
+        found: dict[str, None] = {}
+        for item in items:
+            for leaf in _leaves(item.get(field)):
+                if isinstance(leaf, str) and leaf not in held:
+                    found[leaf] = None
+        ids = list(found)
+        marked[field] = outside_entry(ids)
+    return marked
+
+
+def _leaves(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return [leaf for element in value for leaf in _leaves(element)]
+    return [value]
+
+
+def _fields(items: list[dict[str, Any]]) -> dict[str, str]:
+    """Field name to JSON type, taken from the first item that has the field set.
+
+    A field whose every value is null is reported as null rather than dropped:
+    the agent should learn it exists, not discover it by accident.
+    """
+    fields: dict[str, str] = {}
+    for item in items:
+        for key, value in item.items():
+            kind = _JSON_TYPES.get(type(value), "unknown")
+            if key not in fields or fields[key] == "null":
+                fields[key] = kind
+    return fields
+
+
+def _properties(
+    answer: Answer, name: str, by_source: dict[str, str]
+) -> dict[str, dict[str, Any]]:
+    """What a writer needs of each stored property: its Notion type, the option names
+    of a select, multi_select or status, and where a relation points: the Trove
+    collection of the target data source (`by_source`, by bare id), else its id."""
+    out: dict[str, dict[str, Any]] = {}
+    for prop_name, prop in answer.stored_properties(name).items():
+        kind = prop["type"]
+        body = prop.get(kind)
+        entry: dict[str, Any] = {"type": kind}
+        if isinstance(body, dict):
+            if kind in OPTION_KINDS:
+                options = body.get("options")
+                entry["options"] = [
+                    o["name"] for o in options if isinstance(o, dict) and "name" in o
+                ] if isinstance(options, list) else []
+            elif kind == "relation" and isinstance(body.get("data_source_id"), str):
+                target = body["data_source_id"]
+                entry["target"] = by_source.get(bare(target), target)
+        out[prop_name] = entry
+    return out

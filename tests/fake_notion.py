@@ -1,0 +1,1462 @@
+"""A fake Notion that answers real HTTP on 127.0.0.1.
+
+It speaks the slice of the API the sync reads — data source queries, search,
+and page, data source and property item reads — and two writes: PATCH of a
+page's properties and icon (patch-page) and POST of a new page in a data
+source, with paragraphs for its body (post-page), each answered with
+the page object. Any other
+method or path is a 400 `validation_error`, so a client that wanders off that
+path fails loudly. Every id and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime, timezone
+from zoneinfo import ZoneInfo
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
+
+MAX_PAGE_SIZE = 100
+# A property item list comes in pages of 100 when no page_size is asked for
+# (live Notion 2026-03-11, measured).
+PROPERTY_PAGE_SIZE = 100
+
+
+class _Rejected(Exception):
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+def _when(text: str) -> datetime:
+    """A date or date-time as an aware datetime; a bare date is midnight UTC."""
+    moment = datetime.fromisoformat(text)
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _compare(op: str, have: str | None, want: Any) -> bool:
+    if op == "is_empty":
+        return have is None
+    if op == "is_not_empty":
+        return have is not None
+    if have is None:
+        return False
+    if op == "on_or_after":
+        return _when(have) >= _when(want)
+    if op == "on_or_before":
+        return _when(have) <= _when(want)
+    raise _Rejected(400, "validation_error", f"unsupported date condition {op!r}")
+
+
+def _matches(page: dict, flt: dict) -> bool:
+    if "and" in flt:
+        return all(_matches(page, part) for part in flt["and"])
+    if "or" in flt:
+        return any(_matches(page, part) for part in flt["or"])
+    if flt.get("timestamp") in ("last_edited_time", "created_time"):
+        stamp = flt["timestamp"]
+        ((op, want),) = flt[stamp].items()
+        return _compare(op, page[stamp], want)
+    if "property" in flt and "date" in flt:
+        # A filter names a property by its name or by its id.
+        prop = next(
+            (p for name, p in page["properties"].items()
+             if flt["property"] in (name, p.get("id"))),
+            {},
+        )
+        value = prop.get("date")
+        have = value["start"] if value else None
+        ((op, want),) = flt["date"].items()
+        return _compare(op, have, want)
+    raise _Rejected(400, "validation_error", "unsupported filter")
+
+
+def _check_filter(flt: dict, schema: dict) -> None:
+    """Refuse a filter on a property the schema lacks or types otherwise, as Notion does."""
+    for part in flt.get("and", []) + flt.get("or", []):
+        _check_filter(part, schema)
+    if "property" not in flt:
+        return
+    prop = next(
+        (p for name, p in schema.items() if flt["property"] in (name, p.get("id"))), None
+    )
+    if prop is None:
+        raise _Rejected(
+            400, "validation_error",
+            f"Could not find property with name or id: {flt['property']}",
+        )
+    kind = next(k for k in flt if k != "property")
+    if prop.get("type") != kind:
+        raise _Rejected(
+            400, "validation_error",
+            f"database property {prop.get('type')} does not match filter {kind}",
+        )
+
+
+class FakeNotion:
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
+        self.requests: list[tuple[str, str, Any, dict[str, str]]] = []
+        # When `clock` is given, the time of each request on that clock.
+        self.request_times: list[float] = []
+        self._clock = clock
+        self._sources: dict[str, dict] = {}
+        self._databases: dict[str, dict] = {}
+        # POST /v1/databases answers {object, id} alone, as the API allows.
+        self.partial_database_answer = False
+        self._views: dict[str, dict] = {}
+        self._made_props = 0
+        self._pages: dict[str, dict] = {}
+        # Blocks that are not pages, by id: only their parent is kept.
+        self._blocks: dict[str, dict] = {}
+        self._trashed_blocks: dict[str, dict] = {}
+        # Comments, oldest first: each one's `parent` a page or a block.
+        self._comments: list[dict] = []
+        self._children: dict[str, list[dict]] = {}
+        self._block_seq = 0
+        self._items: dict[tuple[str, str], list[dict]] = {}
+        self._failures: list[dict] = []
+        self._limits: dict[str, int] = {}
+        self._cursorless = False
+        self._flagless = False
+        self._resultless = False
+        self._cut_lists = False
+        self._stale: dict[str, tuple[dict, int]] = {}
+        self._hidden: set[str] = set()
+        # Data sources search does not return (search gives no complete inventory).
+        self._unsearchable: set[str] = set()
+        # Search answers with partial data sources: id and properties only,
+        # and partial pages: id only.
+        self._partial_search = False
+        # Search marks its answers incomplete (query_result_limit_reached).
+        self._search_cut = False
+        self._held: list[tuple[re.Pattern[str], threading.Event]] = []
+        # (data source, property id) -> (data source, property id) of the other side.
+        self._duals: dict[tuple[str, str], tuple[str, str]] = {}
+        self._edits = 0
+        self._created = 0
+        self.users_me = 0  # GET /v1/users/me answered
+        # The body each created page was given: its `children` as sent.
+        self.children: dict[str, list[dict]] = {}
+        self._lock = threading.Lock()
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    # -- life cycle ---------------------------------------------------------
+
+    def __enter__(self) -> FakeNotion:
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                fake._handle(self, "GET")
+
+            def do_POST(self) -> None:
+                fake._handle(self, "POST")
+
+            def do_PATCH(self) -> None:
+                fake._handle(self, "PATCH")
+
+            def do_DELETE(self) -> None:
+                fake._handle(self, "DELETE")
+
+            def do_PUT(self) -> None:
+                fake._handle(self, "PUT")
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        class Server(ThreadingHTTPServer):
+            # The default backlog of 5 refuses a burst of parallel requests.
+            request_queue_size = 64
+
+        self._server = Server(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        assert self._server is not None and self._thread is not None
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+    @property
+    def base_url(self) -> str:
+        assert self._server is not None
+        return f"http://127.0.0.1:{self._server.server_address[1]}/v1"
+
+    # -- data ---------------------------------------------------------------
+
+    def add_source(self, ds_id: str, schema: dict, database_id: str | None = None) -> None:
+        """A data source and the database that holds it: `database_id`, or one
+        database of its own, with one table view (a database keeps a view)."""
+        db_id = database_id or database_of(ds_id)
+        self._sources[ds_id] = {
+            "object": "data_source", "id": ds_id, "in_trash": False, "icon": None, **schema,
+            "parent": {"type": "database_id", "database_id": db_id},
+        }
+        database = self._databases.get(db_id)
+        if database is None:
+            database = self._databases[db_id] = {
+                "object": "database", "id": db_id, "title": [], "description": [],
+                "icon": None, "cover": None, "is_inline": False, "is_locked": False,
+                "in_trash": False, "data_sources": [],
+                "parent": {"type": "page_id", "page_id": "00000000-0000-4000-8000-0000000000f0"},
+            }
+            self._new_view({"data_source_id": ds_id, "database_id": db_id,
+                            "name": "Default view", "type": "table"})
+        database["data_sources"].append({"id": ds_id, "name": ""})
+
+    def database(self, db_id: str) -> dict:
+        """The database as stored, for a test to look at."""
+        return self._databases[db_id]
+
+    def source(self, ds_id: str) -> dict:
+        """The data source as stored, for a test to look at."""
+        return self._sources[ds_id]
+
+    def views(self) -> dict[str, dict]:
+        """Every view as stored, by id."""
+        return self._views
+
+    def set_schema(self, ds_id: str, properties: dict) -> None:
+        """Replace the source's properties, keyed by name as the API sends them.
+
+        Once a source lists properties, a query filter on a property it lacks, or
+        of another type, is a 400 validation_error; with none listed any filter
+        goes, for tests that do not care about the schema.
+        """
+        self._sources[ds_id]["properties"] = properties
+
+    def stale_schema(self, ds_id: str, properties: dict, times: int = 1) -> None:
+        """Answer the next `times` reads of the source with `properties`, not its own.
+
+        A schema read just before the schema changed; queries still check the
+        current one.
+        """
+        self._stale[ds_id] = (properties, times)
+
+    def put_page(self, ds_id: str, page: dict) -> None:
+        """Add or replace a page. `id` and `last_edited_time` are required."""
+        stored = {
+            "object": "page",
+            "created_time": page["last_edited_time"],
+            "created_by": {"object": "user", "id": PERSON_ID},
+            "in_trash": False,
+            "properties": {},
+            **page,
+            "parent": {"type": "data_source_id", "data_source_id": ds_id},
+        }
+        self._pages[page["id"]] = stored
+
+    def put_property_items(
+        self, page_id: str, property_id: str, results: list[dict]
+    ) -> None:
+        """The full value of a paginated property, one `property_item` per element.
+
+        `property_id` is the decoded id, as it is after the path is unquoted.
+        """
+        self._items[(page_id, property_id)] = results
+
+    def unsearchable(self, ds_id: str) -> None:
+        """Search no longer returns the data source; it is still there."""
+        self._unsearchable.add(ds_id)
+
+    def partial_search(self) -> None:
+        """Search answers with partial data sources and pages from now on."""
+        self._partial_search = True
+
+    def cut_search(self) -> None:
+        """Search says every answer is incomplete from now on."""
+        self._search_cut = True
+
+    def put_loose_page(self, page: dict, parent: dict | None = None) -> None:
+        """Add or replace a page outside every data source: under another page
+        unless `parent` says otherwise. `id` and `last_edited_time` are required;
+        its one property is `title`."""
+        self.put_page("", page)
+        self._pages[page["id"]]["parent"] = parent or {
+            "type": "page_id", "page_id": "00000000-0000-4000-8000-00000000f00d"}
+
+    def put_block(self, block_id: str, parent: dict) -> None:
+        """Add a block that is not a page (a column, a toggle…) under `parent`."""
+        self._blocks[block_id] = {"object": "block", "id": block_id, "type": "toggle",
+                                  "parent": parent, "in_trash": False, "has_children": True}
+
+    def put_children(self, parent_id: str, blocks: list[dict]) -> None:
+        """The blocks under a page or a block, in order, as `GET /v1/blocks/{id}/children`
+        lists them: each as Notion gives it, `has_children` its own to set."""
+        self._children[parent_id] = list(blocks)
+
+    def limit_results(self, ds_id: str, limit: int) -> None:
+        """Cut every listing of the source at `limit` rows and say it is incomplete."""
+        self._limits[ds_id] = limit
+
+    def drop_next_cursor(self) -> None:
+        """Answer every listing that has more rows with has_more=true and next_cursor=null."""
+        self._cursorless = True
+
+    def drop_has_more(self) -> None:
+        """Answer every listing that has more rows without the has_more key at all."""
+        self._flagless = True
+
+    def cut_long_lists(self) -> None:
+        """Answer pages as Notion does: a relation or people list past 25 comes
+        cut to its first 25, a relation with has_more true; the whole list is read
+        through the property item endpoint."""
+        self._cut_lists = True
+
+    def drop_item_results(self) -> None:
+        """Answer every property item listing without the results key at all."""
+        self._resultless = True
+
+    def trash(self, page_id: str) -> None:
+        """The page stays readable by id but leaves every query."""
+        self._pages[page_id]["in_trash"] = True
+
+    def flag(self, page_id: str, name: str) -> None:
+        """Set one of the page's deletion flags (`in_trash`, `is_archived` or the
+        older `archived`) as a read by id returns it."""
+        self._pages[page_id][name] = True
+
+    def restore(self, page_id: str) -> None:
+        """Take the page out of the trash: queries list it again."""
+        self._pages[page_id]["in_trash"] = False
+
+    def hide(self, page_id: str) -> None:
+        """Leave the page out of every query while it stays live when read by id."""
+        self._hidden.add(page_id)
+
+    def set_parent(self, page_id: str, parent: dict) -> None:
+        """Give the page another `parent` as is: it leaves every query of its old source."""
+        self._pages[page_id]["parent"] = parent
+
+    def drop_key(self, page_id: str, key: str) -> None:
+        """Serve the page without `key` at all: an answer the reader cannot use."""
+        del self._pages[page_id][key]
+
+    def delete(self, page_id: str) -> None:
+        """The page is gone: reading it by id is a 404."""
+        del self._pages[page_id]
+
+    def fail(
+        self,
+        path_regex: str,
+        status: int,
+        times: int,
+        retry_after: str | None = None,
+        code: str = "scripted_failure",
+        location: str | None = None,
+        after: int = 0,
+        method: str | None = None,
+        applied: bool = False,
+        raw: bytes | None = None,
+        then: Callable[[], object] | None = None,
+    ) -> None:
+        """Answer the next `times` requests whose path matches with `status`.
+
+        `code` is the error code in the body; `location` makes it a redirect;
+        `after` lets that many matching requests through first; `method` limits
+        it to one method; `applied` carries the request out first and only then
+        answers with the failure, as a write that landed but whose answer was lost;
+        `raw` is the body sent instead of the JSON error, as it is; `then` runs
+        once the failure is chosen, before it is answered: an edit by someone else
+        that lands meanwhile.
+        """
+        self._failures.append(
+            {
+                "pattern": re.compile(path_regex),
+                "status": status,
+                "times": times,
+                "after": after,
+                "retry_after": retry_after,
+                "code": code,
+                "location": location,
+                "method": method,
+                "applied": applied,
+                "raw": raw,
+                "then": then,
+            }
+        )
+
+    def hold(self, path_regex: str, release: threading.Event) -> None:
+        """Keep the answer to every request whose path matches until `release` is set."""
+        self._held.append((re.compile(path_regex), release))
+
+    def link_dual(self, ds_a: str, prop_a: str, ds_b: str, prop_b: str) -> None:
+        """Make relation `prop_a` (an id) of `ds_a` and `prop_b` of `ds_b` two sides of one
+        dual relation: a PATCH of one side moves the other, and leaves the other
+        page's `last_edited_time` alone, as Notion does."""
+        self._duals[(ds_a, prop_a)] = (ds_b, prop_b)
+        self._duals[(ds_b, prop_b)] = (ds_a, prop_a)
+
+    def page(self, page_id: str) -> dict:
+        """The page as stored, for a test to look at."""
+        return self._pages[page_id]
+
+    def patches(self) -> list[tuple[str, Any]]:
+        """(path, body) of every PATCH received, in order."""
+        return [(path, body) for method, path, body, _ in self.requests if method == "PATCH"]
+
+    def posts(self) -> list[Any]:
+        """The body of every POST of a page received, in order."""
+        return [body for method, path, body, _ in self.requests
+                if method == "POST" and urlsplit(path).path == "/v1/pages"]
+
+    def clear_failures(self) -> None:
+        """Forget every scripted failure: Notion answers as it should again."""
+        self._failures.clear()
+
+    # -- serving ------------------------------------------------------------
+
+    def _handle(self, handler: BaseHTTPRequestHandler, method: str) -> None:
+        split = urlsplit(handler.path)
+        length = int(handler.headers.get("Content-Length") or 0)
+        raw = handler.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw) if raw else None
+        except ValueError:
+            body = raw.decode("utf-8", "replace")
+        with self._lock:
+            self.requests.append((method, handler.path, body, dict(handler.headers)))
+            if self._clock is not None:
+                self.request_times.append(self._clock())
+            failure = self._next_failure(method, split.path)
+        for pattern, release in self._held:
+            if pattern.search(split.path):
+                release.wait(30)
+        if failure is not None:
+            if failure["then"] is not None:
+                failure["then"]()
+            if failure["applied"]:
+                try:
+                    self._route(method, split.path, split.query, body)
+                except _Rejected:
+                    pass
+            if failure["raw"] is not None:
+                handler.send_response(failure["status"])
+                handler.send_header("Content-Length", str(len(failure["raw"])))
+                handler.end_headers()
+                handler.wfile.write(failure["raw"])
+                return
+            self._reply(
+                handler,
+                failure["status"],
+                {
+                    "object": "error",
+                    "status": failure["status"],
+                    "code": failure["code"],
+                    "message": "scripted failure",
+                },
+                failure["retry_after"],
+                failure["location"],
+            )
+            return
+        try:
+            status, payload = self._route(method, split.path, split.query, body)
+        except _Rejected as exc:
+            status = exc.status
+            payload = {
+                "object": "error",
+                "status": exc.status,
+                "code": exc.code,
+                "message": exc.message,
+            }
+        self._reply(handler, status, payload)
+
+    def _next_failure(self, method: str, path: str) -> dict | None:
+        for rule in self._failures:
+            if rule["method"] is not None and rule["method"] != method:
+                continue
+            if rule["times"] > 0 and rule["pattern"].search(path):
+                if rule["after"] > 0:
+                    rule["after"] -= 1
+                    continue
+                rule["times"] -= 1
+                return rule
+        return None
+
+    @staticmethod
+    def _reply(
+        handler: BaseHTTPRequestHandler,
+        status: int,
+        payload: dict,
+        retry_after: str | None = None,
+        location: str | None = None,
+    ) -> None:
+        data = json.dumps(payload).encode()
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(data)))
+        if retry_after is not None:
+            handler.send_header("Retry-After", retry_after)
+        if location is not None:
+            handler.send_header("Location", location)
+        handler.end_headers()
+        handler.wfile.write(data)
+
+    def _route(
+        self, method: str, path: str, query: str, body: Any
+    ) -> tuple[int, dict]:
+        prefix = "/v1/"
+        # A real server decodes path segments; ids arrive percent-encoded.
+        parts = (
+            [unquote(part) for part in path[len(prefix) :].split("/")]
+            if path.startswith(prefix)
+            else []
+        )
+        if method == "POST" and parts[:1] == ["data_sources"] and parts[2:] == ["query"]:
+            return 200, self._query(parts[1], body or {})
+        if parts == ["comments"] and method == "POST":
+            with self._lock:
+                return 200, self._create_comment(body)
+        if parts == ["comments"] and method == "GET":
+            return 200, self._list_comments(parse_qs(query))
+        if method == "GET" and parts == ["users", "me"]:
+            self.users_me += 1
+            return 200, {"object": "user", "id": BOT_ID, "type": "bot", "name": "Example bot",
+                         "avatar_url": None, "bot": {}}
+        if method == "POST" and parts == ["search"]:
+            return 200, self._search(body or {})
+        if method == "POST" and parts == ["pages"]:
+            with self._lock:
+                return 200, self._answer(self._create_page(body))
+        if method == "POST" and parts == ["databases"]:
+            with self._lock:
+                return 200, self._create_database(body)
+        if method == "GET" and len(parts) == 2 and parts[0] == "data_sources":
+            if parts[1] not in self._sources:
+                raise _Rejected(404, "object_not_found", "no such data source")
+            stale = self._stale.get(parts[1])
+            if stale is not None and stale[1] > 0:
+                self._stale[parts[1]] = (stale[0], stale[1] - 1)
+                return 200, {**self._sources[parts[1]], "properties": stale[0]}
+            return 200, self._sources[parts[1]]
+        if method == "PATCH" and len(parts) == 2 and parts[0] == "data_sources":
+            with self._lock:
+                return 200, self._patch_data_source(parts[1], body)
+        if len(parts) == 2 and parts[0] == "databases" and method in ("GET", "PATCH"):
+            with self._lock:
+                return 200, self._database(parts[1], body if method == "PATCH" else None)
+        if parts[:1] == ["views"]:
+            with self._lock:
+                return 200, self._view_request(method, parts[1:], parse_qs(query), body)
+        if method == "GET" and len(parts) == 3 and parts[0] == "blocks" and parts[2] == "children":
+            return 200, self._block_children(parts[1], parse_qs(query))
+        if method == "PATCH" and len(parts) == 3 and parts[0] == "blocks" and parts[2] == "children":
+            with self._lock:
+                return 200, self._append_children(parts[1], body)
+        if method == "DELETE" and len(parts) == 2 and parts[0] == "blocks":
+            with self._lock:
+                return 200, self._trash_block(parts[1])
+        if method == "GET" and len(parts) == 2 and parts[0] == "blocks":
+            block = self._blocks.get(parts[1]) or self._block_in_body(parts[1])
+            if block is None and parts[1] in self._pages:
+                page = self._pages[parts[1]]
+                block = {"object": "block", "id": page["id"], "type": "child_page",
+                         "parent": page["parent"], "in_trash": page["in_trash"]}
+            if block is None and parts[1] in self._databases:
+                database = self._databases[parts[1]]
+                block = {"object": "block", "id": parts[1], "type": "child_database",
+                         "parent": database.get("parent"), "in_trash": False}
+            if block is None:
+                raise _Rejected(404, "object_not_found", "no such block")
+            return 200, block
+        if method == "GET" and len(parts) == 2 and parts[0] == "pages":
+            if parts[1] not in self._pages:
+                raise _Rejected(404, "object_not_found", "no such page")
+            return 200, self._answer(self._pages[parts[1]])
+        if method == "PATCH" and len(parts) == 2 and parts[0] == "pages":
+            with self._lock:
+                return 200, self._answer(self._patch_page(parts[1], body))
+        if (
+            method == "GET"
+            and len(parts) == 4
+            and parts[0] == "pages"
+            and parts[2] == "properties"
+        ):
+            return 200, self._property_item(parts[1], parts[3], parse_qs(query))
+        raise _Rejected(400, "validation_error", f"unsupported request {method} {path}")
+
+    def _patch_page(self, page_id: str, body: Any) -> dict:
+        """Apply a PATCH of a page: its properties, by name or id, its icon, and
+        `in_trash`, which moves it to the trash or out of it."""
+        if page_id not in self._pages:
+            raise _Rejected(404, "object_not_found", "no such page")
+        if not isinstance(body, dict):
+            raise _invalid("body failed validation")
+        if "in_trash" in body and not isinstance(body["in_trash"], bool):
+            raise _invalid("body.in_trash should be a boolean")
+        page = self._pages[page_id]
+        ds_id = page["parent"].get("data_source_id")
+        schema = (self._sources.get(ds_id) or {}).get("properties") or {}
+        moved: list[tuple[str, list[str], list[str]]] = []
+        for key, value in (body.get("properties") or {}).items():
+            name, prop = next(
+                ((n, p) for n, p in page["properties"].items() if key in (n, p.get("id"))),
+                (None, None),
+            )
+            if prop is None:
+                name, spec = next(
+                    ((n, p) for n, p in schema.items() if key in (n, p.get("id"))), (None, None)
+                )
+                if spec is None:
+                    raise _invalid(f"{key} is not a property that exists.")
+                prop = {"id": spec["id"], "type": spec["type"]}
+                page["properties"][name] = prop
+            kind = prop["type"]
+            if kind in _READ_ONLY:
+                raise _invalid(f"{name} is a read-only property")
+            if not isinstance(value, dict) or kind not in value:
+                raise _invalid(f"{name} is expected to be {kind}")
+            before = [x["id"] for x in prop.get("relation") or []] if kind == "relation" else []
+            prop[kind] = _patch_value(self, ds_id, name, kind, value[kind])
+            if kind == "relation":
+                prop["has_more"] = False
+                moved.append((prop["id"], before, [x["id"] for x in prop["relation"]]))
+        if "icon" in body:
+            page["icon"] = body["icon"]
+        if "in_trash" in body:
+            page["in_trash"] = body["in_trash"]
+        self._edits += 1
+        page["last_edited_time"] = f"2026-11-01T00:{self._edits // 60:02d}:{self._edits % 60:02d}.000Z"
+        for pid, before, after in moved:
+            self._move_other_side(ds_id, pid, page_id, before, after)
+        return page
+
+    def _create_page(self, body: Any) -> dict:
+        """POST a page into a data source or under a page: every property of
+        the schema, empty unless given — under a page, the title alone — the icon,
+        and paragraphs as its body (at most 100)."""
+        if not isinstance(body, dict) or not isinstance(body.get("parent"), dict):
+            raise _invalid("body.parent should be defined")
+        under = body["parent"].get("page_id")
+        ds_id = body["parent"].get("data_source_id")
+        if under is not None:
+            if under not in self._pages or set(body["parent"]) - {"page_id", "type"}:
+                raise _Rejected(404, "object_not_found", "no such page")
+            parent = {"type": "page_id", "page_id": under}
+            schema = {"title": {"id": "title", "name": "title", "type": "title", "title": {}}}
+        elif ds_id in self._sources:
+            parent = {"type": "data_source_id", "data_source_id": ds_id}
+            schema = self._sources[ds_id].get("properties") or {}
+        else:
+            raise _Rejected(404, "object_not_found", "no such data source")
+        children = body.get("children") or []
+        self._check_template(body.get("template"), children)
+        stored = self._new_blocks(children, depth=0)
+        self._created += 1
+        page_id = f"00000000-0000-4000-9000-{self._created:012d}"
+        self._children[page_id] = stored
+        now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        self._pages[page_id] = {
+            "object": "page", "id": page_id, "created_time": now, "last_edited_time": now,
+            "created_by": {"object": "user", "id": BOT_ID},
+            "in_trash": False, "parent": parent,
+            "properties": {name: _empty(spec) for name, spec in schema.items()},
+        }
+        self.children[page_id] = children
+        rest = {k: v for k, v in body.items() if k in ("properties", "icon")}
+        page = self._patch_page(page_id, rest)
+        page["created_time"] = page["last_edited_time"] = now
+        return page
+
+
+    def _check_template(self, template: Any, children: list) -> None:
+        """The template of a POST, as Notion refuses it; one it takes
+        leaves the body empty in the answer, for Notion applies it later."""
+        if template is None:
+            return
+        kind = template.get("type") if isinstance(template, dict) else None
+        if kind not in ("none", "default", "template_id"):
+            raise _invalid(
+                f'body.template.type should be "none", "default", or "template_id", '
+                f"instead was {kind!r}."
+            )
+        if kind != "none" and children:
+            raise _invalid(
+                "Cannot specify 'content', 'children', or 'markdown' when using a template."
+            )
+        if kind == "template_id" and template.get("template_id") not in self._pages:
+            raise _Rejected(404, "object_not_found",
+                            f"Could not find page with ID: {template.get('template_id')}.")
+
+    def _option(self, ds_id: str, name: str, kind: str, value: Any) -> dict:
+        """The option a select, status or multi_select write names, by `name` or `id`.
+
+        An unknown select or multi_select name becomes a new option, as Notion does;
+        an unknown status is refused."""
+        if not isinstance(value, dict):
+            raise _invalid(f"{name} is expected to be {kind}")
+        spec = next(
+            (p for n, p in ((self._sources.get(ds_id) or {}).get("properties") or {}).items()
+             if n == name),
+            None,
+        )
+        options = ((spec or {}).get(kind) or {}).setdefault("options", []) if spec else []
+        for option in options:
+            if value.get("id") == option["id"] or value.get("name") == option["name"]:
+                return {"id": option["id"], "name": option["name"], "color": option.get("color")}
+        if kind == "status" or "name" not in value:
+            raise _invalid(f"{name}: no option {value!r}")
+        option = {"id": f"new-{len(options)}", "name": value["name"], "color": "default"}
+        options.append(option)
+        return dict(option)
+
+    # -- data sources, databases, views ---------------------------------------
+
+    def _patch_data_source(self, ds_id: str, body: Any) -> dict:
+        """PATCH a data source: title, icon, in_trash and the
+        properties by name or id — null removes one, `name` renames it, a type's
+        settings add it or change its type; the pages follow."""
+        source = self._sources.get(ds_id)
+        if source is None:
+            raise _Rejected(404, "object_not_found", "no such data source")
+        if not isinstance(body, dict):
+            raise _invalid("body should be an object")
+        unknown = set(body) - {"title", "icon", "properties", "in_trash", "parent"}
+        if unknown:
+            raise _invalid(f"body has no {sorted(unknown)}")
+        props: dict = dict(source.get("properties") or {})
+        for key, spec in (body.get("properties") or {}).items():
+            name = next((n for n, p in props.items() if p["id"] == key or n == key), None)
+            if spec is None:
+                if name is None:
+                    raise _invalid(f"no property {key!r}")
+                if props[name]["type"] == "title":
+                    raise _invalid("the title property cannot be removed")
+                props.pop(name)
+                self._on_pages(ds_id, lambda p, n=name: p.pop(n, None))
+                continue
+            if not isinstance(spec, dict):
+                raise _invalid(f"properties.{key} should be an object or null")
+            kinds = [k for k in spec if k not in _SCHEMA_KEYS]
+            if len(kinds) > 1:
+                raise _invalid(f"properties.{key} names more than one type")
+            if name is None:
+                if not kinds:
+                    raise _invalid(f"properties.{key}: a new property needs its type")
+                self._made_props += 1
+                new_name = spec.get("name", key)
+                kind = kinds[0]
+                prop = {"id": f"np{self._made_props}", "name": new_name, "type": kind,
+                        kind: self._config(kind, [], spec[kind])}
+                props[new_name] = prop
+                self._on_pages(ds_id, lambda p, n=new_name, s=prop: p.__setitem__(n, _empty(s)))
+                continue
+            prop = dict(props[name])
+            if kinds:
+                kind = kinds[0]
+                if kind != prop["type"] and "title" in (kind, prop["type"]):
+                    raise _invalid("the title property cannot be converted")
+                if kind != prop["type"] and "place" in (kind, prop["type"]):
+                    raise _invalid("a place property cannot be converted")
+                old = (prop.get(kind) or {}).get("options", []) if kind == prop["type"] else []
+                if kind != prop["type"]:
+                    prop.pop(prop["type"], None)
+                    prop["type"] = kind
+                    self._on_pages(ds_id, lambda p, n=name, s=prop: p.__setitem__(n, _empty(s)))
+                prop[kind] = self._config(kind, old, spec[kind], prop.get(kind))
+            if "name" in spec:
+                del props[name]
+                prop["name"] = spec["name"]
+                self._on_pages(ds_id, lambda p, a=name, b=spec["name"]: p.__setitem__(b, p.pop(a)))
+                name = spec["name"]
+            props[name] = prop
+        source["properties"] = props
+        if "title" in body:
+            source["title"] = [
+                {**part, "plain_text": (part.get("text") or {}).get("content", "")}
+                for part in body["title"]
+            ]
+        if "icon" in body:
+            source["icon"] = body["icon"]
+        if "in_trash" in body:
+            source["in_trash"] = bool(body["in_trash"])
+        return source
+
+    @staticmethod
+    def _config(kind: str, old: list[dict], asked: Any, held: Any = None) -> dict:
+        if not isinstance(asked, dict):
+            raise _invalid(f"{kind} should be an object")
+        if kind in _OPTION_KINDS:
+            config = dict(held or {})
+            if "options" in asked:
+                config["options"] = _kept_options(kind, old, asked["options"])
+            config.setdefault("options", [])
+            return config
+        return dict(asked)
+
+    def _on_pages(self, ds_id: str, change: Callable[[dict], object]) -> None:
+        for page in self._pages.values():
+            if page["parent"].get("data_source_id") == ds_id:
+                change(page["properties"])
+
+    def _new_blocks(self, blocks: Any, *, depth: int) -> list[dict]:
+        """Blocks of a request (at most 100 in an array, 2 levels of
+        nesting in a request) as Notion keeps them: an id, `has_children`, rich
+        text as it reads back; their children kept under their own ids."""
+        if not isinstance(blocks, list) or len(blocks) > 100:
+            raise _invalid("body.children.length should be <= 100")
+        if depth > 2 and blocks:  # the top is 0: two levels of nesting under it
+            raise _invalid("body.children: at most two levels of nesting in one request")
+        out = []
+        for block in blocks:
+            kind = block.get("type") if isinstance(block, dict) else None
+            if kind not in _WRITABLE_BLOCKS:
+                raise _invalid(f"block type {kind!r} is not understood here")
+            payload = dict(block.get(kind) or {})
+            children = payload.pop("children", [])
+            if kind != "divider":
+                payload["rich_text"] = _rich_text(payload.get("rich_text"), kind)
+                payload.setdefault("color", "default")
+            if kind == "code":
+                payload["caption"] = _rich_text(payload.get("caption") or [], "caption")
+            self._block_seq += 1
+            block_id = f"00000000-0000-4000-b000-{self._block_seq:012d}"
+            self._children[block_id] = self._new_blocks(children, depth=depth + 1)
+            out.append({"object": "block", "id": block_id, "type": kind, kind: payload,
+                        "has_children": bool(self._children[block_id]), "in_trash": False})
+        return out
+
+    def _append_children(self, parent_id: str, body: Any) -> dict:
+        """Append block children: `children` ≤ 100 put at `position` — start,
+        end (by default) or after a child of the parent; the answer lists the new
+        blocks of the first level only, their own children not in it."""
+        if parent_id not in self._children and parent_id not in self._pages:
+            raise _Rejected(404, "object_not_found", "no such block")
+        if not isinstance(body, dict) or set(body) - {"children", "position"}:
+            raise _Rejected(400, "validation_error", "body: unknown key")
+        position = body.get("position") or {"type": "end"}
+        siblings = self._children.setdefault(parent_id, [])
+        if position.get("type") == "start":
+            at = 0
+        elif position.get("type") == "end":
+            at = len(siblings)
+        elif position.get("type") == "after_block":
+            ids = [b["id"] for b in siblings]
+            anchor = (position.get("after_block") or {}).get("id")
+            if anchor not in ids:
+                raise _invalid(f"after_block {anchor} is not a child of {parent_id}")
+            at = ids.index(anchor) + 1
+        else:
+            raise _invalid(f"position {position!r} is not understood here")
+        made = self._new_blocks(body.get("children"), depth=0)
+        siblings[at:at] = made
+        for block in (b for blocks in self._children.values() for b in blocks):
+            if block["id"] == parent_id:
+                block["has_children"] = True
+        return {"object": "list", "results": made, "next_cursor": None, "has_more": False}
+
+    def _block_in_body(self, block_id: str) -> dict | None:
+        """A block of a body, listed under its parent or in the trash."""
+        if block_id in self._trashed_blocks:
+            return self._trashed_blocks[block_id]
+        for blocks in self._children.values():
+            for block in blocks:
+                if block["id"] == block_id:
+                    return block
+        return None
+
+    def _trash_block(self, block_id: str) -> dict:
+        """Delete a block: out of its parent's children, `in_trash`, its own
+        children kept with it."""
+        for blocks in self._children.values():
+            for n, block in enumerate(blocks):
+                if block["id"] == block_id:
+                    del blocks[n]
+                    self._trashed_blocks[block_id] = {**block, "in_trash": True}
+                    return self._trashed_blocks[block_id]
+        raise _Rejected(404, "object_not_found", "no such block")
+
+    def _create_comment(self, body: Any) -> dict:
+        """Create a comment: exactly one of `parent.page_id`,
+        `parent.block_id`, `discussion_id`; exactly one of `rich_text` and
+        `markdown` (only `rich_text` is understood here)."""
+        if not isinstance(body, dict):
+            raise _invalid("body failed validation")
+        unknown = set(body) - {"parent", "discussion_id", "rich_text", "markdown",
+                               "attachments", "display_name", "markdown_version"}
+        if unknown:
+            raise _invalid(f"body.{min(unknown)} should be not present")
+        parent = body.get("parent") or {}
+        where = [k for k in ("page_id", "block_id") if k in parent] + (
+            ["discussion_id"] if "discussion_id" in body else [])
+        if len(where) != 1:
+            raise _invalid("Exactly one of parent.page_id, parent.block_id, or "
+                           "discussion_id should be provided")
+        if ("rich_text" in body) == ("markdown" in body) or "rich_text" not in body:
+            raise _invalid("exactly one of rich_text and markdown should be provided")
+        rich = _rich_text(body["rich_text"], "rich_text")
+        if where == ["discussion_id"]:
+            thread = [c for c in self._comments if c["discussion_id"] == body["discussion_id"]]
+            if not thread:
+                raise _Rejected(404, "object_not_found", "no such discussion")
+            on, discussion = thread[0]["parent"], body["discussion_id"]
+        else:
+            key = where[0]
+            target = parent[key]
+            if target not in self._pages and self._blocks.get(target) is None \
+                    and self._block_in_body(target) is None:
+                raise _Rejected(404, "object_not_found", f"no such {key.removesuffix('_id')}")
+            on = {"type": key, key: target}
+            discussion = f"00000000-0000-4000-d000-{len(self._comments) + 1:012d}"
+        now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        comment = {
+            "object": "comment", "id": f"00000000-0000-4000-c000-{len(self._comments) + 1:012d}",
+            "parent": on, "discussion_id": discussion, "created_time": now,
+            "last_edited_time": now, "created_by": {"object": "user", "id": BOT_ID},
+            "rich_text": rich, "display_name": {"type": "integration",
+                                                "resolved_name": "Example bot"},
+        }
+        self._comments.append(comment)
+        return comment
+
+    def _list_comments(self, query: dict[str, list[str]]) -> dict:
+        """The comments on a page or a block, oldest first; not on its blocks."""
+        block_id = (query.get("block_id") or [""])[0]
+        if block_id not in self._pages and self._blocks.get(block_id) is None \
+                and self._block_in_body(block_id) is None:
+            raise _Rejected(404, "object_not_found", "no such block")
+        on = [c for c in self._comments
+              if block_id in (c["parent"].get("page_id"), c["parent"].get("block_id"))]
+        return self._without_cursor({**_listed(on, query), "type": "comment", "comment": {}})
+
+    def comments(self) -> list[dict]:
+        """Every comment made, oldest first."""
+        return list(self._comments)
+
+    def block_ids(self, parent_id: str) -> list[str]:
+        """The ids of the children of a page or a block, in order."""
+        return [block["id"] for block in self._children.get(parent_id, [])]
+
+    def deletes(self) -> list[str]:
+        """The id of each block deleted, in order."""
+        return [path.split("/")[3] for method, path, _body, _ in self.requests
+                if method == "DELETE" and path.startswith("/v1/blocks/")]
+
+    def appends(self) -> list[tuple[str, dict]]:
+        """(parent id, body) of each append of block children, in order."""
+        return [(path.split("/")[3], body) for method, path, body, _ in self.requests
+                if method == "PATCH" and path.endswith("/children")]
+
+    def _block_children(self, block_id: str, query: dict[str, list[str]]) -> dict:
+        """The children of a page or a block (retrieve block children)."""
+        if block_id not in self._children and block_id not in self._pages \
+                and block_id not in self._blocks:
+            raise _Rejected(404, "object_not_found", "no such block")
+        return _listed(self._children.get(block_id, []), query)
+
+    def _database(self, db_id: str, body: Any) -> dict:
+        """GET or PATCH a database."""
+        database = self._databases.get(db_id)
+        if database is None:
+            raise _Rejected(404, "object_not_found", "no such database")
+        if body is None:
+            return database
+        if not isinstance(body, dict):
+            raise _invalid("body should be an object")
+        known = {"title", "description", "icon", "cover", "is_inline", "is_locked", "in_trash",
+                 "parent", "show_data_source_title"}
+        if set(body) - known:
+            raise _invalid(f"body has no {sorted(set(body) - known)}")
+        for key in ("title", "description"):
+            if key in body:
+                database[key] = [
+                    {**part, "plain_text": (part.get("text") or {}).get("content", "")}
+                    for part in body[key]
+                ]
+        for key in ("icon", "cover", "is_inline", "is_locked", "in_trash", "parent"):
+            if key in body:
+                database[key] = body[key]
+        return database
+
+    def _create_database(self, body: Any) -> dict:
+        """POST a database: under a page, with its first data source of the
+        `initial_data_source` properties and a first view, in one call. A schema
+        without a title property gets one named "Name": a database needs one title
+        property, and the fake supplies the default name so tests can rely on it."""
+        if not isinstance(body, dict) or not isinstance(body.get("parent"), dict):
+            raise _invalid("body.parent should be defined")
+        known = {"parent", "title", "description", "is_inline", "icon", "cover",
+                 "initial_data_source", "show_data_source_title", "database_type"}
+        if set(body) - known:
+            raise _invalid(f"body has no {sorted(set(body) - known)}")
+        if "database_type" in body and "initial_data_source" in body:
+            raise _invalid("database_type cannot be given with initial_data_source")
+        parent = body["parent"]
+        if parent.get("type") != "page_id" or parent.get("page_id") not in self._pages:
+            raise _Rejected(404, "object_not_found", "no such page")
+        title = [{**part, "plain_text": (part.get("text") or {}).get("content", "")}
+                 for part in body.get("title") or []]
+        properties: dict[str, dict] = {}
+        for n, (name, config) in enumerate(
+            ((body.get("initial_data_source") or {}).get("properties") or {}).items()
+        ):
+            (kind,) = [k for k in config if k not in ("name", "description", "type")]
+            properties[name] = {"id": "title" if kind == "title" else f"p{n}", "name": name,
+                                "type": kind, kind: config[kind]}
+        if not any(p["type"] == "title" for p in properties.values()):
+            properties["Name"] = {"id": "title", "name": "Name", "type": "title", "title": {}}
+        self._created += 1
+        db_id = f"00000000-0000-4000-b000-{self._created:012d}"
+        ds_id = f"00000000-0000-4000-c000-{self._created:012d}"
+        self._databases[db_id] = {
+            "object": "database", "id": db_id, "title": title, "description": [],
+            "icon": body.get("icon"), "cover": None, "is_inline": False,
+            "is_locked": False, "in_trash": False, "data_sources": [],
+            "parent": {"type": "page_id", "page_id": parent["page_id"]},
+            "url": f"https://www.notion.so/{db_id.replace('-', '')}",
+        }
+        self.add_source(ds_id, {"title": title, "properties": properties}, db_id)
+        self._databases[db_id]["data_sources"][-1]["name"] = "".join(
+            part["plain_text"] for part in title)
+        self._new_view({"data_source_id": ds_id, "database_id": db_id,
+                        "name": "Default view", "type": "table"})
+        if self.partial_database_answer:
+            return {"object": "database", "id": db_id}
+        return self._databases[db_id]
+
+    def _new_view(self, body: dict) -> dict:
+        view_id = f"00000000-0000-4000-a000-{len(self._views) + 1:012d}"
+        view = {"object": "view", "id": view_id,
+                "parent": {"type": "database_id", "database_id": body["database_id"]},
+                "data_source_id": body["data_source_id"], "name": body["name"],
+                "type": body["type"], "filter": body.get("filter"), "sorts": body.get("sorts"),
+                "quick_filters": body.get("quick_filters"),
+                "configuration": body.get("configuration"),
+                "url": f"https://www.notion.so/{view_id.replace('-', '')}"}
+        self._views[view_id] = view
+        return view
+
+    def _view_request(self, method: str, rest: list[str], query: dict, body: Any) -> dict:
+        """The views API."""
+        if method == "GET" and not rest:
+            db_ids, ds_ids = query.get("database_id"), query.get("data_source_id")
+            if not db_ids and not ds_ids:
+                raise _invalid("database_id or data_source_id is required")
+            found = [
+                {"object": "view", "id": v["id"]} for v in self._views.values()
+                if (db_ids and v["parent"]["database_id"] == db_ids[0])
+                or (ds_ids and v["data_source_id"] == ds_ids[0])
+            ]
+            return {
+                "object": "list", "results": found, "next_cursor": None, "has_more": False,
+                "type": "view", "view": {},
+            }
+        if method == "POST" and not rest:
+            if not isinstance(body, dict):
+                raise _invalid("body should be an object")
+            for key in ("data_source_id", "name", "type"):
+                if key not in body:
+                    raise _invalid(f"body.{key} should be defined")
+            if body["type"] not in _VIEW_TYPES:
+                raise _invalid(f"body.type should be one of {_VIEW_TYPES}")
+            if sum(k in body for k in ("database_id", "view_id", "create_database")) != 1:
+                raise _invalid("give exactly one of database_id, view_id, create_database")
+            if body.get("database_id") not in self._databases:
+                raise _Rejected(404, "object_not_found", "no such database")
+            return self._new_view(body)
+        if len(rest) != 1:
+            raise _invalid(f"unsupported views request {method} {rest}")
+        view = self._views.get(rest[0])
+        if view is None:
+            raise _Rejected(404, "object_not_found", "no such view")
+        if method == "GET":
+            return view
+        if method == "PATCH":
+            if not isinstance(body, dict) or set(body) - set(_VIEW_FIELDS):
+                raise _invalid("body takes only " + ", ".join(_VIEW_FIELDS))
+            view.update(body)
+            return view
+        if method == "DELETE":
+            db_id = view["parent"]["database_id"]
+            if sum(v["parent"]["database_id"] == db_id for v in self._views.values()) == 1:
+                raise _invalid("the last view of a database cannot be deleted")
+            del self._views[rest[0]]
+            return {"object": "view", "id": view["id"]}
+        raise _invalid(f"unsupported views request {method}")
+
+
+    def _move_other_side(
+        self, ds_id: str, pid: str, page_id: str, before: list[str], after: list[str]
+    ) -> None:
+        other = self._duals.get((ds_id, pid))
+        if other is None:
+            return
+        _ds_b, pid_b = other
+        for target, joined in [(b, False) for b in before if b not in after] + [
+            (b, True) for b in after if b not in before
+        ]:
+            page = self._pages.get(target)
+            if page is None:
+                continue
+            prop = next((p for p in page["properties"].values() if p.get("id") == pid_b), None)
+            if prop is None:
+                continue
+            ids = [x["id"] for x in prop.get("relation") or [] if x["id"] != page_id]
+            if joined:
+                ids.append(page_id)
+            prop["relation"] = [{"id": i} for i in ids]
+            prop["has_more"] = False
+
+    @staticmethod
+    def _paginate(
+        rows: list[dict],
+        cursor: str | None,
+        page_size: Any,
+        object_type: str,
+        incomplete: bool = False,
+    ) -> dict:
+        if not isinstance(page_size, int) or not 1 <= page_size <= MAX_PAGE_SIZE:
+            raise _Rejected(400, "validation_error", "page_size must be 1..100")
+        try:
+            start = int(cursor.removeprefix("cursor-")) if cursor else 0
+        except ValueError:
+            raise _Rejected(400, "validation_error", "bad start_cursor") from None
+        chunk = rows[start : start + page_size]
+        more = start + page_size < len(rows)
+        answer = {
+            "object": "list",
+            "type": object_type,
+            "results": chunk,
+            "has_more": more,
+            "next_cursor": f"cursor-{start + page_size}" if more else None,
+        }
+        if incomplete:
+            # Notion marks every page of a cut result, not only the last one.
+            answer["request_status"] = {
+                "type": "incomplete",
+                "incomplete_reason": "query_result_limit_reached",
+            }
+        return answer
+
+    def _without_cursor(self, answer: dict) -> dict:
+        if self._cursorless and answer["has_more"]:
+            answer["next_cursor"] = None
+        if self._flagless and answer["has_more"]:
+            del answer["has_more"]
+        return answer
+
+    def _query(self, ds_id: str, body: dict) -> dict:
+        if ds_id not in self._sources:
+            raise _Rejected(404, "object_not_found", "no such data source")
+        rows = [
+            page
+            for page in self._pages.values()
+            if page["parent"].get("data_source_id") == ds_id
+            and not page["in_trash"]
+            and page["id"] not in self._hidden
+        ]
+        if body.get("filter"):
+            schema = self._sources[ds_id].get("properties") or {}
+            if schema:
+                _check_filter(body["filter"], schema)
+            rows = [page for page in rows if _matches(page, body["filter"])]
+        descending = any(
+            sort.get("timestamp") == "last_edited_time"
+            and sort.get("direction") == "descending"
+            for sort in body.get("sorts", [])
+        )
+        rows.sort(key=lambda p: (p["last_edited_time"], p["id"]), reverse=descending)
+        limit = self._limits.get(ds_id)
+        cut = limit is not None and len(rows) > limit
+        if cut:
+            rows = rows[:limit]
+        rows = [self._answer(row) for row in rows]
+        return self._without_cursor(
+            self._paginate(
+                rows,
+                body.get("start_cursor"),
+                body.get("page_size", MAX_PAGE_SIZE),
+                "page",
+                incomplete=cut,
+            )
+        )
+
+    def _search(self, body: dict) -> dict:
+        value = body.get("filter", {}).get("value")
+        if value == "data_source":
+            rows = sorted(
+                (s for s in self._sources.values() if s["id"] not in self._unsearchable),
+                key=lambda s: s["id"],
+            )
+            if self._partial_search:
+                rows = [
+                    {"object": "data_source", "id": s["id"],
+                     "properties": s.get("properties") or {}}
+                    for s in rows
+                ]
+        elif value == "page":
+            rows = self._searched_pages(body.get("sort"))
+        else:
+            raise _Rejected(400, "validation_error", "filter.value must be page or data_source")
+        return self._without_cursor(
+            self._paginate(
+                rows,
+                body.get("start_cursor"),
+                body.get("page_size", MAX_PAGE_SIZE),
+                value,
+                incomplete=self._search_cut,
+            )
+        )
+
+    def _searched_pages(self, sort: Any) -> list[dict]:
+        """Every live page search finds, those of data sources too, in the order
+        `sort` asks (both keys required), else by id."""
+        rows = [
+            p for p in self._pages.values()
+            if not p["in_trash"] and p["id"] not in self._unsearchable
+            and p["id"] not in self._hidden
+        ]
+        if sort is None:
+            rows.sort(key=lambda p: p["id"])
+        elif (
+            not isinstance(sort, dict) or sort.get("timestamp") != "last_edited_time"
+            or sort.get("direction") not in ("ascending", "descending")
+        ):
+            raise _Rejected(400, "validation_error", "sort needs timestamp and direction")
+        else:
+            rows.sort(key=lambda p: (p["last_edited_time"], p["id"]),
+                      reverse=sort["direction"] == "descending")
+        if self._partial_search:
+            return [{"object": "page", "id": p["id"]} for p in rows]
+        return [self._answer(p) for p in rows]
+
+    def _answer(self, page: dict) -> dict:
+        """A page as an answer carries it: cut long lists under `cut_long_lists`."""
+        if not self._cut_lists:
+            return page
+        props = {}
+        for name, prop in page["properties"].items():
+            kind = prop.get("type")
+            if kind in ("relation", "people") and len(prop.get(kind) or []) > 25:
+                prop = {**prop, kind: prop[kind][:25]}
+                if kind == "relation":
+                    prop["has_more"] = True
+            props[name] = prop
+        return {**page, "properties": props}
+
+    def _whole_items(self, page_id: str, prop_id: str) -> list[dict] | None:
+        prop = next((p for p in self._pages[page_id]["properties"].values()
+                     if p.get("id") == prop_id), None)
+        if prop is None or prop.get("type") not in ("relation", "people"):
+            return None
+        kind = prop["type"]
+        return [{"object": "property_item", "type": kind, kind: item}
+                for item in prop.get(kind) or []]
+
+    def _property_item(self, page_id: str, prop_id: str, query: dict) -> dict:
+        if page_id not in self._pages:
+            raise _Rejected(404, "object_not_found", "no such page")
+        results = self._items.get((page_id, prop_id))
+        if results is None and self._cut_lists:
+            results = self._whole_items(page_id, prop_id)
+        if results is None:
+            raise _Rejected(404, "object_not_found", "no such property")
+        size = int(query.get("page_size", [PROPERTY_PAGE_SIZE])[0])
+        cursor = query.get("start_cursor", [None])[0]
+        answer = self._paginate(results, cursor, size, "property_item")
+        kind = results[0].get("type") if results else None
+        answer["property_item"] = {"id": prop_id, "type": kind, "next_url": None}
+        if kind:
+            answer["property_item"][kind] = {}
+        if self._resultless:
+            del answer["results"]
+        return answer
+
+
+_READ_ONLY = frozenset({
+    "formula", "rollup", "created_time", "created_by", "last_edited_time",
+    "last_edited_by", "unique_id", "button",
+})
+_DEFAULT_ANNOTATIONS = {
+    "bold": False, "italic": False, "strikethrough": False, "underline": False,
+    "code": False, "color": "default",
+}
+
+
+# The bot of the token the fake answers to, and a person: a page POSTed
+# is the bot's, a page put by a test is a person's unless it says otherwise.
+BOT_ID = "00000000-0000-4000-8000-0000000000b0"
+PERSON_ID = "00000000-0000-4000-8000-0000000000b1"
+
+
+def database_of(ds_id: str) -> str:
+    """The id of the database a data source added on its own gets: its own id
+    with the `e` before the last digit made `d`."""
+    return ds_id[:-2] + "d" + ds_id[-1]
+
+
+_SCHEMA_KEYS = {"name", "description", "type"}
+_OPTION_KINDS = ("select", "multi_select", "status")
+_VIEW_TYPES = ("table", "board", "list", "calendar", "timeline", "gallery", "form", "chart",
+               "map", "dashboard")
+_VIEW_FIELDS = ("name", "filter", "sorts", "quick_filters", "configuration")
+
+
+def _kept_options(kind: str, old: list[dict], asked: Any) -> list[dict]:
+    """The options of a select, multi_select or status after a write of the
+    complete list: one named by id or name (case and spaces aside) is kept
+    with its id and name, a new name is added, an option left out is removed."""
+    if not isinstance(asked, list) or len(asked) > 100:
+        raise _invalid(f"{kind}.options should be an array of at most 100")
+    kept: list[dict] = []
+    for item in asked:
+        if not isinstance(item, dict):
+            raise _invalid(f"{kind}.options items should be objects")
+        same = next(
+            (o for o in old if o["id"] == item.get("id")
+             or (isinstance(item.get("name"), str)
+                 and o["name"].strip().lower() == item["name"].strip().lower())),
+            None,
+        )
+        if same is not None:
+            option = {**same, **{k: item[k] for k in ("color", "description") if k in item}}
+            if kind == "status" and "group" in item:
+                option["group"] = item["group"]
+        elif "name" in item:
+            option = {"id": f"opt-new-{len(old) + len(kept)}", "name": item["name"],
+                      "color": item.get("color", "default")}
+            if kind == "status":
+                option["group"] = item.get("group", "To-do")
+        else:
+            raise _invalid(f"{kind}: no option {item.get('id')!r}")
+        kept.append(option)
+    return kept
+
+
+def _empty(spec: dict) -> dict:
+    """A property of a new page that no write gave a value: as a page reads it."""
+    kind = spec["type"]
+    empty: Any = {
+        "title": [], "rich_text": [], "multi_select": [], "relation": [], "people": [],
+        "files": [], "checkbox": False,
+        "formula": {"type": "number", "number": None},
+        "rollup": {"type": "number", "number": None,
+                   "function": (spec.get("rollup") or {}).get("function")},
+    }.get(kind)
+    prop = {"id": spec["id"], "type": kind, kind: empty}
+    if kind == "relation":
+        prop["has_more"] = False
+    return prop
+
+
+# The blocks a write may send (the subset of trove.body).
+_WRITABLE_BLOCKS = frozenset({
+    "paragraph", "heading_1", "heading_2", "heading_3", "heading_4", "bulleted_list_item",
+    "numbered_list_item", "to_do", "quote", "code", "divider",
+})
+
+
+def _listed(results: list[dict], query: dict[str, list[str]]) -> dict:
+    """One page of a listing by `start_cursor` (an offset here) and `page_size` ≤ 100."""
+    size = int((query.get("page_size") or ["100"])[0])
+    if not 1 <= size <= 100:
+        raise _invalid("page_size should be ≤ 100")
+    start = int((query.get("start_cursor") or ["0"])[0])
+    chunk = results[start:start + size]
+    more = start + size < len(results)
+    return {"object": "list", "results": chunk, "has_more": more,
+            "next_cursor": str(start + size) if more else None, "type": "block", "block": {}}
+
+
+def _invalid(message: str) -> _Rejected:
+    return _Rejected(400, "validation_error", message)
+
+
+def _rich_text(value: Any, name: str) -> list[dict]:
+    """A rich text array as sent in a write, as a page object carries it back:
+    text objects with their annotations, and mentions as they are."""
+    if not isinstance(value, list):
+        raise _invalid(f"{name} should be an array")
+    if len(value) > 100:
+        raise _invalid(f"{name}.length should be <= 100")
+    out = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise _invalid(f"{name}: a rich text item should be an object")
+        annotations = {**_DEFAULT_ANNOTATIONS, **(item.get("annotations") or {})}
+        if item.get("type") == "mention" and isinstance(item.get("mention"), dict):
+            out.append({"type": "mention", "mention": item["mention"],
+                        "annotations": annotations, "plain_text": "@mention", "href": None})
+            continue
+        text = item.get("text")
+        if not isinstance(text, dict) or not isinstance(text.get("content"), str):
+            raise _invalid(f"{name}: only text objects and mentions are understood here")
+        if len(text["content"]) > 2000:
+            raise _invalid(f"{name}: text.content.length should be <= 2000")
+        content = text["content"]
+        out.append({
+            "type": "text",
+            "text": {"content": content, "link": text.get("link")},
+            "annotations": annotations,
+            "plain_text": content,
+            "href": (text.get("link") or {}).get("url"),
+        })
+    return out
+
+
+def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any) -> Any:
+    """What a property of `kind` holds after a write of `value` (page-property-values)."""
+    if kind in ("title", "rich_text"):
+        return _rich_text(value, name)
+    if kind == "number":
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise _invalid(f"{name} is expected to be number")
+        return value
+    if kind == "checkbox":
+        if not isinstance(value, bool):
+            raise _invalid(f"{name} is expected to be checkbox")
+        return value
+    if kind in ("url", "email", "phone_number"):
+        if value is not None and not isinstance(value, str):
+            raise _invalid(f"{name} is expected to be {kind}")
+        return value
+    if kind in ("select", "status"):
+        if value is None:
+            return None
+        return fake._option(ds_id, name, kind, value)
+    if kind == "multi_select":
+        if not isinstance(value, list):
+            raise _invalid(f"{name} is expected to be multi_select")
+        return [fake._option(ds_id, name, kind, v) for v in value]
+    if kind == "date":
+        if value is None:
+            return None
+        if not isinstance(value, dict) or not isinstance(value.get("start"), str):
+            raise _invalid(f"{name}: date.start should be defined")
+        date = {"start": value["start"], "end": value.get("end"),
+                "time_zone": value.get("time_zone")}
+        if date["time_zone"] and any(date[k] and "T" in date[k] for k in ("start", "end")):
+            # A time written with `time_zone` reads back as the local time there
+            # with its offset, and no time_zone (measured live).
+            zone = ZoneInfo(date["time_zone"])
+            for key in ("start", "end"):
+                if date[key] and "T" in date[key]:
+                    moment = datetime.fromisoformat(date[key])
+                    moment = (moment.replace(tzinfo=zone) if moment.tzinfo is None
+                              else moment.astimezone(zone))
+                    date[key] = moment.isoformat(timespec="milliseconds")
+            date["time_zone"] = None
+        return date
+    if kind == "relation":
+        if not isinstance(value, list) or len(value) > 100:
+            raise _invalid(f"{name} is expected to be relation, at most 100")
+        return [{"id": v["id"]} for v in value]
+    if kind == "people":
+        if not isinstance(value, list):
+            raise _invalid(f"{name} is expected to be people")
+        return [{"object": "user", "id": v["id"]} for v in value]
+    raise _invalid(f"{name}: writing a {kind} is not supported")

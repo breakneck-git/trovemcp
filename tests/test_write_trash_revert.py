@@ -1,0 +1,678 @@
+"""The trash, the way out of it, and the undoing of a write; also text
+past what one write can carry, a write whose outcome nobody can tell.
+
+The daemon is the one of `test_write_daemon`: a real socket, the sync's own
+database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fake_notion import FakeNotion
+from test_write_daemon import (  # noqa: F401 - fixtures
+    DS_MAIN,
+    MAIN,
+    NOW,
+    P1,
+    P2,
+    P4,
+    PROFILES,
+    T11,
+    T12,
+    Daemon,
+    fake,
+    main_page,
+    page_id,
+    short_dir,
+)
+
+from trove import db
+from trove.sync import passes
+
+PROFILES_2 = PROFILES + """
+[profiles.cleaner]
+delete = ["example_db"]
+
+[profiles.keeper]
+write = ["example_db"]
+delete = ["example_db"]
+"""
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+    d = Daemon(short_dir, fake)
+    d.profiles_path.write_text(PROFILES_2)
+    yield d
+    d.close()
+
+
+def gone_at(d: Daemon, pid: str) -> str | None:
+    return d.conn.execute("SELECT gone_at FROM pages WHERE id = ?", (pid,)).fetchone()[0]
+
+
+def row(d: Daemon, write_id: int) -> dict:
+    return next(r for r in d.writes() if r["id"] == write_id)
+
+
+# -- 1. trash_page and restore_page -------------------------------------------
+
+
+def test_trash_moves_the_page_to_the_trash_and_marks_it_gone(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = daemon.version(P1)
+    answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1)
+
+    assert answer["ok"] is True, answer
+    assert fake.patches() == [(f"/v1/pages/{P1}", {"in_trash": True})]
+    assert fake.page(P1)["in_trash"] is True
+    # Written through from the answer of the PATCH: no read of the page after it.
+    assert daemon.since_mark() == [("GET", f"/v1/pages/{P1}"), ("PATCH", f"/v1/pages/{P1}")]
+    assert gone_at(daemon, P1) is not None
+    assert answer["db_fresh"] is True
+    assert answer["diff"] == {"in_trash": [False, True]}
+    assert answer["version"] == version
+    (r,) = daemon.writes()
+    assert r["op"] == "trash_page" and r["state"] == "done"
+    assert r["profile"] == "cleaner" and r["target_id"] == P1
+    assert r["collection"] == "example_db" and r["id"] == answer["write_id"]
+    assert json.loads(r["before_json"]) == {"in_trash": False}
+    assert json.loads(r["after_json"]) == {"in_trash": True}
+    assert r["version_before"] == r["version_after"] == version
+
+
+def test_restore_takes_the_page_out_of_the_trash_and_back_into_trove(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    props = daemon.props(P1)
+    assert daemon.call(op="trash_page", profile="cleaner", page_id=P1)["ok"] is True
+
+    answer = daemon.call(op="restore_page", profile="cleaner", page_id=P1)
+
+    assert answer["ok"] is True, answer
+    assert fake.patches()[-1] == (f"/v1/pages/{P1}", {"in_trash": False})
+    assert fake.page(P1)["in_trash"] is False
+    assert gone_at(daemon, P1) is None
+    assert daemon.props(P1) == props
+    assert answer["diff"] == {"in_trash": [True, False]}
+    assert answer["page"]["Amount"] == 1
+    assert daemon.writes()[-1]["op"] == "restore_page"
+
+
+def test_a_page_the_sync_saw_go_can_be_restored(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.trash(P1)
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, NOW)
+    assert gone_at(daemon, P1) is not None
+
+    answer = daemon.call(op="restore_page", profile="cleaner", page_id=P1)
+
+    assert answer["ok"] is True, answer
+    assert gone_at(daemon, P1) is None
+
+
+def test_trash_and_restore_need_the_delete_level(daemon: Daemon, fake: FakeNotion) -> None:
+    for op in ("trash_page", "restore_page"):
+        answer = daemon.call(op=op, profile="editor", page_id=P1)
+        assert answer["ok"] is False and answer["code"] == "forbidden", answer
+        for word in ("editor", "delete", "example_db"):
+            assert word in answer["error"]
+    assert fake.patches() == []
+    assert [(r["op"], r["state"], r["reason"]) for r in daemon.writes()] == [
+        ("trash_page", "refused", "forbidden"), ("restore_page", "refused", "forbidden"),
+    ]
+
+
+def test_delete_on_another_collection_is_forbidden(daemon: Daemon, fake: FakeNotion) -> None:
+    daemon.profiles_path.write_text(PROFILES + '\n[profiles.cleaner]\ndelete = ["other_db"]\n')
+    answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1)
+    assert answer["code"] == "forbidden", answer
+    assert fake.patches() == []
+
+
+def test_trash_with_a_stale_expected_version_is_a_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = daemon.version(P1)
+    fake.put_page(DS_MAIN, main_page(1, amount=7, link=[T11], edited="2026-10-16T11:00:00.000Z"))
+
+    answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1,
+                         expected_version=version)
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "Amount" in answer["error"]
+    assert fake.patches() == []
+    assert daemon.writes()[0]["state"] == "refused"
+
+
+def test_trash_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1, dry_run=True)
+    assert answer["ok"] is True and answer["dry_run"] is True, answer
+    assert answer["notion_request"] == {
+        "method": "PATCH", "path": f"/v1/pages/{P1}", "body": {"in_trash": True},
+    }
+    assert answer["diff"] == {"in_trash": [False, True]}
+    assert fake.patches() == []
+    assert gone_at(daemon, P1) is None
+    (r,) = daemon.writes()
+    assert r["state"] == "dry_run" and json.loads(r["before_json"]) == {"in_trash": False}
+
+
+@pytest.mark.parametrize("op,extra", [
+    ("trash_page", {"properties": {"Done": True}}),
+    ("restore_page", {"expected_version": "x"}),
+    ("trash_page", {"expected_version": 5}),
+    ("trash_page", {"dry_run": "yes"}),
+])
+def test_trash_and_restore_take_only_their_own_arguments(
+    daemon: Daemon, fake: FakeNotion, op: str, extra: dict
+) -> None:
+    answer = daemon.call(op=op, profile="cleaner", page_id=P1, **extra)
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert fake.patches() == []
+
+
+def test_a_page_trove_does_not_hold_cannot_be_trashed(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = daemon.call(op="trash_page", profile="cleaner", page_id=page_id(999))
+    assert answer["code"] == "unknown_collection", answer
+    assert fake.patches() == []
+
+
+def test_a_lost_answer_to_a_trash_that_landed_is_done(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+    answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1)
+    assert answer["ok"] is True, answer
+    assert len(fake.patches()) == 1
+    assert gone_at(daemon, P1) is not None
+    assert daemon.writes()[0]["state"] == "done"
+
+
+def test_a_lost_answer_to_a_trash_that_did_not_land_goes_once_more(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH")
+    answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1)
+    assert answer["ok"] is True, answer
+    assert len(fake.patches()) == 2
+    assert fake.page(P1)["in_trash"] is True
+
+
+# -- 3b. an outcome nobody can tell ------------------------------------
+
+
+@pytest.mark.parametrize("request_", [
+    {"op": "update_page", "profile": "editor", "properties": {"Amount": 9}},
+    {"op": "trash_page", "profile": "cleaner"},
+])
+def test_a_lost_answer_and_a_failed_check_is_outcome_unknown(
+    daemon: Daemon, fake: FakeNotion, request_: dict
+) -> None:
+    # The GET before the write passes; the PATCH's answer is lost; the GET that
+    # would tell whether it landed fails past the client's retries.
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+    fake.fail(f"/v1/pages/{P1}$", 500, times=3, method="GET", after=1)
+    if request_["op"] == "update_page":
+        request_ = {**request_, "expected_version": daemon.version(P1)}
+
+    answer = daemon.call(page_id=P1, **request_)
+
+    assert answer["ok"] is False and answer["code"] == "outcome_unknown", answer
+    assert answer["error"].startswith("outcome_unknown: ")
+    assert f"write {answer['write_id']}" in answer["error"]
+    assert len(fake.patches()) == 1
+    (r,) = daemon.writes()
+    assert r["state"] == "unknown" and r["reason"] == "outcome_unknown"
+    assert r["finished_at"] is not None and r["before_json"] is not None
+
+
+def test_a_refusal_of_notion_is_still_failed(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.fail(f"/v1/pages/{P1}$", 403, times=1, method="PATCH", code="restricted_resource")
+    answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1)
+    assert answer["code"] == "notion_error", answer
+    assert daemon.writes()[0]["state"] == "failed"
+
+
+# -- 3a. text past what one write carries -----------------------------
+
+
+def test_text_past_200000_characters_is_refused_before_the_patch(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Notes": "a" * 200_001})
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "200000" in answer["error"] and "Notes" in answer["error"]
+    assert fake.patches() == []
+
+
+def test_text_of_200000_characters_is_a_hundred_objects(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Notes": "a" * 200_000})
+    assert answer["ok"] is True, answer
+    ((_path, body),) = fake.patches()
+    assert len(body["properties"]["enot"]["rich_text"]) == 100
+
+
+# -- 2. revert ---------------------------------------------------------------------
+
+
+def update(d: Daemon, pid: str, profile: str = "editor", **properties: object) -> dict:
+    answer = d.call(profile=profile, page_id=pid, expected_version=d.version(pid),
+                    properties=properties, allow_flatten=True)
+    assert answer["ok"] is True, answer
+    return answer
+
+
+def test_revert_of_an_update_puts_the_raw_before_back(daemon: Daemon, fake: FakeNotion) -> None:
+    """P2's Notes are bold: the update flattens them, the revert brings the bold
+    back, for the journal keeps the raw objects."""
+    version = daemon.version(P2)
+    done = update(daemon, P2, Notes="flat", Amount=42, Status="Beta", Labels=["x"])
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    _path, body = fake.patches()[-1]
+    assert body == {"properties": {
+        "enot": {"rich_text": [{
+            "type": "text", "text": {"content": "loud", "link": None},
+            "annotations": {"bold": True, "italic": False, "strikethrough": False,
+                            "underline": False, "code": False, "color": "default"},
+        }]},
+        "eamt": {"number": 1},
+        "ests": {"select": {"id": "opt-a"}},
+        "etag": {"multi_select": []},
+    }}
+    notes = fake.page(P2)["properties"]["Notes"]["rich_text"]
+    assert notes[0]["annotations"]["bold"] is True
+    assert daemon.version(P2) == answer["version"] == version
+    assert answer["diff"]["Amount"] == [42, 1]
+    revert_row, original = row(daemon, answer["write_id"]), row(daemon, done["write_id"])
+    assert revert_row["op"] == "revert" and revert_row["state"] == "done"
+    assert revert_row["target_id"] == P2 and revert_row["collection"] == "example_db"
+    assert revert_row["version_before"] == done["version"]
+    assert original["reverted_by"] == revert_row["id"]
+
+
+def test_revert_of_a_relation_moves_its_other_side_back(daemon: Daemon, fake: FakeNotion) -> None:
+    done = update(daemon, P1, Owner=[T12])
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert answer["ok"] is True, answer
+    assert fake.patches()[-1][1] == {"properties": {"eown": {"relation": [{"id": T11}]}}}
+    back = daemon.props(T11)["xbck"]["relation"]
+    assert [x["id"] for x in back] == [P1]
+
+
+def test_revert_after_another_edit_is_a_version_conflict(daemon: Daemon, fake: FakeNotion) -> None:
+    done = update(daemon, P1, Amount=42)
+    fake.page(P1)["properties"]["Done"]["checkbox"] = True
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert len(fake.patches()) == 1
+    assert row(daemon, done["write_id"])["reverted_by"] is None
+    assert row(daemon, answer["write_id"])["state"] == "refused"
+
+
+def test_revert_of_a_revert_does_the_write_again(daemon: Daemon, fake: FakeNotion) -> None:
+    done = update(daemon, P1, Amount=42)
+    first = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert first["ok"] is True, first
+
+    second = daemon.call(op="revert", profile="editor", write_id=first["write_id"])
+
+    assert second["ok"] is True, second
+    assert fake.page(P1)["properties"]["Amount"]["number"] == 42
+    assert daemon.version(P1) == done["version"]
+    assert row(daemon, first["write_id"])["reverted_by"] == second["write_id"]
+    assert row(daemon, second["write_id"])["op"] == "revert"
+
+
+def test_a_reverted_write_is_not_reverted_twice(daemon: Daemon, fake: FakeNotion) -> None:
+    done = update(daemon, P1, Amount=42)
+    first = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert first["ok"] is True, first
+
+    again = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert again["ok"] is False and again["code"] == "invalid_value", again
+    assert f"write {first['write_id']}" in again["error"]
+    assert len(fake.patches()) == 2
+
+
+def test_revert_of_a_trash_restores_and_its_revert_trashes_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    trashed = daemon.call(op="trash_page", profile="cleaner", page_id=P1)
+    restored = daemon.call(op="revert", profile="cleaner", write_id=trashed["write_id"])
+    assert restored["ok"] is True, restored
+    assert fake.patches()[-1] == (f"/v1/pages/{P1}", {"in_trash": False})
+    assert gone_at(daemon, P1) is None
+
+    again = daemon.call(op="revert", profile="cleaner", write_id=restored["write_id"])
+    assert again["ok"] is True, again
+    assert fake.patches()[-1] == (f"/v1/pages/{P1}", {"in_trash": True})
+    assert gone_at(daemon, P1) is not None
+
+
+def test_revert_of_a_restore_trashes(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.trash(P1)
+    restored = daemon.call(op="restore_page", profile="cleaner", page_id=P1)
+    assert restored["ok"] is True, restored
+    answer = daemon.call(op="revert", profile="cleaner", write_id=restored["write_id"])
+    assert answer["ok"] is True, answer
+    assert fake.page(P1)["in_trash"] is True
+
+
+def test_revert_needs_the_level_of_the_reverse_operation(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    trashed = daemon.call(op="trash_page", profile="cleaner", page_id=P1)
+    answer = daemon.call(op="revert", profile="editor", write_id=trashed["write_id"])
+    assert answer["code"] == "forbidden" and "delete" in answer["error"], answer
+
+    done = update(daemon, P2, Amount=3)
+    answer = daemon.call(op="revert", profile="cleaner", write_id=done["write_id"])
+    assert answer["code"] == "forbidden" and "write" in answer["error"], answer
+    assert len(fake.patches()) == 2
+
+
+def test_revert_dry_run_sends_nothing_and_marks_nothing(daemon: Daemon, fake: FakeNotion) -> None:
+    done = update(daemon, P1, Amount=42)
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"], dry_run=True)
+    assert answer["ok"] is True and answer["dry_run"] is True, answer
+    assert answer["notion_request"]["body"] == {"properties": {"eamt": {"number": 1}}}
+    assert answer["diff"] == {"Amount": [42, 1]}
+    assert len(fake.patches()) == 1
+    assert row(daemon, done["write_id"])["reverted_by"] is None
+    assert row(daemon, answer["write_id"])["state"] == "dry_run"
+
+
+def test_only_a_done_write_is_reverted(daemon: Daemon, fake: FakeNotion) -> None:
+    dry = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                      properties={"Amount": 2}, dry_run=True)
+    refused = daemon.call(profile="bystander", page_id=P1, expected_version=daemon.version(P1),
+                          properties={"Amount": 2})
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+    fake.fail(f"/v1/pages/{P1}$", 500, times=3, method="GET", after=1)
+    unknown = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                          properties={"Amount": 2})
+    fake.clear_failures()
+    assert unknown["code"] == "outcome_unknown", unknown
+
+    for write_id in (dry["write_id"], refused["write_id"], unknown["write_id"], 999):
+        answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+        assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    answer = daemon.call(op="revert", profile="editor", write_id=unknown["write_id"])
+    assert "unknown" in answer["error"] and "page" in answer["error"]
+    assert len(fake.patches()) == 1
+
+
+@pytest.mark.parametrize("write_id", ["1", True, None, 1.5])
+def test_revert_takes_a_write_id(daemon: Daemon, fake: FakeNotion, write_id: object) -> None:
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+
+
+def test_revert_of_a_cut_relation_puts_back_every_member(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The page shows 25 of a relation of 30: the before in the journal is
+    the whole list, read whole before the write, so the revert loses none."""
+    many = [page_id(100 + i) for i in range(30)]
+    fake.put_page(DS_MAIN, main_page(4, link=many[:25], capped=True))
+    fake.put_property_items(P4, "eown", [
+        {"object": "property_item", "type": "relation", "relation": {"id": i}} for i in many
+    ])
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, NOW)
+    done = update(daemon, P4, Owner=[T12])
+    before = json.loads(row(daemon, done["write_id"])["before_json"])
+    assert [x["id"] for x in before["properties"]["eown"]["relation"]] == many
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.patches()[-1][1] == {"properties": {"eown": {"relation": [
+        {"id": i} for i in many
+    ]}}}
+
+
+
+
+def test_revert_puts_the_icon_back(daemon: Daemon, fake: FakeNotion) -> None:
+    """The row of an update holds the icon beside the properties when the write
+    set one: a revert puts back the icon, and none where there was none."""
+    seed = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌱")
+    assert seed["ok"] is True, seed
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌵", properties={"Amount": 5})
+    assert done["ok"] is True, done
+    r = row(daemon, done["write_id"])
+    assert json.loads(r["before_json"])["icon"] == {"type": "emoji", "emoji": "🌱"}
+    assert json.loads(r["after_json"])["icon"] == {"type": "emoji", "emoji": "🌵"}
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.patches()[-1][1] == {"properties": {"eamt": {"number": 1}},
+                                     "icon": {"type": "emoji", "emoji": "🌱"}}
+    assert fake.page(P1)["icon"] == {"type": "emoji", "emoji": "🌱"}
+
+
+def test_revert_of_an_icon_set_on_a_page_without_one_clears_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌱")
+    assert done["ok"] is True, done
+    assert json.loads(row(daemon, done["write_id"])["before_json"]) == {
+        "properties": {}, "icon": None,
+    }
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert answer["ok"] is True, answer
+    assert fake.patches()[-1][1] == {"icon": None}
+    assert fake.page(P1)["icon"] is None
+
+
+def test_revert_of_a_row_in_the_old_journal_format_is_refused(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """An older row keeps the raw objects by property id, without the
+    wrapper: it is refused out loud, not read wrong."""
+    done = update(daemon, P1, Amount=42)
+    daemon.conn.execute(
+        "UPDATE writes SET before_json = ? WHERE id = ?",
+        (json.dumps({"eamt": {"id": "eamt", "type": "number", "number": 1}}), done["write_id"]),
+    )
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "a form a revert does not read" in answer["error"]
+    assert len(fake.patches()) == 1
+
+
+# -- 3c. a date with time_zone reads back as local time with its offset ----
+
+ZONED = {"start": "2026-12-15T09:00:00", "time_zone": "America/Los_Angeles"}
+ZONED_READ = {"start": "2026-12-15T09:00:00.000-08:00", "end": None, "time_zone": None}
+
+
+def test_a_zoned_date_lands_in_the_form_notion_reads_it_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Written with time_zone, the date reads back as the local time there with
+    its offset, and no time_zone; the write is done, not a version conflict."""
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Due": ZONED})
+
+    assert answer["ok"] is True, answer
+    assert fake.page(P1)["properties"]["Due"]["date"] == ZONED_READ
+    assert answer["diff"]["Due"][1] == ZONED_READ
+    assert daemon.writes()[-1]["state"] == "done"
+
+
+def test_a_lost_answer_to_a_zoned_date_that_landed_is_done(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The read after a lost answer sees the date in its read form: it landed, so
+    the write is done and nothing is sent again — no false version_conflict."""
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Due": ZONED})
+
+    assert answer["ok"] is True, answer
+    assert len(fake.patches()) == 1
+    assert daemon.writes()[-1]["state"] == "done"
+
+
+def test_revert_puts_a_zoned_date_back_in_its_read_form_at_the_same_moment(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    update(daemon, P1, Due=ZONED)
+    version = daemon.version(P1)
+    later = update(daemon, P1, Due={"start": "2026-12-20"})
+
+    answer = daemon.call(op="revert", profile="editor", write_id=later["write_id"])
+
+    assert answer["ok"] is True, answer
+    (_path, body) = fake.patches()[-1]
+    assert body["properties"]["edue"] == {"date": {"start": ZONED_READ["start"]}}
+    assert fake.page(P1)["properties"]["Due"]["date"] == ZONED_READ
+    # The same moment, and the same version as before the later write.
+    assert daemon.version(P1) == version
+
+
+# -- further cases -------------------------------------------------------------------
+
+
+def _sync_upsert_read_before(d: Daemon, pid: str, read_at: str) -> None:
+    """A pass of the sync that listed the page live before the write and writes
+    it after: its answer is older than the write's."""
+    page = fake_page_live(d, pid)
+    from trove.flatten import strip_volatile
+    from trove.sync import write
+    from trove.sync.pages import by_id
+    from trove.version import page_version
+
+    props = strip_volatile(by_id(page["properties"]))
+    write.upsert_page(d.conn, MAIN, page, props, page_version(props), None, read_at,
+                      fetched_at=read_at)
+
+
+def fake_page_live(d: Daemon, pid: str) -> dict:
+    page = json.loads(json.dumps(d.fake.page(pid)))
+    page["in_trash"] = False
+    return page
+
+
+def test_a_pass_that_read_before_a_trash_does_not_bring_the_page_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    time.sleep(0.01)
+    read_at = db.utc_now()
+    time.sleep(0.01)
+    assert daemon.call(op="trash_page", profile="cleaner", page_id=P1)["ok"] is True
+
+    _sync_upsert_read_before(daemon, P1, read_at)
+
+    assert gone_at(daemon, P1) is not None
+
+
+def test_a_pass_that_read_before_a_restore_does_not_undo_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    assert daemon.call(op="trash_page", profile="cleaner", page_id=P1)["ok"] is True
+    time.sleep(0.01)
+    read_at = db.utc_now()
+    time.sleep(0.01)
+    assert daemon.call(op="restore_page", profile="cleaner", page_id=P1)["ok"] is True
+    amount_after = daemon.props(P1)["eamt"]["number"]
+    stale = fake_page_live(daemon, P1)
+    stale["properties"]["Amount"]["number"] = 999
+    from trove.flatten import strip_volatile
+    from trove.sync import write
+    from trove.sync.pages import by_id
+
+    props = strip_volatile(by_id(stale["properties"]))
+    write.upsert_page(daemon.conn, MAIN, stale, props, "old", None, read_at, fetched_at=read_at)
+
+    assert gone_at(daemon, P1) is None
+    assert daemon.props(P1)["eamt"]["number"] == amount_after
+
+
+def test_revert_after_a_later_write_through_trove_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = update(daemon, P1, Amount=42)
+    update(daemon, P1, Done=True)
+    answer = daemon.call(op="revert", profile="editor", write_id=first["write_id"])
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert len(fake.patches()) == 2
+
+
+def test_revert_of_an_update_on_a_page_in_the_trash_asks_to_restore_it_first(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = update(daemon, P1, Amount=42)
+    assert daemon.call(op="trash_page", profile="keeper", page_id=P1)["ok"] is True
+    answer = daemon.call(op="revert", profile="keeper", write_id=done["write_id"])
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "restore it first" in answer["error"]
+    assert len(fake.patches()) == 2
+
+
+def test_revert_of_a_failed_write_is_refused(daemon: Daemon, fake: FakeNotion) -> None:
+    fake.fail(f"/v1/pages/{P1}$", 403, times=1, method="PATCH", code="restricted_resource")
+    failed = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Amount": 2})
+    assert failed["code"] == "notion_error", failed
+    answer = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "failed" in answer["error"] and "did not land" in answer["error"]
+
+
+def test_revert_of_a_write_that_landed_and_failed_after_says_it_landed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from trove.sync import writes
+
+    def broken(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("the answer could not be made")
+
+    with monkeypatch.context() as m:
+        m.setattr(writes, "flatten_page", broken)
+        with pytest.raises(RuntimeError):
+            daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
+                                   "page_id": P1, "expected_version": daemon.version(P1),
+                                   "properties": {"Amount": 42}})
+    (r,) = daemon.writes()
+    answer = daemon.call(op="revert", profile="editor", write_id=r["id"])
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "landed" in answer["error"] and "nothing of it landed" not in answer["error"]
+    assert len(fake.patches()) == 1
+
+
+def test_restore_puts_back_at_most_100_pages_and_100_text_objects() -> None:
+    from trove.write_values import Refused as WriteRefused
+    from trove.write_values import restore
+
+    relation = {"id": "eown", "type": "relation",
+                "relation": [{"id": page_id(i)} for i in range(101)]}
+    assert len(restore("eown", "Owner", {**relation, "relation": relation["relation"][:100]}).api) == 100
+    with pytest.raises(WriteRefused) as caught:
+        restore("eown", "Owner", relation)
+    assert caught.value.code == "invalid_value"
+
+    item = {"type": "text", "text": {"content": "a", "link": None}}
+    notes = {"id": "enot", "type": "rich_text", "rich_text": [item] * 101}
+    assert len(restore("enot", "Notes", {**notes, "rich_text": [item] * 100}).api) == 100
+    with pytest.raises(WriteRefused) as caught:
+        restore("enot", "Notes", notes)
+    assert caught.value.code == "invalid_value"

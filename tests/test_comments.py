@@ -1,0 +1,309 @@
+"""`add_comment` through the sync daemon: a comment
+on a page by `POST /v1/comments`, its text markdown of one paragraph
+(`trove.body.inline`). The rights are the page's, as `update_page`'s. A comment
+has no revert: the journal keeps its text. Notion is the fake on 127.0.0.1;
+every id and text is invented.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fake_notion import FakeNotion
+from test_write_daemon import (  # noqa: F401 - fixtures
+    P1,
+    P2,
+    Daemon,
+    daemon,
+    fake,
+    short_dir,
+)
+
+from trove.sync import body_read
+
+
+def _comment(daemon: Daemon, text: str = "a **note**", **extra: object) -> dict:  # noqa: F811
+    return daemon.call(op="add_comment", profile="editor", page_id=P1, text=text, **extra)
+
+
+def _rows(daemon: Daemon) -> list[dict]:  # noqa: F811
+    return [r for r in daemon.writes() if r["op"] in ("add_comment", "revert")]
+
+
+def test_a_comment_is_made_on_the_page_and_its_text_kept_in_the_journal(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = _comment(daemon)
+
+    (made,) = fake.comments()
+    assert made["parent"] == {"type": "page_id", "page_id": P1}
+    assert [(r["plain_text"], r["annotations"]["bold"]) for r in made["rich_text"]] == [
+        ("a ", False), ("note", True)]
+    assert answer == {"ok": True, "write_id": answer["write_id"], "comment_id": made["id"],
+                      "discussion_id": made["discussion_id"]}
+    (row,) = _rows(daemon)
+    assert row["state"] == "done" and row["target_id"] == P1
+    assert json.loads(row["after_json"]) == {
+        "comment_id": made["id"], "discussion_id": made["discussion_id"], "text": "a **note**"}
+
+
+def test_block_markup_is_refused_by_its_line_and_nothing_is_sent(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = _comment(daemon, "ok\n\n- item\n")
+
+    assert answer["code"] == "invalid_value" and "text line 3" in answer["error"], answer
+    assert fake.comments() == []
+
+
+def test_a_text_that_is_not_a_string_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = _comment(daemon, text=None)  # type: ignore[arg-type]
+
+    assert answer["code"] == "invalid_value" and "text" in answer["error"], answer
+
+
+def test_a_profile_without_write_on_the_page_s_collection_is_forbidden(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = daemon.call(op="add_comment", profile="bystander", page_id=P1, text="x")
+
+    assert answer["code"] == "forbidden", answer
+    assert fake.comments() == []
+
+
+def test_a_page_in_the_trash_is_not_commented(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    assert daemon.call(op="trash_page", profile="wide", page_id=P1)["ok"] is True
+
+    answer = _comment(daemon)
+
+    assert answer["code"] == "unknown_collection", answer
+    assert fake.comments() == []
+
+
+def test_a_dry_run_shows_the_request_and_sends_nothing(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = _comment(daemon, dry_run=True)
+
+    assert answer["ok"] is True and answer["dry_run"] is True, answer
+    assert answer["notion_request"]["method"] == "POST"
+    assert answer["notion_request"]["path"] == "/v1/comments"
+    assert answer["notion_request"]["body"]["parent"] == {"page_id": P1}
+    assert fake.comments() == []
+    assert _rows(daemon)[0]["state"] == "dry_run"
+
+
+def test_a_comment_has_no_revert(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    done = _comment(daemon)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "invalid_value" and "has no revert" in answer["error"], answer
+    assert len(fake.comments()) == 1
+
+
+def test_a_refusal_of_notion_is_a_failed_row(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    fake.fail("/v1/comments$", 403, 1, method="POST", code="restricted_resource")
+
+    answer = _comment(daemon)
+
+    assert answer["code"] == "notion_error" and "HTTP 403 restricted_resource" in answer["error"]
+    (row,) = _rows(daemon)
+    assert row["state"] == "failed" and json.loads(row["after_json"]) == {"text": "a **note**"}
+
+
+def test_a_lost_answer_is_unknown_and_not_sent_again(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+
+    answer = _comment(daemon)
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert len(fake.comments()) == 1
+    (row,) = _rows(daemon)
+    # What to look for before adding it again.
+    assert row["state"] == "unknown" and json.loads(row["after_json"]) == {"text": "a **note**"}
+
+
+# -- a reply in a discussion ----------------------------------------------------------
+
+
+def test_a_reply_goes_into_the_discussion_of_the_page(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    first = _comment(daemon, "first")
+
+    answer = _comment(daemon, "reply", discussion_id=first["discussion_id"])
+
+    assert answer["ok"] is True, answer
+    (_, reply) = fake.comments()
+    assert reply["discussion_id"] == first["discussion_id"]
+    (_, _, sent, _) = [r for r in fake.requests if r[0] == "POST"][-1]
+    assert set(sent) == {"discussion_id", "rich_text"}
+    assert json.loads(_rows(daemon)[1]["after_json"])["discussion_id"] == first["discussion_id"]
+
+
+def test_a_discussion_not_on_the_page_is_refused_and_nothing_is_sent(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    # The page of a discussion is the one Notion lists it under, not the
+    # caller's word: one on another page is not found on this one.
+    other = daemon.call(op="add_comment", profile="editor", page_id=P2, text="there")
+    assert other["ok"] is True, other
+
+    answer = _comment(daemon, "reply", discussion_id=other["discussion_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert f"no discussion {other['discussion_id']} on page {P1}" in answer["error"]
+    assert len(fake.comments()) == 1
+
+
+def test_a_discussion_is_looked_for_past_the_first_hundred_comments(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    for n in range(101):
+        fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
+            {"type": "text", "text": {"content": f"c{n}"}}]})
+    last = fake.comments()[-1]["discussion_id"]
+
+    answer = _comment(daemon, "reply", discussion_id=last.replace("-", ""))
+
+    assert answer["ok"] is True, answer
+    assert fake.comments()[-1]["discussion_id"] == last
+
+
+# -- the comments of a page -------------------------------------------------------------
+
+
+def test_the_comments_of_a_page_are_read_live_oldest_first_as_markdown(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    first = _comment(daemon, "a **note** [l](https://example.com/p)")
+    _comment(daemon, "reply", discussion_id=first["discussion_id"])
+    _comment(daemon, "another")
+
+    answer = daemon.call(op="comments", page_id=P1)
+
+    assert answer["ok"] is True, answer
+    made = fake.comments()
+    assert answer["comments"] == [
+        {"id": c["id"], "discussion_id": c["discussion_id"], "created_time": c["created_time"],
+         "created_by": c["created_by"]["id"], "text": text, "lossless": True}
+        for c, text in zip(made, ["a **note** [l](https://example.com/p)", "reply", "another"],
+                           strict=True)
+    ]
+    assert [r["op"] for r in daemon.writes()] == ["add_comment"] * 3  # a read leaves no row
+
+
+def test_the_comments_of_a_page_are_read_past_the_first_hundred(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    for n in range(101):
+        fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
+            {"type": "text", "text": {"content": f"c{n}"}}]})
+
+    answer = daemon.call(op="comments", page_id=P1)
+
+    assert [c["text"] for c in answer["comments"]] == [f"c{n}" for n in range(101)]
+
+
+def test_the_comments_of_no_page_is_a_notion_error(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = daemon.call(op="comments", page_id="00000000-0000-4000-8000-0000000000ff")
+
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert "HTTP 404" in answer["error"]
+
+
+# -- bounds and refusals -------------------------------------------------------------
+
+
+def _many(fake: FakeNotion, n: int) -> None:  # noqa: F811
+    for k in range(n):
+        fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
+            {"type": "text", "text": {"content": f"c{k}"}}]})
+
+
+def test_comments_read_in_more_requests_than_a_live_read_takes_are_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    _many(fake, 201)
+
+    answer = daemon.call(op="comments", page_id=P1)
+
+    assert answer["code"] == "too_many_comments" and "2 requests" in answer["error"], answer
+
+
+def test_a_discussion_looked_for_in_more_requests_is_refused_and_nothing_sent(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    _many(fake, 201)
+    last = fake.comments()[-1]["discussion_id"]
+
+    answer = _comment(daemon, "reply", discussion_id=last)
+
+    assert answer["code"] == "too_many_comments", answer
+    assert len(fake.comments()) == 201
+
+
+def test_comments_read_in_as_many_requests_as_a_live_read_takes_are_read(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    _many(fake, 200)
+
+    assert len(daemon.call(op="comments", page_id=P1)["comments"]) == 200
+
+
+def test_each_comment_says_whether_its_markdown_carries_all_of_it(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _comment(daemon, "plain")
+    fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
+        {"type": "text", "text": {"content": "red"}, "annotations": {"color": "red"}}]})
+
+    answer = daemon.call(op="comments", page_id=P1)
+
+    assert [(c["text"], c["lossless"]) for c in answer["comments"]] == [
+        ("plain", True), ("red", False)]
+
+
+@pytest.mark.parametrize("discussion_id", [123, ""])
+def test_a_discussion_id_that_is_not_an_id_is_refused(
+    daemon: Daemon, fake: FakeNotion, discussion_id: object  # noqa: F811
+) -> None:
+    answer = _comment(daemon, "reply", discussion_id=discussion_id)
+
+    assert answer["code"] == "invalid_value" and "discussion_id" in answer["error"], answer
+    assert fake.comments() == []
+
+
+def test_a_key_add_comment_does_not_take_is_refused_and_nothing_sent(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    # Notion would take it without a word; the daemon refuses it first.
+    answer = _comment(daemon, display_name={"type": "custom", "custom": {"name": "x"}})
+
+    assert answer["code"] == "invalid_value" and "display_name" in answer["error"], answer
+    assert fake.comments() == []
+
+
+@pytest.mark.parametrize("cut", ["drop_next_cursor", "drop_has_more"])
+def test_a_listing_of_comments_notion_left_without_its_next_page_is_a_notion_error(
+    daemon: Daemon, fake: FakeNotion, cut: str  # noqa: F811
+) -> None:
+    _many(fake, 101)
+    getattr(fake, cut)()
+
+    answer = daemon.call(op="comments", page_id=P1)
+
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert "has_more" in answer["error"]
+

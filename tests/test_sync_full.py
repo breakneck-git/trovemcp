@@ -1,0 +1,787 @@
+"""A full pass of one collection: listing, page upserts, `gone_at`, the journal.
+
+Notion is the fake on 127.0.0.1 and the database a fresh file per test. Every id
+and value is invented.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+from fake_notion import FakeNotion
+from interrupting import Interrupting
+
+from trove import db
+from trove.notion import NotionClient, NotionIncomplete, NotionUnavailable
+from trove.settings import Host, Settings, Source, SyncSettings
+from trove.sync import passes, write
+
+DS = "00000000-0000-4000-8000-0000000000d1"
+BARE_DS = DS.replace("-", "")
+OTHER_DS = "00000000-0000-4000-8000-0000000000d2"
+T0 = "2026-10-17T07:00:00.000Z"
+T1 = "2026-10-17T07:15:00.000Z"
+T2 = "2026-10-17T07:30:00.000Z"
+
+
+def page_id(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+def make_page(n: int, title: str = "Loan", edited: str = "2026-10-16T10:00:00.000Z") -> dict:
+    # The API keys properties by name; each carries its id.
+    return {
+        "id": page_id(n),
+        "created_time": "2026-10-01T09:00:00.000Z",
+        "last_edited_time": edited,
+        "properties": {
+            "Name": {
+                "id": "title",
+                "type": "title",
+                "title": [{"type": "text", "text": {"content": f"{title} {n}", "link": None},
+                           "annotations": {}, "plain_text": f"{title} {n}"}],
+            },
+            "Fee": {"id": "pts", "type": "number", "number": n},
+        },
+    }
+
+
+SOURCE = Source(name="loans", data_source_id=DS)
+SETTINGS = Settings(
+    sync=SyncSettings(),
+    host=Host(
+        name="test",
+        role="primary",
+        db_path=Path("unused.db"),
+        incremental_interval_s=30,
+        integration="Trove test",
+    ),
+    sources=(SOURCE,),
+)
+
+
+@pytest.fixture
+def fake():
+    with FakeNotion() as fake:
+        fake.add_source(DS, {"title": [], "properties": {}})
+        yield fake
+
+
+@pytest.fixture
+def conn(tmp_path: Path):
+    conn = db.open_writer(tmp_path / "trove.db")
+    yield conn
+    conn.close()
+
+
+def client_for(fake: FakeNotion) -> NotionClient:
+    return NotionClient("t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+
+
+def fill(fake: FakeNotion, count: int, **kwargs) -> None:
+    for n in range(1, count + 1):
+        fake.put_page(DS, make_page(n, **kwargs))
+
+
+def state(conn) -> dict:
+    return dict(conn.execute("SELECT * FROM sync_state WHERE collection='loans'").fetchone())
+
+
+def page_row(conn, n: int):
+    return conn.execute("SELECT * FROM pages WHERE id=?", (page_id(n),)).fetchone()
+
+
+def runs(conn) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT * FROM sync_runs ORDER BY id")]
+
+
+def page_gets(fake: FakeNotion) -> list[str]:
+    """The ids of the pages read one by one, in request order."""
+    return [path.rsplit("/", 1)[1] for method, path, *_ in fake.requests
+            if method == "GET" and path.startswith("/v1/pages/")]
+
+
+def gone_count(conn) -> int:
+    return conn.execute("SELECT count(*) FROM pages WHERE gone_at IS NOT NULL").fetchone()[0]
+
+
+def test_first_full_pass_writes_all(fake, conn) -> None:
+    fill(fake, 250)
+    counters = passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, T0)
+
+    queries = [r for r in fake.requests if r[1].endswith("/query")]
+    assert len(queries) == 3  # 100 + 100 + 50
+    assert conn.execute("SELECT count(*) FROM pages").fetchone()[0] == 250
+    st = state(conn)
+    assert st["pages_live"] == 250
+    assert st["full_success_at"] == T0
+    assert st["full_error"] is None
+    assert st["attempt_at"] == T0 and st["attempt_kind"] == "full"
+    assert st["attempt_error"] is None
+    assert st["data_rev"] > 0
+    (run,) = runs(conn)
+    assert (run["kind"], run["collection"], run["ok"]) == ("full", "loans", 1)
+    assert run["pages_read"] == 250
+    assert run["started_at"] == T0
+    assert run["requests"] == 4  # the schema, then 3 query pages
+    assert counters.pages_read == 250
+    # Stored by property id, in API form.
+    row = page_row(conn, 7)
+    assert '"pts"' in row["props_json"] and '"Fee"' not in row["props_json"]
+    assert row["gone_at"] is None and row["synced_at"] == T0
+
+
+def test_page_missing_from_listing_gets_gone_at(fake, conn) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    rev = state(conn)["data_rev"]
+
+    fake.trash(page_id(2))  # read by id it answers in_trash: true
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_gets(fake) == [page_id(2)]
+    row = page_row(conn, 2)
+    assert row is not None  # not erased
+    assert row["gone_at"] == T1
+    assert page_row(conn, 1)["gone_at"] is None
+    st = state(conn)
+    assert st["pages_live"] == 2
+    assert st["data_rev"] > rev
+    assert counters.pages_gone == 1
+    assert runs(conn)[-1]["pages_gone"] == 1
+
+
+def test_gone_confirmed_by_404_and_403(fake, conn) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    fake.delete(page_id(2))  # 404
+    fake.hide(page_id(3))
+    fake.fail(rf"/pages/{page_id(3)}$", 403, times=1, code="restricted_resource")
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert sorted(page_gets(fake)) == [page_id(2), page_id(3)]
+    assert page_row(conn, 2)["gone_at"] == T1
+    assert page_row(conn, 3)["gone_at"] == T1
+    assert page_row(conn, 1)["gone_at"] is None
+    assert counters.pages_gone == 2 and counters.gone_refuted == 0
+
+
+@pytest.mark.parametrize("flag", ["in_trash", "is_archived", "archived"])
+def test_gone_confirmed_by_each_flag(fake, conn, flag) -> None:
+    fill(fake, 2)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    fake.put_page(DS, {**make_page(2), flag: True})
+    fake.hide(page_id(2))
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_row(conn, 2)["gone_at"] == T1
+
+
+@pytest.mark.parametrize(
+    "parent",
+    [
+        {"type": "data_source_id", "data_source_id": OTHER_DS, "database_id": "db-1"},
+        {"type": "page_id", "page_id": "00000000-0000-4000-8000-0000000000aa"},
+        {"type": "workspace", "workspace": True},
+        {"type": "block_id", "block_id": "00000000-0000-4000-8000-0000000000bb"},
+    ],
+)
+def test_moved_to_other_parent_is_gone(fake, conn, parent) -> None:
+    fill(fake, 2)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    fake.set_parent(page_id(2), parent)  # alive, no flags, but somewhere else
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_gets(fake) == [page_id(2)]
+    assert page_row(conn, 2)["gone_at"] == T1
+    assert counters.pages_gone == 1 and counters.gone_refuted == 0
+
+
+@pytest.mark.parametrize("configured", [BARE_DS, BARE_DS.upper(), DS.upper()])
+def test_own_parent_matches_whatever_the_id_spelling(conn, configured) -> None:
+    # trove.toml may hold the id without dashes or in capitals; the API answers
+    # with the dashed lower-case form.
+    source = Source(name="loans", data_source_id=configured)
+    settings = Settings(sync=SyncSettings(), host=SETTINGS.host, sources=(source,))
+    with FakeNotion() as fake:
+        fake.add_source(configured, {"title": [], "properties": {}})
+        for n in (1, 2):
+            fake.put_page(configured, make_page(n))
+        client = client_for(fake)
+        passes.full_pass(conn, client, settings, source, T0)
+
+        fake.set_parent(page_id(2), {"type": "data_source_id", "data_source_id": DS})
+        counters = passes.full_pass(conn, client, settings, source, T1)
+
+        assert page_gets(fake) == [page_id(2)]
+    assert page_row(conn, 2)["gone_at"] is None
+    assert counters.gone_refuted == 1 and counters.pages_gone == 0
+
+
+def test_moved_into_synced_collection_revives(fake, conn) -> None:
+    other = Source(name="members", data_source_id=OTHER_DS)
+    settings = Settings(sync=SyncSettings(), host=SETTINGS.host, sources=(SOURCE, other))
+    fake.add_source(OTHER_DS, {"title": [], "properties": {}})
+    fill(fake, 2)
+    client = client_for(fake)
+    passes.full_pass(conn, client, settings, SOURCE, T0)
+    passes.full_pass(conn, client, settings, other, T0)
+
+    fake.set_parent(
+        page_id(2), {"type": "data_source_id", "data_source_id": OTHER_DS, "database_id": "db-1"}
+    )
+    passes.full_pass(conn, client, settings, SOURCE, T1)
+    assert page_row(conn, 2)["gone_at"] == T1
+
+    passes.full_pass(conn, client, settings, other, T1)
+
+    row = page_row(conn, 2)
+    assert row["gone_at"] is None
+    assert row["data_source_id"] == OTHER_DS
+
+
+@pytest.mark.parametrize(
+    "parent",
+    [
+        {},
+        {"data_source_id": OTHER_DS},
+        {"type": "database_id", "database_id": OTHER_DS},
+        {"type": "agent_id", "agent_id": "a-1"},
+        {"type": "data_source_id"},
+    ],
+)
+def test_unknown_parent_shape_is_refuted(fake, conn, parent) -> None:
+    fill(fake, 2)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    fake.set_parent(page_id(2), parent)
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_gets(fake) == [page_id(2)]
+    assert page_row(conn, 2)["gone_at"] is None
+    assert counters.gone_refuted == 1 and counters.pages_gone == 0
+
+
+def test_listing_skip_is_refuted(fake, conn) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    rev = state(conn)["data_rev"]
+
+    fake.hide(page_id(2))  # skipped by the listing, alive when read by id
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_gets(fake) == [page_id(2)]
+    assert page_row(conn, 2)["gone_at"] is None
+    assert page_row(conn, 2)["synced_at"] == T0  # the row is left as it was
+    assert counters.gone_refuted == 1 and counters.pages_gone == 0
+    run = runs(conn)[-1]
+    assert (run["gone_refuted"], run["pages_gone"], run["ok"]) == (1, 0, 1)
+    st = state(conn)
+    assert st["data_rev"] == rev
+    assert st["pages_live"] == 3
+
+
+def test_empty_listing_hides_nothing(fake, conn) -> None:
+    fill(fake, 30)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    for n in range(1, 31):
+        fake.hide(page_id(n))
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    checked = page_gets(fake)
+    assert len(checked) == len(set(checked)) == 25  # capped
+    assert counters.gone_refuted == 25 and counters.gone_unchecked == 5
+    assert (runs(conn)[-1]["gone_refuted"], runs(conn)[-1]["gone_unchecked"]) == (25, 5)
+    assert gone_count(conn) == 0
+    assert state(conn)["pages_live"] == 30
+
+
+def test_gone_check_capped(fake, conn) -> None:
+    fill(fake, 31)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    for n in range(1, 31):
+        fake.delete(page_id(n))
+    first = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert first.pages_gone == 25 and first.gone_unchecked == 5
+    assert runs(conn)[-1]["gone_unchecked"] == 5
+    assert len(page_gets(fake)) == 25
+    assert gone_count(conn) == 25
+
+    second = passes.full_pass(conn, client, SETTINGS, SOURCE, T2)
+
+    assert second.pages_gone == 5 and second.gone_unchecked == 0
+    assert len(page_gets(fake)) == 30
+    assert gone_count(conn) == 30
+    assert page_row(conn, 31)["gone_at"] is None
+    assert state(conn)["pages_live"] == 1
+
+
+def test_get_error_stops_checks_not_pass(fake, conn) -> None:
+    fill(fake, 5)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    for n in (1, 2, 3):
+        fake.delete(page_id(n))
+    # The first GET goes through; the second fails on every retry.
+    fake.fail(r"^/v1/pages/[^/]+$", 500, times=3, after=1)
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    checked = page_gets(fake)
+    first, failed = checked[0], checked[1]
+    assert checked == [first] + [failed] * 3  # the third is never read
+    for n in (1, 2, 3):
+        assert page_row(conn, n)["gone_at"] == (T1 if page_id(n) == first else None)
+    assert counters.pages_gone == 1 and counters.gone_unchecked == 2
+    run = runs(conn)[-1]
+    assert (run["ok"], run["error"], run["pages_gone"], run["gone_unchecked"]) == (1, None, 1, 2)
+    st = state(conn)
+    assert st["full_success_at"] == T1
+    assert st["full_error"] is None and st["attempt_error"] is None
+
+
+@pytest.mark.parametrize("status", [400, 401, 429])
+def test_other_get_failure_stops_checks_not_pass(fake, conn, status) -> None:
+    fill(fake, 4)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    for n in (1, 2, 3):
+        fake.delete(page_id(n))
+    fake.fail(r"^/v1/pages/[^/]+$", status, times=10, retry_after="0")
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert len(set(page_gets(fake))) == 1  # nothing after the first candidate
+    assert gone_count(conn) == 0
+    assert counters.pages_gone == 0 and counters.gone_unchecked == 3
+    assert runs(conn)[-1]["ok"] == 1
+    assert state(conn)["full_success_at"] == T1
+
+
+def test_stuck_candidates_do_not_starve(fake, conn) -> None:
+    # 25 pages the listing skips but Notion serves live, and 5 really deleted,
+    # all after them by id: an order by id would check the live ones forever.
+    fill(fake, 31)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    for n in range(1, 26):
+        fake.hide(page_id(n))
+    for n in range(26, 31):
+        fake.delete(page_id(n))
+
+    starts = ["2026-10-17T07:15:00.000Z", "2026-10-17T07:30:00.000Z",
+              "2026-10-17T07:45:00.000Z", "2026-10-17T08:00:00.000Z"]
+    for start in starts:
+        passes.full_pass(conn, client, SETTINGS, SOURCE, start)
+
+    assert [page_row(conn, n)["gone_at"] is not None for n in range(26, 31)] == [True] * 5
+    assert gone_count(conn) == 5
+
+
+def test_listing_error_marks_nothing_gone(fake, conn) -> None:
+    fill(fake, 250)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    # Every page edited, one trashed; then the third cursor fails on every retry.
+    fill(fake, 250, title="Edited", edited="2026-10-17T07:10:00.000Z")
+    fake.trash(page_id(250))
+    fake.fail(r"/query$", 500, times=3, after=2)
+    with pytest.raises(NotionUnavailable):
+        passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert conn.execute("SELECT count(*) FROM pages WHERE gone_at IS NOT NULL").fetchone()[0] == 0
+    st = state(conn)
+    assert st["full_success_at"] == T0
+    assert st["full_error"]
+    assert st["attempt_at"] == T1 and st["attempt_error"]
+    assert st["pages_live"] == 250
+    edited = conn.execute(
+        "SELECT count(*) FROM pages WHERE props_json LIKE '%Edited%'"
+    ).fetchone()[0]
+    assert edited == 200
+    assert '"Edited 249"' not in page_row(conn, 249)["props_json"]
+    run = runs(conn)[-1]
+    assert (run["kind"], run["ok"]) == ("full", 0)
+    assert run["error"] and run["pages_read"] == 200
+
+
+def test_listing_without_cursor_marks_nothing_gone(fake, conn) -> None:
+    fill(fake, 250)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    fake.delete(page_id(250))
+    fake.drop_next_cursor()
+    with pytest.raises(NotionIncomplete):
+        passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert conn.execute("SELECT count(*) FROM pages WHERE gone_at IS NOT NULL").fetchone()[0] == 0
+    st = state(conn)
+    assert st["full_success_at"] == T0
+    assert st["attempt_at"] == T1 and st["attempt_error"]
+    assert st["pages_live"] == 250
+
+
+def test_listing_without_has_more_marks_nothing_gone(fake, conn) -> None:
+    fill(fake, 250)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    fake.delete(page_id(250))
+    fake.drop_has_more()
+    with pytest.raises(NotionIncomplete):
+        passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert gone_count(conn) == 0
+    st = state(conn)
+    assert st["full_success_at"] == T0
+    assert st["attempt_at"] == T1 and st["attempt_error"]
+    assert page_gets(fake) == []
+
+
+def test_interrupted_pass_records_the_attempt_error(fake, conn, monkeypatch) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    real = write.upsert_page
+    calls = []
+
+    def interrupted(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(write, "upsert_page", interrupted)
+    fake.delete(page_id(3))
+    with pytest.raises(KeyboardInterrupt):
+        passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    st = state(conn)
+    assert st["attempt_at"] == T1 and st["attempt_error"] == "KeyboardInterrupt"
+    assert st["full_success_at"] == T0
+    assert gone_count(conn) == 0
+    run = runs(conn)[-1]
+    assert (run["ok"], run["error"]) == (0, "KeyboardInterrupt")
+    assert not conn.in_transaction
+
+
+def test_pass_outcome_is_written_in_one_transaction(fake, conn, monkeypatch) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("journal write failed")
+
+    monkeypatch.setattr(write, "write_run", boom)
+    with pytest.raises(RuntimeError):
+        passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    # Neither the state nor the journal shows a pass whose outcome was not written.
+    assert state(conn)["full_success_at"] == T0
+    assert len(runs(conn)) == 1
+    assert not conn.in_transaction
+
+
+def test_restored_page_clears_gone_at(fake, conn) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    fake.trash(page_id(3))
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+    assert page_row(conn, 3)["gone_at"] == T1
+    rev = state(conn)["data_rev"]
+
+    fake.restore(page_id(3))
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T2)
+
+    assert page_row(conn, 3)["gone_at"] is None
+    st = state(conn)
+    assert st["pages_live"] == 3
+    assert st["data_rev"] > rev
+
+
+def test_upsert_reports_revived(conn) -> None:
+    write.ensure_source(conn, SOURCE, None)
+    page = make_page(1)
+    props = {p["id"]: p for p in page["properties"].values()}
+    first = write.upsert_page(conn, SOURCE, page, props, "v1", None, T0)
+    assert (first.changed, first.revived) == (True, False)
+    write.mark_gone(conn, SOURCE, [page_id(1)], T1)
+    again = write.upsert_page(conn, SOURCE, page, props, "v1", None, T2)
+    assert (again.changed, again.revived) == (True, True)
+
+
+def test_unchanged_reread_keeps_data_rev(fake, conn) -> None:
+    fill(fake, 5)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    rev = state(conn)["data_rev"]
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert state(conn)["data_rev"] == rev
+    assert page_row(conn, 4)["synced_at"] == T1
+    assert counters.pages_upserted == 0
+
+
+def test_full_coverage_lists_everything_and_cuts_nothing(fake, conn) -> None:
+    # Only a windowed source is filtered and cut; a full one keeps all.
+    fill(fake, 3)
+    counters = passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, T0)
+
+    assert [body.get("filter") for method, path, body, _ in fake.requests
+            if path.endswith("/query")] == [None]
+    assert counters.pages_pruned == 0
+    assert state(conn)["window_start"] is None
+
+
+def test_page_transaction_is_atomic(conn, monkeypatch) -> None:
+    write.ensure_source(conn, SOURCE, None)
+    rev = state(conn)["data_rev"]
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("failure after the page row was written")
+
+    monkeypatch.setattr(write, "_touch_state", boom)
+    page = make_page(1)
+    props = {p["id"]: p for p in page["properties"].values()}
+    with pytest.raises(RuntimeError):
+        write.upsert_page(conn, SOURCE, page, props, "v1", None, T0)
+
+    assert page_row(conn, 1) is None
+    assert state(conn)["data_rev"] == rev
+    assert not conn.in_transaction
+
+
+def test_interrupt_right_after_begin_leaves_no_transaction(conn) -> None:
+    with pytest.raises(KeyboardInterrupt), write.transaction(Interrupting(conn, "BEGIN IMMEDIATE")):
+        pytest.fail("the body runs after an interrupted BEGIN")
+
+    assert not conn.in_transaction
+    with write.transaction(conn):  # the next one begins
+        pass
+
+
+def test_interrupt_right_after_commit_stays_the_interrupt(conn) -> None:
+    with pytest.raises(KeyboardInterrupt), write.transaction(Interrupting(conn, "COMMIT")):
+        db.set_meta(conn, "host", "kept", T0)
+
+    assert not conn.in_transaction
+    row = conn.execute("SELECT value FROM sync_meta WHERE key='host'").fetchone()
+    assert row[0] == "kept"
+
+
+def test_pass_interrupted_right_after_a_begin_records_the_interrupt(fake, conn) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    # The third transaction of the pass is a page write.
+    with pytest.raises(KeyboardInterrupt):
+        passes.full_pass(Interrupting(conn, "BEGIN IMMEDIATE", nth=3), client, SETTINGS, SOURCE, T1)
+
+    st = state(conn)
+    assert (st["attempt_at"], st["attempt_error"]) == (T1, "KeyboardInterrupt")
+    assert st["full_success_at"] == T0
+    assert (runs(conn)[-1]["ok"], runs(conn)[-1]["error"]) == (0, "KeyboardInterrupt")
+    assert not conn.in_transaction
+
+
+@pytest.mark.parametrize(
+    ("exc", "error"),
+    [(sqlite3.OperationalError("disk I/O error"), "disk I/O error"),
+     (KeyboardInterrupt(), "KeyboardInterrupt")],
+    ids=["db_error", "interrupt"],
+)
+def test_pass_whose_end_fails_to_write_records_the_failure(
+    fake, conn, monkeypatch, exc, error
+) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    real = write.write_run
+    calls = []
+
+    def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise exc
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(write, "write_run", fails_once)
+    with pytest.raises(type(exc)):
+        passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    # The pass did not end clean: the attempt says so, the success did not move.
+    st = state(conn)
+    assert (st["attempt_at"], st["attempt_error"]) == (T1, error)
+    assert (st["full_success_at"], st["full_error"]) == (T0, error)
+    assert [(r["ok"], r["error"]) for r in runs(conn) if r["started_at"] == T1] == [(0, error)]
+    assert not conn.in_transaction
+
+
+def test_pass_interrupted_right_after_its_end_stays_as_written(fake, conn, monkeypatch) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    interrupted = Interrupting(conn, "COMMIT", nth=0)
+    real = write.write_run
+
+    def write_run(*args, **kwargs):
+        interrupted.arm()  # the end's COMMIT comes next
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(write, "write_run", write_run)
+    with pytest.raises(KeyboardInterrupt):
+        passes.full_pass(interrupted, client, SETTINGS, SOURCE, T1)
+
+    # The end committed: the pass took place as written, and nothing is written twice.
+    st = state(conn)
+    assert (st["attempt_at"], st["attempt_error"]) == (T1, None)
+    assert (st["full_success_at"], st["full_error"]) == (T1, None)
+    assert [(r["ok"], r["error"]) for r in runs(conn) if r["started_at"] == T1] == [(1, None)]
+    assert not conn.in_transaction
+
+
+def test_interrupted_gone_check_counts_what_it_left(fake, conn, monkeypatch) -> None:
+    fill(fake, 5)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    for n in (1, 2, 3, 4):
+        fake.delete(page_id(n))
+
+    real = client.get_page
+    calls = []
+
+    def interrupted(page: str):
+        calls.append(page)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        return real(page)
+
+    monkeypatch.setattr(client, "get_page", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    # Two of the four candidates were read; the interrupted one and the last were not.
+    assert runs(conn)[-1]["gone_unchecked"] == 2
+
+
+def test_a_page_failing_for_good_does_not_starve_the_deleted(fake, conn) -> None:
+    fill(fake, 10)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    for n in range(1, 10):
+        fake.delete(page_id(n))
+    fake.hide(page_id(10))
+    fake.fail(rf"^/v1/pages/{page_id(10)}$", 500, times=1000)
+
+    # Starts picked so the failing page is read first at 09:00 (nothing after it
+    # is read), ninth at 09:30 and second at 09:45: only the order's rotation
+    # gets the deleted pages past it.
+    starts = ["2026-10-17T09:00:00.000Z", "2026-10-17T09:30:00.000Z",
+              "2026-10-17T09:45:00.000Z", "2026-10-17T10:00:00.000Z",
+              "2026-10-17T10:15:00.000Z", "2026-10-17T10:30:00.000Z"]
+    for start in starts:
+        passes.full_pass(conn, client, SETTINGS, SOURCE, start)
+
+    assert [(r["pages_gone"], r["gone_unchecked"]) for r in runs(conn)[1:]] == [
+        (0, 10), (8, 2), (1, 1), (0, 1), (0, 1), (0, 1),
+    ]
+    assert [page_row(conn, n)["gone_at"] is not None for n in range(1, 10)] == [True] * 9
+    assert page_row(conn, 10)["gone_at"] is None
+
+
+def test_runs_older_than_7_days_pruned(fake, conn) -> None:
+    fill(fake, 1)
+    now = "2026-10-17T07:00:00.000Z"
+    old = "2026-10-09T07:00:00.000Z"  # 8 days
+    recent = "2026-10-11T07:00:00.000Z"  # 6 days
+    for started in (old, recent):
+        write.write_run(conn, "incremental", "loans", started, started, True, None, write.RunCounters())
+
+    passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, now)
+
+    assert [r["started_at"] for r in runs(conn)] == [recent, now]
+
+
+# --- the data source's title --------------------------------------
+
+
+def titled(text: str) -> list[dict]:
+    return [{"type": "text", "text": {"content": text, "link": None},
+             "annotations": {}, "plain_text": text, "href": None}]
+
+
+def stored_title(conn) -> str | None:
+    return conn.execute("SELECT title FROM data_sources WHERE id=?", (DS,)).fetchone()["title"]
+
+
+def test_full_pass_keeps_the_data_source_title_from_the_schema_it_reads(fake, conn) -> None:
+    fake.add_source(DS, {"title": titled("Greta ") + titled("loans"), "properties": {}})
+    fill(fake, 1)
+
+    passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, T0)
+
+    assert stored_title(conn) == "Greta loans"
+    # Read from the GET the pass makes anyway: one schema request, no other.
+    gets = [path for method, path, *_ in fake.requests
+            if method == "GET" and path.startswith("/v1/data_sources/")]
+    assert len(gets) == 1
+
+
+def test_a_renamed_data_source_is_stored_under_its_new_title(fake, conn) -> None:
+    fake.add_source(DS, {"title": titled("Loans"), "properties": {}})
+    passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, T0)
+    fake.add_source(DS, {"title": titled("Chores"), "properties": {}})
+
+    passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, T1)
+
+    assert stored_title(conn) == "Chores"
+
+
+def test_a_failed_schema_read_keeps_the_title(fake, conn) -> None:
+    fake.add_source(DS, {"title": titled("Loans"), "properties": {}})
+    passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, T0)
+    fake.fail(r"/v1/data_sources/[^/]+$", 500, times=10)
+
+    with pytest.raises(NotionUnavailable):
+        passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, T1)
+
+    assert stored_title(conn) == "Loans"
+
+
+# --- 429s are counted in the run --------------------------------------------------
+
+
+def test_429s_of_a_pass_are_counted_in_its_run(fake, conn) -> None:
+    fill(fake, 3)
+    fake.fail(r"/query$", 429, times=2, retry_after="1")
+
+    passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, T0)
+
+    (run,) = runs(conn)
+    assert run["ok"] == 1
+    assert run["http_429"] == 2
+    assert run["requests"] == 4  # the schema, two refused queries, the one answered

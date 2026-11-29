@@ -1,0 +1,1423 @@
+"""The daemon's writes to Notion.
+
+One call through the write socket is one `writes` row, a refusal and a dry run
+included. `update_page` goes:
+
+    profile → rights → journal `pending` → GET → `page_version` against
+    `expected_version` → the request body → PATCH → GET → upsert → `done`
+
+`trash_page` and `restore_page` (level `delete`) PATCH `in_trash` and take
+the page into the database from the PATCH's own answer: the trash is out of
+every listing of the sync. `revert` carries out the reverse of a done
+write from its row: an update goes back to the raw `before`, at the version the
+update left; a trash is restored, a restore trashed; a revert is reverted the
+same way. Its rights are those of the reverse.
+
+`create_page` (level `write`) POSTs one page into a collection, its body in
+the same request (`trove.body`: the markdown subset, one request's worth), and takes it into the database from the POST's
+answer; its revert is the trash. Its `idempotency_key` is held by one row from
+before the POST: the same request again answers the page that row made; a row
+left without an outcome is followed by a look through the collection for the
+pages the token's bot made since that no other row made (by creator, not
+values: a person may edit the page before the retry) — one is taken, none is
+made again, more is `ambiguous_retry`; so is one another create left without an
+outcome may have made. A POST whose answer was lost is never
+sent again in the same call: a page just made may not be listed yet. Another
+request with the key of a row done is `idempotency_mismatch`; of a row left
+without an outcome, the same look: found, that page, answered as that row asked
+(kept in its `after_json` as `asked` until it is done) with `input_differed`;
+none, the row is `failed` `not_landed` and the key goes to the new request.
+
+`append_body` (level `write`) is `body_write`'s: markdown appended to the body
+of a page Trove holds, against the `body_version` the caller read.
+
+The profile is the daemon's to decide, from the profile file; the request only
+names it. A level on a collection is held by naming it or by `*`; `page:<id>`
+covers pages outside databases only. The writes of level `admin` — the
+schema, the database, the views — are `writes_admin`'s.
+
+A PATCH is never sent again blindly: after a 5xx, a 409 `conflict_error`,
+a broken connection or an answer that is not JSON the page is read; if it holds
+what was asked the write is done; if it is still at the version read, the PATCH
+goes once more; otherwise it is a version conflict. When that read fails too,
+nobody can tell whether the write landed: the row is `unknown` and the answer
+`outcome_unknown`.
+
+After the write the page is read again and written into the database with the
+time of that answer (`fetched_at`), so the next read is fresh without a pass of
+the sync and an older read of the sync cannot put the old values back. A
+relation written moves its other side, which Notion does without moving that
+page's edit time: those pages are read at once. A read after the write that
+fails leaves the write done and the answer `db_fresh: false`.
+
+Every request to Notion goes under the client's priority: a waiting write gets
+the next slot before the sync.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import sqlite3
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from trove import body as body_blocks
+from trove import db, sources
+from trove.errors import ConfigInvalid, UnknownType
+from trove.flatten import (
+    READ_ONLY_TYPES,
+    PageMeta,
+    capped,
+    flatten_page,
+    flatten_value,
+    page_url,
+    strip_volatile,
+)
+from trove.notion import (
+    NotionClient,
+    NotionHTTPError,
+    NotionIncomplete,
+    NotionUnavailable,
+    RateLimited,
+    Stopped,
+    WriteUncertain,
+)
+from trove.profiles import ALL, Profile, ProfileStore
+from trove.settings import Settings, Source
+from trove.sync import (
+    body_read,
+    body_write,
+    comments,
+    passes,
+    relations,
+    write,
+    write_area,
+    writes_admin,
+)
+from trove.sync.pages import by_id, flagged_gone
+from trove.sync.write_journal import LANDED_THEN_FAILED as _LANDED_THEN_FAILED
+from trove.sync.write_journal import Ambiguous as _Ambiguous
+from trove.sync.write_journal import Failed as _Failed
+from trove.sync.write_journal import Journal as _Journal
+from trove.sync.write_journal import Unknown as _Unknown
+from trove.sync.write_journal import allow as _allow
+from trove.sync.write_journal import dumps as _dumps
+from trove.sync.write_journal import failure as _failure
+from trove.sync.write_journal import read as _read
+from trove.sync.write_socket import refusal
+from trove.version import normalize_writable, page_version
+from trove.write_values import (
+    REQUEST_BYTES_MAX,
+    Planned,
+    Refused,
+    landed,
+    only,
+    plain,
+    plan,
+    resolve,
+    restore,
+)
+
+log = logging.getLogger("trove.sync.write")
+
+_COMMON_KEYS = {"op", "profile", "caller", "dry_run"}
+# The keys each operation takes; anything else is refused.
+KEYS: Mapping[str, frozenset[str]] = {
+    "update_page": frozenset(
+        _COMMON_KEYS | {"page_id", "properties", "icon", "expected_version", "allow_flatten"}
+    ),
+    "trash_page": frozenset(_COMMON_KEYS | {"page_id", "expected_version"}),
+    "restore_page": frozenset(_COMMON_KEYS | {"page_id"}),
+    "revert": frozenset(_COMMON_KEYS | {"write_id"}),
+    "create_page": frozenset(
+        _COMMON_KEYS | {"parent", "properties", "icon", "body", "template", "idempotency_key"}
+    ),
+    "append_body": frozenset(
+        _COMMON_KEYS | {"page_id", "markdown", "expected_body_version", "position"}
+    ),
+    "replace_body": frozenset(_COMMON_KEYS | {"page_id", "markdown", "expected_body_version"}),
+    "add_comment": frozenset(_COMMON_KEYS | {"page_id", "text", "discussion_id"}),
+    **writes_admin.KEYS,
+}
+# Reads through the daemon (level read): no profile decides them, no row
+# of `writes` is made. A profile or caller named is let be.
+READS: Mapping[str, frozenset[str]] = {
+    "read_body": frozenset({"op", "profile", "caller", "page_id"}),
+    "comments": frozenset({"op", "profile", "caller", "page_id"}),
+}
+OPS = (*KEYS, *READS)
+# The level of a profile each operation on a page needs.
+LEVEL: Mapping[str, str] = {
+    "update_page": "write", "create_page": "write", "append_body": "write",
+    "replace_body": "write", "add_comment": "write",
+    "trash_page": "delete", "restore_page": "delete",
+    **{op: "admin" for op in writes_admin.KEYS},
+}
+# The icon of an update not written: absent from its rows, left alone by its PATCH.
+_KEEP = object()
+# What undoes each operation.
+REVERSE: Mapping[str, str] = {
+    "update_page": "update_page", "trash_page": "restore_page", "restore_page": "trash_page",
+    "create_page": "trash_page",
+    # A body goes back by its markdown before.
+    "append_body": "replace_body", "replace_body": "replace_body",
+    **writes_admin.REVERSE,
+}
+# An idempotency key is at most this long.
+KEY_MAX = 200
+# The look for a page a lost POST may have made starts this long before its row:
+# the clocks of the daemon and of Notion may differ.
+LOOK_BACK = timedelta(minutes=2)
+# A page just made may not be listed by a query yet: a retry with the key
+# that finds no page makes one only this long after the POST whose answer was
+# lost. A new page is listed from the first query, ~0.5 s: 60 s is margin.
+LIST_DELAY = timedelta(seconds=60)
+
+
+@dataclass(frozen=True)
+class _Create:
+    """One page to make, checked: the request to POST and what it should hold."""
+
+    source: Source
+    schema: dict
+    names: Mapping[str, str]
+    api: dict
+    planned: list[Planned]
+    icon: dict | None
+    body: str | None
+    # The template Notion applies after it answers, as the POST names it.
+    template: dict | None
+    # The request as asked, but its body: what its request_hash and a retry
+    # with its key and another request look for.
+    asked: dict
+
+
+def _template(value: Any) -> dict | None:
+    """The `template` of a POST: the data source's default, or a template
+    page by its id; None when none is asked."""
+    if value is None:
+        return None
+    if value == "default":
+        return {"type": "default"}
+    if isinstance(value, str) and _is_id(value):
+        return {"type": "template_id", "template_id": _hyphenated(value)}
+    raise Refused(
+        "invalid_value",
+        'template is "default" or the id of a template page of the collection',
+    )
+
+
+def _listing_wait(earlier: sqlite3.Row) -> float:
+    """Seconds until Notion lists a page the row's lost POST may have made."""
+    lost_at = datetime.fromisoformat(earlier["finished_at"] or earlier["created_at"])
+    return (lost_at + LIST_DELAY - datetime.fromisoformat(db.utc_now())).total_seconds()
+
+
+def _is_id(value: str) -> bool:
+    """32 hex digits, with dashes or without, in either case."""
+    hexes = value.replace("-", "").lower()
+    return len(hexes) == 32 and all(c in "0123456789abcdef" for c in hexes)
+
+
+def _hyphenated(page_id: str) -> str:
+    """An id as the API and the database spell it: 8-4-4-4-12, lower case."""
+    if not _is_id(page_id):
+        return page_id
+    hexes = page_id.replace("-", "").lower()
+    return f"{hexes[:8]}-{hexes[8:12]}-{hexes[12:16]}-{hexes[16:20]}-{hexes[20:]}"
+
+
+class WriteService:
+    """Carries out the calls of the write socket on the daemon's own connection
+    and client."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        client: NotionClient,
+        settings: Settings,
+        profiles: ProfileStore,
+    ) -> None:
+        self._conn = conn
+        self._client = client
+        self._settings = settings
+        self._profiles = profiles
+        self._admin = writes_admin.AdminWrites(conn, client, settings)
+        # The id of the token's bot, asked at the first look and kept: the
+        # daemon starts while Notion cannot be reached too.
+        self._bot_id: str | None = None
+
+    def handle(self, request: dict) -> dict:
+        op = request.get("op")
+        if op not in OPS:
+            return refusal(
+                "invalid_value", f"no operation {op!r}; this daemon carries out: {', '.join(OPS)}"
+            )
+        with self._client.priority():
+            if op in READS:
+                return self._level_read(op, request)
+            return self._call(op, request)
+
+    def _level_read(self, op: str, request: dict) -> dict:
+        """A read of level read: no profile, no journal."""
+        try:
+            only(op, request, READS[op])
+            page_id = request.get("page_id")
+            # The id goes into the path of a request to Notion: nothing else may.
+            if not isinstance(page_id, str) or not _is_id(page_id):
+                raise Refused("invalid_value", "page_id must be a page id")
+            if op == "comments":
+                return comments.read_comments(self._client, _hyphenated(page_id))
+            return body_read.read_body(self._conn, self._client, _hyphenated(page_id))
+        except (Refused, _Failed) as exc:
+            return refusal(exc.code, exc.message)
+
+    def _call(self, op: str, request: dict) -> dict:
+        """One call, from the profile to its row's last state."""
+        profile_name = request.get("profile")
+        caller = request.get("caller") or "interactive"
+        loaded = self._profiles.load()
+        page_id = request.get("page_id")
+        journal = _Journal(
+            self._conn, op=op, profile=profile_name, profiles_sha=loaded.sha,
+            caller=caller if isinstance(caller, str) else str(caller), target_kind="page",
+            target_id=_hyphenated(page_id) if isinstance(page_id, str) else None,
+        )
+        try:
+            try:
+                profile = loaded.profile(profile_name if isinstance(profile_name, str) else "")
+            except ConfigInvalid as exc:
+                raise Refused("config_invalid", str(exc)) from None
+            only(op, request, KEYS[op])
+            for flag in ("dry_run", "allow_flatten"):
+                if not isinstance(request.get(flag, False), bool):
+                    raise Refused("invalid_value", f"{flag} must be true or false")
+            if op == "revert":
+                return self._revert(journal, profile, request)
+            if op == "create_page":
+                return self._create(journal, profile, request)
+            if op == "create_database":
+                return self._admin.create_database(
+                    journal, request, lambda parent_id: self._database_parent(profile, parent_id)
+                )
+            if op in writes_admin.KEYS:
+                return self._admin.call(journal, profile, op, request)
+            if not isinstance(page_id, str) or not page_id:
+                raise Refused("invalid_value", "page_id must be a page id")
+            page_id = _hyphenated(page_id)
+            source, stored = self._stored(
+                page_id, gone_too=op not in ("update_page", "append_body", "replace_body", "add_comment"))
+            journal.note(collection=source.name)
+            if sources.is_pages(source):
+                self._allow_page(profile, LEVEL[op], page_id)
+            else:
+                _allow(profile, LEVEL[op], source.name)
+            if op == "update_page":
+                return self._update_page(journal, request, page_id, source, stored)
+            if op == "append_body":
+                return body_write.append_body(self._conn, self._client, journal, page_id,
+                                              request)
+            if op == "replace_body":
+                return body_write.replace_body(self._conn, self._client, journal, page_id,
+                                               request)
+            if op == "add_comment":
+                return comments.add_comment(self._client, journal, page_id, request)
+            expected = request.get("expected_version")
+            if expected is not None and (not isinstance(expected, str) or not expected):
+                raise Refused("invalid_value", "expected_version must be a version from query")
+            journal.open("pending")
+            return self._flip(
+                journal, page_id, source, stored, trash=op == "trash_page", expected=expected,
+                dry_run=bool(request.get("dry_run")),
+            )
+        except Refused as exc:
+            write_id = journal.end("refused", reason=exc.code)
+            return refusal(exc.code, exc.message, write_id)
+        except _Failed as exc:
+            write_id = journal.end("failed", reason=exc.code)
+            return refusal(exc.code, exc.message, write_id)
+        except _Ambiguous as exc:
+            write_id = journal.end("unknown", reason="ambiguous_retry")
+            if exc.other is not None:
+                why = (f"write {write_id} lost its answer, and page {exc} could be the "
+                       f"one it made, but another write {exc.other} left without an "
+                       "outcome may have made it; nothing is made: look at the page")
+            else:
+                why = (f"write {write_id} lost its answer, and more than one page made "
+                       f"since could be the one it made: {exc}; nothing is made: look "
+                       "at them and keep one")
+            return refusal("ambiguous_retry", why, write_id)
+        except _Unknown as exc:
+            write_id = journal.end("unknown", reason="outcome_unknown")
+            return refusal(
+                "outcome_unknown",
+                f"{exc}; write {write_id} may have landed: read the page before writing "
+                "it again",
+                write_id,
+            )
+
+    # -- update_page ------------------------------------------------------
+
+    def _update_page(
+        self, journal: _Journal, request: dict, page_id: str, source: Source,
+        stored: sqlite3.Row,
+    ) -> dict:
+        expected = request.get("expected_version")
+        if not isinstance(expected, str) or not expected:
+            raise Refused(
+                "invalid_value",
+                "expected_version is required: the `version` of the page from query "
+                "or from the last write",
+            )
+        properties = request.get("properties") or {}
+        icon = request.get("icon")
+        if not isinstance(properties, dict):
+            raise Refused("invalid_value", "properties must be an object {name or id: value}")
+        if icon is not None and (not isinstance(icon, str) or not icon):
+            raise Refused("invalid_value", "icon must be one emoji")
+        if not properties and icon is None:
+            raise Refused("invalid_value", "nothing to write: give properties or icon")
+        journal.open("pending")
+        return self._carry_out(
+            journal, page_id, source, stored, expected,
+            lambda schema, live: self._plan(properties, schema, live, request),
+            icon=_KEEP if icon is None else {"type": "emoji", "emoji": icon},
+            dry_run=bool(request.get("dry_run")),
+        )
+
+    def _stored(self, page_id: str, *, gone_too: bool = False) -> tuple[Source, sqlite3.Row]:
+        """The page's collection and row as Trove holds them; unknown_collection when it
+        holds none. A page gone to the trash counts only with `gone_too`."""
+        row = self._conn.execute(
+            "SELECT p.*, d.collection, d.schema_json FROM pages p "
+            "JOIN data_sources d ON d.id = p.data_source_id "
+            "WHERE p.id = ?" + ("" if gone_too else " AND p.gone_at IS NULL"),
+            (page_id,),
+        ).fetchone()
+        if row is None:
+            raise Refused(
+                "unknown_collection",
+                f"page {page_id} is not in Trove: no collection it syncs holds it",
+            )
+        source = sources.named(self._conn, self._settings, row["collection"])
+        if source is not None:
+            return source, row
+        raise Refused("unknown_collection", f"collection {row['collection']!r} is not synced")
+
+    # -- create_page ------------------------------------------------------
+
+    def _create(self, journal: _Journal, profile: Profile, request: dict) -> dict:
+        """A new page in a collection, by one POST with its body; its
+        idempotency key looked up first."""
+        key = request.get("idempotency_key")
+        if key is not None and (not isinstance(key, str) or not 0 < len(key) <= KEY_MAX):
+            raise Refused(
+                "invalid_value", f"idempotency_key must be a string of 1 to {KEY_MAX} characters"
+            )
+        create = self._checked(journal, profile, request)
+        request_hash = hashlib.sha256(_dumps({
+            "op": "create_page", **create.asked, "body": create.body,
+        }).encode()).hexdigest()
+        journal.note(request_hash=request_hash)
+        if request.get("dry_run"):
+            notion_request = {"method": "POST", "path": "/v1/pages", "body": create.api}
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id,
+                    "notion_request": notion_request,
+                    "diff": {p.name: [None, p.flat] for p in create.planned}}
+        if key is not None:
+            earlier = self._conn.execute(
+                "SELECT * FROM writes WHERE idempotency_key = ?", (key,)
+            ).fetchone()
+            if earlier is not None:
+                return self._create_again(journal, profile, earlier, create, request_hash)
+        self._open_create(journal, create, key)
+        return self._post(journal, create)
+
+    def _open_create(self, journal: _Journal, create: _Create, key: str | None) -> None:
+        """The pending row of a create; with a key it keeps what was asked, for a
+        retry with the key and another request looks for the page as asked."""
+        fields: dict[str, Any] = {"idempotency_key": key}
+        if key is not None:
+            fields["after_json"] = _dumps({"asked": create.asked})
+        journal.open("pending", **fields)
+
+    def _checked(
+        self, journal: _Journal | None, profile: Profile, request: Mapping[str, Any]
+    ) -> _Create:
+        """The page a create request asks for, checked against the collection's
+        schema and the profile's level on it."""
+        parent = request.get("parent")
+        template = _template(request.get("template"))
+        if template is not None and not (isinstance(parent, dict) and "collection" in parent):
+            raise Refused(
+                "invalid_value",
+                "a template is one of a data source's: template is taken only with a "
+                'collection parent {"collection": "<name>"}',
+            )
+        if template is not None and request.get("body"):
+            raise Refused(
+                "invalid_value",
+                "a template provides the page's content: body is not taken with "
+                "template; write it after the template is applied, with append_body",
+            )
+        if isinstance(parent, dict) and set(parent) == {"page_id"}:
+            source, api_parent = self._under_page(journal, profile, request, parent["page_id"])
+        else:
+            source = self._in_collection(journal, profile, parent)
+            api_parent = {"data_source_id": source.data_source_id}
+        name = source.name
+        properties = request.get("properties") or {}
+        icon, body = request.get("icon"), request.get("body")
+        if not isinstance(properties, dict):
+            raise Refused("invalid_value", "properties must be an object {name or id: value}")
+        if icon is not None and (not isinstance(icon, str) or not icon):
+            raise Refused("invalid_value", "icon must be one emoji")
+        if body is not None and not isinstance(body, str):
+            raise Refused("invalid_value", "body must be markdown text")
+        held = self._conn.execute(
+            "SELECT schema_json FROM data_sources WHERE id = ?", (source.data_source_id,)
+        ).fetchone()
+        if held is None:
+            raise Refused("unknown_collection", f"collection {name!r} is not synced yet")
+        schema = json.loads(held["schema_json"] or "{}")
+        planned = self._plan(properties, schema, {}, request)
+        api: dict[str, Any] = {
+            "parent": api_parent,
+            "properties": {p.pid: {p.kind: p.api} for p in planned},
+        }
+        icon_object = None if icon is None else {"type": "emoji", "emoji": icon}
+        if icon_object is not None:
+            api["icon"] = icon_object
+        if template is not None:
+            api["template"] = template
+        tree = body_blocks.parse(body) if body else []
+        children = body_blocks.one_request(tree)
+        body_read.readable(tree, "create")
+        if children:
+            api["children"] = children
+        size = len(json.dumps(api, ensure_ascii=False).encode())
+        if size > REQUEST_BYTES_MAX:
+            raise Refused(
+                "invalid_value",
+                f"the request is {size} bytes; Notion takes at most 500 KB "
+                f"({REQUEST_BYTES_MAX} bytes) in one",
+            )
+        return _Create(
+            source=source, schema=schema,
+            names={p["id"]: n for n, p in (schema.get("properties") or {}).items()},
+            api=api, planned=planned, icon=icon_object, body=body, template=template,
+            asked={"parent": parent, "properties": properties, "icon": icon,
+                   **({"template": template.get("template_id", "default")}
+                      if template is not None else {})},
+        )
+
+    def _in_collection(self, journal: _Journal | None, profile: Profile, parent: Any) -> Source:
+        """The collection a page is made in, and the profile's level on it."""
+        if (
+            not isinstance(parent, dict)
+            or set(parent) != {"collection"}
+            or not isinstance(parent["collection"], str)
+        ):
+            raise Refused(
+                "invalid_value",
+                'parent must be {"collection": "<name>"} or {"page_id": "<id>"}',
+            )
+        name = parent["collection"]
+        source = sources.named(self._conn, self._settings, name)
+        if source is None:
+            raise Refused("unknown_collection", f"collection {name!r} is not synced")
+        if sources.is_pages(source):
+            raise Refused(
+                "invalid_value",
+                f"a page outside databases is made under a page: parent "
+                f'{{"page_id": "<id>"}}, not the collection {name!r}',
+            )
+        if journal is not None:
+            journal.note(collection=name)
+        _allow(profile, LEVEL["create_page"], name)
+        return source
+
+    def _under_page(
+        self, journal: _Journal | None, profile: Profile, request: Mapping[str, Any],
+        parent_id: Any,
+    ) -> tuple[Source, dict]:
+        """A page made under a page is a page outside databases (under a row
+        too): Trove must hold the parent, and the profile must
+        hold the parent's place. No idempotency key: the look after a lost answer
+        is through a collection."""
+        if not isinstance(parent_id, str) or not parent_id:
+            raise Refused("invalid_value", "parent.page_id must be a page id")
+        if request.get("idempotency_key") is not None:
+            raise Refused(
+                "invalid_value",
+                "idempotency_key is taken only with a collection parent: a page under a "
+                "page cannot be looked for after a lost answer",
+            )
+        parent_id = _hyphenated(parent_id)
+        self._stored(parent_id)
+        source = sources.named(self._conn, self._settings, db.PAGES)
+        assert source is not None, "the collection pages is made by the migration"
+        if journal is not None:
+            journal.note(collection=source.name)
+        self._allow_page(profile, LEVEL["create_page"], parent_id)
+        return source, {"page_id": parent_id}
+
+    def _database_parent(self, profile: Profile, parent_id: Any) -> str:
+        """The page a new database is made under: one Trove holds, within the
+        profile's admin over `*` or a page:<id> above it — `pages` is pages outside
+        databases, not a new collection."""
+        if not isinstance(parent_id, str) or not parent_id:
+            raise Refused("invalid_value", "parent.page_id must be a page id")
+        parent_id = _hyphenated(parent_id)
+        self._stored(parent_id)
+        self._allow_page(profile, "admin", parent_id, every=ALL)
+        return parent_id
+
+    def _allow_page(
+        self, profile: Profile, level: str, page_id: str, *, every: str = db.PAGES
+    ) -> None:
+        """Refused `forbidden` unless the profile's area holds the page outside
+        databases `page_id`: each link of its chain read once in the call.
+        `every` as in `write_area.refusal`."""
+        cache: dict[tuple[str, str], dict | None] = {}
+
+        def read(kind: str, oid: str) -> dict | None:
+            if (kind, oid) not in cache:
+                cache[kind, oid] = self._read_link(kind, oid)
+            return cache[kind, oid]
+
+        why = write_area.refusal(profile, level, page_id, read, every=every)
+        if why is not None:
+            raise Refused("forbidden", why)
+
+    def _read_link(self, kind: str, oid: str) -> dict | None:
+        """One link of a chain of parents; None when the integration cannot read it
+        (404, 403: not shared with it)."""
+        get = {"page": self._client.get_page, "block": self._client.get_block,
+               "data_source": self._client.get_data_source,
+               "database": self._client.get_database}[kind]
+        return _read(get, oid, unreadable_none=True)
+
+    def _create_again(
+        self, journal: _Journal, profile: Profile, earlier: sqlite3.Row, create: _Create,
+        request_hash: str,
+    ) -> dict:
+        """A key seen before: the same request goes on with the row that has
+        the key — done, it answers that page; with the page's id known, it takes
+        that page; otherwise it looks for the page in the collection and makes it
+        only when there is none."""
+        if earlier["request_hash"] != request_hash:
+            return self._create_instead(journal, profile, earlier, create)
+        if earlier["state"] == "done":
+            return self._made_before(earlier, create)
+        journal.take(earlier)
+        if earlier["target_id"]:
+            try:
+                page = self._get(earlier["target_id"])
+            except _Failed as exc:
+                raise _Unknown(
+                    f"write {earlier['id']} made page {earlier['target_id']}, which could "
+                    f"not be read now ({exc.message})"
+                ) from None
+            return self._take_made(journal, create, page, self._client.received_at(),
+                                   created=False)
+        found = self._look(journal, create, f"write {earlier['id']} was left without an outcome")
+        if found is not None:
+            return self._take_made(journal, create, *found, created=False)
+        wait = _listing_wait(earlier)
+        if wait > 0:
+            raise _Unknown(
+                f"write {earlier['id']} lost the answer to its POST, and no page made "
+                "since is the one it made; Notion may not list a page that fresh yet: "
+                f"retry not before {math.ceil(wait)} s from now with the same "
+                "idempotency_key"
+            )
+        journal.update(state="pending", reason=None)
+        return self._post(journal, create)
+
+    def _create_instead(
+        self, journal: _Journal, profile: Profile, earlier: sqlite3.Row, create: _Create
+    ) -> dict:
+        """Another request with the key of a write: a
+        client that retries regenerates its text. A write done keeps its key. A
+        write left without an outcome is looked for as it asked, once Notion lists
+        a page that fresh: found, it answers that page; none, it did not land, and
+        the key goes to the new request."""
+        mismatch = Refused(
+            "idempotency_mismatch",
+            f"idempotency_key was used by write {earlier['id']} for another request; "
+            "a new page takes a new key",
+        )
+        if earlier["state"] not in ("pending", "unknown"):
+            raise mismatch
+        asked = (json.loads(earlier["after_json"] or "null") or {}).get("asked")
+        if not isinstance(asked, dict):
+            raise mismatch
+        wait = _listing_wait(earlier)
+        if wait > 0:
+            journal.take(earlier)
+            raise _Unknown(
+                f"write {earlier['id']} with this idempotency_key, for another request, "
+                "lost the answer to its POST; Notion may not list a page that fresh yet: "
+                f"retry not before {math.ceil(wait)} s from now with the same "
+                "idempotency_key"
+            )
+        try:
+            before = self._checked(None, profile, asked)
+        except Refused as exc:
+            raise Refused(
+                exc.code,
+                f"write {earlier['id']}, which holds this idempotency_key, asked what "
+                f"is refused now: {exc.message}",
+            ) from None
+        journal.take(earlier)
+        lost = f"write {earlier['id']} was left without an outcome"
+        if earlier["target_id"]:
+            try:
+                found: tuple[dict, str | None] | None = (
+                    self._get(earlier["target_id"]), self._client.received_at())
+            except _Failed as exc:
+                raise _Unknown(
+                    f"write {earlier['id']} made page {earlier['target_id']}, which could "
+                    f"not be read now ({exc.message})"
+                ) from None
+        else:
+            found = self._look(journal, before, lost)
+        if found is not None:
+            return self._take_made(journal, before, *found, created=False, differed=True)
+        journal.close("failed", reason="not_landed", idempotency_key=None)
+        journal.id = None
+        journal.keeps_lost_at = False
+        self._open_create(journal, create, earlier["idempotency_key"])
+        return self._post(journal, create)
+
+    def _made_before(self, earlier: sqlite3.Row, create: _Create) -> dict:
+        """The answer to a key whose write is done: the page as Trove holds it, no
+        request to Notion."""
+        page_id = earlier["target_id"]
+        row = self._conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
+        if row is None:
+            page = self._get(page_id)
+            shown, version = _shown(page_id, page, create.names)
+        else:
+            version = row["version"]
+            meta = PageMeta(
+                id=page_id, url=page_url(page_id), created_time=row["created_time"],
+                last_edited_time=row["last_edited_time"], in_trash=row["gone_at"] is not None,
+                version=version,
+            )
+            shown = flatten_page(_readable(json.loads(row["props_json"])), meta,
+                                 dict(create.names))
+        return {"ok": True, "write_id": earlier["id"], "id": page_id, "url": page_url(page_id),
+                "created": False, "page": shown, "version": version, "diff": {},
+                "db_fresh": row is not None}
+
+    def _post(self, journal: _Journal, create: _Create) -> dict:
+        """POST the page, never twice on its own: after a lost answer the
+        collection is looked through; no page there leaves the outcome unknown,
+        for a page just made may not be listed yet — a retry with the key looks
+        again before it makes one."""
+        journal.keeps_lost_at = False
+        try:
+            page = self._client.create_page(create.api)
+            fetched_at = self._client.received_at()
+        except WriteUncertain as exc:
+            lost = f"the answer to the write was lost ({exc.reason})"
+            if sources.is_pages(create.source):
+                raise _Unknown(
+                    f"{lost}; a page under a page has no key to be looked for by: look "
+                    "under the parent before making it again"
+                ) from None
+            found = self._look(journal, create, lost)
+            if found is None:
+                raise _Unknown(
+                    f"{lost}, and no page made since is the one it made, yet; a retry "
+                    "with the same idempotency_key looks again before making one, and "
+                    f"makes one only {LIST_DELAY.seconds} s after this"
+                ) from None
+            page, fetched_at = found
+        except (NotionHTTPError, RateLimited, Stopped) as exc:
+            # Notion refused, or it was never sent: the key is free again.
+            journal.update(idempotency_key=None)
+            raise _failure(exc) from None
+        return self._take_made(journal, create, page, fetched_at, created=True)
+
+    def _look(
+        self, journal: _Journal, create: _Create, lost: str
+    ) -> tuple[dict, str | None] | None:
+        """The page a POST of `create` may have made, by its creator, not its values
+        (a person may edit the page before the retry): the
+        collection's pages made since the row (less `LOOK_BACK`) by the
+        token's bot that no other create of the journal made — such a
+        page is another write's (its revert targets the same page, so it is left
+        out with it). One is taken, none is None, more is `_Ambiguous`. So is one
+        that another create of the collection left without an outcome may have
+        made: one opened before the page was made and lost after it (each less or
+        plus `LOOK_BACK`) whose page is not known (else a page
+        is answered as another's and the values asked are lost)."""
+        assert journal.created_at is not None
+        since = datetime.fromisoformat(journal.created_at) - LOOK_BACK
+        flt = {"timestamp": "created_time", "created_time": {"on_or_after": db.stamp(since)}}
+        try:
+            bot = self._bot()
+            candidates = []
+            for _seq, page in self._client.iter_query(create.source.data_source_id, flt):
+                if (page.get("created_by") or {}).get("id") != bot:
+                    continue
+                if self._conn.execute(
+                    "SELECT 1 FROM writes WHERE target_id = ? AND id != ? "
+                    "AND op = 'create_page'",
+                    (page["id"], journal.id),
+                ).fetchone():
+                    continue
+                candidates.append(page)
+        except (NotionHTTPError, NotionUnavailable, RateLimited, NotionIncomplete,
+                Stopped) as exc:
+            raise _Unknown(
+                f"{lost}, and the collection could not be read to see whether the page "
+                f"was made ({type(exc).__name__}: {exc})"
+            ) from None
+        if len(candidates) > 1:
+            raise _Ambiguous(sorted(p["id"] for p in candidates))
+        if not candidates:
+            return None
+        fetched_at = self._client.received_at()
+        other = self._open_before(journal, create, candidates[0])
+        if other is not None:
+            raise _Ambiguous([candidates[0]["id"]], other)
+        return self._whole(candidates[0], create, lost), fetched_at
+
+    def _open_before(self, journal: _Journal, create: _Create, page: dict) -> int | None:
+        """Another create of the collection without an outcome that may have made
+        `page`, or None: one opened before the page was made and, unless it is still
+        pending, whose POST was lost after it (each less or plus `LOOK_BACK`) — a
+        row lost long before cannot have made a page now."""
+        made = datetime.fromisoformat(page["created_time"])
+        for row in self._conn.execute(
+            "SELECT id, created_at, finished_at FROM writes WHERE op = 'create_page' "
+            "AND id != ? AND collection = ? AND state IN ('pending', 'unknown') "
+            "AND target_id IS NULL ORDER BY id",
+            (journal.id, create.source.name),
+        ):
+            if datetime.fromisoformat(row["created_at"]) - LOOK_BACK > made:
+                continue
+            lost = row["finished_at"]
+            if lost is not None and datetime.fromisoformat(lost) + LOOK_BACK < made:
+                continue
+            return int(row["id"])
+        return None
+
+    def _whole(self, page: dict, create: _Create, lost: str) -> dict:
+        """The page found with the lists it was asked to hold whole: one of 25 or
+        more comes cut in a query."""
+        props = by_id(page.get("properties") or {})
+        cut = {
+            p.pid for p in create.planned
+            if p.kind in ("relation", "people") and capped(props.get(p.pid) or {})
+        }
+        if not cut:
+            return page
+        try:
+            whole, incomplete = relations.complete(
+                self._client, page, self._settings.sync.relation_page_limit
+            )
+        except (NotionHTTPError, NotionUnavailable, RateLimited, NotionIncomplete,
+                Stopped) as exc:
+            raise _Unknown(
+                f"{lost}, and page {page['id']}, the one made, could not be read whole "
+                f"({type(exc).__name__}: {exc})"
+            ) from None
+        if cut & set(incomplete or {}):
+            raise _Unknown(
+                f"{lost}, and page {page['id']}, the one made, could not be read whole"
+            )
+        return {**page, "properties": {
+            name: whole.get(prop.get("id"), prop) for name, prop in page["properties"].items()
+        }}
+
+    def _bot(self) -> str:
+        """The id of the user the token is, asked once."""
+        if self._bot_id is not None:
+            return self._bot_id
+        me = self._client.get_self()
+        bot = me.get("id")
+        if not isinstance(bot, str) or not bot:
+            raise NotionIncomplete(f"/v1/users/me answered no id: {me!r}")
+        self._bot_id = bot
+        return bot
+
+    def _take_made(
+        self, journal: _Journal, create: _Create, page: dict, fetched_at: str | None,
+        *, created: bool, differed: bool = False,
+    ) -> dict:
+        """The made page into the row at once, then into the database from the
+        answer it came in, then the row done."""
+        page_id = page["id"]
+        journal.update(target_id=page_id)
+        try:
+            fresh = self._write_through(create.source, create.schema, page, fetched_at, None)
+            shown, version = _shown(page_id, page, create.names)
+            live = by_id(page["properties"])
+            after: dict[str, Any] = {"properties": {p.pid: live.get(p.pid)
+                                                    for p in create.planned}}
+            if create.icon is not None:
+                after["icon"] = page.get("icon")
+            if create.body:
+                after["body"] = len(create.body)
+            if create.template is not None:
+                after["template"] = create.template
+            answer = {
+                "ok": True, "write_id": journal.id, "id": page_id, "url": page_url(page_id),
+                "created": created, "page": shown, "version": version,
+                "diff": {p.name: [None, _flat(live.get(p.pid))] for p in create.planned},
+                "db_fresh": fresh,
+            }
+            if create.template is not None:
+                # The body is empty in Notion's answer; the template fills it later.
+                answer["template"] = {**create.template,
+                                      "body": "filled by Notion after this answer"}
+            if differed:
+                # The key's page, made by another request than this one.
+                answer["input_differed"] = True
+            journal.end("done", after_json=_dumps(after), version_after=version,
+                        reason="input_differed" if differed else None)
+            return answer
+        except BaseException as exc:
+            journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
+            raise
+
+    # -- trash_page / restore_page -----------------------------------------
+
+    def _flip(
+        self,
+        journal: _Journal,
+        page_id: str,
+        source: Source,
+        stored: sqlite3.Row,
+        *,
+        trash: bool,
+        expected: str | None,
+        dry_run: bool,
+    ) -> dict:
+        """PATCH `in_trash` and take the page from the PATCH's answer."""
+        schema = json.loads(stored["schema_json"] or "{}")
+        names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
+        page = self._get(page_id)
+        live = by_id(page["properties"])
+        version = page_version(strip_volatile(live))
+        if expected is not None and version != expected:
+            stored_props = json.loads(stored["props_json"])
+            raise Refused("version_conflict", _conflict(_changed(live, stored_props, names)))
+        was = flagged_gone(page)
+        body = {"in_trash": trash}
+        journal.update(before_json=_dumps({"in_trash": was}), version_before=version)
+        diff = {"in_trash": [was, trash]}
+        if dry_run:
+            notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id, "version": version,
+                    "notion_request": notion_request, "diff": diff}
+
+        def holds(seen: dict) -> bool:
+            return flagged_gone(seen) is trash
+
+        patched = self._send(page_id, body, holds, expected)
+        # The time of the answer the page is taken from, before any other request.
+        fetched_at = self._client.received_at()
+        try:
+            fresh = self._take_flipped(source, schema, patched, stored, trash, fetched_at)
+            shown, version_after = _shown(page_id, patched, names)
+            answer = {
+                "ok": True,
+                "write_id": journal.id,
+                "page": shown,
+                "version": version_after,
+                "diff": {"in_trash": [was, flagged_gone(patched)]},
+                "db_fresh": fresh,
+            }
+            journal.end("done", after_json=_dumps({"in_trash": flagged_gone(patched)}),
+                        version_after=version_after)
+            return answer
+        except BaseException as exc:
+            journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
+            raise
+
+    def _take_flipped(
+        self,
+        source: Source,
+        schema: dict,
+        page: dict,
+        stored: sqlite3.Row,
+        trash: bool,
+        fetched_at: str | None,
+    ) -> bool:
+        """The page into the database as the PATCH answered it, at the time of that
+        answer: gone, or back with its properties. Whether the row is fresh."""
+        if trash:
+            write.mark_gone(self._conn, source, [page["id"]], db.utc_now(),
+                            fetched_at=fetched_at)
+            return True
+        return self._write_through(source, schema, page, fetched_at, stored)
+
+    # -- revert --------------------------------------------------------------
+
+    def _revert(self, journal: _Journal, profile: Profile, request: dict) -> dict:
+        """The reverse of a done write, by its row."""
+        write_id = request.get("write_id")
+        if isinstance(write_id, bool) or not isinstance(write_id, int):
+            raise Refused("invalid_value", "write_id must be the id of a row of `writes`")
+        row = self._conn.execute("SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
+        if row is None:
+            raise Refused("invalid_value", f"there is no write {write_id}")
+        journal.note(target_kind=row["target_kind"], target_id=row["target_id"],
+                     collection=row["collection"])
+        if row["state"] == "unknown":
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is unknown: it may or may not have landed; look at the "
+                "page first and write what it should hold",
+            )
+        partly = _body_partly_written(row, self._done_op(row))
+        if partly and row["version_after"] in (None, "unknown"):
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is partly written: read_body, then replace_body with "
+                "this row's before_json",
+            )
+        # A body partly written, with the body it left known, is reverted as a
+        # done row is: the version check keeps it safe.
+        if not partly and row["state"] == "failed" \
+                and (row["reason"] or "").startswith(_LANDED_THEN_FAILED):
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} landed in Notion, but the daemon failed after it "
+                f"({row['reason']}), so the journal holds no state after it to check "
+                "against: look at the page and write what it should hold",
+            )
+        if row["state"] != "done" and not partly:
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is {row['state']}: it did not land, nothing to revert",
+            )
+        if row["reverted_by"] is not None:
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is already reverted by write {row['reverted_by']}; "
+                "revert that one to do it again",
+            )
+        done = self._done_op(row)
+        if row["target_kind"] != "page":
+            return self._admin.revert(journal, profile, row, done,
+                                      dry_run=bool(request.get("dry_run")))
+        reverse = REVERSE.get(done)
+        if reverse is None or row["target_kind"] != "page" or not row["target_id"]:
+            raise Refused("invalid_value", f"write {write_id} ({row['op']}) has no revert")
+        page_id = row["target_id"]
+        if done == "create_page" and self._conn.execute(
+            "SELECT 1 FROM pages WHERE id = ?", (page_id,)
+        ).fetchone() is None:
+            # Made, but its write-through failed (db_fresh: false).
+            raise Refused(
+                "unknown_collection",
+                f"write {write_id} made page {page_id}, but the page is not in Trove yet; "
+                "retry after the next sync pass",
+            )
+        source, stored = self._stored(page_id, gone_too=True)
+        journal.note(collection=source.name)
+        if sources.is_pages(source):
+            self._allow_page(profile, LEVEL[reverse], page_id)
+        else:
+            _allow(profile, LEVEL[reverse], source.name)
+        journal.reverts = write_id
+        dry_run = bool(request.get("dry_run"))
+        if reverse == "replace_body":
+            # The markdown before, at the version the write left.
+            return body_write.replace_body(self._conn, self._client, journal, page_id, {
+                "markdown": json.loads(row["before_json"]),
+                "expected_body_version": row["version_after"], "dry_run": dry_run})
+        journal.open("pending")
+        if reverse != "update_page":
+            return self._flip(journal, page_id, source, stored, trash=reverse == "trash_page",
+                              expected=None, dry_run=dry_run)
+        if stored["gone_at"] is not None:
+            raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
+        record = _read_record(row["before_json"])
+        if record is None:
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} keeps its values before in a form a revert does not "
+                "read (raw objects by property id): put them back by hand from `writes`",
+            )
+        before, icon = record
+        return self._carry_out(
+            journal, page_id, source, stored, row["version_after"],
+            lambda schema, live: _planned_before(before, schema), icon=icon, dry_run=dry_run,
+        )
+
+    def _done_op(self, row: sqlite3.Row) -> str:
+        """What a row did to its page: its own op, or for a revert the reverse of
+        what the row it reverts did, by `reverts`; a row older than it, by
+        `reverted_by`, which only a revert done left. A revert's row comes after
+        the one it reverts, so the chain ends."""
+        if row["op"] != "revert":
+            return row["op"]
+        if row["reverts"] is not None:
+            undone = self._conn.execute(
+                "SELECT * FROM writes WHERE id = ?", (row["reverts"],)).fetchone()
+        else:
+            undone = self._conn.execute(
+                "SELECT * FROM writes WHERE reverted_by = ?", (row["id"],)).fetchone()
+        return "" if undone is None else REVERSE.get(self._done_op(undone), "")
+
+    def _carry_out(
+        self,
+        journal: _Journal,
+        page_id: str,
+        source: Source,
+        stored: sqlite3.Row,
+        expected: str,
+        planner: Callable[[dict, dict], list[Planned]],
+        *,
+        icon: Any,
+        dry_run: bool,
+    ) -> dict:
+        """GET, the version, the planned values, PATCH and the write-through of a
+        change of properties; `planner(schema, live)` makes the values. `icon` is
+        the page's icon object to write (None clears it), or `_KEEP`."""
+        schema = json.loads(stored["schema_json"] or "{}")
+        stored_props = json.loads(stored["props_json"])
+        page = self._get(page_id)
+        live = by_id(page["properties"])
+        version = page_version(strip_volatile(live))
+        names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
+        if version != expected:
+            raise Refused("version_conflict", _conflict(_changed(live, stored_props, names)))
+
+        planned = planner(schema, live)
+        whole = self._check_cut(page, planned, stored_props, stored["incomplete_json"])
+        body: dict[str, Any] = {}
+        if planned:
+            body["properties"] = {p.pid: {p.kind: p.api} for p in planned}
+        if icon is not _KEEP:
+            body["icon"] = icon
+        if not body:
+            raise Refused("invalid_value", "nothing to write")
+        # A list of 25 or more goes in whole, as read before the write: a revert
+        # puts back every member, not the 25 the page shows.
+        before = {p.pid: whole.get(p.pid, live.get(p.pid)) for p in planned}
+        diff = {p.name: [_flat(before[p.pid]), p.flat] for p in planned}
+
+        # What the page held goes into the row before anything is sent: a write
+        # that lands and a process that dies after it can still be undone.
+        journal.update(
+            before_json=_dumps(_record(before, page.get("icon") if "icon" in body else _KEEP)),
+            version_before=version,
+        )
+        if dry_run:
+            notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id, "version": version,
+                    "notion_request": notion_request, "diff": diff}
+
+        def holds(seen: dict) -> bool:
+            properties = by_id(seen["properties"])
+            return all(landed(p, properties.get(p.pid)) for p in planned) and _icon_landed(
+                seen, body
+            )
+
+        patched = self._send(page_id, body, holds, expected)
+        try:
+            return self._after_patch(
+                journal, page_id, source, schema, stored, names, planned, diff, patched,
+                "icon" in body,
+            )
+        except BaseException as exc:
+            # The write is in Notion; whatever broke after it is recorded and goes on.
+            journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
+            raise
+
+    def _after_patch(
+        self,
+        journal: _Journal,
+        page_id: str,
+        source: Source,
+        schema: dict,
+        stored: sqlite3.Row,
+        names: Mapping[str, str],
+        planned: list[Planned],
+        diff: dict,
+        patched: dict,
+        icon_written: bool,
+    ) -> dict:
+        """Read the page back, write it through, close the row, answer."""
+        fresh, fetched_at = self._read_after(page_id)
+        result = fresh if fresh is not None else patched
+        after_live = by_id(result["properties"])
+        if fresh is not None:
+            self._write_through(source, schema, fresh, fetched_at, stored)
+        diff = {p.name: [diff[p.name][0], _flat(after_live.get(p.pid))] for p in planned}
+        shown, version_after = _shown(page_id, result, names)
+        answer = {
+            "ok": True,
+            "write_id": journal.id,
+            "page": shown,
+            "version": version_after,
+            "diff": diff,
+            "db_fresh": fresh is not None,
+        }
+        # Last: a row is done only once its answer is made.
+        journal.end(
+            "done",
+            after_json=_dumps(_record(
+                {p.pid: after_live.get(p.pid) for p in planned},
+                result.get("icon") if icon_written else _KEEP,
+            )),
+            version_after=version_after,
+        )
+        return answer
+
+    def _plan(
+        self, properties: Mapping[str, Any], schema: dict, live: dict,
+        request: Mapping[str, Any],
+    ) -> list[Planned]:
+        planned: list[Planned] = []
+        seen: dict[str, str] = {}
+        for key, value in properties.items():
+            prop = resolve(schema, key)
+            if prop["id"] in seen:
+                raise Refused(
+                    "invalid_value",
+                    f"{prop['name']} is given twice (as {seen[prop['id']]!r} and {key!r})",
+                )
+            seen[prop["id"]] = key
+            one = plan(prop, value)
+            current = live.get(one.pid)
+            if (
+                one.kind in ("title", "rich_text")
+                and isinstance(current, dict)
+                and not plain(current)
+                and not request.get("allow_flatten")
+            ):
+                raise Refused(
+                    "invalid_value",
+                    f"{one.name} holds formatting, links or mentions that a string would "
+                    "wipe; pass allow_flatten: true to write it as plain text",
+                )
+            planned.append(one)
+        return planned
+
+    def _check_cut(
+        self,
+        page: dict,
+        planned: list[Planned],
+        stored_props: dict,
+        stored_cut: str | None,
+    ) -> dict[str, Any]:
+        """A relation or people list of 25 or more comes cut in the page and its
+        version is CAPPED: read it whole and compare it with what Trove holds,
+        which is what the caller saw. The whole values, by property id."""
+        cut_now = {
+            p.pid for p in planned
+            if p.kind in ("relation", "people") and capped(by_id(page["properties"]).get(p.pid) or {})
+        }
+        if not cut_now:
+            return {}
+        whole, incomplete = relations.complete(
+            self._client, page, self._settings.sync.relation_page_limit
+        )
+        held_cut = set(json.loads(stored_cut)) if stored_cut else set()
+        moved = []
+        for p in planned:
+            if p.pid not in cut_now:
+                continue
+            if p.pid in (incomplete or {}) or p.pid in held_cut:
+                moved.append(p.name)
+                continue
+            now = flatten_value(whole[p.pid])
+            held = flatten_value(stored_props[p.pid]) if p.pid in stored_props else None
+            if now != held:
+                moved.append(p.name)
+        if moved:
+            raise Refused(
+                "version_conflict",
+                _conflict(sorted(moved))
+                + " (a list of 25 or more, read whole; or Trove holds it cut)",
+            )
+        return {pid: whole[pid] for pid in cut_now}
+
+    # -- Notion --------------------------------------------------------------
+
+    def _get(self, page_id: str) -> dict:
+        page: dict = _read(self._client.get_page, page_id)
+        return page
+
+    def _send(
+        self,
+        page_id: str,
+        body: dict,
+        holds: Callable[[dict], bool],
+        expected: str | None,
+    ) -> dict:
+        """PATCH, and after an answer that leaves it open, look before going again:
+        a page that `holds` what was sent is done; one still at `expected` (or, with
+        no version asked, one that does not hold it) gets the PATCH once more. A
+        look that fails leaves the outcome unknown."""
+        for attempt in (1, 2):
+            try:
+                return self._client.patch_page(page_id, body)
+            except WriteUncertain as exc:
+                lost = exc.reason
+            except (NotionHTTPError, RateLimited, Stopped) as exc:
+                raise _failure(exc) from None
+            try:
+                page = self._get(page_id)
+            except _Failed as exc:
+                raise _Unknown(
+                    f"the answer to the write was lost ({lost}) and the page could not be "
+                    f"read to see whether it landed ({exc.message})"
+                ) from None
+            if holds(page):
+                log.info("%s: the write landed though its answer was lost (%s)", page_id, lost)
+                return page
+            version = page_version(strip_volatile(by_id(page["properties"])))
+            if expected is not None and version != expected:
+                raise _Failed(
+                    "version_conflict",
+                    f"the answer to the write was lost ({lost}) and the page has changed "
+                    "since: read it again",
+                )
+            if attempt == 2:
+                raise _Failed(
+                    "notion_error",
+                    f"{lost}, twice; the page is as it was, the write did not land",
+                )
+            log.info("%s: the write did not land (%s); once more", page_id, lost)
+        raise AssertionError("unreachable")
+
+    def _read_after(self, page_id: str) -> tuple[dict | None, str | None]:
+        try:
+            page = self._client.get_page(page_id)
+        except (NotionHTTPError, NotionUnavailable, RateLimited, Stopped) as exc:
+            log.warning("%s: written, but not read back: %s", page_id, exc)
+            return None, None
+        return page, self._client.received_at()
+
+    def _write_through(
+        self,
+        source: Source,
+        schema: dict,
+        page: dict,
+        fetched_at: str | None,
+        stored: sqlite3.Row | None,
+    ) -> bool:
+        """The fresh page into the database (`passes.write_through`)."""
+        return passes.write_through(
+            self._conn, self._client, self._settings, source, schema, page, fetched_at, stored
+        )
+
+
+def _changed(live: dict, stored: dict, names: Mapping[str, str]) -> list[str]:
+    """The properties whose writable value differs between the page as read now and
+    as Trove holds it: what the caller did not see. A field of 25 or more, cut in
+    the page, cannot be told apart and is left out."""
+    changed = []
+    for pid in set(live) | set(stored):
+        now, held = live.get(pid) or {}, stored.get(pid) or {}
+        if (now.get("type") or held.get("type")) in READ_ONLY_TYPES or capped(now):
+            continue
+        if normalize_writable(now) != normalize_writable(held):
+            changed.append(names.get(pid, pid))
+    return sorted(changed)
+
+
+def _shown(page_id: str, page: dict, names: Mapping[str, str]) -> tuple[dict, str]:
+    """A page object as `query` shows it, and its version: the answer of a write."""
+    props = strip_volatile(by_id(page["properties"]))
+    version = page_version(props)
+    meta = PageMeta(
+        id=page_id, url=page_url(page_id), created_time=page.get("created_time", ""),
+        last_edited_time=page.get("last_edited_time", ""), in_trash=flagged_gone(page),
+        version=version,
+    )
+    return flatten_page(_readable(props), meta, dict(names)), version
+
+
+def _readable(props: dict) -> dict:
+    """The properties the flattener has a rule for; a type it lacks is left out of
+    the answer, as `query` leaves it out."""
+    readable = {}
+    for pid, prop in props.items():
+        try:
+            flatten_value(prop)
+        except UnknownType:
+            continue
+        readable[pid] = prop
+    return readable
+
+
+def _flat(prop: Any) -> Any:
+    return flatten_value(prop) if isinstance(prop, dict) else None
+
+
+def _icon_landed(page: dict, body: dict) -> bool:
+    return "icon" not in body or page.get("icon") == body["icon"]
+
+
+def _conflict(changed: list[str]) -> str:
+    if not changed:
+        return "the page is not at expected_version: read it again"
+    return "the page changed after it was read: " + ", ".join(changed) + "; read it again"
+
+
+def _planned_before(before: Mapping[str, Any], schema: dict) -> list[Planned]:
+    """The values a revert writes: the raw objects a row holds from before its
+    write, each in its type's write form."""
+    names = {p.get("id"): n for n, p in (schema.get("properties") or {}).items()}
+    planned = []
+    for pid, raw in before.items():
+        if not isinstance(raw, dict) or not isinstance(raw.get("type"), str):
+            raise Refused("invalid_value", f"the journal holds no value of {pid} to put back")
+        planned.append(restore(pid, names.get(pid, pid), raw))
+    return planned
+
+
+def _record(properties: Mapping[str, Any], icon: Any = _KEEP) -> dict[str, Any]:
+    """The one form of `before_json` and `after_json` of an update: the raw
+    objects of the written properties by id, and the page's icon object when the
+    write set one (None: the page had none)."""
+    record: dict[str, Any] = {"properties": dict(properties)}
+    if icon is not _KEEP:
+        record["icon"] = icon
+    return record
+
+
+def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
+    """A body write, `op` what the row did (a revert's the reverse it carried
+    out), that failed after some of it landed: blocks written or old
+    ones trashed by its `after_json`, or the daemon failed after a request was
+    sent."""
+    if op not in ("append_body", "replace_body") or row["state"] != "failed":
+        return False
+    if (row["reason"] or "").startswith(_LANDED_THEN_FAILED):
+        return True
+    progress = json.loads(row["after_json"]) if row["after_json"] else {}
+    return bool(progress.get("written") or progress.get("trashed"))
+
+
+def _read_record(text: str | None) -> tuple[dict[str, Any], Any] | None:
+    """The properties and icon (or `_KEEP`) of a row written by `_record`; None
+    for an older row, which held the properties alone, unwrapped."""
+    record = json.loads(text or "null")
+    if (
+        not isinstance(record, dict)
+        or not isinstance(record.get("properties"), dict)
+        or not set(record) <= {"properties", "icon"}
+    ):
+        return None
+    return record["properties"], record.get("icon", _KEEP)

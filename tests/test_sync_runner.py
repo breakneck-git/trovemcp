@@ -1,0 +1,1097 @@
+"""The scheduler and the `trove-sync` process.
+
+One process per host: passes never overlap, a full pass comes every 15 minutes,
+a 429 slows the host and ten clean minutes bring it back, the first pass after a
+start is incremental when there are marks to go from. Time is a fake clock that
+only `sleep` (or a fixed step per reading) moves; Notion is the fake on
+127.0.0.1 and the database a fresh file per test. Every id and value is
+invented, the token included.
+
+By hand, against the fake (what test_sigterm_stops_cleanly does):
+
+    TROVE_HOST=example-host TROVE_DB=$(mktemp -d)/t.db TROVE_CONFIG=<synthetic toml> \
+    TROVE_NOTION_TOKEN=synthetic TROVE_NOTION_URL=<fake base_url> uv run trove-sync
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from fake_notion import FakeNotion
+
+from trove import db
+from trove.errors import ConfigInvalid
+from trove.notion import NotionClient
+from trove.settings import Host, Settings, Source, SyncSettings
+from trove.sync import passes, runner
+from trove.sync.runner import Backoff, Runner
+
+DS_A = "00000000-0000-4000-8000-0000000000d1"
+DS_B = "00000000-0000-4000-8000-0000000000d2"
+TOKEN = "synthetic-token-0000"
+OLD_EDIT = "2026-10-16T10:00:00.000Z"
+T0 = datetime(2026, 10, 17, 7, 0, tzinfo=timezone.utc)
+
+LOANS = Source(name="loans", data_source_id=DS_A)
+NOTES = Source(name="notices", data_source_id=DS_B)
+
+
+def settings_for(
+    *sources: Source, interval: float = 15, sync: SyncSettings | None = None
+) -> Settings:
+    """The test's sources; the fake's other data sources are excluded, so only they
+    are synced (the sync would discover the rest)."""
+    chosen = sources or (LOANS, NOTES)
+    left_out = tuple(s.data_source_id for s in (LOANS, NOTES) if s not in chosen)
+    sync = sync or SyncSettings()
+    return Settings(
+        sync=replace(sync, exclude=sync.exclude + left_out),
+        host=Host(
+            name="example-host",
+            role="replica",
+            db_path=Path("unused.db"),
+            incremental_interval_s=interval,
+            integration="Trove test",
+        ),
+        sources=chosen,
+    )
+
+
+def page_id(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+def loan(n: int, edited: str = OLD_EDIT) -> dict:
+    return {
+        "id": page_id(n),
+        "created_time": "2026-10-01T09:00:00.000Z",
+        "last_edited_time": edited,
+        "properties": {"Fee": {"id": "pts", "type": "number", "number": n}},
+    }
+
+
+def stamp(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+
+class FakeClock:
+    """Wall time that `sleep` moves, plus `step` seconds on every reading.
+
+    `stop` is set once `stop_after` sleeps have been taken, so `run` ends there.
+    """
+
+    def __init__(self, start: datetime = T0, step: float = 0.0) -> None:
+        self.now = start
+        self.step = step
+        self.sleeps: list[float] = []
+        self.stop = threading.Event()
+        self.stop_after: int | None = None
+
+    def __call__(self) -> datetime:
+        moment = self.now
+        self.now += timedelta(seconds=self.step)
+        return moment
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += timedelta(seconds=seconds)
+        if self.stop_after is not None and len(self.sleeps) >= self.stop_after:
+            self.stop.set()
+
+    def advance(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def fake():
+    with FakeNotion() as fake:
+        fake.add_source(DS_A, {"title": [], "properties": {}})
+        fake.add_source(DS_B, {"title": [], "properties": {}})
+        fake.put_page(DS_A, loan(1))
+        fake.put_page(DS_B, loan(2))
+        yield fake
+
+
+@pytest.fixture
+def conn(tmp_path: Path):
+    conn = db.open_writer(tmp_path / "trove.db")
+    yield conn
+    conn.close()
+
+
+def make_runner(
+    conn: sqlite3.Connection,
+    fake: FakeNotion,
+    clock: FakeClock,
+    settings: Settings | None = None,
+    exporter: SpyExporter | None = None,
+    heartbeat_url: str | None = None,
+) -> Runner:
+    client = NotionClient(
+        TOKEN, version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None
+    )
+    return Runner(
+        conn, client, settings or settings_for(), clock=clock, sleep=clock.sleep,
+        exporter=exporter, heartbeat_url=heartbeat_url,
+    )
+
+
+class SpyExporter:
+    """Counts the exports the runner asks for, and whether it was closed."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.closed = False
+
+    def export(self) -> bool:
+        self.calls += 1
+        return True
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def runs(conn: sqlite3.Connection, kind: str) -> list[dict]:
+    """The runs of the data sources; that of the pages outside databases, a pass of
+    its own, is test_sync_pages'."""
+    return [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM sync_runs WHERE kind = ? AND collection != ? ORDER BY id",
+            (kind, db.PAGES),
+        )
+    ]
+
+
+def state(conn: sqlite3.Connection, collection: str) -> dict:
+    return dict(
+        conn.execute("SELECT * FROM sync_state WHERE collection = ?", (collection,)).fetchone()
+    )
+
+
+def query_filters(fake: FakeNotion, mark: int = 0) -> list[dict | None]:
+    return [
+        (body or {}).get("filter")
+        for method, path, body, _ in fake.requests[mark:]
+        if method == "POST" and path.endswith("/query")
+    ]
+
+
+def spy_incremental(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Record every incremental_pass the runner makes, then make it for real."""
+    calls: list[dict] = []
+    real = passes.incremental_pass
+
+    def spy(conn, client, settings, source, started_at, *, baseline_ok=False):
+        calls.append(
+            {"source": source.name, "started_at": started_at, "baseline_ok": baseline_ok}
+        )
+        return real(conn, client, settings, source, started_at, baseline_ok=baseline_ok)
+
+    monkeypatch.setattr(passes, "incremental_pass", spy)
+    return calls
+
+
+# -- Backoff ---------------------------------------------------------------
+
+
+def test_backoff_sequences() -> None:
+    backoff = Backoff(base_s=15, floor_s=120, cap_s=480, recover_s=600)
+    assert backoff.interval() == 15 and backoff.active is False
+    seen = []
+    for n in range(4):
+        backoff.on_429(1000.0 + n)
+        seen.append(backoff.interval())
+    assert seen == [120, 240, 480, 480]
+    assert backoff.active is True
+
+    backoff.on_clean(1003.0 + 599)  # the last 429 was at 1003
+    assert backoff.interval() == 480 and backoff.active is True
+    backoff.on_clean(1003.0 + 600)
+    assert backoff.interval() == 15 and backoff.active is False
+
+    server = Backoff(base_s=120, floor_s=120, cap_s=480, recover_s=600)
+    seen = []
+    for n in range(3):
+        server.on_429(float(n))
+        seen.append(server.interval())
+    assert seen == [240, 480, 480]
+
+
+def test_backoff_clean_without_a_429_changes_nothing() -> None:
+    backoff = Backoff(base_s=15, floor_s=120, cap_s=480, recover_s=600)
+    backoff.on_clean(0.0)
+    backoff.on_clean(10_000.0)
+    assert backoff.interval() == 15 and backoff.active is False
+
+
+# -- choice of pass --------------------------------------------------------
+
+
+def test_empty_db_starts_with_full(conn, fake) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    assert r.tick() == "full"
+    assert [run["collection"] for run in runs(conn, "full")] == ["loans", "notices"]
+    assert all(run["ok"] == 1 for run in runs(conn, "full"))
+
+
+def test_after_downtime_incremental_then_full(conn, fake) -> None:
+    clock = FakeClock()
+    first = make_runner(conn, fake, clock)
+    first.start()
+    assert first.tick() == "full"
+
+    clock.advance(3600)  # the host slept; a new process starts
+    fake.put_page(DS_A, loan(1, edited=stamp(clock.now - timedelta(minutes=30))))
+    again = make_runner(conn, fake, clock)
+    again.start()
+    assert again.tick() == "incremental"
+    assert state(conn, "loans")["success_at"] == stamp(clock.now)
+    clock.advance(15)
+    assert again.tick() == "full"
+    assert len(runs(conn, "full")) == 4
+
+
+def test_schema_change_at_start_means_full(conn, fake) -> None:
+    clock = FakeClock()
+    first = make_runner(conn, fake, clock)
+    first.start()
+    first.tick()
+
+    clock.advance(60)
+    fake.set_schema(DS_A, {"Fee": {"id": "pts", "name": "Fee", "type": "number"}})
+    again = make_runner(conn, fake, clock)
+    again.start()
+    assert again.tick() == "full"
+
+
+def test_first_incremental_after_first_full_uses_full_start(conn, fake) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock, settings_for(LOANS))
+    r.start()
+    assert r.tick() == "full"
+    assert state(conn, "loans")["full_success_at"] == stamp(T0)
+    assert state(conn, "loans")["success_at"] is None
+
+    clock.advance(15)
+    mark = len(fake.requests)
+    assert r.tick() == "incremental"
+    (flt,) = query_filters(fake, mark)
+    assert flt == {
+        "timestamp": "last_edited_time",
+        "last_edited_time": {"on_or_after": stamp(T0 - timedelta(seconds=120))},
+    }
+
+
+def test_full_every_15_minutes(conn, fake) -> None:
+    clock = FakeClock()
+    clock.stop_after = 70
+    r = make_runner(conn, fake, clock, settings_for(LOANS))
+    r.start()
+    r.run(clock.stop)
+
+    assert clock.sleeps == [15] * 70
+    full = runs(conn, "full")
+    assert [run["started_at"] for run in full] == [
+        stamp(T0),
+        stamp(T0 + timedelta(seconds=900)),
+    ]
+
+
+def test_passes_do_not_overlap(conn, fake, monkeypatch) -> None:
+    calls = spy_incremental(monkeypatch)
+    clock = FakeClock(step=20)  # every reading of the clock is 20 s later
+    clock.stop_after = 4
+    r = make_runner(conn, fake, clock, settings_for(LOANS))
+    r.start()
+    r.run(clock.stop)
+
+    assert clock.sleeps == [0, 0, 0, 0]
+    starts = [c["started_at"] for c in calls]
+    assert len(starts) == 3 and starts == sorted(starts)
+    full_start = runs(conn, "full")[0]["started_at"]
+    assert full_start < starts[0]
+
+
+def test_stop_ends_the_tick_between_collections(conn, fake, monkeypatch) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    real = passes.full_pass
+
+    def full_then_stop(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        finally:
+            clock.stop.set()  # SIGTERM while the first collection is read
+
+    monkeypatch.setattr(passes, "full_pass", full_then_stop)
+    r.run(clock.stop)
+
+    assert [run["collection"] for run in runs(conn, "full")] == ["loans"]
+    assert clock.sleeps == []
+
+
+def test_stop_in_a_retry_pause_ends_the_incremental_pass_on_record(conn, fake) -> None:
+    clock = FakeClock()
+    first = make_runner(conn, fake, clock)
+    first.start()
+    assert first.tick() == "full"
+    success = state(conn, "loans")["success_at"]
+
+    clock.advance(3600)
+    fake.fail(r"/query$", 429, times=1, retry_after="30")
+    def pause(seconds: float) -> None:
+        if seconds == 30:  # SIGTERM in the pause Notion asked for, not the rate's
+            clock.stop.set()
+
+    stopping = NotionClient(
+        TOKEN, version="2026-03-11", base_url=fake.base_url, sleep=pause, stop=clock.stop
+    )
+    again = Runner(conn, stopping, settings_for(), clock=clock, sleep=clock.sleep)
+    again.start()
+    mark = len(fake.requests)
+    again.run(clock.stop)
+
+    loans = state(conn, "loans")
+    assert (loans["attempt_kind"], loans["success_at"]) == ("incremental", success)
+    assert loans["attempt_error"] == "the sync was asked to stop"
+    assert state(conn, "notices")["attempt_at"] < loans["attempt_at"]  # never begun
+    assert len(fake.requests) - mark == 1
+    assert clock.sleeps == []
+
+
+# -- 429 -------------------------------------------------------------------
+
+
+def test_429_slows_host(conn, fake) -> None:
+    clock = FakeClock()
+    clock.stop_after = 3
+    r = make_runner(conn, fake, clock)
+    r.start()
+    # The full pass makes one query per collection; the next one is a 429 once.
+    fake.fail(r"/query$", 429, times=1, after=2)
+    r.run(clock.stop)
+
+    assert clock.sleeps == [15, 120, 120]
+    assert r.backoff.active is True
+
+
+def test_run_returns_to_the_base_interval_after_10_clean_minutes(conn, fake) -> None:
+    clock = FakeClock()
+    clock.stop_after = 7
+    r = make_runner(conn, fake, clock, settings_for(LOANS))
+    r.start()
+    # The full pass at 0 s makes one query; the incremental one at 15 s is a 429.
+    fake.fail(r"/query$", 429, times=1, after=1)
+    r.run(clock.stop)
+
+    # Clean ticks at 135…495 s are under 600 s after the 429; the one at 615 s is not.
+    assert clock.sleeps == [15, 120, 120, 120, 120, 120, 15]
+    assert r.backoff.active is False
+
+
+def test_pause_after_a_429_is_less_the_tick_and_at_least_retry_after(conn, fake) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock, settings_for(LOANS))
+    r.start()
+    assert r.tick() == "full"
+
+    # Each reading of the clock is 5 s later: run reads it before and after the
+    # tick, the tick at its start and at each of its two collections (the source
+    # and the pages outside databases) — 20 s a tick.
+    clock.step = 5
+    fake.fail(r"/query$", 429, times=1, retry_after="1")
+    clock.stop_after = 1
+    r.run(clock.stop)
+    assert clock.sleeps == [120 - 20]
+
+    clock.stop.clear()
+    fake.fail(r"/query$", 429, times=1, retry_after="300")
+    clock.stop_after = 2
+    r.run(clock.stop)
+    assert clock.sleeps[1] == 300  # 240 − 15 is less than Notion asked for
+
+
+def test_swallowed_429_still_pauses_by_retry_after(conn, fake) -> None:
+    fake.put_page(DS_A, loan(3))
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock, settings_for(LOANS))
+    r.start()
+    assert r.tick() == "full"
+
+    # Page 3 leaves the listing; reading it by id is a 429 on every attempt,
+    # which the full pass swallows: the candidate waits for the next full pass.
+    fake.hide(page_id(3))
+    fake.fail(rf"/pages/{page_id(3)}$", 429, times=3, retry_after="300")
+    clock.advance(900)
+    clock.stop_after = 1
+    r.run(clock.stop)
+
+    _first, swallowed = runs(conn, "full")
+    assert swallowed["ok"] == 1 and swallowed["gone_unchecked"] == 1
+    assert clock.sleeps[0] >= 300
+    assert r.backoff.active is True
+
+
+# -- baseline_ok -----------------------------------------------------------
+
+
+def test_baseline_ok_rules(conn, fake, monkeypatch) -> None:
+    calls = spy_incremental(monkeypatch)
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock, settings_for(LOANS))
+    r.start()
+    assert r.tick() == "full"
+
+    def next_tick(after: float) -> bool:
+        clock.advance(after)
+        assert r.tick() == "incremental"
+        return calls[-1]["baseline_ok"]
+
+    assert next_tick(15) is False  # the first incremental pass of the process
+    assert next_tick(15) is True
+    fake.fail(r"/query$", 500, times=3)
+    assert next_tick(15) is True  # this one fails
+    assert state(conn, "loans")["attempt_error"] is not None
+    assert next_tick(15) is False  # after a failed pass
+    assert next_tick(15) is True
+    assert next_tick(31) is False  # a gap over twice the base interval
+    assert next_tick(15) is True
+    assert next_tick(30) is True  # twice the base interval exactly is no gap
+    r.backoff.on_429(clock.now.timestamp())
+    assert next_tick(15) is False  # in a 429 backoff
+    assert len(calls) == 9
+
+
+# -- failures --------------------------------------------------------------
+
+
+def test_one_collection_failure_does_not_stop_tick(conn, fake) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    assert r.tick() == "full"
+
+    clock.advance(15)
+    fake.fail(rf"/data_sources/{DS_A}/query$", 404, times=1)
+    assert r.tick() == "incremental"
+    assert "404" in state(conn, "loans")["attempt_error"]
+    notes = state(conn, "notices")
+    assert notes["attempt_error"] is None and notes["success_at"] == stamp(clock.now)
+
+    clock.advance(15)
+    conn.execute("PRAGMA query_only=ON")  # the database refuses every write
+    with pytest.raises(sqlite3.Error):
+        r.tick()
+
+
+def test_one_collection_failure_does_not_stop_full_tick(conn, fake) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    # A refusal that says nothing of the data source itself (not 403 / 404).
+    fake.fail(rf"/data_sources/{DS_A}$", 400, times=1)
+    assert r.tick() == "full"
+    full = {run["collection"]: run for run in runs(conn, "full")}
+    assert full["loans"]["ok"] == 0 and full["notices"]["ok"] == 1
+    # loans has no mark yet: the next tick is a full one again.
+    clock.advance(15)
+    assert r.tick() == "full"
+
+
+def test_a_source_notion_refuses_does_not_hold_every_tick_full(conn, fake) -> None:
+    """DS_A is not shared with the integration, 404 on every request: notes keeps its
+    own rhythm, and loans is still tried on every tick, so sharing it later is picked
+    up without a restart."""
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    fake.fail(rf"/data_sources/{DS_A}", 404, times=10_000)
+    r.start()
+
+    kinds = []
+    for _ in range(6):
+        kinds.append(r.tick())
+        clock.advance(15)
+
+    assert kinds == ["full"] + ["incremental"] * 5
+    assert [run["collection"] for run in runs(conn, "full")].count("notices") == 1
+    refused = state(conn, "loans")
+    assert refused["attempt_http"] == 404 and refused["success_at"] is None
+    assert refused["attempt_at"] == stamp(clock.now - timedelta(seconds=15))
+    assert "404" in refused["attempt_error"]
+
+    fake.clear_failures()
+    r.tick()
+
+    shared = state(conn, "loans")
+    assert shared["attempt_http"] is None and shared["attempt_error"] is None
+    assert shared["full_success_at"] == stamp(clock.now)
+
+
+def _failures_logged(caplog, source: str) -> list[str]:
+    return [
+        r.getMessage() for r in caplog.records
+        if r.levelno == logging.WARNING and r.getMessage().startswith(f"{source}: ")
+        and "pass failed" in r.getMessage()
+    ]
+
+
+@pytest.mark.parametrize("status", [404, 403])
+def test_a_source_notion_refuses_is_warned_of_once_not_every_tick(
+    conn, fake, caplog, status: int
+) -> None:
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    fake.fail(rf"/data_sources/{DS_A}", status, times=10_000)
+    r.start()
+
+    for _ in range(6):
+        r.tick()
+        clock.advance(15)
+
+    warned = _failures_logged(caplog, "loans")
+    assert len(warned) == 1 and str(status) in warned[0]
+    # The attempts themselves are still made and recorded, tick by tick.
+    assert len([run for run in runs(conn, "full") if run["collection"] == "loans"]) == 6
+
+
+def test_a_changed_error_of_a_source_is_warned_of_again_with_the_count(
+    conn, fake, caplog
+) -> None:
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    fake.fail(rf"/data_sources/{DS_A}", 404, times=10_000)
+    r.start()
+    for _ in range(3):
+        r.tick()
+        clock.advance(15)
+
+    fake.clear_failures()
+    fake.fail(rf"/data_sources/{DS_A}", 403, times=10_000)
+    r.tick()
+
+    warned = _failures_logged(caplog, "loans")
+    assert len(warned) == 2
+    assert "404" in warned[0] and "403" in warned[1]
+    assert "repeated 2 more times" in warned[1]
+
+
+def test_a_source_that_comes_back_is_said_to_have(conn, fake, caplog) -> None:
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    fake.fail(rf"/data_sources/{DS_A}", 404, times=10_000)
+    r.start()
+    for _ in range(3):
+        r.tick()
+        clock.advance(15)
+
+    fake.clear_failures()
+    r.tick()
+    clock.advance(15)
+    r.tick()
+
+    back = [r.getMessage() for r in caplog.records if "recovered" in r.getMessage()]
+    assert len(back) == 1 and back[0].startswith("loans: ") and "after 3 failed ticks" in back[0]
+    # A second failure after that is a new event, warned of again.
+    fake.fail(rf"/data_sources/{DS_A}", 404, times=10_000)
+    r.tick()
+    assert len(_failures_logged(caplog, "loans")) == 2
+
+
+def test_a_recovery_counts_every_failed_tick_across_a_changed_error(conn, fake, caplog) -> None:
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    fake.fail(rf"/data_sources/{DS_A}", 404, times=10_000)
+    r.start()
+    for _ in range(3):
+        r.tick()
+        clock.advance(15)
+    fake.clear_failures()
+    fake.fail(rf"/data_sources/{DS_A}", 403, times=10_000)
+    for _ in range(2):
+        r.tick()
+        clock.advance(15)
+
+    fake.clear_failures()
+    r.tick()
+
+    back = [r.getMessage() for r in caplog.records if "recovered" in r.getMessage()]
+    assert len(back) == 1 and "after 5 failed ticks" in back[0]
+
+
+# -- the Trove export ----------------------------------------
+
+
+def test_export_after_a_whole_full_tick_only(conn, fake) -> None:
+    spy = SpyExporter()
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock, exporter=spy)
+    r.start()
+
+    assert r.tick() == "full" and spy.calls == 1
+    clock.advance(15)
+    assert r.tick() == "incremental" and spy.calls == 1
+
+
+def test_stopped_full_tick_does_not_export(conn, fake, monkeypatch) -> None:
+    spy = SpyExporter()
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock, exporter=spy)
+    r.start()
+    real = passes.full_pass
+
+    def full_then_stop(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        finally:
+            clock.stop.set()  # SIGTERM while the first collection is read
+
+    monkeypatch.setattr(passes, "full_pass", full_then_stop)
+    r.run(clock.stop)
+
+    assert [run["collection"] for run in runs(conn, "full")] == ["loans"]
+    assert spy.calls == 0
+
+
+def test_a_stop_during_the_last_collection_does_not_export(conn, fake, monkeypatch) -> None:
+    """The tick went over every collection (it is whole), but the stop came while the
+    last was read: the process is ending, and the export is not started."""
+    spy = SpyExporter()
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock, exporter=spy)
+    r.start()
+    real = passes.full_pass
+
+    def stop_on_the_last(conn, client, settings, source, at):
+        try:
+            return real(conn, client, settings, source, at)
+        finally:
+            if source.name == "notices":
+                clock.stop.set()
+
+    monkeypatch.setattr(passes, "full_pass", stop_on_the_last)
+    r.run(clock.stop)
+
+    assert [run["collection"] for run in runs(conn, "full")] == ["loans", "notices"]
+    assert spy.calls == 0
+
+
+def test_a_full_tick_with_a_failed_collection_still_exports(conn, fake) -> None:
+    """The pass went to the end; the export itself decides what a failed collection
+    means (its rows held: exported with its error; unreadable: its file is broken and
+    the rest are published)."""
+    spy = SpyExporter()
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock, exporter=spy)
+    r.start()
+    fake.fail(rf"/data_sources/{DS_A}$", 400, times=1)
+
+    assert r.tick() == "full" and spy.calls == 1
+
+
+def test_close_closes_the_exporter(conn, fake) -> None:
+    spy = SpyExporter()
+    r = make_runner(conn, fake, FakeClock(), exporter=spy)
+    r.close()
+    assert spy.closed
+    make_runner(conn, fake, FakeClock()).close()  # no exporter: nothing to close
+
+
+# -- sync_meta -------------------------------------------------------------
+
+
+def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
+    monkeypatch.setenv("TROVE_NOTION_TOKEN", TOKEN)
+    monkeypatch.setenv("TROVE_SYNC_VERSION", "abc1234")
+    r = make_runner(conn, fake, FakeClock())
+    r.start()
+
+    meta = {row["key"]: row["value"] for row in conn.execute("SELECT * FROM sync_meta")}
+    assert meta == {
+        "db_schema": str(db.SCHEMA_VERSION),
+        "db_read_schema": str(db.reader_needs(db.SCHEMA_VERSION)),
+        "sync_version": "abc1234",
+        "host": "example-host",
+        "role": "replica",
+        "process_started_at": stamp(T0),
+        "integration": "Trove test",
+        "timezone": "+00:00",
+    }
+    for value in meta.values():
+        assert TOKEN not in value
+
+
+def test_sync_version_from_git_else_unknown(monkeypatch) -> None:
+    monkeypatch.delenv("TROVE_SYNC_VERSION", raising=False)
+    package = Path(runner.__file__).parent
+    head = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=package, capture_output=True, text=True
+    )
+    if head.returncode == 0:
+        assert runner.sync_version() == head.stdout.strip()
+    monkeypatch.setenv("PATH", "")  # no git to ask
+    assert runner.sync_version() == "unknown"
+
+
+def test_start_survives_notion_out_of_reach(conn, fake) -> None:
+    fake.fail(r"/data_sources/", 500, times=6)
+    r = make_runner(conn, fake, FakeClock())
+    r.start()
+    meta = {row["key"] for row in conn.execute("SELECT key FROM sync_meta")}
+    assert "process_started_at" in meta
+
+
+# -- the process -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8123/v1",
+        "http://localhost:8123/v1",
+        "http://[::1]:8123/v1",
+        "https://LOCALHOST/v1",
+    ],
+)
+def test_notion_url_on_loopback_is_taken(monkeypatch, url: str) -> None:
+    monkeypatch.setenv("TROVE_NOTION_URL", url)
+    assert runner._notion_url() == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1.evil.com/v1",
+        "http://localhost\uff20evil.com/v1",  # a fullwidth @
+        "http://localhost.evil.com/v1",
+        "http://evil.com/127.0.0.1",
+        "https://api.notion.com/v1",
+        "file://localhost/etc/hosts",
+        "127.0.0.1:8123",
+        "http://[::1/v1",
+    ],
+)
+def test_notion_url_off_loopback_is_refused(monkeypatch, url: str) -> None:
+    monkeypatch.setenv("TROVE_NOTION_URL", url)
+    with pytest.raises(ConfigInvalid) as info:
+        runner._notion_url()
+    assert "TROVE_NOTION_URL" in str(info.value)
+
+
+def test_empty_notion_url_is_unset(monkeypatch) -> None:
+    monkeypatch.setenv("TROVE_NOTION_URL", "")
+    assert runner._notion_url() is None
+    monkeypatch.delenv("TROVE_NOTION_URL")
+    assert runner._notion_url() is None
+
+CONFIG = f"""
+[sync]
+
+[hosts.example-host]
+role = "replica"
+db_path = "unused.db"
+incremental_interval_s = 1
+integration = "Trove test"
+
+[[sources]]
+name = "loans"
+data_source_id = "{DS_A}"
+archived_fields = []
+"""
+
+
+def trove_sync() -> str:
+    script = Path(sys.executable).parent / "trove-sync"
+    assert script.is_file(), "the trove-sync entry point is not installed"
+    return str(script)
+
+
+def process_env(tmp_path: Path, url: str, config_text: str = CONFIG, **extra: str) -> dict[str, str]:
+    config = tmp_path / "trove.toml"
+    config.write_text(config_text)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("TROVE_")
+    }
+    env.update(
+        TROVE_CONFIG=str(config),
+        TROVE_HOST="example-host",
+        TROVE_DB=str(tmp_path / "t.db"),
+        TROVE_NOTION_TOKEN=TOKEN,
+        TROVE_NOTION_URL=url,
+        **extra,
+    )
+    return env
+
+
+def wait_for_runs(path: Path, kinds: set[str], deadline_s: float = 30) -> set[str]:
+    deadline = time.monotonic() + deadline_s
+    seen: set[str] = set()
+    while time.monotonic() < deadline:
+        if path.is_file():
+            try:
+                reader = db.open_reader(path)
+                try:
+                    seen = {row[0] for row in reader.execute("SELECT kind FROM sync_runs")}
+                finally:
+                    reader.close()
+            except sqlite3.Error:
+                seen = set()
+            if kinds <= seen:
+                return seen
+        time.sleep(0.05)
+    return seen
+
+
+def wait_for_meta(path: Path, key: str, deadline_s: float = 30) -> str | None:
+    """The value of `key` in sync_meta once it is there, or None at the target."""
+    deadline = time.monotonic() + deadline_s
+    while time.monotonic() < deadline:
+        try:
+            reader = db.open_reader(path)
+            try:
+                row = reader.execute("SELECT value FROM sync_meta WHERE key = ?", (key,)).fetchone()
+            finally:
+                reader.close()
+        except sqlite3.Error:
+            row = None
+        if row is not None:
+            return row[0]
+        time.sleep(0.05)
+    return None
+
+
+def test_sigterm_stops_cleanly(tmp_path: Path, fake) -> None:
+    env = process_env(tmp_path, fake.base_url)
+    proc = subprocess.Popen(
+        [trove_sync()], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        # A full pass, then an incremental one that changed nothing.
+        seen = wait_for_runs(tmp_path / "t.db", {"full", "incremental_idle"})
+        assert {"full", "incremental_idle"} <= seen
+        proc.send_signal(signal.SIGTERM)
+        _out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == 0, err.decode()
+    assert TOKEN.encode() not in err
+
+    # Left in rollback mode: one file, header byte 18 = 1, so a reader
+    # that may not write the directory opens it while the sync is down.
+    assert not (tmp_path / "t.db-wal").exists()
+    assert not (tmp_path / "t.db-shm").exists()
+    with open(tmp_path / "t.db", "rb") as file:
+        assert file.read(19)[18] == 1
+
+    check = sqlite3.connect(tmp_path / "t.db")
+    try:
+        assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert check.execute(
+            "SELECT ok FROM sync_runs WHERE kind = 'full' AND collection = 'loans'"
+        ).fetchone()[0] == 1
+    finally:
+        check.close()
+
+
+def test_sigterm_with_export_leaves_rollback_mode(tmp_path: Path, fake) -> None:
+    """The export's reader is closed before the writer, so the file still goes back to
+    rollback mode. A set the readers' contract ([export.contract]) does not
+    take is not published: the export of the first full pass reads it all and
+    publishes nothing, and says so in `export.last_error`."""
+    out = tmp_path / "export"
+    out.mkdir()
+    # A schema with no title is refused by the reader, and nothing would be read.
+    fake.set_schema(DS_A, {
+        "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
+        "Fee": {"id": "pts", "name": "Fee", "type": "number", "number": {}},
+    })
+    config = CONFIG.replace(
+        'integration = "Trove test"', f'integration = "Trove test"\nexport_dir = "{out}"'
+    ) + '\n[export.contract.loans.wrapper]\nowner = ["str"]\n'
+    env = process_env(tmp_path, fake.base_url, config_text=config)
+    proc = subprocess.Popen(
+        [trove_sync()], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        seen = wait_for_runs(tmp_path / "t.db", {"full", "incremental_idle"})
+        assert {"full", "incremental_idle"} <= seen
+        error = wait_for_meta(tmp_path / "t.db", "export.last_error")
+        proc.send_signal(signal.SIGTERM)
+        _out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == 0, err.decode()
+    assert error is not None and " contract: loans: " in error, err.decode()
+    assert list(out.iterdir()) == []
+    assert not (tmp_path / "t.db-wal").exists()
+    assert not (tmp_path / "t.db-shm").exists()
+    with open(tmp_path / "t.db", "rb") as file:
+        assert file.read(19)[18] == 1
+
+
+def test_sigterm_during_a_long_retry_after_stops_within_the_supervisor_s_grace(
+    tmp_path: Path, fake
+) -> None:
+    # launchd kills a job 20 s after SIGTERM (ExitTimeOut): a stop must not
+    # wait out the pause Notion asked for, nor the rest of the pass.
+    fake.fail(r"/query$", 429, times=10, retry_after="30")
+    env = process_env(tmp_path, fake.base_url)
+    proc = subprocess.Popen(
+        [trove_sync()], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not any(path.endswith("/query") for _m, path, _b, _h in fake.requests):
+            assert time.monotonic() < deadline, "the pass never listed"
+            time.sleep(0.05)
+        time.sleep(0.3)  # into the 30 s pause
+        proc.send_signal(signal.SIGTERM)
+        began = time.monotonic()
+        try:
+            _out, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pytest.fail("trove-sync still runs 10 s after SIGTERM")
+        took = time.monotonic() - began
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert took < 2, took
+    assert proc.returncode == 0, err.decode()
+    assert TOKEN.encode() not in err
+    assert sum(path.endswith("/query") for _m, path, _b, _h in fake.requests) == 1
+
+    # Left in rollback mode, with the stop on record.
+    assert not (tmp_path / "t.db-wal").exists()
+    with open(tmp_path / "t.db", "rb") as file:
+        assert file.read(19)[18] == 1
+    check = sqlite3.connect(tmp_path / "t.db")
+    try:
+        assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        kind, error = check.execute(
+            "SELECT attempt_kind, attempt_error FROM sync_state WHERE collection = 'loans'"
+        ).fetchone()
+        assert kind == "full"
+        assert error
+        assert check.execute(
+            "SELECT ok FROM sync_runs WHERE kind = 'full' AND collection = 'loans'"
+        ).fetchone()[0] == 0
+    finally:
+        check.close()
+
+
+SIGNAL_STORM = """
+import os, signal, sys, threading, time
+from trove.sync import runner
+
+stop = threading.Event()
+runner._stop_on_signals(stop)
+
+def storm():
+    end = time.monotonic() + 2
+    while time.monotonic() < end:
+        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(0.0005)
+
+threading.Thread(target=storm, daemon=True).start()
+end = time.monotonic() + 2
+while time.monotonic() < end:
+    stop.wait(0.0001)  # the throttle's and the pause's wait, over and over
+print("done", stop.is_set(), flush=True)
+"""
+
+
+def test_signals_landing_in_the_stop_wait_do_not_deadlock() -> None:
+    # A handler that sets the event runs in the main thread, which may be inside
+    # the event's own wait holding its (non-reentrant) lock: it waits for itself
+    # and launchd SIGKILLs the process 20 s later, close_writer never run.
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", SIGNAL_STORM], capture_output=True, text=True, timeout=20
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("the process hangs in a signal handler")
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.split() == ["done", "True"]
+    assert done.stderr == ""
+
+
+SIGNAL_RIGHT_AFTER_THE_HANDLER = """
+import os, signal, threading
+from trove.sync import runner
+
+real_signal = signal.signal
+
+def signal_then_sigterm(signum, handler):
+    previous = real_signal(signum, handler)
+    if signum == signal.SIGTERM:
+        os.kill(os.getpid(), signal.SIGTERM)  # lands before the next line runs
+    return previous
+
+signal.signal = signal_then_sigterm
+stop = threading.Event()
+runner._stop_on_signals(stop)
+print("stop", stop.wait(2), flush=True)
+"""
+
+
+def test_a_signal_right_after_the_handler_is_installed_still_stops() -> None:
+    # The handler does nothing by itself: a signal it takes before the wakeup
+    # fd is set would be swallowed, and only launchd's SIGKILL would end it.
+    done = subprocess.run(
+        [sys.executable, "-c", SIGNAL_RIGHT_AFTER_THE_HANDLER],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.split() == ["stop", "True"]
+
+
+def test_process_without_token_exits_2(tmp_path: Path, fake) -> None:
+    env = process_env(tmp_path, fake.base_url)
+    del env["TROVE_NOTION_TOKEN"]
+    done = subprocess.run([trove_sync()], env=env, capture_output=True, timeout=30)
+    assert done.returncode == 2
+    assert b"TROVE_NOTION_TOKEN" in done.stderr
+    assert fake.requests == []
+
+
+def test_process_refuses_a_notion_url_off_this_machine(tmp_path: Path, fake) -> None:
+    env = process_env(tmp_path, "https://notion.example.invalid/v1")
+    done = subprocess.run([trove_sync()], env=env, capture_output=True, timeout=30)
+    assert done.returncode == 2
+    assert b"TROVE_NOTION_URL" in done.stderr
+    assert TOKEN.encode() not in done.stderr
+
+
+def test_start_keeps_the_data_source_titles(conn, fake) -> None:
+    fake.add_source(DS_A, {"title": [{"type": "text", "plain_text": "Loans"}], "properties": {}})
+    make_runner(conn, fake, FakeClock()).start()
+
+    titles = dict(conn.execute(
+        "SELECT collection, title FROM data_sources WHERE id != ?", (db.PAGES,)).fetchall())
+    assert titles == {"loans": "Loans", "notices": ""}  # an untitled source is "", not unknown

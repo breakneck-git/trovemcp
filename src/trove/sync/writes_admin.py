@@ -1,0 +1,1071 @@
+"""The daemon's writes of level `admin`.
+
+`update_schema` changes a collection's data source by one PATCH:
+it adds, renames and configures properties, adds options, sets the title and
+the icon. `update_schema_destructive` deletes a property or changes its type —
+values are lost, so it is a tool of its own that a person confirms.
+Both read the data source first and go on only when the hash of its
+properties is the `expected_schema_hash` the caller saw; the options of a
+select go as the complete list, so a list read just before is what keeps
+an option made meanwhile.
+
+The answer to an admin write that was lost is never followed by the same write
+on its own: the data source is read; holding what was asked, the write is done;
+not holding it, it failed; not read, its outcome is unknown.
+
+A revert of a schema change writes back what the row holds from before: a
+rename, a configuration, the title, the icon. An added property or option is
+not taken away by a revert — that loses data, and the values in Trove are no
+proof that none was written: a property goes by update_schema_destructive, an
+option by hand in Notion. A destructive change has no
+revert: a deleted property comes back only by hand in Notion.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from trove import db, sources
+from trove.notion import (
+    NotionClient,
+    NotionHTTPError,
+    NotionIncomplete,
+    NotionUnavailable,
+    RateLimited,
+    Stopped,
+    WriteUncertain,
+)
+from trove.profiles import Profile
+from trove.settings import Settings, Source
+from trove.sync import discover, passes, write
+from trove.sync.write_journal import (
+    LANDED_THEN_FAILED,
+    Failed,
+    Journal,
+    Unknown,
+    allow,
+    dumps,
+    failure,
+)
+from trove.sync.write_journal import read as _read
+from trove.version import schema_hash
+from trove.write_values import OPTION_KINDS, Refused, only, restore, rich_text
+
+_COMMON_KEYS = {"op", "profile", "caller", "dry_run"}
+# What update_database writes: a move (`parent`) is not among them.
+_DATABASE_FIELDS = ("title", "description", "icon", "cover", "is_inline", "is_locked")
+# What update_database empties by `clear`: the MCP server drops null arguments.
+_DATABASE_CLEARED = ("icon", "cover")
+# What update_view writes; create_view takes them too, but `name`.
+_VIEW_FIELDS = ("name", "filter", "sorts", "quick_filters", "configuration")
+# What update_view empties by `clear`; a view keeps a name.
+_VIEW_CLEARED = tuple(k for k in _VIEW_FIELDS if k != "name")
+# The types of a view of one collection; a dashboard holds other views.
+VIEW_TYPES = ("table", "board", "list", "calendar", "timeline", "gallery", "form", "chart",
+              "map")
+# The keys each admin operation takes; anything else is refused.
+KEYS: Mapping[str, frozenset[str]] = {
+    "update_schema": frozenset(
+        _COMMON_KEYS | {"collection", "changes", "expected_schema_hash"}
+    ),
+    "update_schema_destructive": frozenset(
+        _COMMON_KEYS | {"collection", "changes", "expected_schema_hash"}
+    ),
+    "update_database": frozenset(
+        _COMMON_KEYS | {"collection", "clear"} | set(_DATABASE_FIELDS)
+    ),
+    "create_database": frozenset(_COMMON_KEYS | {"parent", "title", "properties"}),
+    "trash_database": frozenset(_COMMON_KEYS | {"collection"}),
+    "restore_database": frozenset(_COMMON_KEYS | {"collection"}),
+    "list_views": frozenset(_COMMON_KEYS | {"collection"}),
+    "create_view": frozenset(
+        _COMMON_KEYS | {"collection", "name", "type", "position"} | set(_VIEW_FIELDS)
+    ),
+    "update_view": frozenset(_COMMON_KEYS | {"view_id", "clear"} | set(_VIEW_FIELDS)),
+    "delete_view": frozenset(_COMMON_KEYS | {"view_id"}),
+}
+# What undoes each admin operation; one missing has no revert.
+REVERSE: Mapping[str, str] = {
+    "update_schema": "update_schema",
+    "update_database": "update_database",
+    "create_database": "trash_database",
+    "trash_database": "restore_database",
+    "restore_database": "trash_database",
+    "create_view": "delete_view",
+    "update_view": "update_view",
+}
+
+# The keys of a relation's config: its target and its mode, nothing else.
+_RELATION_KEYS = ("data_source_id", "type", "single_property", "dual_property")
+# Properties the API does not make; the title is one per data source.
+_NOT_MADE = ("button", "verification", "title")
+OPTIONS_MAX = 100
+_SAFE = {
+    "add_property": {"name", "type", "config"},
+    "rename_property": {"property", "name"},
+    "set_config": {"property", "config"},
+    "add_options": {"property", "options"},
+    "set_title": {"title"},
+    "set_icon": {"icon"},
+}
+_DESTRUCTIVE = {
+    "delete_property": {"property"},
+    "change_type": {"property", "type", "config"},
+    # Only a relation pointed elsewhere, or two-way made one-way.
+    "set_config": {"property", "config"},
+}
+_LOSES = (
+    "loses the values of the property in every page: it is a change of "
+    "update_schema_destructive, which a person confirms"
+)
+
+
+@dataclass
+class _Plan:
+    """A change of a schema made into one PATCH body: what it sends, what it held
+    before, and how to tell from a read of the data source that it landed."""
+
+    body: dict[str, Any] = field(default_factory=dict)
+    # Raw property objects by id before the write; `title` and `icon` when set.
+    before: dict[str, Any] = field(default_factory=lambda: {"properties": {}})
+    # The changes as the row keeps them: op, and the property id it touched.
+    changes: list[dict[str, Any]] = field(default_factory=list)
+    checks: list[Callable[[dict], bool]] = field(default_factory=list)
+
+    def props(self) -> dict[str, Any]:
+        return self.body.setdefault("properties", {})
+
+
+class AdminWrites:
+    """The admin writes of the daemon's write service, on its connection and client."""
+
+    def __init__(self, conn: sqlite3.Connection, client: NotionClient,
+                 settings: Settings) -> None:
+        self._conn = conn
+        self._client = client
+        self._settings = settings
+
+    def call(self, journal: Journal, profile: Profile, op: str, request: dict) -> dict:
+        if op in ("update_schema", "update_schema_destructive"):
+            return self._update_schema(journal, profile, op, request)
+        if op == "update_database":
+            body = _database_body(request)
+            db_id, database = self._database(journal, profile, request.get("collection"))
+            return self._write_database(journal, db_id, database, body, None,
+                                        dry_run=bool(request.get("dry_run")))
+        if op in ("trash_database", "restore_database"):
+            db_id, database = self._database(journal, profile, request.get("collection"))
+            return self._write_database(journal, db_id, database,
+                                        {"in_trash": op == "trash_database"}, None,
+                                        dry_run=bool(request.get("dry_run")))
+        if op == "list_views":
+            return self._list_views(journal, profile, request)
+        if op == "create_view":
+            return self._create_view(journal, profile, request)
+        if op in ("update_view", "delete_view"):
+            view = self._view(journal, profile, request.get("view_id"))
+            if op == "delete_view":
+                return self._delete_view(journal, view, dry_run=bool(request.get("dry_run")))
+            return self._write_view(journal, view, _view_body(request), None,
+                                    dry_run=bool(request.get("dry_run")))
+        raise Refused("invalid_value", f"no admin operation {op!r}")
+
+    # -- the schema ---------------------------------------------------------
+
+    def _update_schema(self, journal: Journal, profile: Profile, op: str,
+                       request: dict) -> dict:
+        source = self._collection(journal, profile, request.get("collection"))
+        changes = request.get("changes")
+        if not isinstance(changes, list) or not changes or not all(
+            isinstance(c, dict) for c in changes
+        ):
+            raise Refused("invalid_value", "changes must be a list of {op: ..., ...}")
+        expected = request.get("expected_schema_hash")
+        if not isinstance(expected, str) or not expected:
+            raise Refused(
+                "invalid_value",
+                "expected_schema_hash is required: the schema_hash describe gives",
+            )
+        destructive = op == "update_schema_destructive"
+        return self._write_schema(
+            journal, source, expected,
+            lambda live: _plan(changes, live, destructive=destructive),
+            dry_run=bool(request.get("dry_run")),
+        )
+
+    def _write_schema(
+        self, journal: Journal, source: Source, expected: str,
+        planner: Callable[[dict], _Plan], *, dry_run: bool,
+    ) -> dict:
+        """GET, the hash, the plan, PATCH, the write-through of a change of a
+        data source's schema."""
+        ds_id = source.data_source_id
+        journal.open("pending")
+        live = _read(self._client.get_data_source, ds_id)
+        held = live.get("properties") or {}
+        now_hash = schema_hash(held)
+        if now_hash != expected:
+            stored = write.stored_schema(self._conn, source).get("properties") or {}
+            raise Refused("version_conflict", _schema_conflict(stored, held))
+        plan = planner(live)
+        journal.update(before_json=dumps(plan.before), version_before=now_hash)
+        if dry_run:
+            notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
+                              "body": plan.body}
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id,
+                    "schema_hash": now_hash, "notion_request": notion_request}
+
+        def landed() -> dict | None:
+            seen = _read(self._client.get_data_source, ds_id)
+            return seen if all(check(seen) for check in plan.checks) else None
+
+        patched = _send(lambda: self._client.patch_data_source(ds_id, plan.body), landed,
+                        "the data source")
+        try:
+            fresh = self._refresh(source)
+            result = write.stored_schema(self._conn, source) if fresh else patched
+            after_props = result.get("properties") or {}
+            after_hash = schema_hash(after_props)
+            after = _record(plan, result)
+            answer = {
+                "ok": True, "write_id": journal.id, "collection": source.name,
+                "schema": after_props, "schema_hash": after_hash, "version": after_hash,
+                "diff": _schema_diff(plan.before, after), "db_fresh": fresh,
+            }
+            journal.end("done", after_json=dumps(after), version_after=after_hash)
+            return answer
+        except BaseException as exc:
+            journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            raise
+
+    def _refresh(self, source: Source) -> bool:
+        """The data source read again into the database; whether it was."""
+        try:
+            passes.refresh_schema(self._conn, self._client, source, db.utc_now())
+        except (NotionHTTPError, NotionUnavailable, NotionIncomplete, RateLimited, Stopped):
+            return False
+        return True
+
+    # -- revert -------------------------------------------------------------
+
+    def revert(self, journal: Journal, profile: Profile, row: sqlite3.Row, done: str,
+               *, dry_run: bool) -> dict:
+        """The reverse of a done admin write, by its row."""
+        if done == "update_schema_destructive":
+            raise Refused(
+                "invalid_value",
+                f"write {row['id']} deleted a property or changed its type: its values are "
+                "gone from Notion, and only Notion can bring them back — restore the "
+                "property by hand there (page history), then write the schema as it was",
+            )
+        reverse = REVERSE.get(done)
+        if done == "delete_view":
+            raise Refused(
+                "invalid_value",
+                f"write {row['id']} deleted a view: it is not brought back — make it again "
+                "with create_view from what the row holds from before it (`before`)",
+            )
+        if reverse is None:
+            raise Refused("invalid_value", f"write {row['id']} ({row['op']}) has no revert")
+        dry = dry_run
+        if reverse == "delete_view":
+            view = self._view(journal, profile, row["target_id"])
+            journal.reverts = row["id"]
+            return self._delete_view(journal, view, dry_run=dry)
+        before = json.loads(row["before_json"] or "null")
+        after = json.loads(row["after_json"] or "null")
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            raise Refused("invalid_value", f"write {row['id']} holds no state to put back")
+        if reverse in ("trash_database", "restore_database"):
+            db_id, database = self._database(journal, profile, row["collection"])
+            journal.reverts = row["id"]
+            return self._write_database(journal, db_id, database,
+                                        {"in_trash": reverse == "trash_database"}, None,
+                                        dry_run=dry)
+        if reverse == "update_view":
+            view = self._view(journal, profile, row["target_id"])
+            journal.reverts = row["id"]
+            return self._write_view(journal, view, before, after, dry_run=dry)
+        if reverse == "update_database":
+            db_id, database = self._database(journal, profile, row["collection"])
+            body = {key: _database_back(key, value) for key, value in before.items()}
+            journal.reverts = row["id"]
+            return self._write_database(journal, db_id, database, body, after, dry_run=dry)
+        source = self._collection(journal, profile, row["collection"])
+        for change in after.get("changes") or []:
+            if change["op"] == "add_property":
+                raise Refused(
+                    "invalid_value",
+                    f"write {row['id']} added property {change.get('name')!r}: a revert does "
+                    "not delete it — deleting a property is update_schema_destructive, "
+                    "which a person confirms",
+                )
+            if change["op"] == "add_options":
+                raise Refused(
+                    "invalid_value",
+                    f"write {row['id']} added options: a revert does not remove them — "
+                    "remove an option by hand in Notion",
+                )
+        journal.reverts = row["id"]
+        return self._write_schema(
+            journal, source, row["version_after"],
+            lambda live: _plan_back(after.get("changes") or [], before, live),
+            dry_run=dry_run,
+        )
+
+    # -- the database -------------------------------------------------------
+
+    def create_database(self, journal: Journal, request: dict,
+                        parent_of: Callable[[Any], str]) -> dict:
+        """A database under a page, with its first data source of the schema given
+        as the API takes it, by one POST; its collection taken into Trove at
+        once under the name discovery would give it.
+        `parent_of` checks the parent page and the profile's area over it. No
+        idempotency: a lost answer is not looked for."""
+        parent, title = request.get("parent"), request.get("title")
+        properties = request.get("properties")
+        if not isinstance(parent, dict) or set(parent) != {"page_id"}:
+            raise Refused(
+                "invalid_value",
+                'parent must be {"page_id": "<id>"}: a database is made under a page',
+            )
+        if not isinstance(title, str) or not title.strip():
+            raise Refused("invalid_value",
+                          "title must be the database's name: its collection is named after it")
+        if not isinstance(properties, dict) or not all(
+            isinstance(name, str) and isinstance(config, dict)
+            for name, config in properties.items()
+        ):
+            raise Refused(
+                "invalid_value",
+                "properties must be an object {name: property configuration}, in the "
+                "form of the Notion API, as update_schema's config",
+            )
+        journal.note(target_kind="database", target_id=None)
+        parent_id = parent_of(parent["page_id"])
+        body = {
+            "parent": {"type": "page_id", "page_id": parent_id},
+            "title": rich_text("title", title),
+            "initial_data_source": {"properties": properties},
+        }
+        journal.open("pending", before_json=dumps({}))
+        if request.get("dry_run"):
+            notion_request = {"method": "POST", "path": "/v1/databases", "body": body}
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id,
+                    "notion_request": notion_request}
+        made = _send(lambda: self._client.create_database(body), None, f"page {parent_id}")
+        try:
+            db_id = made["id"]
+            journal.update(target_id=db_id)
+            if not made.get("data_sources"):  # a partial answer
+                made = _read(self._client.get_database, db_id)
+            ds_id = made["data_sources"][0]["id"]
+            name = discover.adopt(self._conn, self._settings, ds_id, title)
+            fresh = self._refresh(Source(name=name, data_source_id=ds_id))
+            answer = {
+                "ok": True, "write_id": journal.id, "collection": name,
+                "data_source_id": ds_id, "database": _database_shown(made),
+                "db_fresh": fresh,
+            }
+            journal.end("done", collection=name, after_json=dumps(
+                {"in_trash": False, "data_source_id": ds_id}))
+            return answer
+        except BaseException as exc:
+            journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            raise
+
+    def _database(self, journal: Journal, profile: Profile, name: Any) -> tuple[str, dict]:
+        """The database that holds the collection, read now; admin on every
+        data source in it, for a write to the database is a write to all of them."""
+        source = self._collection(journal, profile, name)
+        journal.open("pending")
+        db_id = self._database_id(source)
+        journal.note(target_kind="database", target_id=db_id)
+        journal.update(target_kind="database", target_id=db_id)
+        database = _read(self._client.get_database, db_id)
+        synced = {_bare(s.data_source_id): s for s in sources.known(self._conn, self._settings)}
+        for held in database.get("data_sources") or []:
+            other = synced.get(_bare(held.get("id") or ""))
+            if other is None:
+                raise Refused(
+                    "forbidden",
+                    f"database {db_id} holds data source {held.get('id')}, which Trove does "
+                    "not sync: a write to the database is a write to it too",
+                )
+            allow(profile, "admin", other.name)
+        return db_id, database
+
+    def _database_id(self, source: Source) -> str:
+        """The id of the database that holds the collection, read now."""
+        ds = _read(self._client.get_data_source, source.data_source_id)
+        parent = ds.get("parent") or {}
+        if parent.get("type") != "database_id" or not parent.get("database_id"):
+            raise Refused(
+                "invalid_value",
+                f"collection {source.name!r} is not in a database (its parent is "
+                f"{parent.get('type')!r}): there is no database to write",
+            )
+        return parent["database_id"]
+
+    def _write_database(
+        self, journal: Journal, db_id: str, database: dict, body: dict,
+        expect: dict | None, *, dry_run: bool,
+    ) -> dict:
+        """PATCH the database; with `expect` (a revert), only while it still holds
+        what the write being reverted left."""
+        if expect is not None:
+            moved = sorted(
+                key for key, value in expect.items()
+                if _database_flat(key, database.get(key)) != _database_flat(key, value)
+            )
+            if moved:
+                raise Refused(
+                    "version_conflict",
+                    f"the database changed after the write: {', '.join(moved)}; undo by hand",
+                )
+        before = {key: database.get(key) for key in body}
+        journal.update(before_json=dumps(before))
+        if dry_run:
+            notion_request = {"method": "PATCH", "path": f"/v1/databases/{db_id}", "body": body}
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id,
+                    "notion_request": notion_request}
+
+        def landed() -> dict | None:
+            seen = _read(self._client.get_database, db_id)
+            return seen if all(
+                _database_flat(k, seen.get(k)) == _database_flat(k, v) for k, v in body.items()
+            ) else None
+
+        patched = _send(lambda: self._client.patch_database(db_id, body), landed,
+                        "the database")
+        try:
+            after = {key: patched.get(key) for key in body}
+            answer = {
+                "ok": True, "write_id": journal.id, "database": _database_shown(patched),
+                "diff": {key: [_database_flat(key, before[key]), _database_flat(key, after[key])]
+                         for key in body},
+            }
+            journal.end("done", after_json=dumps(after))
+            return answer
+        except BaseException as exc:
+            journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            raise
+
+    # -- views ----------------------------------------------------------------
+
+    def _list_views(self, journal: Journal, profile: Profile, request: dict) -> dict:
+        """Every view of the collection, linked ones elsewhere too: a read,
+        which the journal does not keep."""
+        source = self._collection(journal, profile, request.get("collection"))
+        ids = _read(self._client.list_views, source.data_source_id)
+        views = [_view_shown(_read(self._client.get_view, view_id)) for view_id in ids]
+        return {"ok": True, "collection": source.name, "views": views}
+
+    def _create_view(self, journal: Journal, profile: Profile, request: dict) -> dict:
+        source = self._collection(journal, profile, request.get("collection"))
+        journal.note(target_kind="view", target_id=None)
+        name, kind = request.get("name"), request.get("type")
+        if not isinstance(name, str) or not name.strip():
+            raise Refused("invalid_value", "create_view takes the name of the view")
+        if kind == "dashboard":
+            raise Refused(
+                "invalid_value",
+                "a dashboard holds views of many collections: it is not a view of one",
+            )
+        if kind not in VIEW_TYPES:
+            raise Refused("invalid_value", f"type must be one of {', '.join(VIEW_TYPES)}")
+        fields = _view_body({k: v for k, v in request.items() if k in _VIEW_FIELDS},
+                            empty_ok=True)
+        position = request.get("position")
+        if position is not None and not isinstance(position, dict):
+            raise Refused("invalid_value", "position must be {type: start|end|after_view}")
+        journal.open("pending")
+        db_id = self._database_id(source)
+        body: dict[str, Any] = {"data_source_id": source.data_source_id, "database_id": db_id,
+                                **fields, "type": kind}
+        if position is not None:
+            body["position"] = position
+        if request.get("dry_run"):
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id,
+                    "notion_request": {"method": "POST", "path": "/v1/views", "body": body}}
+        made = _send(lambda: self._client.create_view(body), None,
+                     "the views; see list_views for whether the view was made")
+        try:
+            answer = {"ok": True, "write_id": journal.id, "view": _view_shown(made)}
+            journal.end("done", target_id=made["id"], after_json=dumps(made))
+            return answer
+        except BaseException as exc:
+            journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            raise
+
+    def _view(self, journal: Journal, profile: Profile, view_id: Any) -> dict:
+        """The view read now; admin on the collection it shows."""
+        if not isinstance(view_id, str) or not view_id:
+            raise Refused("invalid_value", "view_id must be the id of a view")
+        journal.note(target_kind="view", target_id=view_id)
+        journal.open("pending")
+        view = _read(self._client.get_view, view_id)
+        ds_id = view.get("data_source_id")
+        if not isinstance(ds_id, str):
+            raise Refused(
+                "invalid_value",
+                f"view {view_id} is a dashboard: it is not a view of one collection",
+            )
+        source = sources.of_data_source(self._conn, self._settings, ds_id)
+        if source is None:
+            raise Refused(
+                "unknown_collection",
+                f"view {view_id} shows data source {ds_id}, which Trove does not sync",
+            )
+        journal.note(collection=source.name)
+        journal.update(collection=source.name)
+        allow(profile, "admin", source.name)
+        return view
+
+    def _write_view(self, journal: Journal, view: dict, body: dict, expect: dict | None,
+                    *, dry_run: bool) -> dict:
+        """PATCH a view; with `expect` (a revert), only while it still holds
+        what the write being reverted left."""
+        view_id = view["id"]
+        if expect is not None:
+            moved = sorted(k for k, v in expect.items() if view.get(k) != v)
+            if moved:
+                raise Refused(
+                    "version_conflict",
+                    f"the view changed after the write: {', '.join(moved)}; undo by hand",
+                )
+        before = {key: view.get(key) for key in body}
+        journal.update(before_json=dumps(before))
+        if dry_run:
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id, "notion_request": {
+                "method": "PATCH", "path": f"/v1/views/{view_id}", "body": body}}
+
+        def landed() -> dict | None:
+            seen = _read(self._client.get_view, view_id)
+            return seen if all(seen.get(k) == v for k, v in body.items()) else None
+
+        patched = _send(lambda: self._client.patch_view(view_id, body), landed, "the view")
+        try:
+            after = {key: patched.get(key) for key in body}
+            answer = {"ok": True, "write_id": journal.id, "view": _view_shown(patched),
+                      "diff": {key: [before[key], after[key]] for key in body}}
+            journal.end("done", after_json=dumps(after))
+            return answer
+        except BaseException as exc:
+            journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            raise
+
+    def _delete_view(self, journal: Journal, view: dict, *, dry_run: bool) -> dict:
+        """DELETE a view; the row keeps the whole view from before it."""
+        view_id = view["id"]
+        journal.update(before_json=dumps(view))
+        if dry_run:
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id, "notion_request": {
+                "method": "DELETE", "path": f"/v1/views/{view_id}"}}
+
+        def landed() -> dict | None:
+            try:
+                self._client.get_view(view_id)
+            except NotionHTTPError as exc:
+                if exc.status == 404:
+                    return {"object": "view", "id": view_id}
+                raise failure(exc) from None
+            except (NotionUnavailable, RateLimited, Stopped) as exc:
+                raise failure(exc) from None
+            return None
+
+        _send(lambda: self._client.delete_view(view_id), landed, "the view")
+        journal.end("done")
+        return {"ok": True, "write_id": journal.id, "deleted": _view_shown(view)}
+
+    # -- common -------------------------------------------------------------
+
+    def _collection(self, journal: Journal, profile: Profile, name: Any) -> Source:
+        """The synced collection a request names, its admin checked."""
+        if not isinstance(name, str) or not name:
+            raise Refused("invalid_value", "collection must be the name of a collection")
+        source = sources.named(self._conn, self._settings, name)
+        if source is None:
+            raise Refused("unknown_collection", f"collection {name!r} is not synced")
+        if sources.is_pages(source):
+            raise Refused("unsupported_type", sources.NO_SCHEMA)
+        journal.note(collection=name, target_kind="data_source",
+                     target_id=source.data_source_id)
+        allow(profile, "admin", name)
+        return source
+
+
+# -- planning a change of the schema -------------------------------------------
+
+
+def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
+    """The PATCH of `changes` on the data source as read now (`live`)."""
+    props: dict[str, dict] = live.get("properties") or {}
+    names = set(props)
+    touched: set[str] = set()
+    plan = _Plan()
+    for change in changes:
+        op = change.get("op")
+        if op in _DESTRUCTIVE and not destructive and op != "set_config":
+            raise Refused("invalid_value", f"{op} {_LOSES}")
+        if op in _SAFE and destructive and op != "set_config":
+            raise Refused(
+                "invalid_value",
+                f"{op} loses nothing: it is a change of update_schema, not of "
+                "update_schema_destructive",
+            )
+        allowed = (_DESTRUCTIVE if destructive else _SAFE).get(op)  # type: ignore[arg-type]
+        if allowed is None:
+            known = ", ".join(_DESTRUCTIVE if destructive else _SAFE)
+            raise Refused("invalid_value", f"no change {op!r}; this tool makes: {known}")
+        only(op, set(change) - {"op"}, allowed)
+        if op in ("set_title", "set_icon"):
+            if op in touched:
+                raise Refused("invalid_value", f"{op} is given twice")
+            touched.add(op)
+            _plan_page_level(plan, op, change, live)
+            continue
+        if op == "add_property":
+            _plan_add(plan, change, names)
+            continue
+        name, prop = _resolve(props, change.get("property"))
+        if prop["id"] in touched:
+            raise Refused("invalid_value", f"{name} is changed twice in one call")
+        touched.add(prop["id"])
+        plan.before["properties"][prop["id"]] = prop
+        plan.changes.append({"op": op, "property": prop["id"]})
+        if op == "rename_property":
+            _plan_rename(plan, name, prop, change, names)
+        elif op == "set_config":
+            _plan_config(plan, name, prop, change.get("config"), destructive=destructive)
+        elif op == "add_options":
+            _plan_options(plan, name, prop, change.get("options"))
+        elif op == "delete_property":
+            if prop["type"] == "title":
+                raise Refused("invalid_value", f"{name} is the title: it cannot be removed")
+            plan.props()[prop["id"]] = None
+            plan.checks.append(lambda s, pid=prop["id"]: _by_id(s, pid) is None)
+        else:  # change_type
+            _plan_type(plan, name, prop, change)
+    return plan
+
+
+def _resolve(props: Mapping[str, dict], key: Any) -> tuple[str, dict]:
+    if not isinstance(key, str) or not key:
+        raise Refused("invalid_value", "property must be a property name or id")
+    if key in props:
+        return key, props[key]
+    for name, prop in props.items():
+        if prop.get("id") == key:
+            return name, prop
+    raise Refused("unknown_property", f"no property {key!r} in the schema")
+
+
+def _by_id(source: Mapping[str, Any], pid: str) -> dict | None:
+    for prop in (source.get("properties") or {}).values():
+        if prop.get("id") == pid:
+            return prop
+    return None
+
+
+def _plan_add(plan: _Plan, change: dict, names: set[str]) -> None:
+    name, kind, config = change.get("name"), change.get("type"), change.get("config")
+    if not isinstance(name, str) or not name.strip():
+        raise Refused("invalid_value", "add_property takes a name")
+    if not isinstance(kind, str) or not kind:
+        raise Refused("invalid_value", f"add_property {name!r} takes a type")
+    if config is not None and not isinstance(config, dict):
+        raise Refused("invalid_value", f"config of {name!r} must be an object")
+    if kind in _NOT_MADE:
+        raise Refused(
+            "invalid_value",
+            f"a {kind} property is not made through the API (a data source has "
+            "one title)",
+        )
+    if name in names:
+        raise Refused(
+            "invalid_value",
+            f"{name!r} is already a property: changing its type is change_type in "
+            "update_schema_destructive",
+        )
+    names.add(name)
+    plan.props()[name] = {kind: config or {}}
+    plan.changes.append({"op": "add_property", "name": name})
+    plan.checks.append(
+        lambda s: (s.get("properties") or {}).get(name, {}).get("type") == kind
+    )
+
+
+def _plan_rename(plan: _Plan, name: str, prop: dict, change: dict, names: set[str]) -> None:
+    new = change.get("name")
+    if not isinstance(new, str) or not new.strip():
+        raise Refused("invalid_value", f"rename_property of {name} takes the new name")
+    if new in names and new != name:
+        raise Refused("invalid_value", f"{new!r} is already a property")
+    names.discard(name)
+    names.add(new)
+    plan.props()[prop["id"]] = {"name": new}
+    plan.checks.append(lambda s: (_by_id(s, prop["id"]) or {}).get("name") == new)
+
+
+def _plan_config(plan: _Plan, name: str, prop: dict, config: Any, *,
+                 destructive: bool) -> None:
+    kind = prop["type"]
+    if not isinstance(config, dict):
+        raise Refused("invalid_value", f"config of {name} must be an object")
+    if kind in OPTION_KINDS and "options" in config:
+        raise Refused(
+            "invalid_value",
+            f"options of {name} are added by add_options: a list of options written "
+            "here removes every option it leaves out",
+        )
+    if kind == "relation" and (unknown := sorted(set(config) - set(_RELATION_KEYS))):
+        raise Refused(
+            "invalid_value",
+            f"config of relation {name} takes {', '.join(_RELATION_KEYS)}, not "
+            f"{', '.join(unknown)}: a relation is pointed by data_source_id",
+        )
+    held = prop.get("relation") or {}
+    elsewhere = kind == "relation" and (
+        ("data_source_id" in config and config["data_source_id"] != held.get("data_source_id"))
+        or any(mode != held.get("type") for mode in _relation_modes(config))
+    )
+    if elsewhere and not destructive:
+        raise Refused(
+            "invalid_value",
+            f"{name} is a relation: pointing it elsewhere, or a two-way relation into "
+            f"one way, loses its values or its other side: it is set_config of "
+            "update_schema_destructive, which a person confirms",
+        )
+    if destructive and not elsewhere:
+        raise Refused(
+            "invalid_value",
+            f"set_config of {name} loses nothing: it is a change of update_schema, not of "
+            "update_schema_destructive (which takes only a relation pointed elsewhere)",
+        )
+    plan.props()[prop["id"]] = {kind: config}
+    plan.checks.append(lambda s: all(
+        ((_by_id(s, prop["id"]) or {}).get(kind) or {}).get(k) == v for k, v in config.items()
+    ))
+
+
+def _relation_modes(config: Mapping[str, Any]) -> set[Any]:
+    """The modes a relation config asks for: its `type`, and the shape it
+    gives — single_property or dual_property, for `type` is not required."""
+    modes = {key for key in ("single_property", "dual_property") if key in config}
+    if "type" in config:
+        modes.add(config["type"])
+    return modes
+
+
+def _plan_options(plan: _Plan, name: str, prop: dict, options: Any) -> None:
+    kind = prop["type"]
+    if kind not in OPTION_KINDS:
+        raise Refused(
+            "invalid_value",
+            f"{name} is {kind}: options are of select, multi_select and status",
+        )
+    allowed = {"name", "color", "description"} | ({"group"} if kind == "status" else set())
+    if not isinstance(options, list) or not options or not all(
+        isinstance(o, dict) and isinstance(o.get("name"), str) and o["name"].strip()
+        and set(o) <= allowed
+        for o in options
+    ):
+        raise Refused(
+            "invalid_value",
+            f"options of {name} must be a list of {{{', '.join(sorted(allowed))}}} "
+            "with a name",
+        )
+    held = (prop.get(kind) or {}).get("options") or []
+    taken = {o["name"].strip().lower() for o in held}
+    for option in options:
+        key = option["name"].strip().lower()
+        if key in taken:
+            raise Refused("invalid_value", f"{option['name']!r} is already an option of {name}")
+        taken.add(key)
+    if len(taken) > OPTIONS_MAX:
+        raise Refused(
+            "invalid_value",
+            f"{name} would hold {len(taken)} options; Notion takes at most {OPTIONS_MAX}",
+        )
+    # The complete list: an option left out would be removed.
+    plan.props()[prop["id"]] = {kind: {"options": [{"id": o["id"]} for o in held] + options}}
+    wanted = {o["name"].strip().lower() for o in options}
+    plan.checks.append(lambda s: wanted <= {
+        o["name"].strip().lower()
+        for o in (((_by_id(s, prop["id"]) or {}).get(kind) or {}).get("options") or [])
+    })
+
+
+def _plan_type(plan: _Plan, name: str, prop: dict, change: dict) -> None:
+    kind, config = change.get("type"), change.get("config")
+    if not isinstance(kind, str) or not kind:
+        raise Refused("invalid_value", f"change_type of {name} takes the new type")
+    if config is not None and not isinstance(config, dict):
+        raise Refused("invalid_value", f"config of {name} must be an object")
+    if "title" in (kind, prop["type"]):
+        raise Refused(
+            "invalid_value",
+            f"{name}: the title property is not converted, and no other becomes the "
+            "title",
+        )
+    if "place" in (kind, prop["type"]):
+        raise Refused("invalid_value", f"{name}: a place property is not converted")
+    if kind in _NOT_MADE:
+        raise Refused("invalid_value", f"a {kind} property is not made through the API")
+    if kind == prop["type"]:
+        raise Refused("invalid_value", f"{name} is {kind} already: set_config changes it")
+    plan.props()[prop["id"]] = {kind: config or {}}
+    plan.checks.append(lambda s: (_by_id(s, prop["id"]) or {}).get("type") == kind)
+
+
+def _plan_page_level(plan: _Plan, op: str, change: dict, live: dict) -> None:
+    if op == "set_title":
+        title = change.get("title")
+        if not isinstance(title, str):
+            raise Refused("invalid_value", "set_title takes the title as text")
+        plan.body["title"] = rich_text("title", title)
+        plan.before["title"] = live.get("title") or []
+        plan.checks.append(lambda s: _plain(s.get("title")) == title)
+    else:
+        icon = change.get("icon")
+        if icon is not None and (not isinstance(icon, str) or not icon):
+            raise Refused("invalid_value", "set_icon takes one emoji, or null to clear it")
+        written = None if icon is None else {"type": "emoji", "emoji": icon}
+        plan.body["icon"] = written
+        plan.before["icon"] = live.get("icon")
+        plan.checks.append(lambda s: s.get("icon") == written)
+    plan.changes.append({"op": op})
+
+
+def _plan_back(changes: list[dict], before: dict, live: dict) -> _Plan:
+    """The PATCH that puts back what a schema change's row holds from before it:
+    each name, configuration, the title and the icon it changed."""
+    plan = _Plan()
+    held_before = before.get("properties") or {}
+    for change in changes:
+        op = change["op"]
+        if op in ("set_title", "set_icon"):
+            key = "title" if op == "set_title" else "icon"
+            raw = before.get(key)
+            plan.before[key] = live.get(key) if key == "icon" else live.get(key) or []
+            if key == "title":
+                plan.body["title"] = restore("title", "title", {"type": "title", "title": raw}).api
+                text = _plain(raw)
+                plan.checks.append(lambda s, t=text: _plain(s.get("title")) == t)
+            else:
+                plan.body["icon"] = raw
+                plan.checks.append(lambda s, i=raw: s.get("icon") == i)
+            plan.changes.append({"op": op})
+            continue
+        pid = change["property"]
+        old = held_before.get(pid)
+        now = _by_id(live, pid)
+        if not isinstance(old, dict) or now is None:
+            raise Refused("invalid_value", f"the journal holds no property {pid} to put back")
+        plan.before["properties"][pid] = now
+        plan.changes.append({"op": op, "property": pid})
+        if op == "rename_property":
+            plan.props()[pid] = {"name": old["name"]}
+            plan.checks.append(lambda s, p=pid, n=old["name"]: (_by_id(s, p) or {}).get("name") == n)
+        else:  # set_config
+            kind = old["type"]
+            config = old.get(kind) or {}
+            plan.props()[pid] = {kind: config}
+            plan.checks.append(
+                lambda s, p=pid, k=kind, c=config: ((_by_id(s, p) or {}).get(k) or {}) == c
+            )
+    return plan
+
+
+def _database_body(request: dict) -> dict[str, Any]:
+    """The PATCH of update_database from its request."""
+    body: dict[str, Any] = {}
+    for key in ("title", "description"):
+        if key in request:
+            if not isinstance(request[key], str):
+                raise Refused("invalid_value", f"{key} must be text")
+            body[key] = rich_text(key, request[key])
+    if "icon" in request:
+        icon = request["icon"]
+        if icon is not None and (not isinstance(icon, str) or not icon):
+            raise Refused("invalid_value", "icon must be one emoji, or null to clear it")
+        body["icon"] = None if icon is None else {"type": "emoji", "emoji": icon}
+    if "cover" in request:
+        cover = request["cover"]
+        if cover is not None and (not isinstance(cover, str)
+                                  or not cover.startswith(("https://", "http://"))):
+            raise Refused("invalid_value", "cover must be the URL of an image, or null")
+        body["cover"] = None if cover is None else {"type": "external",
+                                                    "external": {"url": cover}}
+    for key in ("is_inline", "is_locked"):
+        if key in request:
+            if not isinstance(request[key], bool):
+                raise Refused("invalid_value", f"{key} must be true or false")
+            body[key] = request[key]
+    _cleared(request, body, _DATABASE_CLEARED)
+    if not body:
+        raise Refused(
+            "invalid_value",
+            "nothing to write: give " + ", ".join(_DATABASE_FIELDS)
+            + ", or clear " + ", ".join(_DATABASE_CLEARED),
+        )
+    return body
+
+
+def _cleared(request: Mapping[str, Any], body: dict[str, Any],
+             clearable: tuple[str, ...]) -> None:
+    """The fields a request names in `clear` into `body` as null: the MCP server
+    drops null arguments, so `clear` is how a client empties a field. A field
+    both given and named is refused, not silently emptied."""
+    clear = request.get("clear")
+    if clear is None:
+        return
+    if not isinstance(clear, list) or not set(clear) <= set(clearable):
+        raise Refused("invalid_value", "clear names fields of " + ", ".join(clearable))
+    if given := sorted(set(clear) & set(body)):
+        raise Refused("invalid_value", f"{', '.join(given)}: given and named in clear")
+    body.update(dict.fromkeys(clear))
+
+
+def _view_body(request: Mapping[str, Any], *, empty_ok: bool = False) -> dict[str, Any]:
+    """The fields of a view a request writes: those it gives, and those it
+    names in `clear`, as null."""
+    body: dict[str, Any] = {k: request[k] for k in _VIEW_FIELDS if k in request}
+    _cleared(request, body, _VIEW_CLEARED)
+    if "name" in body and (not isinstance(body["name"], str) or not body["name"].strip()):
+        raise Refused("invalid_value", "name of a view must be text")
+    for key, kind in (("filter", dict), ("sorts", list), ("quick_filters", dict),
+                      ("configuration", dict)):
+        if body.get(key) is not None and not isinstance(body[key], kind):
+            raise Refused("invalid_value", f"{key} must be {'a list' if kind is list else 'an object'}")
+    if not body and not empty_ok:
+        raise Refused("invalid_value", "nothing to write: give " + ", ".join(_VIEW_FIELDS))
+    return body
+
+
+def _view_shown(view: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": view.get("id"), "name": view.get("name"), "type": view.get("type"),
+        "database_id": (view.get("parent") or {}).get("database_id"),
+        "data_source_id": view.get("data_source_id"),
+        **{k: view.get(k) for k in ("filter", "sorts", "quick_filters", "configuration", "url")},
+    }
+
+
+def _database_back(key: str, raw: Any) -> Any:
+    """A field of a database as a read gave it, in the form a PATCH takes."""
+    if key in ("title", "description"):
+        return restore(key, key, {"type": "rich_text", "rich_text": raw}).api
+    return raw
+
+
+def _database_flat(key: str, raw: Any) -> Any:
+    """A field of a database as an answer shows it and as two reads compare."""
+    if key in ("title", "description"):
+        return _plain(raw)
+    if key == "icon" and isinstance(raw, dict) and raw.get("type") == "emoji":
+        return raw.get("emoji")
+    if key == "cover" and isinstance(raw, dict):
+        kind = raw.get("type")
+        return (raw.get(kind) or {}).get("url") if isinstance(kind, str) else raw
+    return raw
+
+
+def _database_shown(database: dict) -> dict[str, Any]:
+    return {"id": database.get("id"), "url": database.get("url"), **{
+        key: _database_flat(key, database.get(key))
+        for key in (*_DATABASE_FIELDS, "in_trash")
+    }}
+
+
+def _bare(an_id: str) -> str:
+    return an_id.replace("-", "").lower()
+
+
+def _plain(title: Any) -> str:
+    return "".join(
+        part.get("plain_text") or (part.get("text") or {}).get("content") or ""
+        for part in title or [] if isinstance(part, dict)
+    )
+
+
+def _record(plan: _Plan, result: dict) -> dict[str, Any]:
+    """`after_json` of a schema change: the changes, and what each property, the
+    title and the icon it touched hold now."""
+    after: dict[str, Any] = {"changes": plan.changes, "properties": {
+        pid: _by_id(result, pid) for pid in plan.before["properties"]
+    }}
+    for change in plan.changes:
+        if change["op"] == "add_property":
+            after["properties"][change["name"]] = (result.get("properties") or {}).get(
+                change["name"]
+            )
+    for key in ("title", "icon"):
+        if key in plan.before:
+            after[key] = result.get(key)
+    return after
+
+
+def _schema_diff(before: dict, after: dict) -> dict[str, list[Any]]:
+    """{property name before (or the name it was added by): [before, after]}."""
+    diff: dict[str, list[Any]] = {}
+    held = before.get("properties") or {}
+    for key, now in (after.get("properties") or {}).items():
+        old = held.get(key)
+        name = old["name"] if isinstance(old, dict) else key
+        diff[name] = [old, now]
+    return diff
+
+
+def _schema_conflict(stored: Mapping[str, Any], live: Mapping[str, Any]) -> str:
+    """The text of a version conflict: the properties that differ between the
+    schema Trove holds and the one read now."""
+    ids_stored = {p.get("id"): (n, p) for n, p in stored.items()}
+    ids_live = {p.get("id"): (n, p) for n, p in live.items()}
+    changed = sorted({
+        (ids_live.get(pid) or ids_stored.get(pid))[0]  # type: ignore[index]
+        for pid in set(ids_stored) | set(ids_live)
+        if (ids_stored.get(pid) or (None, None))[1] != (ids_live.get(pid) or (None, None))[1]
+    })
+    if not changed:
+        return ("the schema is not at expected_schema_hash: read describe again for its "
+                "schema_hash")
+    return ("the schema changed after it was read: " + ", ".join(changed)
+            + "; read describe again for its schema_hash")
+
+
+# -- Notion ----------------------------------------------------------------------
+
+
+def _send(write_call: Callable[[], dict], landed: Callable[[], dict | None] | None,
+          what: str) -> dict:
+    """An admin write, never sent twice on its own: after a lost answer `landed`
+    reads the target — what it gives is the write done; None, the write did not
+    land; a read that fails, or no way to read, leaves the outcome unknown."""
+    try:
+        return write_call()
+    except WriteUncertain as exc:
+        lost = f"the answer to the write was lost ({exc.reason})"
+    except (NotionHTTPError, RateLimited, Stopped) as exc:
+        raise failure(exc) from None
+    if landed is None:
+        raise Unknown(f"{lost}; nothing tells whether it landed: read {what}")
+    try:
+        seen = landed()
+    except Failed as exc:
+        raise Unknown(f"{lost} and {what} could not be read to see whether it landed "
+                      f"({exc.message})") from None
+    if seen is None:
+        raise Failed("notion_error", f"{lost}; {what} is as it was: the write did not land")
+    return seen

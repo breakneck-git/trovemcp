@@ -1,0 +1,481 @@
+"""The sync database: SQLite in WAL mode, one writer, read-only readers.
+
+Only the sync daemon writes here, by one connection that its sync loop and its
+write socket share: every statement and every transaction on
+it holds the connection's lock, so a statement of one thread never lands inside
+another's open transaction. The MCP server opens the file read-only. SQLite on
+the sync host (the daemon's uv-managed Python) is 3.49.1, so nothing
+newer than 3.49 may be used, and JSON is stored as TEXT.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sqlite3
+import stat
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from trove.errors import DatabaseNotFound
+
+log = logging.getLogger("trove.db")
+
+SCHEMA_VERSION: int = 6
+# The oldest schema this code reads: an older file the sync must migrate first.
+# A migration that only adds, whose addition the reader then reads, raises it
+# to that schema: a bump decides both this and `_ADDITIVE`.
+MIN_READ_SCHEMA: int = 5
+
+# The pseudo-collection of pages outside databases: its name, and
+# the id of its `data_sources` row, which no Notion id can be.
+PAGES = "pages"
+
+# The only keys sync_meta accepts. A secret has no key to be stored under.
+META_KEYS = frozenset(
+    {
+        "db_schema",
+        "db_read_schema",
+        "sync_version",
+        "host",
+        "role",
+        "process_started_at",
+        "integration",
+        "timezone",
+        # The Trove export: when the last whole set was published, and
+        # why the last attempt was not ("" after a published one).
+        "export.last_at",
+        "export.last_error",
+    }
+)
+
+# `kind` of sync_runs has no CHECK: later versions add values without a migration.
+_V1 = """
+CREATE TABLE data_sources(id TEXT PRIMARY KEY, collection TEXT NOT NULL UNIQUE,
+  title TEXT, schema_json TEXT, schema_at TEXT, schema_prev_json TEXT);
+CREATE TABLE pages(id TEXT PRIMARY KEY,
+  data_source_id TEXT NOT NULL REFERENCES data_sources(id),
+  props_json TEXT NOT NULL, version TEXT NOT NULL, last_edited_time TEXT NOT NULL,
+  created_time TEXT NOT NULL, synced_at TEXT NOT NULL, gone_at TEXT,
+  incomplete_json TEXT);
+CREATE INDEX pages_by_source ON pages(data_source_id);
+CREATE TABLE sync_state(collection TEXT PRIMARY KEY, attempt_at TEXT,
+  attempt_kind TEXT, attempt_error TEXT, success_at TEXT, full_success_at TEXT,
+  full_error TEXT, pages_live INTEGER NOT NULL DEFAULT 0, window_start TEXT,
+  data_rev INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE sync_runs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, collection TEXT,
+  started_at TEXT NOT NULL, finished_at TEXT, ok INTEGER NOT NULL DEFAULT 0, error TEXT,
+  requests INTEGER NOT NULL DEFAULT 0, http_429 INTEGER NOT NULL DEFAULT 0,
+  pages_read INTEGER NOT NULL DEFAULT 0, pages_upserted INTEGER NOT NULL DEFAULT 0,
+  pages_gone INTEGER NOT NULL DEFAULT 0, gone_refuted INTEGER NOT NULL DEFAULT 0,
+  gone_unchecked INTEGER NOT NULL DEFAULT 0, pages_pruned INTEGER NOT NULL DEFAULT 0,
+  rel_seen INTEGER NOT NULL DEFAULT 0, rel_moved INTEGER NOT NULL DEFAULT 0,
+  rel_reread INTEGER NOT NULL DEFAULT 0, rel_deferred INTEGER NOT NULL DEFAULT 0,
+  seen_lag_max_s REAL);
+CREATE INDEX sync_runs_by_start ON sync_runs(started_at);
+CREATE TABLE sync_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+"""
+
+# The HTTP status Notion gave the data source itself, GET or query: 403 / 404 mean
+# it is removed or unshared. Rows of a v1 file get NULL.
+_V2 = """
+ALTER TABLE sync_state ADD COLUMN attempt_http INTEGER;
+"""
+
+# The journal of writes through the daemon: one row a call,
+# refusals and dry runs included; only the daemon writes it. `pages.fetched_at`
+# is when the API answer a row was made from came: an upsert from an older
+# answer is skipped. Rows of a v2 file get NULL and take any upsert.
+_V3 = """
+CREATE TABLE writes(id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, finished_at TEXT,
+  profile TEXT, profiles_sha TEXT, caller TEXT, op TEXT NOT NULL,
+  target_kind TEXT, target_id TEXT, collection TEXT,
+  idempotency_key TEXT UNIQUE, request_hash TEXT,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'done', 'refused', 'failed', 'dry_run')),
+  reason TEXT, before_json TEXT, after_json TEXT,
+  version_before TEXT, version_after TEXT,
+  notion_request_id TEXT, reverted_by INTEGER REFERENCES writes(id));
+CREATE INDEX writes_by_target ON writes(target_id);
+CREATE INDEX writes_by_created ON writes(created_at);
+ALTER TABLE pages ADD COLUMN fetched_at TEXT;
+"""
+
+# A write whose outcome nobody can tell is `unknown`.
+# SQLite cannot change a CHECK in place: the table is built again and the rows
+# copied, ids and all. The old one is renamed out first, so the new table's DDL
+# is the plain one a fresh file gets.
+_V4 = """
+ALTER TABLE writes RENAME TO writes_v3;
+DROP INDEX writes_by_target;
+DROP INDEX writes_by_created;
+CREATE TABLE writes(id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, finished_at TEXT,
+  profile TEXT, profiles_sha TEXT, caller TEXT, op TEXT NOT NULL,
+  target_kind TEXT, target_id TEXT, collection TEXT,
+  idempotency_key TEXT UNIQUE, request_hash TEXT,
+  state TEXT NOT NULL
+    CHECK (state IN ('pending', 'done', 'refused', 'failed', 'unknown', 'dry_run')),
+  reason TEXT, before_json TEXT, after_json TEXT,
+  version_before TEXT, version_after TEXT,
+  notion_request_id TEXT, reverted_by INTEGER REFERENCES writes(id));
+INSERT INTO writes SELECT * FROM writes_v3;
+DROP TABLE writes_v3;
+CREATE INDEX writes_by_target ON writes(target_id);
+CREATE INDEX writes_by_created ON writes(created_at);
+"""
+
+_PAGES_TITLE = "Pages outside databases"
+_PAGES_SCHEMA = json.dumps({
+    "object": "data_source", "id": PAGES,
+    "title": [{"type": "text", "plain_text": _PAGES_TITLE, "text": {"content": _PAGES_TITLE}}],
+    "properties": {"title": {"id": "title", "name": "title", "type": "title", "title": {}}},
+})
+
+# Pages outside databases are a collection of their own: their
+# rows need a `data_sources` row to point at. One stored under the name before (an
+# override could take any name then) moves aside, its marks with it; a sync_state
+# row of that name left without its data source goes, so the pages start unmarked.
+_V5 = f"""
+UPDATE sync_state SET collection = 'pages_' || (
+  SELECT substr(replace(id, '-', ''), -8) FROM data_sources WHERE collection = '{PAGES}')
+WHERE collection = '{PAGES}'
+  AND EXISTS (SELECT 1 FROM data_sources WHERE collection = '{PAGES}');
+UPDATE data_sources SET collection = 'pages_' || substr(replace(id, '-', ''), -8)
+WHERE collection = '{PAGES}';
+DELETE FROM sync_state WHERE collection = '{PAGES}';
+INSERT INTO data_sources(id, collection, title, schema_json)
+  VALUES ('{PAGES}', '{PAGES}', '{_PAGES_TITLE}', '{_PAGES_SCHEMA}');
+INSERT INTO sync_state(collection) VALUES ('{PAGES}');
+"""
+
+# The row a revert reverts, written when its row opens: a revert that fails
+# part way is no less tied to it than one done, which `reverted_by` marks.
+_V6 = """
+ALTER TABLE writes ADD COLUMN reverts INTEGER REFERENCES writes(id);
+"""
+
+# MIGRATIONS[n] takes a database at version n-1 to version n.
+_MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6}
+# The migrations a reader of the version before reads the file after as well:
+# they only add what that reader does not ask for.
+_ADDITIVE = frozenset({6})
+
+
+def reader_needs(version: int) -> int:
+    """The oldest schema a reader must know to read a file at `version`. The
+    writer says it in the file (`db_read_schema`): a reader older than this
+    code cannot know which migrations after it only add."""
+    while version in _ADDITIVE:
+        version -= 1
+    return version
+
+
+def readable(found: int, needs: int | None) -> bool:
+    """A file at schema `found`, its writer's `db_read_schema` `needs` (None
+    from a writer before it: the schema itself), is one this code reads."""
+    return MIN_READ_SCHEMA <= found and (found if needs is None else needs) <= SCHEMA_VERSION
+
+
+def utc_now() -> str:
+    """Now in the database's time format: UTC ISO-8601, milliseconds, `Z`."""
+    return stamp(datetime.now(timezone.utc))
+
+
+def stamp(moment: datetime) -> str:
+    """An aware moment in the database's time format, which sorts as text."""
+    moment = moment.astimezone(timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+
+class WriterConnection(sqlite3.Connection):
+    """The writer's connection, shared by the daemon's threads.
+
+    `lock` is reentrant: a transaction holds it from BEGIN to COMMIT (`locked`),
+    and each statement takes it again, so one thread's statement waits for
+    another thread's transaction to end instead of joining it."""
+
+    def __init__(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
+        super().__init__(*args, **kwargs)
+        self.lock = threading.RLock()
+
+    def execute(self, *args, **kwargs) -> sqlite3.Cursor:  # type: ignore[no-untyped-def,override]
+        with self.lock:
+            return super().execute(*args, **kwargs)
+
+    def executemany(self, *args, **kwargs) -> sqlite3.Cursor:  # type: ignore[no-untyped-def,override]
+        with self.lock:
+            return super().executemany(*args, **kwargs)
+
+    def executescript(self, *args, **kwargs) -> sqlite3.Cursor:  # type: ignore[no-untyped-def,override]
+        with self.lock:
+            return super().executescript(*args, **kwargs)
+
+
+@contextmanager
+def locked(conn: sqlite3.Connection) -> Iterator[None]:
+    """Hold the writer's lock; a connection without one (a reader) needs none."""
+    lock = getattr(conn, "lock", None)
+    if lock is None:
+        yield
+        return
+    with lock:
+        yield
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """One write transaction, rolled back on any exception.
+
+    An interrupt may land right after BEGIN or right after COMMIT: BEGIN sits
+    inside the `try`, and ROLLBACK runs only while a transaction is open, so the
+    interrupt itself is what leaves here and no transaction stays open. The
+    writer's lock is held throughout: the daemon's other thread waits.
+    """
+    with locked(conn):
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+
+
+def _close_to_others(path: Path) -> None:
+    """Make `path` 0640 if it is missing, else take away the bits of others."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+    except FileExistsError:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        if mode & 0o007:
+            os.chmod(path, mode & ~0o007)
+        return
+    os.close(fd)
+
+
+def open_writer(path: Path) -> WriterConnection:
+    """Open for writing, creating and migrating the file if needed.
+
+    Transactions are explicit (`isolation_level=None`): the caller issues
+    BEGIN / COMMIT itself, inside `locked` when other threads share the
+    connection. Any thread may use it (`check_same_thread=False`).
+
+    The file is never readable by others: a new one is made with at most 0640
+    (the umask may take more), and an existing one loses the bits of others.
+    SQLite gives the WAL and shared-memory files the mode of the database.
+    """
+    if str(path) != ":memory:":  # no file: nothing to close
+        _close_to_others(path)
+    conn = sqlite3.connect(
+        path, isolation_level=None, check_same_thread=False, factory=WriterConnection
+    )
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        _enable_wal(conn)
+        conn.execute("PRAGMA foreign_keys=ON")
+        migrate(conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _enable_wal(conn: sqlite3.Connection) -> None:
+    """Switch to WAL, waiting out another new writer doing the same.
+
+    The switch needs a lock the other writer holds while it creates the file,
+    and SQLite reports it busy at once instead of running the busy handler, so
+    busy_timeout does not cover it; retry here until the same 5 s deadline.
+    A file system without shared memory leaves the old mode in place and says
+    so only in the answer: refuse then, readers rely on WAL.
+    """
+    deadline = time.monotonic() + 5.0
+    while True:
+        try:
+            mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            break
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
+    if str(mode).lower() != "wal":
+        raise RuntimeError(f"the database did not switch to WAL: journal_mode is {mode}")
+
+
+# Byte 18 of the file header: the journal mode the file was last left in.
+_ROLLBACK = 1
+_WAL = 2
+
+
+def close_writer(conn: sqlite3.Connection, path: Path) -> None:
+    """Close the writer, leaving the file in rollback mode when nobody reads it.
+
+    A WAL file whose -wal and -shm the last close removed cannot be opened by a
+    reader without write access to the directory: it has to create
+    -shm. So switch to rollback first. A reader holding the file makes the
+    switch fail at once; then -wal and -shm stay with that reader and it is
+    left so. Afterwards either the header says rollback and the database is
+    the only file, or -wal and -shm are in place.
+
+    A transaction left open is ended by the close, uncommitted writes lost.
+    One that has not written makes the switch fail ("within a transaction"):
+    that is raised, but only after the file is put right. One that has written
+    makes no error at all: SQLite answers `wal` and stays (3.49.1), the close
+    keeps the WAL header without -wal, and the repair after it switches.
+    """
+    path = Path(path)
+    try:
+        _close_in_rollback(conn)
+    finally:
+        _repair_wal_header(path)
+        if _header_mode(path) == _ROLLBACK:
+            log.info("%s: left in rollback mode", path)
+        else:
+            log.info("%s: kept WAL: a reader holds it", path)
+
+
+def _repair_wal_header(path: Path) -> None:
+    """Switch a WAL file whose -wal is gone to rollback, up to 3 times.
+
+    A reader that left between a failed switch and close() makes that close
+    the last one: it removes -wal and -shm and keeps the WAL header. Each try
+    opens anew; one that finds a reader back leaves -wal behind and ends it.
+    """
+    wal = path.with_name(path.name + "-wal")
+    for _ in range(3):
+        if _header_mode(path) != _WAL or wal.exists():
+            return
+        _close_in_rollback(sqlite3.connect(path, isolation_level=None))
+
+
+def _close_in_rollback(conn: sqlite3.Connection) -> None:
+    """Try the switch to rollback without waiting, then close in any case.
+
+    A reader holding the file makes the switch fail with `locked` at once,
+    without the busy handler; that failure is the expected one and is dropped.
+    """
+    try:
+        conn.execute("PRAGMA busy_timeout=0")
+        try:
+            conn.execute("PRAGMA journal_mode=DELETE")
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) and "busy" not in str(exc):
+                raise
+    finally:
+        conn.close()
+
+
+def _header_mode(path: Path) -> int | None:
+    """Byte 18 of the file header (1 rollback, 2 WAL); None without a header."""
+    try:
+        with open(path, "rb") as file:
+            header = file.read(19)
+    except FileNotFoundError:
+        return None
+    return header[18] if len(header) == 19 else None
+
+
+def open_reader(path: Path) -> sqlite3.Connection:
+    """Open an existing database read-only; a missing file is an error."""
+    path = Path(path)
+    if not path.is_file():
+        raise DatabaseNotFound(path)
+    # as_uri() escapes '#', '?' and '%', which would otherwise end or alter the path.
+    uri = path.resolve().as_uri() + "?mode=ro"
+    # The MCP server reads from worker threads; the caller serialises the use.
+    conn = sqlite3.connect(uri, uri=True, isolation_level=None, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+
+def _current_version(conn: sqlite3.Connection) -> int:
+    has_meta = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta'"
+    ).fetchone()
+    if not has_meta:
+        return 0
+    row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
+    return int(row[0]) if row else 0
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    """Apply migrations up to SCHEMA_VERSION; return the resulting version."""
+    version = _check_not_newer(_current_version(conn))
+    while version < SCHEMA_VERSION:
+        version = _migrate_one(conn)
+    _stamp_readers(conn)
+    return version
+
+
+def _stamp_readers(conn: sqlite3.Connection) -> None:
+    """Say what readers need in a file migrated before the word was kept. Under
+    the write lock, from the schema the file is at now: a newer writer may have
+    migrated it since, and then this one stops, its word left alone."""
+    with transaction(conn):
+        needs = str(reader_needs(_check_not_newer(_current_version(conn))))
+        held = conn.execute(
+            "SELECT value FROM sync_meta WHERE key = 'db_read_schema'").fetchone()
+        if held is None or held[0] != needs:
+            set_meta(conn, "db_read_schema", needs, utc_now())
+
+
+def _migrate_one(conn: sqlite3.Connection) -> int:
+    """Take the file one version up, in one transaction; the version it is at after."""
+    with transaction(conn):
+        # Read again under the lock: another writer may have migrated meanwhile.
+        version = _check_not_newer(_current_version(conn))
+        if version < SCHEMA_VERSION:
+            version += 1
+            # executescript would COMMIT first; run statements one by one.
+            for statement in _statements(_MIGRATIONS[version]):
+                conn.execute(statement)
+            set_meta(conn, "db_schema", str(version), utc_now())
+            set_meta(conn, "db_read_schema", str(reader_needs(version)), utc_now())
+    return version
+
+
+def _statements(script: str) -> list[str]:
+    """Split a script into statements, keeping a trigger body whole.
+
+    A ';' ends a statement only where SQLite agrees the text so far is
+    complete, so the ';' inside BEGIN ... END or a string does not.
+    """
+    statements: list[str] = []
+    pending = ""
+    for piece in script.split(";"):
+        pending += piece + ";"
+        if sqlite3.complete_statement(pending):
+            if pending.strip() != ";":
+                statements.append(pending.strip())
+            pending = ""
+    # Text left over never completed (a trigger without END): fail, do not drop it.
+    if pending[:-1].strip():
+        raise ValueError(f"migration ends with an incomplete statement: {pending[:-1].strip()!r}")
+    return statements
+
+
+def _check_not_newer(version: int) -> int:
+    if version > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"database schema {version} is newer than this code ({SCHEMA_VERSION})"
+        )
+    return version
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str, now: str) -> None:
+    if key not in META_KEYS:
+        raise ValueError(
+            f"sync_meta key {key!r} is not allowed; allowed: {', '.join(sorted(META_KEYS))}"
+        )
+    conn.execute(
+        "INSERT INTO sync_meta(key, value, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (key, value, now),
+    )

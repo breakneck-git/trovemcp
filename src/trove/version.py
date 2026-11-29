@@ -1,0 +1,108 @@
+"""`version`: a hash of what a writer could change on a page.
+
+A write sends back the `version` it read; if the page was edited meanwhile, the
+hash differs and the write is refused. Read-only properties are left out so a
+formula recomputing or `last_edited_time` moving does not count as an edit.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping
+from typing import Any
+
+from trove.flatten import READ_ONLY_TYPES, capped
+
+CAPPED = {"capped": True}
+
+
+def _option_key(option: Mapping[str, Any]) -> Any:
+    # The id survives a rename or a recolour; the name is the fallback.
+    return option.get("id") or option.get("name")
+
+
+def _rich_text_item(item: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {"type": item.get("type"), "annotations": item.get("annotations")}
+    kind = item.get("type")
+    if kind == "text":
+        text = item.get("text") or {}
+        out["text"] = {"content": text.get("content"), "link": text.get("link")}
+    elif kind == "equation":
+        out["equation"] = item.get("equation")
+    elif kind == "mention":
+        mention = item.get("mention") or {}
+        mkind = mention.get("type")
+        if mkind == "date":
+            out["mention"] = {"type": "date", "date": mention.get("date")}
+        elif mkind == "template_mention":
+            # today / now / me: the value is the whole content, there is no id.
+            out["mention"] = {"type": mkind, "template_mention": mention.get(mkind)}
+        else:
+            target = mention.get(mkind) or {}
+            out["mention"] = {"type": mkind, "id": target.get("id") or target.get("url")}
+    return out
+
+
+def normalize_writable(prop: Mapping[str, Any]) -> Any:
+    """The form of a property that goes into the hash: what a person edits.
+
+    Left out is whatever Notion changes or derives on its own: names and avatars of
+    people, the text and link of a mention, an option's name and colour under the
+    same id, `expired` for `verified`, signed file links, and the members of a
+    slice of 25 (those collapse to a marker, since any slice would do).
+    """
+    kind = prop.get("type")
+    value = prop.get(kind) if isinstance(kind, str) else None
+    if kind in ("title", "rich_text"):
+        return [_rich_text_item(x) for x in (value or [])]
+    if kind in ("relation", "people"):
+        if capped(prop):
+            return CAPPED
+        return sorted(x.get("id") for x in (value or []) if x.get("id"))
+    if kind in ("select", "status"):
+        return _option_key(value) if value else None
+    if kind == "multi_select":
+        return sorted(_option_key(x) for x in (value or []))
+    if kind == "files":
+        files = []
+        for f in value or []:
+            entry: dict[str, Any] = {"name": f.get("name"), "type": f.get("type")}
+            if f.get("type") == "external":
+                entry["external"] = {"url": (f.get("external") or {}).get("url")}
+            files.append(entry)
+        return files
+    if kind == "verification":
+        if not value:
+            return None
+        state = value.get("state")
+        return {
+            "state": "verified" if state == "expired" else state,
+            "date": value.get("date"),
+            "verified_by": (value.get("verified_by") or {}).get("id"),
+        }
+    if kind == "date":
+        if not value:
+            return None
+        return {k: value.get(k) for k in ("start", "end", "time_zone")}
+    return value
+
+
+def page_version(properties: Mapping[str, Mapping[str, Any]]) -> str:
+    """sha256 hex of the writable properties, keyed by property id."""
+    writable = {
+        pid: normalize_writable(prop)
+        for pid, prop in properties.items()
+        if prop.get("type") not in READ_ONLY_TYPES
+    }
+    blob = json.dumps(writable, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def schema_hash(properties: Mapping[str, Any]) -> str:
+    """sha256 hex of a data source's `properties` as the API gives them, keys
+    sorted: the `schema_hash` of `describe` and the `expected_schema_hash` of a
+    change of the schema. The properties alone: a title
+    or an icon changed meanwhile does not undo a change of a property."""
+    blob = json.dumps(properties, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()

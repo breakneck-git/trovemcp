@@ -1,0 +1,615 @@
+"""Sync, host and source settings, read from trove.toml.
+
+The sync's configuration sits beside the briefing's and the dossier's in the same
+file but is read separately: this module reads [sync], [hosts.*], [[sources]]
+and [write], and refuses a table it does not know at the top level, [briefing]
+and [dossier] (`config.py`) aside. Every mistake in them is a ConfigInvalid that names the key and, where
+there is one, the source — a traceback would tell the person who mistyped nothing.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
+from datetime import datetime, tzinfo
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Literal
+from urllib.parse import quote
+
+from trove.db import PAGES
+from trove.errors import ConfigInvalid, UnknownCollection
+
+
+def bare(notion_id: str) -> str:
+    """An id as compared: trove.toml may spell one without dashes or in capitals;
+    the API does not."""
+    return notion_id.replace("-", "").lower()
+
+
+@dataclass(frozen=True)
+class Source:
+    name: str
+    data_source_id: str
+    coverage: Literal["full", "window"] = "full"
+    # Property id of the date the window is cut on; required for "window".
+    window_field: str | None = None
+    # Property ids. The key is mandatory in the file: [] says "this source has
+    # no archive", and leaving it out is an error rather than a silent default.
+    archived_fields: tuple[str, ...] = ()
+    archived_rollup: str | None = None
+    status_field: str | None = None
+    closed_status: tuple[str, ...] = ()
+    date_fields: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    relations: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    # Whether the Trove export writes a file for it.
+    export: bool = True
+    # Property id of the date the sync's writeback fills on a page closed by its
+    # status ([sources.writeback] completed_field); None: off.
+    writeback_field: str | None = None
+
+    def __hash__(self) -> int:
+        # The generated one would hash the mappings, which are not hashable; the
+        # frozensets keep it equal for equal mappings whatever their key order.
+        return hash((
+            self.name, self.data_source_id, self.coverage, self.window_field,
+            self.archived_fields, self.archived_rollup, self.status_field,
+            self.closed_status, frozenset(self.date_fields.items()), frozenset(self.relations.items()),
+            self.export, self.writeback_field,
+        ))
+
+
+@dataclass(frozen=True)
+class Host:
+    name: str
+    role: Literal["primary", "replica"]
+    db_path: Path
+    incremental_interval_s: float
+    integration: str
+    token_env: str = "TROVE_NOTION_TOKEN"
+    # Where the Trove export goes; None: this host writes none.
+    export_dir: Path | None = None
+
+
+@dataclass(frozen=True)
+class SyncSettings:
+    full_interval_s: float = 900
+    overlap_s: float = 120
+    reverse_reread_max: int = 25
+    backoff_floor_s: float = 120
+    backoff_cap_s: float = 480
+    backoff_recover_s: float = 600
+    window_days: int = 7
+    timezone: str = "+00:00"
+    stale_after_minutes: float = 20
+    runs_keep_days: int = 7
+    # Pages missing from a listing that one full pass reads by id.
+    gone_check_max: int = 25
+    relation_page_limit: int = 25
+    rps: float = 3.0
+    # Pages the writeback writes after one full pass at most.
+    writeback_max_per_pass: int = 50
+    # The heartbeat: at most one per this many seconds while the
+    # state stays the same; the first after a start and a change up <-> down at once.
+    heartbeat_interval_s: float = 60
+    # The Notion-Version header the sync sends; [sync] notion_version in trove.toml
+    # overrides it.
+    notion_version: str = "2026-03-11"
+    # Data sources the sync leaves out though the integration sees them, as bare ids
+    # (`bare`).
+    exclude: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class WriteSettings:
+    """The daemon's write side: where its socket is and where
+    the profile file is."""
+
+    socket: Path
+    profiles: Path
+
+
+# The types a key of the export may have: JSON's, a bool apart from a
+# number.
+EXPORT_TYPES = ("str", "bool", "number", "list", "dict", "null")
+
+
+@dataclass(frozen=True)
+class Shape:
+    """What the readers of one export file take: the keys of the file
+    itself (`wrapper`, a dotted key reads into a nested object) and of every element
+    of its `items`, each with the types (`EXPORT_TYPES`) its value may have."""
+
+    wrapper: Mapping[str, tuple[str, ...]]
+    item: Mapping[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class Settings:
+    sync: SyncSettings
+    host: Host
+    # The [[sources]]: overrides of the data sources they name. The
+    # sync syncs every data source the integration sees; `trove.sources.known` is
+    # the whole set.
+    sources: tuple[Source, ...]
+    # None: no [write] table, the daemon takes no writes.
+    write: WriteSettings | None = None
+    # [export.contract]: by collection, what the export's readers take; a set that
+    # breaks it is not published. Empty: the deployment names no readers.
+    export_contract: Mapping[str, Shape] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+    def source(self, name: str) -> Source:
+        """The [[sources]] entry of that name."""
+        for source in self.sources:
+            if source.name == name:
+                return source
+        raise UnknownCollection(name, [s.name for s in self.sources])
+
+
+def load_settings(path: Path, host: str | None = None) -> Settings:
+    """Read [sync], the chosen [hosts.*] entry and every [[sources]] entry.
+
+    The host is the argument, else TROVE_HOST. TROVE_DB replaces its db_path.
+    """
+    where = str(path)
+    raw = _read(path)
+    _reject_unknown(raw, _TOP_LEVEL, "the file", where)
+    sources = _sources(raw.get("sources"), where)
+    sync = _sync(raw.get("sync", {}), where)
+    for source in sources:
+        if bare(source.data_source_id) in sync.exclude:
+            raise ConfigInvalid(
+                where,
+                f"source {source.name!r} is in [sync] exclude too: "
+                "an excluded data source is not synced",
+            )
+    return Settings(
+        sync=sync,
+        host=_host(raw.get("hosts", {}), host, where),
+        sources=sources,
+        write=_write(raw["write"], where) if "write" in raw else None,
+        export_contract=_export(raw.get("export", {}), where),
+    )
+
+
+def load_export_contract(path: Path) -> Mapping[str, Shape]:
+    """The [export.contract] of a trove.toml alone, for a check that runs with no
+    host chosen (`trove-export-check`)."""
+    raw = _read(path)
+    _reject_unknown(raw, _TOP_LEVEL, "the file", str(path))
+    return _export(raw.get("export", {}), str(path))
+
+
+def _read(path: Path) -> dict[str, Any]:
+    where = str(path)
+    try:
+        return tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigInvalid(where, str(exc)) from None
+    except OSError as exc:
+        raise ConfigInvalid(where, exc.strerror or str(exc)) from None
+
+
+def _export(raw: Any, where: str) -> Mapping[str, Shape]:
+    table = _table(raw, "[export]", where)
+    _reject_unknown(table, {"contract"}, "[export]", where)
+    contract = _table(table.get("contract", {}), "[export.contract]", where)
+    shapes: dict[str, Shape] = {}
+    for collection, entry in contract.items():
+        label = f"[export.contract.{collection}]"
+        entry = _table(entry, label, where)
+        _reject_unknown(entry, {"wrapper", "item"}, label, where)
+        shapes[collection] = Shape(
+            wrapper=_types(entry.get("wrapper", {}), f"{label} wrapper", where),
+            item=_types(entry.get("item", {}), f"{label} item", where),
+        )
+    return MappingProxyType(shapes)
+
+
+def _types(raw: Any, label: str, where: str) -> Mapping[str, tuple[str, ...]]:
+    table = _table(raw, label, where)
+    keys: dict[str, tuple[str, ...]] = {}
+    for key, types in table.items():
+        if (
+            not isinstance(types, list) or not types
+            or not all(isinstance(t, str) and t in EXPORT_TYPES for t in types)
+        ):
+            raise ConfigInvalid(
+                where,
+                f"{label} {key!r} must be a non-empty list of {', '.join(EXPORT_TYPES)}",
+            )
+        keys[key] = tuple(types)
+    return MappingProxyType(keys)
+
+
+# Tables trove.toml may hold at the top level; [briefing] and [dossier] are read by
+# config.py.
+_TOP_LEVEL = {"sync", "hosts", "sources", "write", "export", "briefing", "dossier"}
+# sun_path is 104 bytes on macOS, 108 on Linux, the closing NUL included.
+_SOCKET_PATH_MAX = 103
+
+
+def _write(raw: Any, where: str) -> WriteSettings:
+    table = _table(raw, "[write]", where)
+    _reject_unknown(table, {"socket", "profiles"}, "[write]", where)
+    socket = _text(table, "socket", "[write]", where)
+    if len(socket.encode()) > _SOCKET_PATH_MAX:
+        raise ConfigInvalid(
+            where, f"[write] socket is too long for a unix socket: at most {_SOCKET_PATH_MAX} bytes"
+        )
+    return WriteSettings(
+        socket=Path(socket), profiles=Path(_text(table, "profiles", "[write]", where))
+    )
+
+
+def token(host: Host) -> str:
+    """The integration token. Only its variable's name is ever reported."""
+    value = os.environ.get(host.token_env)
+    if not value:
+        raise ConfigInvalid(
+            f"host {host.name!r}",
+            f"environment variable {host.token_env} (token_env) is not set",
+        )
+    return value
+
+
+_TOKEN_ENV = re.compile(r"[A-Z_][A-Z0-9_]*")
+_OFFSET = re.compile(r"[+-]\d{2}:\d{2}")
+
+
+def offset_zone(offset: str) -> tzinfo:
+    """The zone of a fixed offset `±HH:MM` ("+02:00"); ValueError for anything else.
+
+    No zone names and no summer time: the window is cut by the offset.
+    """
+    if not _OFFSET.fullmatch(offset) or int(offset[4:]) >= 60:
+        raise ValueError(f"{offset!r} is not an offset such as +02:00")
+    zone = datetime.fromisoformat(f"2000-01-01T00:00:00{offset}").tzinfo
+    assert zone is not None
+    return zone
+
+
+def _table(value: Any, label: str, where: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ConfigInvalid(where, f"{label} must be a table")
+    return value
+
+
+def _reject_unknown(entry: dict[str, Any], known: set[str], label: str, where: str) -> None:
+    for key in entry:
+        if key not in known:
+            raise ConfigInvalid(
+                where, f"{label} has no key {key!r}; known: {', '.join(sorted(known))}"
+            )
+
+
+def _text(entry: dict[str, Any], key: str, label: str, where: str, *, optional: bool = False) -> Any:
+    value = entry.get(key)
+    if value is None and optional:
+        return None
+    if not isinstance(value, str) or not value:
+        raise ConfigInvalid(where, f"{label} {key} must be a non-empty string")
+    return value
+
+
+def _number(entry: dict[str, Any], key: str, label: str, where: str) -> float:
+    value = entry[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigInvalid(where, f"{label} {key} must be a number")
+    return value
+
+
+def _strings(entry: dict[str, Any], key: str, label: str, where: str) -> tuple[str, ...]:
+    """A list of strings. A bare string is refused: tuple("Done") is four letters."""
+    value = entry.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ConfigInvalid(where, f"{label} {key} must be a list of strings")
+    return tuple(value)
+
+
+def _strings_map(entry: dict[str, Any], key: str, label: str, where: str) -> Mapping[str, str]:
+    value = entry.get(key, {})
+    if not isinstance(value, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    ):
+        raise ConfigInvalid(where, f"{label} {key} must be a table of strings")
+    return MappingProxyType(dict(value))
+
+
+_ENCODED_PROP_ID = re.compile(r"(?:%[0-9A-Fa-f]{2}|[A-Za-z0-9\-_.~!'()*])+")
+
+
+def _prop_id(value: Any, key: str, label: str, where: str) -> Any:
+    """A property id in the form the API sends it, percent-encoded.
+
+    trove.toml may hold an id decoded (`:UPp`) or encoded (`%3AUPp`); pages and
+    schemas key it only one way, so a decoded one would match nothing.
+    An id that already holds a `%` is taken to be copied from the API and must
+    be wholly encoded: it is left as it is, apart from upper-casing the hex
+    digits, and anything else (`%3AU:p`, `100%`, `%zz`) is a ConfigInvalid, for
+    mending it silently would key the property to something the API never sends.
+    Only a decoded one is encoded, with `!'()*` and `-_.~` left bare as
+    encodeURIComponent does.
+
+    Property ids the API sends that hold a `%` are wholly encoded with upper-case
+    hex digits, and encoding their decoded form here gives the id back.
+    Encoded as encodeURIComponent does, leaving `!'()*` bare; an id that Notion
+    encodes otherwise would not match the one made here.
+    """
+    if not isinstance(value, str):
+        return value
+    if "%" in value:
+        if not _ENCODED_PROP_ID.fullmatch(value):
+            raise ConfigInvalid(
+                where,
+                f"{label} {key} {value!r} holds a '%' but is not a property id as the "
+                "API sends it (every '%' must start two hex digits, and no other "
+                "character may need encoding); write it decoded or copy it whole",
+            )
+        return re.sub(r"%[0-9a-fA-F]{2}", lambda m: m.group().upper(), value)
+    return quote(value, safe="!'()*")
+
+
+def _by_prop_id(table: Mapping[str, str], key: str, label: str, where: str) -> Mapping[str, str]:
+    out: dict[str, str] = {}
+    for k, v in table.items():
+        pid = _prop_id(k, key, label, where)
+        if pid in out:
+            # `:U` and `%3AU` are one id; the later would silently replace the earlier.
+            raise ConfigInvalid(where, f"{label} {key} names the property {pid!r} twice")
+        out[pid] = v
+    return MappingProxyType(out)
+
+
+# key -> (whole number?, lowest allowed value). A rate or an interval of 0 divides
+# by zero or spins; a count of 0 means "none" and is allowed.
+_SYNC_RANGES: dict[str, tuple[bool, float | None]] = {
+    "full_interval_s": (False, None),
+    "overlap_s": (False, 0),
+    "reverse_reread_max": (True, 0),
+    "backoff_floor_s": (False, None),
+    "backoff_cap_s": (False, None),
+    "backoff_recover_s": (False, None),
+    "stale_after_minutes": (False, None),
+    "runs_keep_days": (True, 1),
+    "gone_check_max": (True, 0),
+    "relation_page_limit": (True, 1),
+    "rps": (False, None),
+    "writeback_max_per_pass": (True, 0),
+    "heartbeat_interval_s": (False, 0),
+}
+
+
+def _in_range(value: Any, label: str, whole: bool, lowest: float | None, where: str) -> None:
+    """lowest None: above 0. Fractions and nan/inf are refused where a count is wanted."""
+    if whole and not isinstance(value, int):
+        raise ConfigInvalid(where, f"{label} must be a whole number")
+    if not math.isfinite(value):
+        raise ConfigInvalid(where, f"{label} must be a finite number")
+    if lowest is None and value <= 0:
+        raise ConfigInvalid(where, f"{label} must be above 0")
+    if lowest is not None and value < lowest:
+        raise ConfigInvalid(where, f"{label} must be at least {lowest}")
+
+
+def _sync(raw: Any, where: str) -> SyncSettings:
+    table = _table(raw, "[sync]", where)
+    known = {f.name for f in fields(SyncSettings)}
+    _reject_unknown(table, known, "[sync]", where)
+    defaults = SyncSettings()
+    for key, value in table.items():
+        if key == "exclude":
+            continue
+        wanted = type(getattr(defaults, key))
+        ok = isinstance(value, str) if wanted is str else (
+            isinstance(value, (int, float)) and not isinstance(value, bool)
+        )
+        if not ok:
+            raise ConfigInvalid(where, f"[sync] {key} must be a {wanted.__name__}")
+    if "window_days" in table:
+        days = table["window_days"]
+        if not isinstance(days, int) or days < 1:
+            # 0 or less puts the window's start at or after today: every dated
+            # row of a windowed collection would be cut.
+            raise ConfigInvalid(where, "[sync] window_days must be a whole number above 0")
+    for key, (whole, lowest) in _SYNC_RANGES.items():
+        if key in table:
+            _in_range(table[key], f"[sync] {key}", whole, lowest, where)
+    floor = table.get("backoff_floor_s", defaults.backoff_floor_s)
+    cap = table.get("backoff_cap_s", defaults.backoff_cap_s)
+    if cap < floor:
+        raise ConfigInvalid(
+            where, f"[sync] backoff_cap_s ({cap}) must not be below backoff_floor_s ({floor})"
+        )
+    if "timezone" in table:
+        try:
+            offset_zone(table["timezone"])
+        except ValueError:
+            raise ConfigInvalid(
+                where, "[sync] timezone must be an offset such as +02:00"
+            ) from None
+    if "exclude" in table:
+        excluded = table["exclude"]
+        if not isinstance(excluded, list) or not all(isinstance(v, str) and v for v in excluded):
+            raise ConfigInvalid(where, "[sync] exclude must be a list of data source ids")
+        table = {**table, "exclude": tuple(bare(v) for v in excluded)}
+    return SyncSettings(**table)
+
+
+def _host(hosts: Any, wanted: str | None, where: str) -> Host:
+    table = _table(hosts, "[hosts]", where)
+    name = wanted or os.environ.get("TROVE_HOST")
+    if not name:
+        raise ConfigInvalid(
+            where,
+            "no host chosen: set TROVE_HOST to one of: " + ", ".join(sorted(table)),
+        )
+    if name not in table:
+        raise ConfigInvalid(
+            where, f"no host {name!r} in [hosts]; available: {', '.join(sorted(table))}"
+        )
+    label = f"[hosts.{name}]"
+    entry = _table(table[name], label, where)
+    _reject_unknown(
+        entry,
+        {"role", "db_path", "incremental_interval_s", "integration", "token_env", "export_dir"},
+        label,
+        where,
+    )
+    for key in ("role", "db_path", "incremental_interval_s", "integration"):
+        if key not in entry:
+            raise ConfigInvalid(where, f"{label} has no {key}")
+    role = _text(entry, "role", label, where)
+    if role not in ("primary", "replica"):
+        raise ConfigInvalid(where, f"{label} role must be 'primary' or 'replica'")
+    db_path = _text(entry, "db_path", label, where)
+    token_env = _text({"token_env": entry.get("token_env", "TROVE_NOTION_TOKEN")}, "token_env", label, where)
+    if not _TOKEN_ENV.fullmatch(token_env):
+        # The value is not quoted: a token pasted here must not reach the message.
+        raise ConfigInvalid(
+            where,
+            f"{label} token_env must be the NAME of an environment variable "
+            "(capital letters, digits, underscore), not a token",
+        )
+    interval = _number(entry, "incremental_interval_s", label, where)
+    _in_range(interval, f"{label} incremental_interval_s", False, None, where)
+    export_dir = _text(entry, "export_dir", label, where, optional=True)
+    return Host(
+        name=name,
+        role=role,
+        db_path=Path(os.environ.get("TROVE_DB") or db_path),
+        incremental_interval_s=interval,
+        integration=_text(entry, "integration", label, where),
+        token_env=token_env,
+        export_dir=None if export_dir is None else Path(export_dir),
+    )
+
+
+_SOURCE_KEYS = {
+    "name", "data_source_id", "coverage", "window_field", "archived_fields",
+    "archived_rollup", "status_field", "closed_status", "date_fields", "relations",
+    "export", "writeback",
+}
+# What [sources.writeback] takes: the date the sync fills on a closed page.
+_WRITEBACK_KEYS = {"completed_field"}
+# What an override of `pages`, the pages outside databases, takes: it has no data
+# source, roles or name of its own to set, only whether it is exported.
+_PAGES_KEYS = {"name", "export"}
+
+
+def _writeback(
+    entry: dict[str, Any], status_field: str | None, closed_status: tuple[str, ...],
+    label: str, where: str,
+) -> str | None:
+    """`completed_field` of [sources.writeback], or None when the table is absent:
+    the writeback is off. It fills the date on a page closed by its status, so the
+    source must say which status and which of its values close a page."""
+    if "writeback" not in entry:
+        return None
+    table = _table(entry["writeback"], f"{label} [sources.writeback]", where)
+    _reject_unknown(table, _WRITEBACK_KEYS, f"{label} [sources.writeback]", where)
+    if not status_field or not closed_status:
+        raise ConfigInvalid(
+            where, f"{label} [sources.writeback] needs status_field and closed_status: "
+            "the date is filled on a page its status closes"
+        )
+    return _text(table, "completed_field", f"{label} [sources.writeback]", where)
+
+
+_SOURCE_NAME = re.compile(r"[a-z0-9_]+")
+
+
+def _sources(raw: Any, where: str) -> tuple[Source, ...]:
+    """The [[sources]] entries; none is fine: every data source is discovered.
+
+    A relation may point at a collection no entry names, one the sync discovers:
+    the name is checked where it is used (`UnknownCollection`)."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ConfigInvalid(where, "sources must be written as [[sources]], one block per source")
+    sources = []
+    for index, entry in enumerate(raw, start=1):
+        entry = _table(entry, f"[[sources]] #{index}", where)
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            raise ConfigInvalid(where, f"[[sources]] #{index} has no name")
+        if not _SOURCE_NAME.fullmatch(name):
+            # The name is a file name in the export folder, and a key of the database.
+            raise ConfigInvalid(
+                where, f"[[sources]] #{index} name {name!r} must be made of [a-z0-9_] only"
+            )
+        label = f"source {name!r}"
+        export = entry.get("export", True)
+        if not isinstance(export, bool):
+            raise ConfigInvalid(where, f"{label} export must be true or false")
+        if name == PAGES:
+            for key in entry:
+                if key not in _PAGES_KEYS:
+                    raise ConfigInvalid(
+                        where, f"{label} has no key {key!r}: {PAGES!r} is the collection "
+                        "of pages outside databases, and its override takes export alone"
+                    )
+            sources.append(Source(name=PAGES, data_source_id=PAGES, export=export))
+            continue
+        _reject_unknown(entry, _SOURCE_KEYS, label, where)
+        if "archived_fields" not in entry:
+            raise ConfigInvalid(
+                where,
+                f"{label} has no archived_fields; write [] if it has no archive",
+            )
+        coverage = entry.get("coverage", "full")
+        if coverage not in ("full", "window"):
+            raise ConfigInvalid(where, f"{label} coverage must be 'full' or 'window'")
+        window_field = _text(entry, "window_field", label, where, optional=True)
+        if coverage == "window" and not window_field:
+            raise ConfigInvalid(where, f"{label} is windowed but has no window_field")
+        archived_rollup = _text(entry, "archived_rollup", label, where, optional=True)
+        status_field = _text(entry, "status_field", label, where, optional=True)
+        closed_status = _strings(entry, "closed_status", label, where)
+        writeback_field = _writeback(entry, status_field, closed_status, label, where)
+        sources.append(
+            Source(
+                name=name,
+                data_source_id=_text(entry, "data_source_id", label, where),
+                coverage=coverage,
+                window_field=_prop_id(window_field, "window_field", label, where),
+                archived_fields=tuple(
+                    _prop_id(p, "archived_fields", label, where)
+                    for p in _strings(entry, "archived_fields", label, where)
+                ),
+                archived_rollup=_prop_id(archived_rollup, "archived_rollup", label, where),
+                status_field=_prop_id(status_field, "status_field", label, where),
+                closed_status=closed_status,
+                date_fields=_by_prop_id(
+                    _strings_map(entry, "date_fields", label, where), "date_fields", label, where
+                ),
+                relations=_by_prop_id(
+                    _strings_map(entry, "relations", label, where), "relations", label, where
+                ),
+                export=export,
+                writeback_field=_prop_id(writeback_field, "completed_field", label, where),
+            )
+        )
+    names = [s.name for s in sources]
+    for name in names:
+        if names.count(name) > 1:
+            raise ConfigInvalid(where, f"two [[sources]] share the name {name!r}")
+    by_id: dict[str, str] = {}
+    for source in sources:
+        # One id has two spellings in Notion: with hyphens and without, in any case.
+        key = bare(source.data_source_id)
+        if key in by_id:
+            raise ConfigInvalid(
+                where,
+                f"sources {by_id[key]!r} and {source.name!r} "
+                f"share the data_source_id {source.data_source_id!r}",
+            )
+        by_id[key] = source.name
+    return tuple(sources)
