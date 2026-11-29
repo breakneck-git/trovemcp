@@ -473,3 +473,37 @@ def test_a_dry_run_with_an_anchor_shows_the_block_and_sends_nothing(
 
     assert answer["notion_request"]["body"]["parent"] == {"block_id": inner["id"]}, answer
     assert fake.comments() == []
+
+
+def _synced(fake: FakeNotion, synced_from: dict | None) -> dict:  # noqa: F811
+    """A body of P1: a line, then a synced block whose child reads "shared words".
+    A copy (`synced_from` set) lists the children of its original: blocks of
+    another page."""
+    sync = {**other("synced_block", {"synced_from": synced_from}), "has_children": True}
+    inner = block("paragraph", "shared words")
+    _body(fake, P1, [block("paragraph", "a line"), sync])
+    fake.put_children(sync["id"], [inner])
+    return inner
+
+
+def test_an_anchor_in_a_copy_of_a_synced_block_is_not_found(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _synced(fake, {"type": "block_id", "block_id": "00000000-0000-4000-b000-0000000005ac"})
+
+    added = _comment(daemon, "x", anchor="shared words")
+    listed = daemon.call(op="comments", page_id=P1, anchor="shared words")
+
+    assert added["code"] == "invalid_value" and "matches 0 blocks" in added["error"], added
+    assert listed["code"] == "invalid_value" and "matches 0 blocks" in listed["error"], listed
+    assert not [r for r in fake.requests if r[:2] == ("POST", "/v1/comments")]
+
+
+def test_an_anchor_in_an_original_synced_block_is_found(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    inner = _synced(fake, None)
+
+    answer = _comment(daemon, "x", anchor="shared words")
+
+    assert answer["ok"] is True and answer["block_id"] == inner["id"], answer

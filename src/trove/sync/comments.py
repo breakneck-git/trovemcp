@@ -12,7 +12,8 @@ caller's.
 
 The caller reads a body as markdown and never sees its blocks: a block is named
 by `anchor`, a fragment of its text, as markdown or as plain text, found in the
-page's tree read live (`body_read.tree`: not inside a sub-page or a database).
+page's tree read live (`body_read.tree`: not inside a sub-page or a database,
+nor inside a copy of a synced block, whose blocks are its original's page's).
 It names exactly one block or nothing is sent. Notion lists a block's comments
 only by that block, not by its page: a reply in a block's discussion takes its
 anchor too.
@@ -140,9 +141,13 @@ def _anchored(conn: sqlite3.Connection, client: NotionClient, page_id: str,
 
 
 def _blocks(tree: list[dict]) -> Iterator[dict]:
-    """Every block of the tree, each before its children."""
+    """Every block of the tree that is the page's own, each before its children.
+    A copy of a synced block (`synced_from` set) lists the children of its
+    original, blocks of another page: they are not looked in."""
     for b in tree:
         yield b
+        if b.get("type") == "synced_block" and (b.get("synced_block") or {}).get("synced_from"):
+            continue
         yield from _blocks(b.get("children") or [])
 
 
