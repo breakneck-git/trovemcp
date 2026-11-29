@@ -6,6 +6,9 @@ its socket; the server offers the tools by the same file. Notion is the fake on
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import pytest
 from fake_notion import FakeNotion
 from mcp import types
@@ -189,3 +192,41 @@ def test_a_comment_profile_is_offered_add_comment_and_no_other_write(levelled: D
     tools = _session(_config(levelled), body, TROVE_PROFILE="commenter")
 
     assert set(tools) == READ_TOOLS | {"add_comment"}
+
+
+# -- the tables checked when the daemon is imported ---------------------------------
+
+
+def _import_with(patch: str) -> subprocess.CompletedProcess[str]:
+    """Import the daemon's writes in a fresh interpreter after `patch` changed
+    the profile file's tables."""
+    code = f"import trove.profiles as p\n{patch}\nimport trove.sync.writes\n"
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False,
+                          timeout=60)
+
+
+def test_the_tables_as_they_are_import() -> None:
+    done = _import_with("")
+
+    assert done.returncode == 0, done.stderr
+
+
+def test_an_operation_without_a_level_stops_the_import() -> None:
+    done = _import_with("p.OP_LEVEL = {k: v for k, v in p.OP_LEVEL.items() if k != 'list_views'}")
+
+    assert done.returncode != 0
+    assert "operations and their levels differ: ['list_views']" in done.stderr
+
+
+def test_a_level_offered_revert_without_a_reverse_stops_the_import() -> None:
+    done = _import_with("p.REVERT_LEVELS = ('comment', 'write', 'delete', 'admin')")
+
+    assert done.returncode != 0
+    assert "the levels with a reverse and REVERT_LEVELS differ: ['comment']" in done.stderr
+
+
+def test_a_level_with_a_reverse_not_offered_revert_stops_the_import() -> None:
+    done = _import_with("p.REVERT_LEVELS = ('write', 'admin')")
+
+    assert done.returncode != 0
+    assert "differ: ['delete']" in done.stderr

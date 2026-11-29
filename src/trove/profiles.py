@@ -60,6 +60,9 @@ OP_LEVEL: Mapping[str, str] = MappingProxyType({
         "delete_view",
     )},
 })
+# The levels whose operations have a reverse: `revert` is offered at them. A
+# comment has none. The daemon checks it against its table of reverses.
+REVERT_LEVELS = ("write", "delete", "admin")
 ALL = "*"
 PAGE_PREFIX = "page:"
 

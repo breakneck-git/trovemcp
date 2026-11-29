@@ -39,7 +39,7 @@ from trove.notion import (
     Stopped,
     WriteUncertain,
 )
-from trove.profiles import Profile
+from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source
 from trove.sync import discover, passes, write
 from trove.sync.write_journal import (
@@ -154,11 +154,11 @@ class AdminWrites:
             return self._update_schema(journal, profile, op, request)
         if op == "update_database":
             body = _database_body(request)
-            db_id, database = self._database(journal, profile, request.get("collection"))
+            db_id, database = self._database(journal, profile, op, request.get("collection"))
             return self._write_database(journal, db_id, database, body, None,
                                         dry_run=bool(request.get("dry_run")))
         if op in ("trash_database", "restore_database"):
-            db_id, database = self._database(journal, profile, request.get("collection"))
+            db_id, database = self._database(journal, profile, op, request.get("collection"))
             return self._write_database(journal, db_id, database,
                                         {"in_trash": op == "trash_database"}, None,
                                         dry_run=bool(request.get("dry_run")))
@@ -167,7 +167,7 @@ class AdminWrites:
         if op == "create_view":
             return self._create_view(journal, profile, request)
         if op in ("update_view", "delete_view"):
-            view = self._view(journal, profile, request.get("view_id"))
+            view = self._view(journal, profile, op, request.get("view_id"))
             if op == "delete_view":
                 return self._delete_view(journal, view, dry_run=bool(request.get("dry_run")))
             return self._write_view(journal, view, _view_body(request), None,
@@ -178,7 +178,7 @@ class AdminWrites:
 
     def _update_schema(self, journal: Journal, profile: Profile, op: str,
                        request: dict) -> dict:
-        source = self._collection(journal, profile, request.get("collection"))
+        source = self._collection(journal, profile, op, request.get("collection"))
         changes = request.get("changes")
         if not isinstance(changes, list) or not changes or not all(
             isinstance(c, dict) for c in changes
@@ -274,7 +274,7 @@ class AdminWrites:
             raise Refused("invalid_value", f"write {row['id']} ({row['op']}) has no revert")
         dry = dry_run
         if reverse == "delete_view":
-            view = self._view(journal, profile, row["target_id"])
+            view = self._view(journal, profile, reverse, row["target_id"])
             journal.reverts = row["id"]
             return self._delete_view(journal, view, dry_run=dry)
         before = json.loads(row["before_json"] or "null")
@@ -282,21 +282,21 @@ class AdminWrites:
         if not isinstance(before, dict) or not isinstance(after, dict):
             raise Refused("invalid_value", f"write {row['id']} holds no state to put back")
         if reverse in ("trash_database", "restore_database"):
-            db_id, database = self._database(journal, profile, row["collection"])
+            db_id, database = self._database(journal, profile, reverse, row["collection"])
             journal.reverts = row["id"]
             return self._write_database(journal, db_id, database,
                                         {"in_trash": reverse == "trash_database"}, None,
                                         dry_run=dry)
         if reverse == "update_view":
-            view = self._view(journal, profile, row["target_id"])
+            view = self._view(journal, profile, reverse, row["target_id"])
             journal.reverts = row["id"]
             return self._write_view(journal, view, before, after, dry_run=dry)
         if reverse == "update_database":
-            db_id, database = self._database(journal, profile, row["collection"])
+            db_id, database = self._database(journal, profile, reverse, row["collection"])
             body = {key: _database_back(key, value) for key, value in before.items()}
             journal.reverts = row["id"]
             return self._write_database(journal, db_id, database, body, after, dry_run=dry)
-        source = self._collection(journal, profile, row["collection"])
+        source = self._collection(journal, profile, reverse, row["collection"])
         for change in after.get("changes") or []:
             if change["op"] == "add_property":
                 raise Refused(
@@ -380,10 +380,11 @@ class AdminWrites:
             journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
             raise
 
-    def _database(self, journal: Journal, profile: Profile, name: Any) -> tuple[str, dict]:
-        """The database that holds the collection, read now; admin on every
-        data source in it, for a write to the database is a write to all of them."""
-        source = self._collection(journal, profile, name)
+    def _database(self, journal: Journal, profile: Profile, op: str,
+                  name: Any) -> tuple[str, dict]:
+        """The database that holds the collection, read now; the level of `op` on
+        every data source in it, for a write to the database is a write to all of them."""
+        source = self._collection(journal, profile, op, name)
         journal.open("pending")
         db_id = self._database_id(source)
         journal.note(target_kind="database", target_id=db_id)
@@ -398,7 +399,7 @@ class AdminWrites:
                     f"database {db_id} holds data source {held.get('id')}, which Trove does "
                     "not sync: a write to the database is a write to it too",
                 )
-            allow(profile, "admin", other.name)
+            allow(profile, OP_LEVEL[op], other.name)
         return db_id, database
 
     def _database_id(self, source: Source) -> str:
@@ -463,13 +464,13 @@ class AdminWrites:
     def _list_views(self, journal: Journal, profile: Profile, request: dict) -> dict:
         """Every view of the collection, linked ones elsewhere too: a read,
         which the journal does not keep."""
-        source = self._collection(journal, profile, request.get("collection"))
+        source = self._collection(journal, profile, "list_views", request.get("collection"))
         ids = _read(self._client.list_views, source.data_source_id)
         views = [_view_shown(_read(self._client.get_view, view_id)) for view_id in ids]
         return {"ok": True, "collection": source.name, "views": views}
 
     def _create_view(self, journal: Journal, profile: Profile, request: dict) -> dict:
-        source = self._collection(journal, profile, request.get("collection"))
+        source = self._collection(journal, profile, "create_view", request.get("collection"))
         journal.note(target_kind="view", target_id=None)
         name, kind = request.get("name"), request.get("type")
         if not isinstance(name, str) or not name.strip():
@@ -506,8 +507,8 @@ class AdminWrites:
             journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
             raise
 
-    def _view(self, journal: Journal, profile: Profile, view_id: Any) -> dict:
-        """The view read now; admin on the collection it shows."""
+    def _view(self, journal: Journal, profile: Profile, op: str, view_id: Any) -> dict:
+        """The view read now; the level of `op` on the collection it shows."""
         if not isinstance(view_id, str) or not view_id:
             raise Refused("invalid_value", "view_id must be the id of a view")
         journal.note(target_kind="view", target_id=view_id)
@@ -527,7 +528,7 @@ class AdminWrites:
             )
         journal.note(collection=source.name)
         journal.update(collection=source.name)
-        allow(profile, "admin", source.name)
+        allow(profile, OP_LEVEL[op], source.name)
         return view
 
     def _write_view(self, journal: Journal, view: dict, body: dict, expect: dict | None,
@@ -590,8 +591,8 @@ class AdminWrites:
 
     # -- common -------------------------------------------------------------
 
-    def _collection(self, journal: Journal, profile: Profile, name: Any) -> Source:
-        """The synced collection a request names, its admin checked."""
+    def _collection(self, journal: Journal, profile: Profile, op: str, name: Any) -> Source:
+        """The synced collection a request names, the level of `op` on it checked."""
         if not isinstance(name, str) or not name:
             raise Refused("invalid_value", "collection must be the name of a collection")
         source = sources.named(self._conn, self._settings, name)
@@ -601,7 +602,7 @@ class AdminWrites:
             raise Refused("unsupported_type", sources.NO_SCHEMA)
         journal.note(collection=name, target_kind="data_source",
                      target_id=source.data_source_id)
-        allow(profile, "admin", name)
+        allow(profile, OP_LEVEL[op], name)
         return source
 
 

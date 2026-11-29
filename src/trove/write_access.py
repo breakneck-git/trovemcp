@@ -23,18 +23,16 @@ from pathlib import Path
 from typing import Any
 
 from trove.errors import ConfigInvalid, TroveError
-from trove.profiles import LEVELS, OP_LEVEL, ProfileStore
+from trove.profiles import LEVELS, OP_LEVEL, REVERT_LEVELS, ProfileStore
 from trove.settings import Settings
 from trove.write_values import Refused
 
 PROFILE_ENV = "TROVE_PROFILE"
 CALLER_ENV = "TROVE_CALLER"
 
-# The levels that offer `revert`: it takes the level of the reverse it carries
-# out, which the daemon checks. A comment has no revert.
-REVERT_LEVELS = ("write", "delete", "admin")
 # The tools each level of a profile offers: the operations of that level, by the
-# table the daemon decides by.
+# table the daemon decides by; `revert` at the levels that have a reverse. It
+# takes the level of the reverse it carries out, which the daemon checks.
 LEVEL_TOOLS: Mapping[str, tuple[str, ...]] = {
     level: (*(op for op, needs in OP_LEVEL.items() if needs == level),
             *(("revert",) if level in REVERT_LEVELS else ()))

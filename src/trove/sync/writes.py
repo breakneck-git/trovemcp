@@ -91,7 +91,7 @@ from trove.notion import (
     Stopped,
     WriteUncertain,
 )
-from trove.profiles import ALL, OP_LEVEL, Profile, ProfileStore
+from trove.profiles import ALL, OP_LEVEL, REVERT_LEVELS, Profile, ProfileStore
 from trove.settings import Settings, Source
 from trove.sync import (
     body_read,
@@ -158,8 +158,6 @@ OPS = (*KEYS, *READS)
 # The level of a profile each operation needs: the profile file's table, which
 # the MCP server offers its tools by. Every operation but `revert` has one.
 LEVEL: Mapping[str, str] = OP_LEVEL
-if set(LEVEL) != set(KEYS) - {"revert"}:
-    raise RuntimeError(f"operations and levels differ: {sorted((set(KEYS) - {'revert'}) ^ set(LEVEL))}")
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
 _KEEP = object()
 # What undoes each operation.
@@ -170,6 +168,23 @@ REVERSE: Mapping[str, str] = {
     "append_body": "replace_body", "replace_body": "replace_body",
     **writes_admin.REVERSE,
 }
+
+
+def _check_tables() -> None:
+    """The profile file's tables against the daemon's: an operation without a
+    level, or a level offered `revert` without a reverse, stops the import."""
+    ops = set(KEYS) - {"revert"}
+    if ops != set(LEVEL):
+        raise RuntimeError(f"operations and their levels differ: {sorted(ops ^ set(LEVEL))}")
+    reverted = {LEVEL[op] for op in REVERSE}
+    if reverted != set(REVERT_LEVELS):
+        raise RuntimeError(
+            "the levels with a reverse and REVERT_LEVELS differ: "
+            f"{sorted(reverted ^ set(REVERT_LEVELS))}"
+        )
+
+
+_check_tables()
 # An idempotency key is at most this long.
 KEY_MAX = 200
 # The look for a page a lost POST may have made starts this long before its row:
