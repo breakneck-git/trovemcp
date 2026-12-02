@@ -189,7 +189,7 @@ def _normal(block: Mapping[str, Any]) -> dict[str, Any]:
     kind = block.get("type", "")
     payload = block.get(kind) or {}
     children = [_normal(c) for c in block.get("children") or []]
-    if not _carried(block):
+    if not carried(block):
         return {"t": kind, "id": block.get("id"), "children": children}
     node: dict[str, Any] = {"t": kind, "color": payload.get("color") or "default",
                             "children": children}
@@ -207,7 +207,7 @@ def _normal(block: Mapping[str, Any]) -> dict[str, Any]:
     return node
 
 
-def _carried(block: Mapping[str, Any]) -> bool:
+def carried(block: Mapping[str, Any]) -> bool:
     """Whether markdown carries the block as itself, not as a placeholder."""
     kind = block.get("type", "")
     if kind not in SUBSET:
@@ -235,7 +235,7 @@ class _Out:
     def block(self, block: Mapping[str, Any]) -> list[str]:
         kind = block.get("type", "")
         payload = block.get(kind) or {}
-        if not _carried(block):
+        if not carried(block):
             self.lossless = False
             return [f"<!-- notion:{kind} {block.get('id')} -->"]
         if (payload.get("color") or "default") != "default":

@@ -11,7 +11,7 @@ import json
 
 import pytest
 from fake_notion import FakeNotion
-from test_body import block, other
+from test_body import block, other, text
 from test_write_daemon import (  # noqa: F401 - fixtures
     P1,
     P2,
@@ -507,3 +507,85 @@ def test_an_anchor_in_an_original_synced_block_is_found(
     answer = _comment(daemon, "x", anchor="shared words")
 
     assert answer["ok"] is True and answer["block_id"] == inner["id"], answer
+
+
+# -- what an anchor is matched against: what the caller can see of a block -----------
+
+
+def _table(fake: FakeNotion, *rows: tuple[str, str]) -> list[dict]:
+    """A body of one table, each row two cells; returns the rows."""
+    table = {**other("table", {"table_width": 2, "has_column_header": False,
+                               "has_row_header": False}), "has_children": True}
+    made = [other("table_row", {"cells": [[text(a)], [text(b)]]}) for a, b in rows]
+    _body(fake, P1, [block("paragraph", "before the table"), table])
+    fake.put_children(table["id"], made)
+    return made
+
+
+def test_an_anchor_finds_the_row_of_a_table_by_the_text_of_a_cell(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    rows = _table(fake, ("north", "cold"), ("south", "warm"))
+
+    answer = _comment(daemon, "x", anchor="warm")
+
+    assert answer["ok"] is True and answer["block_id"] == rows[1]["id"], answer
+    (made,) = fake.comments()
+    assert made["parent"] == {"type": "block_id", "block_id": rows[1]["id"]}
+
+
+def test_an_anchor_in_cells_of_two_rows_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _table(fake, ("north", "same words"), ("south", "same words"))
+
+    answer = _comment(daemon, "x", anchor="same words")
+
+    assert answer["code"] == "invalid_value" and "matches 2 blocks" in answer["error"], answer
+    assert fake.comments() == []
+
+
+@pytest.mark.parametrize("kind", ["image", "code"])
+def test_an_anchor_finds_a_block_by_its_caption(
+    daemon: Daemon, fake: FakeNotion, kind: str  # noqa: F811
+) -> None:
+    if kind == "image":
+        captioned = other("image", {"type": "external", "external": {"url": "https://example.com/a.png"},
+                                    "caption": [text("a map of the coast")]})
+    else:
+        captioned = block("code", "print(1)", language="python", caption=[text("a map of the coast")])
+    _body(fake, P1, [block("paragraph", "an opening"), captioned])
+
+    answer = _comment(daemon, "x", anchor="map of the coast")
+
+    assert answer["ok"] is True and answer["block_id"] == captioned["id"], answer
+
+
+@pytest.mark.parametrize(("kind", "fields", "anchor"), [
+    ("heading_2", {}, "## Weekly plan"),
+    ("bulleted_list_item", {}, "- Weekly plan"),
+    ("numbered_list_item", {}, "1. Weekly plan"),
+    ("to_do", {"checked": False}, "- [ ] Weekly plan"),
+    ("to_do", {"checked": True}, "- [x] Weekly"),
+    ("quote", {}, "> Weekly plan"),
+])
+def test_an_anchor_copied_from_read_body_with_its_markdown_prefix_is_found(
+    daemon: Daemon, fake: FakeNotion, kind: str, fields: dict, anchor: str  # noqa: F811
+) -> None:
+    target = block(kind, "Weekly plan", **fields)
+    _body(fake, P1, [block("paragraph", "Weekly plan review"), target])
+
+    answer = _comment(daemon, "x", anchor=anchor)
+
+    assert answer["ok"] is True and answer["block_id"] == target["id"], answer
+
+
+def test_a_prefix_is_not_taken_off_the_anchor(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """`## Weekly plan` names the heading, not a paragraph whose text is `Weekly plan`."""
+    _body(fake, P1, [block("paragraph", "Weekly plan")])
+
+    answer = _comment(daemon, "x", anchor="## Weekly plan")
+
+    assert answer["code"] == "invalid_value" and "matches 0 blocks" in answer["error"], answer

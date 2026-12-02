@@ -11,9 +11,13 @@ Notion lists on that page: the page it is on is Notion's word, not the
 caller's.
 
 The caller reads a body as markdown and never sees its blocks: a block is named
-by `anchor`, a fragment of its text, as markdown or as plain text, found in the
-page's tree read live (`body_read.tree`: not inside a sub-page or a database,
-nor inside a copy of a synced block, whose blocks are its original's page's).
+by `anchor`, a fragment of its text as the caller sees it: the line read_body
+gives the block, its marker (`## `, `- `, `> `...) with it, or any run of its
+text as markdown or as plain text, a caption and a cell of a table row too, which
+read_body leaves to a placeholder. The marker is matched, not taken off: `## A`
+names a heading, never a paragraph `A`. It is found in the page's tree read
+live (`body_read.tree`: not inside a sub-page or a database, nor inside a copy
+of a synced block, whose blocks are its original's page's).
 It names exactly one block or nothing is sent. Notion lists a block's comments
 only by that block, not by its page: a reply in a block's discussion takes its
 anchor too.
@@ -152,14 +156,24 @@ def _blocks(tree: list[dict]) -> Iterator[dict]:
 
 
 def _texts(block: dict) -> tuple[str, ...]:
-    """The block's own text as markdown and as plain text; none when it has none."""
-    rich = (block.get(block.get("type") or "") or {}).get("rich_text")
-    if not isinstance(rich, list) or not rich:
-        return ()
-    plain = "".join(r.get("plain_text") or (r.get("text") or {}).get("content") or ""
-                    for r in rich)
-    rendered = body.render([{"type": "paragraph", "paragraph": {"rich_text": rich}}])
-    return rendered.markdown.rstrip("\n"), plain
+    """What the caller can see of the block's own text: each of its runs (`rich_text`,
+    a `caption`, the `cells` of a table row) as markdown and as plain text, and,
+    where read_body carries the block as itself, its lines there with their marker
+    (`## `, `- `, `1. `, `- [ ] `, `> `); none when it has no text."""
+    kind = block.get("type") or ""
+    payload = block.get(kind) or {}
+    out: list[str] = []
+    for rich in (payload.get("rich_text"), payload.get("caption"), *(payload.get("cells") or ())):
+        if not isinstance(rich, list) or not rich:
+            continue
+        out.append(body.render([{"type": "paragraph", "paragraph": {"rich_text": rich}}])
+                   .markdown.rstrip("\n"))
+        out.append("".join(r.get("plain_text") or (r.get("text") or {}).get("content") or ""
+                           for r in rich))
+    if out and body.carried(block):
+        own = {**block, "children": [], "has_children": False}
+        out.append(body.render([own]).markdown.rstrip("\n"))
+    return tuple(out)
 
 
 def _listed(client: NotionClient, page_id: str) -> Iterator[dict]:
