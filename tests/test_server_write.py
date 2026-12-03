@@ -995,6 +995,50 @@ def test_roots_refused_by_the_client_only_read(daemon: Daemon) -> None:
     assert access == {"profile": None, "chosen_by": "roots_unavailable", "roots": None}
 
 
+def test_a_profile_file_broken_after_the_start_lets_no_root_decide(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The roots of the file as it was may be the ones its edit took away: with
+    the file broken a session by roots writes nothing, before the socket."""
+    dirs = _rooted(daemon, editor="proj")
+    version = daemon.version(P1)
+
+    async def body(s: Session) -> tuple[set[str], str, dict[str, Any], set[str]]:
+        before = set(await s.tools())
+        daemon.profiles_path.write_text("[profiles.editor\n")
+        refused = _refusal(await s.call(
+            "update_page", page_id=P1, expected_version=version, properties={"Done": True}))
+        return before, refused, await _status(s), set(await s.tools())
+
+    before, refused, access, after = _session(
+        _config(daemon), body, roots=Roots(_uri(dirs["editor"])))
+
+    assert "update_page" in before
+    assert refused.startswith("forbidden: ") and "profile file" in refused, refused
+    assert access["profile"] is None and access["chosen_by"] == "config_invalid"
+    assert after == READ_TOOLS
+    assert fake.patches() == [] and daemon.writes() == []
+
+
+def test_a_directory_two_profiles_name_leaves_a_session_by_roots_reading(
+    daemon: Daemon,
+) -> None:
+    proj = daemon.root / "proj"
+    proj.mkdir()
+    daemon.profiles_path.write_text(
+        PROFILES.replace("[profiles.editor]\n", f"[profiles.editor]\nroots = [\"{proj}\"]\n")
+        .replace("[profiles.bystander]\n", f"[profiles.bystander]\nroots = [\"{proj}/\"]\n"))
+
+    async def body(s: Session) -> tuple[set[str], dict[str, Any]]:
+        return set(await s.tools()), await _status(s)
+
+    tools, access = _session(_config(daemon), body, roots=Roots(_uri(proj)))
+
+    assert tools == READ_TOOLS
+    assert access["chosen_by"] == "conflict" and access["conflict"] == ["bystander", "editor"]
+    assert "names as" in access["detail"]
+
+
 def test_a_write_waits_for_late_roots_no_longer_than_its_bound(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:

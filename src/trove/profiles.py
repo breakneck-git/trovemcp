@@ -12,8 +12,9 @@ roots   = ["/path/to/project", "~/project-clone"]
 `comment` comments on pages and changes nothing; `write` changes pages and
 comments too; `delete` moves pages to the trash and back, and nothing else;
 `admin` holds every level. `roots` are the directories whose sessions write by
-the profile when the launcher names none (`write_access.choose`); one directory
-belongs to one profile. Which levels include which is `INCLUDED_BY`; the
+the profile when the launcher names none (`write_access.choose`); the file
+checks only how they are written. One directory belongs to one profile: named
+in two, it gives no session a profile by its roots (`twice_named`). Which levels include which is `INCLUDED_BY`; the
 level each operation needs is `OP_LEVEL`, read by the daemon to decide and by
 the MCP server to offer its tools.
 
@@ -110,8 +111,6 @@ def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile
     if not isinstance(table, dict):
         raise ConfigInvalid(where, "profiles must be written as [profiles.<name>]")
     profiles: dict[str, Profile] = {}
-    # Each root's directory, and the profile that names it and how.
-    owners: dict[Path, tuple[str, str]] = {}
     for name, entry in table.items():
         label = f"[profiles.{name}]"
         if not isinstance(entry, dict):
@@ -124,15 +123,6 @@ def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile
         levels = {level: _scopes(entry.get(level, []), label, level, known, where)
                   for level in LEVELS}
         roots = _roots(entry.get(ROOTS, []), label, where)
-        for root in roots:
-            key = directory(root)
-            if key in owners:
-                owner, spelt = owners[key]
-                raise ConfigInvalid(
-                    where, f"{label} roots names {root!r}, the directory [profiles.{owner}] "
-                    f"names as {spelt!r}: a directory belongs to one profile",
-                )
-            owners[key] = (name, root)
         profiles[name] = Profile(name=name, **levels, roots=roots)
     return MappingProxyType(profiles)
 
@@ -160,9 +150,11 @@ def _scopes(
 
 def directory(path: str) -> Path:
     """The one spelling of a directory: `~` expanded, symlinks, `..` and a
-    trailing `/` resolved, and on a file system blind to case each existing name
-    spelt as the directory spells it. Roots are compared by it, in this file and
-    against a session's."""
+    trailing `/` resolved, and each existing name spelt as its directory lists
+    it — on a file system blind to case or to Unicode normalization another
+    spelling names the same entry. It reads the file system as whoever calls it,
+    under their home: only the MCP server calls it (`twice_named`, and
+    `write_access.choose`), never the parse the daemon shares."""
     real = Path(os.path.realpath(os.path.expanduser(path)))
     spelt = Path(real.anchor)
     for name in real.parts[1:]:
@@ -173,12 +165,26 @@ def directory(path: str) -> Path:
             try:
                 names = os.listdir(spelt)
                 if name not in names:
-                    name = next((n for n in names if n.casefold() == name.casefold()
-                                 and os.path.samefile(spelt / n, here)), name)
+                    name = next((n for n in names if os.path.samefile(spelt / n, here)), name)
             except OSError:
                 pass
         spelt = spelt / name
     return spelt
+
+
+def twice_named(profiles: Mapping[str, Profile]) -> tuple[tuple[str, str], tuple[str, str]] | None:
+    """The first directory in the file's order that two profiles name, as
+    (profile, root as written) of the earlier and of the later; None when no
+    directory is named twice."""
+    owners: dict[Path, tuple[str, str]] = {}
+    for profile in profiles.values():
+        for root in profile.roots:
+            key = directory(root)
+            owner = owners.get(key)
+            if owner is not None and owner[0] != profile.name:
+                return owner, (profile.name, root)
+            owners.setdefault(key, (profile.name, root))
+    return None
 
 
 def _roots(value: Any, label: str, where: str) -> tuple[str, ...]:

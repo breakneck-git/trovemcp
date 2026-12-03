@@ -49,11 +49,17 @@ def test_a_relative_root_is_refused() -> None:
         _profiles('[profiles.alpha]\nroots = ["work/alpha"]\n')
 
 
-def test_one_root_in_two_profiles_is_refused() -> None:
-    with pytest.raises(ConfigInvalid, match=r"\[profiles.beta\] roots names '/work/x', "
-                                            r"the directory \[profiles.alpha\] names as "
-                                            r"'/work/x'"):
-        _profiles(_two("/work/x", "/work/x"))
+def test_one_root_in_two_profiles_is_read_only_not_refused(tmp_path: Path) -> None:
+    """The file is checked by its syntax alone, the same for the daemon and the
+    server; a directory under two profiles is the server's to find."""
+    (real,) = _dirs(tmp_path, "x")
+
+    choice = choose(_profiles(_two(real, real)), [str(real)], None)
+
+    assert (choice.profile, choice.reason, choice.conflict) == (
+        None, "conflict", ("alpha", "beta"))
+    assert choice.detail == (f"[profiles.beta] roots names {str(real)!r}, the directory "
+                             f"[profiles.alpha] names as {str(real)!r}")
 
 
 def _case_blind(path: Path) -> bool:
@@ -63,10 +69,10 @@ def _case_blind(path: Path) -> bool:
 @pytest.mark.parametrize("spelling", [
     "{home}/Proj", "{real}/", "{real}/sub/..", "{link}", "{upper}",
 ])
-def test_one_directory_spelt_two_ways_in_two_profiles_is_refused(
+def test_one_directory_spelt_two_ways_in_two_profiles_is_a_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str,
 ) -> None:
-    (real,) = _dirs(tmp_path, "Proj")
+    (real, elsewhere) = _dirs(tmp_path, "Proj", "elsewhere")
     (real / "sub").mkdir()
     (tmp_path / "link").symlink_to(real)
     if spelling == "{upper}" and not _case_blind(real):
@@ -75,8 +81,43 @@ def test_one_directory_spelt_two_ways_in_two_profiles_is_refused(
     other = spelling.format(home="~", real=real, link=tmp_path / "link",
                             upper=tmp_path / "PROJ")
 
-    with pytest.raises(ConfigInvalid, match="the directory .* names as"):
-        _profiles(_two(real, other))
+    # Any session: the file names one directory twice, so no root decides.
+    choice = choose(_profiles(_two(real, other)), [str(elsewhere)], None)
+
+    assert (choice.profile, choice.reason) == (None, "conflict")
+    assert "names as" in (choice.detail or "")
+
+
+def test_a_file_valid_under_one_home_is_valid_under_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (code,) = _dirs(tmp_path, "server-home/code")
+    text = _two("~/code", code)
+
+    monkeypatch.setenv("HOME", str(tmp_path / "daemon-home"))
+    as_daemon = _profiles(text)
+    monkeypatch.setenv("HOME", str(tmp_path / "server-home"))
+    as_server = choose(_profiles(text), [str(code)], None)
+
+    assert set(as_daemon) == {"alpha", "beta"}
+    assert (as_server.profile, as_server.reason) == (None, "conflict")
+
+
+def test_the_launchers_profile_is_not_held_up_by_a_twice_named_directory(
+    tmp_path: Path,
+) -> None:
+    (real,) = _dirs(tmp_path, "x")
+
+    choice = choose(_profiles(_two(real, real)), [str(real)], "beta")
+
+    assert (choice.profile, choice.reason) == ("beta", "env")
+
+
+def test_without_a_usable_file_no_root_decides(tmp_path: Path) -> None:
+    (real,) = _dirs(tmp_path, "x")
+
+    assert choose(None, [str(real)], None).reason == "config_invalid"
+    assert choose(None, [str(real)], "beta").profile == "beta"
 
 
 # -- the choice -------------------------------------------------------------

@@ -36,6 +36,7 @@ from trove.profiles import (
     Profile,
     ProfileStore,
     directory,
+    twice_named,
 )
 from trove.settings import Settings
 from trove.write_values import Refused
@@ -62,20 +63,23 @@ ANSWER_TIMEOUT_S = 120.0
 MAX_ANSWER = 16 << 20
 
 
-Reason = Literal["env", "root", "conflict", "no_match", "roots_unavailable"]
+Reason = Literal["env", "root", "conflict", "no_match", "roots_unavailable", "config_invalid"]
 
 
 @dataclass(frozen=True)
 class Choice:
     """The profile a session writes by and why: `env` (the launcher named it),
     `root` (a root of the session lies under the profile's roots), or no profile
-    for `conflict` (roots under two profiles), `no_match` or `roots_unavailable`.
-    `root` is the session's directory the caller is told by."""
+    for `conflict` (roots under two profiles, or one directory two profiles
+    name: `detail` says which), `no_match`, `roots_unavailable` or
+    `config_invalid` (the profile file cannot be used now). `root` is the
+    session's directory the caller is told by."""
 
     profile: str | None
     reason: Reason
     root: str | None = None
     conflict: tuple[str, ...] = ()
+    detail: str | None = None
 
     def caller(self, name: str | None) -> str | None:
         """The caller the journal records: the launcher's name as it is — whoever
@@ -89,10 +93,13 @@ class Choice:
 
 
 def choose(
-    profiles: Mapping[str, Profile], roots: Sequence[str] | None, env_profile: str | None
+    profiles: Mapping[str, Profile] | None, roots: Sequence[str] | None, env_profile: str | None
 ) -> Choice:
     """The profile of a session whose client named `roots` (None: they did not
-    come). The launcher's profile wins. Otherwise each root takes the profile
+    come), by the profile file's `profiles` (None: it cannot be used now). The
+    launcher's profile wins: the daemon decides on it. Otherwise no profile when
+    the file cannot be used, or names one directory in two profiles. Each root
+    takes the profile
     with the longest of its roots the root lies in, each spelt one way
     (`profiles.directory`) and compared part by part; a root under none is left out. Roots under two profiles, or none
     under any, give no profile: the session only reads."""
@@ -101,6 +108,14 @@ def choose(
         return Choice(env_profile, "env", first)
     if roots is None:
         return Choice(None, "roots_unavailable")
+    if profiles is None:
+        return Choice(None, "config_invalid")
+    twice = twice_named(profiles)
+    if twice is not None:
+        (first, first_root), (later, later_root) = twice
+        return Choice(None, "conflict", conflict=tuple(sorted({first, later})), detail=(
+            f"[profiles.{later}] roots names {later_root!r}, the directory "
+            f"[profiles.{first}] names as {first_root!r}"))
     prefixes = [(directory(r), p.name) for p in profiles.values() for r in p.roots]
     matched: list[tuple[str, str]] = []
     for root in roots:
@@ -152,9 +167,6 @@ class Access:
         self._socket = socket_path
         # None until the client names them (or cannot).
         self._roots: list[str] | None = None
-        # The profiles of the file as last read whole: a file broken now decides
-        # by them, and the daemon refuses the write with `config_invalid`.
-        self._profiles: Mapping[str, Profile] = {}
         self._last: frozenset[str] = frozenset()
 
     @classmethod
@@ -193,12 +205,11 @@ class Access:
         self._roots = roots
 
     def choice(self) -> Choice:
-        """The session's profile as the file is now."""
-        if self._store is not None:
-            loaded = self._store.load()
-            if loaded.profiles is not None:
-                self._profiles = loaded.profiles
-        return choose(self._profiles, self._roots, self._env_profile)
+        """The session's profile as the file is now: a file that cannot be used
+        lets no root decide, for the roots it named may be the ones its edit took
+        away; the launcher's profile stands, and the daemon refuses its writes."""
+        profiles = self._store.load().profiles if self._store is not None else {}
+        return choose(profiles, self._roots, self._env_profile)
 
     def state(self) -> dict[str, Any]:
         """What `status` says of the session's profile."""
@@ -208,6 +219,8 @@ class Access:
             state["root"] = choice.root
         if choice.conflict:
             state["conflict"] = list(choice.conflict)
+        if choice.detail is not None:
+            state["detail"] = choice.detail
         state["roots"] = self._roots
         return state
 
@@ -261,9 +274,15 @@ def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
     if choice.reason == "roots_unavailable":
         return ("this session has no profile: its client named no roots in time, "
                 f"and the launcher named no {PROFILE_ENV}; it only reads")
+    if choice.reason == "conflict" and choice.detail is not None:
+        return (f"this session has no profile: the profile file names one directory "
+                f"twice ({choice.detail}); it only reads")
     if choice.reason == "conflict":
         return (f"this session has no profile: its roots {roots} lie under the roots of "
                 f"profiles {', '.join(choice.conflict)}; it only reads")
+    if choice.reason == "config_invalid":
+        return ("this session has no profile: the profile file cannot be used now, so "
+                "no root decides one; it only reads")
     if choice.reason == "no_match":
         return (f"this session has no profile: none of its roots {roots} lies under a "
                 f"profile's roots, and the launcher named no {PROFILE_ENV}; it only reads")
