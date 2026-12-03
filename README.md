@@ -360,6 +360,8 @@ who is on the other end of the connection: any process that can connect may
 name any profile in the profiles file. So the security boundary is the
 permissions of the socket and of its directory — give the group, and the
 directory, only to the accounts that may write with every profile there.
+`roots` choose a profile and check no identity: any client that is started in
+such a directory, or names it, may write by the profile that has it.
 
 Every write tool takes `dry_run`: it checks everything and returns the request
 it would send, without sending it. The check is the daemon's, so a dry run needs
