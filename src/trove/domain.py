@@ -27,21 +27,28 @@ class Calendar:
 class Reading(list):
     """A relation's value as a condition reads it: the ids and the titles of the pages,
     flat. `stored` is the list as the database holds it, which a list operand is
-    compared with: `{"Author": [id]}` means that very list of ids."""
+    compared with: `{"Author": [id]}` means that very list of ids. `texts` are the
+    titles among them, which `contains` reads by a part; an id only whole."""
 
-    def __init__(self, read: list[Any], stored: Any) -> None:
-        super().__init__(read)
+    def __init__(self, ids: list[str], titles: list[str], stored: Any) -> None:
+        super().__init__([*ids, *titles])
         self.stored = stored
+        self.texts = titles
 
 
 class Reached(list):
     """The values a path reached from one item. `lost` says that a link on the way led to
     a page the database does not hold: a reference that leads nowhere, which is not "no
-    value" (the same distinction `unresolved` makes for a lone relation)."""
+    value" (the same distinction `unresolved` makes for a lone relation). `texts` are
+    the values `contains` reads by a part: titles, and a field holding one text."""
 
-    def __init__(self, values: list[Any] | None = None, lost: bool = False) -> None:
+    def __init__(
+        self, values: list[Any] | None = None, lost: bool = False,
+        texts: list[str] | None = None,
+    ) -> None:
         super().__init__(values or [])
         self.lost = lost
+        self.texts = texts or []
 
 
 # How many of the ids outside the window an answer lists; the rest are counted. A

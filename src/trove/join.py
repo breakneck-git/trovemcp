@@ -5,12 +5,15 @@ join is made here, in memory, over the collections the sync already holds, and t
 schema stays as the sync wrote it.
 
 - `{"Author": "Ada Corran"}` on a relation compares with the title of the related
-  page as well as with its id, with every operator `query` has.
+  page as well as with its id, with every operator `query` has; `contains` takes a
+  part of the title, or the whole id.
 - `Manuscript.Author` on a review is the author of the reviewed manuscript,
   `Manuscript.Author.Imprint` that author's imprint: field names joined by dots, every
   name but the last a relation. A path reaches a set of values (a manuscript has
   several authors), so it is read like a field
-  that holds a list. A real field of that name beats a path.
+  that holds a list, except that `contains` reads each value reached as it reads the
+  end field itself: a part of a title or of one text, a whole element of a list. A real
+  field of that name beats a path.
 
 A path works in `where` and in `group_by`; a date at the end of one can be cut by a
 `bucket` there, and is not selectable in `where`.
@@ -176,7 +179,7 @@ def narrow(
         for each in names:
             target = spec.relations[each]
             ids = _ids(item.get(each))
-            copy[each] = Reading([*ids, *index.titles_of(target, ids)], item.get(each))
+            copy[each] = Reading(ids, index.titles_of(target, ids), item.get(each))
         for text, path in paths.items():
             copy[text] = _as_condition_reads(*index.reach(path, item))
         copies.append(copy)
@@ -239,9 +242,10 @@ class _Index:
         known = self.titles(target)
         return list(dict.fromkeys(known[each] for each in ids if each in known))
 
-    def reach(self, path: Path, item: dict[str, Any]) -> tuple[list[Any], list[str]]:
-        """What the path reaches from `item`, each value once in the order met, and the
-        ids of the pages on the way the database does not hold (lost links)."""
+    def reach(self, path: Path, item: dict[str, Any]) -> tuple[list[Any], list[str], list[str]]:
+        """What the path reaches from `item`, each value once in the order met, the ids of
+        the pages on the way the database does not hold (lost links), and the values that
+        are texts of their own rather than elements of a list."""
         trail = self._trails.setdefault(path, [{} for _ in path.steps])
         pages = [item]
         lost: dict[str, None] = {}
@@ -257,24 +261,33 @@ class _Index:
             pages = list(reached.values())
             trail[depth].update(reached)
         values: list[Any] = []
+        texts: dict[str, None] = {}
         for page in pages:
-            for value in self._values(path, page, lost):
+            found, whole = self._values(path, page, lost)
+            for value in found:
                 if value not in values:
                     values.append(value)
-        return values, list(lost)
+            texts.update((each, None) for each in whole)
+        return values, list(lost), list(texts)
 
-    def _values(self, path: Path, page: dict[str, Any], lost: dict[str, None]) -> list[Any]:
+    def _values(
+        self, path: Path, page: dict[str, Any], lost: dict[str, None]
+    ) -> tuple[list[Any], list[str]]:
+        """The values of the end field on `page`, and those of them that are texts."""
         spec = self._answer.collection(path.collection)
         if path.last in spec.relations:
             target = spec.relations[path.last]
             ids = _ids(page.get(path.last))
             held = self.pages(target)
             lost.update((each, None) for each in ids if each not in held)
-            return self.titles_of(target, ids)
+            titles = self.titles_of(target, ids)
+            return titles, titles
         if path.last in spec.date_fields:
             stored = date_of(page, path.last, spec)
-            return [] if stored is None else [stored]
-        return [value for value in _flat(page.get(path.last)) if value not in ("", None)]
+            return ([] if stored is None else [stored]), []
+        held = page.get(path.last)
+        values = [value for value in _flat(held) if value not in ("", None)]
+        return values, [held] if isinstance(held, str) and held else []
 
     def notes(self) -> Notes:
         """What the pages reached beyond the first step say of the answer: for each step
@@ -320,13 +333,13 @@ class _Index:
             self.read.append(name)
 
 
-def _as_condition_reads(values: list[Any], lost: list[str]) -> Reached:
+def _as_condition_reads(values: list[Any], lost: list[str], texts: list[str]) -> Reached:
     """A path's value in `where`: a lost link stays as the id it held, so the item is not
     empty and is nothing it names — as a lone relation whose page is missing reads."""
-    return Reached([*values, *lost], lost=bool(lost))
+    return Reached([*values, *lost], lost=bool(lost), texts=texts)
 
 
-def _as_group(values: list[Any], lost: list[str]) -> Reached:
+def _as_group(values: list[Any], lost: list[str], texts: list[str]) -> Reached:
     """A path's value in `group_by`: what it reached; a lost link is `unresolved`."""
     return Reached(values, lost=bool(lost))
 

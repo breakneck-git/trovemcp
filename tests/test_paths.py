@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from db_fixtures import SyncDb, page_id, with_member_branches
+from db_fixtures import SyncDb, build_for_readers, page_id, settings_for, with_member_branches
 
 from trove.catalog import Catalog
 from trove.config import Scenarios
@@ -101,6 +101,98 @@ def test_a_name_filter_is_as_old_as_the_collection_it_read(tools: Tools, sync_db
     sync_db.succeed("members", EARLIER)
 
     assert tools.query("loans", where={"Member": "Greta"})["freshness"]["success_at"] == EARLIER
+
+
+# --- contains: part of a title, or a whole id --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "collection, where, count",
+    [
+        ("loans", {"Member": {"contains": "Gre"}}, 2),
+        ("loans", {"Member": {"contains": "RET"}}, 2),
+        ("loans", {"Member": {"contains": "Amo"}}, 0),
+        ("loans", {"Member": {"contains": page_id(1)[:-1]}}, 0),
+        ("loans", {"Member": {"contains": page_id(1)[-4:]}}, 0),
+        # A part of a title is not the title: only `contains` reads parts.
+        ("loans", {"Member": "Gre"}, 0),
+        ("loans", {"Member": {"eq": "Gre"}}, 0),
+        ("loans", {"Member": {"in": ["Gre"]}}, 0),
+        # `not` is the opposite of `eq`, so it passes beside `contains`.
+        ("loans", {"Member": {"contains": "Gre", "not": "Gre"}}, 2),
+        ("loans", {"Member": {"contains": "Gre", "not_in": ["Gre"]}}, 2),
+        ("checkins", {"Loan.Member": {"contains": "gre"}}, 1),
+        ("checkins", {"Loan.Member.Branch": {"contains": "il"}}, 1),
+        ("checkins", {"Loan.Name": {"contains": "ril"}}, 1),
+        ("checkins", {"Loan.Status": {"contains": "pe"}}, 1),
+        ("checkins", {"Loan.Member": {"contains": page_id(1)[:-1]}}, 0),
+        ("checkins", {"Loan.Member": {"contains": page_id(1)}}, 0),
+    ],
+)
+def test_contains_through_a_relation_reads_a_part_of_a_title(
+    tools: Tools, collection: str, where: dict[str, Any], count: int
+) -> None:
+    assert _count(tools, collection, where) == count
+
+
+def test_a_related_page_with_no_title_is_found_by_its_whole_id_alone(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("members", 3)
+    sync_db.put("loans", 14, Name="Ladder", Member=[page_id(3)])
+    sync_db.put("loans", 15, Name="Hose", Member=[page_id(99)])
+
+    for held in (page_id(3), page_id(99)):
+        assert _count(tools, "loans", {"Member": {"contains": held}}) == 1
+        assert _count(tools, "loans", {"Member": {"contains": held[-4:]}}) == 0
+
+
+@pytest.fixture
+def readers(tmp_path) -> Iterator[Tools]:
+    sync = build_for_readers(tmp_path / "trove.db")
+    cat = Catalog(settings_for(sync.path), now=lambda: NOW_DT)
+    yield Tools(cat, Scenarios())
+    cat.close()
+    sync.close()
+
+
+@pytest.mark.parametrize(
+    "where, count",
+    [
+        ({"Loan.Stage": {"contains": "ou"}}, 1),
+        ({"Loan.Tags": {"contains": "power"}}, 1),
+        ({"Loan.Tags": {"contains": "pow"}}, 0),
+    ],
+)
+def test_contains_through_a_path_reads_the_end_field_as_it_reads_it_directly(
+    readers: Tools, where: dict[str, Any], count: int
+) -> None:
+    assert _count(readers, "checkins", where) == count
+
+
+@pytest.mark.parametrize(
+    "collection, field",
+    [
+        ("loans", "Name"),
+        ("loans", "Member"),
+        ("checkins", "Loan.Member"),
+        ("loans", "Due"),
+    ],
+)
+def test_contains_of_empty_text_is_refused_with_exists_to_use(
+    tools: Tools, collection: str, field: str
+) -> None:
+    with pytest.raises(BadCondition, match='"exists": true'):
+        tools.query(collection, where={field: {"contains": ""}})
+    with pytest.raises(BadCondition, match='"exists": true'):
+        tools.query(collection, where={"any_of": [{field: {"contains": ""}}]})
+
+
+def test_the_hint_for_an_empty_lone_value_on_a_list_is_a_condition_that_runs(
+    readers: Tools
+) -> None:
+    with pytest.raises(BadCondition, match='"exists": false'):
+        readers.query("loans", where={"Tags": ""})
 
 
 # --- a path through relations ------------------------------------------------------

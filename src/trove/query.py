@@ -136,6 +136,12 @@ def _validate(
                 _in(field, None, operand)
             elif operator == "not_in":
                 _not_in(field, None, operand)
+            elif operator == "contains" and operand == "":
+                raise BadCondition(
+                    field,
+                    'contains "" says nothing to look for; use {"exists": true} to ask '
+                    "whether there is a value",
+                )
             if on_date and _cannot_select_by_date(operator, operand):
                 _refuse_on_date(field, f"{operator!r}")
 
@@ -183,13 +189,14 @@ def _refuse_lone_on_list(
             continue
         if _lists_in(items, field):
             hint = (
-                '{"exists": false}' if lone is None else f'{{"contains": {json.dumps(lone)}}}'
+                '{"exists": false}' if lone in (None, "")
+                else f'{{"contains": {json.dumps(lone)}}}'
             )
             raise BadCondition(
                 field,
                 f"{field} holds a list, which no lone value equals, so this would match "
                 f"nothing. Use {hint} to ask whether it "
-                f"{'is empty' if lone is None else 'includes it'}",
+                f"{'is empty' if lone in (None, '') else 'includes it'}",
             )
 
 
@@ -336,11 +343,17 @@ def _unreadable_bound(operator: str, operand: str, calendar: Calendar | None) ->
 
 
 def _contains(field: str, value: Any, operand: Any) -> bool:
-    """Substring for text, membership for a list — including a nested one."""
+    """Substring for text, membership for a list — including a nested one. A list read
+    through a relation (join.py) also names the texts a part of which is enough."""
     if isinstance(value, str) and isinstance(operand, str):
         return operand.casefold() in value.casefold()
     if isinstance(value, list):
-        return operand in _leaves(value)
+        if operand in _leaves(value):
+            return True
+        texts = getattr(value, "texts", ())
+        return isinstance(operand, str) and any(
+            operand.casefold() in text.casefold() for text in texts
+        )
     return False
 
 
@@ -366,10 +379,11 @@ def _exists(field: str, value: Any, operand: Any) -> bool:
 
 
 def _not(field: str, value: Any, operand: Any) -> bool:
-    """The opposite of `eq` — and for a list, of `contains`: "tags do not include x".
+    """The opposite of `eq`: for a list, "no element is this value". It is not the
+    opposite of `contains`, which on a relation or a path also takes a part of a title.
 
-    Without that a list would always differ from a lone value, and the filter would
-    keep every item. An item with no value differs from anything.
+    Without the list rule a list would always differ from a lone value, and the filter
+    would keep every item. An item with no value differs from anything.
     """
     if isinstance(value, list) and not isinstance(operand, list):
         return operand not in _leaves(value)
