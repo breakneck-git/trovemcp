@@ -314,8 +314,11 @@ against the schema, writes to Notion, puts the fresh page into the database at
 once and journals the call. An edit of the profile file takes effect without a
 restart, and the server tells the client its tools changed. A refusal starts
 with its code: `forbidden`, `version_conflict`, `invalid_value`,
-`unknown_option`, `sync_down`, `config_invalid`, …; `outcome_unknown` says
-Notion's answer was lost and the write may have landed.
+`unknown_option`, `sync_down`, `config_invalid`, `busy`, …; `outcome_unknown` says
+Notion's answer was lost and the write may have landed. Writes go one at a time
+and reads beside them: a write kept waiting a minute for the one under way is
+refused `busy`, with nothing written; `sync_down` is only a daemon that cannot
+be reached.
 
 **Who may write is who may open the socket.** The daemon makes the socket
 `0660`: its owner and group can connect, and so can anyone the socket's

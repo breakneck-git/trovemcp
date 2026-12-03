@@ -35,7 +35,7 @@ from trove.notion import NotionClient, Stopped
 from trove.profiles import ProfileStore
 from trove.settings import Host, Settings, Source, SyncSettings, WriteSettings
 from trove.sync import discover, passes, relations, write
-from trove.sync.write_socket import WriteServer
+from trove.sync.write_socket import CALL_THREAD, WriteServer
 from trove.sync.writes import WriteService
 
 DS_MAIN = "00000000-0000-4000-8000-0000000000e1"
@@ -201,7 +201,7 @@ class Daemon:
     connection and one client for both, as `trove-sync` has them."""
 
     def __init__(self, root: Path, fake: FakeNotion, *, sleep=lambda s: None,
-                 rps: float = 1000) -> None:
+                 rps: float = 1000, **service: Any) -> None:
         self.fake = fake
         self.root = root
         self.socket_path = root / "w.sock"
@@ -220,7 +220,7 @@ class Daemon:
         for source in self.settings.sources:
             passes.full_pass(self.conn, self.client, self.settings, source, NOW)
         store = ProfileStore(self.profiles_path, lambda: sources.names(self.conn, self.settings))
-        self.service = WriteService(self.conn, self.client, self.settings, store)
+        self.service = WriteService(self.conn, self.client, self.settings, store, **service)
         self.server = WriteServer(self.socket_path, self.service)
         self.server.start()
         self.mark = len(fake.requests)
@@ -870,6 +870,71 @@ def test_a_regular_file_at_the_socket_path_is_not_removed(
     assert (short_dir / "w.sock").read_text() == "not a socket"
 
 
+def _update_in_thread(daemon: Daemon, pid: str, answers: dict[str, dict]) -> threading.Thread:
+    """An update of `pid` sent from a thread of its own; its answer lands in `answers`."""
+    version = daemon.version(pid)
+
+    def send() -> None:
+        answers[pid] = daemon.call(profile="editor", page_id=pid, expected_version=version,
+                                   properties={"Done": True})
+
+    thread = threading.Thread(target=send)
+    thread.start()
+    return thread
+
+
+def _wait_for_request(daemon: Daemon, part: str) -> None:
+    deadline = time.monotonic() + 10
+    while not any(part in path for _m, path in daemon.since_mark()):
+        assert time.monotonic() < deadline, f"no request to {part} reached Notion"
+        time.sleep(0.01)
+
+
+def test_a_write_waits_for_the_write_under_way(daemon: Daemon, fake: FakeNotion) -> None:
+    """Writes go one at a time: the version checked, the journal and the PATCH of
+    one are not interleaved with another's."""
+    release = threading.Event()
+    fake.hold(f"/v1/pages/{P1}$", release)
+    answers: dict[str, dict] = {}
+    first = _update_in_thread(daemon, P1, answers)
+    _wait_for_request(daemon, f"/pages/{P1}")
+    second = _update_in_thread(daemon, P2, answers)
+    time.sleep(0.5)
+    reached = [path for _m, path in daemon.since_mark() if P2 in path]
+    release.set()
+    first.join(30)
+    second.join(30)
+
+    assert reached == []
+    assert answers[P1]["ok"] is True and answers[P2]["ok"] is True, answers
+    assert [r["state"] for r in daemon.writes()] == ["done", "done"]
+
+
+def test_a_write_kept_waiting_too_long_is_busy_and_nothing_is_sent(
+    short_dir: Path, fake: FakeNotion
+) -> None:
+    daemon = Daemon(short_dir, fake, write_wait_s=0.3)
+    try:
+        release = threading.Event()
+        fake.hold(f"/v1/pages/{P1}$", release)
+        answers: dict[str, dict] = {}
+        first = _update_in_thread(daemon, P1, answers)
+        _wait_for_request(daemon, f"/pages/{P1}")
+        second = _update_in_thread(daemon, P2, answers)
+        second.join(10)
+        release.set()
+        first.join(30)
+
+        assert answers[P2]["code"] == "busy", answers
+        assert "nothing was written" in answers[P2]["error"]
+        assert [path for _m, path in daemon.since_mark() if P2 in path] == []
+        assert answers[P1]["ok"] is True, answers
+        rows = {r["target_id"]: r for r in daemon.writes()}
+        assert rows[P2]["state"] == "refused" and rows[P2]["reason"] == "busy"
+    finally:
+        daemon.close()
+
+
 # -- the daemon process ----------------------------------------------------------
 
 
@@ -1089,7 +1154,7 @@ def test_the_daemon_s_write_goes_before_the_sync_s_waiting_reads(
         for t in [*reads, writer]:
             t.join(30)
         assert answers and answers[0]["ok"] is True, answers
-        assert turns[:2] == ["read-0", "trove-sync-write"], turns
+        assert turns[:2] == ["read-0", CALL_THREAD], turns
     finally:
         gate.set()
         d.close()

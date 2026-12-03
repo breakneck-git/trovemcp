@@ -8,6 +8,8 @@ invented.
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -26,6 +28,8 @@ from test_write_daemon import (  # noqa: F401 - fixtures
 
 from trove.body import render
 from trove.notion import Stopped
+from trove.write_access import Access
+from trove.write_values import Refused
 
 LOOSE = page_id(501)
 
@@ -254,3 +258,59 @@ def test_a_daemon_stopping_is_sync_down(
     answer = _read(daemon, LOOSE)
 
     assert answer["code"] == "sync_down" and "stopping" in answer["error"], answer
+
+
+# -- reads at once: the daemon takes each call while it lives -------------------
+
+
+def _send_read(daemon: Daemon, pid: str) -> dict | Refused:
+    """read_body as the MCP server asks it: the answer, or what it was refused."""
+    try:
+        return Access(socket_path=daemon.socket_path).send("read_body", {"page_id": pid})
+    except Refused as exc:
+        return exc
+
+
+def test_twelve_reads_at_once_are_all_answered(daemon: Daemon, fake: FakeNotion) -> None:
+    _put(fake, LOOSE, [block("paragraph", "held")])
+    release = threading.Event()
+    fake.hold(f"/v1/blocks/{LOOSE}/children", release)
+    answers: list[dict | Refused] = []
+    calls = [threading.Thread(target=lambda: answers.append(_send_read(daemon, LOOSE)))
+             for _ in range(12)]
+    for call in calls:
+        call.start()
+    time.sleep(0.5)  # every call has connected or been turned away by now
+    release.set()
+    for call in calls:
+        call.join(30)
+
+    refused = [a for a in answers if isinstance(a, Refused)]
+    assert refused == [] and len(answers) == 12, [str(r) for r in refused]
+    assert all(a["markdown"] == "held\n" for a in answers if isinstance(a, dict))
+
+
+def test_a_read_does_not_wait_for_a_read_under_way(daemon: Daemon, fake: FakeNotion) -> None:
+    _put(fake, LOOSE, [block("paragraph", "slow")])
+    _put(fake, P1, [block("paragraph", "quick")])
+    release = threading.Event()
+    fake.hold(f"/v1/blocks/{LOOSE}/children", release)
+    slow: list[dict | Refused] = []
+    held = threading.Thread(target=lambda: slow.append(_send_read(daemon, LOOSE)))
+    held.start()
+    deadline = time.monotonic() + 10
+    while not any(f"/blocks/{LOOSE}/children" in p for _m, p in daemon.since_mark()):
+        assert time.monotonic() < deadline, "the first read did not reach Notion"
+        time.sleep(0.01)
+    quick: list[dict | Refused] = []
+    other = threading.Thread(target=lambda: quick.append(_send_read(daemon, P1)))
+    other.start()
+    other.join(5)
+    answered = list(quick)
+    release.set()
+    held.join(30)
+    other.join(30)
+
+    assert len(answered) == 1 and isinstance(answered[0], dict), answered
+    assert answered[0]["markdown"] == "quick\n"
+    assert isinstance(slow[0], dict) and slow[0]["markdown"] == "slow\n"

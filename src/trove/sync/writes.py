@@ -65,6 +65,7 @@ import json
 import logging
 import math
 import sqlite3
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -192,6 +193,10 @@ KEY_MAX = 200
 # The look for a page a lost POST may have made starts this long before its row:
 # the clocks of the daemon and of Notion may differ.
 LOOK_BACK = timedelta(minutes=2)
+# How long a write waits for the one under way before it is refused `busy`: well
+# inside the client's wait for an answer (`write_access.ANSWER_TIMEOUT_S`), so a
+# write kept waiting is told so and is never an answer lost.
+WRITE_WAIT_S = 60.0
 # A page just made may not be listed by a query yet: a retry with the key
 # that finds no page makes one only this long after the POST whose answer was
 # lost. A new page is listed from the first query, ~0.5 s: 60 s is margin.
@@ -261,6 +266,8 @@ class WriteService:
         client: NotionClient,
         settings: Settings,
         profiles: ProfileStore,
+        *,
+        write_wait_s: float = WRITE_WAIT_S,
     ) -> None:
         self._conn = conn
         self._client = client
@@ -270,6 +277,11 @@ class WriteService:
         # The id of the token's bot, asked at the first look and kept: the
         # daemon starts while Notion cannot be reached too.
         self._bot_id: str | None = None
+        # Writes go one at a time: what one checks (the version, an idempotency
+        # key, a row left without an outcome) holds until it is done. Reads
+        # take no turn.
+        self._one_write = threading.Lock()
+        self._write_wait_s = write_wait_s
 
     def handle(self, request: dict) -> dict:
         op = request.get("op")
@@ -298,7 +310,16 @@ class WriteService:
             return refusal(exc.code, exc.message)
 
     def _call(self, op: str, request: dict) -> dict:
-        """One call, from the profile to its row's last state."""
+        """One write, in its turn: the profile is read once the turn is taken."""
+        held = self._one_write.acquire(timeout=self._write_wait_s)
+        try:
+            return self._journaled(op, request, held=held)
+        finally:
+            if held:
+                self._one_write.release()
+
+    def _journaled(self, op: str, request: dict, *, held: bool) -> dict:
+        """One call, from the profile to its row's last state; `busy` without its turn."""
         profile_name = request.get("profile")
         caller = request.get("caller") or "interactive"
         loaded = self._profiles.load()
@@ -309,6 +330,9 @@ class WriteService:
             target_id=_hyphenated(page_id) if isinstance(page_id, str) else None,
         )
         try:
+            if not held:
+                raise Refused("busy", f"another write held the daemon for "
+                              f"{self._write_wait_s:g} s; nothing was written: call again")
             try:
                 profile = loaded.profile(profile_name if isinstance(profile_name, str) else "")
             except ConfigInvalid as exc:

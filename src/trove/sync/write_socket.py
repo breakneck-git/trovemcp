@@ -2,8 +2,11 @@
 
 A unix stream socket at `[write].socket`, mode 0660 set explicitly (the
 daemon's umask would leave the group no write). One connection is one call:
-a JSON line in, a JSON line out. Calls are taken one at a time in a thread of
-their own, beside the sync loop; the service behind them decides and writes.
+a JSON line in, a JSON line out. Each call is taken in a thread of its own,
+beside the sync loop, at once: a read of Notion live takes seconds, and a call
+left in the listen queue while it ran would be turned away once the queue is
+full. The service behind the socket decides and writes, and keeps its writes
+one at a time itself.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ log = logging.getLogger("trove.sync.write")
 MAX_REQUEST = 1 << 20
 # How long a connection may take to send its line.
 READ_TIMEOUT_S = 10.0
+# The name of the thread a call is carried out in.
+CALL_THREAD = "trove-sync-call"
 
 
 def refusal(code: str, message: str, write_id: int | None = None) -> dict[str, Any]:
@@ -45,10 +50,20 @@ class _Handler(socketserver.StreamRequestHandler):
             log.warning("the caller left before its answer")
 
 
-class _Server(socketserver.UnixStreamServer):
+class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    # Connections that come at once wait here until their thread takes them.
+    request_queue_size = 64
+    # `close` waits for the calls under way: a write ends before the writer closes.
+    daemon_threads = False
+    block_on_close = True
+
     def __init__(self, path: str, handle: Callable[[dict], dict]) -> None:
         self._handle = handle
         super().__init__(path, _Handler)
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        threading.current_thread().name = CALL_THREAD
+        super().process_request_thread(request, client_address)
 
     def answer(self, line: bytes) -> dict[str, Any]:
         if len(line) > MAX_REQUEST:
@@ -86,7 +101,7 @@ class WriteServer:
         log.info("taking writes on %s", self._path)
 
     def close(self) -> None:
-        """Stop taking calls, finish the one under way, remove the socket."""
+        """Stop taking calls, finish those under way, remove the socket."""
         if self._thread.is_alive():
             self._server.shutdown()
             self._thread.join()
