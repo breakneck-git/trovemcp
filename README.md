@@ -337,7 +337,8 @@ and the profile a session writes by, in one of two ways:
   profile. The tool list offers the most the profiles with `roots` allow; with none of
   them, and no `TROVE_PROFILE`, it offers no write tool. `TROVE_PROFILE`,
   when set, wins over `roots`. `status` says whether the profile is the
-  launcher's or chosen per call; the journal (`writes`) says which a call
+  launcher's (`env`), chosen per call (`per_call`) or neither, with no profile
+  that has `roots` (`no_match`); the journal (`writes`) says which a call
   took.
 
 `TROVE_CALLER` names who asks; the journal records it as it is. Without it the

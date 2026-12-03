@@ -236,9 +236,13 @@ class Access:
 
     def _standing(self) -> Choice:
         """The profile as far as it is known outside a write call: the
-        launcher's, or what the file says before any root; else `per_call`."""
-        choice = choose(self._profiles(), [], self._env_profile)
-        return Choice(None, "per_call") if choice.reason == "no_match" else choice
+        launcher's, or what the file says before any root; else `per_call` where
+        a profile has roots for a call to pick it by, `no_match` where none has."""
+        profiles = self._profiles()
+        choice = choose(profiles, [], self._env_profile)
+        if choice.reason == "no_match" and any(p.roots for p in (profiles or {}).values()):
+            return Choice(None, "per_call")
+        return choice
 
     def state(self) -> dict[str, Any]:
         """What `status` says of the session's profile: no call is being made,
@@ -270,7 +274,7 @@ class Access:
                 profiles = [self._store.load().profile(self._env_profile or "")]
             elif standing.reason == "per_call":
                 profiles = [p for p in (self._profiles() or {}).values() if p.roots]
-            else:
+            else:  # a file that lets no root decide, or has no root to decide by
                 profiles = []
         except TroveError:
             if self._env_profile is not None:

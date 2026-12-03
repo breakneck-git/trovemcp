@@ -1176,6 +1176,15 @@ def test_without_a_profile_with_roots_the_list_offers_no_write_tool(daemon: Daem
     assert _session(_config(daemon), body, protocol=MODERN) == READ_TOOLS
 
 
+def test_status_says_no_match_when_no_calls_roots_could_pick_a_profile(daemon: Daemon) -> None:
+    # Profiles that write, none with roots, and a launcher that names none.
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+
+    access = _session(_config(daemon), _status, protocol=MODERN)
+
+    assert access == {"profile": None, "chosen_by": "no_match", "roots": None}
+
+
 def test_the_list_offers_the_most_the_profiles_with_roots_allow(daemon: Daemon) -> None:
     _rooted(daemon, editor="proj", owner="admin")
 
