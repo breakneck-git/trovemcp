@@ -21,8 +21,8 @@ from functools import partial
 from typing import Any
 
 from trove import body
-from trove.notion import NotionClient, next_cursor
-from trove.sync.write_journal import Failed, read
+from trove.notion import NotionClient, NotionIncomplete, next_cursor
+from trove.sync.write_journal import Failed, failure, read
 from trove.write_values import Refused
 
 BLOCKS_MAX = 1000
@@ -33,6 +33,11 @@ OWN_CONTENT = frozenset({"child_page", "child_database"})
 
 class OutOfGets(Refused):
     """`body_too_large` for the `GETS_MAX` requests of one call all spent."""
+
+
+def holds_body(block: dict) -> bool:
+    """Whether the block's children are this page's body, to be listed."""
+    return bool(block.get("has_children")) and block.get("type") not in OWN_CONTENT
 
 
 class Reader:
@@ -53,21 +58,28 @@ class Reader:
         result: dict = read(call, oid)
         return result
 
+    def page(self, block_id: str, cursor: str | None) -> tuple[list[dict], str | None]:
+        """One page of the children of a page or a block, and the cursor of the
+        one after it (None: the last); a listing that does not say is `Failed`."""
+        answer = self.get(partial(self._client.block_children, start_cursor=cursor), block_id)
+        try:
+            return answer.get("results") or [], next_cursor(answer)
+        except NotionIncomplete as exc:
+            raise failure(exc) from None
+
     def children(self, block_id: str) -> list[dict]:
         out: list[dict] = []
         cursor: str | None = None
         while True:
-            answer = self.get(partial(self._client.block_children, start_cursor=cursor), block_id)
-            results = answer.get("results") or []
+            results, cursor = self.page(block_id, cursor)
             self.blocks += len(results)
             if self.blocks > BLOCKS_MAX:
                 raise Refused(*_too_large())
             out += results
-            cursor = next_cursor(answer)
             if cursor is None:
                 break
         for child in out:
-            if child.get("has_children") and child.get("type") not in OWN_CONTENT:
+            if holds_body(child):
                 child["children"] = self.children(child["id"])
         return out
 

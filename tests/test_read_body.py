@@ -124,6 +124,19 @@ def test_a_long_level_is_read_page_by_page(daemon: Daemon, fake: FakeNotion) -> 
     ]
 
 
+@pytest.mark.parametrize("cut", ["drop_next_cursor", "drop_has_more"])
+def test_a_level_notion_left_without_its_next_page_is_a_notion_error(
+    daemon: Daemon, fake: FakeNotion, cut: str  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", f"p{n}") for n in range(101)])
+    getattr(fake, cut)()
+
+    answer = _read(daemon, P1)
+
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert "has_more" in answer["error"]
+
+
 def test_a_sub_page_and_a_database_inside_are_not_walked_into(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:

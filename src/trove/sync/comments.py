@@ -117,7 +117,8 @@ def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     before its children. When they are spent the answer is what was read and
     `next`, where the walk stands (the page's own id when the tree is not begun);
     `after` carries the next call on from there without reading again what was
-    passed, so a tree of any size is read in turns. A list that does not fit in
+    passed (blocks put in above it since are not read), only its path asked
+    again, so a tree of any size is read in turns. A list that does not fit in
     a call by itself is `too_many_comments`. With `anchor` the tree is read
     whole, and one past the bounds of a live read is `body_too_large`."""
     if after is not None and anchor is not None:
@@ -132,7 +133,7 @@ def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     if after is None:
         out += _whole(client, page_id, None, reader, first=True)
     # The block this call goes on at, its list not read yet: it is read with all
-    # the call has but the request that finds it.
+    # the call has but the requests that find it, one a level of its path.
     stuck = None
     if stack is None:
         try:
@@ -165,29 +166,16 @@ def _walk(client: NotionClient, reader: body_read.Reader, page_id: str,
           stack: list[_Level], stuck: str | None, out: list[dict]) -> None:
     """Read the comments of the blocks from `stack` to the end of the tree into
     `out`, each block's before its children's. `stack`, top level first, is moved
-    along: when `OutOfGets` is raised it says where to go on from. A copy of a
-    synced block (`synced_from` set) lists the children of its original, blocks
-    of another page: they are not looked in."""
+    along: when `OutOfGets` is raised it says where to go on from. The path of
+    `stack` is asked first, from the top: nothing is read under a block no longer
+    in the page. A copy of a synced block (`synced_from` set) lists the children
+    of its original, blocks of another page: they are not looked in."""
     # The page of the listing held at each depth, so climbing back asks nothing twice.
-    held: dict[int, tuple[tuple[str, str | None], list[dict], str | None]] = {}
+    held: _Held = {}
+    for depth in range(1, len(stack)):
+        _stand(reader, page_id, stack, depth, held)
     while stack:
-        depth, at = len(stack), stack[-1]
-        parent = page_id if depth == 1 else str(stack[-2].block)
-        key = (parent, at.cursor)
-        if depth not in held or held[depth][0] != key:
-            held[depth] = (key, *_children(client, reader, parent, at.cursor))
-        _, blocks, following = held[depth]
-        n = 0
-        if at.block is not None:
-            found = next((i for i, b in enumerate(blocks)
-                          if _bare(b["id"]) == _bare(at.block)), None)
-            if found is None:
-                # Blocks put in before it have moved it down the listing.
-                if following is None:
-                    raise _changed()
-                stack[-1] = at._replace(cursor=following)
-                continue
-            n = found + at.done
+        blocks, following, n = _stand(reader, page_id, stack, len(stack), held)
         if n == len(blocks):
             if following is not None:
                 stack[-1] = _Level(following, None, False)
@@ -197,29 +185,46 @@ def _walk(client: NotionClient, reader: body_read.Reader, page_id: str,
                     stack[-1] = stack[-1]._replace(done=True)
             continue
         block = blocks[n]
-        stack[-1] = _Level(at.cursor, block["id"], False)
-        own = block.get("type") not in body_read.OWN_CONTENT
-        if own:
+        stack[-1] = _Level(stack[-1].cursor, block["id"], False)
+        if block.get("type") not in body_read.OWN_CONTENT:
             try:
                 out += _whole(client, block["id"], block, reader, first=False)
             except body_read.OutOfGets:
                 if stuck is not None and _bare(block["id"]) == _bare(stuck):
                     raise _too_many() from None
                 raise
-        if own and block.get("has_children") and not _is_copy(block):
+        if body_read.holds_body(block) and not _is_copy(block):
             stack.append(_Level(None, None, False))
         else:
             stack[-1] = stack[-1]._replace(done=True)
 
 
-def _children(client: NotionClient, reader: body_read.Reader, parent: str,
-              cursor: str | None) -> tuple[list[dict], str | None]:
-    """One page of the children of `parent`, and the cursor of the one after it."""
-    page = reader.get(partial(client.block_children, start_cursor=cursor), parent)
-    try:
-        return page.get("results") or [], next_cursor(page)
-    except NotionIncomplete as exc:
-        raise failure(exc) from None
+# By depth: (parent, cursor) of a page of a listing, its blocks, the cursor after it.
+_Held = dict[int, tuple[tuple[str, str | None], list[dict], str | None]]
+
+
+def _stand(reader: body_read.Reader, page_id: str, stack: list[_Level], depth: int,
+           held: _Held) -> tuple[list[dict], str | None, int]:
+    """The page of the listing level `depth` of `stack` stands in, the cursor
+    after it, and the index of the first block in it not behind. A block moved
+    down the listing is followed, the level's cursor with it; one no longer under
+    its parent is refused."""
+    while True:
+        at = stack[depth - 1]
+        parent = page_id if depth == 1 else str(stack[depth - 2].block)
+        key = (parent, at.cursor)
+        if depth not in held or held[depth][0] != key:
+            held[depth] = (key, *reader.page(parent, at.cursor))
+        _, blocks, following = held[depth]
+        if at.block is None:
+            return blocks, following, 0
+        for n, block in enumerate(blocks):
+            if _bare(block["id"]) == _bare(at.block):
+                return blocks, following, n + at.done
+        # Blocks put in before it have moved it down the listing.
+        if following is None:
+            raise _changed()
+        stack[depth - 1] = at._replace(cursor=following)
 
 
 def _next(page_id: str, stack: list[_Level]) -> str:

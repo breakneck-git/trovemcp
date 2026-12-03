@@ -7,6 +7,7 @@ every id and text is invented.
 
 from __future__ import annotations
 
+import base64
 import json
 from urllib.parse import parse_qs, urlsplit
 
@@ -699,8 +700,9 @@ def test_going_on_inside_a_subtree_reads_its_level_and_climbs_back(
 
     assert [c["text"] for c in second["comments"]] == ["a2", "B", "C"], second
     ids = {name: made["id"] for name, made in named.items()}
+    # The path first, from the top; climbing back asks nothing of it again.
     assert _asked(fake, since) == [
-        f"tree:{ids['A']}", f"list:{ids['a2']}", f"tree:{P1}", f"list:{ids['B']}",
+        f"tree:{P1}", f"tree:{ids['A']}", f"list:{ids['a2']}", f"list:{ids['B']}",
         f"list:{ids['C']}"]
 
 
@@ -753,6 +755,90 @@ def test_going_on_past_the_first_hundred_blocks_asks_from_their_page_of_the_list
     # 230 lists, 3 pages of children, the page and its list, and one page of
     # children asked again by each of the two turns after the first.
     assert len(answers) == 3 and len(_asked(fake, since)) == 237
+
+
+def _forged(next_id: str, change) -> str:
+    """`next_id` with what it carries changed by `change`, as a caller could."""
+    held = json.loads(base64.urlsafe_b64decode(next_id + "=" * (-len(next_id) % 4)))
+    change(held)
+    return base64.urlsafe_b64encode(json.dumps(held).encode()).decode().rstrip("=")
+
+
+def _next_inside_a_subtree(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> tuple[dict[str, dict], str]:
+    """`_nest` read as far as a1: `next` stands two levels deep."""
+    named = _nest(fake, daemon)
+    monkeypatch.setattr(body_read, "GETS_MAX", 6)
+    first = daemon.call(op="comments", page_id=P1)
+    assert [c["text"] for c in first["comments"]] == ["A", "a1"], first
+    return named, first["next"]
+
+
+def test_a_next_from_inside_a_subtree_is_not_taken_for_another_page(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _, next_id = _next_inside_a_subtree(daemon, fake, monkeypatch)
+    since = len(fake.requests)
+
+    answer = daemon.call(op="comments", page_id=P2, after=next_id)
+
+    assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
+    assert fake.requests[since:] == []
+
+
+@pytest.mark.parametrize("forged", ["../../users/me", "x", 7, None])
+def test_a_next_with_no_id_above_where_it_stands_is_refused_and_nothing_is_asked(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    forged: object,
+) -> None:
+    _, next_id = _next_inside_a_subtree(daemon, fake, monkeypatch)
+    since = len(fake.requests)
+
+    def change(held: list) -> None:
+        held[2][0][1] = forged
+
+    answer = daemon.call(op="comments", page_id=P1, after=_forged(next_id, change))
+
+    assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
+    assert fake.requests[since:] == []
+
+
+def test_a_subtree_taken_out_of_the_page_is_not_gone_on_in(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    named, next_id = _next_inside_a_subtree(daemon, fake, monkeypatch)
+    _body(fake, P1, [named["B"], named["C"]])
+    # Too few to climb back: only the path asked first can tell the subtree is gone.
+    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    since = len(fake.requests)
+
+    answer = daemon.call(op="comments", page_id=P1, after=next_id)
+
+    assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
+    assert "comments" not in answer
+    assert _asked(fake, since) == [f"tree:{P1}"]
+
+
+def test_a_block_moved_to_the_next_page_of_the_listing_is_gone_on_from(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    blocks = [block("paragraph", f"p{n}") for n in range(90)]
+    _body(fake, P1, blocks)
+    for n in (10, 80):
+        fake._create_comment({"parent": {"block_id": blocks[n]["id"]}, "rich_text": [
+            {"type": "text", "text": {"content": f"on p{n}"}}]})
+    monkeypatch.setattr(body_read, "GETS_MAX", 53)
+    first = daemon.call(op="comments", page_id=P1)
+    assert [c["text"] for c in first["comments"]] == ["on p10"], first
+    # Where the walk stands, the 51st block, is now the 111th: on the second page.
+    _body(fake, P1, [*(block("paragraph", f"new {n}") for n in range(60)), *blocks])
+
+    second = daemon.call(op="comments", page_id=P1, after=first["next"])
+
+    assert second["ok"] is True, second
+    assert [c["text"] for c in second["comments"]] == ["on p80"]
+    assert "next" not in second
 
 
 def test_a_copy_of_a_synced_block_is_not_looked_in(

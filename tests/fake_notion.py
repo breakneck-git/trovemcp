@@ -982,7 +982,7 @@ class FakeNotion:
         if block_id not in self._children and block_id not in self._pages \
                 and block_id not in self._blocks:
             raise _Rejected(404, "object_not_found", "no such block")
-        return _listed(self._children.get(block_id, []), query)
+        return self._without_cursor(_listed(self._children.get(block_id, []), query))
 
     def _database(self, db_id: str, body: Any) -> dict:
         """GET or PATCH a database."""
