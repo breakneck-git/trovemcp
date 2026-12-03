@@ -32,7 +32,7 @@ from fake_notion import FakeNotion
 
 from trove import db
 from trove.errors import ConfigInvalid
-from trove.notion import NotionClient
+from trove.notion import STOPPED, NotionClient
 from trove.settings import Host, Settings, Source, SyncSettings
 from trove.sync import passes, runner
 from trove.sync.runner import Backoff, Runner
@@ -347,6 +347,28 @@ def test_a_stop_is_marked_when_the_loop_ends_and_cleared_at_the_next_start(
     assert _meta(conn, "process_stopped_at") == ""
 
 
+def test_a_loop_ended_by_an_exception_is_not_marked_stopped(conn, fake, monkeypatch) -> None:
+    """A database failure ends the process for its supervisor: that is no stop
+    asked for, and freshness must not call it one."""
+    from trove import catalog
+
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+
+    def broken() -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(r, "tick", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        r.run(clock.stop)
+
+    assert _meta(conn, "process_stopped_at") == ""
+    rows = [dict(row) for row in conn.execute("SELECT * FROM sync_state")]
+    stopped_at = _meta(conn, "process_stopped_at") or None
+    assert catalog._freshness(rows, clock.now, 20, stopped_at).stopped_at is None
+
+
 def test_stop_ends_the_tick_between_collections(conn, fake, monkeypatch) -> None:
     clock = FakeClock()
     r = make_runner(conn, fake, clock)
@@ -389,7 +411,7 @@ def test_stop_in_a_retry_pause_ends_the_incremental_pass_on_record(conn, fake) -
 
     loans = state(conn, "loans")
     assert (loans["attempt_kind"], loans["success_at"]) == ("incremental", success)
-    assert loans["attempt_error"] == "the sync was asked to stop"
+    assert loans["attempt_error"] == STOPPED
     assert state(conn, "notices")["attempt_at"] < loans["attempt_at"]  # never begun
     assert len(fake.requests) - mark == 1
     assert clock.sleeps == []
