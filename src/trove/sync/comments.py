@@ -1,6 +1,7 @@
 """Comments of a page: `add_comment`, a comment
 on the page or a reply in one of its discussions, and `comments`, those of the
-page read live. With `anchor`, both are of one block of the page instead.
+page and of each block of its tree read live, one on a block naming it. With
+`anchor`, both are of one block of the page instead.
 
 The text is markdown of one paragraph, read by the body's converter into the
 `rich_text` of `POST /v1/comments` (`trove.body.inline`), and written back by
@@ -104,19 +105,53 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
 
 def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
                   anchor: Any = None) -> dict:
-    """The unresolved comments on the page, or on the block of `anchor`, oldest
-    first, each one's text as markdown and whether it carries all of it
-    (`lossless`)."""
-    on = page_id if anchor is None else _anchored(conn, client, page_id, anchor)
+    """The unresolved comments on the page and on each block of its tree, or on
+    the block of `anchor` alone, oldest first, each one's text as markdown and
+    whether it carries all of it (`lossless`); one on a block names it (`block`).
+    Notion lists a block's comments only by that block: a request for each, all
+    of them in at most as many requests as a live read takes (`GETS_MAX`)."""
+    if anchor is None:
+        tree = body_read.tree(conn, client, page_id)
+        on: list[tuple[str, dict | None]] = [(page_id, None)] + [
+            (b["id"], b) for b in _blocks(tree) if b.get("type") not in body_read.OWN_CONTENT]
+    else:
+        found = _anchored_block(conn, client, page_id, anchor)
+        on = [(found["id"], found)]
+    gets = _Gets(": read those of one block with its anchor" if anchor is None else "")
     out = []
-    for c in _listed(client, on):
-        rendered = body.render([{"type": "paragraph",
-                                 "paragraph": {"rich_text": c.get("rich_text") or []}}])
-        out.append({"id": c["id"], "discussion_id": c.get("discussion_id"),
-                    "created_time": c.get("created_time"),
-                    "created_by": (c.get("created_by") or {}).get("id"),
-                    "text": rendered.markdown.rstrip("\n"), "lossless": rendered.lossless})
+    for target, where in on:
+        for c in _listed(client, target, gets):
+            rendered = body.render([{"type": "paragraph",
+                                     "paragraph": {"rich_text": c.get("rich_text") or []}}])
+            one = {"id": c["id"], "discussion_id": c.get("discussion_id"),
+                   "created_time": c.get("created_time"),
+                   "created_by": (c.get("created_by") or {}).get("id"),
+                   "text": rendered.markdown.rstrip("\n"), "lossless": rendered.lossless}
+            if where is not None:
+                one["block"] = {"id": where["id"], "type": where.get("type"),
+                                "text": _label(where)}
+            out.append(one)
+    # Each listing is oldest first; Notion's times are ISO 8601 in UTC.
+    out.sort(key=lambda c: c["created_time"] or "")
     return {"ok": True, "comments": out}
+
+
+# The most of a block's text a comment names it by.
+_LABEL_MAX = 80
+
+
+def _label(block: dict) -> str:
+    """The block's text as plain text on one line, cut at `_LABEL_MAX`."""
+    kind = block.get("type") or ""
+    payload = block.get(kind) or {}
+    runs = [*(payload.get("rich_text") or ()), *(payload.get("caption") or ())]
+    for cell in payload.get("cells") or ():
+        runs += cell
+    text = " ".join("".join(r.get("plain_text") or (r.get("text") or {}).get("content") or ""
+                            for r in runs).split())
+    if len(text) <= _LABEL_MAX:
+        return text
+    return text[:_LABEL_MAX].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
 
 
 def _discussion(client: NotionClient, on: str, named: str, discussion: str) -> str:
@@ -133,10 +168,16 @@ def _discussion(client: NotionClient, on: str, named: str, discussion: str) -> s
 def _anchored(conn: sqlite3.Connection, client: NotionClient, page_id: str,
               anchor: Any) -> str:
     """The id of the one block of the page whose text holds `anchor`."""
+    return str(_anchored_block(conn, client, page_id, anchor)["id"])
+
+
+def _anchored_block(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+                    anchor: Any) -> dict:
+    """The one block of the page whose text holds `anchor`."""
     if not isinstance(anchor, str) or not anchor.strip():
         raise Refused("invalid_value", "anchor must be a fragment of the text of one block "
                       "of the page, as read_body gives it")
-    found = [b["id"] for b in _blocks(body_read.tree(conn, client, page_id))
+    found = [b for b in _blocks(body_read.tree(conn, client, page_id))
              if any(anchor in t for t in _texts(b))]
     if len(found) != 1:
         raise Refused("invalid_value", f"anchor matches {len(found)} blocks of page "
@@ -176,11 +217,29 @@ def _texts(block: dict) -> tuple[str, ...]:
     return tuple(out)
 
 
-def _listed(client: NotionClient, page_id: str) -> Iterator[dict]:
-    """The page's comments, in at most as many requests as a live read takes
-    (`body_read.GETS_MAX`): past them, `too_many_comments`."""
+class _Gets:
+    """The requests for comments one call has sent: at most `body_read.GETS_MAX`."""
+
+    def __init__(self, hint: str = "") -> None:
+        self.sent = 0
+        self.hint = hint
+
+    def take(self) -> None:
+        if self.sent >= body_read.GETS_MAX:
+            raise Refused("too_many_comments", f"the page's comments take more than "
+                          f"{body_read.GETS_MAX} requests to read; no more are read in "
+                          f"one call{self.hint}")
+        self.sent += 1
+
+
+def _listed(client: NotionClient, page_id: str, gets: _Gets | None = None) -> Iterator[dict]:
+    """The comments of a page or a block, in at most as many requests as a live
+    read takes (`body_read.GETS_MAX`), counted in `gets` when given: past them,
+    `too_many_comments`."""
+    gets = gets or _Gets()
     cursor: str | None = None
-    for _request in range(body_read.GETS_MAX):
+    while True:
+        gets.take()
         page = read(partial(client.list_comments, start_cursor=cursor), page_id)
         yield from page.get("results") or []
         try:
@@ -189,5 +248,3 @@ def _listed(client: NotionClient, page_id: str) -> Iterator[dict]:
             raise failure(exc) from None
         if cursor is None:
             return
-    raise Refused("too_many_comments", f"the page's comments take more than "
-                  f"{body_read.GETS_MAX} requests to read; no more are read in one call")

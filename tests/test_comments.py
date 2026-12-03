@@ -438,7 +438,83 @@ def test_the_comments_of_a_block_are_read_by_its_anchor(
     on_page = daemon.call(op="comments", page_id=P1)
 
     assert [c["text"] for c in on_block["comments"]] == ["on the block"], on_block
-    assert [c["text"] for c in on_page["comments"]] == ["on the page"], on_page
+    assert [c["text"] for c in on_page["comments"]] == ["on the page", "on the block"], on_page
+
+
+def test_without_an_anchor_the_comments_of_every_block_are_read_each_naming_its_block(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    inner = _nested(fake)
+    on_page = _comment(daemon, "on the page")
+    on_block = _comment(daemon, "on the block", anchor="nested")
+    reply = _comment(daemon, "a reply", anchor="nested", discussion_id=on_block["discussion_id"])
+    later = _comment(daemon, "later on the page")
+
+    answer = daemon.call(op="comments", page_id=P1)
+
+    assert answer["ok"] is True, answer
+    assert [(c["id"], c["text"]) for c in answer["comments"]] == [
+        (on_page["comment_id"], "on the page"), (on_block["comment_id"], "on the block"),
+        (reply["comment_id"], "a reply"), (later["comment_id"], "later on the page")]
+    block_of = {"id": inner["id"], "type": "paragraph", "text": "the nested line"}
+    assert [c.get("block") for c in answer["comments"]] == [None, block_of, block_of, None]
+    assert "block" not in answer["comments"][0]
+
+
+def test_the_comments_of_a_block_read_by_its_anchor_name_their_block(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    inner = _nested(fake)
+    _comment(daemon, "on the block", anchor="nested")
+
+    (comment,) = daemon.call(op="comments", page_id=P1, anchor="nested")["comments"]
+
+    assert comment["block"] == {"id": inner["id"], "type": "paragraph",
+                                "text": "the nested line"}
+
+
+def test_a_long_text_of_a_block_is_cut_where_its_comment_names_it(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    long = block("paragraph", "word " * 40)
+    _body(fake, P1, [long])
+    _comment(daemon, "on it", anchor="word word")
+
+    (comment,) = daemon.call(op="comments", page_id=P1)["comments"]
+
+    assert comment["block"]["text"] == ("word " * 16).strip() + "\N{HORIZONTAL ELLIPSIS}"
+
+
+def test_the_comments_of_a_sub_page_inside_are_not_read(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    sub = other("child_page", {"title": "Sub"})
+    _body(fake, P1, [block("paragraph", "kept"), sub])
+
+    daemon.call(op="comments", page_id=P1)
+
+    asked = [p for m, p, _b, _h in fake.requests if m == "GET" and p.startswith("/v1/comments")]
+    assert len(asked) == 2 and not any(sub["id"] in p for p in asked), asked
+
+
+def test_comments_of_more_blocks_than_a_live_read_takes_requests_for_are_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    _body(fake, P1, [block("paragraph", "one"), block("paragraph", "two")])
+
+    answer = daemon.call(op="comments", page_id=P1)
+
+    assert answer["code"] == "too_many_comments" and "anchor" in answer["error"], answer
+
+
+def test_comments_of_as_many_blocks_as_a_live_read_takes_requests_for_are_read(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    _body(fake, P1, [block("paragraph", "one")])
+
+    assert daemon.call(op="comments", page_id=P1)["comments"] == []
 
 
 def test_an_anchor_not_found_by_comments_is_refused(

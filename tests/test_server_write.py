@@ -783,4 +783,7 @@ def test_a_comment_on_a_block_is_added_and_read_back_by_its_anchor_through_the_t
 
     assert made["block_id"] == "00000000-0000-4000-b000-000000000a01", made
     assert [c["text"] for c in on_block["comments"]] == ["here"]
-    assert on_page["comments"] == []
+    # Without an anchor the page's comments are those of its blocks too.
+    assert [(c["text"], c["block"]) for c in on_page["comments"]] == [
+        ("here", {"id": "00000000-0000-4000-b000-000000000a01", "type": "paragraph",
+                  "text": "one line"})]

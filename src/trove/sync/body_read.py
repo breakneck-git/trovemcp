@@ -28,7 +28,7 @@ from trove.write_values import Refused
 BLOCKS_MAX = 1000
 GETS_MAX = 100
 # A block of these is a page or a database of its own: its children are not the body.
-_OWN_CONTENT = frozenset({"child_page", "child_database"})
+OWN_CONTENT = frozenset({"child_page", "child_database"})
 
 
 class _Reader:
@@ -59,7 +59,7 @@ class _Reader:
             if cursor is None:
                 break
         for child in out:
-            if child.get("has_children") and child.get("type") not in _OWN_CONTENT:
+            if child.get("has_children") and child.get("type") not in OWN_CONTENT:
                 child["children"] = self.children(child["id"])
         return out
 
@@ -78,7 +78,7 @@ def reads(tree: list[dict]) -> tuple[int, int]:
             # read_body asks for the children of a block Notion says has some,
             # even when the listing comes back empty; a new block has them listed.
             if (child.get("has_children") or child.get("children")) \
-                    and child.get("type") not in _OWN_CONTENT:
+                    and child.get("type") not in OWN_CONTENT:
                 level(child.get("children") or [])
 
     level(tree)

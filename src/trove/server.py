@@ -616,14 +616,19 @@ def build_server(tools: Tools) -> MCPServer:
                 "it), 'created_time', 'created_by' (a user id), 'text' as markdown "
                 "of one paragraph and 'lossless': false when the markdown does not "
                 "carry all of it (a colour, underline, a mention). Without 'anchor' "
-                "only the threads on the page itself are listed. With 'anchor', a "
+                "the threads on the page itself and on every block of its body are "
+                "listed (not inside a sub-page or a database), one request to Notion "
+                "a block; a comment on a block carries 'block': its 'id', 'type' and "
+                "'text' (plain, cut at 80 characters). With 'anchor', a "
                 "fragment of the text of exactly one block of the page as read_body "
                 "gives it (markdown or plain text; not inside a sub-page or a "
                 "database), the threads on that block are listed instead; copies of "
                 "synced blocks are not searched, their blocks belong to another "
                 "page; an anchor "
                 "found in no block or in more than one is refused with invalid_value. "
-                "More than 100 requests to Notion is refused with too_many_comments."
+                "More than 100 requests to Notion for the comments is refused with "
+                "too_many_comments: on a page of many blocks, read a block's with "
+                "its anchor."
             ),
             annotations=LIVE_READ,
         )
