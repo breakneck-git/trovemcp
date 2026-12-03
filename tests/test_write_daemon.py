@@ -749,7 +749,7 @@ def test_a_written_relation_has_its_other_side_read_at_once(
     ({"Sum": 3}, "read_only_property", "Sum"),
     ({"Status": "Gamma"}, "unknown_option", "Gamma"),
     ({"Labels": ["x", "zzz"]}, "unknown_option", "zzz"),
-    ({"Files": []}, "unsupported_type", "files"),
+    ({"Files": [{"name": "a.txt", "url": None}]}, "api_unsupported", "a.txt"),
     ({"Nope": 1}, "unknown_property", "Nope"),
     ({"Amount": "many"}, "invalid_value", "number"),
     ({"Done": "yes"}, "invalid_value", "checkbox"),

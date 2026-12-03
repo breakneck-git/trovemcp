@@ -1,0 +1,178 @@
+"""Writing a `files` property as links (`external` file objects): through the
+MCP tools to the body the fake Notion receives and back into the sync's
+database, refusals before any request, and a revert.
+
+A file Notion hosts is written only by a file upload, which Trove does not
+make: a write or a revert that would need one is refused `api_unsupported`.
+The daemon is the one of `test_write_daemon`, whose main collection has a
+`Files` property. Every id, name and link is invented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fake_notion import FakeNotion
+from test_server_write import CALLER, _config, _payload, _refusal, _session
+from test_write_daemon import (  # noqa: F401 - fixtures
+    DS_MAIN,
+    P1,
+    T11,
+    Daemon,
+    fake,
+    main_page,
+    main_schema,
+    short_dir,
+)
+
+BRIEF = {"name": "Brief.pdf", "url": "https://files.example.test/brief.pdf"}
+PLAN = {"name": "Plan.png", "url": "https://files.example.test/plan.png"}
+HOSTED = {"name": "kept.txt", "type": "file", "file": {
+    "url": "https://hosted.example.test/kept.txt?signature=x",
+    "expiry_time": "2026-12-03T10:00:00.000Z"}}
+
+
+def external(link: dict) -> dict:
+    return {"name": link["name"], "type": "external", "external": {"url": link["url"]}}
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+    fake.add_source(DS_MAIN, {"title": [], "properties": main_schema()})
+    fake.put_page(DS_MAIN, main_page(1, link=[T11]))
+    d = Daemon(short_dir, fake)
+    yield d
+    d.close()
+
+
+def update(d: Daemon, files: object) -> dict:
+    return d.call(profile="editor", page_id=P1, expected_version=d.version(P1),
+                  properties={"Files": files})
+
+
+def test_update_page_tool_writes_links_and_the_database_reads_them_back(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    version = daemon.version(P1)
+
+    async def body(s):
+        return _payload(await s.call(
+            "update_page", page_id=P1, expected_version=version,
+            properties={"Files": [BRIEF, PLAN]},
+        ))
+
+    done = _session(_config(daemon), body, TROVE_PROFILE="editor", TROVE_CALLER=CALLER)
+
+    assert fake.patches() == [(f"/v1/pages/{P1}", {"properties": {
+        "efil": {"files": [external(BRIEF), external(PLAN)]},
+    }})]
+    assert done["ok"] is True, done
+    assert done["page"]["Files"] == [BRIEF, PLAN]
+    assert daemon.props(P1)["efil"]["files"] == [external(BRIEF), external(PLAN)]
+
+
+def test_create_page_tool_writes_links(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    async def body(s):
+        return _payload(await s.call(
+            "create_page", parent={"collection": "example_db"},
+            properties={"Name": "Fresh", "Files": [BRIEF]},
+        ))
+
+    done = _session(_config(daemon), body, TROVE_PROFILE="editor", TROVE_CALLER=CALLER)
+
+    (sent,) = fake.posts()
+    assert sent["properties"]["efil"] == {"files": [external(BRIEF)]}
+    assert done["ok"] is True and done["page"]["Files"] == [BRIEF], done
+
+
+def test_an_empty_list_clears_the_files(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    assert update(daemon, [BRIEF])["ok"] is True
+    answer = update(daemon, [])
+    assert answer["ok"] is True and answer["page"]["Files"] == [], answer
+    assert fake.patches()[-1][1]["properties"] == {"efil": {"files": []}}
+
+
+@pytest.mark.parametrize("value, said", [
+    (None, "list"),
+    (BRIEF, "list"),
+    (["https://files.example.test/a.pdf"], "name"),
+    ([{"url": BRIEF["url"]}], "name"),
+    ([{"name": "", "url": BRIEF["url"]}], "name"),
+    ([{"name": 7, "url": BRIEF["url"]}], "name"),
+    ([{"name": "a.pdf", "url": "http://files.example.test/a.pdf"}], "https"),
+    ([{"name": "a.pdf", "url": "files.example.test/a.pdf"}], "https"),
+    ([{"name": "a.pdf", "url": "https://files.example.test/" + "a" * 2000}], "2000"),
+    ([{**BRIEF, "type": "external"}], "type"),
+    ([{"name": "a.pdf", "file_upload": {"id": "upload-1"}}], "file_upload"),
+    ([BRIEF] * 101, "100"),
+])
+def test_a_wrong_value_is_refused_before_notion(
+    daemon: Daemon, fake: FakeNotion, value: object, said: str  # noqa: F811
+) -> None:
+    answer = update(daemon, value)
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "Files" in answer["error"] and said in answer["error"], answer
+    assert fake.patches() == []
+
+
+def test_a_file_notion_hosts_is_not_written_by_its_link(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """query shows a file Notion hosts without a link (the link it gives lives an
+    hour); sent back as it reads, it asks for what only a file upload does."""
+    version = daemon.version(P1)
+
+    async def body(s):
+        return (
+            _refusal(await s.call("update_page", page_id=P1, expected_version=version,
+                                  properties={"Files": [BRIEF, {"name": "kept.txt",
+                                                                "url": None}]})),
+            _payload(await s.call("describe")),
+        )
+
+    refusal, described = _session(_config(daemon), body, TROVE_PROFILE="editor",
+                                  TROVE_CALLER=CALLER)
+
+    assert refusal.startswith("api_unsupported") and "kept.txt" in refusal, refusal
+    assert "file upload" in described["api_limits"]["hosted_file"]
+    assert fake.patches() == []
+
+
+def test_revert_puts_back_the_links(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    assert update(daemon, [BRIEF, PLAN])["ok"] is True
+    second = update(daemon, [PLAN])
+    assert second["ok"] is True, second
+
+    back = daemon.call(op="revert", profile="editor", write_id=second["write_id"])
+
+    assert back["ok"] is True, back
+    assert back["page"]["Files"] == [BRIEF, PLAN]
+    assert fake.patches()[-1][1]["properties"] == {
+        "efil": {"files": [external(BRIEF), external(PLAN)]}}
+
+
+@pytest.fixture
+def hosted(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+    """The daemon over a page whose Files holds a file Notion hosts."""
+    fake.add_source(DS_MAIN, {"title": [], "properties": main_schema()})
+    page = main_page(1, link=[T11])
+    page["properties"]["Files"]["files"] = [HOSTED]
+    fake.put_page(DS_MAIN, page)
+    d = Daemon(short_dir, fake)
+    yield d
+    d.close()
+
+
+def test_revert_over_a_file_notion_hosts_is_refused(hosted: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    assert hosted.props(P1)["efil"]["files"] == [
+        {"name": "kept.txt", "type": "file", "file": {}}]
+    done = update(hosted, [BRIEF])
+    assert done["ok"] is True, done
+
+    back = hosted.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert back["ok"] is False and back["code"] == "api_unsupported", back
+    assert "kept.txt" in back["error"]
+    assert len(fake.patches()) == 1

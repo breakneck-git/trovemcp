@@ -199,7 +199,8 @@ def test_values_are_checked_as_an_update_checks_them(daemon: Daemon, fake: FakeN
     assert create(daemon, properties={"Total": 3})["code"] == "read_only_property"
     assert create(daemon, properties={"Status": "Gamma"})["code"] == "unknown_option"
     assert create(daemon, properties={"Nope": 1})["code"] == "unknown_property"
-    assert create(daemon, properties={"Files": []})["code"] == "unsupported_type"
+    assert create(daemon, properties={"Files": [{"name": "a.txt", "url": None}]})[
+        "code"] == "api_unsupported"
     assert fake.posts() == []
 
 

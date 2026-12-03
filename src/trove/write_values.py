@@ -40,7 +40,9 @@ REQUEST_BYTES_MAX = 500_000
 DATE_KEYS = ("start", "end", "time_zone")
 # A relation write takes at most 100 pages.
 RELATION_MAX = 100
-UNSUPPORTED_TYPES = frozenset({"files"})
+# A files write: at most 100 links, each https and at most 2000 characters.
+FILES_MAX = 100
+URL_MAX = 2000
 # The states a write may ask of `verification`; Notion alone makes it `expired`.
 VERIFICATION_STATES = ("verified", "unverified")
 # A place: the coordinates a write needs (each with its limit) and its optional
@@ -93,8 +95,6 @@ def plan(prop: Mapping[str, Any], value: Any) -> Planned:
         raise Refused("unsupported_type", f"{name} has no type in the schema")
     if kind in READ_ONLY_TYPES:
         raise Refused("read_only_property", f"{name} is a {kind}: Notion computes it")
-    if kind in UNSUPPORTED_TYPES:
-        raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
     convert = _CONVERT.get(kind)
     if convert is None:
         raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
@@ -133,6 +133,8 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
             api = {"state": "verified"}
             if value.get("date"):
                 api["date"] = _present(value["date"], DATE_KEYS)
+    elif kind == "files":
+        api = [_link(name, f) for f in value or []]
     elif kind in ("relation", "people"):
         api = [{"id": v["id"]} for v in value or []]
         if kind == "relation" and len(api) > RELATION_MAX:
@@ -143,6 +145,22 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
     else:
         raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
     return Planned(pid=pid, name=name, kind=kind, api=api, flat=flatten_value(raw))
+
+
+def _link(name: str, element: Mapping[str, Any]) -> dict[str, Any]:
+    """A file element as a page held it, in the write form: a link stays one; a
+    file Notion hosts is refused, its link lives an hour."""
+    if element.get("type") != "external":
+        raise _hosted(name, element.get("name"))
+    url = (element.get("external") or {}).get("url")
+    return {"name": element.get("name"), "type": "external", "external": {"url": url}}
+
+
+def _hosted(name: str, file: Any) -> Refused:
+    # api_limits reads this module: imported here, not at the top.
+    from trove.api_limits import refused
+
+    return refused("hosted_file", f"{name}, file {file!r}")
 
 
 def _present(value: Mapping[str, Any], keys: Iterable[str]) -> dict[str, Any]:
@@ -401,6 +419,30 @@ def _ids(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     return [{"id": v} for v in value], sorted(value)
 
 
+def _files(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    """A list of {name, url} as links (external files), in its order; a url of
+    null, as query shows a file Notion hosts, is refused api_unsupported."""
+    form = "a list of {name, url}, each url an https link"
+    _expect(isinstance(value, list), prop, form)
+    if len(value) > FILES_MAX:
+        raise Refused(
+            "invalid_value", f"{prop['name']}: {len(value)} files; a write takes at most {FILES_MAX}"
+        )
+    api, flat = [], []
+    for item in value:
+        _expect(isinstance(item, dict), prop, form)
+        only(prop["name"], item, ("name", "url"))
+        name, url = item.get("name"), item.get("url")
+        _expect(isinstance(name, str) and name != "", prop, f"{form}, and a name to each")
+        if "url" in item and url is None:
+            raise _hosted(prop["name"], name)
+        _expect(isinstance(url, str) and url.startswith("https://"), prop, form)
+        _expect(len(url) <= URL_MAX, prop, f"{form} of at most {URL_MAX} characters")
+        api.append({"name": name, "type": "external", "external": {"url": url}})
+        flat.append({"name": name, "url": url})
+    return api, flat
+
+
 _CONVERT = {
     "title": _text,
     "rich_text": _text,
@@ -415,6 +457,7 @@ _CONVERT = {
     "date": _date,
     "verification": _verification,
     "place": _place_value,
+    "files": _files,
     "relation": _ids,
     "people": _ids,
 }

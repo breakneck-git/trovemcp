@@ -2,8 +2,9 @@
 2026-03-11): the one list of it, which `describe` shows, and the refusal
 `api_unsupported` of a write that asks for it, made before Notion is asked.
 
-From the API reference: update-data-source-properties, property-object and
-move-page. The order of properties is in none of them: taken as not possible.
+From the API reference: update-data-source-properties, property-object,
+move-page and page-property-values. The order of properties is in none of
+them: taken as not possible.
 """
 
 from __future__ import annotations
@@ -24,17 +25,24 @@ LIMITS: Mapping[str, str] = MappingProxyType({
     "place_conversion": "a place property is not converted to or from another type",
     "property_order": "the order of the properties of a data source is not set",
     "move": "a database or a block is not moved",
+    "hosted_file": (
+        "a file Notion hosts is not written by a link to it; the Notion API keeps "
+        "or attaches one only by a file upload, which Trove does not make"
+    ),
 })
+# The limits whose text says what the API does instead; any other is done, where
+# Notion allows it, only in the Notion interface.
+_SAYS_INSTEAD = frozenset({"hosted_file"})
 # The groups of a status the API makes.
 _NEW_GROUPS = ("To-do", "In progress", "Complete")
 
 
-def _refused(limit: str, subject: str) -> Refused:
-    return Refused(
-        "api_unsupported",
-        f"{subject}: {LIMITS[limit]} through the Notion API; where Notion allows it, "
-        "it is done only in the Notion interface",
-    )
+def refused(limit: str, subject: str) -> Refused:
+    """The refusal `api_unsupported` of `subject` by one of LIMITS."""
+    instead = "" if limit in _SAYS_INSTEAD else (
+        " through the Notion API; where Notion allows it, it is done only in the "
+        "Notion interface")
+    return Refused("api_unsupported", f"{subject}: {LIMITS[limit]}{instead}")
 
 
 def check_change(change: Mapping[str, Any], properties: Mapping[str, Any]) -> None:
@@ -45,7 +53,7 @@ def check_change(change: Mapping[str, Any], properties: Mapping[str, Any]) -> No
     if op == "add_property":
         subject = str(change.get("name"))
         if kind == "title":
-            raise _refused("title", subject)
+            raise refused("title", subject)
         if kind == "status":
             check_new_status(subject, change.get("config"))
         return
@@ -57,17 +65,17 @@ def check_change(change: Mapping[str, Any], properties: Mapping[str, Any]) -> No
         return
     held = prop.get("type")
     if op == "delete_property" and held == "title":
-        raise _refused("title", name)
+        raise refused("title", name)
     if op == "change_type":
         if "title" in (kind, held):
-            raise _refused("title", name)
+            raise refused("title", name)
         if kind != held and "place" in (kind, held):
-            raise _refused("place_conversion", name)
+            raise refused("place_conversion", name)
         if kind == "status" and held != "status":
             check_new_status(name, change.get("config"))
     config = change.get("config") if op == "set_config" else None
     if held == "status" and isinstance(config, dict) and "groups" in config:
-        raise _refused("status_groups", name)
+        raise refused("status_groups", name)
     if held not in OPTION_KINDS:
         return
     if op == "remove_options":
@@ -87,7 +95,7 @@ def check_change(change: Mapping[str, Any], properties: Mapping[str, Any]) -> No
         old, new = names.get(option.get("id")), option.get("name")
         # Notion matches names without regard to case and the spaces around.
         if old is not None and isinstance(new, str) and option_key(new) != option_key(old):
-            raise _refused("option_rename", f"{name}, option {old!r}")
+            raise refused("option_rename", f"{name}, option {old!r}")
 
 
 def check_new_status(subject: str, config: Any) -> None:
@@ -96,7 +104,7 @@ def check_new_status(subject: str, config: Any) -> None:
     if not isinstance(config, dict):
         return
     if "groups" in config:
-        raise _refused("status_groups", subject)
+        raise refused("status_groups", subject)
     _check_groups(subject, config.get("options"), _NEW_GROUPS)
 
 
@@ -107,7 +115,7 @@ def _check_groups(subject: str, options: Any, groups: Sequence[Any]) -> None:
     for option in _objects(options):
         group = option.get("group")
         if isinstance(group, str) and option_key(group) not in known:
-            raise _refused("status_groups", f"{subject}, group {group!r}")
+            raise refused("status_groups", f"{subject}, group {group!r}")
 
 
 def _objects(options: Any) -> list[Mapping[str, Any]]:

@@ -1601,6 +1601,20 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
             raise _invalid(f"{name} is expected to be place")
         return {"lat": value["lat"], "lon": value["lon"],
                 **{k: value.get(k) for k in optional}}
+    if kind == "files":
+        # A write takes links (`external`, an https url) or completed file
+        # uploads; a file Notion hosts is not written by its link.
+        if not isinstance(value, list) or len(value) > 100:
+            raise _invalid(f"{name} is expected to be files, at most 100")
+        for item in value:
+            if not isinstance(item, dict) or item.get("type") != "external":
+                raise _invalid(f"{name}: a file is expected to be external")
+            url = (item.get("external") or {}).get("url")
+            if not isinstance(item.get("name"), str) or not isinstance(url, str) \
+                    or not url.startswith("https://"):
+                raise _invalid(f"{name}: a file is expected to be external with an https url")
+        return [{"name": i["name"], "type": "external", "external": {"url": i["external"]["url"]}}
+                for i in value]
     if kind == "relation":
         if not isinstance(value, list) or len(value) > 100:
             raise _invalid(f"{name} is expected to be relation, at most 100")
