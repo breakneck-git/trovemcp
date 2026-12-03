@@ -269,7 +269,7 @@ tools; the rest appear only when you allow them.
 | `add_comment` | comments on a page or answers a thread | profile: `comment` (or `write`, `admin`) |
 | `trash_page`, `restore_page` | moves a page to Notion's trash and back | profile: `delete` |
 | `revert` | undoes one write from the journal | profile: `write`, `delete` or `admin` |
-| `update_schema`, `update_schema_destructive` | changes a collection's properties; the second may lose values | profile: `admin` |
+| `update_schema`, `update_schema_destructive` | changes a collection's properties; the second may lose values, and names the files Notion hosts it loses | profile: `admin` |
 | `update_database`, `create_database`, `trash_database`, `restore_database` | a database's title, description, icon and cover; a new one; to the trash and back | profile: `admin` |
 | `list_views`, `create_view`, `update_view`, `delete_view` | the views of a collection | profile: `admin` |
 | `move_page` | moves a page into another collection or under another page | profile: `admin` where it is and where it goes |

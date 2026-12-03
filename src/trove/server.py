@@ -1209,7 +1209,10 @@ def build_server(tools: Tools) -> MCPServer:
             "[name or id]} of a select, multi_select or status, and "
             "{\"op\": \"set_config\", property, config} "
             "of a relation pointed at another data source or made one-way; the title "
-            "is neither deleted nor converted. "
+            "is neither deleted nor converted. A deleted or converted files property "
+            "loses the files Notion hosts, which only a file upload writes back: they "
+            "are read live from Notion, and the answer names them in lost_files "
+            "({property: [{page_id, files}]}), a dry_run too. "
             "'expected_schema_hash' is the schema_hash describe gives. 'dry_run' "
             "returns the request it would send."
         ),

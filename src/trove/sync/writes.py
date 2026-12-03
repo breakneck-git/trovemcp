@@ -137,6 +137,7 @@ from trove.write_values import (
     REQUEST_BYTES_MAX,
     Planned,
     Refused,
+    hosted_names,
     landed,
     only,
     plain,
@@ -1526,7 +1527,7 @@ class WriteService:
             one = plan(prop, value)
             current = live.get(one.pid)
             if one.kind == "files":
-                lost = _hosted_files(current)
+                lost = hosted_names(current)
                 if lost:
                     hosted.append(f"{one.name}: {', '.join(repr(n) for n in lost)}")
             if (
@@ -1775,19 +1776,10 @@ def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
     return bool(progress.get("written") or progress.get("trashed"))
 
 
-def _hosted_files(raw: Any) -> list[Any]:
-    """The names of the files Notion hosts in a raw files property: what no
-    link writes back."""
-    if not isinstance(raw, dict):
-        return []
-    return [f.get("name") for f in raw.get("files") or []
-            if isinstance(f, dict) and f.get("type") != "external"]
-
-
 def _lost(row: sqlite3.Row) -> str:
     """The files Notion hosts that a row's write replaced, from its before."""
     held = _read_record(row["before_json"])
-    names = [n for raw in (held[0] if held else {}).values() for n in _hosted_files(raw)]
+    names = [n for raw in (held[0] if held else {}).values() for n in hosted_names(raw)]
     return ", ".join(repr(n) for n in names)
 
 

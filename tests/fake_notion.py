@@ -75,6 +75,16 @@ def _matches(page: dict, flt: dict) -> bool:
         have = value["start"] if value else None
         ((op, want),) = flt["date"].items()
         return _compare(op, have, want)
+    if "property" in flt and "files" in flt:
+        prop = next(
+            (p for name, p in page["properties"].items()
+             if flt["property"] in (name, p.get("id"))),
+            {},
+        )
+        ((op, want),) = flt["files"].items()
+        if op not in ("is_empty", "is_not_empty") or want is not True:
+            raise _Rejected(400, "validation_error", f"unsupported files condition {op!r}")
+        return bool(prop.get("files")) == (op == "is_not_empty")
     raise _Rejected(400, "validation_error", "unsupported filter")
 
 

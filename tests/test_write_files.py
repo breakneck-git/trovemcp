@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from fake_notion import FakeNotion
 from test_server_write import CALLER, CONFIRM, _config, _payload, _refusal, _session
+from test_write_admin import PROFILES_4, stored_hash
 from test_write_daemon import (  # noqa: F401 - fixtures
     DS_MAIN,
     P1,
@@ -214,3 +215,73 @@ def test_update_page_destructive_that_loses_nothing_is_refused(
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
     assert "loses nothing" in answer["error"] and "update_page" in answer["error"]
     assert fake.patches() == []
+
+
+# -- a schema change that loses the Files property ----------------------------
+
+
+def schema(d: Daemon, change: dict, op: str = "update_schema_destructive",
+           **request: object) -> dict:
+    d.profiles_path.write_text(PROFILES_4)
+    return d.call(op=op, profile="owner", collection="example_db", changes=[change],
+                  expected_schema_hash=stored_hash(d), **request)
+
+
+LOSING = [
+    {"op": "delete_property", "property": "Files"},
+    {"op": "change_type", "property": "Files", "type": "rich_text"},
+]
+
+
+@pytest.mark.parametrize("change", LOSING)
+def test_update_schema_names_the_files_notion_hosts_it_would_lose(
+    hosted: Daemon, fake: FakeNotion, change: dict  # noqa: F811
+) -> None:
+    answer = schema(hosted, change, op="update_schema")
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "update_schema_destructive" in answer["error"]
+    assert "kept.txt" in answer["error"] and "1 page" in answer["error"], answer
+    assert fake.patches() == []
+
+
+@pytest.mark.parametrize("change", LOSING)
+def test_update_schema_destructive_names_what_it_lost_and_has_no_revert(
+    hosted: Daemon, fake: FakeNotion, change: dict  # noqa: F811
+) -> None:
+    dry = schema(hosted, change, dry_run=True)
+    assert dry["ok"] is True and dry["dry_run"] is True, dry
+    assert dry["lost_files"] == {"Files": [{"page_id": P1, "files": ["kept.txt"]}]}, dry
+    assert fake.patches() == []
+
+    done = schema(hosted, change)
+
+    assert done["ok"] is True, done
+    assert done["lost_files"] == {"Files": [{"page_id": P1, "files": ["kept.txt"]}]}
+    assert len(fake.patches()) == 1
+    refused = hosted.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert refused["code"] == "invalid_value" and "kept.txt" in refused["error"], refused
+    assert len(fake.patches()) == 1
+
+
+def test_a_file_notion_hosts_the_database_has_not_read_yet_is_named(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The sync's database may be behind Notion: the files are read live."""
+    assert daemon.props(P1)["efil"]["files"] == []
+    fake.page(P1)["properties"]["Files"]["files"] = [HOSTED]
+
+    answer = schema(daemon, LOSING[0], op="update_schema")
+
+    assert answer["code"] == "invalid_value" and "kept.txt" in answer["error"], answer
+
+
+def test_a_schema_change_that_loses_only_links_names_nothing(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.page(P1)["properties"]["Files"]["files"] = [external(BRIEF)]
+
+    answer = schema(daemon, LOSING[0])
+
+    assert answer["ok"] is True, answer
+    assert answer["lost_files"] == {}

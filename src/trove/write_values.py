@@ -158,6 +158,15 @@ def _link(name: str, element: Mapping[str, Any]) -> dict[str, Any]:
     return {"name": element.get("name"), "type": "external", "external": {"url": url}}
 
 
+def hosted_names(raw: Any) -> list[Any]:
+    """The names of the files Notion hosts in a raw files property: what no
+    link writes back."""
+    if not isinstance(raw, dict):
+        return []
+    return [f.get("name") for f in raw.get("files") or []
+            if isinstance(f, dict) and f.get("type") != "external"]
+
+
 def _hosted(name: str, file: Any) -> Refused:
     # api_limits reads this module: imported here, not at the top.
     from trove.api_limits import refused

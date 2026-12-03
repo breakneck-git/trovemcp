@@ -8,7 +8,10 @@ options — values are lost, so it is a tool of its own that a person confirms.
 Both read the data source first and go on only when the hash of its
 properties is the `expected_schema_hash` the caller saw; the options of a
 select go as the complete list, so a list read just before is what keeps
-an option made meanwhile.
+an option made meanwhile. A files property deleted or converted loses the
+files Notion hosts, which only a file upload writes back: they are read live
+(the sync's database may be behind), `update_schema` refuses naming them, and
+the answer of `update_schema_destructive` names them in `lost_files`.
 
 The answer to an admin write that was lost is never followed by the same write
 on its own: the data source is read; holding what was asked, the write is done;
@@ -59,6 +62,7 @@ from trove.version import schema_hash
 from trove.write_values import (
     OPTION_KINDS,
     Refused,
+    hosted_names,
     only,
     option_key,
     restore,
@@ -154,6 +158,9 @@ class _Plan:
     # The changes as the row keeps them: op, and the property id it touched.
     changes: list[dict[str, Any]] = field(default_factory=list)
     checks: list[Callable[[dict], bool]] = field(default_factory=list)
+    # What a destructive change loses that only a file upload writes back: the
+    # files Notion hosts, by property name, page by page.
+    lost_files: dict[str, list[dict]] | None = None
 
     def props(self) -> dict[str, Any]:
         return self.body.setdefault("properties", {})
@@ -217,11 +224,49 @@ class AdminWrites:
         if schema_hash(held) == expected:
             for change in changes:
                 check_change(change, held)
-        return self._write_schema(
-            journal, source, expected,
-            lambda live: _plan(changes, live, destructive=destructive),
-            dry_run=bool(request.get("dry_run")),
-        )
+        def planner(live: dict) -> _Plan:
+            lost = self._lost_files(source, changes, live)
+            if lost and not destructive:
+                raise Refused("invalid_value", _loses_hosted(lost))
+            plan = _plan(changes, live, destructive=destructive)
+            if destructive:
+                plan.lost_files = lost
+                plan.before["lost_files"] = lost
+            return plan
+
+        return self._write_schema(journal, source, expected, planner,
+                                  dry_run=bool(request.get("dry_run")))
+
+    def _lost_files(self, source: Source, changes: list[dict], live: dict
+                    ) -> dict[str, list[dict]]:
+        """The files Notion hosts in the files properties that `changes` delete or
+        convert, read live: the sync's database may not hold them yet."""
+        props = live.get("properties") or {}
+        lost: dict[str, list[dict]] = {}
+        for change in changes:
+            if change.get("op") not in ("delete_property", "change_type"):
+                continue
+            key = change.get("property")
+            found = next(((n, p) for n, p in props.items() if key in (n, p.get("id"))), None)
+            if found is None or found[1].get("type") != "files":
+                continue
+            name, prop = found
+            flt = {"property": prop["id"], "files": {"is_not_empty": True}}
+
+            def holding(ds_id: str, flt: dict = flt) -> list[dict]:
+                return [page for _, page in self._client.iter_query(ds_id, flt)]
+
+            pages = _read(holding, source.data_source_id)
+            held = []
+            for page in pages:
+                raw = next((v for v in (page.get("properties") or {}).values()
+                            if v.get("id") == prop["id"]), None)
+                names = hosted_names(raw)
+                if names:
+                    held.append({"page_id": page["id"], "files": names})
+            if held:
+                lost[name] = held
+        return lost
 
     def _write_schema(
         self, journal: Journal, source: Source, expected: str,
@@ -244,7 +289,8 @@ class AdminWrites:
                               "body": plan.body}
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id,
-                    "schema_hash": now_hash, "notion_request": notion_request}
+                    "schema_hash": now_hash, "notion_request": notion_request,
+                    **_lost_shown(plan)}
 
         def landed() -> dict | None:
             seen = _read(self._client.get_data_source, ds_id)
@@ -262,6 +308,7 @@ class AdminWrites:
                 "ok": True, "write_id": journal.id, "collection": source.name,
                 "schema": after_props, "schema_hash": after_hash, "version": after_hash,
                 "diff": _schema_diff(plan.before, after), "db_fresh": fresh,
+                **_lost_shown(plan),
             }
             journal.end("done", after_json=dumps(after), version_after=after_hash)
             return answer
@@ -291,11 +338,15 @@ class AdminWrites:
                     "by add_options under its name and colour; the values the pages held "
                     "do not come back by the API",
                 )
+            hosted = _lost_named((json.loads(row["before_json"] or "null") or {})
+                                 .get("lost_files") or {})
             raise Refused(
                 "invalid_value",
                 f"write {row['id']} deleted a property or changed its type: its values are "
                 "gone from Notion, and only Notion can bring them back — restore the "
-                "property by hand there (page history), then write the schema as it was",
+                "property by hand there (page history), then write the schema as it was"
+                + (f"; the files Notion hosted are attached again by hand: {hosted}"
+                   if hosted else ""),
             )
         reverse = REVERSE.get(done)
         if done == "delete_view":
@@ -1173,6 +1224,30 @@ def _removed_options(row: sqlite3.Row) -> str:
         parts.append(f"{old.get('name')}: " + ", ".join(
             f"{o['name']!r} ({o.get('color')})" for o in gone))
     return "; ".join(parts)
+
+
+def _lost_shown(plan: _Plan) -> dict[str, Any]:
+    """`lost_files` of the answer of a destructive change; nothing for another."""
+    return {} if plan.lost_files is None else {"lost_files": plan.lost_files}
+
+
+def _lost_named(lost: Mapping[str, list[dict]]) -> str:
+    """`Property: N pages (page <id>: 'a.pdf', ...)` for each property in `lost`."""
+    parts = []
+    for name, pages in lost.items():
+        count = f"{len(pages)} page" + ("s" if len(pages) != 1 else "")
+        files = "; ".join(f"page {p['page_id']}: " + ", ".join(repr(n) for n in p["files"])
+                          for p in pages)
+        parts.append(f"{name}: {count} ({files})")
+    return "; ".join(parts)
+
+
+def _loses_hosted(lost: Mapping[str, list[dict]]) -> str:
+    return (
+        f"the change loses files Notion hosts — {_lost_named(lost)} — which only a file "
+        "upload writes back: they are lost, with no revert. It is a change of "
+        "update_schema_destructive, which a person confirms"
+    )
 
 
 def _record(plan: _Plan, result: dict) -> dict[str, Any]:
