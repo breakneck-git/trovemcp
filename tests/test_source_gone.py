@@ -20,9 +20,17 @@ from db_fixtures import SyncDb, build, ds_id, page_id, schema, settings_for
 from fake_notion import FakeNotion
 
 from trove.catalog import Catalog
+from trove.config import Scenarios
 from trove.errors import CollectionUnavailable
-from trove.notion import NotionClient, NotionHTTPError, NotionUnavailable, RateLimited
-from trove.sync import passes
+from trove.notion import (
+    STOPPED,
+    NotionClient,
+    NotionHTTPError,
+    NotionUnavailable,
+    RateLimited,
+)
+from trove.server import Tools
+from trove.sync import passes, write
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 T1 = "2026-10-18T08:01:00.000Z"
@@ -160,7 +168,7 @@ def test_refusal_holds_while_the_next_pass_runs(sync, fake, cat, run) -> None:
     # is not: still a refusal, and its text says why.
     error, http, reason = watching.seen[0]
     assert (error, http) == (None, 404)
-    assert reason != "served" and "404" in reason
+    assert reason == "the data source is gone: Notion answered 404"
     # The data source answered: the collection is served again (a full pass over
     # the empty fake has marked its rows gone, so there may be none).
     cat.answer().load("members")
@@ -194,6 +202,62 @@ def test_limits_and_outages_leave_the_mark(sync, fake, cat, status, raised, befo
     if before is None:
         # Notion out of reach: the rows are served, as stale.
         assert cat.answer().load("members").items
+
+
+def refusal(cat: Catalog) -> str:
+    """What `query` on the removed data source is refused with."""
+    with pytest.raises(CollectionUnavailable) as caught:
+        Tools(cat, Scenarios(projects_collection="members")).query("members")
+    return caught.value.reason
+
+
+@pytest.mark.parametrize("status", [404, 403])
+def test_refusal_quotes_the_refusal_once_with_its_code(sync, fake, cat, status) -> None:
+    remove_source(sync, fake, status)
+
+    assert refusal(cat) == f"the data source is gone: Notion answered {status} (object_not_found)"
+
+
+@pytest.mark.parametrize(("later", "raised"), [(503, NotionUnavailable), (429, RateLimited)])
+@pytest.mark.parametrize("status", [404, 403])
+def test_a_later_failure_follows_the_cause_of_the_refusal(
+    sync, fake, cat, status, later, raised
+) -> None:
+    remove_source(sync, fake, status)
+    fake.fail(r"/query$", later, times=10, retry_after="0")
+    with pytest.raises(raised):
+        incremental(sync, client_for(fake), T2)
+    error = state(sync)["attempt_error"]
+
+    assert refusal(cat) == (
+        f"the data source is gone: Notion answered {status}; "
+        f"the last sync attempt failed: {error}"
+    )
+
+
+def test_another_status_in_the_error_is_not_the_cause(sync, fake, cat) -> None:
+    remove_source(sync, fake, 404)
+    write.record_source_http(sync.conn, "members", 403)
+
+    assert refusal(cat) == (
+        "the data source is gone: Notion answered 403; "
+        "the last sync attempt failed: Notion answered 404 (object_not_found)"
+    )
+
+
+def test_refusal_with_no_error_of_an_attempt_names_the_status(sync, fake, cat) -> None:
+    remove_source(sync, fake)
+    # As a pass leaves the row when it begins.
+    write.record_attempt(sync.conn, "members", "incremental", T2, None)
+
+    assert refusal(cat) == "the data source is gone: Notion answered 404"
+
+
+def test_a_stop_after_the_refusal_is_not_called_a_failure(sync, fake, cat) -> None:
+    remove_source(sync, fake)
+    write.record_attempt(sync.conn, "members", "incremental", T2, STOPPED)
+
+    assert refusal(cat) == f"the data source is gone: Notion answered 404; {STOPPED}"
 
 
 def _long_listing(fake: FakeNotion) -> None:

@@ -589,10 +589,7 @@ class Answer:
         state = self._state(name)
         status = state["attempt_http"]
         if status in _SOURCE_GONE:
-            # Mid-pass the attempt's error is cleared and the status stands: the
-            # refusal still says why.
-            error = state["attempt_error"] or f"Notion answered {status}"
-            raise CollectionUnavailable(name, f"the data source is gone: {error}")
+            raise CollectionUnavailable(name, _gone(status, state["attempt_error"]))
         with self._catalog._lock:
             cache = self._catalog._cache
             cached = cache.get(name)
@@ -603,6 +600,22 @@ class Answer:
                 # The reread is newer than the selection: this answer reports its stamps.
                 self._states[name] = cached.state
         return cached
+
+
+def _gone(status: int, error: str | None) -> str:
+    """Why a data source answered with `status` (403 / 404) is refused. The status
+    is the cause and stands while a pass runs or a later attempt ends otherwise;
+    the last attempt's error is quoted in its place only when it is that same
+    answer, with Notion's code, and after it when it is another."""
+    cause = f"Notion answered {status}"
+    if error is not None and (error == cause or error.startswith(f"{cause} (")):
+        cause, error = error, None
+    reason = f"the data source is gone: {cause}"
+    if error is None:
+        return reason
+    if error == STOPPED:
+        return f"{reason}; {error}"
+    return f"{reason}; the last sync attempt failed: {error}"
 
 
 def _missing(schema: SchemaMap, field_name: str) -> str:
