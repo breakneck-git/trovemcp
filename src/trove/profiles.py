@@ -110,7 +110,8 @@ def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile
     if not isinstance(table, dict):
         raise ConfigInvalid(where, "profiles must be written as [profiles.<name>]")
     profiles: dict[str, Profile] = {}
-    owners: dict[str, str] = {}
+    # Each root's directory, and the profile that names it and how.
+    owners: dict[Path, tuple[str, str]] = {}
     for name, entry in table.items():
         label = f"[profiles.{name}]"
         if not isinstance(entry, dict):
@@ -124,12 +125,14 @@ def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile
                   for level in LEVELS}
         roots = _roots(entry.get(ROOTS, []), label, where)
         for root in roots:
-            if root in owners:
+            key = directory(root)
+            if key in owners:
+                owner, spelt = owners[key]
                 raise ConfigInvalid(
-                    where, f"{label} roots names {root!r}, which [profiles.{owners[root]}] "
-                    "names too: a directory belongs to one profile",
+                    where, f"{label} roots names {root!r}, the directory [profiles.{owner}] "
+                    f"names as {spelt!r}: a directory belongs to one profile",
                 )
-            owners[root] = name
+            owners[key] = (name, root)
         profiles[name] = Profile(name=name, **levels, roots=roots)
     return MappingProxyType(profiles)
 
@@ -153,6 +156,29 @@ def _scopes(
                 f"known: {', '.join(sorted(known))}",
             )
     return tuple(value)
+
+
+def directory(path: str) -> Path:
+    """The one spelling of a directory: `~` expanded, symlinks, `..` and a
+    trailing `/` resolved, and on a file system blind to case each existing name
+    spelt as the directory spells it. Roots are compared by it, in this file and
+    against a session's."""
+    real = Path(os.path.realpath(os.path.expanduser(path)))
+    spelt = Path(real.anchor)
+    for name in real.parts[1:]:
+        here = spelt / name
+        if here.exists():
+            # A directory that cannot be listed, or a name gone meanwhile, keeps
+            # the spelling given.
+            try:
+                names = os.listdir(spelt)
+                if name not in names:
+                    name = next((n for n in names if n.casefold() == name.casefold()
+                                 and os.path.samefile(spelt / n, here)), name)
+            except OSError:
+                pass
+        spelt = spelt / name
+    return spelt
 
 
 def _roots(value: Any, label: str, where: str) -> tuple[str, ...]:

@@ -21,7 +21,6 @@ needs only `[write]` in trove.toml, which names the socket.
 from __future__ import annotations
 
 import json
-import os
 import socket
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -30,7 +29,14 @@ from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
 from trove.errors import ConfigInvalid, TroveError
-from trove.profiles import LEVELS, OP_LEVEL, REVERT_LEVELS, Profile, ProfileStore
+from trove.profiles import (
+    LEVELS,
+    OP_LEVEL,
+    REVERT_LEVELS,
+    Profile,
+    ProfileStore,
+    directory,
+)
 from trove.settings import Settings
 from trove.write_values import Refused
 
@@ -87,18 +93,18 @@ def choose(
 ) -> Choice:
     """The profile of a session whose client named `roots` (None: they did not
     come). The launcher's profile wins. Otherwise each root takes the profile
-    with the longest of its roots the root lies in, by real paths compared part
-    by part; a root under none is left out. Roots under two profiles, or none
+    with the longest of its roots the root lies in, each spelt one way
+    (`profiles.directory`) and compared part by part; a root under none is left out. Roots under two profiles, or none
     under any, give no profile: the session only reads."""
     first = roots[0] if roots else None
     if env_profile is not None:
         return Choice(env_profile, "env", first)
     if roots is None:
         return Choice(None, "roots_unavailable")
-    prefixes = [(_real(r), p.name) for p in profiles.values() for r in p.roots]
+    prefixes = [(directory(r), p.name) for p in profiles.values() for r in p.roots]
     matched: list[tuple[str, str]] = []
     for root in roots:
-        real = _real(root)
+        real = directory(root)
         under = [(len(prefix.parts), name) for prefix, name in prefixes
                  if real.is_relative_to(prefix)]
         if not under:
@@ -116,17 +122,15 @@ def choose(
     return Choice(names[0], "root", matched[0][0])
 
 
-def _real(path: str) -> Path:
-    return Path(os.path.realpath(os.path.expanduser(path)))
-
-
 def root_paths(uris: Iterable[str]) -> list[str]:
-    """The paths of the `file:` URIs among a client's roots, percent-decoded; a
-    root of another scheme or another host names no directory here."""
+    """The absolute paths of the `file:` URIs among a client's roots,
+    percent-decoded; a root of another scheme or another host, or a relative
+    one, names no directory here."""
     paths = []
     for uri in uris:
         parts = urlsplit(uri)
-        if parts.scheme == "file" and parts.netloc in ("", "localhost") and parts.path:
+        if (parts.scheme == "file" and parts.netloc in ("", "localhost")
+                and parts.path.startswith("/")):
             paths.append(unquote(parts.path))
     return paths
 

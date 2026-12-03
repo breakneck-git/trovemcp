@@ -51,8 +51,32 @@ def test_a_relative_root_is_refused() -> None:
 
 def test_one_root_in_two_profiles_is_refused() -> None:
     with pytest.raises(ConfigInvalid, match=r"\[profiles.beta\] roots names '/work/x', "
-                                            r"which \[profiles.alpha\] names too"):
+                                            r"the directory \[profiles.alpha\] names as "
+                                            r"'/work/x'"):
         _profiles(_two("/work/x", "/work/x"))
+
+
+def _case_blind(path: Path) -> bool:
+    return (path.parent / path.name.swapcase()).exists()
+
+
+@pytest.mark.parametrize("spelling", [
+    "{home}/Proj", "{real}/", "{real}/sub/..", "{link}", "{upper}",
+])
+def test_one_directory_spelt_two_ways_in_two_profiles_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str,
+) -> None:
+    (real,) = _dirs(tmp_path, "Proj")
+    (real / "sub").mkdir()
+    (tmp_path / "link").symlink_to(real)
+    if spelling == "{upper}" and not _case_blind(real):
+        pytest.skip("this file system tells the case of names apart")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    other = spelling.format(home="~", real=real, link=tmp_path / "link",
+                            upper=tmp_path / "PROJ")
+
+    with pytest.raises(ConfigInvalid, match="the directory .* names as"):
+        _profiles(_two(real, other))
 
 
 # -- the choice -------------------------------------------------------------
@@ -107,6 +131,19 @@ def test_a_symlink_is_followed_on_both_sides(tmp_path: Path) -> None:
 
     assert via_root.profile == "alpha"
     assert via_file.profile == "alpha"
+
+
+def test_a_root_spelt_in_another_case_takes_the_same_profile(tmp_path: Path) -> None:
+    alpha, beta, sub = _dirs(tmp_path, "Alpha", "beta", "Alpha/Sub")
+    if not _case_blind(alpha):
+        pytest.skip("this file system tells the case of names apart")
+    profiles = _profiles(_two(alpha, beta))
+
+    shouted = choose(profiles, [str(tmp_path / "ALPHA/SUB")], None)
+    lower = choose(_profiles(_two(tmp_path / "alpha", beta)), [str(sub)], None)
+
+    assert (shouted.profile, shouted.root) == ("alpha", str(tmp_path / "ALPHA/SUB"))
+    assert lower.profile == "alpha"
 
 
 def test_a_home_root_is_read_from_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,5 +217,5 @@ def test_the_caller_is_the_launchers_name_or_the_profiles_at_the_root(tmp_path: 
 def test_file_uris_are_read_as_paths_and_other_schemes_left_out() -> None:
     assert root_paths([
         "file:///work/a%20b", "https://example.com/x", "file://localhost/work/c",
-        "file://elsewhere/work/d", "file:///work/caf%C3%A9",
+        "file://elsewhere/work/d", "file:///work/caf%C3%A9", "file:sub", "file:./x",
     ]) == ["/work/a b", "/work/c", "/work/café"]
