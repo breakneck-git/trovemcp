@@ -388,6 +388,17 @@ def _delete(conn: sqlite3.Connection, source: Source, ids: Collection[str]) -> i
     return count
 
 
+def last_pass_stamps(conn: sqlite3.Connection) -> dict[str, str]:
+    """The latest stamp a pass of each collection took, as the database keeps it."""
+    rows = conn.execute(
+        "SELECT collection, max(at) FROM ("
+        " SELECT collection, attempt_at AS at FROM sync_state WHERE attempt_at IS NOT NULL"
+        " UNION ALL SELECT collection, started_at FROM sync_runs)"
+        " GROUP BY collection"
+    )
+    return {row[0]: row[1] for row in rows}
+
+
 def record_attempt(
     conn: sqlite3.Connection, collection: str, kind: str, at: str, error: str | None
 ) -> None:

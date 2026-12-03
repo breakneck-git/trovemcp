@@ -477,6 +477,75 @@ def test_baseline_ok_rules(conn, fake, monkeypatch) -> None:
     assert len(calls) == 9
 
 
+# -- the stamp of a pass ---------------------------------------------------
+
+
+def _attempts(conn: sqlite3.Connection) -> dict[str, str]:
+    return {r[0]: r[1] for r in conn.execute("SELECT collection, attempt_at FROM sync_state")}
+
+
+@pytest.mark.parametrize("back_ms", [1000, 0])
+def test_a_pass_stamp_grows_though_the_clock_goes_back(conn, fake, back_ms) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    r.tick()
+    clock.advance(15)
+    r.tick()
+    before = _attempts(conn)
+
+    clock.now = datetime.fromisoformat(before["loans"]) - timedelta(milliseconds=back_ms)
+    r.tick()
+
+    after = _attempts(conn)
+    assert all(after[name] > before[name] for name in before), (before, after)
+
+
+def test_a_restarted_runner_stamps_after_the_last_pass_in_the_database(conn, fake) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    r.tick()
+    before = _attempts(conn)
+
+    clock.now = T0 - timedelta(seconds=1)
+    again = make_runner(conn, fake, clock)
+    again.start()
+    again.tick()
+
+    after = _attempts(conn)
+    assert all(after[name] > before[name] for name in before), (before, after)
+
+
+def test_an_end_that_did_not_commit_is_not_taken_for_the_last_pass_s(
+    conn, fake, monkeypatch
+) -> None:
+    """The clean end of an incremental pass is told by `success_at` equal to its
+    stamp: a pass stamped as the last one was would be taken for ended."""
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    r.tick()
+    clock.advance(15)
+    r.tick()
+    last = _attempts(conn)["loans"]
+    assert state(conn, "loans")["success_at"] == last
+
+    real = passes._finish_incremental
+
+    def interrupted(conn, client, source, started_at, counters, before, error):
+        if error is None:
+            raise KeyboardInterrupt  # before its COMMIT: nothing of this end stays
+        return real(conn, client, source, started_at, counters, before, error)
+
+    monkeypatch.setattr(passes, "_finish_incremental", interrupted)
+    clock.now = datetime.fromisoformat(last)  # the clock is back where it was
+    with pytest.raises(KeyboardInterrupt):
+        r.tick()
+
+    assert state(conn, "loans")["attempt_error"] == "KeyboardInterrupt"
+
+
 # -- failures --------------------------------------------------------------
 
 

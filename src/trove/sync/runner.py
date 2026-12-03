@@ -20,6 +20,10 @@ failure does stop it, and so does running out of memory: they are everyone's,
 and the process exits for its supervisor to restart. An interrupt is no
 Exception and is not caught.
 
+A pass is stamped with the time it began, later than its collection's pass
+before by a millisecond at least, though the clock went back (`_pass_stamp`):
+the stamp is how the end of a pass is told from another's.
+
 A full pass that went to the end is followed by the writeback of the dates of
 closed pages (`writeback.py`), then by the Trove export of a host
 that names an `export_dir` (`export.py`); one a stop cut short is
@@ -169,6 +173,9 @@ class Runner:
         self._failing: dict[str, tuple[str, int, int]] = {}
         # The last heartbeat sent: when, and whether it said up.
         self._beaten: tuple[datetime, bool] | None = None
+        # The stamp of each collection's last pass, of this process or of one before it.
+        self._last_stamps = write.last_pass_stamps(conn)
+        self._clock_behind = False
 
     # -- start --------------------------------------------------------------
 
@@ -233,7 +240,7 @@ class Runner:
                 whole = False
                 break
             started = self._clock()
-            at = write._stamp(started)
+            at = self._pass_stamp(source.name, started)
             try:
                 if sources.is_pages(source):
                     outside.outside_pass(self._conn, self._client, self._settings, source, at)
@@ -269,6 +276,30 @@ class Runner:
         if whole and not self._stop.is_set():
             self._beat(failures)
         return kind
+
+    def _pass_stamp(self, collection: str, moment: datetime) -> str:
+        """The stamp of a pass of `collection` begun at `moment`: later than that
+        of its pass before, by a millisecond at least, though the clock went back.
+        A pass is told by its stamp: an incremental one ended when `success_at` is
+        its stamp, a full one when its `sync_runs` row is there; a stamp taken
+        twice would take a pass that did not end for one that did."""
+        stamp = write._stamp(moment)
+        last = self._last_stamps.get(collection)
+        if last is not None and stamp <= last:
+            ahead = datetime.fromisoformat(last)
+            behind = (ahead - moment).total_seconds()
+            if not self._clock_behind and behind > self._settings.sync.overlap_s:
+                log.warning(
+                    "the clock went back %.0f s: passes are stamped after the last one, "
+                    "and an incremental pass may miss edits of that time until the next "
+                    "full pass", behind,
+                )
+            self._clock_behind = True
+            stamp = write._stamp(ahead + timedelta(milliseconds=1))
+        else:
+            self._clock_behind = False
+        self._last_stamps[collection] = stamp
+        return stamp
 
     def _beat(self, failures: list[tuple[str, str]]) -> None:
         """Tell the monitor how the tick went: up when no collection failed and
