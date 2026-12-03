@@ -183,6 +183,39 @@ def test_a_table_without_a_header_row_has_an_empty_one() -> None:
     assert md(table) == "|  |  |\n| --- | --- |\n| x | y |\n"
 
 
+def _cells(markdown: str) -> list[list[str]]:
+    """The text of each cell of a GFM table, as a GFM reader reads it."""
+    from markdown_it import MarkdownIt
+
+    tokens = MarkdownIt("commonmark").enable("table").parse(markdown)
+    rows: list[list[str]] = []
+    for tok in tokens:
+        if tok.type == "tr_open":
+            rows.append([])
+        elif tok.type == "inline":
+            rows[-1].append("".join(c.content for c in tok.children or []))
+    return rows
+
+
+def test_a_pipe_in_a_code_span_or_a_link_of_a_cell_keeps_the_row_whole() -> None:
+    table = other("table", {"table_width": 2, "has_column_header": True})
+    piped = other("table_row", {"cells": [
+        [text("a|b "), text("code | x", code=True), text(" "),
+         text("li|nk", href="https://example.com/?q=a|b")],
+        [text("z")],
+    ]})
+    table["children"] = [_row("h", "i"), piped]
+    body = render([table])
+    assert _cells(body.markdown) == [["h", "i"], ["a|b code | x li|nk", "z"]]
+    assert "https://example.com/?q=a%7Cb" in _html(body.markdown)
+
+
+def _html(markdown: str) -> str:
+    from markdown_it import MarkdownIt
+
+    return MarkdownIt("commonmark").enable("table").render(markdown)
+
+
 def test_a_callout_is_a_quote_with_its_icon_and_children_but_not_lossless() -> None:
     callout = block("callout", "Note this", icon={"type": "emoji", "emoji": "\N{ELECTRIC LIGHT BULB}"},
                     children=[block("paragraph", "more")])
@@ -216,6 +249,14 @@ def test_an_image_and_a_file_are_links_with_their_caption_but_not_lossless() -> 
         "[video](https://example.com/v)\n"
     )
     assert body.lossless is False
+
+
+def test_a_link_in_a_caption_is_its_text_no_link_in_the_link() -> None:
+    bookmark = other("bookmark", {"url": "https://example.com/page",
+                                  "caption": [text("see "), text("x", href="https://example.com/u")]})
+    markdown = render([bookmark]).markdown
+    assert markdown == "[see x](https://example.com/page)\n"
+    assert _html(markdown).count("<a ") == 1
 
 
 def test_a_block_rendered_for_reading_inside_a_list_item_is_indented() -> None:

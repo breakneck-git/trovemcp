@@ -231,6 +231,8 @@ def carried(block: Mapping[str, Any]) -> bool:
 class _Out:
     def __init__(self) -> None:
         self.lossless = True
+        # In a cell of a GFM table, where a `|` anywhere ends the cell.
+        self.in_cell = False
 
     def blocks(self, blocks: Sequence[Mapping[str, Any]]) -> list[str]:
         lines: list[str] = []
@@ -289,6 +291,11 @@ class _Out:
             out += [indent + line if line else "" for line in children]
         return out
 
+    def piped(self, markdown: str) -> str:
+        """A code span or a link's destination, its `|` escaped in a cell: a GFM
+        table reads `\\|` as `|` there too. Text has every `|` escaped already."""
+        return markdown.replace("|", "\\|") if self.in_cell else markdown
+
     def to_read(self, block: Mapping[str, Any]) -> list[str] | None:
         """A block markdown cannot write back, rendered to be read; None when
         it has nothing to read that way."""
@@ -330,13 +337,21 @@ class _Out:
         return ["| " + " | ".join(r) + " |" for r in (header, ["---"] * width, *cells)]
 
     def cell(self, rich: Sequence[Mapping[str, Any]]) -> str:
-        return "<br>".join(self.line(line) for line in _lines(rich))
+        self.in_cell = True
+        try:
+            return "<br>".join(self.line(line) for line in _lines(rich))
+        finally:
+            self.in_cell = False
 
     def media(self, kind: str, payload: Mapping[str, Any]) -> list[str] | None:
         url = payload.get("url") or (payload.get(payload.get("type") or "") or {}).get("url")
         if not url:
             return None
-        caption = " ".join(self.line(line) for line in _lines(payload.get("caption") or []))
+        # The caption is the link's text: a link in it is its text, CommonMark
+        # holds no link in a link.
+        unlinked = [{**r, "href": None, "text": {**(r.get("text") or {}), "link": None}}
+                    for r in payload.get("caption") or []]
+        caption = " ".join(self.line(line) for line in _lines(unlinked))
         label = caption.strip() or _escaped(payload.get("name") or kind, start=False, end=False)
         return [f"{'!' if kind == 'image' else ''}[{label}]({_url(url)})"]
 
@@ -367,11 +382,11 @@ class _Out:
                     out[-1] = out[-1][:-1] + "\\!"
                 out.append("[")
             out += [(s, True) for s in signs]
-            out.append(_code_span(run.text) if run.code
+            out.append(self.piped(_code_span(run.text)) if run.code
                        else _escaped(run.text, start=n == 0, end=n == len(runs) - 1))
             out += [(s, False) for s in reversed(signs)]
             if run.href:
-                out.append(f"]({_url(run.href)})")
+                out.append(f"]({self.piped(_url(run.href))})")
                 # `parse` writes back only a link Notion takes (`_LINK`).
                 if not _LINK.match(run.href):
                     self.lossless = False
