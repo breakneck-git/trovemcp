@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from trove import db, sources
+from trove.api_limits import check_change, check_new_status
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -101,8 +102,8 @@ REVERSE: Mapping[str, str] = {
 
 # The keys of a relation's config: its target and its mode, nothing else.
 _RELATION_KEYS = ("data_source_id", "type", "single_property", "dual_property")
-# Properties the API does not make; the title is one per data source.
-_NOT_MADE = ("button", "verification", "title")
+# Properties the API does not make.
+_NOT_MADE = ("button", "verification")
 OPTIONS_MAX = 100
 _SAFE = {
     "add_property": {"name", "type", "config"},
@@ -191,6 +192,13 @@ class AdminWrites:
                 "expected_schema_hash is required: the schema_hash describe gives",
             )
         destructive = op == "update_schema_destructive"
+        # What the API cannot do is refused before Notion is asked, where the
+        # schema Trove holds is the one the caller saw; else by the plan below,
+        # on the schema read.
+        held = write.stored_schema(self._conn, source).get("properties") or {}
+        if schema_hash(held) == expected:
+            for change in changes:
+                check_change(change, held)
         return self._write_schema(
             journal, source, expected,
             lambda live: _plan(changes, live, destructive=destructive),
@@ -346,6 +354,8 @@ class AdminWrites:
                 "properties must be an object {name: property configuration}, in the "
                 "form of the Notion API, as update_schema's config",
             )
+        for name, config in properties.items():
+            check_new_status(name, config.get("status"))
         journal.note(target_kind="database", target_id=None)
         parent_id = parent_of(parent["page_id"])
         body = {
@@ -617,6 +627,7 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
     plan = _Plan()
     for change in changes:
         op = change.get("op")
+        check_change(change, props)
         if op in _DESTRUCTIVE and not destructive and op != "set_config":
             raise Refused("invalid_value", f"{op} {_LOSES}")
         if op in _SAFE and destructive and op != "set_config":
@@ -652,8 +663,6 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
         elif op == "add_options":
             _plan_options(plan, name, prop, change.get("options"))
         elif op == "delete_property":
-            if prop["type"] == "title":
-                raise Refused("invalid_value", f"{name} is the title: it cannot be removed")
             plan.props()[prop["id"]] = None
             plan.checks.append(lambda s, pid=prop["id"]: _by_id(s, pid) is None)
         else:  # change_type
@@ -690,8 +699,7 @@ def _plan_add(plan: _Plan, change: dict, names: set[str]) -> None:
     if kind in _NOT_MADE:
         raise Refused(
             "invalid_value",
-            f"a {kind} property is not made through the API (a data source has "
-            "one title)",
+            f"a {kind} property is not made through the API",
         )
     if name in names:
         raise Refused(
@@ -814,14 +822,6 @@ def _plan_type(plan: _Plan, name: str, prop: dict, change: dict) -> None:
         raise Refused("invalid_value", f"change_type of {name} takes the new type")
     if config is not None and not isinstance(config, dict):
         raise Refused("invalid_value", f"config of {name} must be an object")
-    if "title" in (kind, prop["type"]):
-        raise Refused(
-            "invalid_value",
-            f"{name}: the title property is not converted, and no other becomes the "
-            "title",
-        )
-    if "place" in (kind, prop["type"]):
-        raise Refused("invalid_value", f"{name}: a place property is not converted")
     if kind in _NOT_MADE:
         raise Refused("invalid_value", f"a {kind} property is not made through the API")
     if kind == prop["type"]:

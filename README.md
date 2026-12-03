@@ -254,7 +254,7 @@ tools; the rest appear only when you allow them.
 
 | tool | answers | offered |
 |---|---|---|
-| `describe` | what collections exist, their fields and types, what is truncated, what could not be read; per collection the Notion `data_source_id`, `schema_hash` and `properties` (type, the `options` of a select, multi-select or status, a relation's `target`) for writing | always |
+| `describe` | what collections exist, their fields and types, what is truncated, what could not be read; per collection the Notion `data_source_id`, `schema_hash` and `properties` (type, the `options` of a select, multi-select or status, a relation's `target`) for writing; `api_limits`, what the Notion API cannot do at any level (a write that asks for it is refused `api_unsupported`) | always |
 | `query` | items from one collection, filtered, sorted, sliced | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes | always |
 | `briefing` | the standing sections your config declares | always |

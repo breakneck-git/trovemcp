@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from trove.api_limits import LIMITS
 from trove.catalog import Answer
 from trove.db import PAGES
 from trove.domain import outside_entry
@@ -51,7 +52,8 @@ def describe(answer: Answer) -> dict[str, Any]:
             "schema_hash": answer.schema_hash(name),
             **block,
         }
-    return {"collections": collections}
+    # What no profile gets from the Notion API.
+    return {"collections": collections, "api_limits": dict(LIMITS)}
 
 
 def about(

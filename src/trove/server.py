@@ -504,8 +504,9 @@ def build_server(tools: Tools) -> MCPServer:
             "read. Each collection also gives its Notion data_source_id and, per "
             "stored property, `properties`: the Notion type, `options` of a select, "
             "multi_select or status, and the `target` of a relation (a collection "
-            "name, else the data source id). Call this before querying an "
-            "unfamiliar workspace."
+            "name, else the data source id). `api_limits` lists what the Notion "
+            "API cannot do at any level (a write that asks for it is refused "
+            "api_unsupported). Call this before querying an unfamiliar workspace."
         ),
         annotations=READ_ONLY,
     )
@@ -1024,7 +1025,8 @@ def build_server(tools: Tools) -> MCPServer:
         "(group: To-do, In progress or Complete); set_title {title}; set_icon {icon: "
         "emoji or null}. 'property' is a name or an id. 'expected_schema_hash' is the "
         "schema_hash describe gives for the collection: a schema changed since is "
-        "version_conflict and nothing is written. Up to 100 options; Notion's own "
+        "version_conflict and nothing is written. What describe lists in api_limits "
+        "is refused (api_unsupported). Up to 100 options; Notion's own "
         "limits (a schema of 50 KB) come back as notion_error. "
     )
 

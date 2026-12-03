@@ -329,7 +329,7 @@ def test_destructive_refuses_the_title_and_the_rest(
     daemon: Daemon, fake: FakeNotion, change: dict, says: str
 ) -> None:
     answer = schema_call(daemon, [change], op="update_schema_destructive")
-    assert answer["code"] == "invalid_value", answer
+    assert answer["code"] == ("api_unsupported" if says == "title" else "invalid_value"), answer
     assert says in answer["error"]
     assert source_patches(fake) == []
 
