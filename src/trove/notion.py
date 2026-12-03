@@ -86,12 +86,17 @@ class NotionIncomplete(TroveError):
         self.reason = reason
 
 
+# The error a pass records when the sync is asked to stop under way: a stop,
+# not a failure (`catalog` tells them apart by it).
+STOPPED = "the sync was asked to stop"
+
+
 class Stopped(TroveError):
     """The sync was asked to stop: a pause was cut short, or a request was
     not sent at all."""
 
     def __init__(self) -> None:
-        super().__init__("the sync was asked to stop")
+        super().__init__(STOPPED)
 
 
 @dataclass(frozen=True)

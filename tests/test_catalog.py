@@ -31,6 +31,7 @@ from trove.errors import (
     UnknownCollection,
 )
 from trove.schema_map import SchemaMap
+from trove.notion import STOPPED
 from trove.sync import write
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
@@ -198,6 +199,7 @@ def test_freshness_envelope(cat: Catalog) -> None:
         "full_success_at": NOW,
         "attempt_error": None,
         "full_error": None,
+        "stopped_at": None,
     }
 
 
@@ -219,6 +221,53 @@ def test_stale_by_error(cat: Catalog, sync: SyncDb) -> None:
     assert fresh.success_at == NOW
     assert "HTTP 503" in fresh.attempt_error
     assert "HTTP 503" in fresh.warning
+
+
+def _stopped(sync: SyncDb, at: str) -> None:
+    """The daemon asked to stop at `at`: the pass under way records the stop as
+    its attempt's error, and the daemon marks its exit."""
+    sync.fail("loans", at, STOPPED)
+    write.record_process_stop(sync.conn, at)
+
+
+def test_a_sync_stopped_on_purpose_is_said_so_not_failed(cat: Catalog, sync: SyncDb) -> None:
+    _stopped(sync, LATER)
+    fresh = cat.answer().freshness(["loans"])
+    assert fresh.stale is False
+    assert fresh.attempt_error is None
+    assert fresh.stopped_at == LATER
+    assert fresh.warning == f"the sync was stopped at {LATER}"
+
+
+def test_a_sync_stopped_long_ago_is_stale_by_age(
+    cat: Catalog, sync: SyncDb, clock: Clock
+) -> None:
+    _stopped(sync, LATER)
+    clock.moment = NOW_DT + timedelta(minutes=60)
+    fresh = cat.answer().freshness(["loans"])
+    assert fresh.stale is True and fresh.attempt_error is None
+    assert fresh.warning == (f"the sync was stopped at {LATER}; "
+                             "data is 60 minutes old, threshold is 20")
+
+
+def test_a_sync_that_stopped_without_a_word_is_said_not_to_answer(
+    cat: Catalog, sync: SyncDb, clock: Clock
+) -> None:
+    sync.succeed("loans", LATER)
+    clock.moment = NOW_DT + timedelta(minutes=60)
+    fresh = cat.answer().freshness(["loans"])
+    assert fresh.stale is True and fresh.stopped_at is None
+    assert fresh.warning == (f"no sync attempt since {LATER}: the sync is not running "
+                             "or not answering; data is 55 minutes old, threshold is 20")
+
+
+def test_a_restarted_sync_is_no_longer_stopped(
+    cat: Catalog, sync: SyncDb
+) -> None:
+    _stopped(sync, LATER)
+    write.record_process_start(sync.conn, "2026-10-18T08:06:00.000Z")
+    fresh = cat.answer().freshness(["loans"])
+    assert fresh.stopped_at is None and fresh.warning is None and fresh.stale is False
 
 
 def test_stale_without_success(db_path: Path, clock: Clock) -> None:
@@ -771,5 +820,5 @@ def test_schema_map_refuses_what_it_cannot_read(text: str) -> None:
 
 
 def test_freshness_is_a_value() -> None:
-    fresh = Freshness(None, None, True, "w", None, None, None)
+    fresh = Freshness(None, None, True, "w", None, None, None, None)
     assert fresh.envelope()["stale"] is True

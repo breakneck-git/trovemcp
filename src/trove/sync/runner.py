@@ -192,13 +192,13 @@ class Runner:
             "sync_version": sync_version(),
             "host": host.name,
             "role": host.role,
-            "process_started_at": now,
             "integration": host.integration,
             "timezone": self._settings.sync.timezone,
         }
         with write.transaction(self._conn):
             for key, value in meta.items():
                 db.set_meta(self._conn, key, value, now)
+            write.record_process_start(self._conn, now)
         discover.register(self._conn, self._settings)
         discover.discover(self._conn, self._client, self._settings, now)
         known = sources.known(self._conn, self._settings)
@@ -411,7 +411,9 @@ class Runner:
     # -- the loop -----------------------------------------------------------
 
     def run(self, stop: threading.Event) -> None:
-        """Tick until `stop` is set, pausing between ticks as the backoff says."""
+        """Tick until `stop` is set, pausing between ticks as the backoff says;
+        then mark the stop (`process_stopped_at`). An exception ends it unmarked:
+        that is no stop on purpose."""
         self._stop = stop
         sleep = self._sleep or (lambda seconds: stop.wait(seconds))
         while not stop.is_set():
@@ -428,8 +430,10 @@ class Runner:
                 self.backoff.on_clean(ended.timestamp())
                 pause = max(0.0, self.backoff.interval() - took)
             if stop.is_set():
-                return
+                break
             sleep(pause)
+        with write.transaction(self._conn):
+            write.record_process_stop(self._conn, write._stamp(self._clock()))
 
 
 def _notion_url() -> str | None:

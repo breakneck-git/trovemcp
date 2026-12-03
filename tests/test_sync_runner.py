@@ -326,6 +326,27 @@ def test_passes_do_not_overlap(conn, fake, monkeypatch) -> None:
     assert full_start < starts[0]
 
 
+def _meta(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM sync_meta WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def test_a_stop_is_marked_when_the_loop_ends_and_cleared_at_the_next_start(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    clock.stop_after = 2
+    r = make_runner(conn, fake, clock)
+    r.start()
+    assert _meta(conn, "process_stopped_at") in (None, "")
+    r.run(clock.stop)
+    assert _meta(conn, "process_stopped_at") == stamp(clock.now)
+
+    again = make_runner(conn, fake, clock)
+    again.start()
+    assert _meta(conn, "process_stopped_at") == ""
+
+
 def test_stop_ends_the_tick_between_collections(conn, fake, monkeypatch) -> None:
     clock = FakeClock()
     r = make_runner(conn, fake, clock)
@@ -984,6 +1005,7 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
         "host": "example-host",
         "role": "replica",
         "process_started_at": stamp(T0),
+        "process_stopped_at": "",
         "integration": "Trove test",
         "timezone": "+00:00",
     }

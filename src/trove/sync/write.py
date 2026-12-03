@@ -399,6 +399,17 @@ def stamp_taken(conn: sqlite3.Connection, collection: str, stamp: str) -> bool:
     return bool(row[0])
 
 
+def record_process_start(conn: sqlite3.Connection, at: str) -> None:
+    """The process started at `at`: it is no longer stopped."""
+    db.set_meta(conn, "process_started_at", at, at)
+    db.set_meta(conn, "process_stopped_at", "", at)
+
+
+def record_process_stop(conn: sqlite3.Connection, at: str) -> None:
+    """The process stopped at `at` on being asked to, not by a failure."""
+    db.set_meta(conn, "process_stopped_at", at, at)
+
+
 def record_attempt(
     conn: sqlite3.Connection, collection: str, kind: str, at: str, error: str | None
 ) -> None:

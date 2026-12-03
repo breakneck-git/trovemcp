@@ -61,6 +61,7 @@ from trove.errors import (
     UnknownType,
 )
 from trove.flatten import PageMeta, flatten_page, flatten_value, page_url
+from trove.notion import STOPPED
 from trove.join import Path as JoinPath
 from trove.join import parse_path
 from trove.query import condition_fields
@@ -146,6 +147,9 @@ class Freshness:
     # Why `full_success_at` is old (listing failed, deletions not applied);
     # it does not make the data stale.
     full_error: str | None
+    # When the sync last stopped on being asked to, while it stays stopped; its
+    # stop is no failure, and the data goes stale by age alone.
+    stopped_at: str | None = None
 
     def envelope(self) -> dict[str, Any]:
         return {
@@ -156,6 +160,7 @@ class Freshness:
             "full_success_at": self.full_success_at,
             "attempt_error": self.attempt_error,
             "full_error": self.full_error,
+            "stopped_at": self.stopped_at,
         }
 
 
@@ -361,7 +366,8 @@ class Answer:
         if not rows:
             raise ValueError("freshness of no collection")
         threshold = self._catalog._settings.sync.stale_after_minutes
-        return _freshness(rows, self._catalog._now(), threshold)
+        stopped_at = self.meta().get("process_stopped_at") or None
+        return _freshness(rows, self._catalog._now(), threshold, stopped_at)
 
     def calendar(self, today: str | None = None) -> Calendar:
         return self._catalog.calendar(today)
@@ -733,11 +739,18 @@ def _errors(rows: list[dict[str, Any]], key: str) -> str | None:
     return "; ".join(found) or None
 
 
-def _freshness(rows: list[dict[str, Any]], now: datetime, threshold: float) -> Freshness:
+def _freshness(
+    rows: list[dict[str, Any]], now: datetime, threshold: float, stopped_at: str | None = None
+) -> Freshness:
+    """How fresh the collections of `rows` are. An attempt cut short by a stop
+    (`STOPPED`) is no failure. With no failure, the warning says why the data is
+    not moving: the sync stopped at `stopped_at`, or, when no attempt was made
+    within the threshold either, it is not running or not answering."""
     success_at = _oldest([row["success_at"] for row in rows])
     full_success_at = _oldest([row["full_success_at"] for row in rows])
-    attempt_error = _errors(rows, "attempt_error")
-    full_error = _errors(rows, "full_error")
+    failed = [row for row in rows if row["attempt_error"] != STOPPED]
+    attempt_error = _errors(failed, "attempt_error")
+    full_error = _errors([row for row in rows if row["full_error"] != STOPPED], "full_error")
     moment = _moment(success_at)
     age = None if moment is None else int((now - moment).total_seconds() // 60)
     too_old = age is not None and age > threshold
@@ -746,10 +759,19 @@ def _freshness(rows: list[dict[str, Any]], now: datetime, threshold: float) -> F
     elif age is None:
         missing = [row["collection"] for row in rows if _moment(row["success_at"]) is None]
         warning = f"no successful sync pass yet for {', '.join(missing)}: age unknown"
-    elif too_old:
-        warning = f"data is {age} minutes old, threshold is {threshold:g}"
     else:
-        warning = None
+        why = None
+        if stopped_at:
+            why = f"the sync was stopped at {stopped_at}"
+        elif too_old:
+            attempts = [(m, row["attempt_at"]) for row in rows
+                        if (m := _moment(row["attempt_at"])) is not None]
+            last = max(attempts) if attempts else None
+            if last is None or (now - last[0]).total_seconds() > threshold * 60:
+                since = f"since {last[1]}" if last else "yet"
+                why = f"no sync attempt {since}: the sync is not running or not answering"
+        old = f"data is {age} minutes old, threshold is {threshold:g}" if too_old else None
+        warning = "; ".join(part for part in (why, old) if part) or None
     return Freshness(
         success_at=success_at,
         age_minutes=age,
@@ -758,6 +780,7 @@ def _freshness(rows: list[dict[str, Any]], now: datetime, threshold: float) -> F
         full_success_at=full_success_at,
         attempt_error=attempt_error,
         full_error=full_error,
+        stopped_at=stopped_at,
     )
 
 
