@@ -1211,8 +1211,9 @@ def build_server(tools: Tools) -> MCPServer:
             "of a relation pointed at another data source or made one-way; the title "
             "is neither deleted nor converted. A deleted or converted files property "
             "loses the files Notion hosts, which only a file upload writes back: they "
-            "are read live from Notion, and the answer names them in lost_files "
-            "({property: [{page_id, files}]}), a dry_run too. "
+            "are read live from Notion, and the answer gives them in lost_files "
+            "({property: {page_count, pages: [{page_id, files}]}}: pages holds only "
+            "the first ones, the write's row keeps all), a dry_run too. "
             "'expected_schema_hash' is the schema_hash describe gives. 'dry_run' "
             "returns the request it would send."
         ),

@@ -23,9 +23,11 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     P1,
     T11,
     Daemon,
+    _p,
     fake,
     main_page,
     main_schema,
+    page_id,
     short_dir,
 )
 
@@ -275,13 +277,13 @@ def test_update_schema_destructive_names_what_it_lost_and_has_no_revert(
 ) -> None:
     dry = schema(hosted, change, dry_run=True)
     assert dry["ok"] is True and dry["dry_run"] is True, dry
-    assert dry["lost_files"] == {"Files": [{"page_id": P1, "files": ["kept.txt"]}]}, dry
+    assert dry["lost_files"] == {"Files": {"page_count": 1, "pages": [{"page_id": P1, "files": ["kept.txt"]}]}}, dry
     assert fake.patches() == []
 
     done = schema(hosted, change)
 
     assert done["ok"] is True, done
-    assert done["lost_files"] == {"Files": [{"page_id": P1, "files": ["kept.txt"]}]}
+    assert done["lost_files"] == {"Files": {"page_count": 1, "pages": [{"page_id": P1, "files": ["kept.txt"]}]}}
     assert len(fake.patches()) == 1
     refused = hosted.call(op="revert", profile="owner", write_id=done["write_id"])
     assert refused["code"] == "invalid_value" and "kept.txt" in refused["error"], refused
@@ -325,3 +327,98 @@ def test_a_schema_change_whose_files_are_not_read_writes_nothing(
 
     assert answer["ok"] is False and answer["code"] == "notion_error", answer
     assert fake.patches() == []
+
+
+# The pages of each property an answer or a refusal names; the journal keeps all.
+SHOWN = 20
+MANY = SHOWN + 3
+
+
+@pytest.fixture
+def crowded(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+    """The daemon over more pages holding a file Notion hosts than an answer names."""
+    fake.add_source(DS_MAIN, {"title": [], "properties": main_schema()})
+    for n in range(1, MANY + 1):
+        page = main_page(n)
+        page["properties"]["Files"]["files"] = [HOSTED]
+        fake.put_page(DS_MAIN, page)
+    d = Daemon(short_dir, fake)
+    yield d
+    d.close()
+
+
+def journalled(d: Daemon, write_id: int) -> list[str]:
+    row = d.conn.execute("SELECT before_json FROM writes WHERE id = ?", (write_id,)).fetchone()
+    return sorted(p["page_id"] for p in json.loads(row[0])["lost_files"]["Files"])
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_the_answer_names_the_first_pages_and_counts_all_the_journal_keeps(
+    crowded: Daemon, dry_run: bool
+) -> None:
+    answer = schema(crowded, LOSING[0], dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    lost = answer["lost_files"]["Files"]
+    assert lost["page_count"] == MANY and len(lost["pages"]) == SHOWN, lost
+    every = sorted(page_id(n) for n in range(1, MANY + 1))
+    assert {p["page_id"] for p in lost["pages"]} < set(every)
+    assert journalled(crowded, answer["write_id"]) == every
+
+
+def test_the_refusals_name_the_first_pages_and_count_all(crowded: Daemon) -> None:
+    refused = schema(crowded, LOSING[0], op="update_schema")
+    done = schema(crowded, LOSING[0])
+    assert done["ok"] is True, done
+    unreverted = crowded.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    for answer in (refused, unreverted):
+        assert answer["code"] == "invalid_value", answer
+        assert f"{MANY} pages" in answer["error"], answer
+        assert answer["error"].count("'kept.txt'") == SHOWN, answer
+        assert f"{MANY - SHOWN} more" in answer["error"], answer
+
+
+def queries(fake: FakeNotion) -> list[str]:  # noqa: F811
+    return [path for method, path, _, _ in fake.requests
+            if method == "POST" and "/query" in path]
+
+
+@pytest.mark.parametrize("op", ["update_schema", "update_schema_destructive"])
+@pytest.mark.parametrize("changes, said", [
+    ([{"op": "change_type", "property": "Files", "type": "files"}], "already"),
+    ([{"op": "delete_property", "property": "Files", "force": True}], "force"),
+    ([LOSING[0], {"op": "delete_property", "property": "Nowhere"}], "Nowhere"),
+])
+def test_a_wrong_change_is_refused_before_the_files_are_read(
+    hosted: Daemon, fake: FakeNotion, op: str, changes: list, said: str  # noqa: F811
+) -> None:
+    hosted.profiles_path.write_text(PROFILES_4)
+    before = len(queries(fake))
+
+    answer = hosted.call(op=op, profile="owner", collection="example_db", changes=changes,
+                         expected_schema_hash=stored_hash(hosted))
+
+    assert answer["ok"] is False and said in answer["error"], answer
+    assert len(queries(fake)) == before
+    assert fake.patches() == []
+
+
+def test_the_files_are_read_of_the_property_the_change_deletes(
+    short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A property named as another one's id: the name is what a change means."""
+    properties = {**main_schema(), "efil": _p("zzzz", "efil", "rich_text")}
+    fake.add_source(DS_MAIN, {"title": [], "properties": properties})
+    page = main_page(1)
+    page["properties"]["Files"]["files"] = [HOSTED]
+    fake.put_page(DS_MAIN, page)
+    d = Daemon(short_dir, fake)
+    try:
+        before = len(queries(fake))
+        answer = schema(d, {"op": "delete_property", "property": "efil"})
+        assert answer["ok"] is True, answer
+        assert answer["lost_files"] == {}
+        assert len(queries(fake)) == before
+    finally:
+        d.close()

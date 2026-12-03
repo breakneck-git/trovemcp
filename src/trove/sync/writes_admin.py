@@ -11,7 +11,8 @@ select go as the complete list, so a list read just before is what keeps
 an option made meanwhile. A files property deleted or converted loses the
 files Notion hosts, which only a file upload writes back: they are read live
 (the sync's database may be behind), `update_schema` refuses naming them, and
-the answer of `update_schema_destructive` names them in `lost_files`.
+the answer of `update_schema_destructive` counts the pages in `lost_files` and
+names the first; the journal row keeps them all.
 
 The answer to an admin write that was lost is never followed by the same write
 on its own: the data source is read; holding what was asked, the write is done;
@@ -118,6 +119,9 @@ _RELATION_KEYS = ("data_source_id", "type", "single_property", "dual_property")
 # Properties the API does not make.
 _NOT_MADE = ("button", "verification")
 OPTIONS_MAX = 100
+# The pages of each property in `lost_files` that an answer or a refusal names;
+# the rest are counted. The journal row keeps every one.
+LOST_PAGES_SHOWN = 20
 _SAFE = {
     "add_property": {"name", "type", "config"},
     "rename_property": {"property", "name"},
@@ -161,6 +165,10 @@ class _Plan:
     # What a destructive change loses that only a file upload writes back: the
     # files Notion hosts, by property name, page by page.
     lost_files: dict[str, list[dict]] | None = None
+    # The files properties the changes delete or convert, as (name, property).
+    losing: list[tuple[str, dict]] = field(default_factory=list)
+    # Why update_schema does not make these changes, once they are found sound.
+    refusal: Refused | None = None
 
     def props(self) -> dict[str, Any]:
         return self.body.setdefault("properties", {})
@@ -225,10 +233,12 @@ class AdminWrites:
             for change in changes:
                 check_change(change, held)
         def planner(live: dict) -> _Plan:
-            lost = self._lost_files(source, changes, live)
+            plan = _plan(changes, live, destructive=destructive)
+            lost = self._lost_files(source, plan.losing)
             if lost and not destructive:
                 raise Refused("invalid_value", _loses_hosted(lost))
-            plan = _plan(changes, live, destructive=destructive)
+            if plan.refusal is not None:
+                raise plan.refusal
             if destructive:
                 plan.lost_files = lost
                 plan.before["lost_files"] = lost
@@ -237,20 +247,12 @@ class AdminWrites:
         return self._write_schema(journal, source, expected, planner,
                                   dry_run=bool(request.get("dry_run")))
 
-    def _lost_files(self, source: Source, changes: list[dict], live: dict
+    def _lost_files(self, source: Source, losing: list[tuple[str, dict]]
                     ) -> dict[str, list[dict]]:
-        """The files Notion hosts in the files properties that `changes` delete or
-        convert, read live: the sync's database may not hold them yet."""
-        props = live.get("properties") or {}
+        """The files Notion hosts in the files properties `losing`, read live: the
+        sync's database may not hold them yet."""
         lost: dict[str, list[dict]] = {}
-        for change in changes:
-            if change.get("op") not in ("delete_property", "change_type"):
-                continue
-            key = change.get("property")
-            found = next(((n, p) for n, p in props.items() if key in (n, p.get("id"))), None)
-            if found is None or found[1].get("type") != "files":
-                continue
-            name, prop = found
+        for name, prop in losing:
             flt = {"property": prop["id"], "files": {"is_not_empty": True}}
 
             def holding(ds_id: str, flt: dict = flt) -> list[dict]:
@@ -705,16 +707,23 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
     for change in changes:
         op = change.get("op")
         check_change(change, props)
+        # A change that takes a property's values: update_schema checks it as the
+        # destructive one it is, and refuses it only after all are found sound.
+        takes_values = op in ("delete_property", "change_type")
         if op in _DESTRUCTIVE and not destructive and op != "set_config":
             loses = _LOSES_OPTIONS if op == "remove_options" else _LOSES
-            raise Refused("invalid_value", f"{op} {loses}")
+            refusal = Refused("invalid_value", f"{op} {loses}")
+            if not takes_values:
+                raise refusal
+            plan.refusal = plan.refusal or refusal
         if op in _SAFE and destructive and op != "set_config":
             raise Refused(
                 "invalid_value",
                 f"{op} loses nothing: it is a change of update_schema, not of "
                 "update_schema_destructive",
             )
-        allowed = (_DESTRUCTIVE if destructive else _SAFE).get(op)  # type: ignore[arg-type]
+        kinds = _DESTRUCTIVE if destructive or takes_values else _SAFE
+        allowed = kinds.get(op)  # type: ignore[arg-type]
         if allowed is None:
             known = ", ".join(_DESTRUCTIVE if destructive else _SAFE)
             raise Refused("invalid_value", f"no change {op!r}; this tool makes: {known}")
@@ -734,6 +743,8 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
         touched.add(prop["id"])
         plan.before["properties"][prop["id"]] = prop
         plan.changes.append({"op": op, "property": prop["id"]})
+        if takes_values and prop.get("type") == "files":
+            plan.losing.append((name, prop))
         if op == "rename_property":
             _plan_rename(plan, name, prop, change, names)
         elif op == "set_config":
@@ -1227,17 +1238,26 @@ def _removed_options(row: sqlite3.Row) -> str:
 
 
 def _lost_shown(plan: _Plan) -> dict[str, Any]:
-    """`lost_files` of the answer of a destructive change; nothing for another."""
-    return {} if plan.lost_files is None else {"lost_files": plan.lost_files}
+    """`lost_files` of the answer of a destructive change, by property: how many
+    pages lose files and the first of them; nothing for another change."""
+    if plan.lost_files is None:
+        return {}
+    return {"lost_files": {
+        name: {"page_count": len(pages), "pages": pages[:LOST_PAGES_SHOWN]}
+        for name, pages in plan.lost_files.items()
+    }}
 
 
 def _lost_named(lost: Mapping[str, list[dict]]) -> str:
-    """`Property: N pages (page <id>: 'a.pdf', ...)` for each property in `lost`."""
+    """`Property: N pages (page <id>: 'a.pdf'; ...; K more)` for each property in
+    `lost`: the first LOST_PAGES_SHOWN pages by name, the others counted."""
     parts = []
     for name, pages in lost.items():
         count = f"{len(pages)} page" + ("s" if len(pages) != 1 else "")
         files = "; ".join(f"page {p['page_id']}: " + ", ".join(repr(n) for n in p["files"])
-                          for p in pages)
+                          for p in pages[:LOST_PAGES_SHOWN])
+        if len(pages) > LOST_PAGES_SHOWN:
+            files += f"; {len(pages) - LOST_PAGES_SHOWN} more"
         parts.append(f"{name}: {count} ({files})")
     return "; ".join(parts)
 
