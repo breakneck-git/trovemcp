@@ -253,6 +253,13 @@ def test_refusal_with_no_error_of_an_attempt_names_the_status(sync, fake, cat) -
     assert refusal(cat) == "the data source is gone: Notion answered 404"
 
 
+def test_an_empty_error_of_an_attempt_adds_nothing(sync, fake, cat) -> None:
+    remove_source(sync, fake)
+    write.record_attempt(sync.conn, "members", "incremental", T2, "")
+
+    assert refusal(cat) == "the data source is gone: Notion answered 404"
+
+
 def test_a_stop_after_the_refusal_is_not_called_a_failure(sync, fake, cat) -> None:
     remove_source(sync, fake)
     write.record_attempt(sync.conn, "members", "incremental", T2, STOPPED)

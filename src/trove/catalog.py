@@ -608,6 +608,7 @@ def _gone(status: int, error: str | None) -> str:
     the last attempt's error is quoted in its place only when it is that same
     answer, with Notion's code, and after it when it is another."""
     cause = f"Notion answered {status}"
+    error = error or None
     if error is not None and (error == cause or error.startswith(f"{cause} (")):
         cause, error = error, None
     reason = f"the data source is gone: {cause}"
