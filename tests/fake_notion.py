@@ -1451,6 +1451,29 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
                     date[key] = moment.isoformat(timespec="milliseconds")
             date["time_zone"] = None
         return date
+    if kind == "verification":
+        # Writes take `verified` (with a date, optional) or `unverified` (alone).
+        state = value.get("state") if isinstance(value, dict) else None
+        allowed = {"state", "date"} if state == "verified" else {"state"}
+        if state not in ("verified", "unverified") or set(value) - allowed:
+            raise _invalid(f"{name} is expected to be verification")
+        date = value.get("date")
+        if date is not None:
+            if any(date.get(k) is not None and "T" not in date[k] for k in ("start", "end")):
+                raise _invalid(f"{name}: verification dates require timestamps")
+            date = {"start": date["start"], "end": date.get("end"),
+                    "time_zone": date.get("time_zone")}
+        by = {"object": "user", "id": BOT_ID} if state == "verified" else None
+        return {"state": state, "date": date, "verified_by": by}
+    if kind == "place":
+        if value is None:
+            return None
+        optional = ("name", "address", "aws_place_id", "google_place_id")
+        if not isinstance(value, dict) or not {"lat", "lon"} <= set(value) <= {
+                "lat", "lon", *optional}:
+            raise _invalid(f"{name} is expected to be place")
+        return {"lat": value["lat"], "lon": value["lon"],
+                **{k: value.get(k) for k in optional}}
     if kind == "relation":
         if not isinstance(value, list) or len(value) > 100:
             raise _invalid(f"{name} is expected to be relation, at most 100")

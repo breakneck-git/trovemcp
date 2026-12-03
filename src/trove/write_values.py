@@ -35,9 +35,17 @@ TEXT_MAX = TEXT_CHUNK * TEXT_OBJECTS_MAX
 # A request is at most 500 KB, counted as 500 000 bytes of its JSON, the
 # stricter reading.
 REQUEST_BYTES_MAX = 500_000
+# The keys of a date as a write sends it.
+DATE_KEYS = ("start", "end", "time_zone")
 # A relation write takes at most 100 pages.
 RELATION_MAX = 100
-UNSUPPORTED_TYPES = frozenset({"files", "verification", "place"})
+UNSUPPORTED_TYPES = frozenset({"files"})
+# The states a write may ask of `verification`; Notion alone makes it `expired`.
+VERIFICATION_STATES = ("verified", "unverified")
+# A place: the coordinates a write needs (each with its limit) and its optional
+# strings. Notion looks nothing up from a name or an address.
+PLACE_LIMITS = {"lat": 90, "lon": 180}
+PLACE_STRINGS = ("name", "address", "aws_place_id", "google_place_id")
 
 
 class Refused(TroveError):
@@ -113,9 +121,17 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
     elif kind == "multi_select":
         api = [_option_ref(v) for v in value or []]
     elif kind == "date":
-        api = None if value is None else {
-            k: value[k] for k in ("start", "end", "time_zone") if value.get(k) is not None
-        }
+        api = None if value is None else _present(value, DATE_KEYS)
+    elif kind == "place":
+        api = None if value is None else _present(value, (*PLACE_LIMITS, *PLACE_STRINGS))
+    elif kind == "verification":
+        # Who verified is not put back: Notion names whoever writes.
+        if value is None or value.get("state") == "unverified":
+            api = {"state": "unverified"}
+        else:
+            api = {"state": "verified"}
+            if value.get("date"):
+                api["date"] = _present(value["date"], DATE_KEYS)
     elif kind in ("relation", "people"):
         api = [{"id": v["id"]} for v in value or []]
         if kind == "relation" and len(api) > RELATION_MAX:
@@ -126,6 +142,10 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
     else:
         raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
     return Planned(pid=pid, name=name, kind=kind, api=api, flat=flatten_value(raw))
+
+
+def _present(value: Mapping[str, Any], keys: Iterable[str]) -> dict[str, Any]:
+    return {k: value[k] for k in keys if value.get(k) is not None}
 
 
 def _rich_item(item: Mapping[str, Any]) -> dict[str, Any]:
@@ -152,6 +172,10 @@ def landed(planned: Planned, prop: Mapping[str, Any] | None) -> bool:
     now = flatten_value(prop)
     if planned.kind == "date":
         return _same_date(now, planned.flat)
+    if planned.kind == "verification":
+        return _same_verification(now, planned.flat)
+    if planned.kind == "place":
+        return _place(now) == _place(planned.flat)
     if planned.kind in ("relation", "people"):
         return sorted(bare(i) for i in now) == sorted(bare(i) for i in planned.flat)
     return now == planned.flat
@@ -308,12 +332,54 @@ def _date(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     if value is None:
         return None, None
     form = "{start, end?, time_zone?} or null, start an ISO 8601 date"
-    _expect(isinstance(value, dict) and set(value) <= {"start", "end", "time_zone"}, prop, form)
+    _expect(isinstance(value, dict) and set(value) <= set(DATE_KEYS), prop, form)
     _expect(_moment(value.get("start")), prop, form)
     _expect(value.get("end") is None or _moment(value.get("end")), prop, form)
     _expect(value.get("time_zone") is None or _zone(value["time_zone"]) is not None, prop, form)
     flat = {"start": value["start"], "end": value.get("end"), "time_zone": value.get("time_zone")}
     return dict(value), flat
+
+
+def _verification(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    form = (
+        '{state: "verified", date?} or {state: "unverified"} (which clears it); '
+        "Notion sets verified_by itself"
+    )
+    _expect(isinstance(value, dict), prop, form)
+    only(prop["name"], value, ("state", "date"))
+    _expect(value.get("state") in VERIFICATION_STATES, prop, form)
+    state, date = value["state"], value.get("date")
+    if date is None:
+        return {"state": state}, {"state": state, "date": None}
+    _expect(state == "verified", prop, 'no date with state "unverified"')
+    api, flat = _date(prop, date)
+    _expect(all(b is None or _timed(b) for b in (flat["start"], flat["end"])), prop,
+            "a date whose start and end carry a time (2026-01-15T09:00:00Z)")
+    return {"state": state, "date": api}, {"state": state, "date": flat}
+
+
+def _place_value(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    if value is None:
+        return None, None
+    form = f"{{lat, lon, {', '.join(k + '?' for k in PLACE_STRINGS)}}} or null"
+    _expect(isinstance(value, dict), prop, f"{form}, with lat and lon")
+    only(prop["name"], value, (*PLACE_LIMITS, *PLACE_STRINGS))
+    for key, limit in PLACE_LIMITS.items():
+        number = value.get(key)
+        _expect(isinstance(number, (int, float)) and not isinstance(number, bool)
+                and -limit <= number <= limit, prop,
+                f"{form}; {key} a number from -{limit} to {limit}")
+    for key in PLACE_STRINGS:
+        _expect(value.get(key) is None or isinstance(value[key], str), prop,
+                f"{form}; {key} a string or null")
+    return dict(value), _place(value)
+
+
+def _place(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """A place with every key a read may give, absent ones None."""
+    if value is None:
+        return None
+    return {k: value.get(k) for k in (*PLACE_LIMITS, *PLACE_STRINGS)}
 
 
 def _ids(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
@@ -340,9 +406,26 @@ _CONVERT = {
     "status": _select,
     "multi_select": _multi_select,
     "date": _date,
+    "verification": _verification,
+    "place": _place_value,
     "relation": _ids,
     "people": _ids,
 }
+
+
+def _same_verification(now: Any, wanted: Any) -> bool:
+    """Whether a verification as read holds what was written. Who verified is
+    Notion's; a verified page past its end reads `expired`. A write without a
+    date asks for no expiration, so only an end read back differs from it."""
+    state = (now or {}).get("state") or "unverified"
+    wanted_state = (wanted or {}).get("state") or "unverified"
+    if ("verified" if state == "expired" else state) != (
+            "verified" if wanted_state == "expired" else wanted_state):
+        return False
+    date, wanted_date = (now or {}).get("date"), (wanted or {}).get("date")
+    if wanted_date is None:
+        return not (date or {}).get("end")
+    return _same_date(date, wanted_date)
 
 
 def _same_date(now: Any, wanted: Any) -> bool:
