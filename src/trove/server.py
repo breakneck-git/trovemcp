@@ -694,8 +694,9 @@ def build_server(tools: Tools) -> MCPServer:
             "'chosen_by' — env (the launcher named it), per_call (each write "
             "takes the profile its client's roots lie under when it is called; "
             "the journal of `writes` shows which), config_invalid (the profile "
-            "file cannot be used now) or conflict (the file names one directory "
-            "in two profiles: no write goes by roots); 'roots' is null, for "
+            "file cannot be used now), conflict (the file names one directory "
+            "in two profiles: no write goes by roots) or no_match (no profile "
+            "has roots); 'roots' is null, for "
             "roots come only with a write."
         ),
         annotations=READ_ONLY,

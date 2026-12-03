@@ -41,6 +41,9 @@ admin = ["example_db", "other_db", "pages"]
 [profiles.old_only]
 admin = ["example_db"]
 
+[profiles.old_and_pages]
+admin = ["example_db", "pages"]
+
 [profiles.new_only]
 admin = ["other_db"]
 
@@ -269,8 +272,10 @@ def test_revert_needs_admin_on_both_places_too(daemon: Daemon, fake: FakeNotion)
     assert len(moves(fake)) == 1
 
 
+# old_and_pages holds every page outside databases, none of other_db.
+@pytest.mark.parametrize("profile", ["old_only", "old_and_pages"])
 def test_revert_needs_admin_where_the_page_is_though_trove_holds_it_elsewhere(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, profile: str  # noqa: F811
 ) -> None:
     # The read after the move fails: Trove still holds the page in example_db,
     # though Notion has it in other_db.
@@ -279,7 +284,7 @@ def test_revert_needs_admin_where_the_page_is_though_trove_holds_it_elsewhere(
     assert moved["ok"] is True and moved["db_fresh"] is False, moved
     assert held(daemon, P2) == (DS_MAIN, None)
 
-    answer = daemon.call(op="revert", profile="old_only", write_id=moved["write_id"])
+    answer = daemon.call(op="revert", profile=profile, write_id=moved["write_id"])
 
     assert answer["code"] == "forbidden", answer
     assert len(moves(fake)) == 1
