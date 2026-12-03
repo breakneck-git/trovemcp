@@ -263,7 +263,7 @@ tools; the rest appear only when you allow them.
 | `writes` | the journal of writes made through Trove, refusals and dry runs included | always |
 | `read_body` | the body of one page as markdown, read live from Notion | with `[write]` |
 | `comments` | the unresolved comments on one page, read live | with `[write]` |
-| `update_page` | changes properties or the icon of a page | profile: `write` |
+| `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts | profile: `write` |
 | `create_page` | creates a page in a collection, with properties and a body | profile: `write` |
 | `append_body`, `replace_body` | adds to or replaces a page's body from markdown | profile: `write` |
 | `add_comment` | comments on a page or answers a thread | profile: `comment` (or `write`, `admin`) |

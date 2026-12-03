@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
-from test_server_write import CALLER, _config, _payload, _refusal, _session
+from test_server_write import CALLER, CONFIRM, _config, _payload, _refusal, _session
 from test_write_daemon import (  # noqa: F401 - fixtures
     DS_MAIN,
     P1,
@@ -165,14 +165,52 @@ def hosted(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
     d.close()
 
 
-def test_revert_over_a_file_notion_hosts_is_refused(hosted: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_update_page_does_not_drop_a_file_notion_hosts(
+    hosted: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A write replaces the whole list, and a file Notion hosts cannot be put
+    back by a link: update_page refuses to lose it and names it."""
     assert hosted.props(P1)["efil"]["files"] == [
         {"name": "kept.txt", "type": "file", "file": {}}]
-    done = update(hosted, [BRIEF])
-    assert done["ok"] is True, done
 
-    back = hosted.call(op="revert", profile="editor", write_id=done["write_id"])
+    answer = update(hosted, [BRIEF])
 
-    assert back["ok"] is False and back["code"] == "api_unsupported", back
-    assert "kept.txt" in back["error"]
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "kept.txt" in answer["error"] and "no revert" in answer["error"]
+    assert "update_page_destructive" in answer["error"]
+    assert fake.patches() == []
+
+
+def test_update_page_destructive_drops_it_once_a_person_confirms(
+    hosted: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    version = hosted.version(P1)
+
+    async def body(s):
+        tools = await s.tools()
+        done = _payload(await s.call(
+            "update_page_destructive", page_id=P1, expected_version=version,
+            properties={"Files": [BRIEF]},
+        ))
+        return tools, done, _refusal(await s.call("revert", write_id=done["write_id"]))
+
+    tools, done, refused = _session(_config(hosted), body, TROVE_PROFILE="editor",
+                                    TROVE_CALLER=CALLER)
+
+    tool = tools["update_page_destructive"]
+    assert (tool.meta or {}).get(CONFIRM) is True and "no revert" in (tool.description or "")
+    assert done["ok"] is True and done["page"]["Files"] == [BRIEF], done
+    assert fake.patches() == [(f"/v1/pages/{P1}", {"properties": {
+        "efil": {"files": [external(BRIEF)]}}})]
+    assert refused.startswith("invalid_value") and "kept.txt" in refused, refused
     assert len(fake.patches()) == 1
+
+
+def test_update_page_destructive_that_loses_nothing_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = daemon.call(op="update_page_destructive", profile="editor", page_id=P1,
+                         expected_version=daemon.version(P1), properties={"Files": [BRIEF]})
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "loses nothing" in answer["error"] and "update_page" in answer["error"]
+    assert fake.patches() == []

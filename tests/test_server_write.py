@@ -50,7 +50,8 @@ from trove.write_values import Refused
 READ_TOOLS = {"describe", "query", "aggregate", "briefing", "project_dossier", "status",
               "writes", "read_body", "comments", "list_templates"}
 WRITE_TOOLS = {"update_page", "create_page", "append_body", "replace_body", "add_comment",
-               "apply_template", "apply_template_destructive", "revert"}
+               "apply_template", "apply_template_destructive", "update_page_destructive",
+               "revert"}
 CALLER = "nightly-job"
 
 
@@ -825,7 +826,8 @@ def test_admin_is_offered_its_tools_and_those_of_write_and_delete(daemon: Daemon
     assert destructive.annotations is not None and destructive.annotations.destructive_hint
     # And the delete of a view, which nothing brings back.
     assert sorted(n for n, t in tools.items() if (t.meta or {}).get(CONFIRM)) == [
-        "apply_template_destructive", "delete_view", "update_schema_destructive"]
+        "apply_template_destructive", "delete_view", "update_page_destructive",
+        "update_schema_destructive"]
     assert set(tools["update_schema"].input_schema["required"]) == {
         "collection", "changes", "expected_schema_hash"}
     assert "no revert" in (destructive.description or "")

@@ -244,9 +244,10 @@ class Tools:
         """The templates of a collection, read live by the daemon."""
         return self.access.send("list_templates", {"collection": collection, "after": after})
 
-    def update_page(self, **arguments: Any) -> dict[str, Any]:
-        """A change to a page's properties, decided and done by the daemon."""
-        return self.access.send("update_page", arguments)
+    def update_page(self, op: str = "update_page", **arguments: Any) -> dict[str, Any]:
+        """A change to a page's properties, decided and done by the daemon; `op`
+        says whether it may lose files Notion hosts."""
+        return self.access.send(op, arguments)
 
     def create_page(self, **arguments: Any) -> dict[str, Any]:
         """A new page, made by the daemon."""
@@ -825,8 +826,9 @@ def build_server(tools: Tools) -> MCPServer:
             "date?} (start and end with a time) or {state: \"unverified\"} for a "
             "verification (wiki databases only; Notion sets verified_by), a list "
             "of {name, url} for files, each an https link, the whole list replaced "
-            "(a file Notion hosts, which query shows with url null, is not kept: "
-            "api_unsupported). "
+            "(a file Notion hosts, which query shows with url null, is not written "
+            "by its link: api_unsupported; a write that would lose one is "
+            "update_page_destructive). "
             "Formulas, rollups and other computed properties are refused. "
             "'expected_version' is the version query gave for the page; if the "
             "page changed since, nothing is written (version_conflict). 'icon' is "
@@ -850,6 +852,31 @@ def build_server(tools: Tools) -> MCPServer:
         return _json(tools.update_page(
             page_id=page_id, expected_version=expected_version, properties=properties,
             icon=icon, dry_run=dry_run, allow_flatten=allow_flatten,
+        ))
+
+    @tool(
+        name="update_page_destructive",
+        description=(
+            "The write of update_page, in the same arguments, for one that replaces "
+            "files Notion hosts: a files write replaces the whole list, and Notion "
+            "takes such a file back only by a file upload, so they are lost. A "
+            "person confirms each call. There is no revert. A write that loses no "
+            "such file is refused here (invalid_value): it is update_page."
+        ),
+        annotations=WRITES,
+        meta=CONFIRM,
+    )
+    def update_page_destructive(
+        page_id: str,
+        expected_version: str,
+        properties: dict[str, Any] | None = None,
+        icon: str | None = None,
+        dry_run: bool = False,
+        allow_flatten: bool = False,
+    ) -> str:
+        return _json(tools.update_page(
+            "update_page_destructive", page_id=page_id, expected_version=expected_version,
+            properties=properties, icon=icon, dry_run=dry_run, allow_flatten=allow_flatten,
         ))
 
     @tool(

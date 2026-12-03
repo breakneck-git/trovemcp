@@ -41,6 +41,8 @@ DATE_KEYS = ("start", "end", "time_zone")
 # A relation write takes at most 100 pages.
 RELATION_MAX = 100
 # A files write: at most 100 links, each https and at most 2000 characters.
+# Notion-Version 2026-12-01 takes one file a write (agent's report, unchecked):
+# look again when settings.py sends that version.
 FILES_MAX = 100
 URL_MAX = 2000
 # The states a write may ask of `verification`; Notion alone makes it `expired`.

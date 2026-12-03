@@ -37,6 +37,10 @@ answers; `apply_template_destructive` erases the body first, read at the
 `body_version` the caller gave and kept in `before_json`. Neither has a revert:
 Notion cannot bring an erased body back, nor take a template's content out.
 
+A files write replaces the whole list, and a file Notion hosts is written back
+only by a file upload: `update_page` refuses a write that would lose one, and
+`update_page_destructive`, which a person confirms, makes it and has no revert.
+
 `move_page` (level `admin`, on the place the page leaves and on the one it
 goes to) POSTs the page's move under a page or into a collection; the parent
 it left is written into the row before the request, and the revert moves it
@@ -146,9 +150,10 @@ log = logging.getLogger("trove.sync.write")
 _COMMON_KEYS = {"op", "profile", "caller", "dry_run"}
 # The keys each operation takes; anything else is refused.
 KEYS: Mapping[str, frozenset[str]] = {
-    "update_page": frozenset(
+    # The one that may lose files Notion hosts takes the same.
+    **dict.fromkeys(("update_page", "update_page_destructive"), frozenset(
         _COMMON_KEYS | {"page_id", "properties", "icon", "expected_version", "allow_flatten"}
-    ),
+    )),
     "trash_page": frozenset(_COMMON_KEYS | {"page_id", "expected_version"}),
     "restore_page": frozenset(_COMMON_KEYS | {"page_id"}),
     "revert": frozenset(_COMMON_KEYS | {"write_id"}),
@@ -405,12 +410,13 @@ class WriteService:
                 raise Refused("invalid_value", "page_id must be a page id")
             page_id = _hyphenated(page_id)
             source, stored = self._stored(
-                page_id, gone_too=op not in ("update_page", "append_body", "replace_body",
+                page_id, gone_too=op not in ("update_page", "update_page_destructive",
+                                             "append_body", "replace_body",
                                              "add_comment", "apply_template",
                                              "apply_template_destructive"))
             journal.note(collection=source.name)
             self._allow_held(profile, LEVEL[op], source, page_id)
-            if op == "update_page":
+            if op in ("update_page", "update_page_destructive"):
                 return self._update_page(journal, request, page_id, source, stored)
             if op == "append_body":
                 return body_write.append_body(self._conn, self._client, journal, page_id,
@@ -1314,6 +1320,12 @@ class WriteService:
                 "revert that one to do it again",
             )
         done = self._done_op(row)
+        if done == "update_page_destructive":
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} replaced files Notion hosts ({_lost(row)}): Notion "
+                "cannot bring them back through its API; attach them again by hand",
+            )
         if done == "apply_template_destructive":
             raise Refused(
                 "invalid_value",
@@ -1501,6 +1513,8 @@ class WriteService:
     ) -> list[Planned]:
         planned: list[Planned] = []
         seen: dict[str, str] = {}
+        # The files Notion hosts that the write replaces: a link cannot put them back.
+        hosted: list[str] = []
         for key, value in properties.items():
             prop = resolve(schema, key)
             if prop["id"] in seen:
@@ -1511,6 +1525,10 @@ class WriteService:
             seen[prop["id"]] = key
             one = plan(prop, value)
             current = live.get(one.pid)
+            if one.kind == "files":
+                lost = _hosted_files(current)
+                if lost:
+                    hosted.append(f"{one.name}: {', '.join(repr(n) for n in lost)}")
             if (
                 one.kind in ("title", "rich_text")
                 and isinstance(current, dict)
@@ -1523,6 +1541,20 @@ class WriteService:
                     "wipe; pass allow_flatten: true to write it as plain text",
                 )
             planned.append(one)
+        destructive = request.get("op") == "update_page_destructive"
+        if hosted and not destructive:
+            raise Refused(
+                "invalid_value",
+                f"the write replaces files Notion hosts ({'; '.join(hosted)}), which no "
+                "link puts back: they are lost, with no revert. It is a write of "
+                "update_page_destructive, which a person confirms",
+            )
+        if destructive and not hosted:
+            raise Refused(
+                "invalid_value",
+                "the write loses nothing: it is a write of update_page, not of "
+                "update_page_destructive",
+            )
         return planned
 
     def _check_cut(
@@ -1741,6 +1773,22 @@ def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
         return True
     progress = json.loads(row["after_json"]) if row["after_json"] else {}
     return bool(progress.get("written") or progress.get("trashed"))
+
+
+def _hosted_files(raw: Any) -> list[Any]:
+    """The names of the files Notion hosts in a raw files property: what no
+    link writes back."""
+    if not isinstance(raw, dict):
+        return []
+    return [f.get("name") for f in raw.get("files") or []
+            if isinstance(f, dict) and f.get("type") != "external"]
+
+
+def _lost(row: sqlite3.Row) -> str:
+    """The files Notion hosts that a row's write replaced, from its before."""
+    held = _read_record(row["before_json"])
+    names = [n for raw in (held[0] if held else {}).values() for n in _hosted_files(raw)]
+    return ", ".join(repr(n) for n in names)
 
 
 def _read_record(text: str | None) -> tuple[dict[str, Any], Any] | None:
