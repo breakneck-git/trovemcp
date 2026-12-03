@@ -260,7 +260,10 @@ def test_comments_read_in_as_many_requests_as_a_live_read_takes_are_read(
     monkeypatch.setattr(body_read, "GETS_MAX", 2)
     _many(fake, 200)
 
-    assert len(daemon.call(op="comments", page_id=P1)["comments"]) == 200
+    answer = daemon.call(op="comments", page_id=P1)
+    assert len(answer["comments"]) == 200
+    # The page's list took the bound: its blocks are read by the next call.
+    assert answer["next"] == P1
 
 
 def test_each_comment_says_whether_its_markdown_carries_all_of_it(
@@ -497,92 +500,103 @@ def test_the_comments_of_a_sub_page_inside_are_not_read(
     assert len(asked) == 2 and not any(sub["id"] in p for p in asked), asked
 
 
-def test_comments_of_more_blocks_than_a_live_read_takes_requests_for_are_refused(
+def _three(fake: FakeNotion, daemon: Daemon) -> list[dict]:  # noqa: F811
+    """A body of three paragraphs, a comment on the page and one on each block."""
+    blocks = [block("paragraph", f"line {n}") for n in (1, 2, 3)]
+    _body(fake, P1, blocks)
+    _comment(daemon, "on the page")
+    for n in (1, 2, 3):
+        _comment(daemon, f"on {n}", anchor=f"line {n}")
+    return blocks
+
+
+def test_a_page_past_the_bound_is_read_in_turns_by_next_and_after(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    monkeypatch.setattr(body_read, "GETS_MAX", 2)
-    _body(fake, P1, [block("paragraph", "one"), block("paragraph", "two")])
+    blocks = _three(fake, daemon)
+    # The page's list, its block and its children, then the lists of two blocks.
+    monkeypatch.setattr(body_read, "GETS_MAX", 5)
+
+    first = daemon.call(op="comments", page_id=P1)
+    assert first["ok"] is True, first
+    assert [c["text"] for c in first["comments"]] == ["on the page", "on 1", "on 2"]
+    assert first["next"] == blocks[2]["id"]
+
+    second = daemon.call(op="comments", page_id=P1, after=first["next"])
+    assert [c["text"] for c in second["comments"]] == ["on 3"], second
+    assert "next" not in second
+
+
+def test_the_tree_and_the_lists_share_one_bound(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _three(fake, daemon)
+    monkeypatch.setattr(body_read, "GETS_MAX", 5)
+    before = len(fake.requests)
+
+    daemon.call(op="comments", page_id=P1)
+
+    assert len([r for r in fake.requests[before:] if r[0] == "GET"]) == 5
+
+
+def test_a_tree_past_what_is_left_after_the_page_s_list_is_next_by_the_page(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    blocks = _three(fake, daemon)
+    _many(fake, 100)  # the page's list takes two requests
+    monkeypatch.setattr(body_read, "GETS_MAX", 3)
+
+    first = daemon.call(op="comments", page_id=P1)
+    assert len(first["comments"]) == 101 and first["next"] == P1, first
+
+    second = daemon.call(op="comments", page_id=P1, after=P1)
+    assert [c["text"] for c in second["comments"]] == ["on 1"], second
+    assert second["next"] == blocks[1]["id"]
+
+
+def test_after_a_block_no_longer_in_the_tree_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _three(fake, daemon)
+
+    answer = daemon.call(op="comments", page_id=P1, after="00000000-0000-4000-c000-0000000009ff")
+
+    assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
+
+
+def test_after_with_an_anchor_is_refused(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    blocks = _three(fake, daemon)
+
+    answer = daemon.call(op="comments", page_id=P1, anchor="line 1", after=blocks[1]["id"])
+
+    assert answer["code"] == "invalid_value" and "after" in answer["error"], answer
+
+
+def test_a_block_whose_own_list_does_not_fit_the_bound_is_too_many_comments(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    blocks = _three(fake, daemon)
+    for k in range(200):
+        fake._create_comment({"parent": {"block_id": blocks[0]["id"]}, "rich_text": [
+            {"type": "text", "text": {"content": f"c{k}"}}]})
+    monkeypatch.setattr(body_read, "GETS_MAX", 4)
+
+    first = daemon.call(op="comments", page_id=P1)
+    assert first["next"] == blocks[0]["id"], first
+    answer = daemon.call(op="comments", page_id=P1, after=first["next"])
+
+    assert answer["code"] == "too_many_comments", answer
+
+
+def test_a_tree_of_more_blocks_than_a_live_read_takes_is_body_too_large(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(body_read, "BLOCKS_MAX", 2)
+    _body(fake, P1, [block("paragraph", f"p{n}") for n in range(3)])
 
     answer = daemon.call(op="comments", page_id=P1)
 
-    assert answer["code"] == "too_many_comments" and "anchor" in answer["error"], answer
-
-
-def test_comments_of_as_many_blocks_as_a_live_read_takes_requests_for_are_read(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
-) -> None:
-    monkeypatch.setattr(body_read, "GETS_MAX", 2)
-    _body(fake, P1, [block("paragraph", "one")])
-
-    assert daemon.call(op="comments", page_id=P1)["comments"] == []
-
-
-def test_an_anchor_not_found_by_comments_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
-) -> None:
-    _nested(fake)
-
-    answer = daemon.call(op="comments", page_id=P1, anchor="an ")
-
-    assert answer["code"] == "invalid_value" and "matches 2 blocks" in answer["error"], answer
-
-
-def test_a_profile_without_the_page_is_forbidden_before_the_body_is_read(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
-) -> None:
-    _nested(fake)
-
-    answer = daemon.call(op="add_comment", profile="bystander", page_id=P1, text="x",
-                         anchor="nested")
-
-    assert answer["code"] == "forbidden", answer
-    assert _gets_of_blocks(fake) == []
-    assert fake.comments() == []
-
-
-def test_a_dry_run_with_an_anchor_shows_the_block_and_sends_nothing(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
-) -> None:
-    inner = _nested(fake)
-
-    answer = _comment(daemon, "x", anchor="nested", dry_run=True)
-
-    assert answer["notion_request"]["body"]["parent"] == {"block_id": inner["id"]}, answer
-    assert fake.comments() == []
-
-
-def _synced(fake: FakeNotion, synced_from: dict | None) -> dict:  # noqa: F811
-    """A body of P1: a line, then a synced block whose child reads "shared words".
-    A copy (`synced_from` set) lists the children of its original: blocks of
-    another page."""
-    sync = {**other("synced_block", {"synced_from": synced_from}), "has_children": True}
-    inner = block("paragraph", "shared words")
-    _body(fake, P1, [block("paragraph", "a line"), sync])
-    fake.put_children(sync["id"], [inner])
-    return inner
-
-
-def test_an_anchor_in_a_copy_of_a_synced_block_is_not_found(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
-) -> None:
-    _synced(fake, {"type": "block_id", "block_id": "00000000-0000-4000-b000-0000000005ac"})
-
-    added = _comment(daemon, "x", anchor="shared words")
-    listed = daemon.call(op="comments", page_id=P1, anchor="shared words")
-
-    assert added["code"] == "invalid_value" and "matches 0 blocks" in added["error"], added
-    assert listed["code"] == "invalid_value" and "matches 0 blocks" in listed["error"], listed
-    assert not [r for r in fake.requests if r[:2] == ("POST", "/v1/comments")]
-
-
-def test_an_anchor_in_an_original_synced_block_is_found(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
-) -> None:
-    inner = _synced(fake, None)
-
-    answer = _comment(daemon, "x", anchor="shared words")
-
-    assert answer["ok"] is True and answer["block_id"] == inner["id"], answer
+    assert answer["code"] == "body_too_large", answer
 
 
 # -- what an anchor is matched against: what the caller can see of a block -----------

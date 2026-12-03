@@ -153,7 +153,7 @@ KEYS: Mapping[str, frozenset[str]] = {
 # of `writes` is made. A profile or caller named is let be.
 READS: Mapping[str, frozenset[str]] = {
     "read_body": frozenset({"op", "profile", "caller", "page_id"}),
-    "comments": frozenset({"op", "profile", "caller", "page_id", "anchor"}),
+    "comments": frozenset({"op", "profile", "caller", "page_id", "anchor", "after"}),
 }
 OPS = (*KEYS, *READS)
 # The level of a profile each operation needs: the profile file's table, which
@@ -304,7 +304,7 @@ class WriteService:
                 raise Refused("invalid_value", "page_id must be a page id")
             if op == "comments":
                 return comments.read_comments(self._conn, self._client, _hyphenated(page_id),
-                                              request.get("anchor"))
+                                              request.get("anchor"), request.get("after"))
             return body_read.read_body(self._conn, self._client, _hyphenated(page_id))
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)

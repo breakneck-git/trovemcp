@@ -53,7 +53,6 @@ from trove.sync.write_journal import (
     Unknown,
     dumps,
     failure,
-    read,
 )
 from trove.write_values import Refused
 
@@ -104,23 +103,69 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
 
 
 def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
-                  anchor: Any = None) -> dict:
+                  anchor: Any = None, after: Any = None) -> dict:
     """The unresolved comments on the page and on each block of its tree, or on
     the block of `anchor` alone, oldest first, each one's text as markdown and
     whether it carries all of it (`lossless`); one on a block names it (`block`).
-    Notion lists a block's comments only by that block: a request for each, all
-    of them in at most as many requests as a live read takes (`GETS_MAX`)."""
-    if anchor is None:
-        tree = body_read.tree(conn, client, page_id)
-        on: list[tuple[str, dict | None]] = [(page_id, None)] + [
-            (b["id"], b) for b in _blocks(tree) if b.get("type") not in body_read.OWN_CONTENT]
-    else:
-        found = _anchored_block(conn, client, page_id, anchor)
-        on = [(found["id"], found)]
-    gets = _Gets(": read those of one block with its anchor" if anchor is None else "")
+
+    Notion lists a block's comments only by that block: a request for each. One
+    call spends at most `GETS_MAX` requests, the tree's and the lists' together:
+    the page's list first, the tree, then each block's in the tree's order. When
+    they are spent the answer is what was read and `next`, the id of the first
+    block not read (the page's own id when the tree was not); `after` carries the
+    next call on from there. A list that does not fit in a call by itself is
+    `too_many_comments`; a tree past the bounds of a live read, `body_too_large`."""
+    if after is not None and anchor is not None:
+        raise Refused("invalid_value", "after goes on from a listing of the page's "
+                      "comments; with an anchor there is one block to read")
+    if after is not None and not (isinstance(after, str) and after):
+        raise Refused("invalid_value", "after must be the next a comments answer gave")
+    reader = body_read.Reader(client)
+    if anchor is not None:
+        found = _anchored_block(conn, client, page_id, anchor, reader)
+        return {"ok": True, "comments": _whole(client, found["id"], found, reader, first=True)}
+    out: list[dict] = []
+    if after is None:
+        out += _whole(client, page_id, None, reader, first=True)
+    try:
+        tree = body_read.tree(conn, client, page_id, reader)
+    except body_read.OutOfGets:
+        if after is not None:
+            raise
+        return _answer(out, page_id)
+    blocks = [b for b in _blocks(tree) if b.get("type") not in body_read.OWN_CONTENT]
+    if after is not None and _bare(after) != _bare(page_id):
+        at = next((n for n, b in enumerate(blocks) if _bare(b["id"]) == _bare(after)), None)
+        if at is None:
+            raise Refused("invalid_value", f"block {after} is not in the page's tree: the "
+                          "tree has changed since; start again without after")
+        blocks = blocks[at:]
+    for n, b in enumerate(blocks):
+        try:
+            out += _whole(client, b["id"], b, reader, first=after is not None and n == 0)
+        except body_read.OutOfGets:
+            return _answer(out, b["id"])
+    return _answer(out, None)
+
+
+def _answer(out: list[dict], next_id: str | None) -> dict:
+    # Each list is oldest first; Notion's times are ISO 8601 in UTC.
+    out.sort(key=lambda c: c["created_time"] or "")
+    return {"ok": True, "comments": out, **({"next": next_id} if next_id else {})}
+
+
+def _bare(oid: str) -> str:
+    return oid.replace("-", "").lower()
+
+
+def _whole(client: NotionClient, on: str, where: dict | None, reader: body_read.Reader,
+           *, first: bool) -> list[dict]:
+    """The comments of the page or the block `on` as answered, read whole by
+    `reader`. Its requests spent on the way: `OutOfGets`, or `too_many_comments`
+    when the list is the `first` of the call: no call could hold it."""
     out = []
-    for target, where in on:
-        for c in _listed(client, target, gets):
+    try:
+        for c in _listed(client, on, reader):
             rendered = body.render([{"type": "paragraph",
                                      "paragraph": {"rich_text": c.get("rich_text") or []}}])
             one = {"id": c["id"], "discussion_id": c.get("discussion_id"),
@@ -131,9 +176,11 @@ def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
                 one["block"] = {"id": where["id"], "type": where.get("type"),
                                 "text": _label(where)}
             out.append(one)
-    # Each listing is oldest first; Notion's times are ISO 8601 in UTC.
-    out.sort(key=lambda c: c["created_time"] or "")
-    return {"ok": True, "comments": out}
+    except body_read.OutOfGets:
+        if first:
+            raise _too_many() from None
+        raise
+    return out
 
 
 # The most of a block's text a comment names it by.
@@ -158,7 +205,11 @@ def _discussion(client: NotionClient, on: str, named: str, discussion: str) -> s
     """The discussion as Notion names it, found among the comments of the page
     or block `on`, which the refusal calls `named`."""
     wanted = discussion.replace("-", "")
-    for comment in _listed(client, on):
+    try:
+        listed = list(_listed(client, on, body_read.Reader(client)))
+    except body_read.OutOfGets:
+        raise _too_many() from None
+    for comment in listed:
         if (comment.get("discussion_id") or "").replace("-", "") == wanted:
             return comment["discussion_id"]
     raise Refused("invalid_value", f"no discussion {discussion} on {named}: the discussions "
@@ -172,12 +223,12 @@ def _anchored(conn: sqlite3.Connection, client: NotionClient, page_id: str,
 
 
 def _anchored_block(conn: sqlite3.Connection, client: NotionClient, page_id: str,
-                    anchor: Any) -> dict:
+                    anchor: Any, reader: body_read.Reader | None = None) -> dict:
     """The one block of the page whose text holds `anchor`."""
     if not isinstance(anchor, str) or not anchor.strip():
         raise Refused("invalid_value", "anchor must be a fragment of the text of one block "
                       "of the page, as read_body gives it")
-    found = [b for b in _blocks(body_read.tree(conn, client, page_id))
+    found = [b for b in _blocks(body_read.tree(conn, client, page_id, reader))
              if any(anchor in t for t in _texts(b))]
     if len(found) != 1:
         raise Refused("invalid_value", f"anchor matches {len(found)} blocks of page "
@@ -217,30 +268,16 @@ def _texts(block: dict) -> tuple[str, ...]:
     return tuple(out)
 
 
-class _Gets:
-    """The requests for comments one call has sent: at most `body_read.GETS_MAX`."""
-
-    def __init__(self, hint: str = "") -> None:
-        self.sent = 0
-        self.hint = hint
-
-    def take(self) -> None:
-        if self.sent >= body_read.GETS_MAX:
-            raise Refused("too_many_comments", f"the page's comments take more than "
-                          f"{body_read.GETS_MAX} requests to read; no more are read in "
-                          f"one call{self.hint}")
-        self.sent += 1
+def _too_many() -> Refused:
+    return Refused("too_many_comments", f"the comments of one page or block take more "
+                   f"than the {body_read.GETS_MAX} requests of one call to read")
 
 
-def _listed(client: NotionClient, page_id: str, gets: _Gets | None = None) -> Iterator[dict]:
-    """The comments of a page or a block, in at most as many requests as a live
-    read takes (`body_read.GETS_MAX`), counted in `gets` when given: past them,
-    `too_many_comments`."""
-    gets = gets or _Gets()
+def _listed(client: NotionClient, on: str, reader: body_read.Reader) -> Iterator[dict]:
+    """The comments of a page or a block, each request counted by `reader`."""
     cursor: str | None = None
     while True:
-        gets.take()
-        page = read(partial(client.list_comments, start_cursor=cursor), page_id)
+        page = reader.get(partial(client.list_comments, start_cursor=cursor), on)
         yield from page.get("results") or []
         try:
             cursor = next_cursor(page)

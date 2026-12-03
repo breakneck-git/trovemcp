@@ -31,7 +31,15 @@ GETS_MAX = 100
 OWN_CONTENT = frozenset({"child_page", "child_database"})
 
 
-class _Reader:
+class OutOfGets(Refused):
+    """`body_too_large` for the `GETS_MAX` requests of one call all spent."""
+
+
+class Reader:
+    """The requests of one call to Notion, counted: at most `GETS_MAX`, the
+    blocks read at most `BLOCKS_MAX`. One call that reads more than a body
+    (`comments`) passes its reader to `tree` and spends the rest itself."""
+
     def __init__(self, client: NotionClient) -> None:
         self._client = client
         self.gets = 0
@@ -40,7 +48,7 @@ class _Reader:
     def get(self, call: Any, oid: str) -> dict:
         """One GET, counted; its failure is `write_journal.read`'s `Failed`."""
         if self.gets >= GETS_MAX:
-            raise _too_large()
+            raise OutOfGets(*_too_large())
         self.gets += 1
         result: dict = read(call, oid)
         return result
@@ -53,7 +61,7 @@ class _Reader:
             results = answer.get("results") or []
             self.blocks += len(results)
             if self.blocks > BLOCKS_MAX:
-                raise _too_large()
+                raise Refused(*_too_large())
             out += results
             cursor = next_cursor(answer)
             if cursor is None:
@@ -95,11 +103,11 @@ def readable(tree: list[dict], after: str) -> None:
                       f"{BLOCKS_MAX} in {GETS_MAX}, and no write could follow it")
 
 
-def _too_large() -> Refused:
-    return Refused(
+def _too_large() -> tuple[str, str]:
+    return (
         "body_too_large",
-        f"the body holds more than {BLOCKS_MAX} blocks or takes more than {GETS_MAX} "
-        "requests to read; read_body reads no more in one call",
+        (f"the body holds more than {BLOCKS_MAX} blocks or takes more than {GETS_MAX} "
+         "requests to read; read_body reads no more in one call"),
     )
 
 
@@ -111,11 +119,12 @@ def read_body(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> d
             "lossless": rendered.lossless}
 
 
-def tree(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> list[dict]:
+def tree(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+         reader: Reader | None = None) -> list[dict]:
     """The blocks of the page's body as Notion gives them, each one's children
-    under its key `children`. `conn` names the data sources Trove syncs: Notion
-    knows no block by their id."""
-    reader = _Reader(client)
+    under its key `children`, read by `reader` (a new one when none is given).
+    `conn` names the data sources Trove syncs: Notion knows no block by their id."""
+    reader = reader or Reader(client)
     try:
         target = reader.get(client.get_block, page_id)
     except Failed as exc:

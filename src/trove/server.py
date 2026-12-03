@@ -205,11 +205,15 @@ class Tools:
         """The body of a page, read live by the daemon."""
         return self.access.send("read_body", {"page_id": page_id})
 
-    def comments(self, page_id: str, anchor: str | None = None) -> dict[str, Any]:
-        """The comments of a page, or of the block of `anchor`, read live by the daemon."""
+    def comments(self, page_id: str, anchor: str | None = None,
+                 after: str | None = None) -> dict[str, Any]:
+        """The comments of a page, or of the block of `anchor`, read live by the
+        daemon; `after` goes on from the `next` of an answer."""
         arguments: dict[str, Any] = {"page_id": page_id}
         if anchor is not None:
             arguments["anchor"] = anchor
+        if after is not None:
+            arguments["after"] = after
         return self.access.send("comments", arguments)
 
     def update_page(self, **arguments: Any) -> dict[str, Any]:
@@ -635,14 +639,20 @@ def build_server(tools: Tools) -> MCPServer:
                 "synced blocks are not searched, their blocks belong to another "
                 "page; an anchor "
                 "found in no block or in more than one is refused with invalid_value. "
-                "More than 100 requests to Notion for the comments is refused with "
-                "too_many_comments: on a page of many blocks, read a block's with "
-                "its anchor."
+                "One call makes at most 100 requests to Notion, the body's and the "
+                "lists' together: the page's list first, then the body, then each "
+                "block's in order. When they are spent the answer is what was read "
+                "and 'next'; call again with after=<next> to go on (not with "
+                "'anchor'). An 'after' no longer in the body is refused with "
+                "invalid_value: start again without it. The comments of one page or "
+                "block that alone take more than a call's requests are refused with "
+                "too_many_comments; a body of more than 1000 blocks or 100 requests "
+                "with body_too_large."
             ),
             annotations=LIVE_READ,
         )
-        def comments(page_id: str, anchor: str | None = None) -> str:
-            return _json(tools.comments(page_id, anchor))
+        def comments(page_id: str, anchor: str | None = None, after: str | None = None) -> str:
+            return _json(tools.comments(page_id, anchor, after))
 
     if tools.access.profile is None:
         return server
