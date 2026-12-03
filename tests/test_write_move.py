@@ -46,6 +46,14 @@ admin = ["other_db"]
 
 [profiles.writer]
 write = ["example_db", "other_db"]
+
+[profiles.writes_there]
+admin = ["example_db"]
+write = ["other_db"]
+
+[profiles.writes_pages]
+admin = ["example_db"]
+write = ["pages"]
 """
 
 
@@ -72,7 +80,7 @@ def held(d: Daemon, pid: str) -> tuple[str, str | None]:
     return row[0], row[1]
 
 
-def moves(fake: FakeNotion) -> list[tuple[str, dict]]:
+def moves(fake: FakeNotion) -> list[tuple[str, dict]]:  # noqa: F811
     return [(p, b) for m, p, b, _h in fake.requests if m == "POST" and p.endswith("/move")]
 
 
@@ -152,15 +160,33 @@ def test_a_request_that_cannot_be_a_move_is_refused(
 # -- rights on both places ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("profile", ["old_only", "new_only", "writer"])
+@pytest.mark.parametrize(("profile", "parent"), [
+    ("old_only", {"collection": "other_db"}),
+    ("new_only", {"collection": "other_db"}),
+    ("writer", {"collection": "other_db"}),
+    ("writes_there", {"collection": "other_db"}),
+    ("writes_pages", {"page_id": FOLDER}),
+])
 def test_a_move_needs_admin_where_the_page_is_and_where_it_goes(
-    daemon: Daemon, fake: FakeNotion, profile: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, profile: str, parent: dict  # noqa: F811
 ) -> None:
-    answer = to_other(daemon, profile=profile)
+    answer = daemon.call(op="move_page", profile=profile, page_id=P2, parent=parent)
 
     assert answer["code"] == "forbidden", answer
     assert moves(fake) == []
     assert daemon.writes()[-1]["state"] == "refused"
+
+
+def test_a_page_moved_outside_trove_is_not_moved_from_where_trove_holds_it(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.set_parent(P2, {"type": "data_source_id", "data_source_id": DS_OTHER})
+
+    answer = daemon.call(op="move_page", profile="mover", page_id=P2,
+                         parent={"page_id": FOLDER})
+
+    assert answer["code"] == "version_conflict", answer
+    assert moves(fake) == []
 
 
 def test_a_collection_not_synced_is_unknown(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
@@ -241,6 +267,25 @@ def test_revert_needs_admin_on_both_places_too(daemon: Daemon, fake: FakeNotion)
 
     assert answer["code"] == "forbidden", answer
     assert len(moves(fake)) == 1
+
+
+def test_revert_needs_admin_where_the_page_is_though_trove_holds_it_elsewhere(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    # The read after the move fails: Trove still holds the page in example_db,
+    # though Notion has it in other_db.
+    fake.fail(f"/v1/pages/{P2}$", 404, times=1, method="GET", after=1)
+    moved = to_other(daemon)
+    assert moved["ok"] is True and moved["db_fresh"] is False, moved
+    assert held(daemon, P2) == (DS_MAIN, None)
+
+    answer = daemon.call(op="revert", profile="old_only", write_id=moved["write_id"])
+
+    assert answer["code"] == "forbidden", answer
+    assert len(moves(fake)) == 1
+    back = daemon.call(op="revert", profile="mover", write_id=moved["write_id"])
+    assert back["ok"] is True, back
+    assert fake.page(P2)["parent"]["data_source_id"] == DS_MAIN
 
 
 def test_revert_of_a_page_moved_since_is_refused(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811

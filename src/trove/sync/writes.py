@@ -1134,11 +1134,13 @@ class WriteService:
         """The page moved to `parent` ({"collection"} or {"page_id"}), with level
         admin where Trove holds it and where it goes; the parent it leaves is in
         the row before the POST. `expected` is the Notion parent a revert finds it
-        under; otherwise it must be where Trove holds it."""
+        under; otherwise it must be where Trove holds it. A revert takes the level
+        where Notion has the page: Trove may hold it where it was before."""
         level = LEVEL["move_page"]
         source, stored = self._stored(page_id)
         journal.note(collection=source.name)
-        self._allow_held(profile, level, source, page_id)
+        if expected is None:
+            self._allow_held(profile, level, source, page_id)
         target, to = self._move_target(profile, parent, missing, level)
         journal.note(collection=target.name)
         journal.open("pending")
@@ -1148,6 +1150,8 @@ class WriteService:
         if expected is not None and not _same_parent(was, expected):
             raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
                           f"{_place_text(self._place(was))}; read it again")
+        if expected is not None:
+            self._allow_live(profile, level, page_id, was)
         if expected is None and passes.left_source(page, source) is not False:
             raise Refused("version_conflict", f"page {page_id} is not where Trove holds it: "
                           f"it is now {_place_text(self._place(was))}; wait for the sync")
@@ -1188,6 +1192,19 @@ class WriteService:
         except BaseException as exc:
             journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
             raise
+
+    def _allow_live(self, profile: Profile, level: str, page_id: str, parent: dict) -> None:
+        """Refused `forbidden` unless the profile holds `level` where Notion has the
+        page under `parent`: its collection, or for a page outside databases its place."""
+        if parent.get("type") != "data_source_id":
+            self._allow_page(profile, level, page_id)
+            return
+        source = sources.of_data_source(self._conn, self._settings,
+                                        str(parent.get("data_source_id")))
+        if source is None:
+            raise Refused("unknown_collection", f"page {page_id} is in data source "
+                          f"{parent.get('data_source_id')}, which Trove does not sync")
+        _allow(profile, level, source.name)
 
     def _move_target(
         self, profile: Profile, parent: Any, missing: str | None, level: str
