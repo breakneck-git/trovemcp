@@ -6,12 +6,13 @@ file. The server reads the same file, by the same code, only to know which
 tools to offer: a list the client holds that is out of date costs it a refusal
 and nothing more.
 
-The launcher may name the profile in `TROVE_PROFILE`; otherwise the session's
-directories — the MCP roots its client names, or the server's working directory
-for a client that names none — pick the profile whose `roots` they lie under
-(`choose`). The caller is `TROVE_CALLER` as it is, or else the profile's name,
-`@`, and the session's directory. No profile is read only: no write tool is offered, and a
-write called by name is refused here, before the socket.
+The launcher may name the profile in `TROVE_PROFILE`; otherwise each write
+call's directories — the MCP roots its client names with that call, or the
+server's working directory for a client that names none — pick the profile
+whose `roots` they lie under (`choose`). The list offers then what the
+profiles with roots allow at most; the call learns its own. The caller is
+`TROVE_CALLER` as it is, or else the profile's name, `@`, and the call's
+directory. No profile is read only: a write is refused here, before the socket.
 
 A read of Notion live — `read_body`, `comments`, `list_templates`, level read —
 goes through the same socket, profile or not: the daemon holds the token. It
@@ -22,7 +23,9 @@ from __future__ import annotations
 
 import json
 import socket
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -63,7 +66,13 @@ ANSWER_TIMEOUT_S = 120.0
 MAX_ANSWER = 16 << 20
 
 
-Reason = Literal["env", "root", "conflict", "no_match", "roots_unavailable", "config_invalid"]
+Reason = Literal[
+    "env", "root", "conflict", "no_match", "roots_unavailable", "config_invalid", "per_call",
+]
+
+# The roots of the write call being made (None: they did not come), set by the
+# server around that call (`Access.calling`).
+_CALL_ROOTS: ContextVar[list[str] | None] = ContextVar("trove_call_roots", default=None)
 
 
 @dataclass(frozen=True)
@@ -71,9 +80,10 @@ class Choice:
     """The profile a session writes by and why: `env` (the launcher named it),
     `root` (a root of the session lies under the profile's roots), or no profile
     for `conflict` (roots under two profiles, or one directory two profiles
-    name: `detail` says which), `no_match`, `roots_unavailable` or
-    `config_invalid` (the profile file cannot be used now). `root` is the
-    session's directory the caller is told by."""
+    name: `detail` says which), `no_match`, `roots_unavailable`,
+    `config_invalid` (the profile file cannot be used now) or `per_call` (only
+    a write call's roots decide, and none is being made). `root` is the
+    directory the caller is told by."""
 
     profile: str | None
     reason: Reason
@@ -152,8 +162,8 @@ def root_paths(uris: Iterable[str]) -> list[str]:
 
 
 class Access:
-    """The launcher's profile and caller, the session's roots, the file that says
-    what each profile may do, and the daemon's socket."""
+    """The launcher's profile and caller, the file that says what each profile
+    may do, and the daemon's socket; the roots of a write call while it is made."""
 
     def __init__(
         self,
@@ -166,8 +176,6 @@ class Access:
         self._caller = caller
         self._store = store
         self._socket = socket_path
-        # None until the client names them (or cannot).
-        self._roots: list[str] | None = None
         self._last: frozenset[str] = frozenset()
 
     @classmethod
@@ -200,46 +208,77 @@ class Access:
         offered as the session's profile allows."""
         return self._store is not None
 
-    def set_roots(self, roots: list[str] | None) -> None:
-        """The session's directories as its client names them; None when they
-        did not come."""
-        self._roots = roots
+    @property
+    def needs_roots(self) -> bool:
+        """Whether a write call asks its client for roots: they pick its profile,
+        or tell its caller, unless the launcher named both."""
+        return self._store is not None and (self._env_profile is None or self._caller is None)
+
+    @contextmanager
+    def calling(self, roots: list[str] | None) -> Iterator[None]:
+        """The roots the client named with the write call made inside (None: they
+        did not come)."""
+        token = _CALL_ROOTS.set(roots)
+        try:
+            yield
+        finally:
+            _CALL_ROOTS.reset(token)
+
+    def _profiles(self) -> Mapping[str, Profile] | None:
+        return self._store.load().profiles if self._store is not None else {}
 
     def choice(self) -> Choice:
-        """The session's profile as the file is now: a file that cannot be used
-        lets no root decide, for the roots it named may be the ones its edit took
-        away; the launcher's profile stands, and the daemon refuses its writes."""
-        profiles = self._store.load().profiles if self._store is not None else {}
-        return choose(profiles, self._roots, self._env_profile)
+        """The profile of the write call being made, as the file is now: a file
+        that cannot be used lets no root decide, for the roots it named may be the
+        ones its edit took away; the launcher's profile stands, and the daemon
+        refuses its writes."""
+        return choose(self._profiles(), _CALL_ROOTS.get(), self._env_profile)
+
+    def _standing(self) -> Choice:
+        """The profile as far as it is known outside a write call: the
+        launcher's, or what the file says before any root; else `per_call`."""
+        choice = choose(self._profiles(), [], self._env_profile)
+        return Choice(None, "per_call") if choice.reason == "no_match" else choice
 
     def state(self) -> dict[str, Any]:
-        """What `status` says of the session's profile."""
-        choice = self.choice()
+        """What `status` says of the session's profile: no call is being made,
+        so no roots are known."""
+        choice = self._standing()
         state: dict[str, Any] = {"profile": choice.profile, "chosen_by": choice.reason}
-        if choice.root is not None:
-            state["root"] = choice.root
         if choice.conflict:
             state["conflict"] = list(choice.conflict)
         if choice.detail is not None:
             state["detail"] = choice.detail
-        state["roots"] = self._roots
+        state["roots"] = None
         return state
 
     def tools(self) -> frozenset[str]:
-        """The write tools the session's profile offers as the file is now. A file
-        that cannot be used now leaves the set as it was: the daemon refuses every
-        write with `config_invalid` until the file is mended. So does a database
-        that cannot be read now, which the file's collections are checked against."""
-        chosen = self.choice().profile
-        if self._store is None or chosen is None:
+        """The write tools offered as the file is now: those of the launcher's
+        profile, or else the most the profiles with roots allow, for a call's roots
+        may pick any of them (and the call is refused what its own does not). A
+        file that cannot be used now leaves the launcher's set as it was: the
+        daemon refuses every write with `config_invalid` until the file is mended.
+        So does a database that cannot be read now, which the file's collections
+        are checked against. Without the launcher's profile no root decides then:
+        nothing is offered."""
+        if self._store is None:
             self._last = frozenset()
             return self._last
         try:
-            profile = self._store.load().profile(chosen)
+            standing = self._standing()
+            if standing.reason == "env":
+                profiles = [self._store.load().profile(self._env_profile or "")]
+            elif standing.reason == "per_call":
+                profiles = [p for p in (self._profiles() or {}).values() if p.roots]
+            else:
+                profiles = []
         except TroveError:
-            return self._last
+            if self._env_profile is not None:
+                return self._last
+            profiles = []
         self._last = frozenset(
-            name for level, names in LEVEL_TOOLS.items() if profile.scopes(level) for name in names
+            name for level, names in LEVEL_TOOLS.items()
+            if any(p.scopes(level) for p in profiles) for name in names
         )
         return self._last
 
@@ -254,7 +293,7 @@ class Access:
         reading = op in READS
         choice = self.choice()
         if self._socket is None or (choice.profile is None and not reading):
-            raise Refused("forbidden", _why_no_profile(choice, self._roots))
+            raise Refused("forbidden", _why_no_profile(choice, _CALL_ROOTS.get()))
         request = {k: v for k, v in arguments.items() if v is not None}
         request["op"] = op
         if choice.profile is not None:
@@ -273,8 +312,8 @@ class Access:
 
 def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
     if choice.reason == "roots_unavailable":
-        return ("this session has no profile: its client named no roots in time, "
-                f"and the launcher named no {PROFILE_ENV}; it only reads")
+        return ("this session has no profile: its client named no roots with this "
+                f"call, and the launcher named no {PROFILE_ENV}; it only reads")
     if choice.reason == "conflict" and choice.detail is not None:
         return (f"this session has no profile: the profile file names one directory "
                 f"twice ({choice.detail}); it only reads")

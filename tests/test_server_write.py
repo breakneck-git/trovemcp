@@ -20,12 +20,13 @@ import threading
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pytest
 from db_fixtures import settings_toml
 from fake_notion import FakeNotion, database_of
-from mcp import ClientSession, MCPDeprecationWarning, StdioServerParameters, types
+from mcp import ClientSession, StdioServerParameters, types
+from mcp.client import Client
 from mcp.client.stdio import stdio_client
 from test_write_daemon import (  # noqa: F401 - fixtures
     MAIN,
@@ -74,7 +75,7 @@ def _env(config: Path, **extra: str) -> dict[str, str]:
 class Session:
     """One stdio session: the client, and the notifications it was sent."""
 
-    def __init__(self, client: ClientSession, changed: asyncio.Event) -> None:
+    def __init__(self, client: Any, changed: asyncio.Event) -> None:
         self.client = client
         self.changed = changed
 
@@ -92,8 +93,10 @@ class Roots:
     def __init__(self, *uris: str, delay: float = 0.0) -> None:
         self.uris: list[str] | None = list(uris)
         self.delay = delay
+        self.asked = 0
 
     async def answer(self, context: Any) -> types.ListRootsResult | types.ErrorData:
+        self.asked += 1
         if self.delay:
             await asyncio.sleep(self.delay)
         if self.uris is None:
@@ -106,10 +109,14 @@ class Roots:
 
 def _session(
     config: Path, body: Callable[[Session], Awaitable[Any]], *,
-    roots: Roots | None = None, cwd: Path | None = None, **env: str,
+    roots: Roots | None = None, cwd: Path | None = None, protocol: str | None = None,
+    errlog: TextIO | None = None, **env: str,
 ) -> Any:
     """A session of a client that names `roots`; without them it declares no
-    roots at all. The server runs in `cwd`, by default the daemon's directory."""
+    roots at all. The server runs in `cwd`, by default the daemon's directory.
+    The client opens with the initialize handshake (the server's stderr goes to
+    `errlog`), or speaks `protocol` (one of 2026-07-28 on, where a server asks
+    only inside a call)."""
 
     async def run() -> Any:
         changed = asyncio.Event()
@@ -122,7 +129,14 @@ def _session(
             command=sys.executable, args=["-m", "trove.server"], env=_env(config, **env),
             cwd=cwd or config.parent,
         )
-        async with stdio_client(params) as (read, write_):
+        if protocol is not None:
+            async with Client(
+                params, mode=protocol, message_handler=on_message,
+                list_roots_callback=roots.answer if roots else None,
+            ) as client:
+                assert client.protocol_version == protocol
+                return await body(Session(client, changed))
+        async with stdio_client(params, errlog=errlog or sys.stderr) as (read, write_):
             async with ClientSession(
                 read, write_, message_handler=on_message,
                 list_roots_callback=roots.answer if roots else None,
@@ -1004,6 +1018,13 @@ def test_a_comment_on_a_block_is_added_and_read_back_by_its_anchor_through_the_t
 
 
 # -- the profile by the session's roots ---------------------------------------
+#
+# Without TROVE_PROFILE a write call asks the client for its roots, and they
+# pick the profile of that call: on 2026-07-28 on inside the call (a round of
+# input_required), before it by a roots/list of its own mid-call. A read asks
+# nothing. The list offers what the profiles with roots allow.
+
+MODERN = "2026-07-28"
 
 
 def _rooted(daemon: Daemon, **dirs: str) -> dict[str, Path]:
@@ -1012,8 +1033,8 @@ def _rooted(daemon: Daemon, **dirs: str) -> dict[str, Path]:
     made = {name: daemon.root / sub for name, sub in dirs.items()}
     for path in made.values():
         path.mkdir(parents=True, exist_ok=True)
-    text = PROFILES
-    for profile in ("editor", "bystander"):
+    text = PROFILES + OWNER
+    for profile in ("editor", "bystander", "owner"):
         if profile in made:
             head = f"[profiles.{profile}]\n"
             text = text.replace(head, f"{head}roots = [{json.dumps(str(made[profile]))}]\n")
@@ -1029,98 +1050,197 @@ async def _status(s: Session) -> dict[str, Any]:
     return _payload(await s.call("status"))["access"]
 
 
-def test_a_session_in_a_profiles_root_writes_by_it_as_its_directory(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+PER_CALL = {"profile": None, "chosen_by": "per_call", "roots": None}
+
+
+def _done(daemon: Daemon, s: Session) -> Awaitable[types.CallToolResult]:
+    return s.call("update_page", page_id=P1, expected_version=daemon.version(P1),
+                  properties={"Done": True})
+
+
+@pytest.mark.parametrize("protocol", [MODERN, None])
+def test_a_write_in_a_profiles_root_goes_by_it_as_its_directory(
+    daemon: Daemon, fake: FakeNotion, protocol: str | None  # noqa: F811
 ) -> None:
     dirs = _rooted(daemon, editor="proj", wt="proj/worktrees/wt")
-    version = daemon.version(P1)
+    roots = Roots(_uri(dirs["wt"]))
 
     async def body(s: Session) -> tuple[set[str], dict[str, Any], dict[str, Any]]:
         tools = set(await s.tools())
-        done = _payload(await s.call(
-            "update_page", page_id=P1, expected_version=version, properties={"Done": True}))
+        done = _payload(await _done(daemon, s))
         return tools, done, await _status(s)
 
-    tools, done, access = _session(
-        _config(daemon), body, roots=Roots(_uri(dirs["wt"])), TROVE_CALLER=CALLER)
+    tools, done, access = _session(_config(daemon), body, roots=roots, protocol=protocol)
 
     assert tools == READ_TOOLS | WRITE_TOOLS
     assert done["ok"] is True
     (row,) = daemon.writes()
-    # The launcher's name goes as it is: consumers filter the journal by it.
+    assert (row["profile"], row["caller"]) == ("editor", f"editor@{dirs['wt']}")
+    # Asked by the write, not by the list or the status.
+    assert roots.asked == 1
+    assert access == PER_CALL
+
+
+def test_on_2026_07_28_the_roots_come_in_a_round_of_the_write_call(daemon: Daemon) -> None:
+    dirs = _rooted(daemon, editor="proj")
+    roots = Roots(_uri(dirs["editor"]))
+    arguments = {"page_id": P1, "expected_version": daemon.version(P1),
+                 "properties": {"Done": True}}
+
+    async def body(s: Session) -> Any:
+        return await s.client.session.call_tool(
+            "update_page", arguments, allow_input_required=True)
+
+    first = _session(_config(daemon), body, roots=roots, protocol=MODERN)
+
+    assert isinstance(first, types.InputRequiredResult), first
+    (asked,) = (first.input_requests or {}).values()
+    assert isinstance(asked, types.ListRootsRequest)
+    assert daemon.writes() == []
+
+
+def test_the_launchers_caller_and_profile_ask_for_no_roots(daemon: Daemon) -> None:
+    dirs = _rooted(daemon, bystander="proj")
+    roots = Roots(_uri(dirs["bystander"]))
+
+    async def body(s: Session) -> dict[str, Any]:
+        return _payload(await _done(daemon, s))
+
+    done = _session(_config(daemon), body, roots=roots, protocol=MODERN,
+                    TROVE_PROFILE="editor", TROVE_CALLER=CALLER)
+
+    assert done["ok"] is True and roots.asked == 0
+    (row,) = daemon.writes()
     assert (row["profile"], row["caller"]) == ("editor", CALLER)
-    assert access == {"profile": "editor", "chosen_by": "root", "root": str(dirs["wt"]),
-                      "roots": [str(dirs["wt"])]}
 
 
-def test_a_session_under_no_profiles_root_only_reads(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+@pytest.mark.parametrize("protocol", [MODERN, None])
+def test_a_read_asks_for_no_roots(daemon: Daemon, protocol: str | None) -> None:
+    dirs = _rooted(daemon, editor="proj")
+    roots = Roots(_uri(dirs["editor"]))
+
+    async def body(s: Session) -> tuple[Any, dict[str, Any]]:
+        if protocol is None:
+            described = await s.client.call_tool("describe", {})
+        else:
+            described = await s.client.session.call_tool(
+                "describe", {}, allow_input_required=True)
+        return described, await _status(s)
+
+    described, access = _session(_config(daemon), body, roots=roots, protocol=protocol)
+
+    assert isinstance(described, types.CallToolResult) and not described.is_error
+    assert roots.asked == 0
+    assert access == PER_CALL
+
+
+@pytest.mark.parametrize("protocol", [MODERN, None])
+def test_a_write_from_under_no_profiles_root_is_forbidden(
+    daemon: Daemon, fake: FakeNotion, protocol: str | None  # noqa: F811
 ) -> None:
     dirs = _rooted(daemon, editor="proj", clone="proj-w1")
-    version = daemon.version(P1)
 
-    async def body(s: Session) -> tuple[set[str], str, dict[str, Any]]:
-        tools = set(await s.tools())
-        refused = _refusal(await s.call(
-            "update_page", page_id=P1, expected_version=version, properties={"Done": True}))
-        return tools, refused, await _status(s)
+    async def body(s: Session) -> str:
+        return _refusal(await _done(daemon, s))
 
-    tools, refused, access = _session(_config(daemon), body, roots=Roots(_uri(dirs["clone"])))
+    refused = _session(_config(daemon), body, roots=Roots(_uri(dirs["clone"])),
+                       protocol=protocol)
 
-    assert tools == READ_TOOLS
     assert refused.startswith("forbidden: ") and "no profile" in refused, refused
+    assert str(dirs["clone"]) in refused
     assert fake.patches() == [] and daemon.writes() == []
-    assert access == {"profile": None, "chosen_by": "no_match",
-                      "roots": [str(dirs["clone"])]}
 
 
-def test_roots_under_two_profiles_only_read(daemon: Daemon) -> None:
+def test_a_client_on_2026_07_28_without_roots_is_rooted_in_the_servers_directory(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    dirs = _rooted(daemon, editor="proj", elsewhere="elsewhere")
+
+    async def body(s: Session) -> str:
+        return _refusal(await _done(daemon, s))
+
+    refused = _session(_config(daemon), body, cwd=dirs["elsewhere"], protocol=MODERN)
+
+    assert refused.startswith("forbidden: ") and "no profile" in refused, refused
+    assert os.path.realpath(dirs["elsewhere"]) in refused
+    assert fake.patches() == [] and daemon.writes() == []
+
+
+def test_without_a_profile_with_roots_the_list_offers_no_write_tool(daemon: Daemon) -> None:
+    # Profiles that write, none with roots: only the launcher could name one.
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+
+    async def body(s: Session) -> set[str]:
+        return set(await s.tools())
+
+    assert _session(_config(daemon), body, protocol=MODERN) == READ_TOOLS
+
+
+def test_the_list_offers_the_most_the_profiles_with_roots_allow(daemon: Daemon) -> None:
+    _rooted(daemon, editor="proj", owner="admin")
+
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, protocol=MODERN)
+
+    assert set(tools) == READ_TOOLS | WRITE_TOOLS | DELETE_TOOLS | ADMIN_TOOLS
+    # The roots of a call are the server's to ask, not an argument of the caller.
+    assert not [n for n, t in tools.items() if "call_roots" in json.dumps(t.input_schema)]
+
+
+def test_roots_under_two_profiles_are_forbidden_a_write(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
     dirs = _rooted(daemon, editor="one", bystander="two")
 
-    async def body(s: Session) -> tuple[set[str], dict[str, Any]]:
-        return set(await s.tools()), await _status(s)
+    async def body(s: Session) -> str:
+        return _refusal(await _done(daemon, s))
 
-    tools, access = _session(
+    refused = _session(
         _config(daemon), body, roots=Roots(_uri(dirs["editor"]), _uri(dirs["bystander"])))
 
-    assert tools == READ_TOOLS
-    assert access["profile"] is None and access["chosen_by"] == "conflict"
-    assert access["conflict"] == ["bystander", "editor"]
+    assert refused.startswith("forbidden: ") and "bystander, editor" in refused, refused
+    assert daemon.writes() == []
 
 
 # The client's model holds file URIs only; the https root is sent past it on purpose.
 @pytest.mark.filterwarnings("ignore:Pydantic serializer warnings:UserWarning")
-def test_a_root_of_another_scheme_is_left_out(daemon: Daemon) -> None:
+def test_a_root_of_another_scheme_is_left_out(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    dirs = _rooted(daemon, editor="proj")
+
+    async def body(s: Session) -> None:
+        _payload(await _done(daemon, s))
+
+    _session(_config(daemon), body,
+             roots=Roots("https://example.com/proj", _uri(dirs["editor"])))
+
+    (row,) = daemon.writes()
+    assert row["caller"] == f"editor@{dirs['editor']}"
+
+
+def test_the_launchers_profile_wins_over_the_roots(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
     dirs = _rooted(daemon, editor="proj")
 
     async def body(s: Session) -> dict[str, Any]:
-        return await _status(s)
-
-    access = _session(_config(daemon), body,
-                      roots=Roots("https://example.com/proj", _uri(dirs["editor"])))
-
-    assert access["roots"] == [str(dirs["editor"])] and access["profile"] == "editor"
-
-
-def test_the_launchers_profile_wins_over_the_roots(daemon: Daemon) -> None:
-    dirs = _rooted(daemon, editor="proj")
-
-    async def body(s: Session) -> dict[str, Any]:
+        _payload(await _done(daemon, s))
         return await _status(s)
 
     access = _session(_config(daemon), body, roots=Roots(_uri(dirs["editor"])),
                       TROVE_PROFILE="wide")
 
-    assert access == {"profile": "wide", "chosen_by": "env", "root": str(dirs["editor"]),
-                      "roots": [str(dirs["editor"])]}
+    (row,) = daemon.writes()
+    assert row["profile"] == "wide"
+    assert access == {"profile": "wide", "chosen_by": "env", "roots": None}
 
 
 def _write_as(daemon: Daemon, roots: Roots, **env: str) -> str:
-    version = daemon.version(P1)
-
     async def body(s: Session) -> None:
-        _payload(await s.call(
-            "update_page", page_id=P1, expected_version=version, properties={"Done": True}))
+        _payload(await _done(daemon, s))
 
     _session(_config(daemon), body, roots=roots, **env)
     (row,) = daemon.writes()
@@ -1137,47 +1257,62 @@ def test_the_launchers_caller_goes_as_it_is_with_roots(
     assert caller == CALLER
 
 
+@pytest.mark.parametrize("protocol", [MODERN, None])
 def test_without_the_launchers_caller_the_profile_is_told_by_the_root(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, protocol: str | None  # noqa: F811
 ) -> None:
     wt = _rooted(daemon, wt="proj/worktrees/wt")["wt"]
 
-    caller = _write_as(daemon, Roots(_uri(wt)), TROVE_PROFILE="editor")
+    async def body(s: Session) -> None:
+        _payload(await _done(daemon, s))
 
-    assert caller == f"editor@{wt}"
+    _session(_config(daemon), body, roots=Roots(_uri(wt)), protocol=protocol,
+             TROVE_PROFILE="editor")
+
+    (row,) = daemon.writes()
+    assert row["caller"] == f"editor@{wt}"
 
 
-def test_a_change_of_roots_is_announced_and_changes_the_tools(daemon: Daemon) -> None:
+@pytest.mark.parametrize("protocol", [MODERN, None])
+def test_each_write_reads_the_roots_as_they_are_now(
+    daemon: Daemon, fake: FakeNotion, protocol: str | None  # noqa: F811
+) -> None:
     dirs = _rooted(daemon, editor="proj", other="other")
     roots = Roots(_uri(dirs["other"]))
 
-    async def body(s: Session) -> tuple[set[str], set[str]]:
-        before = set(await s.tools())
+    async def body(s: Session) -> tuple[str, dict[str, Any]]:
+        refused = _refusal(await _done(daemon, s))
         roots.uris = [_uri(dirs["editor"])]
-        # Roots are deprecated from protocol 2026-07-28; the clients of now speak older.
-        with pytest.warns(MCPDeprecationWarning):
-            await s.client.send_roots_list_changed()
-        await asyncio.wait_for(s.changed.wait(), 5)
-        return before, set(await s.tools())
+        return refused, _payload(await _done(daemon, s))
 
-    before, after = _session(_config(daemon), body, roots=roots)
+    refused, done = _session(_config(daemon), body, roots=roots, protocol=protocol)
 
-    assert before == READ_TOOLS
-    assert after == READ_TOOLS | WRITE_TOOLS
+    assert refused.startswith("forbidden: "), refused
+    assert done["ok"] is True
+    (row,) = daemon.writes()
+    assert row["profile"] == "editor" and roots.asked == 2
 
 
-def test_roots_refused_by_the_client_only_read(daemon: Daemon) -> None:
+def test_roots_refused_by_the_client_are_forbidden_a_write_and_logged(
+    daemon: Daemon, tmp_path: Path
+) -> None:
     _rooted(daemon, editor="proj")
     roots = Roots()
     roots.uris = None
 
-    async def body(s: Session) -> tuple[set[str], dict[str, Any]]:
-        return set(await s.tools()), await _status(s)
+    async def body(s: Session) -> str:
+        return _refusal(await _done(daemon, s))
 
-    tools, access = _session(_config(daemon), body, roots=roots)
+    with (tmp_path / "stderr").open("w+") as errlog:
+        refused = _session(_config(daemon), body, roots=roots, errlog=errlog)
+        errlog.seek(0)
+        logged = errlog.read()
 
-    assert tools == READ_TOOLS
-    assert access == {"profile": None, "chosen_by": "roots_unavailable", "roots": None}
+    assert refused.startswith("forbidden: ") and "roots" in refused, refused
+    assert daemon.writes() == []
+    # Which protocol the session speaks, for whoever reads why it only reads.
+    (line,) = [x for x in logged.splitlines() if "roots did not come" in x]
+    assert "2025-11-25" in line, logged
 
 
 def test_a_profile_file_broken_after_the_start_lets_no_root_decide(
@@ -1186,13 +1321,11 @@ def test_a_profile_file_broken_after_the_start_lets_no_root_decide(
     """The roots of the file as it was may be the ones its edit took away: with
     the file broken a session by roots writes nothing, before the socket."""
     dirs = _rooted(daemon, editor="proj")
-    version = daemon.version(P1)
 
     async def body(s: Session) -> tuple[set[str], str, dict[str, Any], set[str]]:
         before = set(await s.tools())
         daemon.profiles_path.write_text("[profiles.editor\n")
-        refused = _refusal(await s.call(
-            "update_page", page_id=P1, expected_version=version, properties={"Done": True}))
+        refused = _refusal(await _done(daemon, s))
         return before, refused, await _status(s), set(await s.tools())
 
     before, refused, access, after = _session(
@@ -1214,12 +1347,13 @@ def test_a_directory_two_profiles_name_leaves_a_session_by_roots_reading(
         PROFILES.replace("[profiles.editor]\n", f"[profiles.editor]\nroots = [\"{proj}\"]\n")
         .replace("[profiles.bystander]\n", f"[profiles.bystander]\nroots = [\"{proj}/\"]\n"))
 
-    async def body(s: Session) -> tuple[set[str], dict[str, Any]]:
-        return set(await s.tools()), await _status(s)
+    async def body(s: Session) -> tuple[set[str], str, dict[str, Any]]:
+        return set(await s.tools()), _refusal(await _done(daemon, s)), await _status(s)
 
-    tools, access = _session(_config(daemon), body, roots=Roots(_uri(proj)))
+    tools, refused, access = _session(_config(daemon), body, roots=Roots(_uri(proj)))
 
     assert tools == READ_TOOLS
+    assert refused.startswith("forbidden: ") and "names as" in refused, refused
     assert access["chosen_by"] == "conflict" and access["conflict"] == ["bystander", "editor"]
     assert "names as" in access["detail"]
 
@@ -1228,11 +1362,9 @@ def test_a_write_waits_for_late_roots_no_longer_than_its_bound(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
     dirs = _rooted(daemon, editor="proj")
-    version = daemon.version(P1)
 
     async def body(s: Session) -> str:
-        return _refusal(await s.call(
-            "update_page", page_id=P1, expected_version=version, properties={"Done": True}))
+        return _refusal(await _done(daemon, s))
 
     refused = _session(_config(daemon), body, roots=Roots(_uri(dirs["editor"]), delay=30))
 
@@ -1240,14 +1372,18 @@ def test_a_write_waits_for_late_roots_no_longer_than_its_bound(
     assert fake.patches() == [] and daemon.writes() == []
 
 
-def test_a_client_without_roots_is_rooted_in_the_servers_directory(daemon: Daemon) -> None:
+def test_a_client_without_roots_is_rooted_in_the_servers_directory(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
     dirs = _rooted(daemon, editor="proj")
 
     async def body(s: Session) -> tuple[set[str], dict[str, Any]]:
-        return set(await s.tools()), await _status(s)
+        tools = set(await s.tools())
+        return tools, _payload(await _done(daemon, s))
 
-    tools, access = _session(_config(daemon), body, cwd=dirs["editor"])
+    tools, done = _session(_config(daemon), body, cwd=dirs["editor"])
 
     assert tools == READ_TOOLS | WRITE_TOOLS
-    assert access["chosen_by"] == "root"
-    assert access["roots"] == [os.path.realpath(dirs["editor"])]
+    assert done["ok"] is True
+    (row,) = daemon.writes()
+    assert row["caller"] == f"editor@{os.path.realpath(dirs['editor'])}"

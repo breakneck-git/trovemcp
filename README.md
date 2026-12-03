@@ -317,16 +317,22 @@ and the profile a session writes by, in one of two ways:
   roots = ["/path/to/project", "~/project-clone"]
   ```
 
-  The server asks the client for the session's directories (MCP roots); a
-  client that declares none is taken to work in the server's working
+  Each write call asks the client for its directories (MCP roots) — from
+  protocol 2026-07-28 on inside the call, as a round of `input_required`;
+  before it, by a `roots/list` of the server's own; a read asks nothing. A
+  client that declares no roots is taken to work in the server's working
   directory. A directory takes the profile whose root it lies in, the longest
   root winning (`/path/to/project/worktrees/x` lies in
   `/path/to/project`; `/path/to/project-2` does not), symlinks resolved. A
   directory under no profile's root is left out; directories under two
-  profiles, none under any, or roots that do not come within 5 seconds leave
-  the session with no profile: it only reads. One directory belongs to one
-  profile. `TROVE_PROFILE`, when set, wins over `roots`. `status` says which
-  profile the session writes by and why.
+  profiles, none under any, or roots that do not come (within 5 seconds
+  before 2026-07-28) leave that call with no profile: it is refused
+  `forbidden`, with the reason. One directory belongs to one profile. The
+  tool list offers the most the profiles with `roots` allow; with none of
+  them, and no `TROVE_PROFILE`, it offers no write tool. `TROVE_PROFILE`,
+  when set, wins over `roots`. `status` says whether the profile is the
+  launcher's or chosen per call; the journal (`writes`) says which a call
+  took.
 
 `TROVE_CALLER` names who asks; the journal records it as it is. Without it the
 journal records the profile's name, `@`, and the session's directory, so

@@ -9,33 +9,35 @@ to the sync daemon's socket.
 
 from __future__ import annotations
 
-import asyncio
+import inspect
 import json
 import logging
 import os
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from functools import wraps
-from typing import Any
+from typing import Annotated, Any
 
 from mcp import MCPError
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel.server import NotificationOptions
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.server.session import ServerSession
+from mcp.server.mcpserver.resolve import ListRoots, Resolve
 from mcp.server.stdio import stdio_server
+from mcp.shared.message import ServerMessageMetadata
 from mcp.types import (
     CallToolResult,
     InputRequiredResult,
     ListRootsRequest,
+    ListRootsResult,
     ListToolsResult,
-    NotificationParams,
     PaginatedRequestParams,
     Result,
     ToolAnnotations,
 )
 from mcp.types import Tool as MCPTool
+from mcp_types.version import is_version_at_least
 
 from trove.aggregate import aggregate as aggregate_items
 from trove.aggregate import group_fields
@@ -70,8 +72,12 @@ CONFIRM = {"anthropic/requiresUserInteraction": True}
 
 # How many `sync_runs` rows `status` reports.
 RUNS_IN_STATUS = 10
-# How long a list or a call waits for the client's roots; without them it only reads.
+# How long a write call of a client before 2026-07-28 waits for its roots;
+# without them it has no profile but the launcher's.
 ROOTS_TIMEOUT_S = 5.0
+# From this protocol on a server asks its client only inside a call, by a round
+# of input_required; before it, by a request of its own.
+ASKS_IN_CALL = "2026-07-28"
 
 
 class Tools:
@@ -364,83 +370,102 @@ class _Roots(Result):
     roots: list[dict[str, Any]]
 
 
-class _Server(MCPServer):
-    """The server whose list of tools follows the session's profile.
+async def _asked_roots(ctx: Context) -> ListRoots | list[str] | None:
+    """What a write call asks of its client: its roots (`ListRoots`, which the SDK
+    carries as a round of input_required from 2026-07-28 on); before 2026-07-28
+    asked here, mid-call, bound by `ROOTS_TIMEOUT_S`. A client that declared no
+    roots is rooted in the server's working directory. None: the roots did not
+    come, which is logged with the session's protocol."""
+    server = ctx.mcp_server
+    if isinstance(server, _Server) and not server.access.needs_roots:
+        return None
+    capabilities = ctx.client_capabilities
+    if capabilities is None or capabilities.roots is None:
+        return [os.getcwd()]
+    protocol = ctx.protocol_version
+    if protocol is not None and is_version_at_least(protocol, ASKS_IN_CALL):
+        return ListRoots()
+    session = ctx.request_context.session
+    if not session.can_send_request:
+        log.warning("the client's roots did not come (protocol %s): the server cannot "
+                    "ask it in this call", protocol)
+        return None
+    try:
+        answer = await session.send_request(
+            ListRootsRequest(), _Roots, request_read_timeout_seconds=ROOTS_TIMEOUT_S,
+            metadata=ServerMessageMetadata(related_request_id=ctx.request_id),
+        )
+    # MCPError: an error, or no answer in time; ValueError: an answer that is
+    # no list of roots (pydantic's ValidationError).
+    except (MCPError, ValueError) as exc:
+        log.warning("the client's roots did not come (protocol %s): %r", protocol, exc)
+        return None
+    return root_paths(uri for root in answer.roots if isinstance(uri := root.get("uri"), str))
 
-    Before the first `tools/list` or call, and again after
-    `notifications/roots/list_changed`, it asks the client for its roots: they
-    pick the profile when the launcher named none (`write_access.choose`). A
-    client that declared no roots is rooted in the server's working directory;
-    one that does not answer within `ROOTS_TIMEOUT_S`, or answers with an error,
-    has none, and the session only reads until its roots change.
+
+async def _call_roots(asked: Annotated[Any, Resolve(_asked_roots)]) -> list[str] | None:
+    """The paths of the roots a write call's client named; None: they did not come."""
+    if isinstance(asked, ListRootsResult):
+        return root_paths(str(root.uri) for root in asked.roots)
+    return asked
+
+
+# The parameter every write tool takes: filled by the SDK before the call, never
+# by the caller, and out of the tool's input schema.
+CallRoots = Annotated[list[str] | None, Resolve(_call_roots)]
+
+
+def _with_call_roots(fn: Callable[..., str], access: Access) -> Callable[..., str]:
+    """`fn` with one more keyword, the call's roots, under which it runs
+    (`Access.calling`)."""
+
+    @wraps(fn)
+    def rooted(*args: Any, call_roots: list[str] | None = None, **kwargs: Any) -> str:
+        with access.calling(call_roots):
+            return fn(*args, **kwargs)
+
+    signature = inspect.signature(fn)
+    extra = inspect.Parameter("call_roots", inspect.Parameter.KEYWORD_ONLY, annotation=CallRoots)
+    rooted.__signature__ = signature.replace(  # type: ignore[attr-defined]
+        parameters=[*signature.parameters.values(), extra])
+    rooted.__annotations__ = {**fn.__annotations__, "call_roots": CallRoots}
+    return rooted
+
+
+class _Server(MCPServer):
+    """The server whose list of tools follows the profile file.
+
+    It asks the client nothing outside a write call: each write tool takes the
+    call's roots (`CallRoots`), and they pick its profile when the launcher named
+    none (`write_access.choose`). The list offers what the launcher's profile
+    allows, else the most the profiles with roots allow.
 
     The file is read again on `tools/list` and before every call; a call that
-    finds the profile's write tools changed sends `notifications/tools/list_changed`
+    finds the write tools offered changed sends `notifications/tools/list_changed`
     first, and the client lists the tools again.
     """
 
     def __init__(self, access: Access, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self._access = access
+        self.access = access
         self._offered = access.tools()
-        self._roots_asked = False
-        self._roots_lock = asyncio.Lock()
         lowlevel = self._lowlevel_server
         lowlevel.add_request_handler("tools/list", PaginatedRequestParams, self._on_list_tools)
-        lowlevel.add_notification_handler(
-            "notifications/roots/list_changed", NotificationParams, self._on_roots_changed
-        )
 
     async def _on_list_tools(
         self, ctx: ServerRequestContext[Any], params: PaginatedRequestParams
     ) -> ListToolsResult:
-        await self._ask_roots(ctx.session)
         return ListToolsResult(tools=await self.list_tools())
 
-    async def _on_roots_changed(
-        self, ctx: ServerRequestContext[Any], params: NotificationParams
-    ) -> None:
-        # Asked again on the next list or call, which the client is told to make.
-        self._roots_asked = False
-        await ctx.session.send_tool_list_changed()
-
-    async def _ask_roots(self, session: ServerSession) -> None:
-        async with self._roots_lock:
-            if self._roots_asked:
-                return
-            self._roots_asked = True
-            capabilities = session.client_capabilities
-            if capabilities is None or capabilities.roots is None:
-                self._access.set_roots([os.getcwd()])
-                return
-            if not session.can_send_request:
-                self._access.set_roots(None)
-                return
-            try:
-                answer = await session.send_request(
-                    ListRootsRequest(), _Roots, request_read_timeout_seconds=ROOTS_TIMEOUT_S
-                )
-            # MCPError: an error, or no answer in time; ValueError: an answer
-            # that is no list of roots (pydantic's ValidationError).
-            except (MCPError, ValueError) as exc:
-                log.warning("the client's roots did not come: %r", exc)
-                self._access.set_roots(None)
-                return
-            self._access.set_roots(root_paths(
-                uri for root in answer.roots if isinstance(uri := root.get("uri"), str)
-            ))
-
     async def list_tools(self) -> list[MCPTool]:
-        self._offered = self._access.tools()
+        self._offered = self.access.tools()
         hidden = WRITE_TOOLS - self._offered
         return [t for t in await super().list_tools() if t.name not in hidden]
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
-        if context is not None:
-            await self._ask_roots(context.request_context.session)
-        offered = self._access.tools()
+        offered = self.access.tools()
         if offered != self._offered:
             self._offered = offered
             if context is not None:
@@ -499,6 +524,9 @@ def build_server(tools: Tools) -> MCPServer:
                 except TroveError as exc:
                     raise ToolError(str(exc)) from None
 
+            # A write learns its profile from the roots its client names with it.
+            if registration["name"] in WRITE_TOOLS:
+                return register(_with_call_roots(guarded, tools.access))
             return register(guarded)
 
         return decorate
@@ -662,11 +690,13 @@ def build_server(tools: Tools) -> MCPServer:
         description=(
             "When the sync last ran and how: its state per collection, its "
             "latest runs, its own metadata, and what degrades answers now. "
-            "'access' is this session's: its roots (the directories its client "
-            "named; null when they did not come), the profile it writes by "
-            "(null: it only reads) and 'chosen_by' — env (the launcher named it), "
-            "root (a root lies under the profile's roots), conflict (roots under "
-            "two profiles), no_match or roots_unavailable."
+            "'access' is this session's: the profile it writes by and "
+            "'chosen_by' — env (the launcher named it), per_call (each write "
+            "takes the profile its client's roots lie under when it is called; "
+            "the journal of `writes` shows which), config_invalid (the profile "
+            "file cannot be used now) or conflict (the file names one directory "
+            "in two profiles: no write goes by roots); 'roots' is null, for "
+            "roots come only with a write."
         ),
         annotations=READ_ONLY,
     )
