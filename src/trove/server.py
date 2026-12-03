@@ -743,14 +743,16 @@ def build_server(tools: Tools) -> MCPServer:
                 "page; an anchor "
                 "found in no block or in more than one is refused with invalid_value. "
                 "One call makes at most 100 requests to Notion, the body's and the "
-                "lists' together: the page's list first, then the body, then each "
-                "block's in order. When they are spent the answer is what was read "
+                "lists' together: the page's list first, then the body as it is walked, "
+                "each block's list in order. When they are spent the answer is what was read "
                 "and 'next'; call again with after=<next> to go on (not with "
-                "'anchor'); oldest first holds within one answer, not across them. An 'after' no longer in the body is refused with "
-                "invalid_value: start again without it. The comments of one page or "
+                "'anchor') from there, without reading again what was passed, so a "
+                "body of any size is listed in turns; oldest first holds within one "
+                "answer, not across them. An 'after' whose block is no longer where it "
+                "was is refused with invalid_value: start again without it. The comments of one page or "
                 "block that alone take more than a call's requests are refused with "
-                "too_many_comments; a body of more than 1000 blocks or 100 requests "
-                "with body_too_large."
+                "too_many_comments. With 'anchor' the body is read whole: one of more "
+                "than 1000 blocks or 100 requests is refused with body_too_large."
             ),
             annotations=LIVE_READ,
         )

@@ -31,10 +31,13 @@ lost answer is `outcome_unknown`.
 
 from __future__ import annotations
 
+import base64
+import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 from trove import body
 from trove.notion import (
@@ -110,16 +113,17 @@ def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
 
     Notion lists a block's comments only by that block: a request for each. One
     call spends at most `GETS_MAX` requests, the tree's and the lists' together:
-    the page's list first, the tree, then each block's in the tree's order. When
-    they are spent the answer is what was read and `next`, the id of the first
-    block not read (the page's own id when the tree was not); `after` carries the
-    next call on from there. A list that does not fit in a call by itself is
-    `too_many_comments`; a tree past the bounds of a live read, `body_too_large`."""
+    the page's list first, then the tree as it is walked, each block's list
+    before its children. When they are spent the answer is what was read and
+    `next`, where the walk stands (the page's own id when the tree is not begun);
+    `after` carries the next call on from there without reading again what was
+    passed, so a tree of any size is read in turns. A list that does not fit in
+    a call by itself is `too_many_comments`. With `anchor` the tree is read
+    whole, and one past the bounds of a live read is `body_too_large`."""
     if after is not None and anchor is not None:
         raise Refused("invalid_value", "after goes on from a listing of the page's "
                       "comments; with an anchor there is one block to read")
-    if after is not None and not (isinstance(after, str) and after):
-        raise Refused("invalid_value", "after must be the next a comments answer gave")
+    stack = None if after is None else _position(after, page_id)
     reader = body_read.Reader(client)
     if anchor is not None:
         found = _anchored_block(conn, client, page_id, anchor, reader)
@@ -127,25 +131,136 @@ def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     out: list[dict] = []
     if after is None:
         out += _whole(client, page_id, None, reader, first=True)
-    try:
-        tree = body_read.tree(conn, client, page_id, reader)
-    except body_read.OutOfGets:
-        if after is not None:
-            raise
-        return _answer(out, page_id)
-    blocks = [b for b in _blocks(tree) if b.get("type") not in body_read.OWN_CONTENT]
-    if after is not None and _bare(after) != _bare(page_id):
-        at = next((n for n, b in enumerate(blocks) if _bare(b["id"]) == _bare(after)), None)
-        if at is None:
-            raise Refused("invalid_value", f"block {after} is not in the page's tree: the "
-                          "tree has changed since; start again without after")
-        blocks = blocks[at:]
-    for n, b in enumerate(blocks):
+    # The block this call goes on at, its list not read yet: it is read with all
+    # the call has but the request that finds it.
+    stuck = None
+    if stack is None:
         try:
-            out += _whole(client, b["id"], b, reader, first=after is not None and n == 0)
+            body_read.check_page(conn, client, page_id, reader)
         except body_read.OutOfGets:
-            return _answer(out, b["id"])
+            return _answer(out, page_id)
+        stack = [_Level(None, None, False)]
+    elif not stack[-1].done:
+        stuck = stack[-1].block
+    try:
+        _walk(client, reader, page_id, stack, stuck, out)
+    except body_read.OutOfGets:
+        begun = stack != [_Level(None, None, False)]
+        return _answer(out, _next(page_id, stack) if begun else page_id)
     return _answer(out, None)
+
+
+class _Level(NamedTuple):
+    """Where the walk stands among the children of one parent (the page, or the
+    block of the level above): the `start_cursor` of their page of the listing,
+    the block in it (None: the first), and whether that block, its children too,
+    is behind."""
+
+    cursor: str | None
+    block: str | None
+    done: bool
+
+
+def _walk(client: NotionClient, reader: body_read.Reader, page_id: str,
+          stack: list[_Level], stuck: str | None, out: list[dict]) -> None:
+    """Read the comments of the blocks from `stack` to the end of the tree into
+    `out`, each block's before its children's. `stack`, top level first, is moved
+    along: when `OutOfGets` is raised it says where to go on from. A copy of a
+    synced block (`synced_from` set) lists the children of its original, blocks
+    of another page: they are not looked in."""
+    # The page of the listing held at each depth, so climbing back asks nothing twice.
+    held: dict[int, tuple[tuple[str, str | None], list[dict], str | None]] = {}
+    while stack:
+        depth, at = len(stack), stack[-1]
+        parent = page_id if depth == 1 else str(stack[-2].block)
+        key = (parent, at.cursor)
+        if depth not in held or held[depth][0] != key:
+            held[depth] = (key, *_children(client, reader, parent, at.cursor))
+        _, blocks, following = held[depth]
+        n = 0
+        if at.block is not None:
+            found = next((i for i, b in enumerate(blocks)
+                          if _bare(b["id"]) == _bare(at.block)), None)
+            if found is None:
+                # Blocks put in before it have moved it down the listing.
+                if following is None:
+                    raise _changed()
+                stack[-1] = at._replace(cursor=following)
+                continue
+            n = found + at.done
+        if n == len(blocks):
+            if following is not None:
+                stack[-1] = _Level(following, None, False)
+            else:
+                stack.pop()
+                if stack:
+                    stack[-1] = stack[-1]._replace(done=True)
+            continue
+        block = blocks[n]
+        stack[-1] = _Level(at.cursor, block["id"], False)
+        own = block.get("type") not in body_read.OWN_CONTENT
+        if own:
+            try:
+                out += _whole(client, block["id"], block, reader, first=False)
+            except body_read.OutOfGets:
+                if stuck is not None and _bare(block["id"]) == _bare(stuck):
+                    raise _too_many() from None
+                raise
+        if own and block.get("has_children") and not _is_copy(block):
+            stack.append(_Level(None, None, False))
+        else:
+            stack[-1] = stack[-1]._replace(done=True)
+
+
+def _children(client: NotionClient, reader: body_read.Reader, parent: str,
+              cursor: str | None) -> tuple[list[dict], str | None]:
+    """One page of the children of `parent`, and the cursor of the one after it."""
+    page = reader.get(partial(client.block_children, start_cursor=cursor), parent)
+    try:
+        return page.get("results") or [], next_cursor(page)
+    except NotionIncomplete as exc:
+        raise failure(exc) from None
+
+
+def _next(page_id: str, stack: list[_Level]) -> str:
+    """`stack` as the text `next` carries it, the page it is of with it."""
+    held = [_bare(page_id), stack[-1].done, [[level.cursor, level.block] for level in stack]]
+    return base64.urlsafe_b64encode(dumps(held).encode()).decode().rstrip("=")
+
+
+def _position(after: Any, page_id: str) -> list[_Level] | None:
+    """The stack of the `next` given back as `after`; None when the tree is not
+    begun (the page's own id). It comes from the caller: every block id goes into
+    the path of a request, so each must be an id."""
+    bad = Refused("invalid_value", "after must be the next a comments answer of this page "
+                  "gave: start again without after")
+    if not isinstance(after, str):
+        raise bad
+    if _bare(after) == _bare(page_id):
+        return None
+    try:
+        page, done, levels = json.loads(base64.b64decode(
+            after + "=" * (-len(after) % 4), altchars=b"-_", validate=True))
+        stack = [_Level(cursor, block, True) for cursor, block in levels]
+        stack[-1] = stack[-1]._replace(done=done)
+    except (ValueError, TypeError, IndexError):
+        raise bad from None
+    *above, last = stack
+    if (page != _bare(page_id) or not isinstance(done, bool)
+            or not all(level.cursor is None or isinstance(level.cursor, str) for level in stack)
+            or not all(_is_block_id(level.block) for level in above)
+            or not (_is_block_id(last.block) or (last.block is None and not done))):
+        raise bad
+    return stack
+
+
+def _is_block_id(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", _bare(value)) is not None
+
+
+def _changed() -> Refused:
+    return Refused("invalid_value", "the block after stands at is no longer where it was: "
+                   "the tree has changed since; start again without after")
 
 
 def _answer(out: list[dict], next_id: str | None) -> dict:
@@ -237,14 +352,17 @@ def _anchored_block(conn: sqlite3.Connection, client: NotionClient, page_id: str
 
 
 def _blocks(tree: list[dict]) -> Iterator[dict]:
-    """Every block of the tree that is the page's own, each before its children.
-    A copy of a synced block (`synced_from` set) lists the children of its
-    original, blocks of another page: they are not looked in."""
+    """Every block of the tree that is the page's own, each before its children;
+    those under a copy of a synced block are not."""
     for b in tree:
         yield b
-        if b.get("type") == "synced_block" and (b.get("synced_block") or {}).get("synced_from"):
-            continue
-        yield from _blocks(b.get("children") or [])
+        if not _is_copy(b):
+            yield from _blocks(b.get("children") or [])
+
+
+def _is_copy(block: dict) -> bool:
+    return bool(block.get("type") == "synced_block"
+                and (block.get("synced_block") or {}).get("synced_from"))
 
 
 def _texts(block: dict) -> tuple[str, ...]:

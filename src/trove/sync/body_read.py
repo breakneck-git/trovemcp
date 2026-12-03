@@ -125,6 +125,13 @@ def tree(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     under its key `children`, read by `reader` (a new one when none is given).
     `conn` names the data sources Trove syncs: Notion knows no block by their id."""
     reader = reader or Reader(client)
+    check_page(conn, client, page_id, reader)
+    return reader.children(page_id)
+
+
+def check_page(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+               reader: Reader) -> None:
+    """Refused unless `page_id` is a page, asked of Notion as a block by `reader`."""
     try:
         target = reader.get(client.get_block, page_id)
     except Failed as exc:
@@ -138,4 +145,3 @@ def tree(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     if kind != "child_page":
         what = "a database" if kind == "child_database" else f"a block of type {kind!r}"
         raise Refused("invalid_value", f"{page_id} is {what}, not a page")
-    return reader.children(page_id)

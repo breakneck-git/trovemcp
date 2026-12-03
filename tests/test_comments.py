@@ -8,6 +8,7 @@ every id and text is invented.
 from __future__ import annotations
 
 import json
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fake_notion import FakeNotion
@@ -521,7 +522,7 @@ def test_a_page_past_the_bound_is_read_in_turns_by_next_and_after(
     first = daemon.call(op="comments", page_id=P1)
     assert first["ok"] is True, first
     assert [c["text"] for c in first["comments"]] == ["on the page", "on 1", "on 2"]
-    assert first["next"] == blocks[2]["id"]
+    assert first["next"]
 
     second = daemon.call(op="comments", page_id=P1, after=first["next"])
     assert [c["text"] for c in second["comments"]] == ["on 3"], second
@@ -543,7 +544,7 @@ def test_the_tree_and_the_lists_share_one_bound(
 def test_a_tree_past_what_is_left_after_the_page_s_list_is_next_by_the_page(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    blocks = _three(fake, daemon)
+    _three(fake, daemon)
     _many(fake, 100)  # the page's list takes two requests
     monkeypatch.setattr(body_read, "GETS_MAX", 3)
 
@@ -552,15 +553,45 @@ def test_a_tree_past_what_is_left_after_the_page_s_list_is_next_by_the_page(
 
     second = daemon.call(op="comments", page_id=P1, after=P1)
     assert [c["text"] for c in second["comments"]] == ["on 1"], second
-    assert second["next"] == blocks[1]["id"]
+    third = daemon.call(op="comments", page_id=P1, after=second["next"])
+    assert [c["text"] for c in third["comments"]] == ["on 2", "on 3"], third
 
 
 def test_after_a_block_no_longer_in_the_tree_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    blocks = _three(fake, daemon)
+    monkeypatch.setattr(body_read, "GETS_MAX", 5)
+    first = daemon.call(op="comments", page_id=P1)
+    _body(fake, P1, blocks[:2])
+
+    answer = daemon.call(op="comments", page_id=P1, after=first["next"])
+
+    assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
+
+
+@pytest.mark.parametrize("after", [
+    "00000000-0000-4000-c000-0000000009ff", "e30", "not a cursor!", "W10", 7])
+def test_an_after_that_is_no_next_is_refused_and_nothing_is_asked(
+    daemon: Daemon, fake: FakeNotion, after: object  # noqa: F811
 ) -> None:
     _three(fake, daemon)
+    before = len(fake.requests)
 
-    answer = daemon.call(op="comments", page_id=P1, after="00000000-0000-4000-c000-0000000009ff")
+    answer = daemon.call(op="comments", page_id=P1, after=after)
+
+    assert answer["code"] == "invalid_value" and "after" in answer["error"], answer
+    assert fake.requests[before:] == []
+
+
+def test_the_next_of_one_page_is_not_taken_for_another(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _three(fake, daemon)
+    monkeypatch.setattr(body_read, "GETS_MAX", 5)
+    first = daemon.call(op="comments", page_id=P1)
+
+    answer = daemon.call(op="comments", page_id=P2, after=first["next"])
 
     assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
 
@@ -577,28 +608,160 @@ def test_a_block_whose_own_list_does_not_fit_the_bound_is_too_many_comments(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     blocks = _three(fake, daemon)
-    for k in range(200):
+    for k in range(300):
         fake._create_comment({"parent": {"block_id": blocks[0]["id"]}, "rich_text": [
             {"type": "text", "text": {"content": f"c{k}"}}]})
     monkeypatch.setattr(body_read, "GETS_MAX", 4)
 
     first = daemon.call(op="comments", page_id=P1)
-    assert first["next"] == blocks[0]["id"], first
+    assert [c["text"] for c in first["comments"]] == ["on the page"], first
     answer = daemon.call(op="comments", page_id=P1, after=first["next"])
 
     assert answer["code"] == "too_many_comments", answer
     assert "4 requests of one call beside the page's tree" in answer["error"]
 
 
-def test_a_tree_of_more_blocks_than_a_live_read_takes_is_body_too_large(
+# -- going on without reading the tree again ------------------------------------------
+
+
+def _asked(fake: FakeNotion, since: int) -> list[str]:  # noqa: F811
+    """What was read after request `since`: `tree:<block>` for a listing of
+    children, `list:<block>` for one of comments, `block:<id>` for a block."""
+    out = []
+    for method, path, _body_, _headers in fake.requests[since:]:
+        assert method == "GET", path
+        url = urlsplit(path)
+        parts = url.path.split("/")
+        if parts[2] == "comments":
+            out.append("list:" + parse_qs(url.query)["block_id"][0])
+        else:
+            out.append(("tree:" if parts[-1] == "children" else "block:") + parts[3])
+    return out
+
+
+def _read_in_turns(daemon: Daemon) -> list[dict]:  # noqa: F811
+    """Every answer of comments on P1, `after` carried from each to the next."""
+    answers = [daemon.call(op="comments", page_id=P1)]
+    while "next" in answers[-1]:
+        assert len(answers) < 200, "the listing does not move"
+        answers.append(daemon.call(op="comments", page_id=P1, after=answers[-1]["next"]))
+    assert all(a["ok"] for a in answers), answers[-1]
+    return answers
+
+
+def _texts_of(answers: list[dict]) -> list[str]:
+    return [c["text"] for a in answers for c in a["comments"]]
+
+
+def _nest(fake: FakeNotion, daemon: Daemon) -> dict[str, dict]:  # noqa: F811
+    """Blocks A (with a1, a2), B and C, a comment on each."""
+    a1, a2 = block("paragraph", "child one"), block("paragraph", "child two")
+    top = [block("bulleted_list_item", "first top", children=[a1, a2]),
+           block("paragraph", "second top"), block("paragraph", "third top")]
+    _body(fake, P1, top)
+    named = {"A": top[0], "a1": a1, "a2": a2, "B": top[1], "C": top[2]}
+    for name, made in named.items():
+        fake._create_comment({"parent": {"block_id": made["id"]}, "rich_text": [
+            {"type": "text", "text": {"content": name}}]})
+    return named
+
+
+def test_going_on_does_not_read_the_subtree_already_passed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    named = _nest(fake, daemon)
+    monkeypatch.setattr(body_read, "GETS_MAX", 8)
+    first = daemon.call(op="comments", page_id=P1)
+    assert [c["text"] for c in first["comments"]] == ["A", "a1", "a2", "B"], first
+    since = len(fake.requests)
+
+    second = daemon.call(op="comments", page_id=P1, after=first["next"])
+
+    assert [c["text"] for c in second["comments"]] == ["C"], second
+    assert "next" not in second
+    assert _asked(fake, since) == [f"tree:{P1}", f"list:{named['C']['id']}"]
+
+
+def test_going_on_inside_a_subtree_reads_its_level_and_climbs_back(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    named = _nest(fake, daemon)
+    monkeypatch.setattr(body_read, "GETS_MAX", 6)
+    first = daemon.call(op="comments", page_id=P1)
+    assert [c["text"] for c in first["comments"]] == ["A", "a1"], first
+    since = len(fake.requests)
+
+    second = daemon.call(op="comments", page_id=P1, after=first["next"])
+
+    assert [c["text"] for c in second["comments"]] == ["a2", "B", "C"], second
+    ids = {name: made["id"] for name, made in named.items()}
+    assert _asked(fake, since) == [
+        f"tree:{ids['A']}", f"list:{ids['a2']}", f"tree:{P1}", f"list:{ids['B']}",
+        f"list:{ids['C']}"]
+
+
+@pytest.mark.parametrize("bound", [3, 4, 5, 6, 7, 11])
+def test_every_comment_of_a_nested_body_is_read_once_whatever_the_bound(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, bound: int  # noqa: F811
+) -> None:
+    _nest(fake, daemon)
+    monkeypatch.setattr(body_read, "GETS_MAX", bound)
+
+    assert _texts_of(_read_in_turns(daemon)) == ["A", "a1", "a2", "B", "C"]
+
+
+def test_a_body_past_the_bounds_of_a_live_read_is_read_whole_in_turns(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     monkeypatch.setattr(body_read, "BLOCKS_MAX", 2)
-    _body(fake, P1, [block("paragraph", f"p{n}") for n in range(3)])
+    monkeypatch.setattr(body_read, "GETS_MAX", 10)
+    tops = [block("bulleted_list_item", f"p{n}", children=[block("paragraph", f"c{n}")])
+            for n in range(30)]
+    _body(fake, P1, tops)
+    for n, top in enumerate(tops):
+        fake._create_comment({"parent": {"block_id": top["children"][0]["id"]}, "rich_text": [
+            {"type": "text", "text": {"content": f"on c{n}"}}]})
+    since = len(fake.requests)
 
-    answer = daemon.call(op="comments", page_id=P1)
+    answers = _read_in_turns(daemon)
 
-    assert answer["code"] == "body_too_large", answer
+    assert _texts_of(answers) == [f"on c{n}" for n in range(30)]
+    # Whole once: the page's list, the page, its children, then of each of the 30
+    # its list, its children and the child's list; a turn after the first asks
+    # again for no more than the two levels it stands in.
+    asked = _asked(fake, since)
+    assert len(asked) <= 93 + 2 * (len(answers) - 1), len(asked)
+    assert asked.count(f"block:{P1}") == 1
+
+
+def test_going_on_past_the_first_hundred_blocks_asks_from_their_page_of_the_listing(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    blocks = [block("paragraph", f"p{n}") for n in range(230)]
+    _body(fake, P1, blocks)
+    fake._create_comment({"parent": {"block_id": blocks[220]["id"]}, "rich_text": [
+        {"type": "text", "text": {"content": "far down"}}]})
+    since = len(fake.requests)
+
+    answers = _read_in_turns(daemon)
+
+    assert _texts_of(answers) == ["far down"]
+    # 230 lists, 3 pages of children, the page and its list, and one page of
+    # children asked again by each of the two turns after the first.
+    assert len(answers) == 3 and len(_asked(fake, since)) == 237
+
+
+def test_a_copy_of_a_synced_block_is_not_looked_in(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    copy = {**other("synced_block", {"synced_from": {"block_id": "x"}}), "has_children": True}
+    _body(fake, P1, [copy])
+    fake.put_children(copy["id"], [block("paragraph", "of the original")])
+    since = len(fake.requests)
+
+    daemon.call(op="comments", page_id=P1)
+
+    assert f"tree:{copy['id']}" not in _asked(fake, since)
 
 
 # -- what an anchor is matched against: what the caller can see of a block -----------
