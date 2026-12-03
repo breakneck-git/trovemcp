@@ -31,6 +31,8 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     short_dir,
 )
 
+from trove.sync.writes_admin import LOST_PAGES_SHOWN
+
 BRIEF = {"name": "Brief.pdf", "url": "https://files.example.test/brief.pdf"}
 PLAN = {"name": "Plan.png", "url": "https://files.example.test/plan.png"}
 HOSTED = {"name": "kept.txt", "type": "file", "file": {
@@ -290,6 +292,21 @@ def test_update_schema_destructive_names_what_it_lost_and_has_no_revert(
     assert len(fake.patches()) == 1
 
 
+@pytest.mark.parametrize("change", LOSING)
+def test_a_files_property_named_by_its_id_loses_its_files_too(
+    hosted: Daemon, fake: FakeNotion, change: dict  # noqa: F811
+) -> None:
+    by_id = {**change, "property": "efil"}
+
+    refused = schema(hosted, by_id, op="update_schema")
+    dry = schema(hosted, by_id, dry_run=True)
+
+    assert refused["code"] == "invalid_value" and "kept.txt" in refused["error"], refused
+    assert dry["lost_files"] == {"Files": {
+        "page_count": 1, "pages": [{"page_id": P1, "files": ["kept.txt"]}]}}, dry
+    assert fake.patches() == []
+
+
 def test_a_file_notion_hosts_the_database_has_not_read_yet_is_named(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
@@ -329,9 +346,7 @@ def test_a_schema_change_whose_files_are_not_read_writes_nothing(
     assert fake.patches() == []
 
 
-# The pages of each property an answer or a refusal names; the journal keeps all.
-SHOWN = 20
-MANY = SHOWN + 3
+MANY = LOST_PAGES_SHOWN + 3
 
 
 @pytest.fixture
@@ -360,7 +375,7 @@ def test_the_answer_names_the_first_pages_and_counts_all_the_journal_keeps(
 
     assert answer["ok"] is True, answer
     lost = answer["lost_files"]["Files"]
-    assert lost["page_count"] == MANY and len(lost["pages"]) == SHOWN, lost
+    assert lost["page_count"] == MANY and len(lost["pages"]) == LOST_PAGES_SHOWN, lost
     every = sorted(page_id(n) for n in range(1, MANY + 1))
     assert {p["page_id"] for p in lost["pages"]} < set(every)
     assert journalled(crowded, answer["write_id"]) == every
@@ -375,8 +390,8 @@ def test_the_refusals_name_the_first_pages_and_count_all(crowded: Daemon) -> Non
     for answer in (refused, unreverted):
         assert answer["code"] == "invalid_value", answer
         assert f"{MANY} pages" in answer["error"], answer
-        assert answer["error"].count("'kept.txt'") == SHOWN, answer
-        assert f"{MANY - SHOWN} more" in answer["error"], answer
+        assert answer["error"].count("'kept.txt'") == LOST_PAGES_SHOWN, answer
+        assert f"{MANY - LOST_PAGES_SHOWN} more" in answer["error"], answer
 
 
 def queries(fake: FakeNotion) -> list[str]:  # noqa: F811
