@@ -16,6 +16,7 @@ from datetime import datetime, timezone, tzinfo
 from typing import Any
 
 from trove import db
+from trove.notion import STOPPED
 from trove.settings import Source
 
 
@@ -429,7 +430,9 @@ def record_source_http(conn: sqlite3.Connection, collection: str, status: int | 
 
 
 def record_full(conn: sqlite3.Connection, collection: str, at: str, error: str | None) -> None:
-    """A full pass ended: success moves `full_success_at`, an error only sets `full_error`."""
+    """A full pass ended: success moves `full_success_at`, an error only sets
+    `full_error`. A stop (`STOPPED`) is no failure of the pass: it is recorded
+    only where there is no error to keep."""
     if error is None:
         conn.execute(
             "UPDATE sync_state SET full_success_at = ?, full_error = NULL WHERE collection = ?",
@@ -437,7 +440,9 @@ def record_full(conn: sqlite3.Connection, collection: str, at: str, error: str |
         )
     else:
         conn.execute(
-            "UPDATE sync_state SET full_error = ? WHERE collection = ?", (error, collection)
+            "UPDATE sync_state SET full_error = "
+            "CASE WHEN ? THEN COALESCE(full_error, ?) ELSE ? END WHERE collection = ?",
+            (error == STOPPED, error, error, collection),
         )
 
 

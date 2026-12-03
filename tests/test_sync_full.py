@@ -7,6 +7,9 @@ and value is invented.
 from __future__ import annotations
 
 import sqlite3
+import threading
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -14,7 +17,17 @@ from fake_notion import FakeNotion
 from interrupting import Interrupting
 
 from trove import db
-from trove.notion import NotionClient, NotionIncomplete, NotionUnavailable
+from trove.catalog import Catalog
+from trove.config import Scenarios
+from trove.notion import (
+    STOPPED,
+    NotionClient,
+    NotionHTTPError,
+    NotionIncomplete,
+    NotionUnavailable,
+    Stopped,
+)
+from trove.server import Tools
 from trove.settings import Host, Settings, Source, SyncSettings
 from trove.sync import passes, write
 
@@ -24,6 +37,7 @@ OTHER_DS = "00000000-0000-4000-8000-0000000000d2"
 T0 = "2026-10-17T07:00:00.000Z"
 T1 = "2026-10-17T07:15:00.000Z"
 T2 = "2026-10-17T07:30:00.000Z"
+T3 = "2026-10-17T07:45:00.000Z"
 
 
 def page_id(n: int) -> str:
@@ -785,3 +799,42 @@ def test_429s_of_a_pass_are_counted_in_its_run(fake, conn) -> None:
     assert run["ok"] == 1
     assert run["http_429"] == 2
     assert run["requests"] == 4  # the schema, two refused queries, the one answered
+
+
+def test_a_stopped_full_pass_keeps_the_error_of_the_one_that_failed(
+    fake, conn, tmp_path: Path
+) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    fake.fail(r"/query$", 400, times=1)
+    with pytest.raises(NotionHTTPError):
+        passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+    failed = state(conn)["full_error"]
+    assert "400" in failed
+
+    stop = threading.Event()
+    stop.set()
+    stopping = NotionClient(
+        "t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None, stop=stop
+    )
+    with pytest.raises(Stopped):
+        passes.full_pass(conn, stopping, SETTINGS, SOURCE, T2)
+
+    status = status_of(tmp_path)
+    assert status["sync_state"]["loans"]["full_error"] == failed
+    assert status["freshness"]["full_error"] == f"loans: {failed}"
+    assert status["sync_state"]["loans"]["attempt_error"] == STOPPED
+
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T3)  # a clean one clears it
+    assert status_of(tmp_path)["sync_state"]["loans"]["full_error"] is None
+
+
+def status_of(tmp_path: Path) -> dict:
+    """What the MCP tool `status` answers over the test's database."""
+    settings = replace(SETTINGS, host=replace(SETTINGS.host, db_path=tmp_path / "trove.db"))
+    catalog = Catalog(settings, now=lambda: datetime.fromisoformat(T3))
+    try:
+        return Tools(catalog, Scenarios()).status()
+    finally:
+        catalog.close()
