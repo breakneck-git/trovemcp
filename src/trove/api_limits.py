@@ -70,15 +70,17 @@ def check_change(change: Mapping[str, Any], properties: Mapping[str, Any]) -> No
         raise _refused("status_groups", name)
     if held not in OPTION_KINDS:
         return
-    if op == "add_options":
+    if op == "remove_options":
+        return
+    if op in ("add_options", "update_options"):
         options = change.get("options")
+        if held == "status":
+            groups = (prop.get("status") or {}).get("groups") or []
+            _check_groups(name, options, [g.get("name") for g in groups])
     else:
         options = config.get("options") if isinstance(config, dict) else None
-    status = prop.get("status") or {}
     if op == "add_options":
         # It adds: an option it names by id is a key it does not take, its own refusal.
-        if held == "status":
-            _check_groups(name, options, [g.get("name") for g in status.get("groups") or []])
         return
     names = {o.get("id"): o.get("name") for o in (prop.get(held) or {}).get("options") or []}
     for option in _objects(options):

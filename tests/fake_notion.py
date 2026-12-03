@@ -819,6 +819,8 @@ class FakeNotion:
             if "options" in asked:
                 config["options"] = _kept_options(kind, old, asked["options"])
             config.setdefault("options", [])
+            if kind == "status":
+                config["groups"] = _grouped(config.get("groups"), config["options"])
             return config
         return dict(asked)
 
@@ -1353,12 +1355,39 @@ def _kept_options(kind: str, old: list[dict], asked: Any) -> list[dict]:
         elif "name" in item:
             option = {"id": f"opt-new-{len(old) + len(kept)}", "name": item["name"],
                       "color": item.get("color", "default")}
-            if kind == "status":
-                option["group"] = item.get("group", "To-do")
+            if kind == "status" and "group" in item:
+                option["group"] = item["group"]
         else:
             raise _invalid(f"{kind}: no option {item.get('id')!r}")
         kept.append(option)
     return kept
+
+
+def _grouped(groups: Any, options: list[dict]) -> list[dict]:
+    """The groups of a status as Notion reads them, by `option_ids`: an option
+    a write placed (`group`, a group's name, case aside) moves there, a new one
+    without a group goes to the first, one left out leaves its group. An option
+    holds no `group` of its own."""
+    held = [dict(g, option_ids=list(g["option_ids"])) for g in groups or []] or [
+        {"id": f"grp-{n}", "name": n, "color": "default", "option_ids": []}
+        for n in ("To-do", "In progress", "Complete")
+    ]
+    ids = {o["id"] for o in options}
+    for group in held:
+        group["option_ids"] = [i for i in group["option_ids"] if i in ids]
+    for option in options:
+        asked = option.pop("group", None)
+        where = next((g for g in held if option["id"] in g["option_ids"]), None)
+        if asked is None and where is not None:
+            continue
+        target = held[0] if asked is None else next(
+            (g for g in held if g["name"].lower() == str(asked).strip().lower()), None)
+        if target is None:
+            raise _invalid(f"status: no group {asked!r}")
+        if where is not None:
+            where["option_ids"].remove(option["id"])
+        target["option_ids"].append(option["id"])
+    return held
 
 
 def _empty(spec: dict) -> dict:

@@ -1,9 +1,10 @@
 """The daemon's writes of level `admin`.
 
 `update_schema` changes a collection's data source by one PATCH:
-it adds, renames and configures properties, adds options, sets the title and
-the icon. `update_schema_destructive` deletes a property or changes its type —
-values are lost, so it is a tool of its own that a person confirms.
+it adds, renames and configures properties, adds options and changes the
+colour, description and group of those held, sets the title and the icon.
+`update_schema_destructive` deletes a property, changes its type or removes
+options — values are lost, so it is a tool of its own that a person confirms.
 Both read the data source first and go on only when the hash of its
 properties is the `expected_schema_hash` the caller saw; the options of a
 select go as the complete list, so a list read just before is what keeps
@@ -18,7 +19,8 @@ rename, a configuration, the title, the icon. An added property or option is
 not taken away by a revert — that loses data, and the values in Trove are no
 proof that none was written: a property goes by update_schema_destructive, an
 option by hand in Notion. A destructive change has no
-revert: a deleted property comes back only by hand in Notion.
+revert: a deleted property comes back only by hand in Notion; a removed option
+by add_options, without the values the pages held.
 """
 
 from __future__ import annotations
@@ -117,17 +119,26 @@ _SAFE = {
     "rename_property": {"property", "name"},
     "set_config": {"property", "config"},
     "add_options": {"property", "options"},
+    "update_options": {"property", "options"},
     "set_title": {"title"},
     "set_icon": {"icon"},
 }
 _DESTRUCTIVE = {
     "delete_property": {"property"},
     "change_type": {"property", "type", "config"},
+    "remove_options": {"property", "options"},
     # Only a relation pointed elsewhere, or two-way made one-way.
     "set_config": {"property", "config"},
 }
 _LOSES = (
     "loses the values of the property in every page: it is a change of "
+    "update_schema_destructive, which a person confirms"
+)
+
+
+_LOSES_OPTIONS = (
+    "takes an option away from every page that holds it — what Notion does with "
+    "those values is not documented: take them as lost. It is a change of "
     "update_schema_destructive, which a person confirms"
 )
 
@@ -272,6 +283,14 @@ class AdminWrites:
                *, dry_run: bool) -> dict:
         """The reverse of a done admin write, by its row."""
         if done == "update_schema_destructive":
+            removed = _removed_options(row)
+            if removed:
+                raise Refused(
+                    "invalid_value",
+                    f"write {row['id']} removed options: {removed}. An option comes back "
+                    "by add_options under its name and colour; the values the pages held "
+                    "do not come back by the API",
+                )
             raise Refused(
                 "invalid_value",
                 f"write {row['id']} deleted a property or changed its type: its values are "
@@ -636,7 +655,8 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
         op = change.get("op")
         check_change(change, props)
         if op in _DESTRUCTIVE and not destructive and op != "set_config":
-            raise Refused("invalid_value", f"{op} {_LOSES}")
+            loses = _LOSES_OPTIONS if op == "remove_options" else _LOSES
+            raise Refused("invalid_value", f"{op} {loses}")
         if op in _SAFE and destructive and op != "set_config":
             raise Refused(
                 "invalid_value",
@@ -669,6 +689,10 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
             _plan_config(plan, name, prop, change.get("config"), destructive=destructive)
         elif op == "add_options":
             _plan_options(plan, name, prop, change.get("options"))
+        elif op == "update_options":
+            _plan_update_options(plan, name, prop, change.get("options"))
+        elif op == "remove_options":
+            _plan_remove_options(plan, name, prop, change.get("options"))
         elif op == "delete_property":
             plan.props()[prop["id"]] = None
             plan.checks.append(lambda s, pid=prop["id"]: _by_id(s, pid) is None)
@@ -784,13 +808,113 @@ def _relation_modes(config: Mapping[str, Any]) -> set[Any]:
     return modes
 
 
-def _plan_options(plan: _Plan, name: str, prop: dict, options: Any) -> None:
+def _option_kind(name: str, prop: dict) -> str:
     kind = prop["type"]
     if kind not in OPTION_KINDS:
         raise Refused(
             "invalid_value",
             f"{name} is {kind}: options are of select, multi_select and status",
         )
+    return kind
+
+
+def _held_option(name: str, held: list[dict], ref: Any) -> dict:
+    """The option of `held` that `ref` names: its id, or its name as Notion
+    matches it."""
+    for option in held:
+        if ref == option["id"] or (
+            isinstance(ref, str) and option_key(ref) == option_key(option["name"])
+        ):
+            return option
+    known = ", ".join(o["name"] for o in held)
+    raise Refused("unknown_option", f"{name} has no option {ref!r}; known: {known or 'none'}")
+
+
+def _group_of(config: Mapping[str, Any], option_id: str) -> str | None:
+    """The name of the group of a status that holds the option."""
+    return next((g.get("name") for g in config.get("groups") or []
+                 if option_id in (g.get("option_ids") or [])), None)
+
+
+def _shown_option(config: Mapping[str, Any], option_id: str) -> dict | None:
+    """The option as read, by id, with `group` the name of its group (a status)."""
+    for option in config.get("options") or []:
+        if option.get("id") == option_id:
+            shown = {k: option.get(k) for k in ("color", "description")}
+            if "groups" in config:
+                shown["group"] = _group_of(config, option_id)
+            return shown
+    return None
+
+
+def _same_option(asked: Mapping[str, Any], shown: Mapping[str, Any] | None) -> bool:
+    """Whether an option as read holds the colour, description and group asked."""
+    if shown is None:
+        return False
+    for key, value in asked.items():
+        now = shown.get(key)
+        if key == "group":  # a group is matched by name, as an option is
+            if not isinstance(now, str) or option_key(now) != option_key(value):
+                return False
+        elif now != value:
+            return False
+    return True
+
+
+def _plan_update_options(plan: _Plan, name: str, prop: dict, options: Any) -> None:
+    """The colour, description and group of options the property holds: the
+    complete list, the others by id. A name is how an option is found, not
+    changed — a rename is api_unsupported."""
+    kind = _option_kind(name, prop)
+    changed = {"color", "description"} | ({"group"} if kind == "status" else set())
+    if not isinstance(options, list) or not options or not all(
+        isinstance(o, dict) and ("id" in o or "name" in o) and set(o) - {"id", "name"}
+        and set(o) <= changed | {"id", "name"}
+        for o in options
+    ):
+        raise Refused(
+            "invalid_value",
+            f"options of {name} must be a list of {{id or name, "
+            f"{', '.join(sorted(changed))}}}: an option found by its id or name, and "
+            "at least one of the rest",
+        )
+    held = (prop.get(kind) or {}).get("options") or []
+    asked: dict[str, dict] = {}
+    for option in options:
+        found = _held_option(name, held, option.get("id", option.get("name")))
+        if found["id"] in asked:
+            raise Refused("invalid_value", f"option {found['name']!r} of {name} is given twice")
+        asked[found["id"]] = {k: v for k, v in option.items() if k in changed}
+    plan.props()[prop["id"]] = {kind: {"options": [
+        {"id": o["id"], **asked.get(o["id"], {})} for o in held
+    ]}}
+    plan.changes[-1]["options"] = list(asked)
+    plan.checks.append(lambda s: all(
+        _same_option(a, _shown_option((_by_id(s, prop["id"]) or {}).get(kind) or {}, i))
+        for i, a in asked.items()
+    ))
+
+
+def _plan_remove_options(plan: _Plan, name: str, prop: dict, options: Any) -> None:
+    """Options taken away: the complete list without them. Notion takes an
+    option left out of the list as removed."""
+    kind = _option_kind(name, prop)
+    if not isinstance(options, list) or not options or not all(
+        isinstance(o, str) and o.strip() for o in options
+    ):
+        raise Refused("invalid_value", f"options of {name} must be a list of names or ids")
+    held = (prop.get(kind) or {}).get("options") or []
+    gone = {_held_option(name, held, ref)["id"] for ref in options}
+    plan.props()[prop["id"]] = {kind: {"options": [
+        {"id": o["id"]} for o in held if o["id"] not in gone
+    ]}}
+    plan.checks.append(lambda s: not gone & {
+        o.get("id") for o in (((_by_id(s, prop["id"]) or {}).get(kind) or {}).get("options") or [])
+    })
+
+
+def _plan_options(plan: _Plan, name: str, prop: dict, options: Any) -> None:
+    kind = _option_kind(name, prop)
     allowed = {"name", "color", "description"} | ({"group"} if kind == "status" else set())
     if not isinstance(options, list) or not options or not all(
         isinstance(o, dict) and isinstance(o.get("name"), str) and o["name"].strip()
@@ -886,6 +1010,8 @@ def _plan_back(changes: list[dict], before: dict, live: dict) -> _Plan:
         if op == "rename_property":
             plan.props()[pid] = {"name": old["name"]}
             plan.checks.append(lambda s, p=pid, n=old["name"]: (_by_id(s, p) or {}).get("name") == n)
+        elif op == "update_options":
+            _plan_options_back(plan, pid, old, now, change.get("options") or [])
         else:  # set_config
             kind = old["type"]
             config = old.get(kind) or {}
@@ -894,6 +1020,26 @@ def _plan_back(changes: list[dict], before: dict, live: dict) -> _Plan:
                 lambda s, p=pid, k=kind, c=config: ((_by_id(s, p) or {}).get(k) or {}) == c
             )
     return plan
+
+
+def _plan_options_back(plan: _Plan, pid: str, old: dict, now: dict, ids: list[str]) -> None:
+    """The colour, description and group the options of an update_options held
+    before it; the other options held now, by id."""
+    kind = old["type"]
+    was, held = old.get(kind) or {}, (now.get(kind) or {}).get("options") or []
+    back: dict[str, dict] = {}
+    for option_id in ids:
+        shown = _shown_option(was, option_id)
+        if shown is None or not any(o.get("id") == option_id for o in held):
+            raise Refused("invalid_value", f"option {option_id} is not held now: nothing to put back")
+        back[option_id] = shown
+    plan.props()[pid] = {kind: {"options": [
+        {"id": o["id"], **back.get(o["id"], {})} for o in held
+    ]}}
+    plan.checks.append(lambda s: all(
+        _same_option(a, _shown_option((_by_id(s, pid) or {}).get(kind) or {}, i))
+        for i, a in back.items()
+    ))
 
 
 def _database_body(request: dict) -> dict[str, Any]:
@@ -1006,6 +1152,26 @@ def _plain(title: Any) -> str:
         part.get("plain_text") or (part.get("text") or {}).get("content") or ""
         for part in title or [] if isinstance(part, dict)
     )
+
+
+def _removed_options(row: sqlite3.Row) -> str:
+    """The options a destructive schema change took away, as the row holds them
+    from before: `Property: 'Name' (colour), ...`; empty when it took none."""
+    after = json.loads(row["after_json"] or "null") or {}
+    before = (json.loads(row["before_json"] or "null") or {}).get("properties") or {}
+    now = after.get("properties") or {}
+    parts = []
+    for change in after.get("changes") or []:
+        if change["op"] != "remove_options":
+            continue
+        old = before.get(change["property"]) or {}
+        kind = old.get("type")
+        kept = {o.get("id") for o in ((now.get(change["property"]) or {}).get(kind) or {})
+                .get("options") or []}
+        gone = [o for o in (old.get(kind) or {}).get("options") or [] if o["id"] not in kept]
+        parts.append(f"{old.get('name')}: " + ", ".join(
+            f"{o['name']!r} ({o.get('color')})" for o in gone))
+    return "; ".join(parts)
 
 
 def _record(plan: _Plan, result: dict) -> dict[str, Any]:
