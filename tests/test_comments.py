@@ -239,6 +239,7 @@ def test_comments_read_in_more_requests_than_a_live_read_takes_are_refused(
     answer = daemon.call(op="comments", page_id=P1)
 
     assert answer["code"] == "too_many_comments" and "2 requests" in answer["error"], answer
+    assert "beside the page's tree" in answer["error"]
 
 
 def test_a_discussion_looked_for_in_more_requests_is_refused_and_nothing_sent(
@@ -586,6 +587,7 @@ def test_a_block_whose_own_list_does_not_fit_the_bound_is_too_many_comments(
     answer = daemon.call(op="comments", page_id=P1, after=first["next"])
 
     assert answer["code"] == "too_many_comments", answer
+    assert "4 requests of one call beside the page's tree" in answer["error"]
 
 
 def test_a_tree_of_more_blocks_than_a_live_read_takes_is_body_too_large(

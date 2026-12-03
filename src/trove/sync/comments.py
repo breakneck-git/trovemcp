@@ -269,8 +269,9 @@ def _texts(block: dict) -> tuple[str, ...]:
 
 
 def _too_many() -> Refused:
-    return Refused("too_many_comments", f"the comments of one page or block take more "
-                   f"than the {body_read.GETS_MAX} requests of one call to read")
+    return Refused("too_many_comments", f"the comments of one page or block do not fit "
+                   f"in the {body_read.GETS_MAX} requests of one call beside the page's "
+                   "tree: no call can read them")
 
 
 def _listed(client: NotionClient, on: str, reader: body_read.Reader) -> Iterator[dict]:

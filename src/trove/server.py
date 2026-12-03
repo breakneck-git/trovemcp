@@ -643,7 +643,7 @@ def build_server(tools: Tools) -> MCPServer:
                 "lists' together: the page's list first, then the body, then each "
                 "block's in order. When they are spent the answer is what was read "
                 "and 'next'; call again with after=<next> to go on (not with "
-                "'anchor'). An 'after' no longer in the body is refused with "
+                "'anchor'); oldest first holds within one answer, not across them. An 'after' no longer in the body is refused with "
                 "invalid_value: start again without it. The comments of one page or "
                 "block that alone take more than a call's requests are refused with "
                 "too_many_comments; a body of more than 1000 blocks or 100 requests "
