@@ -61,7 +61,7 @@ OP_LEVEL: Mapping[str, str] = MappingProxyType({
     **{op: "admin" for op in (
         "update_schema", "update_schema_destructive", "update_database", "create_database",
         "trash_database", "restore_database", "list_views", "create_view", "update_view",
-        "delete_view",
+        "delete_view", "move_page",
     )},
 })
 # The levels whose operations have a reverse: `revert` is offered at them. A

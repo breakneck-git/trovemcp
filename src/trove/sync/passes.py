@@ -603,7 +603,7 @@ GONE_STATUSES = (403, 404)
 _ELSEWHERE = ("page_id", "workspace", "block_id")
 
 
-def _left_source(page: dict, source: Source) -> bool | None:
+def left_source(page: dict, source: Source) -> bool | None:
     """Whether the page now lives outside `source`; None if `parent` is unreadable.
     A page outside databases left `pages` when a data source took it in."""
     parent = page.get("parent")
@@ -661,7 +661,7 @@ def _confirmed_gone(
         except (NotionUnavailable, RateLimited):
             break
         counters.gone_unchecked -= 1
-        if flagged_gone(page) or _left_source(page, source):
+        if flagged_gone(page) or left_source(page, source):
             gone.append(page_id)
         elif window is not None and before_window(page, *window):
             left_window.append(page_id)

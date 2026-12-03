@@ -363,7 +363,7 @@ def test_error_text_has_no_token(fake: FakeNotion, time_: FakeTime) -> None:
 
 def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
     """Writes go through the daemon alone: PATCH and POST of a
-    page, PATCH of a data source and a database, POST of a database and
+    page, POST of its move, PATCH of a data source and a database, POST of a database and
     the views of level admin, PATCH of the children of a block, which
     appends to a body, DELETE of a block, which sends it to the trash.
     Nothing goes away for good: a page or a block goes to the trash,
@@ -396,6 +396,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "iter_query_at",
         "received_at",
         "patch_page",
+        "move_page",
         "create_page",
         "patch_data_source",
         "get_database",

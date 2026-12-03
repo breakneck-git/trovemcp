@@ -799,7 +799,7 @@ def test_apply_template_destructive_needs_the_body_version(
 ADMIN_TOOLS = {
     "update_schema", "update_schema_destructive", "update_database", "create_database",
     "trash_database", "restore_database", "list_views", "create_view", "update_view",
-    "delete_view", "revert",
+    "delete_view", "move_page", "revert",
 }
 OWNER = '\n[profiles.owner]\nadmin = ["example_db"]\n'
 CONFIRM = "anthropic/requiresUserInteraction"
@@ -832,6 +832,38 @@ def test_admin_is_offered_its_tools_and_those_of_write_and_delete(daemon: Daemon
     assert "describe" in (tools["update_schema"].description or "")
     assert set(tools["update_view"].input_schema["required"]) == {"view_id"}
     assert "clear" in tools["update_view"].input_schema["properties"]
+
+
+def test_move_page_and_its_revert_go_through_the_daemon(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    daemon.profiles_path.write_text(PROFILES + '\n[profiles.mover]\nadmin = ["*"]\n')
+
+    async def body(s: Session) -> tuple[dict, dict, dict]:
+        tools = await s.tools()
+        moved = _payload(await s.call("move_page", page_id=P2,
+                                      parent={"collection": "other_db"},
+                                      missing_properties="omit"))
+        back = _payload(await s.call("revert", write_id=moved["write_id"]))
+        return tools["move_page"].input_schema, moved, back
+
+    schema, moved, back = _session(_config(daemon), body, TROVE_PROFILE="mover")
+
+    assert set(schema["required"]) == {"page_id", "parent"}
+    assert moved["moved"] == {"from": {"collection": "example_db"},
+                              "to": {"collection": "other_db"}}
+    assert back["moved"] == {"from": {"collection": "other_db"},
+                             "to": {"collection": "example_db"}}
+    posts = [(p, b) for m, p, b, _h in fake.requests if m == "POST" and p.endswith("/move")]
+    assert posts == [
+        (f"/v1/pages/{P2}/move", {"parent": {"type": "data_source_id",
+                                             "data_source_id": OTHER.data_source_id},
+                                  "missing_properties": "omit"}),
+        (f"/v1/pages/{P2}/move", {"parent": {"type": "data_source_id",
+                                             "data_source_id": MAIN.data_source_id}}),
+    ]
+    assert [(r["op"], r["state"]) for r in daemon.writes()] == [
+        ("move_page", "done"), ("revert", "done")]
 
 
 def test_a_writer_is_offered_no_admin_tool(daemon: Daemon) -> None:

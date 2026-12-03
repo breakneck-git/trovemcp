@@ -37,6 +37,14 @@ answers; `apply_template_destructive` erases the body first, read at the
 `body_version` the caller gave and kept in `before_json`. Neither has a revert:
 Notion cannot bring an erased body back, nor take a template's content out.
 
+`move_page` (level `admin`, on the place the page leaves and on the one it
+goes to) POSTs the page's move under a page or into a collection; the parent
+it left is written into the row before the request, and the revert moves it
+back there. What a move drops — a unique id, a verification, a relation
+Notion does not match — no revert brings back. Its answer lost, the page is
+read: where it went, the move is done; where it was, it failed, and it is not
+sent again in the same call.
+
 The profile is the daemon's to decide, from the profile file; the request only
 names it; the level each operation needs is the profile file's `OP_LEVEL`. A
 level on a collection is held by naming it, by `*`, or by a level that includes
@@ -156,6 +164,7 @@ KEYS: Mapping[str, frozenset[str]] = {
     "apply_template_destructive": frozenset(
         _COMMON_KEYS | {"page_id", "template", "expected_body_version"}
     ),
+    "move_page": frozenset(_COMMON_KEYS | {"page_id", "parent", "missing_properties"}),
     **writes_admin.KEYS,
 }
 # Reads through the daemon (level read): no profile decides them, no row
@@ -177,6 +186,8 @@ REVERSE: Mapping[str, str] = {
     "create_page": "trash_page",
     # A body goes back by its markdown before.
     "append_body": "replace_body", "replace_body": "replace_body",
+    # Back to the parent it left.
+    "move_page": "move_page",
     **writes_admin.REVERSE,
 }
 
@@ -388,6 +399,8 @@ class WriteService:
                 )
             if op in writes_admin.KEYS:
                 return self._admin.call(journal, profile, op, request)
+            if op == "move_page":
+                return self._move_page(journal, profile, request)
             if not isinstance(page_id, str) or not page_id:
                 raise Refused("invalid_value", "page_id must be a page id")
             page_id = _hyphenated(page_id)
@@ -396,10 +409,7 @@ class WriteService:
                                              "add_comment", "apply_template",
                                              "apply_template_destructive"))
             journal.note(collection=source.name)
-            if sources.is_pages(source):
-                self._allow_page(profile, LEVEL[op], page_id)
-            else:
-                _allow(profile, LEVEL[op], source.name)
+            self._allow_held(profile, LEVEL[op], source, page_id)
             if op == "update_page":
                 return self._update_page(journal, request, page_id, source, stored)
             if op == "append_body":
@@ -648,8 +658,9 @@ class WriteService:
                       if template is not None else {})},
         )
 
-    def _in_collection(self, journal: _Journal | None, profile: Profile, parent: Any) -> Source:
-        """The collection a page is made in, and the profile's level on it."""
+    def _in_collection(self, journal: _Journal | None, profile: Profile, parent: Any,
+                       *, level: str = LEVEL["create_page"]) -> Source:
+        """The collection a page is made in or moved to, and the profile's level on it."""
         if (
             not isinstance(parent, dict)
             or set(parent) != {"collection"}
@@ -671,12 +682,12 @@ class WriteService:
             )
         if journal is not None:
             journal.note(collection=name)
-        _allow(profile, LEVEL["create_page"], name)
+        _allow(profile, level, name)
         return source
 
     def _under_page(
         self, journal: _Journal | None, profile: Profile, request: Mapping[str, Any],
-        parent_id: Any,
+        parent_id: Any, *, level: str = LEVEL["create_page"],
     ) -> tuple[Source, dict]:
         """A page made under a page is a page outside databases (under a row
         too): Trove must hold the parent, and the profile must
@@ -696,7 +707,7 @@ class WriteService:
         assert source is not None, "the collection pages is made by the migration"
         if journal is not None:
             journal.note(collection=source.name)
-        self._allow_page(profile, LEVEL["create_page"], parent_id)
+        self._allow_page(profile, level, parent_id)
         return source, {"page_id": parent_id}
 
     def _database_parent(self, profile: Profile, parent_id: Any) -> str:
@@ -726,6 +737,14 @@ class WriteService:
         why = write_area.refusal(profile, level, page_id, read, every=every)
         if why is not None:
             raise Refused("forbidden", why)
+
+    def _allow_held(self, profile: Profile, level: str, source: Source, page_id: str) -> None:
+        """Refused `forbidden` unless the profile holds `level` where Trove holds the
+        page: its collection, or for a page outside databases its place."""
+        if sources.is_pages(source):
+            self._allow_page(profile, level, page_id)
+        else:
+            _allow(profile, level, source.name)
 
     def _read_link(self, kind: str, oid: str) -> dict | None:
         """One link of a chain of parents; None when the integration cannot read it
@@ -1096,6 +1115,141 @@ class WriteService:
             return True
         return self._write_through(source, schema, page, fetched_at, stored)
 
+    # -- move_page -----------------------------------------------------------
+
+    def _move_page(self, journal: _Journal, profile: Profile, request: dict) -> dict:
+        page_id = request.get("page_id")
+        if not isinstance(page_id, str) or not _is_id(page_id):
+            raise Refused("invalid_value", "page_id must be a page id")
+        missing = request.get("missing_properties")
+        if missing is not None and missing not in ("add", "omit"):
+            raise Refused("invalid_value", 'missing_properties is "add" or "omit"')
+        return self._move(journal, profile, _hyphenated(page_id), request.get("parent"),
+                          missing=missing, expected=None, dry_run=bool(request.get("dry_run")))
+
+    def _move(
+        self, journal: _Journal, profile: Profile, page_id: str, parent: Any, *,
+        missing: str | None, expected: dict | None, dry_run: bool,
+    ) -> dict:
+        """The page moved to `parent` ({"collection"} or {"page_id"}), with level
+        admin where Trove holds it and where it goes; the parent it leaves is in
+        the row before the POST. `expected` is the Notion parent a revert finds it
+        under; otherwise it must be where Trove holds it."""
+        level = LEVEL["move_page"]
+        source, stored = self._stored(page_id)
+        journal.note(collection=source.name)
+        self._allow_held(profile, level, source, page_id)
+        target, to = self._move_target(profile, parent, missing, level)
+        journal.note(collection=target.name)
+        journal.open("pending")
+        page = self._get(page_id)
+        parent_now = page.get("parent")
+        was: dict = parent_now if isinstance(parent_now, dict) else {}
+        if expected is not None and not _same_parent(was, expected):
+            raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
+                          f"{_place_text(self._place(was))}; read it again")
+        if expected is None and passes.left_source(page, source) is not False:
+            raise Refused("version_conflict", f"page {page_id} is not where Trove holds it: "
+                          f"it is now {_place_text(self._place(was))}; wait for the sync")
+        if _same_parent(was, to):
+            raise Refused("invalid_value", f"page {page_id} is already "
+                          f"{_place_text(self._place(to))}")
+        body: dict[str, Any] = {"parent": to}
+        if missing is not None:
+            body["missing_properties"] = missing
+        journal.update(before_json=_dumps({"parent": was}),
+                       version_before=page_version(strip_volatile(by_id(page["properties"]))))
+        moved = {"from": self._place(was), "to": self._place(to)}
+        if dry_run:
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id, "moved": moved,
+                    "notion_request": {"method": "POST", "path": f"/v1/pages/{page_id}/move",
+                                       "body": body}}
+        try:
+            self._client.move_page(page_id, body)
+        except WriteUncertain as exc:
+            self._move_landed(page_id, was, to, exc.reason)
+        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
+            raise _failure(exc) from None
+        try:
+            after, fetched_at = self._read_after(page_id)
+            answer: dict[str, Any] = {"ok": True, "write_id": journal.id, "moved": moved,
+                                      "db_fresh": False}
+            version_after = None
+            if after is not None:
+                schema = write.stored_schema(self._conn, target)
+                names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
+                answer["db_fresh"] = self._write_through(target, schema, after, fetched_at,
+                                                         stored)
+                answer["page"], version_after = _shown(page_id, after, names)
+                answer["version"] = version_after
+            journal.end("done", after_json=_dumps({"parent": to}), version_after=version_after)
+            return answer
+        except BaseException as exc:
+            journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
+            raise
+
+    def _move_target(
+        self, profile: Profile, parent: Any, missing: str | None, level: str
+    ) -> tuple[Source, dict]:
+        """The collection the page goes to and the parent of the POST."""
+        if not isinstance(parent, dict) or len(parent) != 1 \
+                or not set(parent) <= {"collection", "page_id"}:
+            raise Refused("invalid_value",
+                          'parent must be {"collection": "<name>"} or {"page_id": "<id>"}')
+        if "collection" in parent:
+            source = self._in_collection(None, profile, parent, level=level)
+            return source, {"type": "data_source_id",
+                            "data_source_id": _hyphenated(source.data_source_id)}
+        if missing is not None:
+            raise Refused("invalid_value", "missing_properties is for a move into a "
+                          "collection: under a page a page keeps its title alone")
+        source, under = self._under_page(None, profile, {}, parent["page_id"], level=level)
+        return source, {"type": "page_id", "page_id": under["page_id"]}
+
+    def _move_landed(self, page_id: str, was: dict, to: dict, lost: str) -> None:
+        """After a lost answer: the page read to see where it is. Where it went,
+        the move is done; anywhere else it is not sent again."""
+        try:
+            now = self._get(page_id).get("parent") or {}
+        except _Failed as exc:
+            raise _Unknown(f"the answer to the move was lost ({lost}) and the page could "
+                           f"not be read to see where it is ({exc.message})") from None
+        if _same_parent(now, to):
+            log.info("%s: the move landed though its answer was lost (%s)", page_id, lost)
+            return
+        if _same_parent(now, was):
+            raise _Failed("notion_error", f"the answer to the move was lost ({lost}) and the "
+                          "page is where it was: the move did not land; call again")
+        raise _Failed("version_conflict", f"the answer to the move was lost ({lost}) and "
+                      f"the page is now {_place_text(self._place(now))}: read it again")
+
+    def _place(self, parent: dict) -> dict:
+        """A Notion parent as the answers name it: a collection by its name."""
+        kind = parent.get("type")
+        if kind == "data_source_id":
+            source = sources.of_data_source(self._conn, self._settings,
+                                            str(parent.get("data_source_id")))
+            if source is not None:
+                return {"collection": source.name}
+        if kind in ("data_source_id", "page_id", "block_id"):
+            return {kind: parent.get(kind)}
+        if kind == "workspace":
+            return {"workspace": True}
+        return {"parent": parent}
+
+    def _parent_asked(self, parent: dict, write_id: int) -> dict:
+        """The parent a revert moves a page back to, as `move_page` takes it."""
+        place = self._place(parent)
+        if "collection" in place or "page_id" in place:
+            return place
+        if "data_source_id" in place:
+            raise Refused("unknown_collection", f"write {write_id} moved the page out of data "
+                          f"source {place['data_source_id']}, which Trove does not sync")
+        raise Refused("invalid_value", f"write {write_id} moved the page from "
+                      f"{_place_text(place)}: Notion moves a page only under a page or into "
+                      "a data source, so it has no revert; move it back by hand")
+
     # -- revert --------------------------------------------------------------
 
     def _revert(self, journal: _Journal, profile: Profile, request: dict) -> dict:
@@ -1166,12 +1320,16 @@ class WriteService:
                 f"write {write_id} made page {page_id}, but the page is not in Trove yet; "
                 "retry after the next sync pass",
             )
+        if reverse == "move_page":
+            journal.reverts = write_id
+            before = json.loads(row["before_json"] or "{}").get("parent") or {}
+            after = json.loads(row["after_json"] or "{}").get("parent") or {}
+            return self._move(journal, profile, page_id, self._parent_asked(before, write_id),
+                              missing=None, expected=after,
+                              dry_run=bool(request.get("dry_run")))
         source, stored = self._stored(page_id, gone_too=True)
         journal.note(collection=source.name)
-        if sources.is_pages(source):
-            self._allow_page(profile, LEVEL[reverse], page_id)
-        else:
-            _allow(profile, LEVEL[reverse], source.name)
+        self._allow_held(profile, LEVEL[reverse], source, page_id)
         journal.reverts = write_id
         dry_run = bool(request.get("dry_run"))
         if reverse == "replace_body":
@@ -1458,6 +1616,26 @@ class WriteService:
         return passes.write_through(
             self._conn, self._client, self._settings, source, schema, page, fetched_at, stored
         )
+
+
+def _same_parent(a: dict, b: dict) -> bool:
+    """Two Notion parents of one place: the same type and id, any spelling."""
+    kind = a.get("type")
+    if kind != b.get("type"):
+        return False
+    if kind == "workspace":
+        return True
+    x, y = a.get(kind), b.get(kind)
+    return isinstance(x, str) and isinstance(y, str) and _hyphenated(x) == _hyphenated(y)
+
+
+def _place_text(place: dict) -> str:
+    if "collection" in place:
+        return f"in collection {place['collection']!r}"
+    if place.get("workspace") is True:
+        return "at the top of the workspace"
+    kind, value = next(iter(place.items()))
+    return f"under {kind} {value}"
 
 
 def _changed(live: dict, stored: dict, names: Mapping[str, str]) -> list[str]:

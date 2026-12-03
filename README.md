@@ -272,6 +272,7 @@ tools; the rest appear only when you allow them.
 | `update_schema`, `update_schema_destructive` | changes a collection's properties; the second may lose values | profile: `admin` |
 | `update_database`, `create_database`, `trash_database`, `restore_database` | a database's title, description, icon and cover; a new one; to the trash and back | profile: `admin` |
 | `list_views`, `create_view`, `update_view`, `delete_view` | the views of a collection | profile: `admin` |
+| `move_page` | moves a page into another collection or under another page | profile: `admin` where it is and where it goes |
 
 Every answer carries an envelope: when the sync last succeeded, how old that
 makes the data, and a warning once it has fallen behind.
@@ -303,7 +304,8 @@ comment = ["*"]                       # comments only: a person decides on each
 
 Levels: `comment` comments and changes nothing; `write` changes pages and
 comments too; `delete` moves pages to the trash and back and nothing else;
-`admin` holds them all, and the schema, the database and the views besides.
+`admin` holds them all, and the schema, the database, the views and moves
+of pages besides.
 
 and the profile a session writes by, in one of two ways:
 

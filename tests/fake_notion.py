@@ -596,6 +596,9 @@ class FakeNotion:
         if method == "PATCH" and len(parts) == 2 and parts[0] == "pages":
             with self._lock:
                 return 200, self._answer(self._patch_page(parts[1], body))
+        if method == "POST" and len(parts) == 3 and parts[0] == "pages" and parts[2] == "move":
+            with self._lock:
+                return 200, self._move_page(parts[1], body)
         if (
             method == "GET"
             and len(parts) == 4
@@ -658,6 +661,72 @@ class FakeNotion:
         for pid, before, after in moved:
             self._move_other_side(ds_id, pid, page_id, before, after)
         return page
+
+    def _move_page(self, page_id: str, body: Any) -> dict:
+        """POST /v1/pages/{id}/move: a page under another page or into another data
+        source. Into a data source the page keeps the properties matched by name and
+        type — a unique id and a verification never, a relation only when both sides
+        are one-way to the same data source; `missing_properties` "add" (the
+        default) puts the rest into the schema, "omit" drops them. Under a page it
+        keeps its title alone. `last_edited_time` is left as it was. The answer is
+        the partial page, `{object, id}`, which the API allows."""
+        if page_id in self._databases or page_id in self._sources:
+            raise _invalid("a database cannot be moved")
+        if page_id not in self._pages:
+            raise _Rejected(404, "object_not_found", "no such page")
+        if not isinstance(body, dict) or not set(body) <= {"parent", "missing_properties"}:
+            raise _invalid("body failed validation")
+        missing = body.get("missing_properties", "add")
+        if missing not in ("add", "omit"):
+            raise _invalid("body.missing_properties should be `add` or `omit`")
+        parent = body.get("parent")
+        kind = parent.get("type") if isinstance(parent, dict) else None
+        page = self._pages[page_id]
+        if kind == "data_source_id":
+            ds_id = parent.get("data_source_id")
+            if ds_id not in self._sources:
+                raise _Rejected(404, "object_not_found", "no such data source")
+            old = (self._sources.get(page["parent"].get("data_source_id")) or {}).get(
+                "properties") or {}
+            schema = self._sources[ds_id].setdefault("properties", {})
+            kept: dict[str, dict] = {}
+            for name, prop in page["properties"].items():
+                kind_of = prop.get("type")
+                if kind_of in ("unique_id", "verification"):
+                    continue
+                spec = schema.get(name)
+                if kind_of == "relation":
+                    one_way = [(s or {}).get("relation", {}).get("type") == "single_property"
+                               for s in (spec, old.get(name))]
+                    same = spec is not None and (spec.get("relation") or {}).get(
+                        "data_source_id") == (old.get(name) or {}).get(
+                        "relation", {}).get("data_source_id")
+                    if spec is not None and all(one_way) and same:
+                        kept[name] = {**prop, "id": spec["id"]}
+                    continue
+                if spec is not None and spec.get("type") == kind_of:
+                    kept[name] = {**prop, "id": spec["id"]}
+                elif spec is None and missing == "add":
+                    schema[name] = {"id": prop["id"], "name": name, "type": kind_of,
+                                    kind_of: {}}
+                    kept[name] = prop
+            page["properties"] = kept
+            page["parent"] = {"type": "data_source_id", "data_source_id": ds_id}
+        elif kind == "page_id":
+            if "missing_properties" in body:
+                raise _invalid("missing_properties applies to a move into a data source")
+            target = parent.get("page_id")
+            if target not in self._pages:
+                raise _Rejected(404, "object_not_found", "no such page")
+            if target == page_id:
+                raise _invalid("a page cannot be moved under itself")
+            title = next((p for p in page["properties"].values() if p.get("type") == "title"),
+                         {"type": "title", "title": []})
+            page["properties"] = {"title": {**title, "id": "title"}}
+            page["parent"] = {"type": "page_id", "page_id": target}
+        else:
+            raise _invalid("body.parent.type should be `page_id` or `data_source_id`")
+        return {"object": "page", "id": page_id}
 
     def _create_page(self, body: Any) -> dict:
         """POST a page into a data source or under a page: every property of

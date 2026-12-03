@@ -1104,6 +1104,8 @@ def build_server(tools: Tools) -> MCPServer:
             "revert is undone the same way. The revert of a restore checks no "
             "version: it moves the page to the trash even if it was edited after "
             "the restore; from there restore_page brings it back for 30 days. "
+            "A move_page moves the page back to the parent it left, if it is still "
+            "where the move put it. "
             "A change of a schema gets back its names, configurations, title and "
             "icon (not an added property or option); a database its fields, a trash "
             "of it is restored; a made view is deleted, an updated one gets back its "
@@ -1111,7 +1113,7 @@ def build_server(tools: Tools) -> MCPServer:
             "template have none. "
             "The profile needs the level of what "
             "the revert does (write for an update, delete for the trash, a create "
-            "included, admin for a schema, a database or a view). A write "
+            "included, admin for a schema, a database, a view or a move). A write "
             "already reverted, or one whose outcome is unknown, is refused. "
             "'dry_run' checks everything and returns the request it would send."
         ),
@@ -1267,6 +1269,34 @@ def build_server(tools: Tools) -> MCPServer:
     )
     def restore_database(collection: str, dry_run: bool = False) -> str:
         return _json(tools.admin("restore_database", collection=collection, dry_run=dry_run))
+
+    @tool(
+        name="move_page",
+        description=(
+            "Move one page into another collection or under another page through the "
+            "sync daemon (level admin both where the page is and where it goes). "
+            "'parent' is {\"collection\": \"<name>\"} or {\"page_id\": \"<id>\"}; a "
+            "database or a block is not moved. Into a collection Notion keeps the "
+            "values of properties matched by name and type; 'missing_properties' "
+            "\"add\" (Notion's default) adds the rest to its schema, \"omit\" leaves "
+            "them out. A unique id and a verification are not carried over, and a "
+            "relation only when one one-way relation of the same name points to the "
+            "same collection. Under a page a page keeps its title alone. revert moves "
+            "the page back to the parent it left; what the move dropped stays "
+            "dropped, and a page moved from the top of the workspace or from under a "
+            "block has no revert. 'dry_run' checks everything and returns the "
+            "request it would send."
+        ),
+        annotations=WRITES,
+    )
+    def move_page(
+        page_id: str, parent: dict[str, str], missing_properties: str | None = None,
+        dry_run: bool = False,
+    ) -> str:
+        arguments: dict[str, Any] = {"page_id": page_id, "parent": parent, "dry_run": dry_run}
+        if missing_properties is not None:
+            arguments["missing_properties"] = missing_properties
+        return _json(tools.admin("move_page", **arguments))
 
     @tool(
         name="list_views",

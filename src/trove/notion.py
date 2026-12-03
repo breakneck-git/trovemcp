@@ -305,6 +305,12 @@ class NotionClient:
         is not JSON raise WriteUncertain at once. A 429 waits and goes again."""
         return self._call("PATCH", f"/pages/{quote(page_id, safe='')}", body, write=True)
 
+    def move_page(self, page_id: str, body: dict) -> dict:
+        """POST a page's move (move-page): `{parent, missing_properties?}`; the
+        answer may be the partial page, its id alone. Never sent twice on its own,
+        as `patch_page`."""
+        return self._call("POST", f"/pages/{quote(page_id, safe='')}/move", body, write=True)
+
     def append_block_children(self, block_id: str, body: dict) -> dict:
         """PATCH the children of a page or a block: `{children, position}`;
         the answer lists the new blocks of the first level. Never sent twice on

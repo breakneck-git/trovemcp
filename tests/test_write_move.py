@@ -1,0 +1,305 @@
+"""A page moved to another collection or under a page, and moved back.
+
+The daemon is the one of `test_write_daemon`: a real socket, the sync's own
+database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fake_notion import FakeNotion
+from test_write_daemon import (  # noqa: F401 - fixtures
+    DS_MAIN,
+    DS_OTHER,
+    MAIN,
+    NOW,
+    OTHER,
+    P1,
+    P2,
+    PROFILES,
+    Daemon,
+    fake,
+    page_id,
+    short_dir,
+    text,
+)
+
+from trove import db, sources
+from trove.sync import outside, passes
+
+FOLDER = page_id(500)  # a page outside databases, under the workspace
+MOVE = f"/v1/pages/{P2}/move"
+
+PROFILES_MOVE = PROFILES + """
+[profiles.mover]
+admin = ["example_db", "other_db", "pages"]
+
+[profiles.old_only]
+admin = ["example_db"]
+
+[profiles.new_only]
+admin = ["other_db"]
+
+[profiles.writer]
+write = ["example_db", "other_db"]
+"""
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+    fake.put_loose_page(
+        {"id": FOLDER, "last_edited_time": NOW, "properties": {"title": {
+            "id": "title", "type": "title", "title": text("Folder")}}},
+        {"type": "workspace", "workspace": True})
+    d = Daemon(short_dir, fake)
+    d.profiles_path.write_text(PROFILES_MOVE)
+    pages = sources.named(d.conn, d.settings, db.PAGES)
+    assert pages is not None
+    outside.outside_pass(d.conn, d.client, d.settings, pages, NOW)
+    d.mark = len(fake.requests)
+    yield d
+    d.close()
+
+
+def held(d: Daemon, pid: str) -> tuple[str, str | None]:
+    """The page's data source and `gone_at` as Trove holds them."""
+    row = d.conn.execute("SELECT data_source_id, gone_at FROM pages WHERE id = ?",
+                         (pid,)).fetchone()
+    return row[0], row[1]
+
+
+def moves(fake: FakeNotion) -> list[tuple[str, dict]]:
+    return [(p, b) for m, p, b, _h in fake.requests if m == "POST" and p.endswith("/move")]
+
+
+def to_other(d: Daemon, profile: str = "mover", **extra: object) -> dict:
+    return d.call(op="move_page", profile=profile, page_id=P2,
+                  parent={"collection": "other_db"}, **extra)
+
+
+# -- the move --------------------------------------------------------------------
+
+
+def test_a_move_to_a_collection_posts_its_parent_and_writes_through(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = to_other(daemon)
+
+    assert answer["ok"] is True, answer
+    assert moves(fake) == [(MOVE, {"parent": {"type": "data_source_id",
+                                              "data_source_id": DS_OTHER}})]
+    assert answer["moved"] == {"from": {"collection": "example_db"},
+                               "to": {"collection": "other_db"}}
+    assert answer["page"]["Name"] == "Item 2" and answer["db_fresh"] is True
+    assert held(daemon, P2) == (DS_OTHER, None)
+    (row,) = daemon.writes()
+    assert (row["op"], row["state"], row["collection"]) == ("move_page", "done", "other_db")
+    assert json.loads(row["before_json"])["parent"]["data_source_id"] == DS_MAIN
+    assert json.loads(row["after_json"])["parent"]["data_source_id"] == DS_OTHER
+
+
+def test_missing_properties_omit_is_passed_on(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    assert to_other(daemon, missing_properties="omit")["ok"] is True
+    assert moves(fake)[0][1]["missing_properties"] == "omit"
+    # "add" (Notion's default) put the page's unmatched properties into the schema;
+    # "omit" left the schema as it was.
+    assert set(fake.source(DS_OTHER)["properties"]) == {"Name"}
+
+
+def test_a_move_under_a_page_goes_to_pages(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    answer = daemon.call(op="move_page", profile="mover", page_id=P2,
+                         parent={"page_id": FOLDER})
+
+    assert answer["ok"] is True, answer
+    assert moves(fake) == [(MOVE, {"parent": {"type": "page_id", "page_id": FOLDER}})]
+    assert answer["moved"]["to"] == {"page_id": FOLDER}
+    assert held(daemon, P2) == (db.PAGES, None)
+
+
+def test_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    answer = to_other(daemon, dry_run=True)
+
+    assert answer["ok"] is True and answer["dry_run"] is True
+    assert answer["notion_request"] == {
+        "method": "POST", "path": MOVE,
+        "body": {"parent": {"type": "data_source_id", "data_source_id": DS_OTHER}}}
+    assert moves(fake) == []
+    assert held(daemon, P2) == (DS_MAIN, None)
+
+
+@pytest.mark.parametrize(("extra", "says"), [
+    ({"parent": {"collection": "example_db"}}, "already"),
+    ({"parent": {"page_id": FOLDER}, "missing_properties": "omit"}, "missing_properties"),
+    ({"parent": {"collection": "other_db"}, "missing_properties": "drop"}, "missing_properties"),
+    ({"parent": {"collection": "other_db", "page_id": FOLDER}}, "parent"),
+    ({"parent": "other_db"}, "parent"),
+    ({"parent": {"collection": "pages"}}, "page_id"),
+])
+def test_a_request_that_cannot_be_a_move_is_refused(
+    daemon: Daemon, fake: FakeNotion, extra: dict, says: str  # noqa: F811
+) -> None:
+    answer = daemon.call(op="move_page", profile="mover", page_id=P2, **extra)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert says in answer["error"]
+    assert moves(fake) == []
+
+
+# -- rights on both places ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("profile", ["old_only", "new_only", "writer"])
+def test_a_move_needs_admin_where_the_page_is_and_where_it_goes(
+    daemon: Daemon, fake: FakeNotion, profile: str  # noqa: F811
+) -> None:
+    answer = to_other(daemon, profile=profile)
+
+    assert answer["code"] == "forbidden", answer
+    assert moves(fake) == []
+    assert daemon.writes()[-1]["state"] == "refused"
+
+
+def test_a_collection_not_synced_is_unknown(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    answer = daemon.call(op="move_page", profile="mover", page_id=P2,
+                         parent={"collection": "example_nowhere"})
+    assert answer["code"] == "unknown_collection", answer
+    assert moves(fake) == []
+
+
+# -- a lost answer ---------------------------------------------------------------
+
+
+def test_a_lost_answer_after_the_move_landed_is_done_without_a_second_post(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.fail(f"{MOVE}$", 503, times=1, method="POST", applied=True)
+
+    answer = to_other(daemon)
+
+    assert answer["ok"] is True, answer
+    assert len(moves(fake)) == 1
+    assert held(daemon, P2) == (DS_OTHER, None)
+    assert daemon.writes()[-1]["state"] == "done"
+
+
+def test_a_lost_answer_that_did_not_land_is_not_sent_again(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.fail(f"{MOVE}$", 503, times=1, method="POST")
+
+    answer = to_other(daemon)
+
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert "did not land" in answer["error"]
+    assert len(moves(fake)) == 1
+    assert fake.page(P2)["parent"]["data_source_id"] == DS_MAIN
+    assert daemon.writes()[-1]["state"] == "failed"
+
+
+def test_a_lost_answer_and_a_failed_look_are_unknown(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.fail(f"{MOVE}$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"/v1/pages/{P2}$", 404, times=5, method="GET", after=1)
+
+    answer = to_other(daemon)
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert len(moves(fake)) == 1
+    assert daemon.writes()[-1]["state"] == "unknown"
+
+
+# -- revert ------------------------------------------------------------------------
+
+
+def test_revert_moves_the_page_back(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    moved = to_other(daemon)
+
+    back = daemon.call(op="revert", profile="mover", write_id=moved["write_id"])
+
+    assert back["ok"] is True, back
+    assert moves(fake)[-1] == (MOVE, {"parent": {"type": "data_source_id",
+                                                 "data_source_id": DS_MAIN}})
+    assert back["moved"] == {"from": {"collection": "other_db"},
+                             "to": {"collection": "example_db"}}
+    assert held(daemon, P2) == (DS_MAIN, None)
+    first, second = daemon.writes()
+    assert first["reverted_by"] == second["id"] and second["reverts"] == first["id"]
+    # And the revert of the revert moves it once more.
+    again = daemon.call(op="revert", profile="mover", write_id=back["write_id"])
+    assert again["ok"] is True and held(daemon, P2) == (DS_OTHER, None)
+
+
+def test_revert_needs_admin_on_both_places_too(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    moved = to_other(daemon)
+
+    answer = daemon.call(op="revert", profile="new_only", write_id=moved["write_id"])
+
+    assert answer["code"] == "forbidden", answer
+    assert len(moves(fake)) == 1
+
+
+def test_revert_of_a_page_moved_since_is_refused(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    moved = to_other(daemon)
+    fake.set_parent(P2, {"type": "page_id", "page_id": FOLDER})  # by someone else
+
+    answer = daemon.call(op="revert", profile="mover", write_id=moved["write_id"])
+
+    assert answer["code"] == "version_conflict", answer
+    assert len(moves(fake)) == 1
+
+
+def test_revert_of_a_page_from_the_workspace_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    moved = daemon.call(op="move_page", profile="mover", page_id=FOLDER,
+                        parent={"collection": "other_db"})
+    assert moved["ok"] is True, moved
+
+    answer = daemon.call(op="revert", profile="mover", write_id=moved["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert "workspace" in answer["error"]
+    assert len(moves(fake)) == 1
+
+
+# -- the sync after a move ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("first", ["left", "joined"])
+def test_the_sync_keeps_a_moved_page_where_it_went(
+    daemon: Daemon, fake: FakeNotion, first: str  # noqa: F811
+) -> None:
+    # The fake's move leaves `last_edited_time` alone: the edit time is no help
+    # to an incremental pass.
+    edited = fake.page(P2)["last_edited_time"]
+    assert to_other(daemon)["ok"] is True
+    assert fake.page(P2)["last_edited_time"] == edited
+    later = "2026-10-17T08:00:00.000Z"
+    order = (MAIN, OTHER) if first == "left" else (OTHER, MAIN)
+
+    for source in order:
+        passes.full_pass(daemon.conn, daemon.client, daemon.settings, source, later)
+    passes.incremental_pass(daemon.conn, daemon.client, daemon.settings, OTHER,
+                            "2026-10-17T08:01:00.000Z")
+
+    assert held(daemon, P2) == (DS_OTHER, None)
+    live = {r[0] for r in daemon.conn.execute(
+        "SELECT id FROM pages WHERE data_source_id = ? AND gone_at IS NULL", (DS_MAIN,))}
+    assert P2 not in live and P1 in live
+
+
+def test_a_move_made_outside_trove_reaches_both_collections_at_their_full_passes(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.set_parent(P2, {"type": "data_source_id", "data_source_id": DS_OTHER})
+    later = "2026-10-17T08:00:00.000Z"
+
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, later)
+    assert held(daemon, P2) == (DS_MAIN, later)  # left: gone from where it was
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, OTHER, later)
+    assert held(daemon, P2) == (DS_OTHER, None)  # and live where it went
