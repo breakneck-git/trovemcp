@@ -156,6 +156,33 @@ def test_a_lost_answer_of_a_landed_write_is_not_sent_again(
     assert len(fake.patches()) == 1
 
 
+@pytest.mark.parametrize("properties", [
+    {"Spot": {"lat": 1, "lon": 2}},
+    {"Check": {"state": "verified"}},
+    {"Check": {"state": "verified", "date": {"start": START, "end": END}}},
+])
+def test_a_lost_answer_of_a_write_that_did_not_land_is_sent_again(
+    daemon: Daemon, fake: FakeNotion, properties: dict
+) -> None:
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=False)
+    answer = update(daemon, **properties)
+    assert answer["ok"] is True, answer
+    assert len(fake.patches()) == 2
+
+
+def test_an_expiration_read_back_is_not_a_write_without_a_date(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Verified until an end, then written verified without a date: a page that
+    still reads the end did not take the write."""
+    assert update(daemon, Check={"state": "verified",
+                                 "date": {"start": START, "end": END}})["ok"] is True
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=False)
+    answer = update(daemon, Check={"state": "verified"})
+    assert answer["ok"] is True, answer
+    assert len(fake.patches()) == 3
+
+
 def test_revert_puts_back_what_the_page_held(daemon: Daemon, fake: FakeNotion) -> None:
     first = update(daemon, Check={"state": "verified", "date": {"start": START}}, Spot=SPOT)
     assert first["ok"] is True, first

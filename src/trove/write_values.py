@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from trove.errors import TroveError
 from trove.flatten import READ_ONLY_TYPES, flatten_value
 from trove.settings import bare
+from trove.version import verification_state
 
 # The property types that carry a list of options.
 OPTION_KINDS = ("select", "multi_select", "status")
@@ -419,8 +420,8 @@ def _same_verification(now: Any, wanted: Any) -> bool:
     date asks for no expiration, so only an end read back differs from it."""
     state = (now or {}).get("state") or "unverified"
     wanted_state = (wanted or {}).get("state") or "unverified"
-    if ("verified" if state == "expired" else state) != (
-            "verified" if wanted_state == "expired" else wanted_state):
+    # A write asks only for VERIFICATION_STATES: `expired` is never wanted.
+    if verification_state(state) != wanted_state:
         return False
     date, wanted_date = (now or {}).get("date"), (wanted or {}).get("date")
     if wanted_date is None:

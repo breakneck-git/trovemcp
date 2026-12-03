@@ -17,6 +17,12 @@ from trove.flatten import READ_ONLY_TYPES, capped
 CAPPED = {"capped": True}
 
 
+def verification_state(state: Any) -> Any:
+    """A verification's state as a version and a write compare it: `expired` is
+    a verified page past its end, which Notion turns by the clock alone."""
+    return "verified" if state == "expired" else state
+
+
 def _option_key(option: Mapping[str, Any]) -> Any:
     # The id survives a rename or a recolour; the name is the fallback.
     return option.get("id") or option.get("name")
@@ -77,7 +83,7 @@ def normalize_writable(prop: Mapping[str, Any]) -> Any:
             return None
         state = value.get("state")
         return {
-            "state": "verified" if state == "expired" else state,
+            "state": verification_state(state),
             "date": value.get("date"),
             "verified_by": (value.get("verified_by") or {}).get("id"),
         }
