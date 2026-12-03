@@ -10,6 +10,7 @@ The daemon is the one of `test_write_daemon`, whose main collection has a
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -152,6 +153,29 @@ def test_revert_puts_back_the_links(daemon: Daemon, fake: FakeNotion) -> None:  
     assert back["page"]["Files"] == [BRIEF, PLAN]
     assert fake.patches()[-1][1]["properties"] == {
         "efil": {"files": [external(BRIEF), external(PLAN)]}}
+
+
+def test_revert_of_a_row_holding_a_file_notion_hosts_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A row written before update_page kept such files holds one from before:
+    its revert would need a file upload, so it is refused and sends nothing."""
+    done = update(daemon, [BRIEF])
+    assert done["ok"] is True, done
+    row = daemon.conn.execute("SELECT before_json FROM writes WHERE id = ?",
+                              (done["write_id"],)).fetchone()
+    before = json.loads(row[0])
+    before["properties"]["efil"]["files"] = [{"name": "kept.txt", "type": "file", "file": {}}]
+    daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                        (json.dumps(before), done["write_id"]))
+    daemon.conn.commit()
+    sent = len(fake.patches())
+
+    back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert back["ok"] is False and back["code"] == "api_unsupported", back
+    assert "kept.txt" in back["error"]
+    assert len(fake.patches()) == sent
 
 
 @pytest.fixture
