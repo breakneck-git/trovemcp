@@ -350,10 +350,7 @@ def _contains(field: str, value: Any, operand: Any) -> bool:
     if isinstance(value, list):
         if operand in _leaves(value):
             return True
-        texts = getattr(value, "texts", ())
-        return isinstance(operand, str) and any(
-            operand.casefold() in text.casefold() for text in texts
-        )
+        return any(_contains(field, text, operand) for text in getattr(value, "texts", ()))
     return False
 
 
