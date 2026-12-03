@@ -20,9 +20,10 @@ failure does stop it, and so does running out of memory: they are everyone's,
 and the process exits for its supervisor to restart. An interrupt is no
 Exception and is not caught.
 
-A pass is stamped with the time it began, later than its collection's pass
-before by a millisecond at least, though the clock went back (`_pass_stamp`):
-the stamp is how the end of a pass is told from another's.
+A pass is stamped with the time it began, made later by a millisecond while a
+pass of its collection before it holds that stamp (`_pass_stamp`): the stamp is
+how the end of a pass is told from another's, so no two share one, though the
+clock went back.
 
 A full pass that went to the end is followed by the writeback of the dates of
 closed pages (`writeback.py`), then by the Trove export of a host
@@ -173,9 +174,6 @@ class Runner:
         self._failing: dict[str, tuple[str, int, int]] = {}
         # The last heartbeat sent: when, and whether it said up.
         self._beaten: tuple[datetime, bool] | None = None
-        # The stamp of each collection's last pass, of this process or of one before it.
-        self._last_stamps = write.last_pass_stamps(conn)
-        self._clock_behind = False
 
     # -- start --------------------------------------------------------------
 
@@ -278,27 +276,16 @@ class Runner:
         return kind
 
     def _pass_stamp(self, collection: str, moment: datetime) -> str:
-        """The stamp of a pass of `collection` begun at `moment`: later than that
-        of its pass before, by a millisecond at least, though the clock went back.
-        A pass is told by its stamp: an incremental one ended when `success_at` is
-        its stamp, a full one when its `sync_runs` row is there; a stamp taken
-        twice would take a pass that did not end for one that did."""
-        stamp = write._stamp(moment)
-        last = self._last_stamps.get(collection)
-        if last is not None and stamp <= last:
-            ahead = datetime.fromisoformat(last)
-            behind = (ahead - moment).total_seconds()
-            if not self._clock_behind and behind > self._settings.sync.overlap_s:
-                log.warning(
-                    "the clock went back %.0f s: passes are stamped after the last one, "
-                    "and an incremental pass may miss edits of that time until the next "
-                    "full pass", behind,
-                )
-            self._clock_behind = True
-            stamp = write._stamp(ahead + timedelta(milliseconds=1))
-        else:
-            self._clock_behind = False
-        self._last_stamps[collection] = stamp
+        """The stamp of a pass of `collection` begun at `moment`: its time, made
+        later by a millisecond at a time while a pass before it holds it. A pass is
+        told by its stamp (an incremental one ended when `success_at` is its stamp,
+        a full one when its `sync_runs` row is there): after the clock went back, a
+        stamp taken twice would take a pass that did not end for one that did. It
+        stays the time the pass began, never ahead of it by more than those
+        milliseconds: the marks the incremental bound and the age are read from
+        are times."""
+        while write.stamp_taken(self._conn, collection, stamp := write._stamp(moment)):
+            moment += timedelta(milliseconds=1)
         return stamp
 
     def _beat(self, failures: list[tuple[str, str]]) -> None:
@@ -362,7 +349,10 @@ class Runner:
             return "incremental"
         if self._last_full is None:
             return "full"
-        if (now - self._last_full).total_seconds() >= self._settings.sync.full_interval_s:
+        since_full = (now - self._last_full).total_seconds()
+        # Below zero: the clock went back past the last full pass, which says
+        # nothing of when it ran.
+        if since_full >= self._settings.sync.full_interval_s or since_full < 0:
             return "full"
         return "incremental"
 

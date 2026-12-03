@@ -46,7 +46,7 @@ def outside_pass(
     since = None
     if not sweep:
         try:
-            since = passes._since(conn, source, settings.sync.overlap_s)
+            since = passes._since(conn, source, settings.sync.overlap_s, now)
         except passes.NoBaseline:
             # No sweep has passed yet and the last failed within a day: nothing to
             # read from until the next is due. Its error stays in full_error.
@@ -96,7 +96,10 @@ def _sweep_due(conn: sqlite3.Connection, source: Source, now: str) -> bool:
     if row is None or row[0] is None:
         return True
     swept = datetime.fromisoformat(row[0])
-    return (datetime.fromisoformat(now) - swept).total_seconds() >= SWEEP_S
+    elapsed = (datetime.fromisoformat(now) - swept).total_seconds()
+    # A sweep after `now` was stamped while the clock was ahead: when it ran is
+    # not known, and it is due.
+    return elapsed >= SWEEP_S or elapsed < 0
 
 
 def _read(

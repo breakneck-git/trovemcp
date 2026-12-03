@@ -485,7 +485,7 @@ def _attempts(conn: sqlite3.Connection) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("back_ms", [1000, 0])
-def test_a_pass_stamp_grows_though_the_clock_goes_back(conn, fake, back_ms) -> None:
+def test_a_pass_stamp_is_never_one_a_pass_before_took(conn, fake, back_ms) -> None:
     clock = FakeClock()
     r = make_runner(conn, fake, clock)
     r.start()
@@ -498,23 +498,129 @@ def test_a_pass_stamp_grows_though_the_clock_goes_back(conn, fake, back_ms) -> N
     r.tick()
 
     after = _attempts(conn)
-    assert all(after[name] > before[name] for name in before), (before, after)
+    assert all(after[name] != before[name] for name in before), (before, after)
+    # The time the pass began, not a time ahead of it.
+    assert all(after[name] <= stamp(clock.now + timedelta(milliseconds=1)) for name in after)
 
 
-def test_a_restarted_runner_stamps_after_the_last_pass_in_the_database(conn, fake) -> None:
+def test_a_restarted_runner_takes_no_stamp_of_the_database(conn, fake) -> None:
     clock = FakeClock()
     r = make_runner(conn, fake, clock)
     r.start()
     r.tick()
     before = _attempts(conn)
 
-    clock.now = T0 - timedelta(seconds=1)
+    clock.now = T0  # the clock is back at the first pass's start
     again = make_runner(conn, fake, clock)
     again.start()
     again.tick()
 
     after = _attempts(conn)
-    assert all(after[name] > before[name] for name in before), (before, after)
+    assert all(after[name] != before[name] for name in before), (before, after)
+
+
+def test_after_the_clock_was_ahead_an_edit_of_now_is_read_by_the_next_pass(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    r.tick()
+    clock.advance(15)
+    r.tick()
+    clock.advance(2 * 3600)  # the clock jumps two hours ahead
+    assert r.tick() == "full"
+    clock.advance(15)
+    assert r.tick() == "incremental"
+    assert state(conn, "loans")["success_at"] > stamp(T0 + timedelta(hours=1))
+
+    clock.now = T0 + timedelta(seconds=60)  # and comes back; the sync restarts
+    edited = {**loan(1, edited=stamp(T0 + timedelta(seconds=50)))}
+    edited["properties"] = {"Fee": {"id": "pts", "type": "number", "number": 99}}
+    fake.put_page(DS_A, edited)
+    again = make_runner(conn, fake, clock)
+    again.start()
+    assert again.tick() == "incremental"
+
+    row = conn.execute("SELECT props_json FROM pages WHERE id = ?", (page_id(1),)).fetchone()
+    assert '"number": 99' in row[0] or '"number":99' in row[0], row[0]
+    # Both marks were taken ahead: the collection was read whole. The next
+    # incremental pass goes from that, and the age is read against the clock again.
+    clock.advance(15)
+    assert again.tick() == "full"  # the first full one after a start
+    clock.advance(15)
+    assert again.tick() == "incremental"
+    assert state(conn, "loans")["success_at"] == stamp(clock.now)
+    assert state(conn, "loans")["attempt_error"] is None
+
+
+def test_after_the_clock_was_hours_ahead_the_age_and_the_window_follow_the_clock(
+    conn, fake, monkeypatch
+) -> None:
+    from trove import catalog
+
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    r.tick()
+    clock.now = T0 + timedelta(hours=3)
+    r.tick()
+    clock.now = T0 + timedelta(seconds=30)  # the clock comes back
+    nows: list[str] = []
+    for name in ("full_pass", "incremental_pass"):
+        real = getattr(passes, name)
+
+        def spy(*args, _real=real, **kwargs):
+            nows.append(args[4])  # the pass's `now`: its window is taken from it
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(passes, name, spy)
+    for _ in range(4):
+        clock.advance(15)
+        r.tick()
+
+    assert nows and all(now <= stamp(clock.now + timedelta(milliseconds=2)) for now in nows)
+    rows = [dict(row) for row in conn.execute("SELECT * FROM sync_state WHERE collection != ?",
+                                              (db.PAGES,))]
+    fresh = catalog._freshness(rows, clock.now, 60)
+    assert fresh.age_minutes is not None and 0 <= fresh.age_minutes <= 1, fresh
+    assert fresh.stale is False
+    # The sync stops: an hour and more on, the data reads stale.
+    assert catalog._freshness(rows, clock.now + timedelta(minutes=90), 60).stale is True
+
+
+def test_after_the_clock_went_back_past_the_last_full_pass_the_next_is_full(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    r.tick()
+    clock.advance(15)
+    r.tick()
+    clock.advance(2 * 3600)
+    assert r.tick() == "full"
+
+    clock.now = T0 + timedelta(seconds=60)
+    assert r.tick() == "full"
+
+
+def test_after_the_clock_was_ahead_the_pages_are_swept_again(conn, fake) -> None:
+    """A sweep stamped while the clock was days ahead says nothing of when it ran:
+    the pages outside databases are swept at the next tick, not days later."""
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    r.tick()
+    clock.advance(3 * 86400)
+    r.tick()
+    assert state(conn, db.PAGES)["full_success_at"] > stamp(T0 + timedelta(days=2))
+
+    clock.now = T0 + timedelta(seconds=60)
+    r.tick()
+
+    pages = state(conn, db.PAGES)
+    assert pages["attempt_kind"] == "full" and pages["attempt_at"] <= stamp(clock.now)
 
 
 def test_an_end_that_did_not_commit_is_not_taken_for_the_last_pass_s(

@@ -273,8 +273,9 @@ def describe(exc: BaseException) -> str:
 
 
 class NoBaseline(Exception):
-    """No pass of the collection has succeeded yet: an incremental pass has no
-    edit time to ask from, and the caller runs a full pass instead."""
+    """No pass of the collection has succeeded yet, or none at a time before this
+    one (the clock went back): an incremental pass has no edit time to ask from,
+    and the caller runs a full pass instead."""
 
     def __init__(self, collection: str) -> None:
         super().__init__(f"{collection}: no successful pass yet")
@@ -294,7 +295,8 @@ def incremental_pass(
     and write them; `started_at` is the start of the pass.
 
     The bound is the later of `success_at` and `full_success_at`; with neither
-    there is NoBaseline and nothing is asked. A windowed collection asks only
+    there is NoBaseline and nothing is asked; a mark after the start of the pass
+    is not taken (`_since`). A windowed collection asks only
     for its window, as the full pass does, unless the stored schema says the
     window field cannot be filtered on; a filter Notion refuses as invalid has
     the schema read again and the listing asked once more. Nothing is marked gone and
@@ -317,7 +319,7 @@ def incremental_pass(
     written before it stays. A pass that changed no page writes no row of its
     own: its counters go to the hour's `incremental_idle` row.
     """
-    since = _since(conn, source, settings.sync.overlap_s)
+    since = _since(conn, source, settings.sync.overlap_s, started_at)
     write.record_attempt(conn, source.name, "incremental", started_at, None)
     counters = RunCounters()
     reverse = _Reverse()
@@ -424,13 +426,20 @@ def _other_side(
     counters.pages_pruned = other_side.pages_pruned
 
 
-def _since(conn: sqlite3.Connection, source: Source, overlap_s: float) -> str:
-    """The incremental pass's lower bound: the later success mark less the overlap."""
+def _since(conn: sqlite3.Connection, source: Source, overlap_s: float, started_at: str) -> str:
+    """The incremental pass's lower bound: the later success mark less the overlap.
+
+    A mark after `started_at`, the start of this pass, was taken while the clock
+    was ahead: what it read is from an earlier time than it says, and a bound
+    from it would skip the edits in between. It is not used; with no other mark
+    there is NoBaseline, and the collection is read whole."""
     row = conn.execute(
         "SELECT success_at, full_success_at FROM sync_state WHERE collection = ?",
         (source.name,),
     ).fetchone()
-    marks = [datetime.fromisoformat(mark) for mark in (row or ()) if mark]
+    start = datetime.fromisoformat(started_at)
+    marks = [m for m in (datetime.fromisoformat(mark) for mark in (row or ()) if mark)
+             if m <= start]
     if not marks:
         raise NoBaseline(source.name)
     return _before(max(marks), timedelta(seconds=overlap_s))
