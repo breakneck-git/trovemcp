@@ -8,11 +8,11 @@ move-page. The order of properties is in none of them: taken as not possible.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any
 
-from trove.write_values import OPTION_KINDS, Refused
+from trove.write_values import OPTION_KINDS, Refused, option_key
 
 LIMITS: Mapping[str, str] = MappingProxyType({
     "option_rename": "an option of a select, multi_select or status is not renamed",
@@ -75,13 +75,16 @@ def check_change(change: Mapping[str, Any], properties: Mapping[str, Any]) -> No
     else:
         options = config.get("options") if isinstance(config, dict) else None
     status = prop.get("status") or {}
-    if op == "add_options" and held == "status":
-        _check_groups(name, options, [g.get("name") for g in status.get("groups") or []])
+    if op == "add_options":
+        # It adds: an option it names by id is a key it does not take, its own refusal.
+        if held == "status":
+            _check_groups(name, options, [g.get("name") for g in status.get("groups") or []])
+        return
     names = {o.get("id"): o.get("name") for o in (prop.get(held) or {}).get("options") or []}
     for option in _objects(options):
         old, new = names.get(option.get("id")), option.get("name")
         # Notion matches names without regard to case and the spaces around.
-        if old is not None and isinstance(new, str) and _same(new) != _same(old):
+        if old is not None and isinstance(new, str) and option_key(new) != option_key(old):
             raise _refused("option_rename", f"{name}, option {old!r}")
 
 
@@ -92,20 +95,19 @@ def check_new_status(subject: str, config: Any) -> None:
         return
     if "groups" in config:
         raise _refused("status_groups", subject)
-    _check_groups(subject, config.get("options"), [])
+    _check_groups(subject, config.get("options"), _NEW_GROUPS)
 
 
-def _check_groups(subject: str, options: Any, held: list[Any]) -> None:
-    known = {_same(g) for g in (*_NEW_GROUPS, *held) if isinstance(g, str)}
+def _check_groups(subject: str, options: Any, groups: Sequence[Any]) -> None:
+    """Each option's group one of `groups`: the API's own for a new status, those
+    the status holds for one that is."""
+    known = {option_key(g) for g in groups if isinstance(g, str)}
     for option in _objects(options):
         group = option.get("group")
-        if isinstance(group, str) and _same(group) not in known:
+        if isinstance(group, str) and option_key(group) not in known:
             raise _refused("status_groups", f"{subject}, group {group!r}")
 
 
 def _objects(options: Any) -> list[Mapping[str, Any]]:
     return [o for o in options if isinstance(o, dict)] if isinstance(options, list) else []
 
-
-def _same(name: str) -> str:
-    return name.strip().casefold()

@@ -54,7 +54,14 @@ from trove.sync.write_journal import (
 )
 from trove.sync.write_journal import read as _read
 from trove.version import schema_hash
-from trove.write_values import OPTION_KINDS, Refused, only, restore, rich_text
+from trove.write_values import (
+    OPTION_KINDS,
+    Refused,
+    only,
+    option_key,
+    restore,
+    rich_text,
+)
 
 _COMMON_KEYS = {"op", "profile", "caller", "dry_run"}
 # What update_database writes: a move (`parent`) is not among them.
@@ -796,9 +803,9 @@ def _plan_options(plan: _Plan, name: str, prop: dict, options: Any) -> None:
             "with a name",
         )
     held = (prop.get(kind) or {}).get("options") or []
-    taken = {o["name"].strip().lower() for o in held}
+    taken = {option_key(o["name"]) for o in held}
     for option in options:
-        key = option["name"].strip().lower()
+        key = option_key(option["name"])
         if key in taken:
             raise Refused("invalid_value", f"{option['name']!r} is already an option of {name}")
         taken.add(key)
@@ -809,9 +816,9 @@ def _plan_options(plan: _Plan, name: str, prop: dict, options: Any) -> None:
         )
     # The complete list: an option left out would be removed.
     plan.props()[prop["id"]] = {kind: {"options": [{"id": o["id"]} for o in held] + options}}
-    wanted = {o["name"].strip().lower() for o in options}
+    wanted = {option_key(o["name"]) for o in options}
     plan.checks.append(lambda s: wanted <= {
-        o["name"].strip().lower()
+        option_key(o["name"])
         for o in (((_by_id(s, prop["id"]) or {}).get(kind) or {}).get("options") or [])
     })
 

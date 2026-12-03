@@ -166,6 +166,12 @@ def _option_ref(option: Mapping[str, Any]) -> dict[str, Any]:
     return {"id": option["id"]} if option.get("id") else {"name": option["name"]}
 
 
+def option_key(name: str) -> str:
+    """An option's name as Notion matches it: without regard to case and the
+    spaces around. How Notion folds case is not documented: `lower`."""
+    return name.strip().lower()
+
+
 def landed(planned: Planned, prop: Mapping[str, Any] | None) -> bool:
     """Whether a property as read from a page holds what `planned` writes."""
     if not isinstance(prop, Mapping) or prop.get("type") != planned.kind:
@@ -283,10 +289,10 @@ def _string_or_null(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
 def _option(prop: Mapping[str, Any], name: Any) -> str:
     """The option's name as the schema spells it; Refused when there is none."""
     _expect(isinstance(name, str), prop, "an option name")
-    wanted = name.strip().casefold()
+    wanted = option_key(name)
     options = ((prop.get(prop["type"]) or {}).get("options")) or []
     for option in options:
-        if isinstance(option, dict) and str(option.get("name", "")).strip().casefold() == wanted:
+        if isinstance(option, dict) and option_key(str(option.get("name", ""))) == wanted:
             return option["name"]
     known = ", ".join(str(o.get("name")) for o in options if isinstance(o, dict))
     raise Refused(

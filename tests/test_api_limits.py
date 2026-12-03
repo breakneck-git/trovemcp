@@ -61,10 +61,10 @@ def _new_status(**config: object) -> dict:
 SAFE, DESTRUCTIVE = "update_schema", "update_schema_destructive"
 RENAMED = [{"id": "opt-a", "name": "Renamed"}]
 REFUSED = [
-    (SAFE, {"op": "add_options", "property": "Status", "options": RENAMED}, "option"),
     (SAFE, {"op": "set_config", "property": "Status", "config": {"options": RENAMED}}, "option"),
+    # The groups of a status as it is, not those of a new one: none is "Complete".
     (SAFE, {"op": "add_options", "property": "Stage",
-            "options": [{"id": "st-a", "name": "Shut"}]}, "option"),
+            "options": [{"name": "Shut", "group": "complete"}]}, "group"),
     (SAFE, {"op": "set_config", "property": "Stage", "config": {"groups": []}}, "group"),
     (SAFE, {"op": "add_options", "property": "Stage",
             "options": [{"name": "Held", "group": "Parked"}]}, "group"),
@@ -120,8 +120,24 @@ def test_a_limit_is_refused_when_only_notion_holds_the_schema_the_caller_saw(
 
 
 @pytest.mark.parametrize("change", [
+    {"op": "add_options", "property": "Status", "options": RENAMED},
+    {"op": "add_options", "property": "Stage", "options": [{"id": "st-a", "name": "Shut"}]},
+])
+def test_an_id_in_add_options_is_a_key_it_does_not_take(
+    daemon: Daemon, fake: FakeNotion, change: dict
+) -> None:
+    """add_options adds: an option named by its id is not a rename the API cannot
+    do, but a key the operation does not take."""
+    answer = daemon.call(op=SAFE, profile="owner", collection="example_db",
+                         changes=[change], expected_schema_hash=_hash(fake))
+    assert answer["code"] == "invalid_value", answer
+    assert "must be a list of {color, description" in answer["error"], answer
+    assert fake.patches() == []
+
+
+@pytest.mark.parametrize("change", [
     {"op": "add_options", "property": "Stage",
-     "options": [{"name": "Shut", "color": "red", "group": "complete"}]},
+     "options": [{"name": "Shut", "color": "red", "group": "to-DO"}]},
     # A group renamed in Notion is one the status holds.
     {"op": "add_options", "property": "Stage", "options": [{"name": "Held", "group": "Later"}]},
     _new_status(options=[{"name": "A", "group": "In progress"}]),
