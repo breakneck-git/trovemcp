@@ -309,3 +309,19 @@ def test_a_schema_change_that_loses_only_links_names_nothing(
 
     assert answer["ok"] is True, answer
     assert answer["lost_files"] == {}
+
+
+@pytest.mark.parametrize("breaks", ["server_error", "incomplete"])
+def test_a_schema_change_whose_files_are_not_read_writes_nothing(
+    hosted: Daemon, fake: FakeNotion, breaks: str  # noqa: F811
+) -> None:
+    """Fail closed: unless every page holding files is read, nothing is lost unnamed."""
+    if breaks == "server_error":
+        fake.fail(rf"/v1/data_sources/{DS_MAIN}/query", 500, times=50, method="POST")
+    else:
+        fake.limit_results(DS_MAIN, 0)
+
+    answer = schema(hosted, LOSING[0])
+
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert fake.patches() == []
