@@ -25,7 +25,7 @@ from typing import Any, TextIO
 import pytest
 from db_fixtures import settings_toml
 from fake_notion import FakeNotion, database_of
-from mcp import ClientSession, StdioServerParameters, types
+from mcp import ClientSession, MCPError, StdioServerParameters, types
 from mcp.client import Client
 from mcp.client.stdio import stdio_client
 from test_write_daemon import (  # noqa: F401 - fixtures
@@ -1209,6 +1209,7 @@ def test_roots_under_two_profiles_are_forbidden_a_write(
 def test_a_root_of_another_scheme_is_left_out(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
+    """Up to 2025-11-25, where the server asks for the roots itself."""
     dirs = _rooted(daemon, editor="proj")
 
     async def body(s: Session) -> None:
@@ -1219,6 +1220,25 @@ def test_a_root_of_another_scheme_is_left_out(
 
     (row,) = daemon.writes()
     assert row["caller"] == f"editor@{dirs['editor']}"
+
+
+@pytest.mark.filterwarnings("ignore:Pydantic serializer warnings:UserWarning")
+def test_on_2026_07_28_a_root_of_another_scheme_refuses_the_whole_call(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The SDK rejects the round that carries it, before trove sees any root."""
+    dirs = _rooted(daemon, editor="proj")
+    roots = Roots("https://example.com/proj", _uri(dirs["editor"]))
+
+    async def body(s: Session) -> MCPError:
+        with pytest.raises(MCPError) as raised:
+            await _done(daemon, s)
+        return raised.value
+
+    error = _session(_config(daemon), body, roots=roots, protocol=MODERN)
+
+    assert error.code == types.INVALID_PARAMS
+    assert fake.patches() == [] and daemon.writes() == []
 
 
 def test_the_launchers_profile_wins_over_the_roots(

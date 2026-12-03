@@ -324,7 +324,10 @@ and the profile a session writes by, in one of two ways:
   directory. A directory takes the profile whose root it lies in, the longest
   root winning (`/path/to/project/worktrees/x` lies in
   `/path/to/project`; `/path/to/project-2` does not), symlinks resolved. A
-  directory under no profile's root is left out; directories under two
+  directory under no profile's root is left out. So is a root that is not a
+  `file:` URI, but only up to protocol 2025-11-25: from 2026-07-28 on the MCP
+  SDK refuses the whole call over it (`-32602`) before trove sees the roots.
+  Directories under two
   profiles, none under any, or roots that do not come (within 5 seconds
   before 2026-07-28) leave that call with no profile: it is refused
   `forbidden`, with the reason. One directory belongs to one profile. The
