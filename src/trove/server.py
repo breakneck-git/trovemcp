@@ -970,8 +970,11 @@ def build_server(tools: Tools) -> MCPServer:
             "Erase the body of one page of a collection and apply a template in its "
             "place, through the sync daemon (level write). A person confirms each call. "
             "There is no revert: Notion cannot bring an erased body back through its API; "
-            "the journal keeps the body as it was as markdown ('before' in writes), "
-            "without what markdown does not carry. 'expected_body_version' is the "
+            "the journal keeps the body as it was as markdown ('before' in writes). "
+            "The erase takes everything in the body, sub-pages and databases in it "
+            "too, so a body holding what markdown does not carry (a placeholder, a "
+            "sub-page, a database, a colour, underline, a mention) is refused "
+            "(invalid_value), as by replace_body. 'expected_body_version' is the "
             "body_version read_body gave: a body changed since is not erased "
             "(version_conflict). " + _template_applied
         ),

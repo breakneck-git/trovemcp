@@ -95,6 +95,7 @@ from trove.notion import (
     RateLimited,
     Stopped,
     WriteUncertain,
+    next_cursor,
 )
 from trove.profiles import ALL, OP_LEVEL, REVERT_LEVELS, Profile, ProfileStore
 from trove.settings import Settings, Source
@@ -333,6 +334,7 @@ class WriteService:
             raise Refused("unsupported_type", sources.NO_SCHEMA)
         try:
             answer = self._client.list_templates(source.data_source_id, after)
+            cursor = next_cursor(answer)
         except (NotionHTTPError, RateLimited, NotionUnavailable, NotionIncomplete,
                 Stopped) as exc:
             raise _failure(exc) from None
@@ -341,9 +343,8 @@ class WriteService:
             raise _Failed("notion_error", "the templates answer holds no list of templates")
         templates = [{"id": t.get("id"), "name": t.get("name"),
                       "is_default": t.get("is_default") is True} for t in listed]
-        cursor = answer.get("next_cursor") if answer.get("has_more") else None
         return {"ok": True, "collection": name, "templates": templates,
-                **({"next": cursor} if isinstance(cursor, str) and cursor else {})}
+                **({"next": cursor} if cursor is not None else {})}
 
     def _call(self, op: str, request: dict) -> dict:
         """One write, in its turn: the profile is read once the turn is taken."""
@@ -492,19 +493,17 @@ class WriteService:
             raise Refused("invalid_value", 'template is required: "default" or the id of a '
                           "template page of the collection")
         api: dict[str, Any] = {"template": template}
-        expected = request.get("expected_body_version")
+        expected: str | None = None
         if erase:
+            expected = request.get("expected_body_version")
             if not isinstance(expected, str) or not expected:
                 raise Refused("invalid_value", "expected_body_version is required: the "
                               "body_version of read_body, of the body to erase")
             api["erase_content"] = True
         journal.open("pending")
-        if erase:
-            before = body_blocks.render(body_read.tree(self._conn, self._client, page_id))
-            journal.update(before_json=_dumps(before.markdown), version_before=before.version)
-            if before.version != expected:
-                raise _Failed("version_conflict", "the body has changed since it was read: "
-                              "read it again with read_body; nothing was erased")
+        if expected is not None:
+            body_write.read_before(self._conn, self._client, journal, page_id, expected,
+                                   erased_by=("apply_template_destructive", "apply_template"))
         notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": api}
         if request.get("dry_run"):
             write_id = journal.end("dry_run")

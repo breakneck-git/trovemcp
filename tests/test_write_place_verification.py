@@ -9,6 +9,7 @@ properties. Every id, name and value is invented.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -168,6 +169,19 @@ def test_a_lost_answer_of_a_write_that_did_not_land_is_sent_again(
     answer = update(daemon, **properties)
     assert answer["ok"] is True, answer
     assert len(fake.patches()) == 2
+
+
+def test_a_landed_verification_read_back_expired_is_not_sent_again(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Written verified until an end already past: Notion reads it `expired`,
+    which is the write that landed."""
+    fake.expires_before = datetime(2030, 1, 1, tzinfo=UTC)
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+    answer = update(daemon, Check={"state": "verified", "date": {"start": START, "end": END}})
+    assert answer["ok"] is True, answer
+    assert len(fake.patches()) == 1
+    assert fake.page(P1)["properties"]["Check"]["verification"]["state"] == "expired"
 
 
 def test_an_expiration_read_back_is_not_a_write_without_a_date(

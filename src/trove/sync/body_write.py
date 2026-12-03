@@ -104,18 +104,8 @@ def _after_open(
     request: dict, blocks: list[dict[str, Any]], position: Any, expected: str,
     writer: _Writer, *, replace: bool,
 ) -> dict:
-    live = body_read.tree(conn, client, page_id)
-    before = body.render(live)
-    journal.update(before_json=dumps(before.markdown), version_before=before.version)
-    if before.version != expected:
-        raise Failed("version_conflict", "the body has changed since it was read: read it "
-                     "again with read_body and write against its body_version")
-    if replace and not before.lossless:
-        # The markdown before is the journal's and the revert's: it must be all of it.
-        raise Refused("invalid_value", "the body holds what markdown does not carry (a "
-                      "placeholder, a sub-page, a database, a colour, underline, a "
-                      "mention): replace_body would trash it; use append_body or edit it "
-                      "in Notion")
+    live = read_before(conn, client, journal, page_id, expected,
+                       erased_by=("replace_body", "append_body") if replace else None)
     # A body read_body cannot read after is one no write can follow.
     body_read.readable(blocks if replace else [*live, *blocks],
                        "replace" if replace else "append")
@@ -130,6 +120,31 @@ def _after_open(
                 "notion_request": {"method": "PATCH", "path": f"/v1/blocks/{page_id}/children",
                                    "body": _body(first.children, anchor)}}
     return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
+
+
+def read_before(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    expected: str, *, erased_by: tuple[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """The body as read now, kept in the row as the body before it; Failed
+    version_conflict when it is not the body read at `expected`. `erased_by`
+    (the op that takes the body away, the one that does not): Refused when the
+    markdown kept is not all of the body."""
+    live = body_read.tree(conn, client, page_id)
+    before = body.render(live)
+    journal.update(before_json=dumps(before.markdown), version_before=before.version)
+    if before.version != expected:
+        raise Failed("version_conflict", "the body has changed since it was read: read it "
+                     "again with read_body and write against its body_version; nothing "
+                     "was written")
+    if erased_by is not None and not before.lossless:
+        # The markdown before is the journal's and the revert's: it must be all of it.
+        op, instead = erased_by
+        raise Refused("invalid_value", "the body holds what markdown does not carry (a "
+                      "placeholder, a sub-page, a database, a colour, underline, a "
+                      f"mention): {op} would take it away; use {instead} or edit it "
+                      "in Notion")
+    return live
 
 
 def _pending(conn: sqlite3.Connection, write_id: int | None) -> bool:

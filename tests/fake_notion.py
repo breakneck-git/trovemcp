@@ -106,6 +106,9 @@ class FakeNotion:
         # When `clock` is given, the time of each request on that clock.
         self.request_times: list[float] = []
         self._clock = clock
+        # A verified value whose end is before this moment is stored `expired`,
+        # as Notion turns it by the clock; None, never.
+        self.expires_before: datetime | None = None
         self._sources: dict[str, dict] = {}
         self._databases: dict[str, dict] = {}
         # POST /v1/databases answers {object, id} alone, as the API allows.
@@ -1485,6 +1488,10 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
             date = {"start": date["start"], "end": date.get("end"),
                     "time_zone": date.get("time_zone")}
         by = {"object": "user", "id": BOT_ID} if state == "verified" else None
+        end = (date or {}).get("end")
+        if (state == "verified" and end and fake.expires_before is not None
+                and datetime.fromisoformat(end) < fake.expires_before):
+            state = "expired"
         return {"state": state, "date": date, "verified_by": by}
     if kind == "place":
         if value is None:

@@ -404,3 +404,15 @@ def test_the_schema_of_pages_is_not_changed(daemon: Daemon) -> None:
 
     assert answer["ok"] is False and answer["code"] == "unsupported_type", answer
     assert asked_after_setup(daemon) == []
+
+
+# -- apply_template -------------------------------------------------------------
+
+
+def test_a_page_outside_databases_takes_no_template(daemon: Daemon) -> None:
+    answer = daemon.call(op="apply_template", profile="loose", page_id=ROOT,
+                         template="default")
+
+    assert answer["code"] == "invalid_value", answer
+    assert "outside databases" in answer["error"], answer
+    assert daemon.fake.patches() == []

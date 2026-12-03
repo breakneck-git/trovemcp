@@ -716,6 +716,70 @@ def test_apply_template_outside_the_profile_is_forbidden(
     assert [r["state"] for r in daemon.writes()] == ["refused", "refused"]
 
 
+def _body_version(d: Daemon) -> str:
+    answer = d.call(op="read_body", page_id=P1)
+    assert answer["ok"] is True, answer
+    return answer["body_version"]
+
+
+def test_list_templates_that_says_more_without_a_cursor_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """has_more without next_cursor is an answer cut short, not the end of the list."""
+    fake.fail(f"/v1/data_sources/{MAIN.data_source_id}/templates", 200, 1, method="GET",
+              raw=json.dumps({"templates": [], "has_more": True}).encode())
+
+    async def body(s: Session) -> str:
+        return _refusal(await s.call("list_templates", collection="example_db"))
+
+    refused = _session(_config(daemon), body)
+
+    assert refused.startswith("notion_error: ") and "next_cursor" in refused, refused
+
+
+@pytest.mark.parametrize("op", ["apply_template", "apply_template_destructive"])
+def test_a_lost_answer_of_a_template_is_never_sent_again(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    """A second template is a second copy of its content: the outcome is unknown."""
+    version = ({"expected_body_version": _body_version(daemon)}
+               if op == "apply_template_destructive" else {})
+    fake.fail(f"/v1/pages/{P1}$", 502, 1, method="PATCH", applied=True)
+    answer = daemon.call(op=op, profile="editor", page_id=P1, template="default", **version)
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert len(fake.patches()) == 1
+    assert daemon.writes()[0]["state"] == "unknown"
+
+
+def test_apply_template_destructive_refuses_a_body_markdown_does_not_carry(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """As replace_body: the journal could not keep what the erase takes away."""
+    underlined = _paragraph("00000000-0000-4000-8000-000000000612", "marked")
+    underlined["paragraph"]["rich_text"][0]["annotations"]["underline"] = True
+    fake.put_children(P1, [underlined])
+
+    answer = daemon.call(op="apply_template_destructive", profile="editor", page_id=P1,
+                         template="default", expected_body_version=_body_version(daemon))
+
+    assert answer["code"] == "invalid_value", answer
+    assert "apply_template_destructive would take it away" in answer["error"], answer
+    assert fake.patches() == []
+
+
+def test_apply_template_destructive_needs_the_body_version(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = daemon.call(op="apply_template_destructive", profile="editor", page_id=P1,
+                         template="default")
+
+    assert answer["code"] == "invalid_value", answer
+    assert "expected_body_version is required" in answer["error"], answer
+    assert fake.patches() == []
+    assert daemon.writes()[0]["state"] == "refused"
+
+
 # -- admin ----------------------------------------------------------------------
 
 ADMIN_TOOLS = {
