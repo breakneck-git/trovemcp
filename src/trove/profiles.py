@@ -148,38 +148,50 @@ def _scopes(
     return tuple(value)
 
 
-def directory(path: str) -> Path:
-    """The one spelling of a directory: `~` expanded, symlinks, `..` and a
-    trailing `/` resolved, and each existing name spelt as its directory lists
-    it — on a file system blind to case or to Unicode normalization another
-    spelling names the same entry. It reads the file system as whoever calls it,
-    under their home: only the MCP server calls it (`twice_named`, and
-    `write_access.choose`), never the parse the daemon shares."""
-    real = Path(os.path.realpath(os.path.expanduser(path)))
-    spelt = Path(real.anchor)
-    for name in real.parts[1:]:
-        here = spelt / name
-        if here.exists():
-            # A directory that cannot be listed, or a name gone meanwhile, keeps
-            # the spelling given.
-            try:
-                names = os.listdir(spelt)
-                if name not in names:
-                    name = next((n for n in names if os.path.samefile(spelt / n, here)), name)
-            except OSError:
-                pass
-        spelt = spelt / name
-    return spelt
+@dataclass(frozen=True)
+class Directory:
+    """A directory as the file system knows it: `path` with `~` expanded and
+    symlinks, `..` and a trailing `/` resolved; `key` its device and inode when
+    it exists, else that path. Two spellings the file system takes for one
+    directory — in another case or another Unicode normalization where it is
+    blind to them — share the key. Read as whoever calls it, under their home:
+    only the MCP server does (`twice_named`, `write_access.choose`), never the
+    parse the daemon shares."""
+
+    path: Path
+    key: tuple[int, int] | Path
+
+    @classmethod
+    def of(cls, spelling: str) -> Directory:
+        path = Path(os.path.realpath(os.path.expanduser(spelling)))
+        return cls(path, _key(path))
+
+    def holds(self, other: Directory) -> bool:
+        """Whether `other` is this directory or lies in it."""
+        return any(_key(above) == self.key or above == self.path
+                   for above in (other.path, *other.path.parents))
+
+    @property
+    def depth(self) -> int:
+        return len(self.path.parts)
+
+
+def _key(path: Path) -> tuple[int, int] | Path:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return path
+    return (st.st_dev, st.st_ino)
 
 
 def twice_named(profiles: Mapping[str, Profile]) -> tuple[tuple[str, str], tuple[str, str]] | None:
     """The first directory in the file's order that two profiles name, as
     (profile, root as written) of the earlier and of the later; None when no
     directory is named twice."""
-    owners: dict[Path, tuple[str, str]] = {}
+    owners: dict[tuple[int, int] | Path, tuple[str, str]] = {}
     for profile in profiles.values():
         for root in profile.roots:
-            key = directory(root)
+            key = Directory.of(root).key
             owner = owners.get(key)
             if owner is not None and owner[0] != profile.name:
                 return owner, (profile.name, root)

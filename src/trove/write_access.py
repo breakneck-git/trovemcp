@@ -33,9 +33,9 @@ from trove.profiles import (
     LEVELS,
     OP_LEVEL,
     REVERT_LEVELS,
+    Directory,
     Profile,
     ProfileStore,
-    directory,
     twice_named,
 )
 from trove.settings import Settings
@@ -100,8 +100,8 @@ def choose(
     launcher's profile wins: the daemon decides on it. Otherwise no profile when
     the file cannot be used, or names one directory in two profiles. Each root
     takes the profile
-    with the longest of its roots the root lies in, each spelt one way
-    (`profiles.directory`) and compared part by part; a root under none is left out. Roots under two profiles, or none
+    with the longest of its roots the root lies in, each taken as the
+    file system knows it (`profiles.Directory`); a root under none is left out. Roots under two profiles, or none
     under any, give no profile: the session only reads."""
     first = roots[0] if roots else None
     if env_profile is not None:
@@ -116,12 +116,11 @@ def choose(
         return Choice(None, "conflict", conflict=tuple(sorted({first, later})), detail=(
             f"[profiles.{later}] roots names {later_root!r}, the directory "
             f"[profiles.{first}] names as {first_root!r}"))
-    prefixes = [(directory(r), p.name) for p in profiles.values() for r in p.roots]
+    prefixes = [(Directory.of(r), p.name) for p in profiles.values() for r in p.roots]
     matched: list[tuple[str, str]] = []
     for root in roots:
-        real = directory(root)
-        under = [(len(prefix.parts), name) for prefix, name in prefixes
-                 if real.is_relative_to(prefix)]
+        here = Directory.of(root)
+        under = [(prefix.depth, name) for prefix, name in prefixes if prefix.holds(here)]
         if not under:
             continue
         longest = max(length for length, _ in under)
