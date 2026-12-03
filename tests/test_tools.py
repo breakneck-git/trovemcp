@@ -704,3 +704,49 @@ def test_an_empty_grouped_briefing_section_answers_though_its_target_is_gone(
 
     assert got["item_count"] == 0 and got["groups"] == []
     assert "broken" not in str(got)
+
+
+# --- a field of a type nobody reads, asked among the fields ----------------------
+
+
+def _add_sparkle(sync_db: SyncDb) -> None:
+    """A column of a type the flattener has no rule for, carried by loan 13."""
+    changed = schema("loans")
+    changed["properties"]["Sparkle"] = {"id": "tspk", "name": "Sparkle", "type": "sparkle",
+                                        "sparkle": {}}
+    assert write.store_schema(sync_db.conn, sync_db.sources["loans"], changed, LATER)
+    sync_db.put("loans", 13, Name="Glitter", Member=[page_id(1)],
+                raw={"tspk": {"id": "tspk", "type": "sparkle", "sparkle": "x"}})
+
+
+def test_a_field_of_a_type_not_supported_is_left_out_and_said_the_rest_answered(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    _add_sparkle(sync_db)
+
+    answer = tools.query("loans", where={"Name": "Glitter"}, fields=["Name", "Sparkle"])
+
+    (item,) = answer["items"]
+    assert {k: v for k, v in item.items() if k != "version"} == {"id": page_id(13),
+                                                                  "Name": "Glitter"}
+    assert answer["fields_not_returned"] == {"Sparkle": "type sparkle is not supported"}
+    assert "Sparkle: type sparkle is not supported" in answer["degraded"]
+
+
+def test_fields_all_returned_say_nothing_is_left_out(tools: Tools, sync_db: SyncDb) -> None:
+    _add_sparkle(sync_db)
+
+    answer = tools.query("loans", where={"Name": "Glitter"}, fields=["Name"])
+
+    assert "fields_not_returned" not in answer
+
+
+@pytest.mark.parametrize("ask", [{"where": {"Sparkle": "x"}}, {"sort": "Sparkle"},
+                                 {"fields": ["Name", "Nmae", "Sparkle"]}])
+def test_a_condition_a_sort_or_a_missing_field_beside_it_is_still_refused(
+    tools: Tools, sync_db: SyncDb, ask: dict[str, Any]
+) -> None:
+    _add_sparkle(sync_db)
+
+    with pytest.raises(BadCondition):
+        tools.query("loans", **ask)

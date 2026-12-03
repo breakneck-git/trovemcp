@@ -89,11 +89,16 @@ class Tools:
         spec = answer.collection(collection)
         loaded = answer.load(collection)
         where = where or {}
-        answer.check_condition(collection, where, [*(fields or []), *([sort] if sort else [])])
+        # A field of a type nobody reads is left out of the fields, and said: the
+        # rest are answered. In a condition or a sort it is still refused.
+        left_out = {name: answer.field_problem(collection, name)
+                    for name in fields or [] if name in loaded.unsupported}
+        shown = None if fields is None else [name for name in fields if name not in left_out]
+        answer.check_condition(collection, where, [*(shown or []), *([sort] if sort else [])])
         items = select_state(loaded.comparable(where, cut_fields(answer, collection, condition_fields(where))), spec, state)
         narrowed = narrow(answer, collection, items, where, answer.calendar())
         result = run_query(
-            narrowed.items, fields=fields, sort=sort, order=order,
+            narrowed.items, fields=shown, sort=sort, order=order,
             limit=limit, offset=offset, collection=spec, calendar=answer.calendar(),
         )
         returned = {item.get("id") for item in result.items}
@@ -106,6 +111,7 @@ class Tools:
             "count": result.count,
             "returned": result.returned,
             "items": result.items,
+            **({"fields_not_returned": left_out} if left_out else {}),
         })
 
     def aggregate(
@@ -456,7 +462,10 @@ def build_server(tools: Tools) -> MCPServer:
             "date field sorts by its date rather than by the object around it. "
             "The answer reports how many items "
             "matched as well as how many were returned, so a truncated result is "
-            "never mistaken for the whole of it."
+            "never mistaken for the whole of it. A field in 'fields' of a type "
+            "Trove does not read is left out of the items and named, with why, in "
+            "'fields_not_returned'; the other fields are answered. As a condition "
+            "or a sort such a field is refused."
         ),
         annotations=READ_ONLY,
     )
