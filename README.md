@@ -278,8 +278,8 @@ makes the data, and a warning once it has fallen behind.
 
 ## Writing, by profile
 
-By default Trove only reads: a server started without `TROVE_PROFILE` offers
-no write tool at all, and the sync writes nothing to Notion unless a source has
+By default Trove only reads: a session with no profile offers no write tool at
+all, and the sync writes nothing to Notion unless a source has
 a `[sources.writeback]` table (see the config above), which you add yourself
 and which no profile governs. Writing by profile takes three things you add
 yourself:
@@ -305,8 +305,32 @@ Levels: `comment` comments and changes nothing; `write` changes pages and
 comments too; `delete` moves pages to the trash and back and nothing else;
 `admin` holds them all, and the schema, the database and the views besides.
 
-and `TROVE_PROFILE=example-editor` (with `TROVE_CALLER` to name who asks) in
-the `env` of the `trove` server. The integration then needs the Notion
+and the profile a session writes by, in one of two ways:
+
+- `TROVE_PROFILE=example-editor` in the `env` of the `trove` server: every
+  session that server starts in writes by it;
+- or `roots` in the profile — the directories whose sessions write by it:
+
+  ```toml
+  [profiles.example-editor]
+  write = ["example_db"]
+  roots = ["/path/to/project", "~/project-clone"]
+  ```
+
+  The server asks the client for the session's directories (MCP roots); a
+  client that declares none is taken to work in the server's working
+  directory. A directory takes the profile whose root it lies in, the longest
+  root winning (`/path/to/project/worktrees/x` lies in
+  `/path/to/project`; `/path/to/project-2` does not), symlinks resolved. A
+  directory under no profile's root is left out; directories under two
+  profiles, none under any, or roots that do not come within 5 seconds leave
+  the session with no profile: it only reads. One directory belongs to one
+  profile. `TROVE_PROFILE`, when set, wins over `roots`. `status` says which
+  profile the session writes by and why.
+
+`TROVE_CALLER` names who asks; the journal records it (or the profile's name),
+`@`, and the session's directory, so two sessions under one name stay apart.
+The integration then needs the Notion
 capabilities its writes use: *Update content*, *Insert content*, and for
 comments *Read comments* and *Insert comments*. The server holds no token: it passes a write
 to `trove-sync`, which checks the profile, the page's version and the value
@@ -323,7 +347,8 @@ be reached.
 **Who may write is who may open the socket.** The daemon makes the socket
 `0660`: its owner and group can connect, and so can anyone the socket's
 directory lets through to it. The profile is named by the client
-(`TROVE_PROFILE` in the server's environment) and the daemon does not check
+(`TROVE_PROFILE` in the server's environment, or the roots its client names)
+and the daemon does not check
 who is on the other end of the connection: any process that can connect may
 name any profile in the profiles file. So the security boundary is the
 permissions of the socket and of its directory — give the group, and the

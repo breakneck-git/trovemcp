@@ -9,18 +9,32 @@ to the sync daemon's socket.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import os
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from functools import wraps
 from typing import Any
 
+from mcp import MCPError
+from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel.server import NotificationOptions
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.session import ServerSession
 from mcp.server.stdio import stdio_server
-from mcp.types import CallToolResult, InputRequiredResult, ToolAnnotations
+from mcp.types import (
+    CallToolResult,
+    InputRequiredResult,
+    ListRootsRequest,
+    ListToolsResult,
+    NotificationParams,
+    PaginatedRequestParams,
+    Result,
+    ToolAnnotations,
+)
 from mcp.types import Tool as MCPTool
 
 from trove.aggregate import aggregate as aggregate_items
@@ -37,8 +51,10 @@ from trove.query import condition_fields, run_query
 from trove.scenarios import briefing as build_briefing
 from trove.scenarios import project_dossier as build_dossier
 from trove.settings import load_settings
-from trove.write_access import WRITE_TOOLS, Access
+from trove.write_access import WRITE_TOOLS, Access, root_paths
 from trove.write_values import Refused
+
+log = logging.getLogger("trove.server")
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 # A write changes what is there in Notion; the journal can take it back.
@@ -54,6 +70,8 @@ CONFIRM = {"anthropic/requiresUserInteraction": True}
 
 # How many `sync_runs` rows `status` reports.
 RUNS_IN_STATUS = 10
+# How long a list or a call waits for the client's roots; without them it only reads.
+ROOTS_TIMEOUT_S = 5.0
 
 
 class Tools:
@@ -267,6 +285,7 @@ class Tools:
             "sync_runs": answer.runs(RUNS_IN_STATUS),
             "sync_meta": answer.meta(),
             "problems": answer.problems(),
+            "access": self.access.state(),
         })
 
 
@@ -330,8 +349,22 @@ class _Coded(ToolError):
     crosses without the `Error executing tool <name>: ` the SDK puts before others."""
 
 
+class _Roots(Result):
+    """A client's answer to `roots/list`, read loosely: a root of a scheme other
+    than `file` is left out later (`root_paths`), not a reason to drop them all."""
+
+    roots: list[dict[str, Any]]
+
+
 class _Server(MCPServer):
-    """The server whose list of tools follows the profile file.
+    """The server whose list of tools follows the session's profile.
+
+    Before the first `tools/list` or call, and again after
+    `notifications/roots/list_changed`, it asks the client for its roots: they
+    pick the profile when the launcher named none (`write_access.choose`). A
+    client that declared no roots is rooted in the server's working directory;
+    one that does not answer within `ROOTS_TIMEOUT_S`, or answers with an error,
+    has none, and the session only reads until its roots change.
 
     The file is read again on `tools/list` and before every call; a call that
     finds the profile's write tools changed sends `notifications/tools/list_changed`
@@ -342,6 +375,52 @@ class _Server(MCPServer):
         super().__init__(**kwargs)
         self._access = access
         self._offered = access.tools()
+        self._roots_asked = False
+        self._roots_lock = asyncio.Lock()
+        lowlevel = self._lowlevel_server
+        lowlevel.add_request_handler("tools/list", PaginatedRequestParams, self._on_list_tools)
+        lowlevel.add_notification_handler(
+            "notifications/roots/list_changed", NotificationParams, self._on_roots_changed
+        )
+
+    async def _on_list_tools(
+        self, ctx: ServerRequestContext[Any], params: PaginatedRequestParams
+    ) -> ListToolsResult:
+        await self._ask_roots(ctx.session)
+        return ListToolsResult(tools=await self.list_tools())
+
+    async def _on_roots_changed(
+        self, ctx: ServerRequestContext[Any], params: NotificationParams
+    ) -> None:
+        # Asked again on the next list or call, which the client is told to make.
+        self._roots_asked = False
+        await ctx.session.send_tool_list_changed()
+
+    async def _ask_roots(self, session: ServerSession) -> None:
+        async with self._roots_lock:
+            if self._roots_asked:
+                return
+            self._roots_asked = True
+            capabilities = session.client_capabilities
+            if capabilities is None or capabilities.roots is None:
+                self._access.set_roots([os.getcwd()])
+                return
+            if not session.can_send_request:
+                self._access.set_roots(None)
+                return
+            try:
+                answer = await session.send_request(
+                    ListRootsRequest(), _Roots, request_read_timeout_seconds=ROOTS_TIMEOUT_S
+                )
+            # MCPError: an error, or no answer in time; ValueError: an answer
+            # that is no list of roots (pydantic's ValidationError).
+            except (MCPError, ValueError) as exc:
+                log.warning("the client's roots did not come: %r", exc)
+                self._access.set_roots(None)
+                return
+            self._access.set_roots(root_paths(
+                uri for root in answer.roots if isinstance(uri := root.get("uri"), str)
+            ))
 
     async def list_tools(self) -> list[MCPTool]:
         self._offered = self._access.tools()
@@ -351,6 +430,8 @@ class _Server(MCPServer):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
+        if context is not None:
+            await self._ask_roots(context.request_context.session)
         offered = self._access.tools()
         if offered != self._offered:
             self._offered = offered
@@ -571,7 +652,12 @@ def build_server(tools: Tools) -> MCPServer:
         name="status",
         description=(
             "When the sync last ran and how: its state per collection, its "
-            "latest runs, its own metadata, and what degrades answers now."
+            "latest runs, its own metadata, and what degrades answers now. "
+            "'access' is this session's: its roots (the directories its client "
+            "named; null when they did not come), the profile it writes by "
+            "(null: it only reads) and 'chosen_by' — env (the launcher named it), "
+            "root (a root lies under the profile's roots), conflict (roots under "
+            "two profiles), no_match or roots_unavailable."
         ),
         annotations=READ_ONLY,
     )
@@ -585,9 +671,11 @@ def build_server(tools: Tools) -> MCPServer:
             "call, refusals and dry runs included, with who asked (profile, "
             "caller), what it touched, its state (pending, done, refused, failed, "
             "unknown, dry_run) and the reason of a refusal, the write that "
-            "reverted it, and the raw property objects before and after. 'since' is a date or a moment (read in the sync "
-            "timezone without an offset); 'page_id' and 'caller' narrow the rows; "
-            "'limit' is 1 to 100."
+            "reverted it, and the raw property objects before and after. A caller "
+            "is the launcher's name (or the profile's), '@' and the session's "
+            "directory, as `status` names it. 'since' is a date or a moment (read in the sync "
+            "timezone without an offset); 'page_id' and 'caller' narrow the rows, "
+            "'caller' to the exact name; 'limit' is 1 to 100."
         ),
         annotations=READ_ONLY,
     )
@@ -660,7 +748,7 @@ def build_server(tools: Tools) -> MCPServer:
         def comments(page_id: str, anchor: str | None = None, after: str | None = None) -> str:
             return _json(tools.comments(page_id, anchor, after))
 
-    if tools.access.profile is None:
+    if not tools.access.writes:
         return server
 
     @tool(

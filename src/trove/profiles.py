@@ -6,11 +6,14 @@ comment = ["<collection>", "page:<id>", "*"]
 write   = [...]
 delete  = [...]
 admin   = [...]
+roots   = ["/path/to/project", "~/project-clone"]
 ```
 
 `comment` comments on pages and changes nothing; `write` changes pages and
 comments too; `delete` moves pages to the trash and back, and nothing else;
-`admin` holds every level. Which levels include which is `INCLUDED_BY`; the
+`admin` holds every level. `roots` are the directories whose sessions write by
+the profile when the launcher names none (`write_access.choose`); one directory
+belongs to one profile. Which levels include which is `INCLUDED_BY`; the
 level each operation needs is `OP_LEVEL`, read by the daemon to decide and by
 the MCP server to offer its tools.
 
@@ -65,6 +68,7 @@ OP_LEVEL: Mapping[str, str] = MappingProxyType({
 REVERT_LEVELS = ("write", "delete", "admin")
 ALL = "*"
 PAGE_PREFIX = "page:"
+ROOTS = "roots"
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,8 @@ class Profile:
     write: tuple[str, ...] = ()
     delete: tuple[str, ...] = ()
     admin: tuple[str, ...] = ()
+    # As written: absolute or under `~`, resolved where they are matched.
+    roots: tuple[str, ...] = ()
 
     def scopes(self, level: str) -> tuple[str, ...]:
         """Where the profile holds `level`: named for it, or for a level that
@@ -104,18 +110,27 @@ def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile
     if not isinstance(table, dict):
         raise ConfigInvalid(where, "profiles must be written as [profiles.<name>]")
     profiles: dict[str, Profile] = {}
+    owners: dict[str, str] = {}
     for name, entry in table.items():
         label = f"[profiles.{name}]"
         if not isinstance(entry, dict):
             raise ConfigInvalid(where, f"{label} must be a table")
         for key in entry:
-            if key not in LEVELS:
+            if key not in (*LEVELS, ROOTS):
                 raise ConfigInvalid(
-                    where, f"{label} has no key {key!r}; known: {', '.join(LEVELS)}"
+                    where, f"{label} has no key {key!r}; known: {', '.join((*LEVELS, ROOTS))}"
                 )
         levels = {level: _scopes(entry.get(level, []), label, level, known, where)
                   for level in LEVELS}
-        profiles[name] = Profile(name=name, **levels)
+        roots = _roots(entry.get(ROOTS, []), label, where)
+        for root in roots:
+            if root in owners:
+                raise ConfigInvalid(
+                    where, f"{label} roots names {root!r}, which [profiles.{owners[root]}] "
+                    "names too: a directory belongs to one profile",
+                )
+            owners[root] = name
+        profiles[name] = Profile(name=name, **levels, roots=roots)
     return MappingProxyType(profiles)
 
 
@@ -136,6 +151,17 @@ def _scopes(
                 where,
                 f"{label} {level} names {scope!r}, which is no collection; "
                 f"known: {', '.join(sorted(known))}",
+            )
+    return tuple(value)
+
+
+def _roots(value: Any, label: str, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ConfigInvalid(where, f"{label} roots must be a list of strings")
+    for root in value:
+        if not (root == "~" or root.startswith(("/", "~/"))):
+            raise ConfigInvalid(
+                where, f"{label} roots {root!r} is not an absolute path (nor one under ~)"
             )
     return tuple(value)
 
