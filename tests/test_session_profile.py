@@ -164,11 +164,11 @@ def test_roots_that_did_not_come_are_no_profile(tmp_path: Path) -> None:
 # -- the caller -------------------------------------------------------------
 
 
-def test_the_caller_carries_the_root(tmp_path: Path) -> None:
+def test_the_caller_is_the_launchers_name_or_the_profiles_at_the_root(tmp_path: Path) -> None:
     alpha, beta, wt = _dirs(tmp_path, "alpha", "beta", "alpha/wt")
     choice = choose(_profiles(_two(alpha, beta)), [str(wt)], None)
 
-    assert choice.caller("nightly-job") == f"nightly-job@{wt}"
+    assert choice.caller("nightly-job") == "nightly-job"
     assert choice.caller(None) == f"alpha@{wt}"
     assert choose(_profiles(_two(alpha, beta)), None, "beta").caller(None) == "beta"
     assert choose(_profiles(_two(alpha, beta)), None, None).caller(None) is None

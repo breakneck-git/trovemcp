@@ -53,12 +53,6 @@ WRITE_TOOLS = {"update_page", "create_page", "append_body", "replace_body", "add
 CALLER = "nightly-job"
 
 
-def _here(daemon: Daemon) -> str:
-    """The caller of a session whose client names no roots: the launcher's name
-    and the server's working directory, the daemon's."""
-    return f"{CALLER}@{os.path.realpath(daemon.root)}"
-
-
 def _config(daemon: Daemon, *, write: bool = True, socket_path: Path | None = None) -> Path:
     text = settings_toml(daemon.root / "t.db", (MAIN, PEOPLE, OTHER))
     if write:
@@ -276,8 +270,7 @@ def test_update_page_goes_through_the_daemon_and_the_journal_reads_it(
             properties={"Status": "Beta", "Done": True},
         ))
         journal = _payload(await s.call("writes", page_id=P1.replace("-", "")))
-        mine = _payload(await s.call(
-            "writes", caller=_here(daemon), limit=1))
+        mine = _payload(await s.call("writes", caller=CALLER, limit=1))
         return dry, done, journal, mine
 
     dry, done, journal, mine = _session(
@@ -292,11 +285,9 @@ def test_update_page_goes_through_the_daemon_and_the_journal_reads_it(
         "ests": {"select": {"name": "Beta"}}, "edon": {"checkbox": True},
     }})]
     rows = daemon.writes()
-    # A client that names no roots: the server's working directory is the root.
-    here = _here(daemon)
     assert [(r["state"], r["profile"], r["caller"]) for r in rows] == [
         ("dry_run", "editor", "test-caller"),
-        ("dry_run", "editor", here), ("done", "editor", here),
+        ("dry_run", "editor", CALLER), ("done", "editor", CALLER),
     ]
     assert "freshness" in journal
     assert [w["id"] for w in journal["writes"]] == [done["write_id"], dry["write_id"]]
@@ -507,8 +498,7 @@ def test_trash_and_its_revert_go_through_the_daemon(
     assert fake.patches() == [(f"/v1/pages/{P1}", {"in_trash": True}),
                               (f"/v1/pages/{P1}", {"in_trash": False})]
     assert [(r["op"], r["state"], r["caller"]) for r in daemon.writes()] == [
-        ("trash_page", "done", _here(daemon)), ("revert", "done", _here(daemon)),
-        ("revert", "refused", _here(daemon)),
+        ("trash_page", "done", CALLER), ("revert", "done", CALLER), ("revert", "refused", CALLER),
     ]
 
 
@@ -579,7 +569,7 @@ def test_create_page_is_offered_with_its_key_and_goes_through_the_daemon(
     assert len(fake.posts()) == 1
     assert len(fake.children[made["id"]]) == 2
     (row,) = daemon.writes()
-    assert row["op"] == "create_page" and row["caller"] == _here(daemon)
+    assert row["op"] == "create_page" and row["caller"] == CALLER
 
 
 def test_create_page_takes_a_template_and_says_notion_fills_the_body_later(
@@ -675,7 +665,7 @@ def test_update_schema_takes_the_hash_describe_gives_and_goes_through_the_daemon
     assert "Remarks" in fake.source(MAIN.data_source_id)["properties"]
     assert [v["name"] for v in views["views"]] == ["Default view"]
     (row,) = daemon.writes()
-    assert row["op"] == "update_schema" and row["caller"] == _here(daemon)
+    assert row["op"] == "update_schema" and row["caller"] == CALLER
 
 
 def test_update_database_clears_the_icon_through_the_server(
@@ -872,7 +862,8 @@ def test_a_session_in_a_profiles_root_writes_by_it_as_its_directory(
     assert tools == READ_TOOLS | WRITE_TOOLS
     assert done["ok"] is True
     (row,) = daemon.writes()
-    assert (row["profile"], row["caller"]) == ("editor", f"{CALLER}@{dirs['wt']}")
+    # The launcher's name goes as it is: consumers filter the journal by it.
+    assert (row["profile"], row["caller"]) == ("editor", CALLER)
     assert access == {"profile": "editor", "chosen_by": "root", "root": str(dirs["wt"]),
                       "roots": [str(dirs["wt"])]}
 
@@ -937,6 +928,38 @@ def test_the_launchers_profile_wins_over_the_roots(daemon: Daemon) -> None:
 
     assert access == {"profile": "wide", "chosen_by": "env", "root": str(dirs["editor"]),
                       "roots": [str(dirs["editor"])]}
+
+
+def _write_as(daemon: Daemon, roots: Roots, **env: str) -> str:
+    version = daemon.version(P1)
+
+    async def body(s: Session) -> None:
+        _payload(await s.call(
+            "update_page", page_id=P1, expected_version=version, properties={"Done": True}))
+
+    _session(_config(daemon), body, roots=roots, **env)
+    (row,) = daemon.writes()
+    return row["caller"]
+
+
+def test_the_launchers_caller_goes_as_it_is_with_roots(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    wt = _rooted(daemon, wt="proj/worktrees/wt")["wt"]
+
+    caller = _write_as(daemon, Roots(_uri(wt)), TROVE_PROFILE="editor", TROVE_CALLER=CALLER)
+
+    assert caller == CALLER
+
+
+def test_without_the_launchers_caller_the_profile_is_told_by_the_root(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    wt = _rooted(daemon, wt="proj/worktrees/wt")["wt"]
+
+    caller = _write_as(daemon, Roots(_uri(wt)), TROVE_PROFILE="editor")
+
+    assert caller == f"editor@{wt}"
 
 
 def test_a_change_of_roots_is_announced_and_changes_the_tools(daemon: Daemon) -> None:

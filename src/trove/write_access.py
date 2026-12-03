@@ -9,8 +9,8 @@ and nothing more.
 The launcher may name the profile in `TROVE_PROFILE`; otherwise the session's
 directories — the MCP roots its client names, or the server's working directory
 for a client that names none — pick the profile whose `roots` they lie under
-(`choose`). The caller is `TROVE_CALLER` (or the profile's name), `@`, and the
-session's directory. No profile is read only: no write tool is offered, and a
+(`choose`). The caller is `TROVE_CALLER` as it is, or else the profile's name,
+`@`, and the session's directory. No profile is read only: no write tool is offered, and a
 write called by name is refused here, before the socket.
 
 A read of Notion live — `read_body`, level read —
@@ -72,12 +72,14 @@ class Choice:
     conflict: tuple[str, ...] = ()
 
     def caller(self, name: str | None) -> str | None:
-        """The caller the journal records: the launcher's name, or the profile's,
-        then `@` and the root, so two sessions under one name stay apart."""
-        base = name or self.profile
+        """The caller the journal records: the launcher's name as it is — whoever
+        reads the journal filters by it — or else the profile's name, `@` and the
+        root, so sessions under one profile stay apart."""
+        if name is not None:
+            return name
         if self.root is None:
-            return base
-        return f"{base}@{self.root}" if base else self.root
+            return self.profile
+        return f"{self.profile}@{self.root}" if self.profile else self.root
 
 
 def choose(

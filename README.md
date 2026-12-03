@@ -328,8 +328,9 @@ and the profile a session writes by, in one of two ways:
   profile. `TROVE_PROFILE`, when set, wins over `roots`. `status` says which
   profile the session writes by and why.
 
-`TROVE_CALLER` names who asks; the journal records it (or the profile's name),
-`@`, and the session's directory, so two sessions under one name stay apart.
+`TROVE_CALLER` names who asks; the journal records it as it is. Without it the
+journal records the profile's name, `@`, and the session's directory, so
+sessions under one profile stay apart.
 The integration then needs the Notion
 capabilities its writes use: *Update content*, *Insert content*, and for
 comments *Read comments* and *Insert comments*. The server holds no token: it passes a write

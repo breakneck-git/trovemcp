@@ -672,8 +672,8 @@ def build_server(tools: Tools) -> MCPServer:
             "caller), what it touched, its state (pending, done, refused, failed, "
             "unknown, dry_run) and the reason of a refusal, the write that "
             "reverted it, and the raw property objects before and after. A caller "
-            "is the launcher's name (or the profile's), '@' and the session's "
-            "directory, as `status` names it. 'since' is a date or a moment (read in the sync "
+            "is the launcher's name, or else the profile's, '@' and the session's "
+            "directory as `status` names it. 'since' is a date or a moment (read in the sync "
             "timezone without an offset); 'page_id' and 'caller' narrow the rows, "
             "'caller' to the exact name; 'limit' is 1 to 100."
         ),
