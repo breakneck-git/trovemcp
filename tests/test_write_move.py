@@ -21,6 +21,7 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     P1,
     P2,
     PROFILES,
+    T11,
     Daemon,
     fake,
     page_id,
@@ -318,6 +319,27 @@ def test_revert_of_a_page_from_the_workspace_is_refused(
 
 
 # -- the sync after a move ------------------------------------------------------------
+
+
+def test_a_move_rereads_the_other_side_of_a_relation_of_the_collection_it_left(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Item 1 points at Person 11 by a dual relation of example_db that other_db
+    lacks: the move drops it, and Notion takes Item 1 off Person 11 with it. The
+    write-through reads Person 11 again, though the schema it holds is other_db's."""
+    assert [x["id"] for x in daemon.props(T11)["xbck"]["relation"]] == [P1]
+    # The fake's move does not reach the other side of a dropped relation; what
+    # Notion holds after the move is set ahead of it — nothing reads Person 11 between.
+    fake.page(T11)["properties"]["Back"]["relation"] = []
+
+    answer = daemon.call(op="move_page", profile="mover", page_id=P1,
+                         parent={"collection": "other_db"})
+
+    assert answer["ok"] is True, answer
+    assert held(daemon, P1) == (DS_OTHER, None)
+    assert "eown" not in daemon.props(P1)
+    assert ("GET", f"/v1/pages/{T11}") in daemon.since_mark()
+    assert daemon.props(T11)["xbck"]["relation"] == []
 
 
 @pytest.mark.parametrize("first", ["left", "joined"])
