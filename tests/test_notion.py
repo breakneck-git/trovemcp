@@ -367,7 +367,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
     the views of level admin, PATCH of the children of a block, which
     appends to a body, DELETE of a block, which sends it to the trash.
     Nothing goes away for good: a page or a block goes to the trash,
-    only a view is deleted."""
+    only a view is deleted and a body erased by a PATCH that applies a template."""
     public = {
         name
         for name, member in inspect.getmembers(NotionClient)
@@ -376,6 +376,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
     assert public == {
         "query_data_source",
         "iter_query",
+        "list_templates",
         "get_page",
         "get_block",
         "block_children",

@@ -283,6 +283,15 @@ class NotionClient:
             query["start_cursor"] = start_cursor
         return self._call("GET", "/comments?" + urlencode(query))
 
+    def list_templates(self, ds_id: str, start_cursor: str | None = None) -> dict:
+        """One page of the templates of a data source, up to 100: `templates`
+        ({id, name, is_default}), `has_more`, `next_cursor`."""
+        query: dict[str, Any] = {"page_size": 100}
+        if start_cursor is not None:
+            query["start_cursor"] = start_cursor
+        return self._call("GET", f"/data_sources/{quote(ds_id, safe='')}/templates?"
+                          + urlencode(query))
+
     def get_self(self) -> dict:
         """The user the token is: for an integration, its bot."""
         return self._call("GET", "/users/me")

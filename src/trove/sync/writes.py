@@ -31,7 +31,11 @@ none, the row is `failed` `not_landed` and the key goes to the new request.
 `append_body` (level `write`) is `body_write`'s: markdown appended to the body
 of a page Trove holds, against the `body_version` the caller read.
 `add_comment` (level `comment`, which `write` and `admin` include) is
-`comments`'; it has no revert.
+`comments`'; it has no revert. `apply_template` (level `write`) PATCHes a
+template of the page's collection onto it, which Notion applies after it
+answers; `apply_template_destructive` erases the body first, read at the
+`body_version` the caller gave and kept in `before_json`. Neither has a revert:
+Notion cannot bring an erased body back, nor take a template's content out.
 
 The profile is the daemon's to decide, from the profile file; the request only
 names it; the level each operation needs is the profile file's `OP_LEVEL`. A
@@ -147,6 +151,10 @@ KEYS: Mapping[str, frozenset[str]] = {
     ),
     "replace_body": frozenset(_COMMON_KEYS | {"page_id", "markdown", "expected_body_version"}),
     "add_comment": frozenset(_COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor"}),
+    "apply_template": frozenset(_COMMON_KEYS | {"page_id", "template"}),
+    "apply_template_destructive": frozenset(
+        _COMMON_KEYS | {"page_id", "template", "expected_body_version"}
+    ),
     **writes_admin.KEYS,
 }
 # Reads through the daemon (level read): no profile decides them, no row
@@ -154,6 +162,7 @@ KEYS: Mapping[str, frozenset[str]] = {
 READS: Mapping[str, frozenset[str]] = {
     "read_body": frozenset({"op", "profile", "caller", "page_id"}),
     "comments": frozenset({"op", "profile", "caller", "page_id", "anchor", "after"}),
+    "list_templates": frozenset({"op", "profile", "caller", "collection", "after"}),
 }
 OPS = (*KEYS, *READS)
 # The level of a profile each operation needs: the profile file's table, which
@@ -298,6 +307,8 @@ class WriteService:
         """A read of level read: no profile, no journal."""
         try:
             only(op, request, READS[op])
+            if op == "list_templates":
+                return self._list_templates(request.get("collection"), request.get("after"))
             page_id = request.get("page_id")
             # The id goes into the path of a request to Notion: nothing else may.
             if not isinstance(page_id, str) or not _is_id(page_id):
@@ -308,6 +319,31 @@ class WriteService:
             return body_read.read_body(self._conn, self._client, _hyphenated(page_id))
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)
+
+    def _list_templates(self, name: Any, after: Any) -> dict:
+        """One page of the templates of a collection, up to 100; `next` goes on."""
+        if not isinstance(name, str) or not name:
+            raise Refused("invalid_value", "collection must be the name of a collection")
+        if after is not None and (not isinstance(after, str) or not after):
+            raise Refused("invalid_value", "after must be the next a list_templates answer gave")
+        source = sources.named(self._conn, self._settings, name)
+        if source is None:
+            raise Refused("unknown_collection", f"collection {name!r} is not synced")
+        if sources.is_pages(source):
+            raise Refused("unsupported_type", sources.NO_SCHEMA)
+        try:
+            answer = self._client.list_templates(source.data_source_id, after)
+        except (NotionHTTPError, RateLimited, NotionUnavailable, NotionIncomplete,
+                Stopped) as exc:
+            raise _failure(exc) from None
+        listed = answer.get("templates")
+        if not isinstance(listed, list) or not all(isinstance(t, dict) for t in listed):
+            raise _Failed("notion_error", "the templates answer holds no list of templates")
+        templates = [{"id": t.get("id"), "name": t.get("name"),
+                      "is_default": t.get("is_default") is True} for t in listed]
+        cursor = answer.get("next_cursor") if answer.get("has_more") else None
+        return {"ok": True, "collection": name, "templates": templates,
+                **({"next": cursor} if isinstance(cursor, str) and cursor else {})}
 
     def _call(self, op: str, request: dict) -> dict:
         """One write, in its turn: the profile is read once the turn is taken."""
@@ -355,7 +391,9 @@ class WriteService:
                 raise Refused("invalid_value", "page_id must be a page id")
             page_id = _hyphenated(page_id)
             source, stored = self._stored(
-                page_id, gone_too=op not in ("update_page", "append_body", "replace_body", "add_comment"))
+                page_id, gone_too=op not in ("update_page", "append_body", "replace_body",
+                                             "add_comment", "apply_template",
+                                             "apply_template_destructive"))
             journal.note(collection=source.name)
             if sources.is_pages(source):
                 self._allow_page(profile, LEVEL[op], page_id)
@@ -372,6 +410,9 @@ class WriteService:
             if op == "add_comment":
                 return comments.add_comment(self._conn, self._client, journal, page_id,
                                             request)
+            if op in ("apply_template", "apply_template_destructive"):
+                return self._apply_template(journal, request, page_id, source,
+                                            erase=op == "apply_template_destructive")
             expected = request.get("expected_version")
             if expected is not None and (not isinstance(expected, str) or not expected):
                 raise Refused("invalid_value", "expected_version must be a version from query")
@@ -434,6 +475,52 @@ class WriteService:
             icon=_KEEP if icon is None else {"type": "emoji", "emoji": icon},
             dry_run=bool(request.get("dry_run")),
         )
+
+    # -- apply_template ---------------------------------------------------
+
+    def _apply_template(self, journal: _Journal, request: dict, page_id: str, source: Source,
+                        *, erase: bool) -> dict:
+        """A template of the page's collection applied to it by one PATCH: its content
+        after the body, or, with `erase`, in place of the body read at
+        `expected_body_version`. Notion applies it after it answers; nothing tells
+        when, and nothing undoes an erase: the body before is kept in `before_json`."""
+        if sources.is_pages(source):
+            raise Refused("invalid_value", "a template is one of a data source's: a page "
+                          "outside databases takes none")
+        template = _template(request.get("template"))
+        if template is None:
+            raise Refused("invalid_value", 'template is required: "default" or the id of a '
+                          "template page of the collection")
+        api: dict[str, Any] = {"template": template}
+        expected = request.get("expected_body_version")
+        if erase:
+            if not isinstance(expected, str) or not expected:
+                raise Refused("invalid_value", "expected_body_version is required: the "
+                              "body_version of read_body, of the body to erase")
+            api["erase_content"] = True
+        journal.open("pending")
+        if erase:
+            before = body_blocks.render(body_read.tree(self._conn, self._client, page_id))
+            journal.update(before_json=_dumps(before.markdown), version_before=before.version)
+            if before.version != expected:
+                raise _Failed("version_conflict", "the body has changed since it was read: "
+                              "read it again with read_body; nothing was erased")
+        notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": api}
+        if request.get("dry_run"):
+            write_id = journal.end("dry_run")
+            return {"ok": True, "dry_run": True, "write_id": write_id,
+                    "notion_request": notion_request}
+        try:
+            self._client.patch_page(page_id, api)
+        except WriteUncertain as exc:
+            # Never sent again: a second template is a second copy of its content.
+            raise _Unknown(f"the answer to the template was lost ({exc.reason})") from None
+        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
+            raise _failure(exc) from None
+        done = {**template, "erase_content": erase}
+        journal.end("done", after_json=_dumps({"template": done}))
+        return {"ok": True, "write_id": journal.id, "page_id": page_id,
+                "template": {**done, "body": "filled by Notion after this answer"}}
 
     def _stored(self, page_id: str, *, gone_too: bool = False) -> tuple[Source, sqlite3.Row]:
         """The page's collection and row as Trove holds them; unknown_collection when it
@@ -1057,6 +1144,13 @@ class WriteService:
                 "revert that one to do it again",
             )
         done = self._done_op(row)
+        if done == "apply_template_destructive":
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} erased the body of the page: Notion cannot bring it back "
+                "through its API — the row holds the body before as markdown "
+                "(`before`), to write again with append_body or by hand from page history",
+            )
         if row["target_kind"] != "page":
             return self._admin.revert(journal, profile, row, done,
                                       dry_run=bool(request.get("dry_run")))

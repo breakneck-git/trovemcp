@@ -62,7 +62,7 @@ WRITES = ToolAnnotations(
     readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True
 )
 
-# A read of Notion itself, through the daemon: list_views, read_body.
+# A read of Notion itself, through the daemon: list_views, read_body, list_templates.
 LIVE_READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
 # A change that loses data asks a person each time (delete_view too): the mark is
 # on the tool.
@@ -234,6 +234,10 @@ class Tools:
             arguments["after"] = after
         return self.access.send("comments", arguments)
 
+    def list_templates(self, collection: str, after: str | None = None) -> dict[str, Any]:
+        """The templates of a collection, read live by the daemon."""
+        return self.access.send("list_templates", {"collection": collection, "after": after})
+
     def update_page(self, **arguments: Any) -> dict[str, Any]:
         """A change to a page's properties, decided and done by the daemon."""
         return self.access.send("update_page", arguments)
@@ -249,6 +253,10 @@ class Tools:
     def replace_body(self, **arguments: Any) -> dict[str, Any]:
         """A page's body replaced with markdown, by the daemon."""
         return self.access.send("replace_body", arguments)
+
+    def apply_template(self, op: str, **arguments: Any) -> dict[str, Any]:
+        """A template applied to a page, by the daemon; `op` says whether it erases."""
+        return self.access.send(op, arguments)
 
     def add_comment(self, **arguments: Any) -> dict[str, Any]:
         """A comment added to a page, by the daemon."""
@@ -749,6 +757,21 @@ def build_server(tools: Tools) -> MCPServer:
         def comments(page_id: str, anchor: str | None = None, after: str | None = None) -> str:
             return _json(tools.comments(page_id, anchor, after))
 
+        @tool(
+            name="list_templates",
+            description=(
+                "The templates of one collection Trove syncs, read live from Notion by "
+                "the sync daemon (here only when trove.toml has a [write] table naming "
+                "its socket; no profile is needed): each 'id', 'name' and 'is_default'. "
+                "Up to 100 an answer; when there are more, 'next': call again with "
+                "after=<next>. An id or \"default\" goes as 'template' to create_page "
+                "and apply_template."
+            ),
+            annotations=LIVE_READ,
+        )
+        def list_templates(collection: str, after: str | None = None) -> str:
+            return _json(tools.list_templates(collection, after))
+
     if not tools.access.writes:
         return server
 
@@ -918,6 +941,50 @@ def build_server(tools: Tools) -> MCPServer:
             dry_run=dry_run,
         ))
 
+    _template_applied = (
+        "'template' is \"default\" (the collection's default template) or the id of a "
+        "template page of the collection (list_templates gives them). Notion applies it "
+        "after it answers, its content and its properties, within seconds to a minute; "
+        "nothing says when: read_body to see it. A lost answer is not sent again "
+        "(outcome_unknown: read the page). 'dry_run' checks everything and returns the "
+        "request it would send. A refusal starts with its code."
+    )
+
+    @tool(
+        name="apply_template",
+        description=(
+            "Apply a template to one page of a collection through the sync daemon, as "
+            "the profile allows (level write): the template's content goes after the "
+            "body the page has. " + _template_applied + " There is no revert: what the "
+            "template added is taken away by hand or with replace_body."
+        ),
+        annotations=WRITES,
+    )
+    def apply_template(page_id: str, template: str, dry_run: bool = False) -> str:
+        return _json(tools.apply_template(
+            "apply_template", page_id=page_id, template=template, dry_run=dry_run))
+
+    @tool(
+        name="apply_template_destructive",
+        description=(
+            "Erase the body of one page of a collection and apply a template in its "
+            "place, through the sync daemon (level write). A person confirms each call. "
+            "There is no revert: Notion cannot bring an erased body back through its API; "
+            "the journal keeps the body as it was as markdown ('before' in writes), "
+            "without what markdown does not carry. 'expected_body_version' is the "
+            "body_version read_body gave: a body changed since is not erased "
+            "(version_conflict). " + _template_applied
+        ),
+        annotations=WRITES,
+        meta=CONFIRM,
+    )
+    def apply_template_destructive(
+        page_id: str, template: str, expected_body_version: str, dry_run: bool = False
+    ) -> str:
+        return _json(tools.apply_template(
+            "apply_template_destructive", page_id=page_id, template=template,
+            expected_body_version=expected_body_version, dry_run=dry_run))
+
     @tool(
         name="add_comment",
         description=(
@@ -1003,7 +1070,8 @@ def build_server(tools: Tools) -> MCPServer:
             "A change of a schema gets back its names, configurations, title and "
             "icon (not an added property or option); a database its fields, a trash "
             "of it is restored; a made view is deleted, an updated one gets back its "
-            "fields; a destructive schema change and a deleted view have none. "
+            "fields; a destructive schema change, a deleted view and an applied "
+            "template have none. "
             "The profile needs the level of what "
             "the revert does (write for an update, delete for the trash, a create "
             "included, admin for a schema, a database or a view). A write "

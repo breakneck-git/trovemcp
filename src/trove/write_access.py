@@ -13,7 +13,7 @@ for a client that names none — pick the profile whose `roots` they lie under
 `@`, and the session's directory. No profile is read only: no write tool is offered, and a
 write called by name is refused here, before the socket.
 
-A read of Notion live — `read_body`, level read —
+A read of Notion live — `read_body`, `comments`, `list_templates`, level read —
 goes through the same socket, profile or not: the daemon holds the token. It
 needs only `[write]` in trove.toml, which names the socket.
 """
@@ -54,7 +54,7 @@ LEVEL_TOOLS: Mapping[str, tuple[str, ...]] = {
 }
 WRITE_TOOLS = frozenset(name for names in LEVEL_TOOLS.values() for name in names)
 # What the daemon reads for any client of a server with a socket.
-READS = frozenset({"read_body", "comments"})
+READS = frozenset({"read_body", "comments", "list_templates"})
 
 # How long a write may take the daemon: a PATCH waits its turn behind the
 # throttle and the retries of a 429.

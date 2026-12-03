@@ -47,9 +47,9 @@ from trove.write_values import Refused
 
 # With [write] in trove.toml: read_body reads Notion through the daemon.
 READ_TOOLS = {"describe", "query", "aggregate", "briefing", "project_dossier", "status",
-              "writes", "read_body", "comments"}
+              "writes", "read_body", "comments", "list_templates"}
 WRITE_TOOLS = {"update_page", "create_page", "append_body", "replace_body", "add_comment",
-               "revert"}
+               "apply_template", "apply_template_destructive", "revert"}
 CALLER = "nightly-job"
 
 
@@ -595,6 +595,127 @@ def test_create_page_takes_a_template_and_says_notion_fills_the_body_later(
     assert post["template"] == {"type": "default"}
 
 
+# -- templates ------------------------------------------------------------------
+
+TEMPLATE = "00000000-0000-4000-8000-0000000000e1"
+
+
+def _paragraph(block_id: str, text: str) -> dict:
+    return {
+        "object": "block", "id": block_id, "type": "paragraph", "has_children": False,
+        "paragraph": {"color": "default", "rich_text": [{
+            "type": "text", "text": {"content": text, "link": None}, "href": None,
+            "plain_text": text, "annotations": {
+                "bold": False, "italic": False, "strikethrough": False, "underline": False,
+                "code": False, "color": "default"}}]},
+    }
+
+
+def test_list_templates_without_a_profile_goes_a_hundred_at_a_time(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.put_templates(MAIN.data_source_id, [
+        {"id": f"00000000-0000-4000-8000-0000000{i:05d}", "name": f"Template {i}",
+         "is_default": i == 0} for i in range(101)])
+
+    async def body(s: Session) -> tuple[dict, dict, str]:
+        first = _payload(await s.call("list_templates", collection="example_db"))
+        rest = _payload(await s.call("list_templates", collection="example_db",
+                                     after=first["next"]))
+        unknown = _refusal(await s.call("list_templates", collection="no_such_db"))
+        return first, rest, unknown
+
+    first, rest, unknown = _session(_config(daemon), body)
+
+    assert len(first["templates"]) == 100 and first["next"], first
+    assert first["templates"][0] == {"id": "00000000-0000-4000-8000-000000000000",
+                                     "name": "Template 0", "is_default": True}
+    assert [t["name"] for t in rest["templates"]] == ["Template 100"]
+    assert "next" not in rest
+    assert unknown.startswith("unknown_collection: ")
+    assert daemon.writes() == []
+
+
+def test_apply_template_adds_to_the_body_and_has_no_confirmation(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    async def body(s: Session) -> tuple[dict, dict]:
+        tools = await s.tools()
+        return tools, _payload(await s.call("apply_template", page_id=P1, template="default"))
+
+    tools, done = _session(_config(daemon), body, TROVE_PROFILE="editor", TROVE_CALLER=CALLER)
+
+    assert not (tools["apply_template"].meta or {}).get(CONFIRM)
+    assert set(tools["apply_template"].input_schema["required"]) == {"page_id", "template"}
+    assert done["ok"] is True and done["template"]["type"] == "default", done
+    assert fake.patches() == [(f"/v1/pages/{P1}", {"template": {"type": "default"}})]
+    (row,) = daemon.writes()
+    assert (row["op"], row["state"], row["caller"]) == ("apply_template", "done", CALLER)
+
+
+def test_apply_template_destructive_erases_the_body_read_and_has_no_revert(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.put_children(P1, [_paragraph("00000000-0000-4000-8000-000000000611", "old text")])
+
+    async def body(s: Session) -> tuple[dict, dict, str]:
+        tools = await s.tools()
+        read = _payload(await s.call("read_body", page_id=P1))
+        done = _payload(await s.call(
+            "apply_template_destructive", page_id=P1, template=TEMPLATE.replace("-", ""),
+            expected_body_version=read["body_version"]))
+        refused = _refusal(await s.call("revert", write_id=done["write_id"]))
+        return tools, done, refused
+
+    fake.put_loose_page({"id": TEMPLATE, "last_edited_time": "2026-11-01T00:00:00.000Z",
+                         "properties": {}})
+    tools, done, refused = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    tool = tools["apply_template_destructive"]
+    assert (tool.meta or {}).get(CONFIRM) is True
+    assert "no revert" in (tool.description or "")
+    assert done["ok"] is True, done
+    assert fake.patches() == [(f"/v1/pages/{P1}", {
+        "template": {"type": "template_id", "template_id": TEMPLATE}, "erase_content": True})]
+    assert fake.block_ids(P1) == []
+    row = daemon.writes()[0]
+    assert row["op"] == "apply_template_destructive" and row["state"] == "done"
+    # What was erased is kept in the journal: nothing else holds it.
+    assert json.loads(row["before_json"]) == "old text\n"
+    assert refused.startswith("invalid_value: ") and "erased" in refused, refused
+
+
+def test_apply_template_destructive_on_a_body_changed_since_erases_nothing(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    async def body(s: Session) -> str:
+        return _refusal(await s.call(
+            "apply_template_destructive", page_id=P1, template="default",
+            expected_body_version="0" * 64))
+
+    refused = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert refused.startswith("version_conflict: "), refused
+    assert fake.patches() == []
+
+
+def test_apply_template_outside_the_profile_is_forbidden(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    async def body(s: Session) -> tuple[str, str]:
+        plain = _refusal(await s.call("apply_template", page_id=P1, template="default"))
+        erase = _refusal(await s.call(
+            "apply_template_destructive", page_id=P1, template="default",
+            expected_body_version="0" * 64))
+        return plain, erase
+
+    plain, erase = _session(_config(daemon), body, TROVE_PROFILE="bystander")
+
+    assert plain.startswith("forbidden: ") and erase.startswith("forbidden: ")
+    assert fake.patches() == []
+    assert [r["state"] for r in daemon.writes()] == ["refused", "refused"]
+
+
 # -- admin ----------------------------------------------------------------------
 
 ADMIN_TOOLS = {
@@ -626,7 +747,7 @@ def test_admin_is_offered_its_tools_and_those_of_write_and_delete(daemon: Daemon
     assert destructive.annotations is not None and destructive.annotations.destructive_hint
     # And the delete of a view, which nothing brings back.
     assert sorted(n for n, t in tools.items() if (t.meta or {}).get(CONFIRM)) == [
-        "delete_view", "update_schema_destructive"]
+        "apply_template_destructive", "delete_view", "update_schema_destructive"]
     assert set(tools["update_schema"].input_schema["required"]) == {
         "collection", "changes", "expected_schema_hash"}
     assert "no revert" in (destructive.description or "")
@@ -693,8 +814,8 @@ def test_without_a_write_table_read_body_is_not_offered(daemon: Daemon) -> None:
     async def body(s: Session) -> dict[str, types.Tool]:
         return await s.tools()
 
-    assert set(_session(_config(daemon, write=False), body)) == READ_TOOLS - {"read_body",
-                                                                              "comments"}
+    assert set(_session(_config(daemon, write=False), body)) == READ_TOOLS - {
+        "read_body", "comments", "list_templates"}
 
 
 def test_read_body_says_it_reads_notion_through_the_daemon(daemon: Daemon) -> None:

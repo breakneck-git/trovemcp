@@ -112,6 +112,8 @@ class FakeNotion:
         self.partial_database_answer = False
         self._views: dict[str, dict] = {}
         self._made_props = 0
+        # The templates of each data source, as GET .../templates lists them.
+        self._templates: dict[str, list[dict]] = {}
         self._pages: dict[str, dict] = {}
         # Blocks that are not pages, by id: only their parent is kept.
         self._blocks: dict[str, dict] = {}
@@ -293,6 +295,10 @@ class FakeNotion:
         """Add a block that is not a page (a column, a toggle…) under `parent`."""
         self._blocks[block_id] = {"object": "block", "id": block_id, "type": "toggle",
                                   "parent": parent, "in_trash": False, "has_children": True}
+
+    def put_templates(self, ds_id: str, templates: list[dict]) -> None:
+        """The templates of a data source: each {id, name, is_default}, in order."""
+        self._templates[ds_id] = list(templates)
 
     def put_children(self, parent_id: str, blocks: list[dict]) -> None:
         """The blocks under a page or a block, in order, as `GET /v1/blocks/{id}/children`
@@ -535,6 +541,13 @@ class FakeNotion:
         if method == "POST" and parts == ["databases"]:
             with self._lock:
                 return 200, self._create_database(body)
+        if method == "GET" and len(parts) == 3 and parts[0] == "data_sources" \
+                and parts[2] == "templates":
+            if parts[1] not in self._sources:
+                raise _Rejected(404, "object_not_found", "no such data source")
+            listed = _listed(self._templates.get(parts[1], []), parse_qs(query))
+            return 200, {"templates": listed["results"], "has_more": listed["has_more"],
+                         "next_cursor": listed["next_cursor"]}
         if method == "GET" and len(parts) == 2 and parts[0] == "data_sources":
             if parts[1] not in self._sources:
                 raise _Rejected(404, "object_not_found", "no such data source")
@@ -627,6 +640,14 @@ class FakeNotion:
                 moved.append((prop["id"], before, [x["id"] for x in prop["relation"]]))
         if "icon" in body:
             page["icon"] = body["icon"]
+        if "template" in body:
+            # Notion merges the template in after it answers: the body is as it was.
+            self._check_template(body["template"], [])
+        if "erase_content" in body:
+            if not isinstance(body["erase_content"], bool):
+                raise _invalid("body.erase_content should be a boolean")
+            if body["erase_content"]:
+                self._children[page_id] = []
         if "in_trash" in body:
             page["in_trash"] = body["in_trash"]
         self._edits += 1
