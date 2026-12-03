@@ -1366,8 +1366,8 @@ def _kept_options(kind: str, old: list[dict], asked: Any) -> list[dict]:
 def _grouped(groups: Any, options: list[dict]) -> list[dict]:
     """The groups of a status as Notion reads them, by `option_ids`: an option
     a write placed (`group`, a group's name, case aside) moves there, a new one
-    without a group goes to the first, one left out leaves its group. An option
-    holds no `group` of its own."""
+    without a group goes to "To-do" if there is such a group, else to the first,
+    one left out leaves its group. An option holds no `group` of its own."""
     held = [dict(g, option_ids=list(g["option_ids"])) for g in groups or []] or [
         {"id": f"grp-{n}", "name": n, "color": "default", "option_ids": []}
         for n in ("To-do", "In progress", "Complete")
@@ -1380,8 +1380,9 @@ def _grouped(groups: Any, options: list[dict]) -> list[dict]:
         where = next((g for g in held if option["id"] in g["option_ids"]), None)
         if asked is None and where is not None:
             continue
-        target = held[0] if asked is None else next(
-            (g for g in held if g["name"].lower() == str(asked).strip().lower()), None)
+        wanted = "to-do" if asked is None else str(asked).strip().lower()
+        target = next((g for g in held if g["name"].lower() == wanted),
+                      held[0] if asked is None else None)
         if target is None:
             raise _invalid(f"status: no group {asked!r}")
         if where is not None:

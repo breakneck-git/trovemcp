@@ -885,13 +885,20 @@ def _plan_update_options(plan: _Plan, name: str, prop: dict, options: Any) -> No
         if found["id"] in asked:
             raise Refused("invalid_value", f"option {found['name']!r} of {name} is given twice")
         asked[found["id"]] = {k: v for k, v in option.items() if k in changed}
-    plan.props()[prop["id"]] = {kind: {"options": [
-        {"id": o["id"], **asked.get(o["id"], {})} for o in held
-    ]}}
+    _write_options(plan, prop["id"], kind, held, asked)
     plan.changes[-1]["options"] = list(asked)
+
+
+def _write_options(plan: _Plan, pid: str, kind: str, held: list[dict],
+                   changes: Mapping[str, Mapping[str, Any]]) -> None:
+    """The complete list of the options `held`, those of `changes` (by id) with
+    what it gives, and the check that each of them reads so."""
+    plan.props()[pid] = {kind: {"options": [
+        {"id": o["id"], **changes.get(o["id"], {})} for o in held
+    ]}}
     plan.checks.append(lambda s: all(
-        _same_option(a, _shown_option((_by_id(s, prop["id"]) or {}).get(kind) or {}, i))
-        for i, a in asked.items()
+        _same_option(a, _shown_option((_by_id(s, pid) or {}).get(kind) or {}, i))
+        for i, a in changes.items()
     ))
 
 
@@ -1033,13 +1040,7 @@ def _plan_options_back(plan: _Plan, pid: str, old: dict, now: dict, ids: list[st
         if shown is None or not any(o.get("id") == option_id for o in held):
             raise Refused("invalid_value", f"option {option_id} is not held now: nothing to put back")
         back[option_id] = shown
-    plan.props()[pid] = {kind: {"options": [
-        {"id": o["id"], **back.get(o["id"], {})} for o in held
-    ]}}
-    plan.checks.append(lambda s: all(
-        _same_option(a, _shown_option((_by_id(s, pid) or {}).get(kind) or {}, i))
-        for i, a in back.items()
-    ))
+    _write_options(plan, pid, kind, held, back)
 
 
 def _database_body(request: dict) -> dict[str, Any]:

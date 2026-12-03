@@ -8,6 +8,7 @@ and a place property. Every id, name and value is invented.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -41,7 +42,7 @@ STATUS = {
 def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
     fake.add_source(DS_MAIN, {"title": [], "properties": {
         **main_schema(),
-        "Stage": _p("estg", "Stage", "status", STATUS),
+        "Stage": _p("estg", "Stage", "status", deepcopy(STATUS)),
         "Spot": _p("espt", "Spot", "place"),
     }})
     d = Daemon(short_dir, fake)

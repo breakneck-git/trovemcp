@@ -82,6 +82,69 @@ def test_a_revert_of_update_options_puts_colour_description_and_group_back(
     assert group_of(held, "st-a") == "To-do"
 
 
+def lose_the_answer(notion: FakeNotion, *, applied: bool) -> None:
+    """The answer to the next PATCH of the data source is lost; whether the
+    write behind it was carried out."""
+    notion.fail(f"/v1/data_sources/{DS_MAIN}$", 502, times=1, method="PATCH", applied=applied)
+
+
+@pytest.mark.parametrize("asked", [
+    {"color": "red"}, {"description": "Not begun"}, {"group": "later"},
+])
+@pytest.mark.parametrize("applied", [True, False])
+def test_a_lost_answer_of_update_options_is_ok_only_where_the_change_landed(
+    daemon: Daemon, fake: FakeNotion, asked: dict, applied: bool  # noqa: F811
+) -> None:
+    lose_the_answer(fake, applied=applied)
+
+    answer = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage",
+                                       "options": [{"id": "st-a", **asked}]})
+
+    assert answer["ok"] is applied, answer
+    if not applied:
+        assert "did not land" in answer["error"], answer
+    assert daemon.writes()[-1]["state"] == ("done" if applied else "failed")
+    assert len(patches(fake)) == 1
+
+
+@pytest.mark.parametrize("applied", [True, False])
+def test_a_lost_answer_of_a_revert_of_update_options_is_ok_only_where_it_landed(
+    daemon: Daemon, fake: FakeNotion, applied: bool  # noqa: F811
+) -> None:
+    first = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage", "options": [
+        {"id": "st-a", "color": "red", "group": "Later"}]})
+    assert first["ok"] is True, first
+    lose_the_answer(fake, applied=applied)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["ok"] is applied, answer
+    if not applied:
+        assert "did not land" in answer["error"], answer
+    assert daemon.writes()[-1]["state"] == ("done" if applied else "failed")
+    assert len(patches(fake)) == 2
+
+
+@pytest.mark.parametrize(("names", "lands_in"), [
+    (("Later", "To-do"), "To-do"),
+    (("Later", "Parked"), "Later"),
+])
+def test_a_new_status_option_without_a_group_goes_to_to_do_else_to_the_first(
+    daemon: Daemon, fake: FakeNotion, names: tuple[str, str], lands_in: str  # noqa: F811
+) -> None:
+    first, second = names
+    stage(fake)["groups"] = [
+        {"id": "g1", "name": first, "color": "blue", "option_ids": []},
+        {"id": "g2", "name": second, "color": "gray", "option_ids": ["st-a"]},
+    ]
+
+    answer = call(daemon, fake, SAFE, {"op": "add_options", "property": "Stage",
+                                       "options": [{"name": "Shut"}]})
+
+    assert answer["ok"] is True, answer
+    assert group_of(stage(fake), stage(fake)["options"][1]["id"]) == lands_in
+
+
 def test_remove_options_is_destructive_and_has_no_revert(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
