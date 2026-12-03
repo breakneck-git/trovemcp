@@ -76,7 +76,7 @@ def outside_pass(
             )
             counters.pages_gone = write.mark_gone(conn, source, gone, now)
     except BaseException as exc:
-        finish(passes._describe(exc))
+        finish(passes.describe(exc))
         raise
     finish(None)
     return counters

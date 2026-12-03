@@ -13,8 +13,12 @@ a 429. The passes swallow some 429s, so the runner asks the client whether one
 came, rather than waiting for an exception.
 
 A collection that fails does not stop the tick: its pass has already recorded
-the error. A database failure does: it is everyone's, and the process exits for
-its supervisor to restart.
+the error. That holds for an error that is no TroveError too (an answer of a
+shape we do not expect, a bug of ours): it is recorded the same way and logged
+as an error with its traceback, and the next collection goes on. A database
+failure does stop it, and so does running out of memory: they are everyone's,
+and the process exits for its supervisor to restart. An interrupt is no
+Exception and is not caught.
 
 A full pass that went to the end is followed by the writeback of the dates of
 closed pages (`writeback.py`), then by the Trove export of a host
@@ -238,10 +242,18 @@ class Runner:
                 else:
                     self._incremental_pass(source, started, at, in_backoff)
             except TroveError as exc:
-                # The pass has recorded it in sync_state and sync_runs. A
-                # sqlite3.Error is no TroveError: it goes out and ends the process.
+                # The pass has recorded it in sync_state and sync_runs.
                 self._failed(source.name, kind, exc)
                 failures.append((source.name, str(exc)))
+            except (sqlite3.Error, MemoryError):
+                # Everyone's, not the collection's: it ends the process.
+                raise
+            except Exception as exc:
+                # A bug of ours or an answer of a shape we do not expect: the pass
+                # has recorded it as it does any error, `_failed` logs it with its
+                # traceback; the other collections go on.
+                self._failed(source.name, kind, exc)
+                failures.append((source.name, passes.describe(exc)))
             else:
                 self._passed(source.name)
         self._ticks += 1
@@ -287,18 +299,23 @@ class Runner:
         if self._exporter is not None:
             self._exporter.close()
 
-    def _failed(self, source: str, kind: Kind, exc: TroveError) -> None:
+    def _failed(self, source: str, kind: Kind, exc: Exception) -> None:
         """Warn of a failed pass once per error: a source Notion keeps refusing fails
         every tick the same way, and a line a tick is thousands a day. The repeats are
         counted and said with the next line of that source (a changed error, or its
-        recovery); the attempts themselves stay in `sync_runs`."""
-        error = str(exc)
+        recovery); the attempts themselves stay in `sync_runs`. An error that is no
+        TroveError is a bug or an answer we do not expect: logged as an error, with
+        its traceback."""
+        error = passes.describe(exc)
         last = self._failing.get(source)
         if last is not None and last[0] == error:
             self._failing[source] = (error, last[1] + 1, last[2] + 1)
             return
         repeated = f" (the previous one repeated {last[1]} more times)" if last and last[1] else ""
-        log.warning("%s: %s pass failed: %s%s", source, kind, error, repeated)
+        if isinstance(exc, TroveError):
+            log.warning("%s: %s pass failed: %s%s", source, kind, error, repeated)
+        else:
+            log.error("%s: %s pass failed: %s%s", source, kind, error, repeated, exc_info=exc)
         self._failing[source] = (error, 0, (last[2] if last else 0) + 1)
 
     def _passed(self, source: str) -> None:

@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 
 from trove import db, sources
+from trove.errors import TroveError
 from trove.flatten import strip_volatile
 from trove.notion import (
     NotionClient,
@@ -245,7 +246,7 @@ def full_pass(
     except BaseException as exc:
         # BaseException too: an interrupted pass must not be left looking clean,
         # since the attempt row was reset to "no error" when the pass began.
-        _finish(conn, client, source, now, counters, before, _describe(exc))
+        _finish(conn, client, source, now, counters, before, describe(exc))
         raise
     else:
         error, attempt_failed = None, True
@@ -255,15 +256,20 @@ def full_pass(
         # An end that committed stands, though the process was interrupted
         # right after it; one rolled back makes the pass a failure.
         if not _full_ended(conn, source, now):
-            _finish(conn, client, source, now, counters, before, _describe(exc))
+            _finish(conn, client, source, now, counters, before, describe(exc))
         raise
     write.prune_runs(conn, _before(now, timedelta(days=settings.sync.runs_keep_days)))
     return counters
 
 
-def _describe(exc: BaseException) -> str:
-    """An exception as the attempt and the journal record it."""
-    return str(exc) or type(exc).__name__
+def describe(exc: BaseException) -> str:
+    """An exception as the attempt and the journal record it. Ours say what went
+    wrong in their text; any other is named by its type too: a KeyError's text
+    alone is the missing key."""
+    text = str(exc)
+    if isinstance(exc, TroveError):
+        return text or type(exc).__name__
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
 class NoBaseline(Exception):
@@ -339,7 +345,7 @@ def incremental_pass(
         # error of this pass.
         _other_side(conn, client, settings, started_at, reverse, counters, read=True)
     except BaseException as exc:
-        _finish_incremental(conn, client, source, started_at, counters, before, _describe(exc))
+        _finish_incremental(conn, client, source, started_at, counters, before, describe(exc))
         raise
     try:
         _finish_incremental(conn, client, source, started_at, counters, before, None)
@@ -348,7 +354,7 @@ def incremental_pass(
         # right after it; one rolled back makes the pass a failure.
         if not _incremental_ended(conn, source, started_at):
             _finish_incremental(
-                conn, client, source, started_at, counters, before, _describe(exc)
+                conn, client, source, started_at, counters, before, describe(exc)
             )
         raise
     return counters

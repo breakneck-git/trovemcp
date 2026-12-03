@@ -239,7 +239,7 @@ def test_success_mark_only_after_whole_collection(fake, conn) -> None:
 
 @pytest.mark.parametrize(
     ("exc", "error"),
-    [(sqlite3.OperationalError("disk I/O error"), "disk I/O error"),
+    [(sqlite3.OperationalError("disk I/O error"), "OperationalError: disk I/O error"),
      (KeyboardInterrupt(), "KeyboardInterrupt")],
     ids=["db_error", "interrupt"],
 )

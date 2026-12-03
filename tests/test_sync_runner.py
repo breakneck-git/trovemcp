@@ -499,6 +499,38 @@ def test_one_collection_failure_does_not_stop_tick(conn, fake) -> None:
         r.tick()
 
 
+# A page with no id: an answer of a shape the sync does not expect.
+_ODD_LISTING = b'{"object": "list", "results": [{"object": "page"}], "has_more": false}'
+
+
+def test_an_unexpected_error_in_one_collection_is_recorded_and_the_tick_goes_on(
+    conn, fake, caplog
+) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    assert r.tick() == "full"
+
+    clock.advance(15)
+    fake.fail(rf"/data_sources/{DS_A}/query$", 200, times=1, raw=_ODD_LISTING)
+    with caplog.at_level(logging.ERROR, logger="trove.sync"):
+        assert r.tick() == "incremental"
+
+    loans = state(conn, "loans")
+    assert loans["attempt_error"], loans
+    notes = state(conn, "notices")
+    assert notes["attempt_error"] is None and notes["success_at"] == stamp(clock.now)
+    failed = [run for run in runs(conn, "incremental") if run["collection"] == "loans"]
+    assert failed and failed[-1]["ok"] == 0 and failed[-1]["error"] == loans["attempt_error"]
+    # Not swallowed: the traceback is in the log, under the collection's name.
+    logged = [rec for rec in caplog.records if "loans" in rec.getMessage()]
+    assert logged and logged[-1].exc_info is not None, [rec.getMessage() for rec in logged]
+
+    clock.advance(15)
+    assert r.tick() == "incremental"
+    assert state(conn, "loans")["attempt_error"] is None
+
+
 def test_one_collection_failure_does_not_stop_full_tick(conn, fake) -> None:
     clock = FakeClock()
     r = make_runner(conn, fake, clock)

@@ -609,7 +609,7 @@ def test_pass_interrupted_right_after_a_begin_records_the_interrupt(fake, conn) 
 
 @pytest.mark.parametrize(
     ("exc", "error"),
-    [(sqlite3.OperationalError("disk I/O error"), "disk I/O error"),
+    [(sqlite3.OperationalError("disk I/O error"), "OperationalError: disk I/O error"),
      (KeyboardInterrupt(), "KeyboardInterrupt")],
     ids=["db_error", "interrupt"],
 )
