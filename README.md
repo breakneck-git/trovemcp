@@ -328,10 +328,13 @@ and the profile a session writes by, in one of two ways:
   `file:` URI, but only up to protocol 2025-11-25: from 2026-07-28 on the MCP
   SDK refuses the whole call over it (`-32602`) before trove sees the roots.
   Directories under two
-  profiles, none under any, or roots that do not come (within 5 seconds
-  before 2026-07-28) leave that call with no profile: it is refused
-  `forbidden`, with the reason. One directory belongs to one profile. The
-  tool list offers the most the profiles with `roots` allow; with none of
+  profiles or none under any leave that call with no profile: it is refused
+  `forbidden`, with the reason. So are roots that do not come, up to protocol
+  2025-11-25 (an error, or no answer within 5 seconds), and the server logs
+  it. From 2026-07-28 on the server cannot see that and so says nothing: the
+  round fails inside the client, which gets its own error; nothing is written,
+  and trove neither refuses nor logs the call. One directory belongs to one
+  profile. The tool list offers the most the profiles with `roots` allow; with none of
   them, and no `TROVE_PROFILE`, it offers no write tool. `TROVE_PROFILE`,
   when set, wins over `roots`. `status` says whether the profile is the
   launcher's or chosen per call; the journal (`writes`) says which a call

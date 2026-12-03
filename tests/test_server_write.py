@@ -1335,6 +1335,26 @@ def test_roots_refused_by_the_client_are_forbidden_a_write_and_logged(
     assert "2025-11-25" in line, logged
 
 
+def test_on_2026_07_28_roots_the_client_cannot_give_fail_in_the_client_unseen_by_the_server(
+    daemon: Daemon,
+) -> None:
+    """The round of input_required fails before the call comes back, so the
+    server has nothing to refuse or log."""
+    _rooted(daemon, editor="proj")
+    roots = Roots()
+    roots.uris = None
+
+    async def body(s: Session) -> MCPError:
+        with pytest.raises(MCPError) as raised:
+            await _done(daemon, s)
+        return raised.value
+
+    error = _session(_config(daemon), body, roots=roots, protocol=MODERN)
+
+    assert (error.code, error.message) == (types.INTERNAL_ERROR, "no roots here")
+    assert roots.asked == 1 and daemon.writes() == []
+
+
 def test_a_profile_file_broken_after_the_start_lets_no_root_decide(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
