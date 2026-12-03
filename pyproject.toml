@@ -8,6 +8,7 @@ license = { text = "MIT" }
 dependencies = [
     "markdown-it-py>=4",
     "mcp>=2.0.0",
+    "mcp-types>=2.0.0",
 ]
 
 [project.scripts]

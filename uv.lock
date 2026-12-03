@@ -814,6 +814,7 @@ source = { editable = "." }
 dependencies = [
     { name = "markdown-it-py" },
     { name = "mcp" },
+    { name = "mcp-types" },
 ]
 
 [package.dev-dependencies]
@@ -825,6 +826,7 @@ dev = [
 requires-dist = [
     { name = "markdown-it-py", specifier = ">=4" },
     { name = "mcp", specifier = ">=2.0.0" },
+    { name = "mcp-types", specifier = ">=2.0.0" },
 ]
 
 [package.metadata.requires-dev]

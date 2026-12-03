@@ -131,7 +131,7 @@ def _session(
         )
         if protocol is not None:
             async with Client(
-                params, mode=protocol, message_handler=on_message,
+                stdio_client(params), mode=protocol, message_handler=on_message,
                 list_roots_callback=roots.answer if roots else None,
             ) as client:
                 assert client.protocol_version == protocol
