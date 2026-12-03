@@ -101,7 +101,8 @@ def choose(
     the file cannot be used, or names one directory in two profiles. Each root
     takes the profile
     with the longest of its roots the root lies in, each taken as the
-    file system knows it (`profiles.Directory`); a root under none is left out. Roots under two profiles, or none
+    file system knows it (`profiles.Directory`) and measured on the root's own
+    path; a root under none is left out. Roots under two profiles, or none
     under any, give no profile: the session only reads."""
     first = roots[0] if roots else None
     if env_profile is not None:
@@ -120,7 +121,8 @@ def choose(
     matched: list[tuple[str, str]] = []
     for root in roots:
         here = Directory.of(root)
-        under = [(prefix.depth, name) for prefix, name in prefixes if prefix.holds(here)]
+        under = [(depth, name) for prefix, name in prefixes
+                 if (depth := prefix.holds(here)) is not None]
         if not under:
             continue
         longest = max(length for length, _ in under)

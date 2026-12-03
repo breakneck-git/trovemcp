@@ -155,6 +155,23 @@ def test_the_longest_root_wins(tmp_path: Path) -> None:
     assert choose(profiles, [str(alpha)], None).profile == "alpha"
 
 
+FIRMLINK = Path("/System/Volumes/Data")
+
+
+def test_the_longest_root_is_measured_on_the_session_not_on_the_file(tmp_path: Path) -> None:
+    # macOS shows the data volume at / and, the same directories, under a
+    # firmlink realpath leaves as written: a longer spelling of a shorter root.
+    alpha, inner, deep = _dirs(tmp_path, "alpha", "alpha/inner", "alpha/inner/deep")
+    via_firmlink = Path(f"{FIRMLINK}{alpha}")
+    if not via_firmlink.is_dir() or via_firmlink.stat().st_ino != alpha.stat().st_ino:
+        pytest.skip("no firmlink to the data volume here")
+
+    profiles = _profiles(_two(via_firmlink, inner))
+
+    assert choose(profiles, [str(deep)], None).profile == "beta"
+    assert choose(profiles, [str(alpha)], None).profile == "alpha"
+
+
 def test_a_sibling_whose_name_starts_alike_is_not_below(tmp_path: Path) -> None:
     alpha, beta, clone = _dirs(tmp_path, "alpha", "beta", "alpha-w1")
 

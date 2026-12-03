@@ -166,14 +166,16 @@ class Directory:
         path = Path(os.path.realpath(os.path.expanduser(spelling)))
         return cls(path, _key(path))
 
-    def holds(self, other: Directory) -> bool:
-        """Whether `other` is this directory or lies in it."""
-        return any(_key(above) == self.key or above == self.path
-                   for above in (other.path, *other.path.parents))
-
-    @property
-    def depth(self) -> int:
-        return len(self.path.parts)
+    def holds(self, other: Directory) -> int | None:
+        """How deep in `other`'s path this directory is, counted in `other`'s
+        own parts — the length of its ancestor that is this directory; None when
+        `other` is neither this directory nor lies in it. Counted on `other`, not
+        on this spelling: one directory has paths of different lengths (a macOS
+        firmlink), and the session's path is the one ruler every root shares."""
+        for above in (other.path, *other.path.parents):
+            if _key(above) == self.key or above == self.path:
+                return len(above.parts)
+        return None
 
 
 def _key(path: Path) -> tuple[int, int] | Path:
