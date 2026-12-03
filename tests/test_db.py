@@ -11,14 +11,16 @@ import multiprocessing
 import os
 import re
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
-from trove import db
+from trove import db, sources
 from trove.errors import DatabaseNotFound, TroveError
+from trove.settings import Host, Settings, SyncSettings
 
 NOW = "2026-10-17T07:30:00.000Z"
 SOURCE = "00000000-0000-4000-8000-0000000000d1"
@@ -744,3 +746,67 @@ def test_an_in_memory_database_leaves_no_file(tmp_path: Path, monkeypatch: pytes
         db.open_writer(Path(":memory:"))
 
     assert list(tmp_path.iterdir()) == []
+
+
+def _settings(path: Path) -> Settings:
+    host = Host(name="example-host", role="replica", db_path=path,
+                incremental_interval_s=30, integration="test-sync")
+    return Settings(sync=SyncSettings(), host=host, sources=())
+
+
+def test_threads_sharing_the_writer_each_read_the_collections_whole(db_path: Path) -> None:
+    """The daemon's sync loop and its write calls read the collections over one
+    connection, with the same statement, at once."""
+    writer = db.open_writer(db_path)
+    with db.transaction(writer):
+        for n in range(12):
+            writer.execute(
+                "INSERT INTO data_sources(id, collection) VALUES (?, ?)",
+                (f"{SOURCE[:-2]}{n:02d}", f"example_db_{n:02d}"),
+            )
+    settings = _settings(db_path)
+    whole = sources.names(writer, settings)
+    wrong: list[str] = []
+
+    def read() -> None:
+        for _ in range(1500):
+            try:
+                got = sources.names(writer, settings)
+            except Exception as exc:  # whatever breaks is the failure to report
+                wrong.append(repr(exc))
+                return
+            if got != whole:
+                wrong.append(f"{len(got)} names of {len(whole)}")
+                return
+
+    threads = [threading.Thread(target=read) for _ in range(4)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        writer.close()
+
+    assert wrong == []
+
+
+@pytest.mark.parametrize("through_cursor", [False, True])
+def test_the_rows_of_a_statement_are_those_of_the_moment_it_ran(
+    db_path: Path, through_cursor: bool
+) -> None:
+    """Rows read later come from no statement still open on the shared connection:
+    nothing another thread does in between is seen in them, or disturbs them."""
+    writer = db.open_writer(db_path)
+    try:
+        with db.transaction(writer):
+            for n in range(3):
+                writer.execute("INSERT INTO data_sources(id, collection) VALUES (?, ?)",
+                               (f"{SOURCE[:-1]}{n}", f"example_db_{n}"))
+        sql = "SELECT title FROM data_sources WHERE collection LIKE 'example_db%' ORDER BY rowid"
+        held = writer.cursor().execute(sql) if through_cursor else writer.execute(sql)
+        writer.execute("UPDATE data_sources SET title = 'after'")
+
+        assert [row["title"] for row in held] == [None] * 3
+    finally:
+        writer.close()

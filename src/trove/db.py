@@ -1,9 +1,9 @@
 """The sync database: SQLite in WAL mode, one writer, read-only readers.
 
 Only the sync daemon writes here, by one connection that its sync loop and its
-write socket share: every statement and every transaction on
+write socket share: every statement, run to its last row, and every transaction on
 it holds the connection's lock, so a statement of one thread never lands inside
-another's open transaction. The MCP server opens the file read-only. SQLite on
+another's open transaction nor stays open beside another's. The MCP server opens the file read-only. SQLite on
 the sync host (the daemon's uv-managed Python) is 3.49.1, so nothing
 newer than 3.49 may be used, and JSON is stored as TEXT.
 """
@@ -20,7 +20,9 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
+from typing import Any
 
 from trove.errors import DatabaseNotFound
 
@@ -194,28 +196,72 @@ def stamp(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
+class _WriterCursor(sqlite3.Cursor):
+    """A cursor of the writer: a statement runs to its last row under the
+    connection's lock, and the rows are handed out from what it returned.
+
+    A statement left open to be fetched later is not one thread's own: the
+    connection keeps it by its SQL, and another thread running the same text
+    resets it under the reader, which then gets NULL columns, rows twice or none.
+    """
+
+    _rows: Iterator[Any] = iter(())
+
+    def execute(self, *args, **kwargs):  # type: ignore[no-untyped-def,override]
+        with self.connection.lock:  # type: ignore[attr-defined]
+            self._rows = iter(())
+            super().execute(*args, **kwargs)
+            rows: list[Any] = []
+            while (row := super().fetchone()) is not None:
+                rows.append(row)
+            self._rows = iter(rows)
+        return self
+
+    def executemany(self, *args, **kwargs):  # type: ignore[no-untyped-def,override]
+        with self.connection.lock:  # type: ignore[attr-defined]
+            self._rows = iter(())
+            return super().executemany(*args, **kwargs)
+
+    def executescript(self, *args, **kwargs):  # type: ignore[no-untyped-def,override]
+        with self.connection.lock:  # type: ignore[attr-defined]
+            self._rows = iter(())
+            return super().executescript(*args, **kwargs)
+
+    def fetchone(self) -> Any:
+        return next(self._rows, None)
+
+    def fetchmany(self, size: int | None = None) -> list[Any]:
+        return list(islice(self._rows, self.arraysize if size is None else size))
+
+    def fetchall(self) -> list[Any]:
+        return list(self._rows)
+
+    def __iter__(self) -> Iterator[Any]:
+        return self._rows
+
+
 class WriterConnection(sqlite3.Connection):
     """The writer's connection, shared by the daemon's threads.
 
     `lock` is reentrant: a transaction holds it from BEGIN to COMMIT (`locked`),
-    and each statement takes it again, so one thread's statement waits for
-    another thread's transaction to end instead of joining it."""
+    and each statement takes it again (`_WriterCursor`), so one thread's statement
+    waits for another thread's transaction to end instead of joining it."""
 
     def __init__(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
         super().__init__(*args, **kwargs)
         self.lock = threading.RLock()
 
+    def cursor(self, factory=_WriterCursor):  # type: ignore[no-untyped-def,override]
+        return super().cursor(factory)
+
     def execute(self, *args, **kwargs) -> sqlite3.Cursor:  # type: ignore[no-untyped-def,override]
-        with self.lock:
-            return super().execute(*args, **kwargs)
+        return self.cursor().execute(*args, **kwargs)
 
     def executemany(self, *args, **kwargs) -> sqlite3.Cursor:  # type: ignore[no-untyped-def,override]
-        with self.lock:
-            return super().executemany(*args, **kwargs)
+        return self.cursor().executemany(*args, **kwargs)
 
     def executescript(self, *args, **kwargs) -> sqlite3.Cursor:  # type: ignore[no-untyped-def,override]
-        with self.lock:
-            return super().executescript(*args, **kwargs)
+        return self.cursor().executescript(*args, **kwargs)
 
 
 @contextmanager
