@@ -85,20 +85,22 @@ def outside_pass(
 def _sweep_due(conn: sqlite3.Connection, source: Source, now: str) -> bool:
     """A day after the last sweep, passed or failed: one cut short leaves
     `full_success_at` and shows in `full_error`, and is not tried on every tick
-    (a cut search costs a whole listing each time)."""
+    (a cut search costs a whole listing each time).
+
+    The last sweep is the last written to the journal (its `full_success_at`
+    once the journal has dropped it), not the one stamped latest. Stamped after
+    `now`, it ran while the clock was ahead: when is not known, and a sweep is
+    due; that one is the last after it, and the day counts from it."""
     row = conn.execute(
-        "SELECT max(at) FROM ("
-        " SELECT full_success_at AS at FROM sync_state WHERE collection = ?"
-        " UNION ALL"
-        " SELECT max(started_at) FROM sync_runs WHERE collection = ? AND kind = 'full')",
-        (source.name, source.name),
+        "SELECT started_at FROM sync_runs WHERE collection = ? AND kind = 'full'"
+        " ORDER BY id DESC LIMIT 1",
+        (source.name,),
+    ).fetchone() or conn.execute(
+        "SELECT full_success_at FROM sync_state WHERE collection = ?", (source.name,)
     ).fetchone()
     if row is None or row[0] is None:
         return True
-    swept = datetime.fromisoformat(row[0])
-    elapsed = (datetime.fromisoformat(now) - swept).total_seconds()
-    # A sweep after `now` was stamped while the clock was ahead: when it ran is
-    # not known, and it is due.
+    elapsed = (datetime.fromisoformat(now) - datetime.fromisoformat(row[0])).total_seconds()
     return elapsed >= SWEEP_S or elapsed < 0
 
 

@@ -480,6 +480,16 @@ def test_baseline_ok_rules(conn, fake, monkeypatch) -> None:
 # -- the stamp of a pass ---------------------------------------------------
 
 
+def _full_runs_since(conn: sqlite3.Connection, collection: str, moment: datetime) -> int:
+    """Full passes (a sweep, for the pages) of `collection` begun from `moment` on,
+    up to now: those stamped ahead of the clock are not counted."""
+    return conn.execute(
+        "SELECT count(*) FROM sync_runs WHERE collection = ? AND kind = 'full'"
+        " AND started_at >= ? AND started_at < ?",
+        (collection, stamp(moment), stamp(moment + timedelta(hours=1))),
+    ).fetchone()[0]
+
+
 def _attempts(conn: sqlite3.Connection) -> dict[str, str]:
     return {r[0]: r[1] for r in conn.execute("SELECT collection, attempt_at FROM sync_state")}
 
@@ -548,9 +558,12 @@ def test_after_the_clock_was_ahead_an_edit_of_now_is_read_by_the_next_pass(
     # incremental pass goes from that, and the age is read against the clock again.
     clock.advance(15)
     assert again.tick() == "full"  # the first full one after a start
-    clock.advance(15)
-    assert again.tick() == "incremental"
+    for _ in range(4):
+        clock.advance(15)
+        assert again.tick() == "incremental"
     assert state(conn, "loans")["success_at"] == stamp(clock.now)
+    # Read whole once for the marks ahead, once as the first full tick after a start.
+    assert _full_runs_since(conn, "loans", T0 + timedelta(seconds=60)) == 2
     assert state(conn, "loans")["attempt_error"] is None
 
 
@@ -601,8 +614,35 @@ def test_after_the_clock_went_back_past_the_last_full_pass_the_next_is_full(
     clock.advance(2 * 3600)
     assert r.tick() == "full"
 
-    clock.now = T0 + timedelta(seconds=60)
+    back = T0 + timedelta(seconds=60)
+    clock.now = back
     assert r.tick() == "full"
+    kinds = []
+    for _ in range(4):
+        clock.advance(15)
+        kinds.append(r.tick())
+    assert kinds == ["incremental"] * 4
+    assert _full_runs_since(conn, "loans", back) == 1
+
+
+def test_after_the_clock_was_hours_ahead_the_pages_are_read_with_no_sweep_a_tick(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    r.tick()
+    clock.now = T0 + timedelta(hours=3)
+    r.tick()
+    back = T0 + timedelta(seconds=30)
+    clock.now = back
+    for _ in range(6):
+        clock.advance(15)
+        r.tick()
+        # The pages are read every tick, from a mark at or before now.
+        assert state(conn, db.PAGES)["attempt_at"] == stamp(clock.now)
+
+    assert _full_runs_since(conn, db.PAGES, back) <= 1
 
 
 def test_after_the_clock_was_ahead_the_pages_are_swept_again(conn, fake) -> None:
@@ -616,11 +656,16 @@ def test_after_the_clock_was_ahead_the_pages_are_swept_again(conn, fake) -> None
     r.tick()
     assert state(conn, db.PAGES)["full_success_at"] > stamp(T0 + timedelta(days=2))
 
-    clock.now = T0 + timedelta(seconds=60)
+    back = T0 + timedelta(seconds=60)
+    clock.now = back
     r.tick()
 
     pages = state(conn, db.PAGES)
     assert pages["attempt_kind"] == "full" and pages["attempt_at"] <= stamp(clock.now)
+    for _ in range(4):
+        clock.advance(15)
+        r.tick()
+    assert _full_runs_since(conn, db.PAGES, back) == 1  # one sweep, then a day's rhythm
 
 
 def test_an_end_that_did_not_commit_is_not_taken_for_the_last_pass_s(
