@@ -1249,8 +1249,9 @@ def test_sigterm_with_export_leaves_rollback_mode(tmp_path: Path, fake) -> None:
         assert file.read(19)[18] == 1
 
 
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGINT], ids=["sigterm", "ctrl_c"])
 def test_sigterm_during_a_long_retry_after_stops_within_the_supervisor_s_grace(
-    tmp_path: Path, fake
+    tmp_path: Path, fake, sent
 ) -> None:
     # launchd kills a job 20 s after SIGTERM (ExitTimeOut): a stop must not
     # wait out the pause Notion asked for, nor the rest of the pass.
@@ -1265,7 +1266,7 @@ def test_sigterm_during_a_long_retry_after_stops_within_the_supervisor_s_grace(
             assert time.monotonic() < deadline, "the pass never listed"
             time.sleep(0.05)
         time.sleep(0.3)  # into the 30 s pause
-        proc.send_signal(signal.SIGTERM)
+        proc.send_signal(sent)
         began = time.monotonic()
         try:
             _out, err = proc.communicate(timeout=10)
@@ -1288,11 +1289,14 @@ def test_sigterm_during_a_long_retry_after_stops_within_the_supervisor_s_grace(
     check = sqlite3.connect(tmp_path / "t.db")
     try:
         assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert check.execute(
+            "SELECT value FROM sync_meta WHERE key = 'process_stopped_at'"
+        ).fetchone()[0]
         kind, error = check.execute(
             "SELECT attempt_kind, attempt_error FROM sync_state WHERE collection = 'loans'"
         ).fetchone()
         assert kind == "full"
-        assert error
+        assert error == STOPPED
         assert check.execute(
             "SELECT ok FROM sync_runs WHERE kind = 'full' AND collection = 'loans'"
         ).fetchone()[0] == 0
