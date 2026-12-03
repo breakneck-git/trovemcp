@@ -7,18 +7,24 @@ children attached under its own key `children`, and answers three things:
   headings 1–4, bulleted, numbered and to-do items (GFM `- [ ]`), quotes,
   fenced code with its language, the rule; bold, italic, struck, code spans and
   links inside text. An empty paragraph is `<empty-block/>`. A block out
-  of the subset is a placeholder `<!-- notion:<type> <id> -->`, and so is a
-  block of the subset holding children markdown cannot hold (a paragraph, a
-  heading) or a toggle heading;
-- `lossless` — false when the markdown does not carry all the body: a
-  placeholder, a colour, underline, a mention or an equation, a caption of code,
-  marks inside code, a heading of more than one line, an emphasis delimiter
-  that does not flank where it stands (`a**(b)**`). `replace_body` refuses
-  such a body: its markdown cannot put it back;
+  of the subset, a block of the subset holding children markdown cannot hold
+  (a paragraph, a heading) and a toggle heading are rendered to be read, not
+  written back: a toggle or a heading as its line and then its children, a
+  table as a GFM table, a callout as a quote led by its emoji, columns as their
+  content one after another, an image, a file, a PDF, a video, an audio, a
+  bookmark or an embed as a link with its caption. A block with nothing to
+  read that way is a placeholder `<!-- notion:<type> <id> -->`;
+- `lossless` — false when the markdown does not carry all the body: a block
+  rendered only to be read, a placeholder, a colour, underline, a mention or
+  an equation, a caption of code, marks inside code, a heading of more than
+  one line, an emphasis delimiter that does not flank where it stands
+  (`a**(b)**`). `replace_body` refuses such a body: its markdown cannot put it
+  back;
 - `version` — `body_version`: sha256 of the normalized tree. It holds the type,
   the text by runs of the same marks and link, colour and underline too,
   a to-do's tick, code's language and its text whole, every space kept, the
-  nesting; a placeholder by its block's id.
+  nesting; a block rendered only to be read, or a placeholder, by its id and
+  its children.
   It holds no time and no other id.
 
 The normalized text is the text markdown can carry: split into lines, spaces
@@ -45,6 +51,8 @@ LIST_ITEMS = ("bulleted_list_item", "numbered_list_item", "to_do")
 SUBSET = frozenset({"paragraph", *HEADINGS, *LIST_ITEMS, "quote", "code", "divider"})
 NESTING = frozenset({*LIST_ITEMS, "quote"})
 EMPTY_PARAGRAPH = "<empty-block/>"
+# Blocks out of the subset read as a link to their file or page.
+_MEDIA = frozenset({"image", "file", "pdf", "video", "audio", "bookmark", "embed"})
 # Code without a language (Notion's "plain text") is a fence with no info string.
 PLAIN_CODE = "plain text"
 
@@ -227,9 +235,10 @@ class _Out:
     def blocks(self, blocks: Sequence[Mapping[str, Any]]) -> list[str]:
         lines: list[str] = []
         for block in blocks:
-            if lines:
+            part = self.block(block)
+            if lines and part:
                 lines.append("")
-            lines += self.block(block)
+            lines += part
         return lines
 
     def block(self, block: Mapping[str, Any]) -> list[str]:
@@ -237,7 +246,8 @@ class _Out:
         payload = block.get(kind) or {}
         if not carried(block):
             self.lossless = False
-            return [f"<!-- notion:{kind} {block.get('id')} -->"]
+            read = self.to_read(block)
+            return [f"<!-- notion:{kind} {block.get('id')} -->"] if read is None else read
         if (payload.get("color") or "default") != "default":
             self.lossless = False
         if kind == "divider":
@@ -279,6 +289,57 @@ class _Out:
             out += [indent + line if line else "" for line in children]
         return out
 
+    def to_read(self, block: Mapping[str, Any]) -> list[str] | None:
+        """A block markdown cannot write back, rendered to be read; None when
+        it has nothing to read that way."""
+        kind = block.get("type", "")
+        payload = block.get(kind) or {}
+        under = block.get("children") or []
+        if kind in SUBSET:
+            # A toggle heading, or a block holding children markdown cannot.
+            own: dict[str, Any] = {**block, "children": [], "has_children": False}
+            if kind in HEADINGS:
+                own[kind] = {**payload, "is_toggleable": False}
+            return _then(self.block(own), self.blocks(under))
+        if kind == "toggle":
+            return _then(self.block({"type": "paragraph", "paragraph": payload}),
+                         self.blocks(under))
+        if kind in ("column_list", "column"):
+            return self.blocks(under)
+        if kind == "callout":
+            text = [self.line(line) for line in _lines(payload.get("rich_text") or [])]
+            icon = payload.get("icon") or {}
+            if icon.get("type") == "emoji" and icon.get("emoji"):
+                text[0] = f"{icon['emoji']} {text[0]}".rstrip()
+            return ["> " + line if line else ">" for line in _then(text, self.blocks(under))]
+        if kind == "table":
+            return self.table(payload, under)
+        if kind in _MEDIA:
+            return self.media(kind, payload)
+        return None
+
+    def table(self, payload: Mapping[str, Any],
+              rows: Sequence[Mapping[str, Any]]) -> list[str] | None:
+        cells = [[self.cell(c) for c in (r.get("table_row") or {}).get("cells") or []]
+                 for r in rows if r.get("type") == "table_row"]
+        width = max([payload.get("table_width") or 0, *(len(r) for r in cells)])
+        if not width:
+            return None
+        cells = [r + [""] * (width - len(r)) for r in cells]
+        header = cells.pop(0) if cells and payload.get("has_column_header") else [""] * width
+        return ["| " + " | ".join(r) + " |" for r in (header, ["---"] * width, *cells)]
+
+    def cell(self, rich: Sequence[Mapping[str, Any]]) -> str:
+        return "<br>".join(self.line(line) for line in _lines(rich))
+
+    def media(self, kind: str, payload: Mapping[str, Any]) -> list[str] | None:
+        url = payload.get("url") or (payload.get(payload.get("type") or "") or {}).get("url")
+        if not url:
+            return None
+        caption = " ".join(self.line(line) for line in _lines(payload.get("caption") or []))
+        label = caption.strip() or _escaped(payload.get("name") or kind, start=False, end=False)
+        return [f"{'!' if kind == 'image' else ''}[{label}]({_url(url)})"]
+
     def code(self, payload: Mapping[str, Any]) -> list[str]:
         runs = _runs(payload.get("rich_text") or [])
         if any(r.key() != _Run("").key() for r in runs) or payload.get("caption"):
@@ -317,6 +378,11 @@ class _Out:
         if not _flanking(out):
             self.lossless = False
         return "".join(p if isinstance(p, str) else p[0] for p in out)
+
+
+def _then(head: list[str], children: list[str]) -> list[str]:
+    """A block's own lines, then its children after a blank line."""
+    return head + ([""] + children if children else [])
 
 
 def _flanking(pieces: Sequence[str | tuple[str, bool]]) -> bool:

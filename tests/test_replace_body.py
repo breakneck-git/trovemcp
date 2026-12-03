@@ -95,6 +95,21 @@ def test_a_body_markdown_does_not_carry_all_of_is_refused(
     assert fake.appends() == [] and fake.deletes() == []
 
 
+@pytest.mark.parametrize("kind", ["toggle", "callout"])
+def test_a_body_read_body_renders_only_for_reading_is_refused(
+    daemon: Daemon, fake: FakeNotion, kind: str  # noqa: F811
+) -> None:
+    _put(fake, P1, [block(kind, "shown", children=[block("paragraph", "inside")])])
+    read = _read(daemon)
+    assert "shown" in read["markdown"] and "inside" in read["markdown"]
+    assert read["lossless"] is False
+
+    answer = _replace(daemon, read["markdown"])
+
+    assert answer["code"] == "invalid_value" and "append_body" in answer["error"], answer
+    assert fake.appends() == [] and fake.deletes() == []
+
+
 def test_a_body_changed_since_it_was_read_is_a_version_conflict(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:

@@ -129,28 +129,111 @@ def test_a_code_span_holding_backticks_takes_a_longer_fence() -> None:
 # -- what the markdown cannot carry --------------------------------------------
 
 
-def test_a_block_out_of_the_subset_is_a_placeholder_and_not_lossless() -> None:
-    image = other("image", {"type": "external", "external": {"url": "https://example.com/i.png"}})
+def test_a_block_with_nothing_to_read_is_a_placeholder_and_not_lossless() -> None:
     page = other("child_page", {"title": "Sub"})
-    body = render([block("paragraph", "a"), image, page])
+    equation = other("equation", {"expression": "e=mc^2"})
+    body = render([block("paragraph", "a"), page, equation])
     assert body.markdown == (
-        f"a\n\n<!-- notion:image {image['id']} -->\n\n<!-- notion:child_page {page['id']} -->\n"
+        f"a\n\n<!-- notion:child_page {page['id']} -->\n\n"
+        f"<!-- notion:equation {equation['id']} -->\n"
     )
     assert body.lossless is False
 
 
-def test_a_toggle_heading_is_out_of_the_subset() -> None:
-    heading = block("heading_2", "T", is_toggleable=True)
+def test_a_toggle_heading_is_its_heading_and_its_children_but_not_lossless() -> None:
+    heading = block("heading_2", "T", is_toggleable=True,
+                    children=[block("paragraph", "inside")])
     body = render([heading])
-    assert body.markdown == f"<!-- notion:heading_2 {heading['id']} -->\n"
+    assert body.markdown == "## T\n\ninside\n"
     assert body.lossless is False
 
 
-def test_a_paragraph_with_children_is_out_of_the_subset() -> None:
+def test_a_paragraph_with_children_is_the_paragraph_and_its_children_but_not_lossless() -> None:
     para = block("paragraph", "p", children=[block("paragraph", "under")])
     body = render([para])
-    assert body.markdown == f"<!-- notion:paragraph {para['id']} -->\n"
+    assert body.markdown == "p\n\nunder\n"
     assert body.lossless is False
+
+
+def test_a_toggle_is_its_line_and_its_children_but_not_lossless() -> None:
+    toggle = block("toggle", "Details", children=[block("bulleted_list_item", "hidden")])
+    body = render([toggle])
+    assert body.markdown == "Details\n\n- hidden\n"
+    assert body.lossless is False
+
+
+def _row(*cells: str) -> dict[str, Any]:
+    return other("table_row", {"cells": [[text(c)] for c in cells]})
+
+
+def test_a_table_is_a_gfm_table_but_not_lossless() -> None:
+    table = other("table", {"table_width": 2, "has_column_header": True,
+                            "has_row_header": False})
+    table["children"] = [_row("Name", "Status"), _row("a|b", "Done"), _row("c", "")]
+    body = render([table])
+    assert body.markdown == (
+        "| Name | Status |\n| --- | --- |\n| a\\|b | Done |\n| c |  |\n"
+    )
+    assert body.lossless is False
+
+
+def test_a_table_without_a_header_row_has_an_empty_one() -> None:
+    table = other("table", {"table_width": 2, "has_column_header": False})
+    table["children"] = [_row("x", "y")]
+    assert md(table) == "|  |  |\n| --- | --- |\n| x | y |\n"
+
+
+def test_a_callout_is_a_quote_with_its_icon_and_children_but_not_lossless() -> None:
+    callout = block("callout", "Note this", icon={"type": "emoji", "emoji": "\N{ELECTRIC LIGHT BULB}"},
+                    children=[block("paragraph", "more")])
+    body = render([callout])
+    assert body.markdown == "> \N{ELECTRIC LIGHT BULB} Note this\n>\n> more\n"
+    assert body.lossless is False
+
+
+def test_columns_are_their_content_one_after_another_but_not_lossless() -> None:
+    left = other("column", {})
+    left["children"] = [block("paragraph", "left")]
+    right = other("column", {})
+    right["children"] = [block("heading_3", "right", is_toggleable=False)]
+    columns = other("column_list", {})
+    columns["children"] = [left, right]
+    body = render([columns])
+    assert body.markdown == "left\n\n### right\n"
+    assert body.lossless is False
+
+
+def test_an_image_and_a_file_are_links_with_their_caption_but_not_lossless() -> None:
+    image = other("image", {"type": "external", "external": {"url": "https://example.com/i.png"},
+                            "caption": [text("A chart")]})
+    pdf = other("pdf", {"type": "file", "file": {"url": "https://files.example.com/d.pdf"},
+                        "caption": [], "name": "d.pdf"})
+    video = other("video", {"type": "external", "external": {"url": "https://example.com/v"},
+                            "caption": []})
+    body = render([image, pdf, video])
+    assert body.markdown == (
+        "![A chart](https://example.com/i.png)\n\n[d.pdf](https://files.example.com/d.pdf)\n\n"
+        "[video](https://example.com/v)\n"
+    )
+    assert body.lossless is False
+
+
+def test_a_block_rendered_for_reading_inside_a_list_item_is_indented() -> None:
+    toggle = block("toggle", "t", children=[block("paragraph", "deep")])
+    item = block("bulleted_list_item", "item", children=[toggle])
+    body = render([item])
+    assert body.markdown == "- item\n\n  t\n\n  deep\n"
+    assert body.lossless is False
+
+
+def test_the_version_is_the_same_as_when_these_blocks_were_placeholders() -> None:
+    # The version holds a block markdown cannot write back by its id and its
+    # children, not by what is rendered for reading.
+    image = other("image", {"type": "external", "external": {"url": "https://example.com/1"},
+                            "caption": []})
+    moved = {**image, "image": {"type": "external", "external": {"url": "https://example.com/2"},
+                                "caption": []}}
+    assert render([image]).version == render([moved]).version
 
 
 def test_colour_underline_and_mentions_show_their_text_but_are_not_lossless() -> None:
