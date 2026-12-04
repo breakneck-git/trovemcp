@@ -325,3 +325,25 @@ def test_a_page_outside_databases_has_its_body_kept_too(conn, fake) -> None:
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
 
     assert stored(conn, 501)["markdown"] == "outside\n"
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_read_that_gets_no_answer_ends_the_round_and_leaves_the_queue_as_it_was(
+    conn, fake, status: int
+) -> None:
+    for n in (1, 2):
+        fake.put_page(DS_A, loan(n))
+        put_body(fake, page_id(n), [block("paragraph", f"text {n}")])
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
+    runner = runner_for(conn, fake, clock, settings_for())
+    before = queued(conn)
+    fake.fail(r"/v1/blocks/.*/children", status, times=1000, retry_after="0")
+    mark = len(fake.requests)
+
+    run_once(runner, clock)
+
+    assert queued(conn) == before
+    assert stored(conn, 1) is None and stored(conn, 2) is None
+    # The round ended at the first body: the second was not asked for.
+    assert {p.split("/")[3] for p in body_gets(fake, mark)} == {page_id(1)}

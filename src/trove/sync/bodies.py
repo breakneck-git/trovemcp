@@ -13,7 +13,8 @@ A read writes its row of `bodies` and takes the page off the queue in one
 transaction. A body past `read_body`'s limits is a row with no text and
 `too_large`. A read that fails writes no part of the body: the old one stays,
 the queue keeps the page with its error and a time before which it is not
-tried again; a Notion that cannot be reached ends the round.
+tried again. A read that gets no answer at all (network, 429, a stop) ends the
+round and leaves the queue as it was.
 """
 
 from __future__ import annotations
@@ -115,12 +116,12 @@ class Worker:
                 too_large = json.dumps({"blocks": reader.blocks, "gets": reader.gets})
                 self._store(page_id, queued_at, (None, None, None), edited_at, now, too_large)
         except Failed as exc:
-            if exc.code == "sync_down":
-                return reader.gets, False  # asked to stop: no try of this body
+            if exc.status is None:
+                # No answer came at all (network, 429, a stop): the body is not
+                # to blame, and the next one would meet the same. The round ends
+                # and the queue stays as it was.
+                return reader.gets, False
             self._failed(page_id, queued_at, attempts, exc.message)
-            # No status: no answer came at all (network, 429, a stop), and the
-            # next body would meet the same.
-            return reader.gets, exc.status is not None
         except (sqlite3.Error, MemoryError):
             raise  # everyone's, not this body's: it ends the process
         except Exception as exc:
