@@ -2,7 +2,9 @@
 
 Its one writer is the sync: a page written with a new `last_edited_time` is
 queued in the transaction that writes it (`edited`); the pages a start finds
-with no body are queued `first`; `sync/bodies.py` takes them off once read.
+with no body are queued `first`; `sync/bodies.py` takes them off once read. A page gone, out
+of the window or of a collection that keeps no bodies takes its body and its
+queuing with it (`forget`, `forget_unkept`).
 """
 
 from __future__ import annotations
@@ -38,3 +40,21 @@ def first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) ->
         (now, *ids),
     )
     return cursor.rowcount
+
+
+def forget(conn: sqlite3.Connection, page_ids: Iterable[str]) -> None:
+    """Drop the pages' bodies and queuings, inside the caller's transaction that
+    marks them gone or deletes them; a page back is queued `edited` anew."""
+    for page_id in page_ids:
+        conn.execute("DELETE FROM bodies WHERE page_id = ?", (page_id,))
+        conn.execute("DELETE FROM body_queue WHERE page_id = ?", (page_id,))
+
+
+def forget_unkept(conn: sqlite3.Connection, data_source_ids: Iterable[str]) -> None:
+    """Drop every body and queuing but those of the live pages of these data
+    sources, the ones whose bodies are kept; inside the caller's transaction."""
+    ids = list(data_source_ids)
+    live = ("SELECT id FROM pages WHERE gone_at IS NULL "
+            f"AND data_source_id IN ({', '.join('?' * len(ids))})")
+    for table in ("bodies", "body_queue"):
+        conn.execute(f"DELETE FROM {table} WHERE page_id NOT IN ({live})", ids)

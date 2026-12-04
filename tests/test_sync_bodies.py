@@ -604,3 +604,78 @@ def test_a_body_longer_than_the_pause_lets_each_tick_through_and_is_read_whole(
     assert len(body_gets(fake)) == 40 + 40  # the sync's read once, and the live one
     gaps = [(b - a).total_seconds() for a, b in zip(ticks, ticks[1:], strict=False)]
     assert len(ticks) >= 3 and max(gaps) <= 15 + 1  # late by one request at most
+
+
+# -- a body goes with its page ---------------------------------------------------------
+
+
+def kept(conn, fake, clock: FakeClock, *pages: int, settings: Settings | None = None) -> None:
+    """The pages in the fake and in the database, each with its body read."""
+    for n in pages:
+        fake.put_page(DS_A, loan(n))
+        put_body(fake, page_id(n), [block("paragraph", f"text {n}")])
+    run_once(runner_for(conn, fake, clock, settings or settings_for()), clock)
+    assert all(stored(conn, n) is not None for n in pages)
+
+
+def test_a_page_gone_takes_its_body_and_its_queuing_with_it(conn, fake) -> None:
+    clock = FakeClock()
+    kept(conn, fake, clock, 1, 2)
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(1), stamp(clock.now))
+
+    write.mark_gone(conn, LOANS, [page_id(1)], stamp(clock.now))
+
+    assert stored(conn, 1) is None and page_id(1) not in queued(conn)
+    assert stored(conn, 2) is not None
+
+
+def test_a_page_that_left_the_window_takes_its_body_and_its_queuing_with_it(conn, fake) -> None:
+    clock = FakeClock()
+    kept(conn, fake, clock, 1, 2)
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(1), stamp(clock.now))
+
+    write.prune_ids(conn, LOANS, [page_id(1)])
+
+    assert stored(conn, 1) is None and page_id(1) not in queued(conn)
+    assert stored(conn, 2) is not None
+
+
+def test_a_collection_turned_to_bodies_false_has_its_bodies_dropped_at_the_start(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    for n in (9, 10):
+        fake.put_page(DS_B, loan(n))
+    kept(conn, fake, clock, 1, settings=settings_for(LOANS, NOTICES))
+    assert stored(conn, 9) is not None and stored(conn, 10) is not None
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(1), stamp(clock.now))
+    # Gone under a sync that kept the bodies of gone pages (schema 7 before this).
+    conn.execute("UPDATE pages SET gone_at = ? WHERE id = ?", (stamp(clock.now), page_id(10)))
+
+    runner_for(conn, fake, clock, settings_for(replace(LOANS, bodies=False), NOTICES))
+
+    assert stored(conn, 1) is None and stored(conn, 10) is None and queued(conn) == {}
+    assert stored(conn, 9) is not None
+
+
+def test_a_page_gone_while_its_body_is_read_gets_no_body(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", "text")])
+    worker = worker_for(conn, fake, clock)
+    real = Reader.page
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        # A full pass finds the page trashed while its body is being read.
+        write.mark_gone(conn, LOANS, [page_id(1)], stamp(clock.now))
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1) is None and queued(conn) == {}

@@ -68,10 +68,13 @@ class Worker:
         self._reading: _Reading | None = None
 
     def start(self) -> int:
-        """Queue `first` the pages of the collections that keep bodies and have
-        none yet; how many."""
+        """Drop the bodies of pages no longer kept (a collection turned to
+        `bodies = false`, or left out) and queue `first` the pages of the
+        collections that keep bodies and have none yet; how many."""
+        keeping = self._keeping()
         with db.transaction(self._conn):
-            return body_queue.first(self._conn, self._keeping(), db.stamp(self._clock()))
+            body_queue.forget_unkept(self._conn, keeping)
+            return body_queue.first(self._conn, keeping, db.stamp(self._clock()))
 
     def drain(self, seconds: float, stop: threading.Event) -> float:
         """Read queued bodies for at most `seconds`, spending at most
@@ -177,8 +180,13 @@ class Worker:
     def _store(self, page_id: str, queued_at: str, text: tuple, edited_at: str, now: str,
                too_large: str | None) -> None:
         """Write the body and take the page off the queue, unless it was queued
-        anew while it was read: then it is read again."""
+        anew while it was read: then it is read again. A page taken off the
+        queue meanwhile — gone, out of the window — gets no body."""
         with db.transaction(self._conn):
+            if self._conn.execute(
+                "SELECT 1 FROM body_queue WHERE page_id = ?", (page_id,)
+            ).fetchone() is None:
+                return
             self._conn.execute(
                 "INSERT OR REPLACE INTO bodies(page_id, markdown, body_version, lossless, "
                 "render_rev, page_edited_at, synced_at, too_large, error) "

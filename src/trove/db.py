@@ -165,8 +165,8 @@ ALTER TABLE writes ADD COLUMN reverts INTEGER REFERENCES writes(id);
 
 # Bodies of pages, kept by the sync (`sync/bodies.py`): the markdown `read_body`
 # would answer, and the queue of pages whose body is to be read. No key points at
-# `pages`: the sync is to delete the rows of a page pruned or gone itself (spec 4,
-# slice 3); until then they stay, and a gone page's body is not read.
+# `pages`: the sync deletes the rows of a page pruned or gone itself
+# (`sync/body_queue.py` `forget`).
 _V7 = """
 CREATE TABLE bodies(page_id TEXT PRIMARY KEY, markdown TEXT, body_version TEXT,
   lossless INTEGER, render_rev INTEGER NOT NULL, page_edited_at TEXT NOT NULL,

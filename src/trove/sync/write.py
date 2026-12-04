@@ -297,28 +297,33 @@ def mark_gone(
     *,
     fetched_at: str | None = None,
 ) -> int:
-    """Set `gone_at` on the collection's live pages among `ids`; how many were set.
+    """Set `gone_at` on the collection's live pages among `ids`, their bodies
+    dropped; how many were set.
 
     With `fetched_at` — when the answer that showed the page gone came — the row
     takes that time too, by the rule of `upsert_page`: an older
     answer, of a pass that read the page live before, cannot bring it back; a
     row made from a later answer stays as it is."""
     with transaction(conn):
-        count = 0
+        gone = []
         for page_id in ids:
             if fetched_at is None:
-                count += conn.execute(
+                set_ = conn.execute(
                     "UPDATE pages SET gone_at = ? "
                     "WHERE id = ? AND data_source_id = ? AND gone_at IS NULL",
                     (at, page_id, source.data_source_id),
                 ).rowcount
-                continue
-            count += conn.execute(
-                "UPDATE pages SET gone_at = ?, fetched_at = ? "
-                "WHERE id = ? AND data_source_id = ? AND gone_at IS NULL "
-                "AND (fetched_at IS NULL OR fetched_at <= ?)",
-                (at, fetched_at, page_id, source.data_source_id, fetched_at),
-            ).rowcount
+            else:
+                set_ = conn.execute(
+                    "UPDATE pages SET gone_at = ?, fetched_at = ? "
+                    "WHERE id = ? AND data_source_id = ? AND gone_at IS NULL "
+                    "AND (fetched_at IS NULL OR fetched_at <= ?)",
+                    (at, fetched_at, page_id, source.data_source_id, fetched_at),
+                ).rowcount
+            if set_:
+                gone.append(page_id)
+        body_queue.forget(conn, gone)
+        count = len(gone)
         if count:
             _touch_state(conn, source.data_source_id)
     return count
@@ -384,13 +389,14 @@ def prune_ids(conn: sqlite3.Connection, source: Source, ids: Collection[str]) ->
 
 
 def _delete(conn: sqlite3.Connection, source: Source, ids: Collection[str]) -> int:
-    """Delete the collection's rows among `ids`; inside a transaction."""
-    count = 0
-    for page_id in ids:
-        count += conn.execute(
-            "DELETE FROM pages WHERE id = ? AND data_source_id = ?",
-            (page_id, source.data_source_id),
-        ).rowcount
+    """Delete the collection's rows among `ids`, their bodies with them; inside
+    a transaction."""
+    deleted = [page_id for page_id in ids if conn.execute(
+        "DELETE FROM pages WHERE id = ? AND data_source_id = ?",
+        (page_id, source.data_source_id),
+    ).rowcount]
+    body_queue.forget(conn, deleted)
+    count = len(deleted)
     if count:
         _touch_state(conn, source.data_source_id)
     return count
