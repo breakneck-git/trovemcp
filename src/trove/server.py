@@ -43,7 +43,7 @@ from mcp_types.version import is_version_at_least
 
 from trove.aggregate import aggregate as aggregate_items
 from trove.aggregate import group_fields
-from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody
+from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody, NotKept
 from trove.config import Scenarios, find_config, load_scenarios
 from trove.db import PAGES
 from trove.describe import about
@@ -95,6 +95,12 @@ class Tools:
         self._catalog = catalog
         self._scenarios = scenarios
         self.access = access or Access()
+
+    @property
+    def offers_read_body(self) -> bool:
+        """Whether read_body is here: a daemon to read Notion live, or the
+        sync's copy of bodies to answer from."""
+        return self.access.reads_live or self._catalog.keeps_bodies
 
     def describe(self) -> dict[str, Any]:
         answer = self._catalog.answer()
@@ -307,8 +313,11 @@ class Tools:
     def read_body(self, page_id: str) -> dict[str, Any]:
         """The body of a page: the sync's copy while it is current and the sync
         has not fallen behind on the page's collection, else read live by the
-        daemon; with the daemon down, a copy behind is answered as stale."""
+        daemon; with the daemon down, a copy behind is answered as stale. With
+        no daemon at all (no [write]) only the copy answers, never Notion."""
         answer = self._catalog.answer()
+        if not self.access.reads_live:
+            return _copy_only(answer, page_id)
         kept = answer.body(page_id)
         if kept is not None and kept.current and not answer.freshness([kept.collection]).stale:
             if kept.markdown is None:
@@ -525,6 +534,28 @@ def _kept(kept: KeptBody) -> dict[str, Any]:
     """read_body's answer from the sync's copy of the body."""
     return {"ok": True, "markdown": kept.markdown, "body_version": kept.version,
             "lossless": kept.lossless, "source": "db", "body_synced_at": kept.synced_at}
+
+
+# Said by every answer of read_body with no daemon to read Notion live.
+_NO_WRITE = "with no [write] in trove.toml there is no live read of Notion"
+
+
+def _copy_only(answer: Answer, page_id: str) -> dict[str, Any]:
+    """read_body's answer with no daemon: the sync's copy, stale when it may
+    be behind Notion; refused when there is none or it is too large."""
+    try:
+        kept = answer.kept_body(page_id)
+    except NotKept as exc:
+        raise Refused("body_not_kept", f"{exc}; {_NO_WRITE}") from None
+    if kept.markdown is None:
+        raise Refused("body_too_large", _too_large(kept))
+    if kept.current and not answer.freshness([kept.collection]).stale:
+        return _wrap(answer, [kept.collection], _kept(kept))
+    return _wrap(answer, [kept.collection], {
+        **_kept(kept), "body_stale": True,
+        "warning": f"the body may be behind Notion: it was read at {kept.synced_at}, "
+                   f"and {_NO_WRITE}",
+    })
 
 
 def _too_large(kept: KeptBody) -> str:
@@ -951,19 +982,25 @@ def build_server(tools: Tools) -> MCPServer:
     ) -> str:
         return _json(tools.writes(since, page_id, caller, limit))
 
-    if tools.access.reads_live:
+    if tools.offers_read_body:
         @tool(
             name="read_body",
             description=(
-                "The body of one page as markdown — any page Notion lets the sync's "
-                "token read, a row of a collection or a page outside databases. "
-                "Where the sync keeps bodies ([bodies] in trove.toml), a copy that is "
-                "current comes from Trove's database with no request to Notion: "
-                "'source': 'db' and 'body_synced_at'. Otherwise the sync daemon reads "
-                "the blocks from Notion now ('source': 'live'), which is why the tool "
-                "is here only when trove.toml has a [write] table naming the daemon's "
-                "socket; no profile is needed. With the daemon down, a copy that may be "
-                "behind comes with 'body_stale': true and a 'warning'. "
+                "The body of one page as markdown. Where the sync keeps bodies "
+                "([bodies] in trove.toml), a copy that is current comes from Trove's "
+                "database with no request to Notion: 'source': 'db' and "
+                "'body_synced_at'. Where trove.toml has a [write] table naming the sync "
+                "daemon's socket (no profile is needed), any page Notion lets the "
+                "sync's token read — a row of a collection or a page outside "
+                "databases — is otherwise read from Notion now ('source': 'live'); "
+                "with the daemon down, a copy that may be behind comes with "
+                "'body_stale': true and a 'warning'. With no [write] only the copy "
+                "answers: one that may be behind comes with 'body_stale': true and a "
+                "'warning', and a page whose body the sync does not keep is refused "
+                "with body_not_kept and why (not a page id, not in the database or "
+                "out of its window, gone, its collection keeps no bodies, not read "
+                "yet); 'body_version' is then only to know the version by, as there is "
+                "nothing to write with. "
                 "The answer: 'markdown' (paragraphs, headings 1-4, lists, to-dos, "
                 "quotes, code, rules, bold, italic, strikethrough, code spans, links; "
                 "a toggle, a callout, columns, a table, an image or a file and a block "
@@ -978,11 +1015,12 @@ def build_server(tools: Tools) -> MCPServer:
                 "colour, underline, a mention). A body of more than 1000 blocks or "
                 "100 requests to Notion is refused with body_too_large."
             ),
-            annotations=LIVE_READ,
+            annotations=LIVE_READ if tools.access.reads_live else READ_ONLY,
         )
         def read_body(page_id: str) -> str:
             return _json(tools.read_body(page_id))
 
+    if tools.access.reads_live:
         @tool(
             name="comments",
             description=(

@@ -80,13 +80,15 @@ class Setup:
         self.stub = Stub(self.socket, (json.dumps(LIVE) + "\n").encode())
         return self.stub
 
-    def config(self, *, enabled: bool = True, loans_kept: bool = True) -> Path:
+    def config(self, *, enabled: bool = True, loans_kept: bool = True,
+               write: bool = True) -> Path:
         text = settings_toml(self.path)
         if not loans_kept:
             text = text.replace('name = "loans"\n', 'name = "loans"\nbodies = false\n')
         text += f"\n[bodies]\nenabled = {'true' if enabled else 'false'}\n"
-        text += (f"\n[write]\nsocket = {json.dumps(str(self.socket))}\n"
-                 f"profiles = {json.dumps(str(self.root / 'profiles.toml'))}\n")
+        if write:
+            text += (f"\n[write]\nsocket = {json.dumps(str(self.socket))}\n"
+                     f"profiles = {json.dumps(str(self.root / 'profiles.toml'))}\n")
         path = self.root / "trove.toml"
         path.write_text(text)
         return path
@@ -102,6 +104,20 @@ class Setup:
                     ClientSession(read, write_) as session:
                 await session.initialize()
                 return await session.call_tool("read_body", {"page_id": page})
+
+        return asyncio.run(run())
+
+    def tools(self, **config: Any) -> dict[str, types.Tool]:
+        """The tools a client over stdio is offered, by name."""
+        params = StdioServerParameters(
+            command=sys.executable, args=["-m", "trove.server"],
+            env=_env(self.config(**config)), cwd=self.root)
+
+        async def run() -> dict[str, types.Tool]:
+            async with stdio_client(params) as (read, write_), \
+                    ClientSession(read, write_) as session:
+                await session.initialize()
+                return {t.name: t for t in (await session.list_tools()).tools}
 
         return asyncio.run(run())
 
@@ -340,3 +356,114 @@ def test_a_refusal_of_the_daemon_other_than_sync_down_is_not_covered_by_the_copy
     setup.stub = Stub(setup.socket, b'{"ok": false, "code": "forbidden", "error": "no"}\n')
 
     assert _refusal(setup.read(LOAN)).startswith("forbidden: ")
+
+
+# -- no daemon at all: the copy alone ------------------------------------------
+# trove.toml has [bodies] and no [write]: there is no live read on this host.
+
+EDITED_SINCE = "2026-10-18T07:59:00.000Z"
+
+
+def test_without_write_the_tool_is_offered_where_bodies_are_kept(setup: Setup) -> None:
+    kept = setup.tools(write=False)["read_body"]
+    text = kept.description or ""
+
+    assert "body_not_kept" in text and "no [write]" in text and "body_stale" in text
+    assert kept.annotations is not None and kept.annotations.open_world_hint is False
+    assert "read_body" not in setup.tools(write=False, enabled=False)
+    assert "comments" not in setup.tools(write=False)
+
+
+def test_without_write_a_fresh_copy_is_answered(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+
+    answer = _payload(setup.read(LOAN, write=False))
+
+    assert (answer["source"], answer["markdown"]) == ("db", "Kept text\n")
+    assert "body_stale" not in answer
+
+
+def test_without_write_a_copy_behind_its_page_is_answered_as_stale(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.put("loans", 11, Name="Drill", edited=EDITED_SINCE)
+
+    answer = _payload(setup.read(LOAN, write=False))
+
+    assert (answer["source"], answer["markdown"]) == ("db", "Kept text\n")
+    assert answer["body_stale"] is True
+    assert "no [write]" in answer["warning"]
+    assert answer["body_synced_at"] == _kept_row(setup, LOAN)["synced_at"]
+
+
+def test_without_write_a_copy_in_a_collection_behind_is_answered_as_stale(
+    setup: Setup,
+) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.fail("loans", db.utc_now(), "HTTP 500")
+
+    answer = _payload(setup.read(LOAN, write=False))
+
+    assert answer["body_stale"] is True and answer["freshness"]["stale"] is True
+
+
+def test_without_write_a_fresh_copy_too_large_is_refused_as_too_large(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.conn.execute(
+        "UPDATE bodies SET markdown = NULL, body_version = NULL, lossless = NULL, "
+        "too_large = ? WHERE page_id = ?", (json.dumps({"blocks": 1001, "gets": 11}), LOAN))
+
+    assert _refusal(setup.read(LOAN, write=False)).startswith("body_too_large: ")
+
+
+def test_without_write_a_copy_too_large_and_behind_is_refused_as_too_large(
+    setup: Setup,
+) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.conn.execute(
+        "UPDATE bodies SET markdown = NULL, body_version = NULL, lossless = NULL, "
+        "too_large = ? WHERE page_id = ?", (json.dumps({"blocks": 1001, "gets": 11}), LOAN))
+    setup.sync.put("loans", 11, Name="Drill", edited=EDITED_SINCE)
+
+    assert _refusal(setup.read(LOAN, write=False)).startswith("body_too_large: ")
+
+
+@pytest.mark.parametrize(("page", "why"), [
+    (LOAN, "not read the page's body yet"),
+    (page_id(99), "not in Trove's database"),
+    ("not-an-id", "not a page id"),
+])
+def test_without_write_a_page_whose_body_is_not_kept_is_refused(
+    setup: Setup, page: str, why: str
+) -> None:
+    """Not read yet, not in the database, no page id: nothing to answer from."""
+    text = _refusal(setup.read(page, write=False))
+
+    assert text.startswith("body_not_kept: ") and why in text and "no [write]" in text, text
+
+
+def test_without_write_a_page_out_of_its_window_is_refused(setup: Setup) -> None:
+    """A row that left its collection's window goes from the file, body and all."""
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.conn.execute("DELETE FROM bodies WHERE page_id = ?", (LOAN,))
+    setup.sync.conn.execute("DELETE FROM pages WHERE id = ?", (LOAN,))
+
+    text = _refusal(setup.read(LOAN, write=False))
+
+    assert text.startswith("body_not_kept: ") and "out of its collection's window" in text
+
+
+def test_without_write_a_gone_page_is_refused(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.gone("loans", [LOAN])
+
+    text = _refusal(setup.read(LOAN, write=False))
+
+    assert text.startswith("body_not_kept: ") and "is gone" in text, text
+
+
+def test_without_write_a_collection_that_keeps_no_bodies_is_refused(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+
+    text = _refusal(setup.read(LOAN, write=False, loans_kept=False))
+
+    assert text.startswith("body_not_kept: ") and "not kept for loans" in text, text

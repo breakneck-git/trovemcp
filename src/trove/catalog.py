@@ -115,11 +115,16 @@ WRITES_MAX = 100
 # well be current.
 _BEHIND = ("edited", "same_minute", "refresh")
 _KEPT = (
-    "SELECT p.data_source_id, p.last_edited_time, b.markdown, b.body_version, b.lossless, "
-    "b.page_edited_at, b.synced_at, b.too_large, EXISTS(SELECT 1 FROM body_queue q "
+    "SELECT p.data_source_id, p.gone_at, b.page_id IS NOT NULL, p.last_edited_time, "
+    "b.markdown, b.body_version, b.lossless, b.page_edited_at, b.synced_at, b.too_large, "
+    "EXISTS(SELECT 1 FROM body_queue q "
     f"WHERE q.page_id = p.id AND q.reason IN ({', '.join('?' * len(_BEHIND))})) "
-    "FROM pages p JOIN bodies b ON b.page_id = p.id WHERE p.id = ? AND p.gone_at IS NULL"
+    "FROM pages p LEFT JOIN bodies b ON b.page_id = p.id WHERE p.id = ?"
 )
+
+
+class NotKept(Exception):
+    """Why the sync keeps no body of a page: the reason, in words."""
 
 
 @dataclass(frozen=True)
@@ -226,6 +231,11 @@ class Catalog:
         self._cache: dict[str, _Cached] = {}
         # Guards _conn and _cache; reentrant, as a refusal inside a read closes.
         self._lock = threading.RLock()
+
+    @property
+    def keeps_bodies(self) -> bool:
+        """Whether this host keeps page bodies at all ([bodies] enabled)."""
+        return self._settings.bodies.enabled
 
     @property
     def names(self) -> list[str]:
@@ -641,23 +651,42 @@ class Answer:
             return found, body_search.read(conn, source_id)
 
     def body(self, page_id: str) -> KeptBody | None:
-        """The body the sync keeps of the page; None when this host keeps no
-        bodies, or none of its collection, or the page is not in the file, gone,
-        or its body not read yet."""
+        """The body the sync keeps of the page; None where `kept_body` says why
+        there is none."""
+        try:
+            return self.kept_body(page_id)
+        except NotKept:
+            return None
+
+    def kept_body(self, page_id: str) -> KeptBody:
+        """The body the sync keeps of the page; NotKept with the reason when this
+        host keeps no bodies, or none of its collection, or the page is not in
+        the file, gone, or its body not read yet."""
         settings = self._catalog._settings
+        if not settings.bodies.enabled:
+            raise NotKept("page bodies are not kept on this host "
+                          "([bodies] enabled is false in trove.toml)")
         try:
             key = str(UUID(page_id))
         except (TypeError, ValueError):
-            return None  # no page id: read live, and refused there in words
+            raise NotKept(f"{page_id!r} is not a page id") from None
         with self._catalog._lock, self._catalog._reading() as conn:
             rows = conn.execute(_KEPT, (*_BEHIND, key)).fetchall()
-        if not rows:
-            return None
-        (source_id, edited_at, markdown, version, lossless, read_at, synced_at, too_large,
-         queued) = tuple(rows[0])
+        source_id = rows[0][0] if rows else None
         source = next((s for s in self._known.values() if s.data_source_id == source_id), None)
-        if source is None or not settings.keeps_bodies(source):
-            return None
+        if source is None:
+            raise NotKept("the page is not in Trove's database: it is in no collection "
+                          "the sync reads, or out of its collection's window")
+        (_, gone_at, read, edited_at, markdown, version, lossless, read_at, synced_at,
+         too_large, queued) = tuple(rows[0])
+        if gone_at is not None:
+            raise NotKept(f"the page of {source.name} is gone: the sync found it "
+                          f"trashed, archived or deleted in Notion at {gone_at}")
+        if not settings.keeps_bodies(source):
+            raise NotKept(f"page bodies are not kept for {source.name} "
+                          "(bodies = false for it in trove.toml)")
+        if not read:
+            raise NotKept("the sync has not read the page's body yet")
         # The sync writes a row with text, or with `too_large` and no text
         # (`sync/bodies.py` `_store`); a failed read makes no row.
         return KeptBody(
