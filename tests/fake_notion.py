@@ -11,6 +11,7 @@ path fails loudly. Every id and value is invented.
 
 from __future__ import annotations
 
+import email.utils
 import json
 import re
 import threading
@@ -116,6 +117,9 @@ class FakeNotion:
         # When `clock` is given, the time of each request on that clock.
         self.request_times: list[float] = []
         self._clock = clock
+        # When set, the moment each answer's Date header names, as Notion's
+        # clock says it; None: the real time.
+        self.date: Callable[[], datetime | str] | None = None
         # A verified value whose end is before this moment is stored `expired`,
         # as Notion turns it by the clock; None, never.
         self.expires_before: datetime | None = None
@@ -186,6 +190,14 @@ class FakeNotion:
 
             def log_message(self, *args: Any) -> None:
                 pass
+
+            def date_time_string(self, timestamp: float | None = None) -> str:
+                if fake.date is None:
+                    return super().date_time_string(timestamp)
+                said = fake.date()
+                if isinstance(said, str):  # sent as it is, a header of no date
+                    return said
+                return email.utils.format_datetime(said, usegmt=True)
 
         class Server(ThreadingHTTPServer):
             # The default backlog of 5 refuses a burst of parallel requests.

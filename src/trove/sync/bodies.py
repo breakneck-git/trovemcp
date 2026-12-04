@@ -14,11 +14,17 @@ transaction. A body past `read_body`'s limits is a row with no text and
 `too_large`. A read that fails writes no part of the body: the old one stays,
 the queue keeps the page with its error and a time before which it is not
 tried again. A read that gets no answer at all (network, 429, a stop) ends the
-round and leaves the queue as it was.
+round and leaves the queue as it was. A body is read request by request, and a
+pause that ends under way leaves it for the next.
+
+A body is stamped with when Notion read it (the Date of its first answer less
+the round trip); read in the minute of the page's last edit, it is read again
+after that minute (`same_minute`): Notion's `last_edited_time` is to the minute.
 """
 
 from __future__ import annotations
 
+import email.utils
 import json
 import logging
 import sqlite3
@@ -40,6 +46,17 @@ log = logging.getLogger("trove.sync.bodies")
 # up to the cap.
 RETRY_BASE_S = 60
 RETRY_CAP_S = 6 * 3600
+# Notion gives `last_edited_time` to the minute: a body read before the end of
+# that minute is read again after it.
+SAME_MINUTE_S = 60
+# The least taken off an answer's Date for when Notion read the body: the Date
+# is to the second, and the read began before it was stamped.
+MIN_LEAD_S = 2
+
+
+def _moment(text: str) -> datetime:
+    """A time of the database (`db.stamp`) or of Notion, as a datetime."""
+    return datetime.fromisoformat(text)
 
 
 class _Reading:
@@ -131,7 +148,7 @@ class Worker:
         """Read on one body until it is read, the pause ends or a stop is asked
         for, and write what came of it; whether Notion could be reached, None
         when the read was left under way."""
-        page_id, queued_at, edited_at, attempts = reading.item
+        page_id, queued_at, _edited_at, attempts = reading.item
         reader = reading.reader
         try:
             tree = self._walk(reading, deadline, stop)
@@ -143,8 +160,7 @@ class Worker:
                 self._unexpected(page_id, queued_at, attempts, exc)
             else:
                 too_large = json.dumps({"blocks": reader.blocks, "gets": reader.gets})
-                self._store(page_id, queued_at, (None, None, None), edited_at, reading.began,
-                            too_large)
+                self._store(reading, (None, None, None), too_large)
         except Failed as exc:
             if not exc.answered:
                 # No answer came at all (network, 429, a stop): the body is not
@@ -158,9 +174,8 @@ class Worker:
         except Exception as exc:
             self._unexpected(page_id, queued_at, attempts, exc)
         else:
-            self._store(page_id, queued_at,
-                        (rendered.markdown, rendered.version, int(rendered.lossless)),
-                        edited_at, reading.began, None)
+            self._store(reading, (rendered.markdown, rendered.version,
+                                  int(rendered.lossless)), None)
         return True
 
     def _walk(self, reading: _Reading, deadline: datetime, stop: threading.Event
@@ -177,11 +192,18 @@ class Worker:
             return tree
         return None
 
-    def _store(self, page_id: str, queued_at: str, text: tuple, edited_at: str, now: str,
-               too_large: str | None) -> None:
+    def _store(self, reading: _Reading, text: tuple, too_large: str | None) -> None:
         """Write the body and take the page off the queue, unless it was queued
         anew while it was read: then it is read again. A page taken off the
-        queue meanwhile — gone, out of the window — gets no body."""
+        queue meanwhile — gone, out of the window — gets no body.
+
+        A body read in the minute of the page's last edit is read again once
+        that minute is over (`same_minute`): Notion gives `last_edited_time`
+        to the minute, so a second edit in it would leave the page as it was
+        and the body never read again."""
+        page_id, queued_at, edited_at, _attempts = reading.item
+        synced = self._synced_at(reading)
+        due = _moment(edited_at) + timedelta(seconds=SAME_MINUTE_S)
         with db.transaction(self._conn):
             if self._conn.execute(
                 "SELECT 1 FROM body_queue WHERE page_id = ?", (page_id,)
@@ -191,10 +213,35 @@ class Worker:
                 "INSERT OR REPLACE INTO bodies(page_id, markdown, body_version, lossless, "
                 "render_rev, page_edited_at, synced_at, too_large, error) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
-                (page_id, *text, body.RENDER_REV, edited_at, now, too_large),
+                (page_id, *text, body.RENDER_REV, edited_at, db.stamp(synced), too_large),
             )
-            self._conn.execute(
-                "DELETE FROM body_queue WHERE page_id = ? AND queued_at = ?", (page_id, queued_at))
+            if synced < due:
+                # Not before the minute is over by Notion's clock, counted on
+                # the host's from now.
+                not_before = db.stamp(self._clock() + (due - synced))
+                self._conn.execute(
+                    "UPDATE body_queue SET reason = 'same_minute', not_before = ?, "
+                    "attempts = 0, last_error = NULL WHERE page_id = ? AND queued_at = ?",
+                    (not_before, page_id, queued_at))
+            else:
+                self._conn.execute("DELETE FROM body_queue WHERE page_id = ? AND queued_at = ?",
+                                   (page_id, queued_at))
+
+    def _synced_at(self, reading: _Reading) -> datetime:
+        """When Notion read the body: the Date of its first answer less the
+        round trip, and never less than `MIN_LEAD_S`; with no Date, the host's
+        clock when the read began, less as much."""
+        answer = reading.reader.first_answer
+        said = None
+        if answer is not None and answer.date:
+            try:
+                said = email.utils.parsedate_to_datetime(answer.date)
+            except (TypeError, ValueError):
+                said = None
+        if said is None or said.tzinfo is None:
+            return _moment(reading.began) - timedelta(seconds=MIN_LEAD_S)
+        rtt = answer.rtt_s if answer is not None else 0.0
+        return said - timedelta(seconds=max(rtt, MIN_LEAD_S))
 
     def _unexpected(self, page_id: str, queued_at: str, attempts: int,
                     exc: Exception) -> None:

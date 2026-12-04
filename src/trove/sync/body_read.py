@@ -22,7 +22,7 @@ from functools import partial
 from typing import Any
 
 from trove import body
-from trove.notion import NotionClient, NotionIncomplete, next_cursor
+from trove.notion import Answer, NotionClient, NotionIncomplete, next_cursor
 from trove.sync.write_journal import Failed, failure, read
 from trove.write_values import Refused
 
@@ -50,6 +50,8 @@ class Reader:
         self._client = client
         self.gets = 0
         self.blocks = 0
+        # The first answer: when Notion read the body (`sync/bodies.py`).
+        self.first_answer: Answer | None = None
 
     def get(self, call: Any, oid: str) -> dict:
         """One GET, counted; its failure is `write_journal.read`'s `Failed`."""
@@ -57,6 +59,8 @@ class Reader:
             raise OutOfGets(*_too_large())
         self.gets += 1
         result: dict = read(call, oid)
+        if self.first_answer is None:
+            self.first_answer = self._client.last_answer()
         return result
 
     def page(self, block_id: str, cursor: str | None) -> tuple[list[dict], str | None]:

@@ -100,6 +100,15 @@ class Stopped(TroveError):
 
 
 @dataclass(frozen=True)
+class Answer:
+    """An answer as it came: its Date header as sent (None when there was
+    none) and the seconds from sending the request to reading the answer."""
+
+    date: str | None
+    rtt_s: float
+
+
+@dataclass(frozen=True)
 class RequestStats:
     requests: int
     http_429: int
@@ -401,6 +410,11 @@ class NotionClient:
         time format; None before any."""
         return getattr(self._mine, "at", None)
 
+    def last_answer(self) -> Answer | None:
+        """The Date and round trip of the answer to this thread's last request
+        that Notion answered with success; None before any."""
+        return getattr(self._mine, "answer", None)
+
     def get_property_item(
         self, page_id: str, property_id: str, start_cursor: str | None = None
     ) -> dict:
@@ -543,10 +557,12 @@ class NotionClient:
                 self._requests += 1
                 seq = self.seq
         self._mine.seq = seq
+        sent = self._clock()
         try:
             with self._opener.open(request, timeout=self._timeout_s) as response:
                 payload = response.read()
             self._mine.at = db.utc_now()
+            self._mine.answer = Answer(response.headers.get("Date"), self._clock() - sent)
             return json.loads(payload)
         except urllib.error.HTTPError as err:
             self._mine.at = db.utc_now()

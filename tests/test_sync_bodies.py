@@ -9,6 +9,7 @@ and text is invented.
 from __future__ import annotations
 
 import inspect
+import itertools
 import json
 import sqlite3
 import threading
@@ -153,6 +154,7 @@ def test_a_page_the_sync_reads_gets_the_body_a_live_read_body_answers(conn, fake
         block("paragraph", "end"),
     ])
     clock = FakeClock()
+    fake.date = lambda: T0 + timedelta(seconds=30)  # Notion's clock
 
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
 
@@ -161,7 +163,9 @@ def test_a_page_the_sync_reads_gets_the_body_a_live_read_body_answers(conn, fake
     assert (row["markdown"], row["body_version"], bool(row["lossless"])) == (
         answer["markdown"], answer["body_version"], answer["lossless"])
     assert "- [x] deep" in row["markdown"]
-    assert (row["page_edited_at"], row["synced_at"]) == (OLD_EDIT, stamp(T0))
+    # When Notion read it: the Date of its first answer less 2 s at least.
+    assert (row["page_edited_at"], row["synced_at"]) == (
+        OLD_EDIT, stamp(T0 + timedelta(seconds=28)))
     assert row["render_rev"] == body.RENDER_REV
     assert (row["too_large"], row["error"]) == (None, None)
     assert queued(conn) == {}
@@ -602,7 +606,7 @@ def test_a_body_longer_than_the_pause_lets_each_tick_through_and_is_read_whole(
 
     assert stored(conn, 1)["markdown"] == live(conn, fake, 1)["markdown"]
     assert len(body_gets(fake)) == 40 + 40  # the sync's read once, and the live one
-    gaps = [(b - a).total_seconds() for a, b in zip(ticks, ticks[1:], strict=False)]
+    gaps = [(b - a).total_seconds() for a, b in itertools.pairwise(ticks)]
     assert len(ticks) >= 3 and max(gaps) <= 15 + 1  # late by one request at most
 
 
@@ -679,3 +683,123 @@ def test_a_page_gone_while_its_body_is_read_gets_no_body(
     worker.drain(15, threading.Event())
 
     assert stored(conn, 1) is None and queued(conn) == {}
+
+
+# -- an edit in the same minute as the read ---------------------------------------------
+
+MINUTE = "2026-10-17T12:00:00.000Z"  # Notion gives last_edited_time to the minute
+NOTION_NOON = datetime(2026, 10, 17, 12, 0, tzinfo=UTC)
+
+
+def same_minute_setup(conn, fake, clock: FakeClock, said: float,
+                      rpm: float = 600) -> bodies.Worker:
+    """Page 1 edited at 12:00 as Notion says it, its body read with Notion's
+    clock at 12:00 + `said` seconds."""
+    fake.put_page(DS_A, loan(1, edited=MINUTE))
+    synced(conn, fake, clock)
+    put_body(fake, page_id(1), [block("paragraph", "first")])
+    fake.date = lambda: NOTION_NOON + timedelta(seconds=said)
+    return worker_for(conn, fake, clock, settings_for(rpm=rpm))
+
+
+def test_a_body_read_in_the_minute_of_its_edit_is_read_again_after_that_minute(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    worker = same_minute_setup(conn, fake, clock, said=50)
+
+    worker.drain(15, threading.Event())
+
+    row = stored(conn, 1)
+    # Date of the first answer less max(rtt, 2 s): 12:00:50 - 2 s.
+    assert (row["markdown"], row["synced_at"]) == ("first\n", "2026-10-17T12:00:48.000Z")
+    entry = queued(conn)[page_id(1)]
+    assert entry["reason"] == "same_minute" and entry["attempts"] == 0
+    # 12:01:00 is 12 s after 12:00:48: so long after now by the host's clock.
+    assert entry["not_before"] == stamp(clock.now + timedelta(seconds=12))
+
+    # A second edit at 12:00:55 leaves last_edited_time at 12:00.
+    put_body(fake, page_id(1), [block("paragraph", "second")])
+    worker.drain(15, threading.Event())
+    assert stored(conn, 1)["markdown"] == "first\n"  # not due yet
+
+    clock.advance(12)
+    fake.date = lambda: NOTION_NOON + timedelta(seconds=63)
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["markdown"] == "second\n"
+    assert stored(conn, 1)["synced_at"] == "2026-10-17T12:01:01.000Z"
+    assert queued(conn) == {}
+
+
+def test_a_body_read_after_the_minute_of_its_edit_is_done(conn, fake) -> None:
+    clock = FakeClock()
+    worker = same_minute_setup(conn, fake, clock, said=62)
+
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["synced_at"] == "2026-10-17T12:01:00.000Z"
+    assert queued(conn) == {}
+
+
+def test_a_slow_answer_takes_its_round_trip_off_the_time_of_the_read(conn, fake) -> None:
+    clock = FakeClock()
+    same_minute_setup(conn, fake, clock, said=58)
+    ticks = iter(range(0, 10**6, 5))
+    # Every reading of the client's clock is 5 s on: the answer took 5 s.
+    slow = NotionClient("synthetic-token-0000", version="2026-03-11",
+                        base_url=fake.base_url, sleep=lambda s: None,
+                        clock=lambda: float(next(ticks)))
+    worker = bodies.Worker(conn, slow, settings_for(), clock)
+
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["synced_at"] == "2026-10-17T12:00:53.000Z"
+
+
+def test_a_page_queued_anew_while_read_in_its_minute_stays_edited(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    worker = same_minute_setup(conn, fake, clock, said=50, rpm=4)  # one request a round
+    real = Reader.page
+    later = stamp(clock.now + timedelta(seconds=1))
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        answer = real(self, block_id, cursor)
+        with db.transaction(conn):
+            body_queue.edited(conn, page_id(1), later)
+        return answer
+
+    monkeypatch.setattr(Reader, "page", page)
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["markdown"] == "first\n"
+    entry = queued(conn)[page_id(1)]
+    assert (entry["reason"], entry["queued_at"], entry["not_before"]) == ("edited", later, None)
+
+
+def test_the_time_of_a_read_is_that_of_its_first_answer(conn, fake) -> None:
+    clock = FakeClock()
+    worker = same_minute_setup(conn, fake, clock, said=0)
+    put_body(fake, page_id(1), [block("toggle", "t", children=[block("paragraph", "in")])])
+    answers = iter(range(40, 10**6, 30))
+    fake.date = lambda: NOTION_NOON + timedelta(seconds=next(answers))  # 12:00:40, 12:01:10
+
+    worker.drain(15, threading.Event())
+
+    assert len(body_gets(fake)) == 2
+    assert stored(conn, 1)["synced_at"] == "2026-10-17T12:00:38.000Z"
+    assert queued(conn)[page_id(1)]["reason"] == "same_minute"
+
+
+def test_an_answer_with_no_date_takes_the_hosts_clock_at_the_start_of_the_read(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    worker = same_minute_setup(conn, fake, clock, said=0)
+    fake.date = lambda: "no date at all"
+
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["synced_at"] == stamp(clock.now - timedelta(seconds=2))

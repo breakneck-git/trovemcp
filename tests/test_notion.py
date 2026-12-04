@@ -395,6 +395,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "retry_after_since",
         "iter_query_at",
         "received_at",
+        "last_answer",
         "patch_page",
         "move_page",
         "create_page",
@@ -804,3 +805,19 @@ def test_loopback_hosts_are_the_runner_s() -> None:
 
     assert set(LOOPBACK) == {"127.0.0.1", "::1", "localhost"}
     assert runner.LOOPBACK is LOOPBACK
+
+
+def test_last_answer_gives_the_date_notion_sent_and_the_round_trip() -> None:
+    with FakeNotion() as fake:
+        fake.add_source(DS, {"title": [], "properties": {}})
+        fake.date = lambda: "Sat, 17 Oct 2026 12:00:50 GMT"
+        readings = iter([0.0, 10.0, 13.5])  # the throttle, the send, the answer
+        client = NotionClient(TOKEN, version=VERSION, base_url=fake.base_url,
+                              sleep=lambda s: None, clock=lambda: next(readings))
+        assert client.last_answer() is None
+
+        client.get_data_source(DS)
+
+        answer = client.last_answer()
+        assert answer is not None
+        assert (answer.date, answer.rtt_s) == ("Sat, 17 Oct 2026 12:00:50 GMT", 3.5)
