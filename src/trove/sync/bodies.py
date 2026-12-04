@@ -32,7 +32,7 @@ import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from trove import body, db, sources
+from trove import body, body_search, db, sources
 from trove.notion import NotionClient
 from trove.settings import Settings
 from trove.sync import body_queue, passes
@@ -103,10 +103,12 @@ class Worker:
     def start(self) -> int:
         """Drop the bodies of pages no longer kept (a collection turned to
         `bodies = false`, or left out) and queue `first` the pages of the
-        collections that keep bodies and have none yet; how many."""
+        collections that keep bodies and have none yet; how many. The index of
+        their text is built first if it is not there (`body_search.ensure`)."""
         keeping = self._keeping()
         now = db.stamp(self._clock())
         with db.transaction(self._conn):
+            body_search.ensure(self._conn)
             body_queue.forget_unkept(self._conn, keeping)
             body_queue.render(self._conn, body.RENDER_REV, now)
             return body_queue.first(self._conn, keeping, now)
@@ -258,6 +260,7 @@ class Worker:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
                 (page_id, *text, body.RENDER_REV, edited_at, db.stamp(synced), too_large),
             )
+            body_search.put(self._conn, page_id, text[0])
             if synced < due:
                 # Not before the minute is over by Notion's clock, counted on
                 # the host's from now.

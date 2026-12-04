@@ -1,0 +1,346 @@
+"""A condition on the text of page bodies: `where: {"body": {"contains": ...}}`.
+
+The sync keeps the bodies (`sync/bodies.py`) and, with [bodies] on, an index of
+their text that it builds at its start and keeps with every body it writes or
+drops. `query` finds by it the pages whose title or body holds the text, as
+`contains` finds it in a field: a substring, case aside.
+
+The database is a synthetic file (`db_fixtures.build`), the bodies read by the
+sync's own worker from the fake Notion; the tools run in process. Every name,
+id and text is invented.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import sys
+import threading
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from db_fixtures import SyncDb, page_id, settings_for
+from fake_notion import FakeNotion
+from mcp import ClientSession, StdioServerParameters, types
+from mcp.client.stdio import stdio_client
+from test_body import block
+from test_read_body_db import LOAN, Setup
+from test_server_write import _env
+from test_write_daemon import short_dir  # noqa: F401 - fixture
+
+from trove import body_search, db
+from trove.catalog import Catalog
+from trove.config import Scenarios
+from trove.errors import BadCondition
+from trove.notion import NotionClient
+from trove.server import Tools
+from trove.settings import BodySettings, Settings
+from trove.sync import bodies, body_queue, write
+
+NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
+DRILL, SAW, LADDER = page_id(11), page_id(12), page_id(13)
+
+
+def kept_settings(sync_db: SyncDb, *, enabled: bool = True) -> Settings:
+    """Bodies on for loans alone."""
+    base = settings_for(sync_db.path)
+    srcs = tuple(s if s.name == "loans" else dataclasses.replace(s, bodies=False)
+                 for s in base.sources)
+    return dataclasses.replace(base, sources=srcs,
+                               bodies=BodySettings(enabled=enabled, rpm=600))
+
+
+@pytest.fixture
+def fake() -> Iterator[FakeNotion]:
+    with FakeNotion() as fake:
+        yield fake
+
+
+class Bodies:
+    """The sync's side: bodies in the fake, read by the sync's worker."""
+
+    def __init__(self, sync_db: SyncDb, fake: FakeNotion) -> None:
+        self.sync_db = sync_db
+        self.fake = fake
+
+    def put(self, page: str, *texts: str) -> None:
+        self.fake.put_children(page, [block("paragraph", text) for text in texts])
+
+    def worker(self, settings: Settings | None = None) -> bodies.Worker:
+        client = NotionClient("synthetic-token-0000", version="2026-03-11",
+                              base_url=self.fake.base_url, sleep=lambda s: None)
+        return bodies.Worker(self.sync_db.conn, client, settings or kept_settings(self.sync_db),
+                             lambda: datetime(2026, 10, 18, 8, 1, tzinfo=UTC))
+
+    def read(self, settings: Settings | None = None) -> None:
+        """A start of the sync and one round of its queue."""
+        worker = self.worker(settings)
+        worker.start()
+        worker.drain(60, threading.Event())
+
+
+@pytest.fixture
+def kept(sync_db: SyncDb, fake: FakeNotion) -> Bodies:
+    sync_db.put("loans", 13, Name="Ladder", Status="Open")
+    sync_db.succeed_all()
+    return Bodies(sync_db, fake)
+
+
+def tools_for(sync_db: SyncDb, settings: Settings | None = None) -> Tools:
+    cat = Catalog(settings or kept_settings(sync_db), now=lambda: NOW_DT)
+    return Tools(cat, Scenarios(projects_collection="members"))
+
+
+def ids(answer: dict[str, Any]) -> set[str]:
+    return {item["id"] for item in answer["items"]}
+
+
+# -- found -------------------------------------------------------------------------
+
+
+def test_a_body_is_found_by_part_of_a_word_whatever_its_case(kept: Bodies, sync_db) -> None:
+    kept.put(DRILL, "Задачи на неделю", "check the chuck")
+    kept.put(SAW, "blade guard")
+    kept.put(LADDER, "nothing here")
+    kept.read()
+
+    tools = tools_for(sync_db)
+    assert ids(tools.query("loans", where={"body": {"contains": "задач"}})) == {DRILL}
+    assert ids(tools.query("loans", where={"body": {"contains": "CHUCK"}})) == {DRILL}
+    # A substring, not words: across a space, inside a word.
+    assert ids(tools.query("loans", where={"body": {"contains": "e gua"}})) == {SAW}
+
+
+def test_a_body_condition_goes_with_the_others(kept: Bodies, sync_db) -> None:
+    for page in (DRILL, SAW, LADDER):
+        kept.put(page, "oil the hinge")
+    kept.read()
+
+    answer = tools_for(sync_db).query(
+        "loans", where={"body": {"contains": "hinge"}, "Status": "Open"})
+
+    assert ids(answer) == {DRILL, LADDER}
+    assert answer["count"] == 2
+
+
+def test_a_body_condition_is_an_alternative_like_any_other(kept: Bodies, sync_db) -> None:
+    kept.put(DRILL, "spare bits")
+    kept.put(SAW, "blade")
+    kept.put(LADDER, "rungs")
+    kept.read()
+
+    answer = tools_for(sync_db).query("loans", where={"any_of": [
+        {"body": {"contains": "rung"}}, {"Name": "Drill"}]})
+
+    assert ids(answer) == {DRILL, LADDER}
+
+
+def test_a_body_condition_with_one_on_the_id_keeps_both(kept: Bodies, sync_db) -> None:
+    kept.put(DRILL, "spare bits")
+    kept.put(SAW, "spare blade")
+    kept.read()
+
+    answer = tools_for(sync_db).query(
+        "loans", where={"body": {"contains": "spare"}, "id": {"in": [SAW, LADDER]}})
+
+    assert ids(answer) == {SAW}
+
+
+def test_the_title_is_searched_with_the_body(kept: Bodies, sync_db) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+
+    answer = tools_for(sync_db).query("loans", where={"body": {"contains": "bench"}})
+
+    assert ids(answer) == {SAW}  # "Bench saw"
+
+
+def test_the_items_answered_are_the_pages_as_ever(kept: Bodies, sync_db) -> None:
+    kept.put(DRILL, "spare bits")
+    kept.read()
+
+    answer = tools_for(sync_db).query(
+        "loans", where={"body": {"contains": "bits"}}, fields=["Name"])
+
+    assert answer["items"] == [
+        {"id": DRILL, "version": answer["items"][0]["version"], "Name": "Drill"}]
+
+
+# -- what the index keeps ----------------------------------------------------------
+
+
+def test_a_body_read_anew_is_found_by_its_new_text_only(kept: Bodies, sync_db) -> None:
+    kept.put(DRILL, "old words")
+    kept.read()
+    kept.put(DRILL, "new words")
+    sync_db.put("loans", 11, Name="Drill", Status="Open", edited="2026-10-18T07:00:00.000Z")
+    with db.transaction(sync_db.conn):  # as the sync's upsert queues it
+        body_queue.edited(sync_db.conn, DRILL, "2026-10-18T07:30:00.000Z")
+
+    kept.read()
+
+    tools = tools_for(sync_db)
+    assert ids(tools.query("loans", where={"body": {"contains": "new w"}})) == {DRILL}
+    assert ids(tools.query("loans", where={"body": {"contains": "old w"}})) == set()
+
+
+def test_a_page_gone_or_out_of_the_window_is_found_no_more(kept: Bodies, sync_db) -> None:
+    for page in (DRILL, SAW, LADDER):
+        kept.put(page, "common text")
+    kept.read()
+
+    sync_db.gone("loans", [DRILL])
+    write.prune_ids(sync_db.conn, sync_db.sources["loans"], [SAW])
+
+    answer = tools_for(sync_db).query("loans", where={"body": {"contains": "common"}})
+    assert ids(answer) == {LADDER}
+    assert _index_rows(sync_db, "common") == 1
+
+
+def test_bodies_read_before_the_index_are_in_it_once_after_the_next_start(
+    kept: Bodies, sync_db
+) -> None:
+    kept.put(DRILL, "kept before")
+    kept.read()
+    # A file whose bodies were read by a sync before the index was built.
+    sync_db.conn.execute(f"DROP TABLE {body_search.TABLE}")
+
+    kept.read()
+    kept.read()  # a second start adds nothing twice
+
+    answer = tools_for(sync_db).query("loans", where={"body": {"contains": "before"}})
+    assert ids(answer) == {DRILL}
+    assert _index_rows(sync_db, "before") == 1
+
+
+def test_a_collection_turned_to_bodies_false_has_its_text_dropped_from_the_index(
+    kept: Bodies, sync_db
+) -> None:
+    kept.put(DRILL, "drill notes")
+    kept.read()
+    off = kept_settings(sync_db)
+    off = dataclasses.replace(off, sources=tuple(
+        dataclasses.replace(s, bodies=False) for s in off.sources))
+
+    kept.worker(off).start()
+
+    assert _index_rows(sync_db, "notes") == 0
+
+
+def test_a_sqlite_without_the_index_stops_the_sync_at_its_start(
+    kept: Bodies, sync_db, monkeypatch
+) -> None:
+    monkeypatch.setattr(body_search, "_TOKENIZE", "no_such_tokenizer")
+
+    with pytest.raises(body_search.BodyIndexUnsupported):
+        kept.worker().start()
+    assert not body_search.exists(sync_db.conn)
+
+
+def _index_rows(sync_db: SyncDb, text: str) -> int:
+    return sync_db.conn.execute(
+        f"SELECT count(*) FROM {body_search.TABLE} WHERE {body_search.TABLE} MATCH ?",
+        (body_search.phrase(text),)).fetchone()[0]
+
+
+# -- not read, refused -------------------------------------------------------------
+
+
+def test_pages_whose_body_is_not_read_are_counted_not_matched(kept: Bodies, sync_db) -> None:
+    kept.put(DRILL, "spare bits")
+    kept.put(SAW, "blade")
+    kept.put(LADDER, "rungs")
+    kept.read()
+    # Two pages the sync has met since: queued, their bodies not read yet.
+    sync_db.put("loans", 14, Name="Spare saw")
+    sync_db.put("loans", 15, Name="Spare drill")
+
+    answer = tools_for(sync_db).query("loans", where={"body": {"contains": "spare"}})
+
+    assert ids(answer) == {DRILL}
+    assert "body_unread: 2 pages whose body the sync has not read match no body condition" \
+        in answer["degraded"]
+
+
+def test_a_query_without_a_body_condition_says_nothing_of_bodies(kept: Bodies, sync_db) -> None:
+    kept.read()
+
+    answer = tools_for(sync_db).query("loans")
+
+    assert not any(line.startswith("body_unread") for line in answer["degraded"])
+
+
+@pytest.mark.parametrize("test", [
+    {"contains": "ab"}, {"contains": ""}, {"eq": "spare bits"}, "spare bits",
+    {"not": "spare"}, {"exists": True}, {"contains": 123}, {"contains": "abc", "eq": "x"},
+])
+def test_a_body_condition_but_contains_of_3_characters_is_refused(
+    kept: Bodies, sync_db, test: Any
+) -> None:
+    kept.read()
+
+    with pytest.raises(BadCondition, match="condition on 'body'"):
+        tools_for(sync_db).query("loans", where={"body": test})
+
+
+def test_another_operator_on_the_body_is_refused_in_words(kept: Bodies, sync_db) -> None:
+    kept.read()
+
+    with pytest.raises(BadCondition, match="body is the page body; only contains is accepted"):
+        tools_for(sync_db).query("loans", where={"body": {"eq": "spare bits"}})
+
+
+def test_a_short_text_is_refused_in_words(kept: Bodies, sync_db) -> None:
+    kept.read()
+
+    with pytest.raises(BadCondition, match="3 characters"):
+        tools_for(sync_db).query("loans", where={"any_of": [{"body": {"contains": "ab"}}]})
+
+
+def test_a_body_condition_where_bodies_are_off_is_refused(kept: Bodies, sync_db) -> None:
+    kept.read()
+
+    with pytest.raises(BadCondition, match="not kept on this host"):
+        tools_for(sync_db, kept_settings(sync_db, enabled=False)).query(
+            "loans", where={"body": {"contains": "spare"}})
+    with pytest.raises(BadCondition, match="not kept for members"):
+        tools_for(sync_db).query("members", where={"body": {"contains": "spare"}})
+
+
+def test_a_body_condition_before_the_sync_built_the_index_is_refused(
+    kept: Bodies, sync_db
+) -> None:
+    with pytest.raises(BadCondition, match="index of page bodies is not built"):
+        tools_for(sync_db).query("loans", where={"body": {"contains": "spare"}})
+
+
+# -- over stdio --------------------------------------------------------------------
+
+
+def test_a_client_over_stdio_finds_a_page_by_its_body(short_dir, fake) -> None:  # noqa: F811
+    setup = Setup(short_dir, fake)
+    try:
+        setup.keep((LOAN, [block("paragraph", "Задачи на неделю")]))
+
+        async def run() -> tuple[types.CallToolResult, types.CallToolResult]:
+            params = StdioServerParameters(
+                command=sys.executable, args=["-m", "trove.server"],
+                env=_env(setup.config()), cwd=setup.root)
+            async with stdio_client(params) as (read, write_), \
+                    ClientSession(read, write_) as session:
+                await session.initialize()
+                found = await session.call_tool(
+                    "query", {"collection": "loans", "where": {"body": {"contains": "задач"}}})
+                short = await session.call_tool(
+                    "query", {"collection": "loans", "where": {"body": {"contains": "за"}}})
+                return found, short
+
+        found, short = asyncio.run(run())
+    finally:
+        setup.close()
+
+    assert [item["id"] for item in json.loads(found.content[0].text)["items"]] == [LOAN]
+    assert short.is_error and "3 characters" in short.content[0].text

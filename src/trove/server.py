@@ -49,7 +49,7 @@ from trove.describe import describe as describe_database
 from trove.domain import select_state
 from trove.errors import CollectionUnavailable, TroveError
 from trove.join import annotate, cut_fields, group_view, narrow
-from trove.query import condition_fields, run_query
+from trove.query import body_texts, condition_fields, run_query, with_bodies
 from trove.scenarios import briefing as build_briefing
 from trove.scenarios import project_dossier as build_dossier
 from trove.settings import load_settings
@@ -113,6 +113,13 @@ class Tools:
         spec = answer.collection(collection)
         loaded = answer.load(collection)
         where = where or {}
+        # A condition on the body becomes one on the ids of the pages whose body
+        # holds the text; a page whose body is not read matches none, and is counted.
+        texts = body_texts(where)
+        read: frozenset[str] | None = None
+        if texts:
+            found, read = answer.body_matches(collection, texts)
+            where = with_bodies(where, found)
         # A field of a type nobody reads is left out of the fields, and said: the
         # rest are answered. In a condition or a sort it is still refused.
         left_out = {name: answer.field_problem(collection, name)
@@ -130,6 +137,8 @@ class Tools:
         conditioned = cut_fields(answer, collection, condition_fields(where))
         block = about(answer, collection, pages, conditioned, items)
         annotate(block, narrowed.notes)
+        if read is not None:
+            block["degraded"] = [*block["degraded"], *_bodies_unread(items, read)]
         return _wrap(answer, _touched(answer, [block]) + narrowed.read, {
             **_own_freshness(block),
             "count": result.count,
@@ -355,6 +364,16 @@ def _touched(answer: Answer, blocks: Iterable[dict[str, Any]]) -> list[str]:
                   if ids is not None and field in relations]
         names += block.get("joined_with") or []
     return names
+
+
+def _bodies_unread(items: list[dict[str, Any]], read: frozenset[str]) -> list[str]:
+    """The `degraded` line of a condition on the body: how many of the pages it
+    was tested on have no body read, so match none."""
+    unread = sum(1 for item in items if item["id"] not in read)
+    if not unread:
+        return []
+    return [(f"body_unread: {unread} pages whose body the sync has not read match no "
+             "body condition")]
 
 
 def _own_freshness(block: dict[str, Any]) -> dict[str, Any]:
@@ -623,6 +642,13 @@ def build_server(tools: Tools) -> MCPServer:
             "Alternatives: {\"any_of\": [{...}, {...}]} keeps an item that "
             "satisfies any one of the listed conditions (inside one, all must "
             "hold); it sits beside other fields, which still all must hold. "
+            "Where the sync keeps page bodies ([bodies] in trove.toml), "
+            "{\"body\": {\"contains\": \"text\"}} keeps the pages whose title or body "
+            "holds the text (a part of it, ignoring case, 3 characters or more; no "
+            "other operator); 'body' in where is always the body, never a property of "
+            "that name. A page whose body the sync has not read yet matches no such "
+            "condition and is counted in 'degraded' (body_unread). Where bodies are "
+            "not kept, or their index not built yet, the condition is refused. "
             "'state' is active, closed or any; 'order' is asc or desc, and a "
             "date field sorts by its date rather than by the object around it. "
             "The answer reports how many items "

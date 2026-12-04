@@ -390,12 +390,15 @@ def prune_ids(conn: sqlite3.Connection, source: Source, ids: Collection[str]) ->
 
 def _delete(conn: sqlite3.Connection, source: Source, ids: Collection[str]) -> int:
     """Delete the collection's rows among `ids`, their bodies with them; inside
-    a transaction."""
-    deleted = [page_id for page_id in ids if conn.execute(
-        "DELETE FROM pages WHERE id = ? AND data_source_id = ?",
+    a transaction. The bodies go first: their index rows are found by the
+    pages' own."""
+    deleted = [page_id for page_id in dict.fromkeys(ids) if conn.execute(
+        "SELECT 1 FROM pages WHERE id = ? AND data_source_id = ?",
         (page_id, source.data_source_id),
-    ).rowcount]
+    ).fetchone() is not None]
     body_queue.forget(conn, deleted)
+    for page_id in deleted:
+        conn.execute("DELETE FROM pages WHERE id = ?", (page_id,))
     count = len(deleted)
     if count:
         _touch_state(conn, source.data_source_id)

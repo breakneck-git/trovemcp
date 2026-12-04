@@ -14,6 +14,8 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterable
 
+from trove import body_search
+
 
 def edited(conn: sqlite3.Connection, page_id: str, now: str) -> None:
     """Queue the page as edited, inside the caller's transaction. One already
@@ -61,7 +63,10 @@ def first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) ->
 
 def forget(conn: sqlite3.Connection, page_ids: Iterable[str]) -> None:
     """Drop the pages' bodies and queuings, inside the caller's transaction that
-    marks them gone or deletes them; a page back is queued `edited` anew."""
+    marks them gone or deletes them, before their rows leave `pages`; a page
+    back is queued `edited` anew."""
+    page_ids = list(page_ids)
+    body_search.drop(conn, page_ids)
     for page_id in page_ids:
         conn.execute("DELETE FROM bodies WHERE page_id = ?", (page_id,))
         conn.execute("DELETE FROM body_queue WHERE page_id = ?", (page_id,))
@@ -73,6 +78,8 @@ def forget_unkept(conn: sqlite3.Connection, data_source_ids: Iterable[str]) -> N
     ids = list(data_source_ids)
     live = ("SELECT id FROM pages WHERE gone_at IS NULL "
             f"AND data_source_id IN ({', '.join('?' * len(ids))})")
+    body_search.drop(conn, [row[0] for row in conn.execute(
+        f"SELECT page_id FROM bodies WHERE page_id NOT IN ({live})", ids)])
     for table in ("bodies", "body_queue"):
         conn.execute(f"DELETE FROM {table} WHERE page_id NOT IN ({live})", ids)
 

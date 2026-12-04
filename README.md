@@ -420,6 +420,11 @@ answer: working while the API is down is half the point.
   while the page has not been edited since and the sync is not behind, and
   reads live otherwise; with the daemon down, a copy that may be behind comes
   marked `body_stale`.
+  With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:
+  the pages whose title or body holds the text (3 characters or more, case
+  aside), found by a full-text index the sync builds at its start. That needs
+  a SQLite with FTS5's trigram tokenizer and `contentless_delete` (3.43 or
+  later); without them a sync with `[bodies]` on stops at its start.
 - **No write without a profile, or a writeback you switched on.** The server
   opens the database read-only and never writes Notion itself; only
   `trove-sync` writes: by the profile file, and the completion dates of

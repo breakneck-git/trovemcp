@@ -24,10 +24,11 @@ from trove.domain import (
     resolve_bound,
 )
 from trove.errors import BadCondition
+from trove.schema_map import BODY
 
 __all__ = [
-    "ANY_OF", "BadCondition", "QueryResult", "condition_fields", "run_query",
-    "undetermined_fields",
+    "ANY_OF", "BadCondition", "QueryResult", "body_texts", "condition_fields", "run_query",
+    "undetermined_fields", "with_bodies",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
@@ -81,6 +82,72 @@ def run_query(
     if fields is not None:
         window = [_project(item, fields) for item in window]
     return QueryResult(count=count, items=window)
+
+
+# The least text a condition on the body looks for: the index of bodies finds
+# three characters and more (`body_search.MIN_TEXT`).
+BODY_MIN_TEXT = 3
+
+
+def body_texts(where: dict[str, Any]) -> list[str]:
+    """The texts the condition looks for in page bodies, `any_of` alternatives
+    included, once each; BadCondition for a test on the body that is not
+    `{"contains": text}` of 3 characters or more. A form `run_query` refuses
+    otherwise is skipped: refusing it is its job."""
+    found: list[str] = []
+    _collect_texts(where, found)
+    return found
+
+
+def _collect_texts(where: Any, found: list[str]) -> None:
+    if not isinstance(where, dict):
+        return
+    for key, test in where.items():
+        if key == ANY_OF:
+            for alternative in test if isinstance(test, list) else ():
+                _collect_texts(alternative, found)
+        elif key == BODY:
+            text = _body_text(test)
+            if text not in found:
+                found.append(text)
+
+
+def _body_text(test: Any) -> str:
+    if not isinstance(test, dict) or set(test) != {"contains"}:
+        raise BadCondition(
+            BODY,
+            "body is the page body; only contains is accepted, "
+            f"got {json.dumps(test, default=str)}",
+        )
+    text = test["contains"]
+    if not isinstance(text, str):
+        raise BadCondition(BODY, f"contains expects text, got {type(text).__name__}")
+    if len(text) < BODY_MIN_TEXT:
+        raise BadCondition(
+            BODY, f"a body is searched for {BODY_MIN_TEXT} characters or more, got {text!r}"
+        )
+    return text
+
+
+def with_bodies(where: dict[str, Any], found: dict[str, frozenset[str]]) -> dict[str, Any]:
+    """The condition with each test on the body made a test on the id: the ids
+    of the pages whose body holds the text, `found` by text (`body_texts`). The
+    rest of each condition stays as it was, an `any_of` beside it with it."""
+    if not isinstance(where, dict):
+        return where
+    out: dict[str, Any] = {}
+    for key, test in where.items():
+        if key == ANY_OF and isinstance(test, list):
+            out[key] = [with_bodies(alternative, found) for alternative in test]
+        elif key != BODY:
+            out[key] = test
+    if BODY not in where:
+        return out
+    # As an alternative of its own, so an `id` or `any_of` of the condition stays.
+    on_id: dict[str, Any] = {"id": {"in": set(found[_body_text(where[BODY])])}}
+    if ANY_OF in out:
+        on_id[ANY_OF] = out.pop(ANY_OF)
+    return {**out, ANY_OF: [on_id]}
 
 
 def condition_fields(where: dict[str, Any]) -> list[str]:

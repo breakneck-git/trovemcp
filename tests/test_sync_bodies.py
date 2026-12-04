@@ -22,7 +22,7 @@ import pytest
 from fake_notion import FakeNotion
 from test_body import block
 
-from trove import body, db
+from trove import body, body_search, db
 from trove.notion import NotionClient
 from trove.settings import BodySettings, Host, Settings, Source, SyncSettings
 from trove.sync import bodies, body_queue, body_read, write
@@ -201,6 +201,16 @@ def test_with_bodies_off_no_body_is_read_or_queued(conn, fake) -> None:
     assert conn.execute("SELECT count(*) FROM pages WHERE id = ?", (page_id(1),)).fetchone()[0]
     assert body_gets(fake) == []
     assert queued(conn) == {} and stored(conn, 1) is None
+
+
+def test_the_index_of_bodies_is_built_at_the_start_with_bodies_on_only(conn, fake) -> None:
+    clock = FakeClock()
+
+    runner_for(conn, fake, clock, settings_for(enabled=False))
+    assert not body_search.exists(conn)
+
+    runner_for(conn, fake, clock, settings_for())
+    assert body_search.exists(conn)
 
 
 def test_a_collection_left_out_of_bodies_has_none_read(conn, fake) -> None:

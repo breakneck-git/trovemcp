@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from trove import db
+from trove import body_search, db
 from trove.config import Collection
 from trove.domain import Calendar
 from trove.errors import (
@@ -67,6 +67,7 @@ from trove.join import Path as JoinPath
 from trove.join import parse_path
 from trove.query import condition_fields
 from trove.schema_map import (
+    BODY,
     PAGE_KEYS,
     WINDOW_FIELD,
     WINDOW_FIELD_GONE,
@@ -607,6 +608,29 @@ class Answer:
             return found
 
         return titles
+
+    def body_matches(
+        self, name: str, texts: Iterable[str]
+    ) -> tuple[dict[str, frozenset[str]], frozenset[str]]:
+        """The ids of the collection's pages whose title or body holds each text,
+        and the ids of those whose body is kept with text, the only ones a body
+        can match. BadCondition when this host keeps no bodies of the collection
+        or the sync has not built their index yet."""
+        settings = self._catalog._settings
+        if not settings.bodies.enabled:
+            raise BadCondition(BODY, "page bodies are not kept on this host "
+                                     "([bodies] enabled is false in trove.toml)")
+        if not settings.keeps_bodies(self._source(name)):
+            raise BadCondition(BODY, f"page bodies are not kept for {name} "
+                                     "(bodies = false for it in trove.toml)")
+        source_id = self._current(name).source_id
+        with self._catalog._lock, self._catalog._reading() as conn:
+            if not body_search.exists(conn):
+                raise BadCondition(BODY, "the index of page bodies is not built on this "
+                                         "host: the sync builds it when it starts with "
+                                         "[bodies] on")
+            found = {text: body_search.matching(conn, source_id, text) for text in texts}
+            return found, body_search.read(conn, source_id)
 
     def body(self, page_id: str) -> KeptBody | None:
         """The body the sync keeps of the page; None when this host keeps no

@@ -102,6 +102,10 @@ def _properties(text: str) -> list[_Property]:
 # Keys a flat item takes from the page itself, not from a property: a role in
 # trove.toml may name one of them (`created_time` as a date field).
 PAGE_KEYS = frozenset({"id", "url", "created_time", "last_edited_time", "archived", "version"})
+# The key of a condition on the text of the page's body (`query.body_texts`): no
+# field of an item, and in a condition it is the body, whatever property bears
+# the name.
+BODY = "body"
 
 # What each role of trove.toml can stand on: the types of the schema it reads.
 _ARCHIVE = frozenset({"checkbox", "formula"})
