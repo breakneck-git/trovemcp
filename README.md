@@ -261,7 +261,7 @@ tools; the rest appear only when you allow them.
 | `project_dossier` | everything pointing at one project | always |
 | `status` | how far behind the database is and what the last sync passes did | always |
 | `writes` | the journal of writes made through Trove, refusals and dry runs included | always |
-| `read_body` | the body of one page as markdown, read live from Notion | with `[write]` |
+| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion | with `[write]` |
 | `comments` | the unresolved comments on one page, read live | with `[write]` |
 | `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts | profile: `write` |
 | `create_page` | creates a page in a collection, with properties and a body | profile: `write` |
@@ -412,7 +412,10 @@ answer: working while the API is down is half the point.
   include each page's `id` and `url`, so a Notion client can fetch the body when
   you actually need it. `[bodies] enabled = true` makes the sync keep every
   page's body too, read between its passes within `[bodies] rpm` requests a
-  minute (see `trove.example.toml`); the server does not read them yet.
+  minute (see `trove.example.toml`). `read_body` then answers from that copy
+  while the page has not been edited since and the sync is not behind, and
+  reads live otherwise; with the daemon down, a copy that may be behind comes
+  marked `body_stale`.
 - **No write without a profile, or a writeback you switched on.** The server
   opens the database read-only and never writes Notion itself; only
   `trove-sync` writes: by the profile file, and the completion dates of

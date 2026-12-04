@@ -32,7 +32,7 @@ SCHEMA_VERSION: int = 7
 # The oldest schema this code reads: an older file the sync must migrate first.
 # A migration that only adds, whose addition the reader then reads, raises it
 # to that schema: a bump decides both this and `_ADDITIVE`.
-MIN_READ_SCHEMA: int = 5
+MIN_READ_SCHEMA: int = 7
 
 # The pseudo-collection of pages outside databases: its name, and
 # the id of its `data_sources` row, which no Notion id can be.

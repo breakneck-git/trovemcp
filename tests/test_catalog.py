@@ -709,18 +709,21 @@ def test_the_check_of_a_reader_at_schema_5_takes_a_file_of_schema_6(
     assert cat.answer().writes(None, None, None, 10) == []
 
 
-def test_a_server_of_schema_6_reads_a_file_of_schema_5_not_migrated_yet(
+def test_a_file_of_schema_6_has_no_bodies_to_read_and_is_refused_until_the_sync_migrates(
     db_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # read_body reads `bodies` (schema 7): the sync is rolled out first.
     with monkeypatch.context() as m:
-        m.setattr(db, "SCHEMA_VERSION", 5)
+        m.setattr(db, "SCHEMA_VERSION", 6)
         db.open_writer(db_path).close()
-    assert db.MIN_READ_SCHEMA <= 5 < db.SCHEMA_VERSION
-
     cat = Catalog(settings_for(db_path), now=clock)
 
+    with pytest.raises(DatabaseSchema) as caught:
+        cat.answer()
+    assert "schema 6" in str(caught.value)
+
+    db.open_writer(db_path).close()
     assert cat.answer().names
-    assert cat.answer().writes(None, None, None, 10) == []
 
 
 def test_a_file_older_than_this_server_reads_is_refused_until_the_sync_migrates(

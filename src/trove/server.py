@@ -41,7 +41,7 @@ from mcp_types.version import is_version_at_least
 
 from trove.aggregate import aggregate as aggregate_items
 from trove.aggregate import group_fields
-from trove.catalog import Answer, Catalog
+from trove.catalog import Answer, Catalog, KeptBody
 from trove.config import Scenarios, find_config, load_scenarios
 from trove.db import PAGES
 from trove.describe import about
@@ -226,8 +226,26 @@ class Tools:
         return _wrap(answer, _registered(answer), {"count": len(rows), "writes": rows})
 
     def read_body(self, page_id: str) -> dict[str, Any]:
-        """The body of a page, read live by the daemon."""
-        return self.access.send("read_body", {"page_id": page_id})
+        """The body of a page: the sync's copy while it is current and the sync
+        has not fallen behind on the page's collection, else read live by the
+        daemon; with the daemon down, a copy behind is answered as stale."""
+        answer = self._catalog.answer()
+        kept = answer.body(page_id)
+        if kept is not None and kept.current and not answer.freshness([kept.collection]).stale:
+            if kept.markdown is None:
+                raise Refused("body_too_large", _too_large(kept))
+            return _wrap(answer, [kept.collection], _kept(kept))
+        try:
+            live = self.access.send("read_body", {"page_id": page_id})
+        except Refused as exc:
+            if exc.code != "sync_down" or kept is None or kept.markdown is None:
+                raise
+            return _wrap(answer, [kept.collection], {
+                **_kept(kept), "body_stale": True,
+                "warning": f"the body may be behind Notion: it was read at {kept.synced_at}, "
+                           f"and reading it now failed ({exc})",
+            })
+        return {**live, "source": "live"}
 
     def comments(self, page_id: str, anchor: str | None = None,
                  after: str | None = None) -> dict[str, Any]:
@@ -353,6 +371,18 @@ def _wrap(answer: Answer, touched: list[str], payload: dict[str, Any]) -> dict[s
     names = list(dict.fromkeys(touched))
     envelope = answer.freshness(names).envelope()
     return {"freshness": envelope, **{k: v for k, v in payload.items() if k != "freshness"}}
+
+
+def _kept(kept: KeptBody) -> dict[str, Any]:
+    """read_body's answer from the sync's copy of the body."""
+    return {"ok": True, "markdown": kept.markdown, "body_version": kept.version,
+            "lossless": kept.lossless, "source": "db", "body_synced_at": kept.synced_at}
+
+
+def _too_large(kept: KeptBody) -> str:
+    stop = kept.too_large or {}
+    return (f"the sync stopped reading this body at {stop.get('blocks')} blocks in "
+            f"{stop.get('gets')} requests, past what read_body reads in one call")
 
 
 def _json(payload: dict[str, Any]) -> str:
@@ -495,8 +525,9 @@ def build_server(tools: Tools) -> MCPServer:
         version="0.1.0",
         instructions=(
             "Answers questions over the local database of a Notion sync. "
-            "It holds page properties, not page bodies: use the id and url in a "
-            "result to read a page body through `read_body` where it is offered, "
+            "It holds page properties, and page bodies where the sync keeps them: "
+            "use the id and url in a result to read a page body through `read_body` "
+            "where it is offered, "
             "or through a Notion client. Every answer "
             "carries `freshness` — when the sync last read the data without error, "
             "how old that is, and a warning when it has fallen behind — and each "
@@ -740,9 +771,13 @@ def build_server(tools: Tools) -> MCPServer:
             description=(
                 "The body of one page as markdown — any page Notion lets the sync's "
                 "token read, a row of a collection or a page outside databases. "
-                "Trove's database holds no bodies: the sync daemon reads the blocks "
-                "from Notion now, which is why the tool is here only when trove.toml "
-                "has a [write] table naming the daemon's socket; no profile is needed. "
+                "Where the sync keeps bodies ([bodies] in trove.toml), a copy that is "
+                "current comes from Trove's database with no request to Notion: "
+                "'source': 'db' and 'body_synced_at'. Otherwise the sync daemon reads "
+                "the blocks from Notion now ('source': 'live'), which is why the tool "
+                "is here only when trove.toml has a [write] table naming the daemon's "
+                "socket; no profile is needed. With the daemon down, a copy that may be "
+                "behind comes with 'body_stale': true and a 'warning'. "
                 "The answer: 'markdown' (paragraphs, headings 1-4, lists, to-dos, "
                 "quotes, code, rules, bold, italic, strikethrough, code spans, links; "
                 "a toggle, a callout, columns, a table, an image or a file and a block "

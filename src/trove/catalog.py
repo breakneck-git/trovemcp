@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from trove import db
 from trove.config import Collection
@@ -103,6 +104,35 @@ _STATES = f"SELECT {', '.join(_STATE_COLUMNS)} FROM sync_state"
 _RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
 # How many rows of the journal `writes` answers with at most.
 WRITES_MAX = 100
+
+# A queue row of these says the page was edited or written since its body was
+# read (spec 4 §4.6); `first`, `sweep` and `render` only check a body that may
+# well be current.
+_BEHIND = ("edited", "same_minute", "refresh")
+_KEPT = (
+    "SELECT p.data_source_id, p.last_edited_time, b.markdown, b.body_version, b.lossless, "
+    "b.page_edited_at, b.synced_at, b.too_large, EXISTS(SELECT 1 FROM body_queue q "
+    f"WHERE q.page_id = p.id AND q.reason IN ({', '.join('?' * len(_BEHIND))})) "
+    "FROM pages p JOIN bodies b ON b.page_id = p.id WHERE p.id = ? AND p.gone_at IS NULL"
+)
+
+
+@dataclass(frozen=True)
+class KeptBody:
+    """A page's body as the sync keeps it (`bodies`), in a collection that keeps
+    bodies on this host."""
+
+    collection: str
+    # None when the body was past read_body's limits: then `too_large` says
+    # where the sync stopped ({"blocks", "gets"}).
+    markdown: str | None
+    version: str | None
+    lossless: bool | None
+    synced_at: str
+    too_large: dict[str, int] | None
+    # Read at the page's last edit as the file knows it, and not queued to be
+    # read anew: what a live read of the same tree would answer.
+    current: bool
 
 
 @dataclass(frozen=True)
@@ -577,6 +607,36 @@ class Answer:
             return found
 
         return titles
+
+    def body(self, page_id: str) -> KeptBody | None:
+        """The body the sync keeps of the page; None when this host keeps no
+        bodies, or none of its collection, or the page is not in the file, gone,
+        or its body not read yet."""
+        settings = self._catalog._settings
+        try:
+            key = str(UUID(page_id))
+        except (TypeError, ValueError):
+            return None  # no page id: read live, and refused there in words
+        with self._catalog._lock, self._catalog._reading() as conn:
+            rows = conn.execute(_KEPT, (*_BEHIND, key)).fetchall()
+        if not rows:
+            return None
+        (source_id, edited_at, markdown, version, lossless, read_at, synced_at, too_large,
+         queued) = tuple(rows[0])
+        source = next((s for s in self._known.values() if s.data_source_id == source_id), None)
+        if source is None or not settings.keeps_bodies(source):
+            return None
+        if markdown is None and too_large is None:
+            return None
+        return KeptBody(
+            collection=source.name,
+            markdown=markdown,
+            version=version,
+            lossless=None if lossless is None else bool(lossless),
+            synced_at=synced_at,
+            too_large=None if too_large is None else json.loads(too_large),
+            current=read_at == edited_at and not queued,
+        )
 
     def _state(self, name: str) -> dict[str, Any]:
         self._source(name)

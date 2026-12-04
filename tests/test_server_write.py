@@ -998,7 +998,7 @@ def test_without_a_profile_a_write_is_forbidden_before_the_socket_and_a_read_goe
             tools.update_page(page_id=P1, expected_version="v", properties={"Done": True})
         assert refused.value.code == "forbidden"
         assert stub.requests == []
-        assert tools.read_body(P1) == {"ok": True, "markdown": ""}
+        assert tools.read_body(P1) == {"ok": True, "markdown": "", "source": "live"}
     finally:
         stub.close()
     assert [json.loads(line) for line in stub.requests] == [{"op": "read_body", "page_id": P1}]
