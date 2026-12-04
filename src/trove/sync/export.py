@@ -106,7 +106,7 @@ class Exporter:
 
     def export(self) -> bool:
         """Write and publish the set; whether it was published."""
-        stamp = write._stamp(self._clock())
+        stamp = db.stamp(self._clock())
         pending: list[tuple[Path, Path]] = []
         refused: list[str] = []
         breaches: list[str] = []
@@ -220,7 +220,7 @@ class Exporter:
 
     def _record(self, *, error: str, at: str | None = None) -> None:
         """`sync_meta`: a database error of the writer goes out, as in a pass."""
-        now = write._stamp(self._clock())
+        now = db.stamp(self._clock())
         with write.transaction(self._conn):
             if at is not None:
                 db.set_meta(self._conn, "export.last_at", at, now)

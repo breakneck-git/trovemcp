@@ -196,7 +196,7 @@ class Runner:
         discovered collection has no mark: the first tick is a full one then too.
         """
         host = self._settings.host
-        now = write._stamp(self._clock())
+        now = db.stamp(self._clock())
         meta = {
             "db_schema": str(db.SCHEMA_VERSION),
             "sync_version": sync_version(),
@@ -244,7 +244,7 @@ class Runner:
         whole = True
         failures: list[tuple[str, str]] = []
         if kind == "full":
-            discover.discover(self._conn, self._client, self._settings, write._stamp(now))
+            discover.discover(self._conn, self._client, self._settings, db.stamp(now))
         for source in sources.known(self._conn, self._settings):
             if self._stop.is_set():
                 whole = False
@@ -279,7 +279,7 @@ class Runner:
             if not self._stop.is_set():
                 # Before the export, so that it carries the dates written.
                 writeback.run(self._conn, self._client, self._settings,
-                              write._stamp(self._clock()), self._stop)
+                              db.stamp(self._clock()), self._stop)
             if self._exporter is not None and not self._stop.is_set():
                 self._exporter.export()
         if whole and not self._stop.is_set():
@@ -295,7 +295,7 @@ class Runner:
         stays the time the pass began, never ahead of it by more than those
         milliseconds: the marks the incremental bound and the age are read from
         are times."""
-        while write.stamp_taken(self._conn, collection, stamp := write._stamp(moment)):
+        while write.stamp_taken(self._conn, collection, stamp := db.stamp(moment)):
             moment += timedelta(milliseconds=1)
         return stamp
 
@@ -463,7 +463,7 @@ class Runner:
             # The pause before the next tick is the bodies' time.
             sleep(self._bodies.drain(pause, stop))
         with write.transaction(self._conn):
-            write.record_process_stop(self._conn, write._stamp(self._clock()))
+            write.record_process_stop(self._conn, db.stamp(self._clock()))
 
 
 def _notion_url() -> str | None:

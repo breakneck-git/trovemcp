@@ -347,12 +347,6 @@ def start_of(props: dict, field_id: str, tz: tzinfo) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=tz)
 
 
-def _stamp(moment: datetime) -> str:
-    """A moment in the database's time format: UTC, milliseconds, `Z`."""
-    utc = moment.astimezone(timezone.utc)
-    return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
-
-
 def prune_window(
     conn: sqlite3.Connection, source: Source, field_id: str, start: datetime, tz: tzinfo
 ) -> int:
@@ -373,7 +367,7 @@ def prune_window(
                 old.append(page_id)
         conn.execute(
             "UPDATE sync_state SET window_start = ? WHERE collection = ?",
-            (_stamp(start), source.name),
+            (db.stamp(start), source.name),
         )
         return _delete(conn, source, old)
 
@@ -481,7 +475,7 @@ _SUMMED = [name for name in _COUNTERS if name != "seen_lag_max_s"]
 def hour_of(moment: str) -> str:
     """The start of the UTC hour `moment` falls in, in the database's time format."""
     utc = datetime.fromisoformat(moment).astimezone(timezone.utc)
-    return _stamp(utc.replace(minute=0, second=0, microsecond=0))
+    return db.stamp(utc.replace(minute=0, second=0, microsecond=0))
 
 
 def add_to_hour(conn: sqlite3.Connection, kind: str, collection: str, hour: str,

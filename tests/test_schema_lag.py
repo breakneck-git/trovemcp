@@ -31,7 +31,7 @@ from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.notion import STOPPED, NotionClient, Stopped
 from trove.server import Tools
-from trove.sync import passes, write
+from trove.sync import passes
 from trove.sync.runner import Runner
 
 ADDED = [{"op": "add_property", "name": "Size", "type": "number", "config": {}}]
@@ -177,7 +177,7 @@ def test_a_full_pass_stopped_after_the_change_leaves_the_next_tick_full(
     fake.fail(query_of(daemon), 429, times=1, retry_after="30", then=stop.set)
     with pytest.raises(Stopped):
         passes.full_pass(daemon.conn, stopping, daemon.settings, daemon.settings.sources[0],
-                         write._stamp(clock.now))
+                         db.stamp(clock.now))
     assert full_error(daemon) == STOPPED
 
     clock.advance(60)
