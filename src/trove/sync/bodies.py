@@ -55,6 +55,9 @@ SAME_MINUTE_S = 60
 # The least taken off an answer's Date for when Notion read the body: the Date
 # is to the second, and the read began before it was stamped.
 MIN_LEAD_S = 2
+# A Date further than this from the host's clock is not taken for when Notion
+# read the body: the host's clock is.
+MAX_SKEW_S = 300
 
 
 def _moment(text: str) -> datetime:
@@ -227,7 +230,7 @@ class Worker:
         to the minute, so a second edit in it would leave the page as it was
         and the body never read again."""
         page_id, queued_at, edited_at, _attempts = reading.item
-        synced = self._synced_at(reading)
+        synced, lead = self._synced_at(reading)
         due = _moment(edited_at) + timedelta(seconds=SAME_MINUTE_S)
         with db.transaction(self._conn):
             if self._conn.execute(
@@ -243,7 +246,10 @@ class Worker:
             if synced < due:
                 # Not before the minute is over by Notion's clock, counted on
                 # the host's from now.
-                not_before = db.stamp(self._clock() + (due - synced))
+                # Never longer than the minute and the lead: an edit time
+                # ahead of the clocks waits no more than that.
+                wait = min(due - synced, timedelta(seconds=SAME_MINUTE_S + lead))
+                not_before = db.stamp(self._clock() + wait)
                 self._conn.execute(
                     "UPDATE body_queue SET reason = 'same_minute', not_before = ?, "
                     "attempts = 0, last_error = NULL WHERE page_id = ? AND queued_at = ?",
@@ -252,10 +258,13 @@ class Worker:
                 self._conn.execute("DELETE FROM body_queue WHERE page_id = ? AND queued_at = ?",
                                    (page_id, queued_at))
 
-    def _synced_at(self, reading: _Reading) -> datetime:
-        """When Notion read the body: the Date of its first answer less the
-        round trip, and never less than `MIN_LEAD_S`; with no Date, the host's
-        clock when the read began, less as much."""
+    def _synced_at(self, reading: _Reading) -> tuple[datetime, float]:
+        """When Notion read the body, and the seconds taken off for it: the
+        Date of its first answer less the round trip, never less than
+        `MIN_LEAD_S`. With no Date, one without a zone, or one further than
+        `MAX_SKEW_S` from the host's clock when the read began (a cached
+        answer, say), the host's clock then, less `MIN_LEAD_S`."""
+        began = _moment(reading.began)
         answer = reading.reader.first_answer
         said = None
         if answer is not None and answer.date:
@@ -263,10 +272,11 @@ class Worker:
                 said = email.utils.parsedate_to_datetime(answer.date)
             except (TypeError, ValueError):
                 said = None
-        if said is None or said.tzinfo is None:
-            return _moment(reading.began) - timedelta(seconds=MIN_LEAD_S)
-        rtt = answer.rtt_s if answer is not None else 0.0
-        return said - timedelta(seconds=max(rtt, MIN_LEAD_S))
+        if (answer is None or said is None or said.tzinfo is None
+                or abs((said - began).total_seconds()) > MAX_SKEW_S):
+            return began - timedelta(seconds=MIN_LEAD_S), MIN_LEAD_S
+        lead = max(answer.rtt_s, MIN_LEAD_S)
+        return said - timedelta(seconds=lead), lead
 
     def _unexpected(self, page_id: str, queued_at: str, attempts: int,
                     exc: Exception) -> None:

@@ -724,6 +724,7 @@ def same_minute_setup(conn, fake, clock: FakeClock, said: float,
     synced(conn, fake, clock)
     put_body(fake, page_id(1), [block("paragraph", "first")])
     fake.date = lambda: NOTION_NOON + timedelta(seconds=said)
+    clock.now = NOTION_NOON + timedelta(seconds=said)  # the host's clock agrees
     return worker_for(conn, fake, clock, settings_for(rpm=rpm))
 
 
@@ -941,3 +942,58 @@ def test_the_sweep_leaves_a_page_already_queued_as_it_is(conn, fake) -> None:
     entry = queued(conn)[page_id(1)]
     assert (entry["reason"], entry["not_before"], entry["attempts"]) == ("edited", later, 1)
     assert body_gets(fake, mark) == []
+
+
+def test_a_date_far_from_the_hosts_clock_is_not_taken_and_the_wait_is_bounded(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    worker = same_minute_setup(conn, fake, clock, said=0)
+    clock.now = T0  # the host's clock: 07:00, hours before the edit at 12:00
+    fake.date = lambda: datetime(2020, 1, 1, tzinfo=UTC)  # a cached answer, say
+
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["synced_at"] == stamp(clock.now - timedelta(seconds=2))
+    entry = queued(conn)[page_id(1)]
+    # Never longer than the minute and the lead taken off: 62 s, not hours.
+    assert (entry["reason"], entry["not_before"]) == (
+        "same_minute", stamp(clock.now + timedelta(seconds=62)))
+
+
+def test_a_date_without_a_zone_takes_the_hosts_clock(conn, fake) -> None:
+    clock = FakeClock()
+    worker = same_minute_setup(conn, fake, clock, said=0)
+    fake.date = lambda: "Sat, 17 Oct 2026 07:00:00 -0000"  # parsed as naive
+
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["synced_at"] == stamp(clock.now - timedelta(seconds=2))
+
+
+def test_a_body_read_in_its_minute_after_failed_tries_starts_its_count_anew(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    worker = same_minute_setup(conn, fake, clock, said=50)
+    conn.execute("UPDATE body_queue SET attempts = 3, last_error = 'HTTP 500'")
+
+    worker.drain(15, threading.Event())
+
+    entry = queued(conn)[page_id(1)]
+    assert (entry["reason"], entry["attempts"], entry["last_error"]) == ("same_minute", 0, None)
+
+
+def test_a_page_with_an_edit_time_that_is_no_time_is_not_stored(
+    conn, caplog: pytest.LogCaptureFixture
+) -> None:
+    write.ensure_source(conn, LOANS, None)
+    for bad in ("yesterday", "2026-10-17T12:00:00", None):
+        page = {**loan(1), "last_edited_time": bad}
+        result = write.upsert_page(conn, LOANS, page, {}, "v1", None,
+                                   stamp(T0), keep_body=True)
+        assert not result.changed
+
+    assert conn.execute("SELECT count(*) FROM pages").fetchone()[0] == 0
+    assert queued(conn) == {}
+    assert "last_edited_time" in caplog.text

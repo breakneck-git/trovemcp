@@ -9,6 +9,7 @@ and leaves `data_rev` alone.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Collection
 from dataclasses import astuple, dataclass, fields
@@ -19,6 +20,8 @@ from trove import db
 from trove.notion import STOPPED
 from trove.settings import Source
 from trove.sync import body_queue
+
+log = logging.getLogger("trove.sync.write")
 
 
 @dataclass
@@ -207,8 +210,16 @@ def upsert_page(
     `fetched_at` is when the API answer the page comes from came, `now` if not
     given. A row already made from a later answer stays as it is: a pass that
     listed the page before a write through the daemon must not put the old
-    values back. An equal time writes: the same answer again.
+    values back. An equal time writes: the same answer again. A page whose
+    `last_edited_time` is no time with a zone is not written (`edit_time`).
     """
+    if not edit_time(page.get("last_edited_time")):
+        # Every reader of the row takes the time for one (the order of the
+        # bodies, an edit in the minute of a read): a page that says none is
+        # not stored.
+        log.warning("page %s not stored: its last_edited_time %r is no time with a zone",
+                    page.get("id"), page.get("last_edited_time"))
+        return Upsert(changed=False, revived=False)
     fetched_at = fetched_at if fetched_at is not None else now
     props_json = _dumps(props)
     incomplete_json = _dumps(incomplete) if incomplete is not None else None
@@ -260,6 +271,16 @@ def upsert_page(
                 # The page moved here: the collection it left changed as well.
                 _touch_state(conn, old["data_source_id"])
     return Upsert(changed=changed, revived=revived)
+
+
+def edit_time(value: Any) -> bool:
+    """Whether `value` is a time with a zone, as Notion gives `last_edited_time`."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
 
 
 def unchanged(
