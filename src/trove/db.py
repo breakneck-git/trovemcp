@@ -229,8 +229,9 @@ SCHEMA_AT = ("(SELECT schema_at FROM data_sources "
              "WHERE data_sources.collection = sync_state.collection)")
 BEHIND_SCHEMA = f"COALESCE({SCHEMA_AT} > COALESCE(sync_state.full_success_at, ''), 0)"
 # Behind its schema and asking the next tick to be a full pass: not when a full
-# pass of it failed since the change (an error not 403 / 404 leaves its mark
-# where it was). The kind of pass is the tick's: without this, a collection
+# pass of it failed since the change (any error but a stop marks it, 403 / 404
+# too; a source Notion refuses the runner leaves out on its own,
+# `Runner._pushes_full`). The kind of pass is the tick's: without this, a collection
 # whose full pass keeps failing would have every collection read in full every
 # tick. It stays behind, served stale; a newer change, or the full pass due by
 # `full_interval_s`, reads it again.
