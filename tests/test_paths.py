@@ -766,3 +766,25 @@ def test_aggregate_and_a_briefing_section_name_the_undetermined_rows_too(
         assert (got["fields"], sorted(got["ids"])) == (
             ["Loan.Member"], [page_id(42), page_id(43)]
         )
+
+
+@pytest.mark.parametrize(
+    "collection, field, kept, lost",
+    [
+        # Loans 11 and 12 name Greta, whom the database holds; 14 names a page it lacks.
+        ("loans", "Member", (14,), (14,)),
+        # Checkin 41 reaches Greta; 42 and 43 end at a page the database lacks.
+        ("checkins", "Loan.Member", (42, 43), (42, 43)),
+    ],
+)
+@pytest.mark.parametrize("negation", [{"not": "Greta"}, {"not_in": ["Greta"]}])
+def test_a_negation_returns_and_names_the_lost_link_and_still_drops_the_known_one(
+    tools: Tools, sync_db: SyncDb, negation: dict[str, Any], collection: str, field: str,
+    kept: tuple[int, ...], lost: tuple[int, ...],
+) -> None:
+    _lost_links(sync_db)
+
+    answer = tools.query(collection, where={field: negation})
+
+    assert sorted(item["id"] for item in answer["items"]) == [page_id(n) for n in kept]
+    assert sorted(answer["undetermined"]["ids"]) == [page_id(n) for n in lost]
