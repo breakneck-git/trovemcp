@@ -52,6 +52,7 @@ from trove.join import annotate, cut_fields, group_view, narrow
 from trove.query import body_texts, condition_fields, run_query, with_bodies
 from trove.scenarios import briefing as build_briefing
 from trove.scenarios import project_dossier as build_dossier
+from trove.schema_map import BODY
 from trove.settings import load_settings
 from trove.write_access import WRITE_TOOLS, Access, root_paths
 from trove.write_values import Refused
@@ -139,6 +140,8 @@ class Tools:
         annotate(block, narrowed.notes)
         if read is not None:
             block["degraded"] = [*block["degraded"], *_bodies_unread(items, read)]
+            if answer.has_field(collection, BODY):
+                block["degraded"].append(BODY_SHADOWS)
         return _wrap(answer, _touched(answer, [block]) + narrowed.read, {
             **_own_freshness(block),
             "count": result.count,
@@ -364,6 +367,11 @@ def _touched(answer: Answer, blocks: Iterable[dict[str, Any]]) -> list[str]:
                   if ids is not None and field in relations]
         names += block.get("joined_with") or []
     return names
+
+
+# The `degraded` line of a condition on the body in a collection that has a
+# property named body: it stays in the items, and no condition reaches it.
+BODY_SHADOWS = f"field {BODY}: not filterable — {BODY} in where is the page body"
 
 
 def _bodies_unread(items: list[dict[str, Any]], read: frozenset[str]) -> list[str]:
@@ -646,7 +654,7 @@ def build_server(tools: Tools) -> MCPServer:
             "{\"body\": {\"contains\": \"text\"}} keeps the pages whose title or body "
             "holds the text (a part of it, ignoring case, 3 characters or more; no "
             "other operator); 'body' in where is always the body, never a property of "
-            "that name. A page whose body the sync has not read yet matches no such "
+            "that name, which stays in the items and is named in 'degraded'. A page whose body the sync has not read yet matches no such "
             "condition and is counted in 'degraded' (body_unread). Where bodies are "
             "not kept, or their index not built yet, the condition is refused. "
             "'state' is active, closed or any; 'order' is asc or desc, and a "

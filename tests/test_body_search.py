@@ -344,3 +344,36 @@ def test_a_client_over_stdio_finds_a_page_by_its_body(short_dir, fake) -> None: 
 
     assert [item["id"] for item in json.loads(found.content[0].text)["items"]] == [LOAN]
     assert short.is_error and "3 characters" in short.content[0].text
+
+
+# -- a property named body ---------------------------------------------------------
+
+
+def test_a_property_named_body_is_answered_but_a_condition_reads_the_body(
+    kept: Bodies, sync_db
+) -> None:
+    sync_db.extra = {"loans": {"body": ("p099", "rich_text")}}
+    sync_db.register(["loans"])
+    sync_db.put("loans", 11, Name="Drill", Status="Open", body="in the property")
+    sync_db.succeed_all()
+    kept.put(DRILL, "in the page")
+    kept.read()
+
+    tools = tools_for(sync_db)
+    answer = tools.query("loans", where={"body": {"contains": "the page"}}, fields=["body"])
+    assert [item["body"] for item in answer["items"]] == ["in the property"]
+    assert "field body: not filterable — body in where is the page body" in answer["degraded"]
+    assert tools.query("loans", where={"body": {"contains": "the property"}})["items"] == []
+    # Without a condition on the body, nothing is said of it.
+    assert not any(line.startswith("field body")
+                   for line in tools.query("loans", fields=["body"])["degraded"])
+
+
+def test_without_a_property_named_body_nothing_is_said_of_one(kept: Bodies, sync_db) -> None:
+    kept.put(DRILL, "in the page")
+    kept.read()
+
+    answer = tools_for(sync_db).query("loans", where={"body": {"contains": "the page"}})
+
+    assert ids(answer) == {DRILL}
+    assert not any(line.startswith("field body") for line in answer["degraded"])
