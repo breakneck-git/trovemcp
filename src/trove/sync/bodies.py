@@ -116,10 +116,11 @@ class Worker:
                 too_large = json.dumps({"blocks": reader.blocks, "gets": reader.gets})
                 self._store(page_id, queued_at, (None, None, None), edited_at, now, too_large)
         except Failed as exc:
-            if exc.status is None:
+            if not exc.answered:
                 # No answer came at all (network, 429, a stop): the body is not
                 # to blame, and the next one would meet the same. The round ends
-                # and the queue stays as it was.
+                # and the queue stays as it was. An answer Notion left
+                # incomplete is the body's: it waits its turn like a refusal.
                 return reader.gets, False
             self._failed(page_id, queued_at, attempts, exc.message)
         except (sqlite3.Error, MemoryError):
@@ -159,7 +160,12 @@ class Worker:
         log.warning("body of %s not read (try %d, next after %s): %s",
                     page_id, attempts + 1, not_before, error)
         with db.transaction(self._conn):
-            self._conn.execute(
+            # Only the queuing that was read takes the failure: a page queued
+            # anew while it was read is tried again at once, its body's error
+            # as it was.
+            if self._conn.execute(
                 "UPDATE body_queue SET attempts = attempts + 1, last_error = ?, not_before = ? "
-                "WHERE page_id = ? AND queued_at = ?", (error, not_before, page_id, queued_at))
-            self._conn.execute("UPDATE bodies SET error = ? WHERE page_id = ?", (error, page_id))
+                "WHERE page_id = ? AND queued_at = ?", (error, not_before, page_id, queued_at),
+            ).rowcount:
+                self._conn.execute("UPDATE bodies SET error = ? WHERE page_id = ?",
+                                   (error, page_id))

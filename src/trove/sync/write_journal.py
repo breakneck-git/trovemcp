@@ -27,13 +27,17 @@ LANDED_THEN_FAILED = "after the write landed"
 
 class Failed(Exception):
     """The call ends as `failed`: Notion refused or could not be reached.
-    `status` is the HTTP status of a refusal, None for any other failure."""
+    `status` is the HTTP status of a refusal, None for any other failure.
+    `answered`: Notion's answer came — a refusal, or a listing it left
+    incomplete — rather than none at all (network, 429, a stop)."""
 
-    def __init__(self, code: str, message: str, status: int | None = None) -> None:
+    def __init__(self, code: str, message: str, status: int | None = None,
+                 *, answered: bool | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
+        self.answered = status is not None if answered is None else answered
 
 
 class Unknown(Exception):
@@ -151,6 +155,8 @@ def failure(
         return Failed("notion_error", f"rate_limited: {exc}")
     if isinstance(exc, Stopped):
         return Failed("sync_down", "the daemon is stopping")
+    if isinstance(exc, NotionIncomplete):
+        return Failed("notion_error", str(exc), answered=True)
     return Failed("notion_error", str(exc))
 
 

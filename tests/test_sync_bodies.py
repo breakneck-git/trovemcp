@@ -513,3 +513,54 @@ def test_a_gone_page_has_no_body_read(conn, fake) -> None:
     worker.drain(15, threading.Event())
 
     assert body_gets(fake) == [] and stored(conn, 1) is None
+
+
+def test_a_body_notion_answers_incomplete_waits_its_turn_and_the_next_is_read(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    fake.put_page(DS_A, loan(1, edited="2026-10-16T10:02:00.000Z"))  # the head
+    fake.put_page(DS_A, loan(2))
+    synced(conn, fake, clock)
+    put_body(fake, page_id(1), [block("paragraph", f"1.{i}") for i in range(150)])
+    put_body(fake, page_id(2), [block("paragraph", "whole")])
+    fake.drop_next_cursor()  # page 1 says has_more with no cursor: never whole
+    worker = worker_for(conn, fake, clock)
+
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 2)["markdown"] == "whole\n"
+    entry = queued(conn)[page_id(1)]
+    assert entry["attempts"] == 1 and "incomplete" in entry["last_error"]
+    assert entry["not_before"] > stamp(clock.now)
+    assert stored(conn, 1) is None
+
+
+def test_a_read_that_fails_after_its_page_was_queued_anew_writes_nothing_of_it(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", "old")])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=4))  # one request a round
+    worker.drain(15, threading.Event())
+    assert stored(conn, 1)["error"] is None
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(1), stamp(clock.now))
+    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=1)
+    real = Reader.children
+    later = stamp(clock.now + timedelta(seconds=1))
+
+    def children(self: Reader, block_id: str) -> list[dict]:
+        # A write through the daemon lands while the body is being read.
+        with db.transaction(conn):
+            body_queue.edited(conn, page_id(1), later)
+        return real(self, block_id)
+
+    monkeypatch.setattr(Reader, "children", children)
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["error"] is None
+    entry = queued(conn)[page_id(1)]
+    assert (entry["queued_at"], entry["attempts"], entry["last_error"],
+            entry["not_before"]) == (later, 0, None, None)
