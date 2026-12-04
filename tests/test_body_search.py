@@ -38,7 +38,7 @@ from trove.errors import BadCondition
 from trove.notion import NotionClient
 from trove.server import Tools
 from trove.settings import BodySettings, Settings
-from trove.sync import bodies, body_queue, write
+from trove.sync import bodies, body_queue, body_read, write
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 DRILL, SAW, LADDER = page_id(11), page_id(12), page_id(13)
@@ -134,6 +134,18 @@ def test_a_body_condition_is_an_alternative_like_any_other(kept: Bodies, sync_db
 
     answer = tools_for(sync_db).query("loans", where={"any_of": [
         {"body": {"contains": "rung"}}, {"Name": "Drill"}]})
+
+    assert ids(answer) == {DRILL, LADDER}
+
+
+def test_a_body_condition_beside_an_any_of_keeps_both(kept: Bodies, sync_db) -> None:
+    kept.put(DRILL, "spare bits")
+    kept.put(SAW, "spare blade")
+    kept.put(LADDER, "spare rungs")
+    kept.read()
+
+    answer = tools_for(sync_db).query("loans", where={
+        "body": {"contains": "spare"}, "any_of": [{"Name": "Drill"}, {"Name": "Ladder"}]})
 
     assert ids(answer) == {DRILL, LADDER}
 
@@ -249,10 +261,16 @@ def _index_rows(sync_db: SyncDb, text: str) -> int:
 # -- not read, refused -------------------------------------------------------------
 
 
+UNREAD = ("body_unread: {} pages with no body text kept (not read yet, or past "
+          "read_body's limits) match no body condition")
+
+
 def test_pages_whose_body_is_not_read_are_counted_not_matched(kept: Bodies, sync_db) -> None:
     kept.put(DRILL, "spare bits")
     kept.put(SAW, "blade")
-    kept.put(LADDER, "rungs")
+    # Past read_body's limits: kept with no text.
+    kept.fake.put_children(LADDER, [block("paragraph", f"spare {i}")
+                                    for i in range(body_read.BLOCKS_MAX + 1)])
     kept.read()
     # Two pages the sync has met since: queued, their bodies not read yet.
     sync_db.put("loans", 14, Name="Spare saw")
@@ -261,8 +279,26 @@ def test_pages_whose_body_is_not_read_are_counted_not_matched(kept: Bodies, sync
     answer = tools_for(sync_db).query("loans", where={"body": {"contains": "spare"}})
 
     assert ids(answer) == {DRILL}
-    assert "body_unread: 2 pages whose body the sync has not read match no body condition" \
-        in answer["degraded"]
+    assert UNREAD.format(3) in answer["degraded"]
+
+
+def test_only_the_pages_the_other_conditions_keep_are_counted_unread(
+    kept: Bodies, sync_db
+) -> None:
+    kept.put(DRILL, "spare bits")
+    kept.put(SAW, "blade")
+    kept.put(LADDER, "rungs")
+    kept.read()
+    sync_db.put("loans", 14, Name="Spare saw", Status="Open")
+    sync_db.put("loans", 15, Name="Spare drill", Status="Done")
+
+    tools = tools_for(sync_db)
+    answer = tools.query("loans", where={"body": {"contains": "spare"}, "Status": "Open"})
+    assert ids(answer) == {DRILL}
+    assert UNREAD.format(1) in answer["degraded"]
+    # One the other conditions keep with a body of its own matches: none is unread.
+    answer = tools.query("loans", where={"body": {"contains": "spare"}, "Name": "Drill"})
+    assert not any(line.startswith("body_unread") for line in answer["degraded"])
 
 
 def test_a_query_without_a_body_condition_says_nothing_of_bodies(kept: Bodies, sync_db) -> None:

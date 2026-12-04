@@ -116,7 +116,9 @@ class Tools:
         where = where or {}
         # A condition on the body becomes one on the ids of the pages whose body
         # holds the text; a page whose body is not read matches none, and is counted.
+        asked = where
         texts = body_texts(where)
+        found: dict[str, frozenset[str]] = {}
         read: frozenset[str] | None = None
         if texts:
             found, read = answer.body_matches(collection, texts)
@@ -139,7 +141,8 @@ class Tools:
         block = about(answer, collection, pages, conditioned, items)
         annotate(block, narrowed.notes)
         if read is not None:
-            block["degraded"] = [*block["degraded"], *_bodies_unread(items, read)]
+            block["degraded"] = [*block["degraded"], *_bodies_unread(
+                answer, collection, items, asked, found, read)]
             if answer.has_field(collection, BODY):
                 block["degraded"].append(BODY_SHADOWS)
         return _wrap(answer, _touched(answer, [block]) + narrowed.read, {
@@ -374,14 +377,23 @@ def _touched(answer: Answer, blocks: Iterable[dict[str, Any]]) -> list[str]:
 BODY_SHADOWS = f"field {BODY}: not filterable — {BODY} in where is the page body"
 
 
-def _bodies_unread(items: list[dict[str, Any]], read: frozenset[str]) -> list[str]:
-    """The `degraded` line of a condition on the body: how many of the pages it
-    was tested on have no body read, so match none."""
-    unread = sum(1 for item in items if item["id"] not in read)
+def _bodies_unread(
+    answer: Answer, collection: str, items: list[dict[str, Any]], where: dict[str, Any],
+    found: dict[str, frozenset[str]], read: frozenset[str],
+) -> list[str]:
+    """The `degraded` line of a condition on the body: how many pages with no
+    body text kept would the condition keep if their body held the text — the
+    rest of it holds for them, and only the body is not there to look into."""
+    unread = frozenset(item["id"] for item in items if item["id"] not in read)
     if not unread:
         return []
-    return [(f"body_unread: {unread} pages whose body the sync has not read match no "
-             "body condition")]
+    widened = with_bodies(where, {text: ids | unread for text, ids in found.items()})
+    kept = narrow(answer, collection, items, widened, answer.calendar()).items
+    count = sum(1 for item in kept if item["id"] in unread)
+    if not count:
+        return []
+    return [(f"body_unread: {count} pages with no body text kept (not read yet, or past "
+             "read_body's limits) match no body condition")]
 
 
 def _own_freshness(block: dict[str, Any]) -> dict[str, Any]:
@@ -655,7 +667,8 @@ def build_server(tools: Tools) -> MCPServer:
             "holds the text (a part of it, ignoring case, 3 characters or more; no "
             "other operator); 'body' in where is always the body, never a property of "
             "that name, which stays in the items and is named in 'degraded'. A page whose body the sync has not read yet matches no such "
-            "condition and is counted in 'degraded' (body_unread). Where bodies are "
+            "condition, not even by its title, and is counted in 'degraded' "
+            "(body_unread); contains on the title field finds it by title. Where bodies are "
             "not kept, or their index not built yet, the condition is refused. "
             "'state' is active, closed or any; 'order' is asc or desc, and a "
             "date field sorts by its date rather than by the object around it. "

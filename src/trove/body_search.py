@@ -14,6 +14,12 @@ written or dropped changes its index row in the same transaction (`put`,
 `drop`), whether bodies are on or not, so long as the index is there. No
 migration makes it, and `db_schema` does not count it: a reader asks
 `sqlite_master` (`exists`).
+
+The index stands on the rowids of `pages`, whose key is `id TEXT`, not an
+INTEGER PRIMARY KEY: SQLite keeps those rowids through updates, but a VACUUM
+or a rebuild of `pages` may renumber them and leave the index pointing at
+other pages. Trove runs neither; whatever does must drop `body_search` with
+it, and the next start of the sync with bodies on builds it anew from `bodies`.
 """
 
 from __future__ import annotations
