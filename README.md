@@ -412,7 +412,11 @@ answer: working while the API is down is half the point.
   include each page's `id` and `url`, so a Notion client can fetch the body when
   you actually need it. `[bodies] enabled = true` makes the sync keep every
   page's body too, read between its passes within `[bodies] rpm` requests a
-  minute (see `trove.example.toml`). `read_body` then answers from that copy
+  minute (see `trove.example.toml`). A body is read again when its page is
+  edited or its body written through the daemon, once more after the minute
+  of an edit (Notion stamps edits to the minute), and a week after its last
+  read in any case: an edit deep inside a body may not mark the page edited.
+  `read_body` then answers from that copy
   while the page has not been edited since and the sync is not behind, and
   reads live otherwise; with the daemon down, a copy that may be behind comes
   marked `body_stale`.

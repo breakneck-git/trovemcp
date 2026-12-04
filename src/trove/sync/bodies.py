@@ -46,6 +46,9 @@ log = logging.getLogger("trove.sync.bodies")
 # up to the cap.
 RETRY_BASE_S = 60
 RETRY_CAP_S = 6 * 3600
+# A body is read again this long after it was last read (`sweep`): an edit of a
+# block below the top level may move no `last_edited_time` of the page.
+SWEEP_S = 7 * 24 * 3600
 # Notion gives `last_edited_time` to the minute: a body read before the end of
 # that minute is read again after it.
 SAME_MINUTE_S = 60
@@ -89,9 +92,11 @@ class Worker:
         `bodies = false`, or left out) and queue `first` the pages of the
         collections that keep bodies and have none yet; how many."""
         keeping = self._keeping()
+        now = db.stamp(self._clock())
         with db.transaction(self._conn):
             body_queue.forget_unkept(self._conn, keeping)
-            return body_queue.first(self._conn, keeping, db.stamp(self._clock()))
+            body_queue.render(self._conn, body.RENDER_REV, now)
+            return body_queue.first(self._conn, keeping, now)
 
     def drain(self, seconds: float, stop: threading.Event) -> float:
         """Read queued bodies for at most `seconds`, spending at most
@@ -100,11 +105,15 @@ class Worker:
         is left between two requests and read on from there in the next round,
         before any other: the properties wait for no body longer than one
         request."""
-        deadline = self._clock() + timedelta(seconds=seconds)
+        began = self._clock()
+        deadline = began + timedelta(seconds=seconds)
         if not self._settings.bodies.enabled:
             return seconds
         budget = self._settings.bodies.rpm * seconds / 60 - self._owed
         keeping = self._keeping()
+        with db.transaction(self._conn):
+            body_queue.sweep(self._conn, keeping,
+                             db.stamp(began - timedelta(seconds=SWEEP_S)), db.stamp(began))
         while budget >= 1 and not stop.is_set() and self._clock() < deadline:
             if self._reading is None:
                 item = self._next(keeping)
@@ -129,16 +138,22 @@ class Worker:
                 if self._settings.keeps_bodies(s)]
 
     def _next(self, keeping: list[str]) -> tuple[str, str, str, int] | None:
-        """The page to read next: (id, `queued_at`, `last_edited_time`, attempts),
-        the most recently edited first; None when none is due."""
+        """The page to read next: (id, `queued_at`, `last_edited_time`, attempts);
+        None when none is due."""
         if not keeping:
             return None
         row = self._conn.execute(
             "SELECT q.page_id, q.queued_at, p.last_edited_time, q.attempts "
             "FROM body_queue q JOIN pages p ON p.id = q.page_id "
+            "LEFT JOIN bodies b ON b.page_id = q.page_id "
             "WHERE p.gone_at IS NULL AND (q.not_before IS NULL OR q.not_before <= ?) "
             f"AND p.data_source_id IN ({', '.join('?' * len(keeping))}) "
-            "ORDER BY q.reason = 'refresh' DESC, p.last_edited_time DESC, q.page_id LIMIT 1",
+            # A body written through the daemon first; then the edited, freshest
+            # first; then the ones only checked (`sweep`, `render`), the
+            # longest unread first.
+            "ORDER BY q.reason = 'refresh' DESC, q.reason IN ('sweep', 'render'), "
+            "CASE WHEN q.reason IN ('sweep', 'render') THEN b.synced_at END, "
+            "p.last_edited_time DESC, q.page_id LIMIT 1",
             (db.stamp(self._clock()), *keeping),
         ).fetchone()
         return None if row is None else (row[0], row[1], row[2], row[3])

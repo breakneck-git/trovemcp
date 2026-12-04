@@ -3,7 +3,8 @@
 Its one writer is the sync process (the daemon's writes are in it): a page written with a new `last_edited_time` is
 queued in the transaction that writes it (`edited`); the pages a start finds
 with no body are queued `first`; a body written through the daemon is queued `refresh`;
-`sync/bodies.py` takes them off once read. A page gone, out
+a body read a week ago is queued `sweep`, one made by an older render
+`render`; `sync/bodies.py` takes them off once read. A page gone, out
 of the window or of a collection that keeps no bodies takes its body and its
 queuing with it (`forget`, `forget_unkept`).
 """
@@ -74,3 +75,29 @@ def forget_unkept(conn: sqlite3.Connection, data_source_ids: Iterable[str]) -> N
             f"AND data_source_id IN ({', '.join('?' * len(ids))})")
     for table in ("bodies", "body_queue"):
         conn.execute(f"DELETE FROM {table} WHERE page_id NOT IN ({live})", ids)
+
+
+def sweep(conn: sqlite3.Connection, data_source_ids: Iterable[str], before: str,
+          now: str) -> None:
+    """Queue `sweep` every kept body of these data sources last read before
+    `before`, not queued yet; inside the caller's transaction. It catches what
+    moves no `last_edited_time` (an edit of a block below the top level) and a
+    lost queuing; run again, it adds none."""
+    ids = list(data_source_ids)
+    conn.execute(
+        "INSERT OR IGNORE INTO body_queue(page_id, reason, queued_at) "
+        "SELECT b.page_id, 'sweep', ? FROM bodies b JOIN pages p ON p.id = b.page_id "
+        "WHERE b.synced_at < ? AND p.gone_at IS NULL "
+        f"AND p.data_source_id IN ({', '.join('?' * len(ids))})",
+        (now, before, *ids),
+    )
+
+
+def render(conn: sqlite3.Connection, render_rev: int, now: str) -> None:
+    """Queue `render` every body made by another version of `body.render`, not
+    queued yet; inside the caller's transaction; run again, it adds none."""
+    conn.execute(
+        "INSERT OR IGNORE INTO body_queue(page_id, reason, queued_at) "
+        "SELECT page_id, 'render', ? FROM bodies WHERE render_rev != ?",
+        (now, render_rev),
+    )

@@ -822,3 +822,97 @@ def test_a_body_written_through_the_daemon_is_read_before_fresher_edits(conn, fa
 
     assert stored(conn, 1)["markdown"] == "text 1\n" and stored(conn, 2) is None
     assert set(queued(conn)) == {page_id(2)}
+
+
+# -- the sweep every 7 days, and a new render ------------------------------------------
+
+WEEK = timedelta(days=7)
+
+
+def read_at(conn, n: int, moment: datetime) -> None:
+    conn.execute("UPDATE bodies SET synced_at = ? WHERE page_id = ?", (stamp(moment), page_id(n)))
+
+
+def test_a_body_read_a_week_ago_is_read_again_and_a_younger_one_not(conn, fake) -> None:
+    clock = FakeClock()
+    kept(conn, fake, clock, 1, 2)
+    read_at(conn, 1, clock.now - WEEK - timedelta(seconds=1))
+    read_at(conn, 2, clock.now - WEEK + timedelta(minutes=1))
+    put_body(fake, page_id(1), [block("paragraph", "changed below the page")])
+    put_body(fake, page_id(2), [block("paragraph", "changed too")])
+    worker = worker_for(conn, fake, clock)
+
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["markdown"] == "changed below the page\n"
+    assert stored(conn, 2)["markdown"] == "text 2\n"
+    assert queued(conn) == {}
+
+
+def test_the_sweep_reads_the_longest_unread_first_and_after_any_edit(conn, fake) -> None:
+    clock = FakeClock()
+    kept(conn, fake, clock, 1, 2, 3)
+    read_at(conn, 1, clock.now - 2 * WEEK)
+    read_at(conn, 2, clock.now - 3 * WEEK)
+    worker = worker_for(conn, fake, clock, settings_for(rpm=4))  # one request a round
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(3), stamp(clock.now))
+    for n in (1, 2, 3):
+        put_body(fake, page_id(n), [block("paragraph", f"new {n}")])
+    order = []
+    for _ in range(3):
+        before = {n: stored(conn, n)["markdown"] for n in (1, 2, 3)}
+        worker.drain(15, threading.Event())
+        order += [n for n in (1, 2, 3) if stored(conn, n)["markdown"] != before[n]]
+
+    assert order == [3, 2, 1]
+    assert queued(conn) == {}
+
+
+def test_a_new_render_queues_every_body_made_by_an_older_one_at_the_start(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    kept(conn, fake, clock, 1, 2)
+    conn.execute("UPDATE bodies SET render_rev = ? WHERE page_id = ?",
+                 (body.RENDER_REV - 1, page_id(1)))
+
+    for _ in range(2):  # a second start adds none
+        runner_for(conn, fake, clock, settings_for())
+
+    assert {k: v["reason"] for k, v in queued(conn).items()} == {page_id(1): "render"}
+    monkeypatch.setattr(body, "RENDER_REV", body.RENDER_REV + 1)
+    runner_for(conn, fake, clock, settings_for())
+    assert {k: v["reason"] for k, v in queued(conn).items()} == {
+        page_id(1): "render", page_id(2): "render"}
+
+
+def test_a_new_render_leaves_a_page_queued_as_edited_as_it_is(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    kept(conn, fake, clock, 1)
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(1), stamp(clock.now))
+    monkeypatch.setattr(body, "RENDER_REV", body.RENDER_REV + 1)
+
+    runner_for(conn, fake, clock, settings_for())
+
+    assert queued(conn)[page_id(1)]["reason"] == "edited"
+
+
+def test_the_sweep_leaves_a_page_already_queued_as_it_is(conn, fake) -> None:
+    clock = FakeClock()
+    kept(conn, fake, clock, 1)
+    read_at(conn, 1, clock.now - 2 * WEEK)
+    later = stamp(clock.now + timedelta(hours=1))
+    conn.execute("INSERT INTO body_queue(page_id, reason, queued_at, not_before, attempts) "
+                 "VALUES (?, 'edited', ?, ?, 1)", (page_id(1), stamp(clock.now), later))
+    worker = worker_for(conn, fake, clock)
+    mark = len(fake.requests)
+
+    worker.drain(15, threading.Event())
+
+    entry = queued(conn)[page_id(1)]
+    assert (entry["reason"], entry["not_before"], entry["attempts"]) == ("edited", later, 1)
+    assert body_gets(fake, mark) == []
