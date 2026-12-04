@@ -60,6 +60,16 @@ MIN_LEAD_S = 2
 MAX_SKEW_S = 300
 
 
+def _edit_time(text: str) -> datetime | None:
+    """A page's `last_edited_time` as Notion gave it and the sync stored it,
+    unchecked; None when it is no time with a zone."""
+    try:
+        moment = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
 def _moment(text: str) -> datetime:
     """A time of the database (`db.stamp`) or of Notion, as a datetime."""
     return datetime.fromisoformat(text)
@@ -231,7 +241,12 @@ class Worker:
         and the body never read again."""
         page_id, queued_at, edited_at, _attempts = reading.item
         synced, lead = self._synced_at(reading)
-        due = _moment(edited_at) + timedelta(seconds=SAME_MINUTE_S)
+        edited = _edit_time(edited_at)
+        if edited is None:
+            # No minute to wait out: the body is read and done.
+            log.warning("page %s: last_edited_time %r is no time with a zone; its body "
+                        "is not read again after the minute of the edit", page_id, edited_at)
+        due = edited + timedelta(seconds=SAME_MINUTE_S) if edited is not None else synced
         with db.transaction(self._conn):
             if self._conn.execute(
                 "SELECT 1 FROM body_queue WHERE page_id = ?", (page_id,)

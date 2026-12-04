@@ -984,16 +984,18 @@ def test_a_body_read_in_its_minute_after_failed_tries_starts_its_count_anew(
     assert (entry["reason"], entry["attempts"], entry["last_error"]) == ("same_minute", 0, None)
 
 
-def test_a_page_with_an_edit_time_that_is_no_time_is_not_stored(
-    conn, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("edited", ["2026-10-17T12:00:00", "e2"])
+def test_a_page_whose_edit_time_is_no_time_has_its_body_read_and_done(
+    conn, fake, edited: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    write.ensure_source(conn, LOANS, None)
-    for bad in ("yesterday", "2026-10-17T12:00:00", None):
-        page = {**loan(1), "last_edited_time": bad}
-        result = write.upsert_page(conn, LOANS, page, {}, "v1", None,
-                                   stamp(T0), keep_body=True)
-        assert not result.changed
+    clock = FakeClock()
+    fake.put_page(DS_A, loan(1, edited=edited))
+    synced(conn, fake, clock)
+    put_body(fake, page_id(1), [block("paragraph", "text")])
+    worker = worker_for(conn, fake, clock)
 
-    assert conn.execute("SELECT count(*) FROM pages").fetchone()[0] == 0
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["markdown"] == "text\n"
     assert queued(conn) == {}
     assert "last_edited_time" in caplog.text
