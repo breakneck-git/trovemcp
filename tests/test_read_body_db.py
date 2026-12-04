@@ -290,6 +290,19 @@ def test_with_the_daemon_down_a_copy_behind_is_answered_as_stale(setup: Setup) -
     assert answer["body_synced_at"] == _kept_row(setup, LOAN)["synced_at"]
 
 
+def test_a_collection_behind_with_the_daemon_down_answers_its_current_copy_as_stale(
+    setup: Setup,
+) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.fail("loans", db.utc_now(), "HTTP 500")
+
+    answer = _payload(setup.read(LOAN))
+
+    assert (answer["source"], answer["markdown"]) == ("db", "Kept text\n")
+    assert answer["body_stale"] is True
+    assert answer["freshness"]["stale"] is True
+
+
 def test_with_the_daemon_down_and_no_copy_the_read_is_refused(setup: Setup) -> None:
     text = _refusal(setup.read(LOAN))
 
