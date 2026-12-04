@@ -61,16 +61,31 @@ def dumps(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
+# The sync_meta key of the last row of `writes` the scrub went through.
+SCRUBBED_THROUGH = "journal.scrubbed_through"
+
+
 def scrub_signed_links(conn: sqlite3.Connection) -> int:
     """Take the signed links of files Notion hosts out of the rows an older
     daemon wrote, as `strip_record` keeps them now; return how many rows changed.
-    One row a transaction: run again, or after a stop half way, it ends the same,
-    and a row already scrubbed is not written. The daemon runs it before it
-    writes anything else."""
+    Only the rows written since the last scrub are read: it marks the last row
+    it went through (`SCRUBBED_THROUGH`), so a row an older daemon writes after
+    a downgrade is scrubbed at the next start. One row a transaction, the mark
+    moved to it in the same one, and to the last row at the end: run again, or
+    after a stop half way, it ends the same, and a row already scrubbed is not
+    read again. The daemon runs it before it writes
+    anything else."""
+    mark = conn.execute("SELECT value FROM sync_meta WHERE key = ?",
+                        (SCRUBBED_THROUGH,)).fetchone()
+    after = int(mark[0]) if mark else 0
+    last = conn.execute("SELECT MAX(id) FROM writes").fetchone()[0]
+    if last is None or last <= after:
+        return 0
     rows = conn.execute(
-        "SELECT id, before_json, after_json FROM writes"
-        " WHERE before_json LIKE '%expiry_time%' OR after_json LIKE '%expiry_time%'"
-        """ OR before_json LIKE '%"url"%' OR after_json LIKE '%"url"%'"""
+        "SELECT id, before_json, after_json FROM writes WHERE id > ? AND id <= ? AND ("
+        "before_json LIKE '%expiry_time%' OR after_json LIKE '%expiry_time%'"
+        """ OR before_json LIKE '%"url"%' OR after_json LIKE '%"url"%')""",
+        (after, last),
     ).fetchall()
     changed = 0
     for row_id, *columns in rows:
@@ -89,7 +104,10 @@ def scrub_signed_links(conn: sqlite3.Connection) -> int:
                 f"UPDATE writes SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
                 (*fields.values(), row_id),
             )
+            db.set_meta(conn, SCRUBBED_THROUGH, str(row_id), db.utc_now())
         changed += 1
+    with write.transaction(conn):
+        db.set_meta(conn, SCRUBBED_THROUGH, str(last), db.utc_now())
     return changed
 
 

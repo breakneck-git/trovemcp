@@ -752,3 +752,86 @@ def test_an_old_database_row_loses_the_signed_link_of_its_image(
     assert SIGNED not in journal(owner, done["write_id"])
     back = owner.call(op="revert", profile="owner", write_id=done["write_id"])
     assert back["ok"] is False and "cover" in back["error"], back
+
+
+def test_a_scrub_reads_only_the_rows_written_since_the_last(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The scrub marks the last row it went through: the rows before it are
+    not read again at the next start, a row written after it is (one an older
+    daemon wrote after a downgrade)."""
+    first = update(daemon, [BRIEF])
+    assert first["ok"] is True, first
+
+    def files_back(value: dict) -> None:
+        value["properties"]["efil"]["files"] = [HOSTED]
+
+    _sign_again(daemon, first["write_id"], "before_json", files_back)
+    assert write_journal.scrub_signed_links(daemon.conn) == 1
+    assert daemon.conn.execute(
+        "SELECT value FROM sync_meta WHERE key = ?",
+        (write_journal.SCRUBBED_THROUGH,)).fetchone()[0] == str(first["write_id"])
+
+    second = update(daemon, [PLAN])
+    assert second["ok"] is True, second
+    _sign_again(daemon, second["write_id"], "before_json", files_back)
+    _sign_again(daemon, first["write_id"], "before_json", files_back)
+
+    assert write_journal.scrub_signed_links(daemon.conn) == 1
+    assert HOSTED["file"]["url"] not in journal(daemon, second["write_id"])
+    assert HOSTED["file"]["url"] in journal(daemon, first["write_id"])
+
+
+def test_after_a_scrub_a_revert_of_links_and_of_an_emoji_goes_as_before(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    assert update(daemon, [BRIEF, PLAN])["ok"] is True
+    links = update(daemon, [PLAN])
+    assert links["ok"] is True, links
+    fake.page(P1)["icon"] = {"type": "emoji", "emoji": "🌵"}
+    emoji = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                        icon="🌱")
+    assert emoji["ok"] is True, emoji
+    rows = _rows(daemon)
+
+    assert write_journal.scrub_signed_links(daemon.conn) == 0
+    assert _rows(daemon) == rows
+
+    back = daemon.call(op="revert", profile="editor", write_id=emoji["write_id"])
+    assert back["ok"] is True, back
+    assert fake.patches()[-1][1] == {"icon": {"type": "emoji", "emoji": "🌵"}}
+    back = daemon.call(op="revert", profile="editor", write_id=links["write_id"])
+    assert back["ok"] is True, back
+    assert back["page"]["Files"] == [BRIEF, PLAN]
+
+
+def test_a_scrub_stopped_half_way_goes_on_after_the_last_row_it_scrubbed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    first, second = update(daemon, [BRIEF]), update(daemon, [PLAN])
+    assert first["ok"] is True and second["ok"] is True, (first, second)
+
+    def files_back(value: dict) -> None:
+        value["properties"]["efil"]["files"] = [HOSTED]
+
+    for done in (first, second):
+        _sign_again(daemon, done["write_id"], "before_json", files_back)
+    strip, calls = write_journal.strip_record, []
+
+    def broken(value: object) -> object:
+        calls.append(value)
+        if len(calls) > 2:  # before and after of the first row only
+            raise RuntimeError("stopped")
+        return strip(value)
+
+    monkeypatch.setattr(write_journal, "strip_record", broken)
+    with pytest.raises(RuntimeError):
+        write_journal.scrub_signed_links(daemon.conn)
+    monkeypatch.setattr(write_journal, "strip_record", strip)
+
+    assert daemon.conn.execute(
+        "SELECT value FROM sync_meta WHERE key = ?",
+        (write_journal.SCRUBBED_THROUGH,)).fetchone()[0] == str(first["write_id"])
+    assert HOSTED["file"]["url"] in journal(daemon, second["write_id"])
+    assert write_journal.scrub_signed_links(daemon.conn) == 1
+    assert HOSTED["file"]["url"] not in journal(daemon, second["write_id"])
