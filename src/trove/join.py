@@ -28,7 +28,7 @@ from trove.config import Collection
 from trove.domain import Calendar, Reached, Reading, date_of, outside_entry
 from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
-from trove.query import condition_fields, run_query
+from trove.query import condition_fields, run_query, undetermined_fields
 
 if TYPE_CHECKING:
     from trove.catalog import Answer
@@ -57,11 +57,15 @@ class Notes:
     """What an answer must say about the collections beyond the first step of a path, in
     the words it uses for the first one: a relation cut by the sync (`truncated`, the
     path up to and including it), ids older than the window (`outside_window`, same
-    keys) and what a schema change took from a collection on the way (`degraded`)."""
+    keys) and what a schema change took from a collection on the way (`degraded`).
+
+    `undetermined` is of the items selected: those a negation kept although a link of
+    theirs leads to a page the database lacks, and the fields of the condition where."""
 
     truncated: list[str] = field(default_factory=list)
     outside: dict[str, dict[str, Any] | None] = field(default_factory=dict)
     degraded: list[str] = field(default_factory=list)
+    undetermined: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +97,9 @@ def annotate(block: dict[str, Any], *notes: Notes) -> None:
     outside = {name: entry for each in notes for name, entry in each.outside.items()}
     if outside:
         block["outside_window"] = {**(block.get("outside_window") or {}), **outside}
+    for each in notes:
+        if each.undetermined:
+            block["undetermined"] = each.undetermined
     lines = [line for each in notes for line in each.degraded]
     if lines:
         block["degraded"] = list(dict.fromkeys([*block["degraded"], *lines]))
@@ -179,13 +186,34 @@ def narrow(
         for each in names:
             target = spec.relations[each]
             ids = _ids(item.get(each))
-            copy[each] = Reading(ids, index.titles_of(target, ids), item.get(each))
+            lost = any(page_id not in index.pages(target) for page_id in ids)
+            copy[each] = Reading(ids, index.titles_of(target, ids), item.get(each), lost)
         for text, path in paths.items():
             copy[text] = _as_condition_reads(*index.reach(path, item))
         copies.append(copy)
     view = replace(spec, joined=(*spec.joined, *paths))
-    kept = {c["id"] for c in run_query(copies, where=where, collection=view, calendar=calendar).items}
-    return Narrowed([item for item in items if item["id"] in kept], index.read, index.notes())
+    matched = run_query(copies, where=where, collection=view, calendar=calendar).items
+    kept = {c["id"] for c in matched}
+    notes = replace(index.notes(), undetermined=_undetermined(matched, where, view, calendar))
+    return Narrowed([item for item in items if item["id"] in kept], index.read, notes)
+
+
+def _undetermined(
+    matched: list[dict[str, Any]],
+    where: dict[str, Any],
+    view: Collection,
+    calendar: Calendar | None,
+) -> dict[str, Any] | None:
+    """`{"fields": those of the condition, "count", "ids", "truncated"}` over every item
+    selected, whatever part of them the answer returns; None when there is none."""
+    doubts = {
+        item["id"]: found for item in matched
+        if (found := undetermined_fields(item, where, view, calendar))
+    }
+    if not doubts:
+        return None
+    fields = list(dict.fromkeys(name for found in doubts.values() for name in found))
+    return {"fields": fields, **outside_entry(list(doubts))}
 
 
 def group_view(

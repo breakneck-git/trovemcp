@@ -661,3 +661,108 @@ def test_a_grouped_briefing_section_leaves_both_counts_out_when_they_are_zero(
 
     assert "partly_unresolved" not in section
     assert "counted_in_several_groups" not in section
+
+
+# --- a negation passed only because the page a link leads to is unknown -------------
+
+
+def _undetermined(field: str, *pages: int) -> dict[str, Any]:
+    return {"fields": [field], "count": len(pages), "ids": [page_id(n) for n in pages],
+            "truncated": False}
+
+
+@pytest.mark.parametrize(
+    "collection, where, count, field, pages",
+    [
+        ("loans", {"Member": {"not": "Greta"}}, 1, "Member", (14,)),
+        ("loans", {"Member": {"not_in": ["Greta"]}}, 1, "Member", (14,)),
+        ("checkins", {"Loan": {"not": "Drill"}}, 2, "Loan", (42,)),
+        ("checkins", {"Loan.Member": {"not": "Greta"}}, 2, "Loan.Member", (42, 43)),
+        ("checkins", {"Loan.Member": {"not_in": ["Greta"]}}, 2, "Loan.Member", (42, 43)),
+        # Checkin 43's loan is held, so its status is known.
+        ("checkins", {"Loan.Status": {"not": "Done"}}, 3, "Loan.Status", (42,)),
+        ("loans", {"any_of": [{"Member": {"not": "Greta"}}, {"Name": "none"}]}, 1,
+         "Member", (14,)),
+    ],
+)
+def test_a_row_a_negation_keeps_for_a_lost_link_is_named_as_undetermined(
+    tools: Tools, sync_db: SyncDb, collection: str, where: dict[str, Any], count: int,
+    field: str, pages: tuple[int, ...],
+) -> None:
+    _lost_links(sync_db)
+
+    answer = tools.query(collection, where=where, sort="id")
+
+    assert answer["count"] == count
+    assert answer["undetermined"] == _undetermined(field, *pages)
+
+
+@pytest.mark.parametrize(
+    "collection, where",
+    [
+        ("loans", {}),
+        ("loans", {"Member": {"exists": True}}),
+        ("loans", {"Member": "Greta"}),
+        # Excluded by what is known.
+        ("loans", {"Name": "Drill", "Member": {"not": "Amos"}}),
+        # The ids a relation holds are known; only the title of a missing page is not.
+        ("loans", {"Member": {"not": page_id(2)}}),
+        ("loans", {"Member": {"not_in": [page_id(2)]}}),
+        ("loans", {"Member": {"not": [page_id(1)]}}),
+        ("loans", {"Member": {"not": None}}),
+        # No value is passed over by `not` null whatever the missing page holds.
+        ("checkins", {"Loan.Member": {"not": None}}),
+        # Kept by another alternative, whatever the missing page is.
+        ("loans", {"any_of": [{"Member": {"not": "Greta"}}, {"Name": "Orphan"}]}),
+    ],
+)
+def test_an_answer_that_does_not_hang_on_a_lost_link_has_no_undetermined(
+    tools: Tools, sync_db: SyncDb, collection: str, where: dict[str, Any]
+) -> None:
+    _lost_links(sync_db)
+
+    assert "undetermined" not in tools.query(collection, where=where)
+
+
+def test_a_link_lost_beside_a_held_one_leaves_a_negation_undetermined(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    _half_lost(sync_db)
+
+    assert tools.query("loans", where={"Member": {"not": "Amos"}})["undetermined"] == (
+        _undetermined("Member", 14)
+    )
+    assert "undetermined" not in tools.query("loans", where={"Member": {"not": "Greta"}})
+
+
+def test_undetermined_counts_every_matched_row_not_only_the_returned_ones(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    for n in range(100, 125):
+        sync_db.put("loans", n, Name=f"Lost {n}", Member=[page_id(98)])
+
+    got = tools.query("loans", where={"Member": {"not": "Greta"}}, limit=0)["undetermined"]
+
+    assert (got["count"], len(got["ids"]), got["truncated"]) == (25, 20, True)
+
+
+def test_aggregate_and_a_briefing_section_name_the_undetermined_rows_too(
+    sync_db: SyncDb,
+) -> None:
+    where = {"Loan.Member": {"not": "Greta"}}
+    sections = (
+        {"title": "grouped", "collection": "checkins", "group_by": "Visit", "where": where},
+        {"title": "plain", "collection": "checkins", "where": where},
+    )
+    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
+    _lost_links(sync_db)
+    tools = Tools(cat, Scenarios(briefing_sections=sections))
+
+    answers = [tools.aggregate("checkins", "Visit", where=where),
+               *tools.briefing("2026-10-18")["sections"]]
+
+    for answer in answers:
+        got = answer["undetermined"]
+        assert (got["fields"], sorted(got["ids"])) == (
+            ["Loan.Member"], [page_id(42), page_id(43)]
+        )

@@ -28,12 +28,17 @@ class Reading(list):
     """A relation's value as a condition reads it: the ids and the titles of the pages,
     flat. `stored` is the list as the database holds it, which a list operand is
     compared with: `{"Author": [id]}` means that very list of ids. `texts` are the
-    titles among them, which `contains` reads by a part; an id only whole."""
+    titles among them, which `contains` reads by a part; an id only whole. `lost` says
+    that one of the ids leads to a page the database does not hold, whose title is
+    therefore unknown."""
 
-    def __init__(self, ids: list[str], titles: list[str], stored: Any) -> None:
+    def __init__(
+        self, ids: list[str], titles: list[str], stored: Any, lost: bool = False
+    ) -> None:
         super().__init__([*ids, *titles])
         self.stored = stored
         self.texts = titles
+        self.lost = lost
 
 
 class Reached(list):

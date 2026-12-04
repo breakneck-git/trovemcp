@@ -11,11 +11,13 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Callable
+from uuid import UUID
 
 from trove.config import Collection
 from trove.domain import (
     DATE_FORMS,
     Calendar,
+    Reached,
     Reading,
     compare_date,
     date_of,
@@ -23,7 +25,10 @@ from trove.domain import (
 )
 from trove.errors import BadCondition
 
-__all__ = ["ANY_OF", "BadCondition", "QueryResult", "condition_fields", "run_query"]
+__all__ = [
+    "ANY_OF", "BadCondition", "QueryResult", "condition_fields", "run_query",
+    "undetermined_fields",
+]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
 # which is enough. A field of this name is shadowed by it.
@@ -265,6 +270,52 @@ def _matches_one(
         elif not check(field, value, operand):
             return False
     return True
+
+
+def undetermined_fields(
+    item: dict[str, Any],
+    where: dict[str, Any],
+    collection: Collection | None = None,
+    calendar: Calendar | None = None,
+) -> list[str]:
+    """For an item that satisfies `where`: the fields whose `not` or `not_in` it passed
+    though a page a link leads to is unknown, so that it might not pass if the page were
+    held. Empty when what is known is enough, as when any one alternative of `any_of`
+    that the item satisfies needs no unknown page."""
+    found: list[str] = []
+    for field, test in where.items():
+        if field == ANY_OF:
+            doubts = [
+                undetermined_fields(item, alternative, collection, calendar)
+                for alternative in test
+                if _matches(item, alternative, collection, calendar)
+            ]
+            if all(doubts):
+                found.extend(name for each in doubts for name in each)
+        elif isinstance(test, dict):
+            negated = [test["not"]] if "not" in test else []
+            negated.extend(test.get("not_in", ()))
+            if any(_could_be(item.get(field), operand) for operand in negated):
+                found.append(field)
+    return list(dict.fromkeys(found))
+
+
+def _could_be(value: Any, operand: Any) -> bool:
+    """Whether a page `value` lacks could turn out to be what `operand` names."""
+    if not isinstance(value, (Reading, Reached)) or not value.lost:
+        return False
+    if isinstance(value, Reading):
+        # The ids of a lone relation are all known; the title of a missing page is not.
+        return isinstance(operand, str) and not _is_page_id(operand)
+    # A path leaves empty values out, so `not` of one answers the same whatever is there.
+    return operand not in (None, "")
+
+
+def _is_page_id(text: str) -> bool:
+    try:
+        return str(UUID(text)) == text
+    except ValueError:
+        return False
 
 
 def _named(field: str, collection: Collection | None) -> bool:
