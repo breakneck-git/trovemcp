@@ -168,8 +168,16 @@ def test_search_before_the_sync_built_the_index_is_refused(two: Bodies, sync_db)
 # -- status --------------------------------------------------------------------------
 
 
+BODY_KEYS = {"bodies_pending", "bodies_first_done_at", "bodies_sweep_at"}
+
+
+def state_of(sync_db: SyncDb, settings: Settings, name: str) -> dict:
+    state: dict = tools_for(sync_db, settings).status()["sync_state"][name]
+    return state
+
+
 def body_state(sync_db: SyncDb, settings: Settings, name: str) -> tuple:
-    state = tools_for(sync_db, settings).status()["sync_state"][name]
+    state = state_of(sync_db, settings, name)
     return state["bodies_pending"], state["bodies_first_done_at"], state["bodies_sweep_at"]
 
 
@@ -191,7 +199,7 @@ def test_status_shows_the_bodies_pending_falling_to_0_once_the_queue_is_read(
     assert loans[0] == 0 and loans[1] is not None and loans[2] is None
     assert body_state(sync_db, settings, "members")[0] == 0
     # A collection that keeps no bodies has none of it.
-    assert body_state(sync_db, settings, "notices") == (None, None, None)
+    assert BODY_KEYS.isdisjoint(state_of(sync_db, settings, "notices"))
 
 
 def test_status_shows_when_the_sweep_last_queued_bodies(two: Bodies, sync_db) -> None:
@@ -206,3 +214,47 @@ def test_status_shows_when_the_sweep_last_queued_bodies(two: Bodies, sync_db) ->
 
     pending, first_done, swept = body_state(sync_db, settings, "loans")
     assert swept == db.stamp(later) and pending == 0 and first_done is not None
+
+
+# -- the pages outside databases, and the collections asked for ------------------------
+
+
+LOOSE = page_id(31)
+
+
+def test_search_with_no_collections_named_finds_a_page_outside_databases(
+    two: Bodies, sync_db
+) -> None:
+    sync_db.put_loose(31, "Workshop rules")
+    sync_db.succeed_all()
+    two.put(LOOSE, "lock the spare room at night")
+    two.put(ALICE, "nothing here")
+    two.read(two_kept(sync_db))
+
+    answer = tools_for(sync_db, two_kept(sync_db)).search("spare room")
+
+    (hit,) = answer["items"]
+    assert (hit["id"], hit["collection"], hit["title"]) == (LOOSE, db.PAGES, "Workshop rules")
+    assert hit["fragment"] == "lock the spare room at night"
+
+
+def test_search_in_an_empty_list_of_collections_is_refused(two: Bodies, sync_db) -> None:
+    two.put(DRILL, "spare key")
+    two.read(two_kept(sync_db))
+
+    with pytest.raises(BadCondition, match="'collections': is empty"):
+        tools_for(sync_db, two_kept(sync_db)).search("spare", collections=[])
+
+
+def test_status_with_bodies_turned_off_shows_nothing_of_a_queue_left_standing(
+    two: Bodies, sync_db
+) -> None:
+    on = two_kept(sync_db)
+    worker = two.worker(on)
+    worker.start()  # every body queued: then the host turns bodies off
+    assert body_state(sync_db, on, "loans")[0] == live(sync_db, "loans")
+
+    off = two_kept(sync_db, enabled=False)
+    for name in ("loans", "members", "notices"):
+        state = state_of(sync_db, off, name)
+        assert BODY_KEYS.isdisjoint(state) and "pages_live" in state

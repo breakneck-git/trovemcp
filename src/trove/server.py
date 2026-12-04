@@ -43,7 +43,7 @@ from mcp_types.version import is_version_at_least
 
 from trove.aggregate import aggregate as aggregate_items
 from trove.aggregate import group_fields
-from trove.catalog import Answer, Catalog, KeptBody
+from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody
 from trove.config import Scenarios, find_config, load_scenarios
 from trove.db import PAGES
 from trove.describe import about
@@ -127,6 +127,9 @@ class Tools:
         body_texts({BODY: {"contains": text}})  # refused as query refuses it
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise BadCondition("limit", f"takes 1 or more, got {limit!r}")
+        if collections is not None and not collections:
+            raise BadCondition("collections", "is empty: name one or more, or leave "
+                                              "it out to search every one")
         answer = self._catalog.answer()
         names = collections if collections is not None else [
             name for name in answer.names if answer.keeps_bodies(name)]
@@ -381,14 +384,21 @@ class Tools:
 
     def status(self) -> dict[str, Any]:
         """`sync_state` of every collection, the latest `sync_runs`,
-        `sync_meta` and what degrades answers now."""
+        `sync_meta` and what degrades answers now. The queue of bodies of a
+        collection whose bodies this host does not keep is left out: what stands
+        in the database is from when it kept them, and nothing works it."""
         answer = self._catalog.answer()
         states: dict[str, Any] = {}
         for name in answer.names:
             try:
-                states[name] = answer.state(name)
+                state = answer.state(name)
             except CollectionUnavailable as exc:
                 states[name] = {"broken": exc.reason}
+                continue
+            if not answer.keeps_bodies(name):
+                for key in BODY_STATE:
+                    del state[key]
+            states[name] = state
         return _wrap(answer, _registered(answer), {
             "sync_state": states,
             "sync_runs": answer.runs(RUNS_IN_STATUS),
@@ -808,7 +818,8 @@ def build_server(tools: Tools) -> MCPServer:
             "many are listed, at most 'limit'. A page whose body the sync has not "
             "read yet matches nothing: 'body_unread' counts them by collection. "
             "Where bodies are not kept, or a collection named keeps none, or their "
-            "index is not built yet, search is refused. To narrow by properties "
+            "index is not built yet, search is refused; so is an empty "
+            "'collections'. To narrow by properties "
             "too, use query with a condition on body."
         ),
         annotations=READ_ONLY,
@@ -898,6 +909,11 @@ def build_server(tools: Tools) -> MCPServer:
         description=(
             "When the sync last ran and how: its state per collection, its "
             "latest runs, its own metadata, and what degrades answers now. "
+            "A collection whose page bodies the sync keeps ([bodies] in "
+            "trove.toml) also has 'bodies_pending' (pages queued for their body), "
+            "'bodies_first_done_at' (when none was left to read a first time) and "
+            "'bodies_sweep_at' (when the weekly sweep last queued any); null "
+            "until its bodies were first queued. "
             "'access' is this session's: the profile it writes by and "
             "'chosen_by' — env (the launcher named it), per_call (each write "
             "takes the profile its client's roots lie under when it is called; "

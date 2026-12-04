@@ -97,10 +97,12 @@ NOT_HELD = frozenset(
 # stale.
 _SOURCE_GONE = frozenset({403, 404})
 
+# How the queue of bodies of a collection stands (`sync/body_queue.py` `count`).
+BODY_STATE = ("bodies_pending", "bodies_first_done_at", "bodies_sweep_at")
 _STATE_COLUMNS = (
     "collection", "attempt_at", "attempt_kind", "attempt_error", "attempt_http",
     "success_at", "full_success_at", "full_error", "pages_live", "window_start", "data_rev",
-    "bodies_pending", "bodies_first_done_at", "bodies_sweep_at",
+    *BODY_STATE,
 )
 _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
            f"{db.BEHIND_SCHEMA} AS behind_schema FROM sync_state")
