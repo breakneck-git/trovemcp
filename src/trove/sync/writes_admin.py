@@ -64,6 +64,7 @@ from trove.version import schema_hash
 from trove.write_values import (
     OPTION_KINDS,
     Refused,
+    emoji_icon,
     hosted_names,
     only,
     option_key,
@@ -1043,9 +1044,7 @@ def _plan_page_level(plan: _Plan, op: str, change: dict, live: dict) -> None:
         plan.checks.append(lambda s: _plain(s.get("title")) == title)
     else:
         icon = change.get("icon")
-        if icon is not None and (not isinstance(icon, str) or not icon):
-            raise Refused("invalid_value", "set_icon takes one emoji, or null to clear it")
-        written = None if icon is None else {"type": "emoji", "emoji": icon}
+        written = None if icon is None else emoji_icon(icon)
         plan.body["icon"] = written
         plan.before["icon"] = strip_file(live.get("icon"))
         plan.checks.append(lambda s: s.get("icon") == written)
@@ -1118,9 +1117,7 @@ def _database_body(request: dict) -> dict[str, Any]:
             body[key] = rich_text(key, request[key])
     if "icon" in request:
         icon = request["icon"]
-        if icon is not None and (not isinstance(icon, str) or not icon):
-            raise Refused("invalid_value", "icon must be one emoji, or null to clear it")
-        body["icon"] = None if icon is None else {"type": "emoji", "emoji": icon}
+        body["icon"] = None if icon is None else emoji_icon(icon)
     if "cover" in request:
         cover = request["cover"]
         if cover is not None and (not isinstance(cover, str)

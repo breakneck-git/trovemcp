@@ -11,6 +11,7 @@ is written as the schema spells it.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -46,6 +47,13 @@ RELATION_MAX = 100
 # FILES_MAX. Look again when settings.py sends that version.
 FILES_MAX = 100
 URL_MAX = 2000
+# An icon is sent as an emoji. Which emoji there are is Notion's to judge; refused
+# here is only what is plainly none: a space, a link, a word, a number, or
+# more than the longest emoji sequence takes. A keycap starts with an ASCII
+# digit, # or *.
+ICON_MAX = 64
+_KEYCAP = re.compile("[0-9#*]\ufe0f?\u20e3")
+_NO_PART_OF_AN_EMOJI = re.compile(r"\s|://|[0-9A-Za-z]")
 # The states a write may ask of `verification`; Notion alone makes it `expired`.
 VERIFICATION_STATES = ("verified", "unverified")
 # A place: the coordinates a write needs (each with its limit) and its optional
@@ -61,6 +69,15 @@ class Refused(TroveError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+
+
+def emoji_icon(value: Any) -> dict[str, str]:
+    """The icon object of a write from the emoji the caller gave."""
+    if (not isinstance(value, str) or not 0 < len(value) <= ICON_MAX
+            or _NO_PART_OF_AN_EMOJI.search(_KEYCAP.sub("", value))):
+        raise Refused("invalid_value",
+                      "icon takes one emoji; a file or a link is not supported here")
+    return {"type": "emoji", "emoji": value}
 
 
 def only(what: str, keys: Iterable[str], allowed: Collection[str]) -> None:
