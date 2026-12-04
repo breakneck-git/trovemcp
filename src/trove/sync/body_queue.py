@@ -6,7 +6,9 @@ with no body are queued `first`; a body written through the daemon is queued `re
 a body read a week ago is queued `sweep`, one made by an older render
 `render`; `sync/bodies.py` takes them off once read. A page gone, out
 of the window or of a collection that keeps no bodies takes its body and its
-queuing with it (`forget`, `forget_unkept`).
+queuing with it (`forget`, `forget_unkept`). How the queue of each collection
+stands goes to `sync_state` at each start and round of the worker (`count`), so
+`status` says it between two rounds as the last one left it.
 """
 
 from __future__ import annotations
@@ -97,6 +99,41 @@ def sweep(conn: sqlite3.Connection, data_source_ids: Iterable[str], before: str,
         "WHERE b.synced_at < ? AND p.gone_at IS NULL "
         f"AND p.data_source_id IN ({', '.join('?' * len(ids))})",
         (now, before, *ids),
+    )
+    # `status`: when the sweep last queued a body of the collection.
+    conn.execute(
+        "UPDATE sync_state SET bodies_sweep_at = ? WHERE collection IN ("
+        f"SELECT d.collection {_QUEUED} AND q.reason = 'sweep' AND q.queued_at = ?)",
+        (now, now),
+    )
+
+
+# The queued pages that are live, each with its collection's data source as `d`.
+_QUEUED = ("FROM body_queue q JOIN pages p ON p.id = q.page_id "
+           "JOIN data_sources d ON d.id = p.data_source_id WHERE p.gone_at IS NULL")
+
+
+def count(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) -> None:
+    """Say in `sync_state` how the bodies of each collection stand, for
+    `status`: how many of its pages are queued (`bodies_pending`), and once no
+    page of it is left to read a first time, when that was first seen
+    (`bodies_first_done_at`). A collection that keeps no bodies (not among
+    these data sources) has none of the three. Inside the caller's
+    transaction; run again, it writes the same."""
+    ids = list(data_source_ids)
+    kept = f"SELECT collection FROM data_sources WHERE id IN ({', '.join('?' * len(ids))})"
+    conn.execute(
+        "UPDATE sync_state SET "
+        f"bodies_pending = (SELECT count(*) {_QUEUED} AND d.collection = sync_state.collection), "
+        "bodies_first_done_at = COALESCE(bodies_first_done_at, CASE WHEN NOT EXISTS ("
+        f"SELECT 1 {_QUEUED} AND d.collection = sync_state.collection AND q.reason = 'first'"
+        f") THEN ? END) WHERE collection IN ({kept})",
+        (now, *ids),
+    )
+    conn.execute(
+        "UPDATE sync_state SET bodies_pending = NULL, bodies_first_done_at = NULL, "
+        f"bodies_sweep_at = NULL WHERE collection NOT IN ({kept})",
+        ids,
     )
 
 

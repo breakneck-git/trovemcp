@@ -28,11 +28,11 @@ from trove.errors import DatabaseNotFound
 
 log = logging.getLogger("trove.db")
 
-SCHEMA_VERSION: int = 8
+SCHEMA_VERSION: int = 9
 # The oldest schema this code reads: an older file the sync must migrate first.
 # A migration that only adds, whose addition the reader then reads, raises it
 # to that schema: a bump decides both this and `_ADDITIVE`.
-MIN_READ_SCHEMA: int = 7
+MIN_READ_SCHEMA: int = 9
 
 # The pseudo-collection of pages outside databases: its name, and
 # the id of its `data_sources` row, which no Notion id can be.
@@ -185,11 +185,21 @@ _V8 = """
 ALTER TABLE sync_state ADD COLUMN full_error_at TEXT;
 """
 
+# How the bodies of a collection stand, for `status`; written by the sync's
+# worker of bodies alone (`sync/body_queue.py` `count`): how many of its pages
+# are queued, when none was left to read a first time, when the sweep last
+# queued any. NULL in a collection whose bodies were never queued.
+_V9 = """
+ALTER TABLE sync_state ADD COLUMN bodies_pending INTEGER;
+ALTER TABLE sync_state ADD COLUMN bodies_first_done_at TEXT;
+ALTER TABLE sync_state ADD COLUMN bodies_sweep_at TEXT;
+"""
+
 # MIGRATIONS[n] takes a database at version n-1 to version n.
-_MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8}
+_MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9}
 # The migrations a reader of the version before reads the file after as well:
 # they only add what that reader does not ask for.
-_ADDITIVE = frozenset({6, 7, 8})
+_ADDITIVE = frozenset({6, 7, 8, 9})
 
 
 def reader_needs(version: int) -> int:

@@ -13,7 +13,9 @@ import inspect
 import json
 import logging
 import os
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import wraps
 from typing import Annotated, Any
@@ -47,7 +49,7 @@ from trove.db import PAGES
 from trove.describe import about
 from trove.describe import describe as describe_database
 from trove.domain import select_state
-from trove.errors import CollectionUnavailable, TroveError
+from trove.errors import BadCondition, CollectionUnavailable, TroveError
 from trove.join import annotate, cut_fields, group_view, narrow
 from trove.query import body_texts, condition_fields, run_query, with_bodies
 from trove.scenarios import briefing as build_briefing
@@ -111,9 +113,64 @@ class Tools:
         state: str = "any",
     ) -> dict[str, Any]:
         answer = self._catalog.answer()
+        found = self._query(answer, collection, where or {}, fields, sort, order, limit,
+                            offset, state)
+        return _wrap(answer, found.touched, found.payload)
+
+    def search(
+        self, text: str, collections: list[str] | None = None, limit: int = 20
+    ) -> dict[str, Any]:
+        """The pages whose title or body holds `text`, across the collections
+        (all that keep bodies by default): `where: {"body": {"contains": text}}`
+        of `query` in each, the same index and rule, with a fragment of the
+        body around the first match."""
+        body_texts({BODY: {"contains": text}})  # refused as query refuses it
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise BadCondition("limit", f"takes 1 or more, got {limit!r}")
+        answer = self._catalog.answer()
+        names = collections if collections is not None else [
+            name for name in answer.names if answer.keeps_bodies(name)]
+        if not names:
+            # None keeps bodies: the first refuses, saying why.
+            names = answer.names[:1]
+        touched: list[str] = []
+        hits: list[dict[str, Any]] = []
+        unread: dict[str, int] = {}
+        for name in dict.fromkeys(names):
+            title = answer.collection(name).title_field
+            found = self._query(answer, name, {BODY: {"contains": text}}, [title], None, "asc",
+                                None, 0, "any")
+            touched += found.touched
+            if found.body_unread:
+                unread[name] = found.body_unread
+            hits += [{"id": item["id"], "collection": name, "title": item.get(title),
+                      "version": item.get("version")} for item in found.payload["items"]]
+        returned = hits[:limit]
+        for hit in returned:
+            kept = answer.body(hit["id"])
+            hit["fragment"] = fragment(kept.markdown if kept else None, text)
+        return _wrap(answer, touched, {
+            "count": len(hits),
+            "returned": len(returned),
+            "items": returned,
+            **({"body_unread": unread} if unread else {}),
+        })
+
+    def _query(
+        self,
+        answer: Answer,
+        collection: str,
+        where: dict[str, Any],
+        fields: list[str] | None,
+        sort: str | None,
+        order: str,
+        limit: int | None,
+        offset: int,
+        state: str,
+    ) -> _Queried:
+        """`query` of one collection, before the envelope."""
         spec = answer.collection(collection)
         loaded = answer.load(collection)
-        where = where or {}
         # A condition on the body becomes one on the ids of the pages whose body
         # holds the text; a page whose body is not read matches none, and is counted.
         asked = where
@@ -140,18 +197,22 @@ class Tools:
         conditioned = cut_fields(answer, collection, condition_fields(where))
         block = about(answer, collection, pages, conditioned, items)
         annotate(block, narrowed.notes)
+        unread = None
         if read is not None:
-            block["degraded"] = [*block["degraded"], *_bodies_unread(
-                answer, collection, items, asked, found, read, narrowed.items)]
+            unread = _bodies_unread(answer, collection, items, asked, found, read, narrowed.items)
+            if unread:
+                block["degraded"] = [*block["degraded"], (
+                    f"body_unread: {unread} pages with no body text kept (not read yet, or "
+                    "past read_body's limits) match no body condition")]
             if answer.has_field(collection, BODY):
                 block["degraded"].append(BODY_SHADOWS)
-        return _wrap(answer, _touched(answer, [block]) + narrowed.read, {
+        return _Queried(_touched(answer, [block]) + narrowed.read, {
             **_own_freshness(block),
             "count": result.count,
             "returned": result.returned,
             "items": result.items,
             **({"fields_not_returned": left_out} if left_out else {}),
-        })
+        }, unread)
 
     def aggregate(
         self,
@@ -380,8 +441,8 @@ BODY_SHADOWS = f"field {BODY}: not filterable — {BODY} in where is the page bo
 def _bodies_unread(
     answer: Answer, collection: str, items: list[dict[str, Any]], where: dict[str, Any],
     found: dict[str, frozenset[str]], read: frozenset[str], kept: list[dict[str, Any]],
-) -> list[str]:
-    """The `degraded` line of a condition on the body: how many pages with no
+) -> int:
+    """For a condition on the body (`body_unread`): how many pages with no
     body text kept would the condition keep if their body held the text — the
     rest of it holds for them, and only the body is not there to look into.
     A page the condition keeps already (`kept`, by another alternative) is
@@ -390,14 +451,48 @@ def _bodies_unread(
     unread = frozenset(item["id"] for item in items
                        if item["id"] not in read and item["id"] not in answered)
     if not unread:
-        return []
+        return 0
     widened = with_bodies(where, {text: ids | unread for text, ids in found.items()})
     widened_kept = narrow(answer, collection, items, widened, answer.calendar()).items
-    count = sum(1 for item in widened_kept if item["id"] in unread)
-    if not count:
-        return []
-    return [(f"body_unread: {count} pages with no body text kept (not read yet, or past "
-             "read_body's limits) match no body condition")]
+    return sum(1 for item in widened_kept if item["id"] in unread)
+
+
+@dataclass(frozen=True)
+class _Queried:
+    """`query` of one collection: the collections it read, its answer before
+    the envelope, and how many pages a condition on the body could not look
+    into (None: no such condition)."""
+
+    touched: list[str]
+    payload: dict[str, Any]
+    body_unread: int | None
+
+
+# How much of the body `search` shows on each side of the first match.
+FRAGMENT_SIDE = 80
+
+
+def fragment(markdown: str | None, text: str) -> str | None:
+    """The body around the first place it holds `text`, case aside, as the
+    index finds it: up to `FRAGMENT_SIDE` characters on each side, `…` where
+    it is cut. None when there is no body text, or only the title holds it."""
+    if not markdown:
+        return None
+    # casefold may lengthen a character (ß → ss): find the match in the
+    # casefolded text, then where it starts and ends in the body.
+    ends: list[int] = []
+    folded = ""
+    for char in markdown:
+        folded += char.casefold()
+        ends.append(len(folded))
+    at = folded.find(text.casefold())
+    if at < 0:
+        return None
+    start = bisect_right(ends, at)
+    stop = bisect_left(ends, at + len(text.casefold())) + 1
+    left, right = max(0, start - FRAGMENT_SIDE), min(len(markdown), stop + FRAGMENT_SIDE)
+    return (("…" if left else "") + markdown[left:right].strip()
+            + ("…" if right < len(markdown) else ""))
 
 
 def _own_freshness(block: dict[str, Any]) -> dict[str, Any]:
@@ -696,6 +791,30 @@ def build_server(tools: Tools) -> MCPServer:
         state: str = "any",
     ) -> str:
         return _json(tools.query(collection, where, fields, sort, order, limit, offset, state))
+
+    @tool(
+        name="search",
+        description=(
+            "Find pages by the text of their title or body across collections at "
+            "once: every collection whose page bodies the sync keeps ([bodies] in "
+            "trove.toml), pages outside databases among them, or only those named in "
+            "'collections'. The text is found as a part, ignoring case, 3 characters "
+            "or more: the same as {\"body\": {\"contains\": text}} in query's where, "
+            "with no other condition; deleted pages are not found. Each item is "
+            "the page's 'id', its 'collection', its 'title', 'version', and a "
+            "'fragment' of the body up to 80 characters on each side of the first "
+            "place it holds the text ('…' where the body goes on; null when only "
+            "the title holds it). 'count' is how many pages matched, 'returned' how "
+            "many are listed, at most 'limit'. A page whose body the sync has not "
+            "read yet matches nothing: 'body_unread' counts them by collection. "
+            "Where bodies are not kept, or a collection named keeps none, or their "
+            "index is not built yet, search is refused. To narrow by properties "
+            "too, use query with a condition on body."
+        ),
+        annotations=READ_ONLY,
+    )
+    def search(text: str, collections: list[str] | None = None, limit: int = 20) -> str:
+        return _json(tools.search(text, collections, limit))
 
     @tool(
         name="aggregate",

@@ -100,6 +100,7 @@ _SOURCE_GONE = frozenset({403, 404})
 _STATE_COLUMNS = (
     "collection", "attempt_at", "attempt_kind", "attempt_error", "attempt_http",
     "success_at", "full_success_at", "full_error", "pages_live", "window_start", "data_rev",
+    "bodies_pending", "bodies_first_done_at", "bodies_sweep_at",
 )
 _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
            f"{db.BEHIND_SCHEMA} AS behind_schema FROM sync_state")
@@ -610,6 +611,10 @@ class Answer:
 
         return titles
 
+    def keeps_bodies(self, name: str) -> bool:
+        """Whether this host keeps the bodies of the collection's pages."""
+        return self._catalog._settings.keeps_bodies(self._source(name))
+
     def body_matches(
         self, name: str, texts: Iterable[str]
     ) -> tuple[dict[str, frozenset[str]], frozenset[str]]:
@@ -621,7 +626,7 @@ class Answer:
         if not settings.bodies.enabled:
             raise BadCondition(BODY, "page bodies are not kept on this host "
                                      "([bodies] enabled is false in trove.toml)")
-        if not settings.keeps_bodies(self._source(name)):
+        if not self.keeps_bodies(name):
             raise BadCondition(BODY, f"page bodies are not kept for {name} "
                                      "(bodies = false for it in trove.toml)")
         source_id = self._current(name).source_id

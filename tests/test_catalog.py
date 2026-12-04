@@ -726,6 +726,34 @@ def test_a_file_of_schema_6_has_no_bodies_to_read_and_is_refused_until_the_sync_
     assert cat.answer().names
 
 
+def test_a_file_of_schema_8_has_no_counts_of_bodies_and_is_refused_until_the_sync_migrates(
+    db_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # status reads bodies_pending and the rest (schema 9): the sync is rolled out first.
+    with monkeypatch.context() as m:
+        m.setattr(db, "SCHEMA_VERSION", 8)
+        db.open_writer(db_path).close()
+    cat = Catalog(settings_for(db_path), now=clock)
+
+    with pytest.raises(DatabaseSchema) as caught:
+        cat.answer()
+    assert "schema 8" in str(caught.value)
+
+    db.open_writer(db_path).close()
+    assert cat.answer().names
+
+
+def test_a_reader_of_schema_8_reads_a_file_of_schema_9(
+    db_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # V9 only adds columns a reader of 8 does not ask for.
+    db.open_writer(db_path).close()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 8)
+    monkeypatch.setattr(db, "MIN_READ_SCHEMA", 7)
+
+    assert Catalog(settings_for(db_path), now=clock).answer().names
+
+
 def test_a_file_older_than_this_server_reads_is_refused_until_the_sync_migrates(
     db_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

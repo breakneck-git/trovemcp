@@ -36,7 +36,8 @@ SPEC_COLUMNS = {
     "sync_state": [
         "collection", "attempt_at", "attempt_kind", "attempt_error", "success_at",
         "full_success_at", "full_error", "pages_live", "window_start", "data_rev",
-        "attempt_http", "full_error_at",
+        "attempt_http", "full_error_at", "bodies_pending", "bodies_first_done_at",
+        "bodies_sweep_at",
     ],
     "sync_runs": [
         "id", "kind", "collection", "started_at", "finished_at", "ok", "error",
@@ -82,8 +83,8 @@ def test_migrate_is_idempotent(db_path: Path) -> None:
     db.open_writer(db_path).close()
     conn = db.open_writer(db_path)
     row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
-    assert row[0] == "8"
-    assert db.migrate(conn) == db.SCHEMA_VERSION == 8
+    assert row[0] == "9"
+    assert db.migrate(conn) == db.SCHEMA_VERSION == 9
 
 
 def test_reader_cannot_write(db_path: Path) -> None:
@@ -151,7 +152,8 @@ CREATE INDEX pages_by_source ON pages(data_source_id);
 CREATE TABLE sync_state(collection TEXT PRIMARY KEY, attempt_at TEXT,
   attempt_kind TEXT, attempt_error TEXT, success_at TEXT, full_success_at TEXT,
   full_error TEXT, pages_live INTEGER NOT NULL DEFAULT 0, window_start TEXT,
-  data_rev INTEGER NOT NULL DEFAULT 0, attempt_http INTEGER, full_error_at TEXT);
+  data_rev INTEGER NOT NULL DEFAULT 0, attempt_http INTEGER, full_error_at TEXT,
+  bodies_pending INTEGER, bodies_first_done_at TEXT, bodies_sweep_at TEXT);
 CREATE TABLE sync_runs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, collection TEXT,
   started_at TEXT NOT NULL, finished_at TEXT, ok INTEGER NOT NULL DEFAULT 0, error TEXT,
   requests INTEGER NOT NULL DEFAULT 0, http_429 INTEGER NOT NULL DEFAULT 0,
@@ -233,12 +235,12 @@ def test_v5_database_gets_the_row_a_revert_reverts_keeping_its_writes(
 
     conn = db.open_writer(db_path)
 
-    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "8"
+    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "9"
     assert [tuple(r) for r in conn.execute("SELECT id, reverted_by, reverts FROM writes")] == [
         (1, 2, None), (2, None, None)]
     # Opened again: nothing more to do, no error.
     conn.close()
-    assert db.migrate(db.open_writer(db_path)) == 8
+    assert db.migrate(db.open_writer(db_path)) == 9
 
 
 def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: Path) -> None:
@@ -246,6 +248,7 @@ def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: P
     raw = sqlite3.connect(db_path)
     v1 = (
         PLAN_DDL.replace(", attempt_http INTEGER", "").replace(", full_error_at TEXT", "")
+        .replace(",\n  bodies_pending INTEGER, bodies_first_done_at TEXT, bodies_sweep_at TEXT", "")
         .replace(", fetched_at TEXT", "")
         .split("CREATE TABLE writes")[0]
     )
@@ -273,6 +276,7 @@ def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: P
         "attempt_error": "Notion answered 404 (object_not_found)", "success_at": None,
         "full_success_at": None, "full_error": None, "pages_live": 1, "window_start": None,
         "data_rev": 7, "attempt_http": None, "full_error_at": None,
+        "bodies_pending": None, "bodies_first_done_at": None, "bodies_sweep_at": None,
     }
     assert [tuple(r) for r in conn.execute("SELECT id FROM pages")] == [("p1",)]
     assert [tuple(r) for r in conn.execute("SELECT collection FROM data_sources WHERE id != 'pages'")] == [("loans",)]
@@ -641,11 +645,12 @@ def test_the_writer_says_the_oldest_schema_a_reader_reads_the_file_with(
     db_path: Path,
 ) -> None:
     # V6 only adds a column a reader of 5 does not ask for, V7 tables it does not
-    # read, V8 a column of sync_state only the sync reads.
+    # read, V8 a column of sync_state only the sync reads, V9 columns of it a
+    # reader of 5 does not ask for.
     conn = db.open_writer(db_path)
     meta = dict(conn.execute("SELECT key, value FROM sync_meta").fetchall())
-    assert (meta["db_schema"], meta["db_read_schema"]) == ("8", "5")
-    assert db.reader_needs(8) == 5 and db.reader_needs(7) == 5
+    assert (meta["db_schema"], meta["db_read_schema"]) == ("9", "5")
+    assert db.reader_needs(9) == 5 and db.reader_needs(8) == 5 and db.reader_needs(7) == 5
     assert db.reader_needs(6) == 5 and db.reader_needs(5) == 5
 
 
@@ -859,4 +864,5 @@ def test_a_v6_file_gets_the_body_tables_once_and_a_reader_of_6_still_reads_it(
     assert {"bodies", "body_queue"} <= {name for name, _sql in first[0]}
     with monkeypatch.context() as m:
         m.setattr(db, "SCHEMA_VERSION", 6)
+        m.setattr(db, "MIN_READ_SCHEMA", 5)  # a reader of 6 read files from 5 on
         assert db.readable(7, 5)

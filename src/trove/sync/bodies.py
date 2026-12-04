@@ -111,7 +111,9 @@ class Worker:
             body_search.ensure(self._conn)
             body_queue.forget_unkept(self._conn, keeping)
             body_queue.render(self._conn, body.RENDER_REV, now)
-            return body_queue.first(self._conn, keeping, now)
+            queued = body_queue.first(self._conn, keeping, now)
+            body_queue.count(self._conn, keeping, now)
+            return queued
 
     def drain(self, seconds: float, stop: threading.Event) -> float:
         """Read queued bodies for at most `seconds` and `rpm × seconds / 60`
@@ -146,6 +148,8 @@ class Worker:
             self._reading = None
             if not outcome:
                 break
+        with db.transaction(self._conn):
+            body_queue.count(self._conn, keeping, db.stamp(self._clock()))
         return max(0.0, (deadline - self._clock()).total_seconds())
 
     def _still_queued(self, reading: _Reading) -> bool:

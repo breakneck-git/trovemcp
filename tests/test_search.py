@@ -1,0 +1,208 @@
+"""`search`: the text of kept page bodies, across every collection at once.
+
+The same index and the same rule as `where: {"body": {"contains": ...}}` in
+`query` (`test_body_search.py`): a substring of the title or the body, case
+aside, 3 characters or more. Each hit is the page, its collection, its title, a
+fragment of the body around the first match, and its version; the answer says
+how many matched and how many it returns, and per collection how many pages it
+could not look into (`body_unread`).
+
+`status` says per collection how the queue of bodies stands: how many are
+queued (`bodies_pending`), when the first read of them all was done
+(`bodies_first_done_at`) and when the weekly sweep last queued any
+(`bodies_sweep_at`).
+
+The database is a synthetic file (`db_fixtures`), the bodies read by the
+sync's own worker from the fake Notion; the tools run in process. Every name,
+id and text is invented.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import threading
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from db_fixtures import SyncDb, page_id
+from test_body_search import (  # noqa: F401 - fixture
+    Bodies,
+    fake,
+    kept_settings,
+    tools_for,
+)
+
+from trove import db
+from trove.errors import BadCondition
+from trove.settings import Settings
+from trove.sync import bodies
+
+DRILL, SAW = page_id(11), page_id(12)
+ALICE, BOB = page_id(21), page_id(22)
+FILLER = "x" * 200
+
+
+def live(sync_db: SyncDb, name: str) -> int:
+    """How many live pages the collection has (the synthetic file holds some)."""
+    return sync_db.conn.execute(
+        "SELECT count(*) FROM pages p JOIN data_sources d ON d.id = p.data_source_id "
+        "WHERE d.collection = ? AND p.gone_at IS NULL", (name,)).fetchone()[0]
+
+
+def live_ids(sync_db: SyncDb, name: str) -> list[str]:
+    return [row[0] for row in sync_db.conn.execute(
+        "SELECT p.id FROM pages p JOIN data_sources d ON d.id = p.data_source_id "
+        "WHERE d.collection = ? AND p.gone_at IS NULL", (name,))]
+
+
+def kept_text(sync_db: SyncDb, name: str) -> int:
+    """How many live pages of the collection have their body text kept."""
+    return sync_db.conn.execute(
+        "SELECT count(*) FROM pages p JOIN data_sources d ON d.id = p.data_source_id "
+        "JOIN bodies b ON b.page_id = p.id "
+        "WHERE d.collection = ? AND p.gone_at IS NULL AND b.markdown IS NOT NULL",
+        (name,)).fetchone()[0]
+
+
+def two_kept(sync_db: SyncDb, *, enabled: bool = True) -> Settings:
+    """Bodies on for loans and members."""
+    base = kept_settings(sync_db, enabled=enabled)
+    return dataclasses.replace(base, sources=tuple(
+        dataclasses.replace(s, bodies=s.name in ("loans", "members")) for s in base.sources))
+
+
+@pytest.fixture
+def two(sync_db: SyncDb, fake) -> Bodies:  # noqa: F811
+    sync_db.put("loans", 11, Name="Drill", Status="Open")
+    sync_db.put("loans", 12, Name="Saw", Status="Open")
+    sync_db.put("members", 21, Name="Alice")
+    sync_db.put("members", 22, Name="Bob")
+    sync_db.succeed_all()
+    return Bodies(sync_db, fake)
+
+
+def test_one_text_in_the_bodies_of_two_collections_is_two_hits_with_fragments(
+    two: Bodies, sync_db
+) -> None:
+    two.put(DRILL, FILLER, "oil the Hinge twice a year", FILLER)
+    two.put(SAW, "blade guard")
+    two.put(ALICE, "asked about the hinge of the door")
+    two.put(BOB, "nothing here")
+    two.read(two_kept(sync_db))
+
+    answer = tools_for(sync_db, two_kept(sync_db)).search("HINGE")
+
+    hits = {hit["id"]: hit for hit in answer["items"]}
+    assert set(hits) == {DRILL, ALICE}
+    assert (answer["count"], answer["returned"]) == (2, 2)
+    drill = hits[DRILL]
+    assert (drill["collection"], drill["title"]) == ("loans", "Drill")
+    assert "oil the Hinge twice a year" in drill["fragment"]
+    # ±80 characters around the match: the filler on both sides is cut.
+    assert len(drill["fragment"]) <= 5 + 80 + 2 + 80 + 2
+    assert drill["fragment"].startswith("…") and drill["fragment"].endswith("…")
+    assert hits[ALICE]["fragment"] == "asked about the hinge of the door"
+    version = sync_db.conn.execute(
+        "SELECT version FROM pages WHERE id = ?", (DRILL,)).fetchone()[0]
+    assert drill["version"] == version
+    assert answer["freshness"]["stale"] is False
+
+
+def test_the_collections_asked_for_and_the_limit_narrow_the_hits(two: Bodies, sync_db) -> None:
+    for page in (DRILL, SAW, ALICE):
+        two.put(page, "spare key")
+    two.read(two_kept(sync_db))
+    tools = tools_for(sync_db, two_kept(sync_db))
+
+    only = tools.search("spare", collections=["members"])
+    assert [hit["id"] for hit in only["items"]] == [ALICE]
+
+    cut = tools.search("spare", limit=2)
+    assert (cut["count"], cut["returned"], len(cut["items"])) == (3, 2, 2)
+
+
+def test_a_gone_page_is_not_found(two: Bodies, sync_db) -> None:
+    two.put(DRILL, "spare key")
+    two.put(ALICE, "spare key")
+    two.read(two_kept(sync_db))
+    sync_db.gone("loans", [DRILL])
+
+    answer = tools_for(sync_db, two_kept(sync_db)).search("spare")
+    assert [hit["id"] for hit in answer["items"]] == [ALICE]
+
+
+def test_pages_whose_body_is_not_read_are_counted_by_collection(two: Bodies, sync_db) -> None:
+    two.put(DRILL, "spare key")
+    two.read(two_kept(sync_db))
+    # Every page has a body read but two: their bodies are not there to look into.
+    sync_db.conn.execute("DELETE FROM bodies WHERE page_id IN (?, ?)", (SAW, BOB))
+
+    answer = tools_for(sync_db, two_kept(sync_db)).search("spare")
+
+    assert [hit["id"] for hit in answer["items"]] == [DRILL]
+    unread = {name: live(sync_db, name) - kept_text(sync_db, name)
+              for name in ("loans", "members")}
+    assert unread["loans"] >= 1 and unread["members"] >= 1
+    assert answer["body_unread"] == unread
+
+
+def test_a_text_of_2_characters_is_refused(two: Bodies, sync_db) -> None:
+    two.read(two_kept(sync_db))
+    with pytest.raises(BadCondition, match="3 characters or more"):
+        tools_for(sync_db, two_kept(sync_db)).search("sp")
+
+
+def test_search_where_bodies_are_off_is_refused(two: Bodies, sync_db) -> None:
+    two.read(two_kept(sync_db))
+    with pytest.raises(BadCondition, match="not kept on this host"):
+        tools_for(sync_db, two_kept(sync_db, enabled=False)).search("spare")
+    with pytest.raises(BadCondition, match="not kept for notices"):
+        tools_for(sync_db, two_kept(sync_db)).search("spare", collections=["notices"])
+
+
+def test_search_before_the_sync_built_the_index_is_refused(two: Bodies, sync_db) -> None:
+    with pytest.raises(BadCondition, match="index of page bodies is not built"):
+        tools_for(sync_db, two_kept(sync_db)).search("spare")
+
+
+# -- status --------------------------------------------------------------------------
+
+
+def body_state(sync_db: SyncDb, settings: Settings, name: str) -> tuple:
+    state = tools_for(sync_db, settings).status()["sync_state"][name]
+    return state["bodies_pending"], state["bodies_first_done_at"], state["bodies_sweep_at"]
+
+
+def test_status_shows_the_bodies_pending_falling_to_0_once_the_queue_is_read(
+    two: Bodies, sync_db
+) -> None:
+    settings = two_kept(sync_db)
+    for page in live_ids(sync_db, "loans") + live_ids(sync_db, "members"):
+        two.put(page, "spare key")
+    assert body_state(sync_db, settings, "loans") == (None, None, None)  # never started
+
+    worker = two.worker(settings)
+    worker.start()
+    assert body_state(sync_db, settings, "loans") == (live(sync_db, "loans"), None, None)
+    assert body_state(sync_db, settings, "members") == (live(sync_db, "members"), None, None)
+
+    worker.drain(60, threading.Event())
+    loans = body_state(sync_db, settings, "loans")
+    assert loans[0] == 0 and loans[1] is not None and loans[2] is None
+    assert body_state(sync_db, settings, "members")[0] == 0
+    # A collection that keeps no bodies has none of it.
+    assert body_state(sync_db, settings, "notices") == (None, None, None)
+
+
+def test_status_shows_when_the_sweep_last_queued_bodies(two: Bodies, sync_db) -> None:
+    settings = two_kept(sync_db)
+    for page in live_ids(sync_db, "loans") + live_ids(sync_db, "members"):
+        two.put(page, "spare key")
+    two.read(settings)
+
+    later = datetime(2026, 10, 18, 8, 1, tzinfo=UTC) + timedelta(seconds=bodies.SWEEP_S + 60)
+    worker = bodies.Worker(sync_db.conn, two.worker(settings)._client, settings, lambda: later)
+    worker.drain(60, threading.Event())
+
+    pending, first_done, swept = body_state(sync_db, settings, "loans")
+    assert swept == db.stamp(later) and pending == 0 and first_done is not None

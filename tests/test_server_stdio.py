@@ -28,7 +28,8 @@ from trove.version import page_version
 
 EXAMPLE_TOML = Path(__file__).resolve().parents[1] / "trove.example.toml"
 LATER = "2026-10-18T08:05:00.000Z"
-TOOLS = {"describe", "query", "aggregate", "briefing", "project_dossier", "status", "writes"}
+TOOLS = {"describe", "query", "search", "aggregate", "briefing", "project_dossier", "status",
+         "writes"}
 
 
 def _env(config: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
