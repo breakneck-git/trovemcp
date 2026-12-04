@@ -200,6 +200,25 @@ def readable(found: int, needs: int | None) -> bool:
     return MIN_READ_SCHEMA <= found and (found if needs is None else needs) <= SCHEMA_VERSION
 
 
+# A collection is behind its schema (spec 1 §1.8.1) when the schema changed after
+# the start of its last successful full pass: values read under the schema
+# before (a property added holds nothing, one renamed or retyped the old value)
+# wait for the next full pass. Strict: a full pass that read the change itself
+# stamps it with its own start. A collection with no schema (the pages) is never
+# behind; one with a schema and no full pass yet is. Expressions over a row of
+# `sync_state`, for the reader's freshness and the sync's choice of pass alike;
+# stamps sort as text.
+SCHEMA_AT = ("(SELECT schema_at FROM data_sources "
+             "WHERE data_sources.collection = sync_state.collection)")
+BEHIND_SCHEMA = f"COALESCE({SCHEMA_AT} > COALESCE(sync_state.full_success_at, ''), 0)"
+
+
+def behind_schema(conn: sqlite3.Connection) -> set[str]:
+    """The collections behind their schema (`BEHIND_SCHEMA`)."""
+    return {row[0] for row in conn.execute(
+        f"SELECT collection FROM sync_state WHERE {BEHIND_SCHEMA}")}
+
+
 def utc_now() -> str:
     """Now in the database's time format: UTC ISO-8601, milliseconds, `Z`."""
     return stamp(datetime.now(timezone.utc))

@@ -364,7 +364,7 @@ def test_a_loop_ended_by_an_exception_is_not_marked_stopped(conn, fake, monkeypa
         r.run(clock.stop)
 
     assert _meta(conn, "process_stopped_at") == ""
-    rows = [dict(row) for row in conn.execute("SELECT * FROM sync_state")]
+    rows = [dict(row) for row in conn.execute(catalog._STATES)]
     stopped_at = _meta(conn, "process_stopped_at") or None
     assert catalog._freshness(rows, clock.now, 20, stopped_at).stopped_at is None
 
@@ -636,7 +636,7 @@ def test_after_the_clock_was_hours_ahead_the_age_and_the_window_follow_the_clock
         r.tick()
 
     assert nows and all(now <= stamp(clock.now + timedelta(milliseconds=2)) for now in nows)
-    rows = [dict(row) for row in conn.execute("SELECT * FROM sync_state WHERE collection != ?",
+    rows = [dict(row) for row in conn.execute(catalog._STATES + " WHERE collection != ?",
                                               (db.PAGES,))]
     fresh = catalog._freshness(rows, clock.now, 60)
     assert fresh.age_minutes is not None and 0 <= fresh.age_minutes <= 1, fresh

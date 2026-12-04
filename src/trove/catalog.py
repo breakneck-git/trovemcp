@@ -101,7 +101,8 @@ _STATE_COLUMNS = (
     "collection", "attempt_at", "attempt_kind", "attempt_error", "attempt_http",
     "success_at", "full_success_at", "full_error", "pages_live", "window_start", "data_rev",
 )
-_STATES = f"SELECT {', '.join(_STATE_COLUMNS)} FROM sync_state"
+_STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
+           f"{db.BEHIND_SCHEMA} AS behind_schema FROM sync_state")
 _RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
 # How many rows of the journal `writes` answers with at most.
 WRITES_MAX = 100
@@ -870,10 +871,16 @@ def _freshness(
                 why = f"no sync attempt {since}: the sync is not running or not answering"
         old = f"data is {age} minutes old, threshold is {threshold:g}" if too_old else None
         warning = "; ".join(part for part in (why, old) if part) or None
+    behind = [row for row in rows if row["behind_schema"]]
+    lag = "; ".join(
+        (f"{row['collection']}: " if len(rows) > 1 else "")
+        + f"schema changed at {row['schema_at']}; values are read again by the next full pass"
+        for row in behind)
+    warning = "; ".join(part for part in (warning, lag) if part) or None
     return Freshness(
         success_at=success_at,
         age_minutes=age,
-        stale=bool(attempt_error) or age is None or too_old,
+        stale=bool(attempt_error) or age is None or too_old or bool(behind),
         warning=warning,
         full_success_at=full_success_at,
         attempt_error=attempt_error,

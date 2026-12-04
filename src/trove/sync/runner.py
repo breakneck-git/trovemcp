@@ -168,7 +168,6 @@ class Runner:
         )
         self._ticks = 0
         self._last_full: datetime | None = None
-        self._schema_changed = False
         self._incremental: dict[str, _Incremental] = {}
         # source -> (its error as last logged, failed ticks since then, all failed ticks)
         self._failing: dict[str, tuple[str, int, int]] = {}
@@ -213,11 +212,9 @@ class Runner:
             if sources.is_pages(source):
                 continue  # its schema is the title alone, set by the database
             try:
-                changed = passes.refresh_schema(self._conn, self._client, source, now)
+                passes.refresh_schema(self._conn, self._client, source, now)
             except TroveError as exc:
                 log.warning("%s: schema not read at start: %s", source.name, exc)
-                continue
-            self._schema_changed |= changed
         if self._settings.bodies.enabled:
             queued = self._bodies.start()
             if queued:
@@ -269,7 +266,6 @@ class Runner:
         self._ticks += 1
         if kind == "full" and whole:
             self._last_full = now
-            self._schema_changed = False
             if not self._stop.is_set():
                 # Before the export, so that it carries the dates written.
                 writeback.run(self._conn, self._client, self._settings,
@@ -347,7 +343,7 @@ class Runner:
             log.info("%s: recovered after %d failed ticks", source, last[2])
 
     def _choose(self, now: datetime) -> Kind:
-        if self._schema_changed or not self._every_source_has_a_mark():
+        if self._behind_schema() or not self._every_source_has_a_mark():
             return "full"
         if self._ticks == 0:
             # After downtime: catch up from the marks first.
@@ -361,6 +357,25 @@ class Runner:
             return "full"
         return "incremental"
 
+    def _behind_schema(self) -> bool:
+        """Whether a collection's schema changed after its last full pass began
+        (`db.BEHIND_SCHEMA`): noticed by this process or another (update_schema),
+        before a restart or after it. A source Notion refuses is left out, as in
+        `_every_source_has_a_mark`: its full pass is tried each tick anyway."""
+        behind = db.behind_schema(self._conn) - self._refused()
+        return any(
+            source.name in behind
+            for source in sources.known(self._conn, self._settings)
+            if not sources.is_pages(source)
+        )
+
+    def _refused(self) -> set[str]:
+        """The sources Notion refused (403 / 404) on their last attempt."""
+        return {row[0] for row in self._conn.execute(
+            "SELECT collection FROM sync_state "
+            f"WHERE attempt_http IN ({', '.join('?' * len(passes.GONE_STATUSES))})",
+            tuple(passes.GONE_STATUSES))}
+
     def _every_source_has_a_mark(self) -> bool:
         """Whether every source has a mark to go on from, a source Notion refuses
         (403 / 404 on its last attempt: not shared with the integration, or removed)
@@ -371,11 +386,9 @@ class Runner:
             row[0]
             for row in self._conn.execute(
                 "SELECT collection FROM sync_state "
-                "WHERE success_at IS NOT NULL OR full_success_at IS NOT NULL "
-                f"OR attempt_http IN ({', '.join('?' * len(passes.GONE_STATUSES))})",
-                tuple(passes.GONE_STATUSES),
+                "WHERE success_at IS NOT NULL OR full_success_at IS NOT NULL"
             )
-        }
+        } | self._refused()
         return all(
             source.name in settled
             for source in sources.known(self._conn, self._settings)
