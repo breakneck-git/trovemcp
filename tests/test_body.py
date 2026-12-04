@@ -239,7 +239,7 @@ def test_columns_are_their_content_one_after_another_but_not_lossless() -> None:
 def test_an_image_and_a_file_are_links_with_their_caption_but_not_lossless() -> None:
     image = other("image", {"type": "external", "external": {"url": "https://example.com/i.png"},
                             "caption": [text("A chart")]})
-    pdf = other("pdf", {"type": "file", "file": {"url": "https://files.example.com/d.pdf"},
+    pdf = other("pdf", {"type": "external", "external": {"url": "https://files.example.com/d.pdf"},
                         "caption": [], "name": "d.pdf"})
     video = other("video", {"type": "external", "external": {"url": "https://example.com/v"},
                             "caption": []})
@@ -249,6 +249,47 @@ def test_an_image_and_a_file_are_links_with_their_caption_but_not_lossless() -> 
         "[video](https://example.com/v)\n"
     )
     assert body.lossless is False
+
+
+_SIGNED = ("https://prod-files-secure.s3.us-west-2.amazonaws.com/space/file/chart.png"
+           "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature={}")
+
+
+def hosted(kind: str, signature: str, **payload: Any) -> dict[str, Any]:
+    return other(kind, {"type": "file", "file": {"url": _SIGNED.format(signature),
+                                                 "expiry_time": "2026-01-01T01:00:00.000Z"},
+                        "caption": [], **payload})
+
+
+def test_a_file_hosted_by_notion_is_its_placeholder_and_caption_not_its_signed_url() -> None:
+    # A file Notion hosts comes with a URL signed for an hour: the body holds
+    # no URL of it, only the block and what it is called.
+    image = hosted("image", "aaa", caption=[text("A "), text("chart", bold=True)])
+    external = other("image", {"type": "external", "external": {"url": "https://example.com/i.png"},
+                               "caption": [text("Logo")]})
+    bookmark = other("bookmark", {"url": "https://example.com/page", "caption": []})
+    body = render([image, external, bookmark])
+    assert body.markdown == (
+        f"<!-- notion:image {image['id']} --> A **chart**\n\n"
+        "![Logo](https://example.com/i.png)\n\n[bookmark](https://example.com/page)\n"
+    )
+    assert "X-Amz" not in body.markdown and "amazonaws" not in body.markdown
+    assert body.lossless is False
+    resigned = {**image, "image": {**image["image"], "file": {"url": _SIGNED.format("bbb"),
+                                                              "expiry_time": "2026-01-01T02:00:00.000Z"}}}
+    assert render([resigned, external, bookmark]).version == body.version
+
+
+def test_a_hosted_file_is_called_by_its_name_or_by_nothing() -> None:
+    named = hosted("pdf", "aaa", name="d.pdf")
+    upload = other("file", {"type": "file_upload", "file_upload": {"id": "upload-1"},
+                            "caption": [], "name": "notes.txt"})
+    bare = hosted("video", "aaa")
+    assert md(named, upload, bare) == (
+        f"<!-- notion:pdf {named['id']} --> d.pdf\n\n"
+        f"<!-- notion:file {upload['id']} --> notes.txt\n\n"
+        f"<!-- notion:video {bare['id']} -->\n"
+    )
 
 
 def test_a_link_in_a_caption_is_its_text_no_link_in_the_link() -> None:

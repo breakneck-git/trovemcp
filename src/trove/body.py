@@ -12,8 +12,10 @@ children attached under its own key `children`, and answers three things:
   written back: a toggle or a heading as its line and then its children, a
   table as a GFM table, a callout as a quote led by its emoji, columns as their
   content one after another, an image, a file, a PDF, a video, an audio, a
-  bookmark or an embed as a link with its caption. A block with nothing to
-  read that way is a placeholder `<!-- notion:<type> <id> -->`;
+  bookmark or an embed as a link with its caption — a file Notion hosts, its
+  URL signed for an hour, as its placeholder followed by its caption or name,
+  no URL. A block with nothing to read that way is a placeholder
+  `<!-- notion:<type> <id> -->`;
 - `lossless` — false when the markdown does not carry all the body: a block
   rendered only to be read, a placeholder, a colour, underline, a mention or
   an equation, a caption of code, marks inside code, a heading of more than
@@ -48,7 +50,7 @@ from trove.write_values import Refused, Span, rich_text
 # The version of `render` the sync's stored bodies were made by: raised when
 # a change to it changes the markdown of a tree already rendered, so the stored
 # ones are read and rendered again.
-RENDER_REV = 1
+RENDER_REV = 2
 
 HEADINGS = {f"heading_{n}": n for n in (1, 2, 3, 4)}
 LIST_ITEMS = ("bulleted_list_item", "numbered_list_item", "to_do")
@@ -58,6 +60,8 @@ NESTING = frozenset({*LIST_ITEMS, "quote"})
 EMPTY_PARAGRAPH = "<empty-block/>"
 # Blocks out of the subset read as a link to their file or page.
 _MEDIA = frozenset({"image", "file", "pdf", "video", "audio", "bookmark", "embed"})
+# Where a media block's file is Notion's own: its URL is signed, not the user's.
+_HOSTED = frozenset({"file", "file_upload"})
 # Code without a language (Notion's "plain text") is a fence with no info string.
 PLAIN_CODE = "plain text"
 
@@ -327,7 +331,7 @@ class _Out:
         if kind == "table":
             return self.table(payload, under)
         if kind in _MEDIA:
-            return self.media(kind, payload)
+            return self.media(block)
         return None
 
     def table(self, payload: Mapping[str, Any],
@@ -348,16 +352,23 @@ class _Out:
         finally:
             self.in_cell = False
 
-    def media(self, kind: str, payload: Mapping[str, Any]) -> list[str] | None:
-        url = payload.get("url") or (payload.get(payload.get("type") or "") or {}).get("url")
-        if not url:
-            return None
+    def media(self, block: Mapping[str, Any]) -> list[str] | None:
+        kind = block.get("type", "")
+        payload = block.get(kind) or {}
         # The caption is the link's text: a link in it is its text, CommonMark
         # holds no link in a link.
         unlinked = [{**r, "href": None, "text": {**(r.get("text") or {}), "link": None}}
                     for r in payload.get("caption") or []]
-        caption = " ".join(self.line(line) for line in _lines(unlinked))
-        label = caption.strip() or _escaped(payload.get("name") or kind, start=False, end=False)
+        caption = " ".join(self.line(line) for line in _lines(unlinked)).strip()
+        name = _escaped(payload["name"], start=False, end=False) if payload.get("name") else ""
+        if payload.get("type") in _HOSTED:
+            # Notion signs a hosted file's URL for an hour: the body holds the
+            # block and what it is called, the file is reached through Notion.
+            return [f"<!-- notion:{kind} {block.get('id')} --> {caption or name}".rstrip()]
+        url = payload.get("url") or (payload.get(payload.get("type") or "") or {}).get("url")
+        if not url:
+            return None
+        label = caption or name or kind
         return [f"{'!' if kind == 'image' else ''}[{label}]({_url(url)})"]
 
     def code(self, payload: Mapping[str, Any]) -> list[str]:

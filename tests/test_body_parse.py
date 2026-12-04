@@ -238,6 +238,7 @@ def test_a_link_reference_definition_is_refused_not_lost(
     ("a <b>x</b>\n", "inline HTML"),
     ("<div>x</div>\n", "HTML"),
     ("<!-- notion:image 00000000-0000-4000-8000-000000000001 -->\n", "does not carry"),
+    ("<!-- notion:image 00000000-0000-4000-8000-000000000001 --> A **chart**\n", "does not carry"),
     ('[l](https://example.com/ "title")\n', "title"),
     ("[x](relative/page)\n", "whole URL"),
     ("[x](/abc)\n", "whole URL"),

@@ -830,6 +830,8 @@ def build_server(tools: Tools) -> MCPServer:
                 "a toggle, a callout, columns, a table, an image or a file and a block "
                 "with children it cannot write back are rendered to be read: a line "
                 "and its children, a quote, the content in turn, a GFM table, a link; "
+                "a file Notion hosts is its placeholder <!-- notion:<type> <id> --> and "
+                "its caption or name, with no link: its URL is signed for an hour; "
                 "a block with nothing to read is a placeholder <!-- notion:<type> <id> -->), "
                 "'body_version' to pass to a write of the body, and 'lossless': false "
                 "when the markdown does not carry all of the body (a block rendered "
