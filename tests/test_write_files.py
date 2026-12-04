@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fake_notion import FakeNotion
+from fake_notion import FakeNotion, database_of
 from test_server_write import CALLER, CONFIRM, _config, _payload, _refusal, _session
 from test_write_admin import PROFILES_4, stored_hash
 from test_write_daemon import (  # noqa: F401 - fixtures
@@ -235,6 +235,27 @@ def test_update_page_destructive_drops_it_once_a_person_confirms(
     assert len(fake.patches()) == 1
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_the_link_of_a_file_notion_hosts_is_in_no_answer_and_no_journal(
+    hosted: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
+) -> None:
+    """The link Notion gives a file it hosts carries a signature: the diff shows
+    the file as query does, without a link, and the journal keeps it the same."""
+    answer = hosted.call(op="update_page_destructive", profile="editor", page_id=P1,
+                         expected_version=hosted.version(P1), properties={"Files": [BRIEF]},
+                         dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    assert answer["diff"]["Files"][0] == [{"name": "kept.txt", "url": None}]
+    row = hosted.conn.execute("SELECT before_json, after_json FROM writes WHERE id = ?",
+                              (answer["write_id"],)).fetchone()
+    assert json.loads(row[0])["properties"]["efil"]["files"] == [
+        {"name": "kept.txt", "type": "file", "file": {}}]
+    signed = HOSTED["file"]["url"]
+    assert signed not in json.dumps(answer) and signed not in json.dumps(list(row))
+    assert len(fake.patches()) == (0 if dry_run else 1)
+
+
 def test_update_page_destructive_that_loses_nothing_is_refused(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
@@ -437,3 +458,125 @@ def test_the_files_are_read_of_the_property_the_change_deletes(
         assert len(queries(fake)) == before
     finally:
         d.close()
+
+
+# -- an icon or a cover Notion hosts -------------------------------------------
+
+HOSTED_IMAGE = {"type": "file", "file": {
+    "url": "https://hosted.example.test/icon.png?signature=y",
+    "expiry_time": "2026-12-03T10:00:00.000Z"}}
+SIGNED = HOSTED_IMAGE["file"]["url"]
+
+
+def journal(d: Daemon, write_id: int) -> str:
+    return json.dumps(list(d.conn.execute(
+        "SELECT before_json, after_json FROM writes WHERE id = ?", (write_id,)).fetchone()))
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_an_icon_notion_hosts_is_kept_without_its_link(
+    daemon: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
+) -> None:
+    fake.page(P1)["icon"] = HOSTED_IMAGE
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         icon="🌱", dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    kept = json.loads(json.loads(journal(daemon, answer["write_id"]))[0])
+    assert kept["icon"] == {"type": "file", "file": {}}
+    assert SIGNED not in json.dumps(answer) + journal(daemon, answer["write_id"])
+
+
+def test_revert_of_a_write_that_replaced_an_icon_notion_hosts_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.page(P1)["icon"] = HOSTED_IMAGE
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌱")
+    assert done["ok"] is True, done
+
+    back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert back["ok"] is False and back["code"] == "invalid_value", back
+    assert "icon" in back["error"] and "by hand" in back["error"], back
+    assert len(fake.patches()) == 1
+
+
+@pytest.fixture
+def owner(daemon: Daemon) -> Daemon:
+    daemon.profiles_path.write_text(PROFILES_4)
+    return daemon
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_database_icon_and_cover_notion_hosts_are_shown_without_their_link(
+    owner: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
+) -> None:
+    database = fake.database(database_of(DS_MAIN))
+    database["icon"], database["cover"] = HOSTED_IMAGE, HOSTED_IMAGE
+    answer = owner.call(op="update_database", profile="owner", collection="example_db",
+                        icon="🗂", cover=BRIEF["url"], dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    before = json.loads(json.loads(journal(owner, answer["write_id"]))[0])
+    assert before == {"icon": {"type": "file", "file": {}}, "cover": {"type": "file", "file": {}}}
+    if not dry_run:
+        assert answer["diff"]["cover"] == [None, BRIEF["url"]]
+    assert SIGNED not in json.dumps(answer) + journal(owner, answer["write_id"])
+
+
+def test_a_database_read_with_a_cover_notion_hosts_shows_no_link(
+    owner: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.database(database_of(DS_MAIN))["cover"] = HOSTED_IMAGE
+    answer = owner.call(op="update_database", profile="owner", collection="example_db",
+                        title="Examples")
+
+    assert answer["ok"] is True, answer
+    assert answer["database"]["cover"] is None
+    assert SIGNED not in json.dumps(answer) + journal(owner, answer["write_id"])
+
+
+def test_revert_of_a_database_write_that_replaced_an_image_notion_hosts_is_refused(
+    owner: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.database(database_of(DS_MAIN))["cover"] = HOSTED_IMAGE
+    done = owner.call(op="update_database", profile="owner", collection="example_db",
+                      cover=BRIEF["url"])
+    assert done["ok"] is True, done
+    sent = len(fake.patches())
+
+    back = owner.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert back["ok"] is False and back["code"] == "invalid_value", back
+    assert "cover" in back["error"] and "by hand" in back["error"], back
+    assert len(fake.patches()) == sent
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_set_icon_keeps_an_icon_notion_hosts_without_its_link(
+    owner: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
+) -> None:
+    fake.source(DS_MAIN)["icon"] = HOSTED_IMAGE
+    answer = schema(owner, {"op": "set_icon", "icon": "🧪"}, op="update_schema",
+                    dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    before = json.loads(json.loads(journal(owner, answer["write_id"]))[0])
+    assert before["icon"] == {"type": "file", "file": {}}
+    assert SIGNED not in json.dumps(answer) + journal(owner, answer["write_id"])
+
+
+def test_revert_of_set_icon_over_an_icon_notion_hosts_is_refused(
+    owner: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.source(DS_MAIN)["icon"] = HOSTED_IMAGE
+    done = schema(owner, {"op": "set_icon", "icon": "🧪"}, op="update_schema")
+    assert done["ok"] is True, done
+    sent = len(fake.patches())
+
+    back = owner.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert back["ok"] is False and back["code"] == "invalid_value", back
+    assert "icon" in back["error"] and "by hand" in back["error"], back
+    assert len(fake.patches()) == sent

@@ -96,7 +96,9 @@ from trove.flatten import (
     capped,
     flatten_page,
     flatten_value,
+    hosted,
     page_url,
+    strip_file,
     strip_volatile,
 )
 from trove.notion import (
@@ -1022,11 +1024,11 @@ class WriteService:
         try:
             fresh = self._write_through(create.source, create.schema, page, fetched_at, None)
             shown, version = _shown(page_id, page, create.names)
-            live = by_id(page["properties"])
+            live = strip_volatile(by_id(page["properties"]))
             after: dict[str, Any] = {"properties": {p.pid: live.get(p.pid)
                                                     for p in create.planned}}
             if create.icon is not None:
-                after["icon"] = page.get("icon")
+                after["icon"] = strip_file(page.get("icon"))
             if create.body:
                 after["body"] = len(create.body)
             if create.template is not None:
@@ -1383,6 +1385,12 @@ class WriteService:
                 "read (raw objects by property id): put them back by hand from `writes`",
             )
         before, icon = record
+        if hosted(icon):
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} replaced an icon Notion hosts: Notion cannot bring it "
+                "back through its API; set it again by hand",
+            )
         return self._carry_out(
             journal, page_id, source, stored, row["version_after"],
             lambda schema, live: _planned_before(before, schema), icon=icon, dry_run=dry_run,
@@ -1438,13 +1446,14 @@ class WriteService:
             raise Refused("invalid_value", "nothing to write")
         # A list of 25 or more goes in whole, as read before the write: a revert
         # puts back every member, not the 25 the page shows.
-        before = {p.pid: whole.get(p.pid, live.get(p.pid)) for p in planned}
+        before = strip_volatile({p.pid: whole.get(p.pid, live.get(p.pid)) for p in planned})
         diff = {p.name: [_flat(before[p.pid]), p.flat] for p in planned}
 
         # What the page held goes into the row before anything is sent: a write
         # that lands and a process that dies after it can still be undone.
         journal.update(
-            before_json=_dumps(_record(before, page.get("icon") if "icon" in body else _KEEP)),
+            before_json=_dumps(_record(
+                before, strip_file(page.get("icon")) if "icon" in body else _KEEP)),
             version_before=version,
         )
         if dry_run:
@@ -1486,7 +1495,7 @@ class WriteService:
         """Read the page back, write it through, close the row, answer."""
         fresh, fetched_at = self._read_after(page_id)
         result = fresh if fresh is not None else patched
-        after_live = by_id(result["properties"])
+        after_live = strip_volatile(by_id(result["properties"]))
         if fresh is not None:
             self._write_through(source, schema, fresh, fetched_at, stored)
         diff = {p.name: [diff[p.name][0], _flat(after_live.get(p.pid))] for p in planned}
@@ -1504,7 +1513,7 @@ class WriteService:
             "done",
             after_json=_dumps(_record(
                 {p.pid: after_live.get(p.pid) for p in planned},
-                result.get("icon") if icon_written else _KEEP,
+                strip_file(result.get("icon")) if icon_written else _KEEP,
             )),
             version_after=version_after,
         )
@@ -1517,7 +1526,7 @@ class WriteService:
         planned: list[Planned] = []
         seen: dict[str, str] = {}
         # The files Notion hosts that the write replaces: a link cannot put them back.
-        hosted: list[str] = []
+        replaced: list[str] = []
         for key, value in properties.items():
             prop = resolve(schema, key)
             if prop["id"] in seen:
@@ -1531,7 +1540,7 @@ class WriteService:
             if one.kind == "files":
                 lost = hosted_names(current)
                 if lost:
-                    hosted.append(f"{one.name}: {', '.join(repr(n) for n in lost)}")
+                    replaced.append(f"{one.name}: {', '.join(repr(n) for n in lost)}")
             if (
                 one.kind in ("title", "rich_text")
                 and isinstance(current, dict)
@@ -1545,14 +1554,14 @@ class WriteService:
                 )
             planned.append(one)
         destructive = request.get("op") == "update_page_destructive"
-        if hosted and not destructive:
+        if replaced and not destructive:
             raise Refused(
                 "invalid_value",
-                f"the write replaces files Notion hosts ({'; '.join(hosted)}), which no "
+                f"the write replaces files Notion hosts ({'; '.join(replaced)}), which no "
                 "link puts back: they are lost, with no revert. It is a write of "
                 "update_page_destructive, which a person confirms",
             )
-        if destructive and not hosted:
+        if destructive and not replaced:
             raise Refused(
                 "invalid_value",
                 "the write loses nothing: it is a write of update_page, not of "

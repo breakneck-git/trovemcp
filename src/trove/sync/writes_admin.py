@@ -37,6 +37,7 @@ from typing import Any
 
 from trove import db, sources
 from trove.api_limits import check_change, check_new_status
+from trove.flatten import hosted, strip_file
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -379,10 +380,12 @@ class AdminWrites:
             journal.reverts = row["id"]
             return self._write_view(journal, view, before, after, dry_run=dry)
         if reverse == "update_database":
+            _no_hosted(row["id"], before)
             db_id, database = self._database(journal, profile, reverse, row["collection"])
             body = {key: _database_back(key, value) for key, value in before.items()}
             journal.reverts = row["id"]
             return self._write_database(journal, db_id, database, body, after, dry_run=dry)
+        _no_hosted(row["id"], before)
         source = self._collection(journal, profile, reverse, row["collection"])
         for change in after.get("changes") or []:
             if change["op"] == "add_property":
@@ -519,7 +522,7 @@ class AdminWrites:
                     "version_conflict",
                     f"the database changed after the write: {', '.join(moved)}; undo by hand",
                 )
-        before = {key: database.get(key) for key in body}
+        before = {key: strip_file(database.get(key)) for key in body}
         journal.update(before_json=dumps(before))
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/databases/{db_id}", "body": body}
@@ -536,7 +539,7 @@ class AdminWrites:
         patched = _send(lambda: self._client.patch_database(db_id, body), landed,
                         "the database")
         try:
-            after = {key: patched.get(key) for key in body}
+            after = {key: strip_file(patched.get(key)) for key in body}
             answer = {
                 "ok": True, "write_id": journal.id, "database": _database_shown(patched),
                 "diff": {key: [_database_flat(key, before[key]), _database_flat(key, after[key])]
@@ -1044,7 +1047,7 @@ def _plan_page_level(plan: _Plan, op: str, change: dict, live: dict) -> None:
             raise Refused("invalid_value", "set_icon takes one emoji, or null to clear it")
         written = None if icon is None else {"type": "emoji", "emoji": icon}
         plan.body["icon"] = written
-        plan.before["icon"] = live.get("icon")
+        plan.before["icon"] = strip_file(live.get("icon"))
         plan.checks.append(lambda s: s.get("icon") == written)
     plan.changes.append({"op": op})
 
@@ -1059,7 +1062,7 @@ def _plan_back(changes: list[dict], before: dict, live: dict) -> _Plan:
         if op in ("set_title", "set_icon"):
             key = "title" if op == "set_title" else "icon"
             raw = before.get(key)
-            plan.before[key] = live.get(key) if key == "icon" else live.get(key) or []
+            plan.before[key] = strip_file(live.get(key)) if key == "icon" else live.get(key) or []
             if key == "title":
                 plan.body["title"] = restore("title", "title", {"type": "title", "title": raw}).api
                 text = _plain(raw)
@@ -1187,8 +1190,22 @@ def _database_back(key: str, raw: Any) -> Any:
     return raw
 
 
+def _no_hosted(write_id: int, before: Mapping[str, Any]) -> None:
+    """Refused when the row of a write holds, from before it, an icon or a cover
+    Notion hosts: no link writes it back."""
+    lost = [key for key in ("icon", "cover") if hosted(before.get(key))]
+    if lost:
+        raise Refused(
+            "invalid_value",
+            f"write {write_id} replaced {' and '.join(lost)} Notion hosts: Notion cannot "
+            "bring an image it hosts back through its API; set it again by hand",
+        )
+
+
 def _database_flat(key: str, raw: Any) -> Any:
-    """A field of a database as an answer shows it and as two reads compare."""
+    """A field of a database as an answer shows it and as two reads compare: an
+    image Notion hosts without its signed link."""
+    raw = strip_file(raw)
     if key in ("title", "description"):
         return _plain(raw)
     if key == "icon" and isinstance(raw, dict) and raw.get("type") == "emoji":
@@ -1283,7 +1300,7 @@ def _record(plan: _Plan, result: dict) -> dict[str, Any]:
             )
     for key in ("title", "icon"):
         if key in plan.before:
-            after[key] = result.get(key)
+            after[key] = strip_file(result.get(key))
     return after
 
 
