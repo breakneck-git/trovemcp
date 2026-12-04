@@ -67,10 +67,6 @@ def _payload(result: Any) -> dict[str, Any]:
     return json.loads(result.content[0].text)
 
 
-def _stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
-
-
 def test_the_test_config_reads_back_as_the_fixture_settings(
     server_config: Path, db_file: Path
 ) -> None:
@@ -297,7 +293,7 @@ def test_a_value_of_another_type_does_not_satisfy_a_condition(
 
 
 def test_stale_is_warning_not_refusal(server_config: Path, sync_db: SyncDb) -> None:
-    hour_ago = _stamp(datetime.now(UTC) - timedelta(hours=1))
+    hour_ago = db.stamp(datetime.now(UTC) - timedelta(hours=1))
     sync_db.succeed("loans", hour_ago)
 
     _, result = _call(server_config, "query", {"collection": "loans"})
