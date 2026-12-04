@@ -32,7 +32,7 @@ import sqlite3
 from functools import partial
 from typing import Any
 
-from trove import body
+from trove import body, db
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -40,7 +40,7 @@ from trove.notion import (
     Stopped,
     WriteUncertain,
 )
-from trove.sync import body_read
+from trove.sync import body_queue, body_read
 from trove.sync.write_journal import (
     LANDED_THEN_FAILED,
     Failed,
@@ -160,6 +160,7 @@ def _carried_out(
         writer.append(page_id, blocks, anchor)
         writer.trash_old()
     except (Failed, Unknown) as exc:
+        queue_refresh(conn, page_id)
         version = _version_after(conn, client, page_id)
         done = {"after_json": dumps(writer.progress()), "version_after": version}
         said = f"; {writer.said(isinstance(exc, Unknown))}: read the body before writing " \
@@ -169,11 +170,19 @@ def _carried_out(
             return refusal("outcome_unknown", f"{exc}{said}", write_id)
         write_id = journal.end("failed", reason=exc.code, **done)
         return refusal(exc.code, f"{exc.message}{said if writer.sent else ''}", write_id)
+    queue_refresh(conn, page_id)
     version = _version_after(conn, client, page_id)
     journal.end("done", after_json=dumps(writer.progress()), version_after=version)
     return {"ok": True, "write_id": journal.id, "written": writer.written,
             **({"trashed": writer.trashed} if writer.old else {}),
             "body_version": None if version == "unknown" else version}
+
+
+def queue_refresh(conn: sqlite3.Connection, page_id: str) -> None:
+    """The body was written, or may have been in part: the sync's copy of it is
+    read anew before any other (`body_queue.refresh`)."""
+    with db.transaction(conn):
+        body_queue.refresh(conn, page_id, db.utc_now())
 
 
 def _asked(request: dict, *, replace: bool) -> tuple[list[dict[str, Any]], Any, str]:

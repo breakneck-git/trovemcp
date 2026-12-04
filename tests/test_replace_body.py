@@ -387,3 +387,120 @@ def test_a_replace_counts_only_the_new_body_against_what_read_body_reads(
 
     assert answer["ok"] is True, answer
     assert _read(daemon)["markdown"] == "a\n\nb\n"
+
+
+# -- a write that touches the body queues the sync's copy to be read anew -------------
+
+
+def _kept(daemon: Daemon) -> None:  # noqa: F811
+    """The sync keeps a body of P1, read and taken off its queue."""
+    daemon.conn.execute(
+        "INSERT INTO bodies(page_id, markdown, body_version, lossless, render_rev, "
+        "page_edited_at, synced_at) VALUES (?, 'old', 'v0', 1, 1, "
+        "'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')", (P1,))
+
+
+def _queued(daemon: Daemon) -> dict[str, dict]:  # noqa: F811
+    return {r["page_id"]: dict(r) for r in daemon.conn.execute("SELECT * FROM body_queue")}
+
+
+@pytest.mark.parametrize("op", ["replace_body", "append_body"])
+def test_a_body_written_queues_the_kept_copy_to_be_read_first(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    _old(fake)
+    _kept(daemon)
+
+    answer = daemon.call(op=op, profile="editor", page_id=P1, markdown="new\n",
+                         expected_body_version=_read(daemon)["body_version"])
+
+    assert answer["ok"] is True, answer
+    entry = _queued(daemon)[P1]
+    assert (entry["reason"], entry["not_before"], entry["attempts"]) == ("refresh", None, 0)
+
+
+def test_a_revert_of_a_body_queues_the_kept_copy_too(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _old(fake)
+    write_id = _replace(daemon, "new\n")["write_id"]
+    _kept(daemon)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert answer["ok"] is True, answer
+    assert _queued(daemon)[P1]["reason"] == "refresh"
+
+
+def test_a_template_applied_queues_the_kept_copy_too(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _kept(daemon)
+
+    answer = daemon.call(op="apply_template", profile="editor", page_id=P1, template="default")
+
+    assert answer["ok"] is True, answer
+    assert _queued(daemon)[P1]["reason"] == "refresh"
+
+
+def test_a_body_the_sync_does_not_keep_is_not_queued(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _old(fake)
+
+    assert _replace(daemon, "new\n")["ok"] is True
+
+    assert _queued(daemon) == {}
+
+
+def test_a_dry_run_or_a_conflict_queues_nothing(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _old(fake)
+    _kept(daemon)
+
+    assert _replace(daemon, "new\n", dry_run=True)["dry_run"] is True
+    assert _replace(daemon, "new\n", expected_body_version="stale")["ok"] is False
+
+    assert _queued(daemon) == {}
+
+
+def test_a_body_queued_but_not_yet_read_is_queued_anew_at_once(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _old(fake)
+    daemon.conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at, not_before, attempts, last_error) "
+        "VALUES (?, 'first', '2026-01-01T00:00:00.000Z', '9999-01-01T00:00:00.000Z', 2, "
+        "'HTTP 404')", (P1,))
+
+    assert _replace(daemon, "new\n")["ok"] is True
+
+    entry = _queued(daemon)[P1]
+    assert (entry["reason"], entry["not_before"], entry["attempts"], entry["last_error"]) == (
+        "refresh", None, 0, None)
+
+
+def test_a_write_that_fails_part_way_queues_the_kept_copy_too(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _old(fake)
+    _kept(daemon)
+    fake.fail(r"/v1/blocks/[^/]+$", 400, 1, method="DELETE")  # the first old block stays
+
+    answer = _replace(daemon, "new\n")
+
+    assert answer["ok"] is False, answer
+    assert _queued(daemon)[P1]["reason"] == "refresh"
+
+
+def test_a_template_whose_answer_was_lost_queues_the_kept_copy_too(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _kept(daemon)
+    fake.fail(f"/v1/pages/{P1}$", 502, 1, method="PATCH", applied=True)
+
+    answer = daemon.call(op="apply_template", profile="editor", page_id=P1, template="default")
+
+    assert answer["ok"] is False and answer["code"] == "outcome_unknown", answer
+    assert _queued(daemon)[P1]["reason"] == "refresh"

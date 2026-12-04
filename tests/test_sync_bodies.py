@@ -803,3 +803,22 @@ def test_an_answer_with_no_date_takes_the_hosts_clock_at_the_start_of_the_read(
     worker.drain(15, threading.Event())
 
     assert stored(conn, 1)["synced_at"] == stamp(clock.now - timedelta(seconds=2))
+
+
+def test_a_body_written_through_the_daemon_is_read_before_fresher_edits(conn, fake) -> None:
+    clock = FakeClock()
+    fake.put_page(DS_A, loan(1))  # the older edit
+    fake.put_page(DS_A, loan(2, edited="2026-10-16T11:00:00.000Z"))
+    synced(conn, fake, clock)
+    for n in (1, 2):
+        put_body(fake, page_id(n), [block("paragraph", f"text {n}")])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=4))  # one request a round
+    with db.transaction(conn):
+        conn.execute("INSERT INTO bodies(page_id, render_rev, page_edited_at, synced_at) "
+                     "VALUES (?, 1, ?, ?)", (page_id(1), OLD_EDIT, stamp(clock.now)))
+        body_queue.refresh(conn, page_id(1), stamp(clock.now))
+
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1)["markdown"] == "text 1\n" and stored(conn, 2) is None
+    assert set(queued(conn)) == {page_id(2)}

@@ -530,9 +530,11 @@ class WriteService:
             self._client.patch_page(page_id, api)
         except WriteUncertain as exc:
             # Never sent again: a second template is a second copy of its content.
+            body_write.queue_refresh(self._conn, page_id)
             raise _Unknown(f"the answer to the template was lost ({exc.reason})") from None
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
             raise _failure(exc) from None
+        body_write.queue_refresh(self._conn, page_id)
         done = {**template, "erase_content": erase}
         journal.end("done", after_json=_dumps({"template": done}))
         return {"ok": True, "write_id": journal.id, "page_id": page_id,

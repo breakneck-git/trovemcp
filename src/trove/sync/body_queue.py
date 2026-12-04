@@ -1,8 +1,9 @@
 """The queue of pages whose body the sync is to read (`body_queue`).
 
-Its one writer is the sync: a page written with a new `last_edited_time` is
+Its one writer is the sync process (the daemon's writes are in it): a page written with a new `last_edited_time` is
 queued in the transaction that writes it (`edited`); the pages a start finds
-with no body are queued `first`; `sync/bodies.py` takes them off once read. A page gone, out
+with no body are queued `first`; a body written through the daemon is queued `refresh`;
+`sync/bodies.py` takes them off once read. A page gone, out
 of the window or of a collection that keeps no bodies takes its body and its
 queuing with it (`forget`, `forget_unkept`).
 """
@@ -23,6 +24,21 @@ def edited(conn: sqlite3.Connection, page_id: str, now: str) -> None:
         "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "
         "queued_at = excluded.queued_at, not_before = NULL, attempts = 0, last_error = NULL",
         (page_id, now),
+    )
+
+
+def refresh(conn: sqlite3.Connection, page_id: str, now: str) -> None:
+    """Queue the page to be read first, its body written through the daemon:
+    inside the caller's transaction, and only when the sync keeps its body (a
+    row of `bodies` or of the queue), so a collection that keeps none gets no
+    row. Like `edited`, a queuing already there is made anew."""
+    conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at) "
+        "SELECT ?, 'refresh', ? WHERE EXISTS (SELECT 1 FROM bodies WHERE page_id = ?) "
+        "OR EXISTS (SELECT 1 FROM body_queue WHERE page_id = ?) "
+        "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "
+        "queued_at = excluded.queued_at, not_before = NULL, attempts = 0, last_error = NULL",
+        (page_id, now, page_id, page_id),
     )
 
 
