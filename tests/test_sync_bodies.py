@@ -12,7 +12,7 @@ import json
 import sqlite3
 import threading
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,13 +23,14 @@ from test_body import block
 from trove import body, db
 from trove.notion import NotionClient
 from trove.settings import BodySettings, Host, Settings, Source, SyncSettings
-from trove.sync import body_read
+from trove.sync import bodies, body_queue, body_read, write
+from trove.sync.body_read import Reader
 from trove.sync.runner import Runner
 
 DS_A = "00000000-0000-4000-8000-0000000000d1"
 DS_B = "00000000-0000-4000-8000-0000000000d2"
 OLD_EDIT = "2026-10-16T10:00:00.000Z"
-T0 = datetime(2026, 10, 17, 7, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 10, 17, 7, 0, tzinfo=UTC)
 
 LOANS = Source(name="loans", data_source_id=DS_A)
 NOTICES = Source(name="notices", data_source_id=DS_B)
@@ -345,5 +346,167 @@ def test_a_read_that_gets_no_answer_ends_the_round_and_leaves_the_queue_as_it_wa
 
     assert queued(conn) == before
     assert stored(conn, 1) is None and stored(conn, 2) is None
-    # The round ended at the first body: the second was not asked for.
-    assert {p.split("/")[3] for p in body_gets(fake, mark)} == {page_id(1)}
+    # The round ended at the first body, after the client's own tries of its one
+    # request: the second was not asked for, nor the first again.
+    gets = body_gets(fake, mark)
+    assert gets == [f"/v1/blocks/{page_id(1)}/children"] * 3
+
+
+# -- the queue and the worker, one rule at a time ------------------------------------
+
+
+def synced(conn, fake, clock: FakeClock, *pages: int, **settings) -> None:
+    """The pages in the fake and in the database, bodies not kept: a queue to fill."""
+    for n in pages:
+        fake.put_page(DS_A, loan(n))
+    run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
+
+
+def worker_for(conn, fake, clock, settings: Settings | None = None) -> bodies.Worker:
+    worker = bodies.Worker(conn, client_for(fake), settings or settings_for(), clock)
+    worker.start()
+    return worker
+
+
+def test_a_page_queued_anew_while_its_body_is_read_stays_queued(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", "old")])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=15))
+    real = Reader.children
+    later = stamp(clock.now + timedelta(seconds=1))
+
+    def children(self: Reader, block_id: str) -> list[dict]:
+        tree = real(self, block_id)
+        # A write through the daemon lands while the body is being read.
+        with db.transaction(conn):
+            body_queue.edited(conn, page_id(1), later)
+        return tree
+
+    monkeypatch.setattr(Reader, "children", children)
+    worker.drain(4, threading.Event())  # budget for one body: 15 a minute, 4 s
+
+    assert stored(conn, 1)["markdown"] == "old\n"
+    entry = queued(conn)[page_id(1)]
+    assert (entry["reason"], entry["queued_at"]) == ("edited", later)
+
+
+def test_an_edit_queues_the_page_anew_at_once_with_its_count_cleared(conn) -> None:
+    conn.execute("INSERT INTO body_queue(page_id, reason, queued_at, not_before, attempts, "
+                 "last_error) VALUES ('p1', 'first', '2026-10-17T07:00:00.000Z', "
+                 "'2026-10-17T09:00:00.000Z', 3, 'HTTP 404')")
+
+    with db.transaction(conn):
+        body_queue.edited(conn, "p1", "2026-10-17T07:05:00.000Z")
+
+    assert queued(conn)["p1"] == {
+        "page_id": "p1", "reason": "edited", "queued_at": "2026-10-17T07:05:00.000Z",
+        "not_before": None, "attempts": 0, "last_error": None}
+
+
+def test_a_failed_read_waits_60_then_120_seconds_and_never_more_than_6_hours(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=1000)
+    worker = worker_for(conn, fake, clock)
+
+    def drained_wait() -> float:
+        worker.drain(15, threading.Event())
+        row = queued(conn)[page_id(1)]
+        until = datetime.fromisoformat(row["not_before"])
+        return (until - clock.now).total_seconds()
+
+    assert drained_wait() == 60
+    clock.advance(60)
+    assert drained_wait() == 120
+    conn.execute("UPDATE body_queue SET attempts = 10")
+    clock.advance(120)
+    assert drained_wait() == 6 * 3600
+    assert queued(conn)[page_id(1)]["attempts"] == 11
+
+
+def test_a_body_that_overspends_its_round_is_paid_for_by_the_next(conn, fake) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1, 2)
+    for n in (1, 2):  # 250 blocks: three requests a body
+        put_body(fake, page_id(n), [block("paragraph", f"{n}.{i}") for i in range(250)])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    stop = threading.Event()
+
+    worker.drain(1, stop)  # one request allowed, three spent: two owed
+    assert len(body_gets(fake)) == 3
+    worker.drain(2, stop)  # two allowed, two owed: none
+    assert len(body_gets(fake)) == 3
+    worker.drain(1, stop)
+    assert len(body_gets(fake)) == 6
+
+
+def test_a_stop_ends_the_round_before_any_body(conn, fake) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    worker = worker_for(conn, fake, clock)
+    stop = threading.Event()
+    stop.set()
+
+    assert worker.drain(15, stop) == 15
+    assert body_gets(fake) == [] and set(queued(conn)) == {page_id(1)}
+
+
+class SteppingClock(FakeClock):
+    """Ten seconds pass at every reading."""
+
+    def __call__(self) -> datetime:
+        moment = self.now
+        self.now += timedelta(seconds=10)
+        return moment
+
+
+def test_no_body_is_begun_past_the_end_of_the_pause(conn, fake) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, *range(1, 6))
+    stepping = SteppingClock()
+    stepping.now = clock.now
+    worker = worker_for(conn, fake, stepping)
+
+    assert worker.drain(30, threading.Event()) == 0
+    assert 0 < len(body_gets(fake)) < 5
+
+
+def test_a_second_start_queues_none_of_the_bodies_already_read(conn, fake) -> None:
+    fake.put_page(DS_A, loan(1))
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    assert stored(conn, 1) is not None and queued(conn) == {}
+
+    runner_for(conn, fake, clock, settings_for())
+
+    assert queued(conn) == {}
+
+
+def test_a_page_back_from_gone_is_queued_even_at_the_same_edit_time(conn, fake) -> None:
+    fake.put_page(DS_A, loan(1))
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    conn.execute("UPDATE pages SET gone_at = ?", (stamp(clock.now),))
+    row = conn.execute("SELECT props_json, version FROM pages").fetchone()
+
+    write.upsert_page(conn, LOANS, fake.page(page_id(1)), json.loads(row["props_json"]),
+                      row["version"], None, stamp(clock.now), keep_body=True,
+                      fetched_at="9999-12-31T00:00:00.000Z")
+
+    assert queued(conn)[page_id(1)]["reason"] == "edited"
+
+
+def test_a_gone_page_has_no_body_read(conn, fake) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    worker = worker_for(conn, fake, clock)
+    conn.execute("UPDATE pages SET gone_at = ?", (stamp(clock.now),))
+
+    worker.drain(15, threading.Event())
+
+    assert body_gets(fake) == [] and stored(conn, 1) is None
