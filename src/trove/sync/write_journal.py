@@ -62,6 +62,9 @@ def dumps(value: Any) -> str:
 
 
 # The sync_meta key of the last row of `writes` the scrub went through.
+# `writes.id` has no AUTOINCREMENT: an id is reused only once the rows above
+# it are deleted. Whatever comes to delete rows of `writes` resets this mark,
+# or the table moves to AUTOINCREMENT, or a reused id is never scrubbed.
 SCRUBBED_THROUGH = "journal.scrubbed_through"
 
 

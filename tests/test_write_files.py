@@ -835,3 +835,24 @@ def test_a_scrub_stopped_half_way_goes_on_after_the_last_row_it_scrubbed(
     assert HOSTED["file"]["url"] in journal(daemon, second["write_id"])
     assert write_journal.scrub_signed_links(daemon.conn) == 1
     assert HOSTED["file"]["url"] not in journal(daemon, second["write_id"])
+
+
+def test_a_scrub_that_changes_nothing_still_marks_the_last_row(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A row with only a link written as external is read and left as it is;
+    the mark still moves to it, so the next start does not read it again."""
+    done = update(daemon, [BRIEF])
+    assert done["ok"] is True, done
+
+    assert write_journal.scrub_signed_links(daemon.conn) == 0
+    assert daemon.conn.execute(
+        "SELECT value FROM sync_meta WHERE key = ?",
+        (write_journal.SCRUBBED_THROUGH,)).fetchone()[0] == str(done["write_id"])
+
+    def files_back(value: dict) -> None:
+        value["properties"]["efil"]["files"] = [HOSTED]
+
+    _sign_again(daemon, done["write_id"], "before_json", files_back)
+    assert write_journal.scrub_signed_links(daemon.conn) == 0
+    assert HOSTED["file"]["url"] in journal(daemon, done["write_id"])
