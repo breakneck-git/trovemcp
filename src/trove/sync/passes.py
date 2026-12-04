@@ -48,8 +48,7 @@ def _before(moment: str | datetime, span: timedelta) -> str:
     """`span` before `moment`, in the database's time format."""
     if isinstance(moment, str):
         moment = datetime.fromisoformat(moment)
-    then = moment.astimezone(timezone.utc) - span
-    return then.strftime("%Y-%m-%dT%H:%M:%S.") + f"{then.microsecond // 1000:03d}Z"
+    return db.stamp(moment.astimezone(timezone.utc) - span)
 
 
 def window_start(now: datetime, tz: tzinfo, days: int) -> datetime:

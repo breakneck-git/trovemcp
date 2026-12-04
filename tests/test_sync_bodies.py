@@ -51,9 +51,6 @@ def loan(n: int, edited: str = OLD_EDIT) -> dict:
     }
 
 
-def stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
-
 
 def settings_for(*sources: Source, enabled: bool = True, rpm: float = 600) -> Settings:
     chosen = sources or (LOANS,)
@@ -165,7 +162,7 @@ def test_a_page_the_sync_reads_gets_the_body_a_live_read_body_answers(conn, fake
     assert "- [x] deep" in row["markdown"]
     # When Notion read it: the Date of its first answer less 2 s at least.
     assert (row["page_edited_at"], row["synced_at"]) == (
-        OLD_EDIT, stamp(T0 + timedelta(seconds=28)))
+        OLD_EDIT, db.stamp(T0 + timedelta(seconds=28)))
     assert row["render_rev"] == body.RENDER_REV
     assert (row["too_large"], row["error"]) == (None, None)
     assert queued(conn) == {}
@@ -179,7 +176,7 @@ def test_an_edited_page_has_its_body_read_again_and_an_unedited_one_not(conn, fa
     runner = runner_for(conn, fake, clock, settings_for())
     run_once(runner, clock)
 
-    edited = stamp(clock.now)
+    edited = db.stamp(clock.now)
     put_body(fake, page_id(1), [block("paragraph", "second")])
     fake.put_page(DS_A, loan(1, edited=edited))
     mark = len(fake.requests)
@@ -269,7 +266,7 @@ def test_a_read_that_fails_part_way_keeps_the_old_body_and_is_tried_again(
     run_once(runner, clock)
     before = stored(conn, 1)
 
-    edited = stamp(clock.now)
+    edited = db.stamp(clock.now)
     changed = block("toggle", "open", children=[block("paragraph", "changed")])
     put_body(fake, page_id(1), [changed])
     fake.put_page(DS_A, loan(1, edited=edited))
@@ -282,7 +279,7 @@ def test_a_read_that_fails_part_way_keeps_the_old_body_and_is_tried_again(
     entry = queued(conn)[page_id(1)]
     assert (entry["reason"], entry["attempts"]) == ("edited", 1)
     assert "404" in entry["last_error"]
-    assert entry["not_before"] > stamp(clock.now - timedelta(seconds=15))
+    assert entry["not_before"] > db.stamp(clock.now - timedelta(seconds=15))
 
     clock.advance(120)
     run_once(runner, clock)
@@ -393,7 +390,7 @@ def test_a_page_queued_anew_while_its_body_is_read_stays_queued(
     put_body(fake, page_id(1), [block("paragraph", "old")])
     worker = worker_for(conn, fake, clock, settings_for(rpm=15))
     real = Reader.page
-    later = stamp(clock.now + timedelta(seconds=1))
+    later = db.stamp(clock.now + timedelta(seconds=1))
 
     def page(self: Reader, block_id: str, cursor: str | None):
         answer = real(self, block_id, cursor)
@@ -474,9 +471,9 @@ def test_a_body_left_under_way_is_not_read_on_once_its_queuing_changed(
     worker.drain(1, stop)  # the first of three requests
     if meanwhile == "edited":
         with db.transaction(conn):
-            body_queue.edited(conn, page_id(1), stamp(clock.now + timedelta(seconds=1)))
+            body_queue.edited(conn, page_id(1), db.stamp(clock.now + timedelta(seconds=1)))
     else:
-        write.mark_gone(conn, LOANS, [page_id(1)], stamp(clock.now))
+        write.mark_gone(conn, LOANS, [page_id(1)], db.stamp(clock.now))
 
     worker.drain(10, stop)
 
@@ -533,11 +530,11 @@ def test_a_page_back_from_gone_is_queued_even_at_the_same_edit_time(conn, fake) 
     fake.put_page(DS_A, loan(1))
     clock = FakeClock()
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
-    conn.execute("UPDATE pages SET gone_at = ?", (stamp(clock.now),))
+    conn.execute("UPDATE pages SET gone_at = ?", (db.stamp(clock.now),))
     row = conn.execute("SELECT props_json, version FROM pages").fetchone()
 
     write.upsert_page(conn, LOANS, fake.page(page_id(1)), json.loads(row["props_json"]),
-                      row["version"], None, stamp(clock.now), keep_body=True,
+                      row["version"], None, db.stamp(clock.now), keep_body=True,
                       fetched_at="9999-12-31T00:00:00.000Z")
 
     assert queued(conn)[page_id(1)]["reason"] == "edited"
@@ -547,7 +544,7 @@ def test_a_gone_page_has_no_body_read(conn, fake) -> None:
     clock = FakeClock()
     synced(conn, fake, clock, 1)
     worker = worker_for(conn, fake, clock)
-    conn.execute("UPDATE pages SET gone_at = ?", (stamp(clock.now),))
+    conn.execute("UPDATE pages SET gone_at = ?", (db.stamp(clock.now),))
 
     worker.drain(15, threading.Event())
 
@@ -571,7 +568,7 @@ def test_a_body_notion_answers_incomplete_waits_its_turn_and_the_next_is_read(
     assert stored(conn, 2)["markdown"] == "whole\n"
     entry = queued(conn)[page_id(1)]
     assert entry["attempts"] == 1 and "incomplete" in entry["last_error"]
-    assert entry["not_before"] > stamp(clock.now)
+    assert entry["not_before"] > db.stamp(clock.now)
     assert stored(conn, 1) is None
 
 
@@ -585,10 +582,10 @@ def test_a_read_that_fails_after_its_page_was_queued_anew_writes_nothing_of_it(
     worker.drain(15, threading.Event())
     assert stored(conn, 1)["error"] is None
     with db.transaction(conn):
-        body_queue.edited(conn, page_id(1), stamp(clock.now))
+        body_queue.edited(conn, page_id(1), db.stamp(clock.now))
     fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=1)
     real = Reader.page
-    later = stamp(clock.now + timedelta(seconds=1))
+    later = db.stamp(clock.now + timedelta(seconds=1))
 
     def page(self: Reader, block_id: str, cursor: str | None):
         # A write through the daemon lands while the body is being read.
@@ -661,9 +658,9 @@ def test_a_page_gone_takes_its_body_and_its_queuing_with_it(conn, fake) -> None:
     clock = FakeClock()
     kept(conn, fake, clock, 1, 2)
     with db.transaction(conn):
-        body_queue.edited(conn, page_id(1), stamp(clock.now))
+        body_queue.edited(conn, page_id(1), db.stamp(clock.now))
 
-    write.mark_gone(conn, LOANS, [page_id(1)], stamp(clock.now))
+    write.mark_gone(conn, LOANS, [page_id(1)], db.stamp(clock.now))
 
     assert stored(conn, 1) is None and page_id(1) not in queued(conn)
     assert stored(conn, 2) is not None
@@ -673,7 +670,7 @@ def test_a_page_that_left_the_window_takes_its_body_and_its_queuing_with_it(conn
     clock = FakeClock()
     kept(conn, fake, clock, 1, 2)
     with db.transaction(conn):
-        body_queue.edited(conn, page_id(1), stamp(clock.now))
+        body_queue.edited(conn, page_id(1), db.stamp(clock.now))
 
     write.prune_ids(conn, LOANS, [page_id(1)])
 
@@ -690,9 +687,9 @@ def test_a_collection_turned_to_bodies_false_has_its_bodies_dropped_at_the_start
     kept(conn, fake, clock, 1, settings=settings_for(LOANS, NOTICES))
     assert stored(conn, 9) is not None and stored(conn, 10) is not None
     with db.transaction(conn):
-        body_queue.edited(conn, page_id(1), stamp(clock.now))
+        body_queue.edited(conn, page_id(1), db.stamp(clock.now))
     # Gone under a sync that kept the bodies of gone pages (schema 7 before this).
-    conn.execute("UPDATE pages SET gone_at = ? WHERE id = ?", (stamp(clock.now), page_id(10)))
+    conn.execute("UPDATE pages SET gone_at = ? WHERE id = ?", (db.stamp(clock.now), page_id(10)))
 
     runner_for(conn, fake, clock, settings_for(replace(LOANS, bodies=False), NOTICES))
 
@@ -711,7 +708,7 @@ def test_a_page_gone_while_its_body_is_read_gets_no_body(
 
     def page(self: Reader, block_id: str, cursor: str | None):
         # A full pass finds the page trashed while its body is being read.
-        write.mark_gone(conn, LOANS, [page_id(1)], stamp(clock.now))
+        write.mark_gone(conn, LOANS, [page_id(1)], db.stamp(clock.now))
         return real(self, block_id, cursor)
 
     monkeypatch.setattr(Reader, "page", page)
@@ -752,7 +749,7 @@ def test_a_body_read_in_the_minute_of_its_edit_is_read_again_after_that_minute(
     entry = queued(conn)[page_id(1)]
     assert entry["reason"] == "same_minute" and entry["attempts"] == 0
     # 12:01:00 is 12 s after 12:00:48: so long after now by the host's clock.
-    assert entry["not_before"] == stamp(clock.now + timedelta(seconds=12))
+    assert entry["not_before"] == db.stamp(clock.now + timedelta(seconds=12))
 
     # A second edit at 12:00:55 leaves last_edited_time at 12:00.
     put_body(fake, page_id(1), [block("paragraph", "second")])
@@ -799,7 +796,7 @@ def test_a_page_queued_anew_while_read_in_its_minute_stays_edited(
     clock = FakeClock()
     worker = same_minute_setup(conn, fake, clock, said=50, rpm=4)  # one request a round
     real = Reader.page
-    later = stamp(clock.now + timedelta(seconds=1))
+    later = db.stamp(clock.now + timedelta(seconds=1))
 
     def page(self: Reader, block_id: str, cursor: str | None):
         answer = real(self, block_id, cursor)
@@ -838,7 +835,7 @@ def test_an_answer_with_no_date_takes_the_hosts_clock_at_the_start_of_the_read(
 
     worker.drain(15, threading.Event())
 
-    assert stored(conn, 1)["synced_at"] == stamp(clock.now - timedelta(seconds=2))
+    assert stored(conn, 1)["synced_at"] == db.stamp(clock.now - timedelta(seconds=2))
 
 
 def test_a_body_written_through_the_daemon_is_read_before_fresher_edits(conn, fake) -> None:
@@ -851,8 +848,8 @@ def test_a_body_written_through_the_daemon_is_read_before_fresher_edits(conn, fa
     worker = worker_for(conn, fake, clock, settings_for(rpm=4))  # one request a round
     with db.transaction(conn):
         conn.execute("INSERT INTO bodies(page_id, render_rev, page_edited_at, synced_at) "
-                     "VALUES (?, 1, ?, ?)", (page_id(1), OLD_EDIT, stamp(clock.now)))
-        body_queue.refresh(conn, page_id(1), stamp(clock.now))
+                     "VALUES (?, 1, ?, ?)", (page_id(1), OLD_EDIT, db.stamp(clock.now)))
+        body_queue.refresh(conn, page_id(1), db.stamp(clock.now))
 
     worker.drain(15, threading.Event())
 
@@ -866,7 +863,7 @@ WEEK = timedelta(days=7)
 
 
 def read_at(conn, n: int, moment: datetime) -> None:
-    conn.execute("UPDATE bodies SET synced_at = ? WHERE page_id = ?", (stamp(moment), page_id(n)))
+    conn.execute("UPDATE bodies SET synced_at = ? WHERE page_id = ?", (db.stamp(moment), page_id(n)))
 
 
 def test_a_body_read_a_week_ago_is_read_again_and_a_younger_one_not(conn, fake) -> None:
@@ -892,7 +889,7 @@ def test_the_sweep_reads_the_longest_unread_first_and_after_any_edit(conn, fake)
     read_at(conn, 2, clock.now - 3 * WEEK)
     worker = worker_for(conn, fake, clock, settings_for(rpm=4))  # one request a round
     with db.transaction(conn):
-        body_queue.edited(conn, page_id(3), stamp(clock.now))
+        body_queue.edited(conn, page_id(3), db.stamp(clock.now))
     for n in (1, 2, 3):
         put_body(fake, page_id(n), [block("paragraph", f"new {n}")])
     order = []
@@ -929,7 +926,7 @@ def test_a_new_render_leaves_a_page_queued_as_edited_as_it_is(
     clock = FakeClock()
     kept(conn, fake, clock, 1)
     with db.transaction(conn):
-        body_queue.edited(conn, page_id(1), stamp(clock.now))
+        body_queue.edited(conn, page_id(1), db.stamp(clock.now))
     monkeypatch.setattr(body, "RENDER_REV", body.RENDER_REV + 1)
 
     runner_for(conn, fake, clock, settings_for())
@@ -941,9 +938,9 @@ def test_the_sweep_leaves_a_page_already_queued_as_it_is(conn, fake) -> None:
     clock = FakeClock()
     kept(conn, fake, clock, 1)
     read_at(conn, 1, clock.now - 2 * WEEK)
-    later = stamp(clock.now + timedelta(hours=1))
+    later = db.stamp(clock.now + timedelta(hours=1))
     conn.execute("INSERT INTO body_queue(page_id, reason, queued_at, not_before, attempts) "
-                 "VALUES (?, 'edited', ?, ?, 1)", (page_id(1), stamp(clock.now), later))
+                 "VALUES (?, 'edited', ?, ?, 1)", (page_id(1), db.stamp(clock.now), later))
     worker = worker_for(conn, fake, clock)
     mark = len(fake.requests)
 
@@ -964,11 +961,11 @@ def test_a_date_far_from_the_hosts_clock_is_not_taken_and_the_wait_is_bounded(
 
     worker.drain(15, threading.Event())
 
-    assert stored(conn, 1)["synced_at"] == stamp(clock.now - timedelta(seconds=2))
+    assert stored(conn, 1)["synced_at"] == db.stamp(clock.now - timedelta(seconds=2))
     entry = queued(conn)[page_id(1)]
     # Never longer than the minute and the lead taken off: 62 s, not hours.
     assert (entry["reason"], entry["not_before"]) == (
-        "same_minute", stamp(clock.now + timedelta(seconds=62)))
+        "same_minute", db.stamp(clock.now + timedelta(seconds=62)))
 
 
 def test_a_date_without_a_zone_takes_the_hosts_clock(conn, fake) -> None:
@@ -978,7 +975,7 @@ def test_a_date_without_a_zone_takes_the_hosts_clock(conn, fake) -> None:
 
     worker.drain(15, threading.Event())
 
-    assert stored(conn, 1)["synced_at"] == stamp(clock.now - timedelta(seconds=2))
+    assert stored(conn, 1)["synced_at"] == db.stamp(clock.now - timedelta(seconds=2))
 
 
 def test_a_body_read_in_its_minute_after_failed_tries_starts_its_count_anew(

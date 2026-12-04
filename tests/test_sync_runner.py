@@ -82,9 +82,6 @@ def loan(n: int, edited: str = OLD_EDIT) -> dict:
     }
 
 
-def stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
-
 
 class FakeClock:
     """Wall time that `sleep` moves, plus `step` seconds on every reading.
@@ -256,11 +253,11 @@ def test_after_downtime_incremental_then_full(conn, fake) -> None:
     assert first.tick() == "full"
 
     clock.advance(3600)  # the host slept; a new process starts
-    fake.put_page(DS_A, loan(1, edited=stamp(clock.now - timedelta(minutes=30))))
+    fake.put_page(DS_A, loan(1, edited=db.stamp(clock.now - timedelta(minutes=30))))
     again = make_runner(conn, fake, clock)
     again.start()
     assert again.tick() == "incremental"
-    assert state(conn, "loans")["success_at"] == stamp(clock.now)
+    assert state(conn, "loans")["success_at"] == db.stamp(clock.now)
     clock.advance(15)
     assert again.tick() == "full"
     assert len(runs(conn, "full")) == 4
@@ -284,7 +281,7 @@ def test_first_incremental_after_first_full_uses_full_start(conn, fake) -> None:
     r = make_runner(conn, fake, clock, settings_for(LOANS))
     r.start()
     assert r.tick() == "full"
-    assert state(conn, "loans")["full_success_at"] == stamp(T0)
+    assert state(conn, "loans")["full_success_at"] == db.stamp(T0)
     assert state(conn, "loans")["success_at"] is None
 
     clock.advance(15)
@@ -293,7 +290,7 @@ def test_first_incremental_after_first_full_uses_full_start(conn, fake) -> None:
     (flt,) = query_filters(fake, mark)
     assert flt == {
         "timestamp": "last_edited_time",
-        "last_edited_time": {"on_or_after": stamp(T0 - timedelta(seconds=120))},
+        "last_edited_time": {"on_or_after": db.stamp(T0 - timedelta(seconds=120))},
     }
 
 
@@ -307,8 +304,8 @@ def test_full_every_15_minutes(conn, fake) -> None:
     assert clock.sleeps == [15] * 70
     full = runs(conn, "full")
     assert [run["started_at"] for run in full] == [
-        stamp(T0),
-        stamp(T0 + timedelta(seconds=900)),
+        db.stamp(T0),
+        db.stamp(T0 + timedelta(seconds=900)),
     ]
 
 
@@ -341,7 +338,7 @@ def test_a_stop_is_marked_when_the_loop_ends_and_cleared_at_the_next_start(
     r.start()
     assert _meta(conn, "process_stopped_at") in (None, "")
     r.run(clock.stop)
-    assert _meta(conn, "process_stopped_at") == stamp(clock.now)
+    assert _meta(conn, "process_stopped_at") == db.stamp(clock.now)
 
     again = make_runner(conn, fake, clock)
     again.start()
@@ -530,7 +527,7 @@ def _full_runs_since(conn: sqlite3.Connection, collection: str, moment: datetime
     return conn.execute(
         "SELECT count(*) FROM sync_runs WHERE collection = ? AND kind = 'full'"
         " AND started_at >= ? AND started_at < ?",
-        (collection, stamp(moment), stamp(moment + timedelta(hours=1))),
+        (collection, db.stamp(moment), db.stamp(moment + timedelta(hours=1))),
     ).fetchone()[0]
 
 
@@ -554,7 +551,7 @@ def test_a_pass_stamp_is_never_one_a_pass_before_took(conn, fake, back_ms) -> No
     after = _attempts(conn)
     assert all(after[name] != before[name] for name in before), (before, after)
     # The time the pass began, not a time ahead of it.
-    assert all(after[name] <= stamp(clock.now + timedelta(milliseconds=1)) for name in after)
+    assert all(after[name] <= db.stamp(clock.now + timedelta(milliseconds=1)) for name in after)
 
 
 def test_a_restarted_runner_takes_no_stamp_of_the_database(conn, fake) -> None:
@@ -586,10 +583,10 @@ def test_after_the_clock_was_ahead_an_edit_of_now_is_read_by_the_next_pass(
     assert r.tick() == "full"
     clock.advance(15)
     assert r.tick() == "incremental"
-    assert state(conn, "loans")["success_at"] > stamp(T0 + timedelta(hours=1))
+    assert state(conn, "loans")["success_at"] > db.stamp(T0 + timedelta(hours=1))
 
     clock.now = T0 + timedelta(seconds=60)  # and comes back; the sync restarts
-    edited = {**loan(1, edited=stamp(T0 + timedelta(seconds=50)))}
+    edited = {**loan(1, edited=db.stamp(T0 + timedelta(seconds=50)))}
     edited["properties"] = {"Fee": {"id": "pts", "type": "number", "number": 99}}
     fake.put_page(DS_A, edited)
     again = make_runner(conn, fake, clock)
@@ -605,7 +602,7 @@ def test_after_the_clock_was_ahead_an_edit_of_now_is_read_by_the_next_pass(
     for _ in range(4):
         clock.advance(15)
         assert again.tick() == "incremental"
-    assert state(conn, "loans")["success_at"] == stamp(clock.now)
+    assert state(conn, "loans")["success_at"] == db.stamp(clock.now)
     # Read whole once for the marks ahead, once as the first full tick after a start.
     assert _full_runs_since(conn, "loans", T0 + timedelta(seconds=60)) == 2
     assert state(conn, "loans")["attempt_error"] is None
@@ -636,7 +633,7 @@ def test_after_the_clock_was_hours_ahead_the_age_and_the_window_follow_the_clock
         clock.advance(15)
         r.tick()
 
-    assert nows and all(now <= stamp(clock.now + timedelta(milliseconds=2)) for now in nows)
+    assert nows and all(now <= db.stamp(clock.now + timedelta(milliseconds=2)) for now in nows)
     rows = [dict(row) for row in conn.execute(catalog._STATES + " WHERE collection != ?",
                                               (db.PAGES,))]
     fresh = catalog._freshness(rows, clock.now, 60)
@@ -684,7 +681,7 @@ def test_after_the_clock_was_hours_ahead_the_pages_are_read_with_no_sweep_a_tick
         clock.advance(15)
         r.tick()
         # The pages are read every tick, from a mark at or before now.
-        assert state(conn, db.PAGES)["attempt_at"] == stamp(clock.now)
+        assert state(conn, db.PAGES)["attempt_at"] == db.stamp(clock.now)
 
     assert _full_runs_since(conn, db.PAGES, back) <= 1
 
@@ -698,14 +695,14 @@ def test_after_the_clock_was_ahead_the_pages_are_swept_again(conn, fake) -> None
     r.tick()
     clock.advance(3 * 86400)
     r.tick()
-    assert state(conn, db.PAGES)["full_success_at"] > stamp(T0 + timedelta(days=2))
+    assert state(conn, db.PAGES)["full_success_at"] > db.stamp(T0 + timedelta(days=2))
 
     back = T0 + timedelta(seconds=60)
     clock.now = back
     r.tick()
 
     pages = state(conn, db.PAGES)
-    assert pages["attempt_kind"] == "full" and pages["attempt_at"] <= stamp(clock.now)
+    assert pages["attempt_kind"] == "full" and pages["attempt_at"] <= db.stamp(clock.now)
     for _ in range(4):
         clock.advance(15)
         r.tick()
@@ -755,7 +752,7 @@ def test_one_collection_failure_does_not_stop_tick(conn, fake) -> None:
     assert r.tick() == "incremental"
     assert "404" in state(conn, "loans")["attempt_error"]
     notes = state(conn, "notices")
-    assert notes["attempt_error"] is None and notes["success_at"] == stamp(clock.now)
+    assert notes["attempt_error"] is None and notes["success_at"] == db.stamp(clock.now)
 
     clock.advance(15)
     conn.execute("PRAGMA query_only=ON")  # the database refuses every write
@@ -783,7 +780,7 @@ def test_an_unexpected_error_in_one_collection_is_recorded_and_the_tick_goes_on(
     loans = state(conn, "loans")
     assert loans["attempt_error"], loans
     notes = state(conn, "notices")
-    assert notes["attempt_error"] is None and notes["success_at"] == stamp(clock.now)
+    assert notes["attempt_error"] is None and notes["success_at"] == db.stamp(clock.now)
     failed = [run for run in runs(conn, "incremental") if run["collection"] == "loans"]
     assert failed and failed[-1]["ok"] == 0 and failed[-1]["error"] == loans["attempt_error"]
     # Not swallowed: the traceback is in the log, under the collection's name.
@@ -827,7 +824,7 @@ def test_a_source_notion_refuses_does_not_hold_every_tick_full(conn, fake) -> No
     assert [run["collection"] for run in runs(conn, "full")].count("notices") == 1
     refused = state(conn, "loans")
     assert refused["attempt_http"] == 404 and refused["success_at"] is None
-    assert refused["attempt_at"] == stamp(clock.now - timedelta(seconds=15))
+    assert refused["attempt_at"] == db.stamp(clock.now - timedelta(seconds=15))
     assert "404" in refused["attempt_error"]
 
     fake.clear_failures()
@@ -835,7 +832,7 @@ def test_a_source_notion_refuses_does_not_hold_every_tick_full(conn, fake) -> No
 
     shared = state(conn, "loans")
     assert shared["attempt_http"] is None and shared["attempt_error"] is None
-    assert shared["full_success_at"] == stamp(clock.now)
+    assert shared["full_success_at"] == db.stamp(clock.now)
 
 
 def _failures_logged(caplog, source: str) -> list[str]:
@@ -1027,7 +1024,7 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
         "sync_version": "abc1234",
         "host": "example-host",
         "role": "replica",
-        "process_started_at": stamp(T0),
+        "process_started_at": db.stamp(T0),
         "process_stopped_at": "",
         "integration": "Trove test",
         "timezone": "+00:00",
