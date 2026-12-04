@@ -139,6 +139,7 @@ from trove.write_values import (
     REQUEST_BYTES_MAX,
     Planned,
     Refused,
+    emoji_icon,
     hosted_names,
     landed,
     only,
@@ -484,15 +485,14 @@ class WriteService:
         icon = request.get("icon")
         if not isinstance(properties, dict):
             raise Refused("invalid_value", "properties must be an object {name or id: value}")
-        if icon is not None and (not isinstance(icon, str) or not icon):
-            raise Refused("invalid_value", "icon must be one emoji")
+        icon_object = None if icon is None else emoji_icon(icon)
         if not properties and icon is None:
             raise Refused("invalid_value", "nothing to write: give properties or icon")
         journal.open("pending")
         return self._carry_out(
             journal, page_id, source, stored, expected,
             lambda schema, live: self._plan(properties, schema, live, request),
-            icon=_KEEP if icon is None else {"type": "emoji", "emoji": icon},
+            icon=_KEEP if icon_object is None else icon_object,
             dry_run=bool(request.get("dry_run")),
         )
 
@@ -628,8 +628,7 @@ class WriteService:
         icon, body = request.get("icon"), request.get("body")
         if not isinstance(properties, dict):
             raise Refused("invalid_value", "properties must be an object {name or id: value}")
-        if icon is not None and (not isinstance(icon, str) or not icon):
-            raise Refused("invalid_value", "icon must be one emoji")
+        icon_object = None if icon is None else emoji_icon(icon)
         if body is not None and not isinstance(body, str):
             raise Refused("invalid_value", "body must be markdown text")
         held = self._conn.execute(
@@ -643,7 +642,6 @@ class WriteService:
             "parent": api_parent,
             "properties": {p.pid: {p.kind: p.api} for p in planned},
         }
-        icon_object = None if icon is None else {"type": "emoji", "emoji": icon}
         if icon_object is not None:
             api["icon"] = icon_object
         if template is not None:
