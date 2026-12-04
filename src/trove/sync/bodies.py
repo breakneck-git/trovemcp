@@ -42,6 +42,16 @@ RETRY_BASE_S = 60
 RETRY_CAP_S = 6 * 3600
 
 
+class _Reading:
+    """One body under way: its queue row, its reader and where the read is."""
+
+    def __init__(self, item: tuple[str, str, str, int], reader: Reader, began: str) -> None:
+        self.item = item
+        self.reader = reader
+        self.began = began
+        self.steps = reader.steps(item[0])
+
+
 class Worker:
     """Reads queued bodies within the budget of `[bodies] rpm`. A body's
     requests are known only once it is read: one that takes more than the
@@ -54,6 +64,8 @@ class Worker:
         self._settings = settings
         self._clock = clock
         self._owed = 0.0
+        # The body being read when a pause ended, read on in the next.
+        self._reading: _Reading | None = None
 
     def start(self) -> int:
         """Queue `first` the pages of the collections that keep bodies and have
@@ -64,19 +76,29 @@ class Worker:
     def drain(self, seconds: float, stop: threading.Event) -> float:
         """Read queued bodies for at most `seconds`, spending at most
         `rpm × seconds / 60` requests less what earlier rounds overspent; the
-        seconds of the pause left."""
+        seconds of the pause left. A body still being read when the pause ends
+        is left between two requests and read on from there in the next round,
+        before any other: the properties wait for no body longer than one
+        request."""
         deadline = self._clock() + timedelta(seconds=seconds)
         if not self._settings.bodies.enabled:
             return seconds
         budget = self._settings.bodies.rpm * seconds / 60 - self._owed
         keeping = self._keeping()
         while budget >= 1 and not stop.is_set() and self._clock() < deadline:
-            item = self._next(keeping)
-            if item is None:
-                break
-            gets, reachable = self._read(*item)
-            budget -= gets
-            if not reachable:
+            if self._reading is None:
+                item = self._next(keeping)
+                if item is None:
+                    break
+                self._reading = _Reading(item, Reader(self._client), db.stamp(self._clock()))
+            reading = self._reading
+            spent = reading.reader.gets
+            outcome = self._read(reading, deadline, stop)
+            budget -= reading.reader.gets - spent
+            if outcome is None:
+                break  # the pause ended under way: the body is read on next round
+            self._reading = None
+            if not outcome:
                 break
         self._owed = max(0.0, -budget)
         return max(0.0, (deadline - self._clock()).total_seconds())
@@ -101,27 +123,32 @@ class Worker:
         ).fetchone()
         return None if row is None else (row[0], row[1], row[2], row[3])
 
-    def _read(self, page_id: str, queued_at: str, edited_at: str, attempts: int
-              ) -> tuple[int, bool]:
-        """Read one body and write what came of it; (requests spent, whether
-        Notion could be reached)."""
-        now = db.stamp(self._clock())
-        reader = Reader(self._client)
+    def _read(self, reading: _Reading, deadline: datetime, stop: threading.Event
+              ) -> bool | None:
+        """Read on one body until it is read, the pause ends or a stop is asked
+        for, and write what came of it; whether Notion could be reached, None
+        when the read was left under way."""
+        page_id, queued_at, edited_at, attempts = reading.item
+        reader = reading.reader
         try:
-            rendered = body.render(reader.children(page_id))
+            tree = self._walk(reading, deadline, stop)
+            if tree is None:
+                return None
+            rendered = body.render(tree)
         except Refused as exc:
             if exc.code != "body_too_large":
                 self._unexpected(page_id, queued_at, attempts, exc)
             else:
                 too_large = json.dumps({"blocks": reader.blocks, "gets": reader.gets})
-                self._store(page_id, queued_at, (None, None, None), edited_at, now, too_large)
+                self._store(page_id, queued_at, (None, None, None), edited_at, reading.began,
+                            too_large)
         except Failed as exc:
             if not exc.answered:
                 # No answer came at all (network, 429, a stop): the body is not
                 # to blame, and the next one would meet the same. The round ends
                 # and the queue stays as it was. An answer Notion left
                 # incomplete is the body's: it waits its turn like a refusal.
-                return reader.gets, False
+                return False
             self._failed(page_id, queued_at, attempts, exc.message)
         except (sqlite3.Error, MemoryError):
             raise  # everyone's, not this body's: it ends the process
@@ -130,8 +157,22 @@ class Worker:
         else:
             self._store(page_id, queued_at,
                         (rendered.markdown, rendered.version, int(rendered.lossless)),
-                        edited_at, now, None)
-        return reader.gets, True
+                        edited_at, reading.began, None)
+        return True
+
+    def _walk(self, reading: _Reading, deadline: datetime, stop: threading.Event
+              ) -> list[dict] | None:
+        """The body's tree, read on request by request; None when the pause
+        ends or a stop is asked for first. The first request is not checked:
+        the round's own check let it through."""
+        try:
+            next(reading.steps)
+            while not stop.is_set() and self._clock() < deadline:
+                next(reading.steps)
+        except StopIteration as done:
+            tree: list[dict] = done.value
+            return tree
+        return None
 
     def _store(self, page_id: str, queued_at: str, text: tuple, edited_at: str, now: str,
                too_large: str | None) -> None:

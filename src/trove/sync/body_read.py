@@ -17,6 +17,7 @@ first one of the page included; past either it stops at once with
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Generator
 from functools import partial
 from typing import Any
 
@@ -68,10 +69,23 @@ class Reader:
             raise failure(exc) from None
 
     def children(self, block_id: str) -> list[dict]:
+        steps = self.steps(block_id)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as done:
+                tree: list[dict] = done.value
+                return tree
+
+    def steps(self, block_id: str) -> Generator[None, None, list[dict]]:
+        """`children`, one request at a time: it yields after each request
+        and returns the tree, so a caller may leave off between two requests
+        and go on later from the same place."""
         out: list[dict] = []
         cursor: str | None = None
         while True:
             results, cursor = self.page(block_id, cursor)
+            yield
             self.blocks += len(results)
             if self.blocks > BLOCKS_MAX:
                 raise Refused(*_too_large())
@@ -80,7 +94,7 @@ class Reader:
                 break
         for child in out:
             if holds_body(child):
-                child["children"] = self.children(child["id"])
+                child["children"] = yield from self.steps(child["id"])
         return out
 
 

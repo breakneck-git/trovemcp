@@ -378,17 +378,17 @@ def test_a_page_queued_anew_while_its_body_is_read_stays_queued(
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "old")])
     worker = worker_for(conn, fake, clock, settings_for(rpm=15))
-    real = Reader.children
+    real = Reader.page
     later = stamp(clock.now + timedelta(seconds=1))
 
-    def children(self: Reader, block_id: str) -> list[dict]:
-        tree = real(self, block_id)
+    def page(self: Reader, block_id: str, cursor: str | None):
+        answer = real(self, block_id, cursor)
         # A write through the daemon lands while the body is being read.
         with db.transaction(conn):
             body_queue.edited(conn, page_id(1), later)
-        return tree
+        return answer
 
-    monkeypatch.setattr(Reader, "children", children)
+    monkeypatch.setattr(Reader, "page", page)
     worker.drain(4, threading.Event())  # budget for one body: 15 a minute, 4 s
 
     assert stored(conn, 1)["markdown"] == "old\n"
@@ -548,19 +548,59 @@ def test_a_read_that_fails_after_its_page_was_queued_anew_writes_nothing_of_it(
     with db.transaction(conn):
         body_queue.edited(conn, page_id(1), stamp(clock.now))
     fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=1)
-    real = Reader.children
+    real = Reader.page
     later = stamp(clock.now + timedelta(seconds=1))
 
-    def children(self: Reader, block_id: str) -> list[dict]:
+    def page(self: Reader, block_id: str, cursor: str | None):
         # A write through the daemon lands while the body is being read.
         with db.transaction(conn):
             body_queue.edited(conn, page_id(1), later)
-        return real(self, block_id)
+        return real(self, block_id, cursor)
 
-    monkeypatch.setattr(Reader, "children", children)
+    monkeypatch.setattr(Reader, "page", page)
     worker.drain(15, threading.Event())
 
     assert stored(conn, 1)["error"] is None
     entry = queued(conn)[page_id(1)]
     assert (entry["queued_at"], entry["attempts"], entry["last_error"],
             entry["not_before"]) == (later, 0, None, None)
+
+
+def test_a_body_longer_than_the_pause_lets_each_tick_through_and_is_read_whole(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 39 toggles, each with a child: the page and each toggle, 40 requests.
+    fake.put_page(DS_A, loan(1))
+    put_body(fake, page_id(1), [block("toggle", f"t{i}", children=[block("paragraph", f"c{i}")])
+                                for i in range(39)])
+    clock = FakeClock()
+    runner = runner_for(conn, fake, clock, settings_for())
+    real = Reader.page
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        clock.advance(1)  # a request to Notion takes a second
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    ticks: list[datetime] = []
+    real_tick = Runner.tick
+
+    def tick(self: Runner):
+        ticks.append(clock.now)
+        return real_tick(self)
+
+    monkeypatch.setattr(Runner, "tick", tick)
+    stop = threading.Event()
+
+    def sleep(seconds: float) -> None:
+        clock.now += timedelta(seconds=seconds)
+        if stored(conn, 1) is not None or len(ticks) > 10:
+            stop.set()
+
+    runner._sleep = sleep
+    runner.run(stop)
+
+    assert stored(conn, 1)["markdown"] == live(conn, fake, 1)["markdown"]
+    assert len(body_gets(fake)) == 40 + 40  # the sync's read once, and the live one
+    gaps = [(b - a).total_seconds() for a, b in zip(ticks, ticks[1:], strict=False)]
+    assert len(ticks) >= 3 and max(gaps) <= 15 + 1  # late by one request at most
