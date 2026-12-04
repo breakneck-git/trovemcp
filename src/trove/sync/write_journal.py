@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from trove import db
+from trove.flatten import strip_record
 from trove.notion import (
     NotionHTTPError,
     NotionIncomplete,
@@ -58,6 +59,38 @@ class Ambiguous(Exception):
 
 def dumps(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def scrub_signed_links(conn: sqlite3.Connection) -> int:
+    """Take the signed links of files Notion hosts out of the rows an older
+    daemon wrote, as `strip_record` keeps them now; return how many rows changed.
+    One row a transaction: run again, or after a stop half way, it ends the same,
+    and a row already scrubbed is not written. The daemon runs it before it
+    writes anything else."""
+    rows = conn.execute(
+        "SELECT id, before_json, after_json FROM writes"
+        " WHERE before_json LIKE '%expiry_time%' OR after_json LIKE '%expiry_time%'"
+        """ OR before_json LIKE '%"url"%' OR after_json LIKE '%"url"%'"""
+    ).fetchall()
+    changed = 0
+    for row_id, *columns in rows:
+        fields: dict[str, str] = {}
+        for name, text in zip(("before_json", "after_json"), columns, strict=True):
+            if text is None:
+                continue
+            value = json.loads(text)
+            kept = strip_record(value)
+            if kept != value:
+                fields[name] = dumps(kept)
+        if not fields:
+            continue
+        with write.transaction(conn):
+            conn.execute(
+                f"UPDATE writes SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
+                (*fields.values(), row_id),
+            )
+        changed += 1
+    return changed
 
 
 class Journal:

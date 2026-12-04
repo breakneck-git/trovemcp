@@ -58,7 +58,17 @@ from trove.errors import ConfigInvalid, TroveError
 from trove.notion import API_URL, LOOPBACK, NotionClient
 from trove.settings import Settings, Source, load_settings, token
 from trove.profiles import ProfileStore
-from trove.sync import bodies, discover, export, heartbeat, outside, passes, write, writeback
+from trove.sync import (
+    bodies,
+    discover,
+    export,
+    heartbeat,
+    outside,
+    passes,
+    write,
+    write_journal,
+    writeback,
+)
 from trove.sync.write_socket import WriteServer
 from trove.sync.writes import WriteService
 
@@ -545,6 +555,11 @@ def main() -> None:
     runner: Runner | None = None
     server: WriteServer | None = None
     try:
+        # Rows an older daemon wrote, before anything else writes the journal.
+        scrubbed = write_journal.scrub_signed_links(conn)
+        if scrubbed:
+            log.info("journal: signed links of files Notion hosts taken out of %d rows",
+                     scrubbed)
         runner = Runner(
             conn, client, settings,
             exporter=export.exporter_for(conn, settings, clock=_utc_now),

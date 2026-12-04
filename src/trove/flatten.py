@@ -212,6 +212,21 @@ def strip_file(element: Any) -> Any:
     return element
 
 
+def strip_record(value: Any) -> Any:
+    """`before_json` or `after_json` of a row of the journal of writes as a write
+    keeps it: the properties by `strip_volatile`, an icon and a cover by
+    `strip_file`; the rest as it is."""
+    if not isinstance(value, Mapping):
+        return value
+    out = dict(value)
+    if isinstance(out.get("properties"), Mapping):
+        out["properties"] = strip_volatile(out["properties"])
+    for key in ("icon", "cover"):
+        if key in out:
+            out[key] = strip_file(out[key])
+    return out
+
+
 # Notion cuts a relation, a people list and the mentions of a text at 25.
 CAP = 25
 

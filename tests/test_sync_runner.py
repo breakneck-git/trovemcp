@@ -15,6 +15,7 @@ By hand, against the fake (what test_sigterm_stops_cleanly does):
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
@@ -1209,6 +1210,46 @@ def test_sigterm_stops_cleanly(tmp_path: Path, fake) -> None:
         ).fetchone()[0] == 1
     finally:
         check.close()
+
+
+def test_the_process_scrubs_signed_links_from_old_rows_of_the_journal(
+    tmp_path: Path, fake
+) -> None:
+    """A journal an older daemon wrote keeps the signed link of a file Notion
+    hosts; the daemon takes it out once it starts, before it writes anything."""
+    signed = "https://hosted.example.test/old.png?signature=z"
+    before = {"properties": {"efil": {"id": "efil", "type": "files", "files": [
+        {"name": "old.png", "type": "file",
+         "file": {"url": signed, "expiry_time": "2026-12-03T10:00:00.000Z"}}]}}}
+    path = tmp_path / "t.db"
+    conn = db.open_writer(path)
+    conn.execute(
+        "INSERT INTO writes(created_at, op, state, before_json) VALUES (?, ?, ?, ?)",
+        ("2026-12-01T00:00:00Z", "update_page", "done", json.dumps(before)),
+    )
+    db.close_writer(conn, path)
+
+    env = process_env(tmp_path, fake.base_url)
+    proc = subprocess.Popen(
+        [trove_sync()], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        assert "full" in wait_for_runs(path, {"full"})
+        proc.send_signal(signal.SIGTERM)
+        _out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == 0, err.decode()
+
+    check = sqlite3.connect(path)
+    try:
+        kept = json.loads(check.execute("SELECT before_json FROM writes").fetchone()[0])
+    finally:
+        check.close()
+    assert kept["properties"]["efil"]["files"] == [
+        {"name": "old.png", "type": "file", "file": {}}]
 
 
 def test_sigterm_with_export_leaves_rollback_mode(tmp_path: Path, fake) -> None:

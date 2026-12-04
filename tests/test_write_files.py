@@ -31,6 +31,7 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     short_dir,
 )
 
+from trove.sync import write_journal
 from trove.sync.writes_admin import LOST_PAGES_SHOWN
 
 BRIEF = {"name": "Brief.pdf", "url": "https://files.example.test/brief.pdf"}
@@ -668,3 +669,86 @@ def test_a_page_a_template_fills_with_a_file_notion_hosts_shows_no_link(
     assert answer["ok"] is True, answer
     assert answer["page"]["Files"] == [{"name": "kept.txt", "url": None}]
     assert HOSTED["file"]["url"] not in json.dumps(answer) + journal(daemon, answer["write_id"])
+
+
+# -- rows of the journal written before it kept no signed link ------------------
+
+
+def _sign_again(d: Daemon, write_id: int, column: str, fix: object) -> None:
+    """Make a row as a daemon before this fix wrote it: `fix` puts the signed
+    link back into the stored JSON."""
+    row = d.conn.execute(f"SELECT {column} FROM writes WHERE id = ?", (write_id,)).fetchone()
+    value = json.loads(row[0])
+    fix(value)  # type: ignore[operator]
+    d.conn.execute(f"UPDATE writes SET {column} = ? WHERE id = ?",
+                   (json.dumps(value), write_id))
+    d.conn.commit()
+
+
+def _rows(d: Daemon) -> list[tuple]:
+    return [tuple(r) for r in d.conn.execute(
+        "SELECT id, before_json, after_json FROM writes ORDER BY id")]
+
+
+def test_old_rows_lose_the_signed_link_once_and_keep_the_rest(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A row an older daemon wrote keeps the signed link of a file Notion hosts
+    in its before and after; the scrub leaves it as a write keeps it now: the
+    file's name and type, a link written as external untouched. A second scrub,
+    as after a stop half way, changes nothing. Its revert is still refused."""
+    hosted = daemon
+    done = update(hosted, [BRIEF])
+    assert done["ok"] is True, done
+    wid = done["write_id"]
+    kept_now = _rows(hosted)
+
+    def files_back(value: dict) -> None:
+        value["properties"]["efil"]["files"] = [HOSTED, external(PLAN)]
+
+    def icon_back(value: dict) -> None:
+        value["icon"] = HOSTED_IMAGE
+
+    _sign_again(hosted, wid, "before_json", files_back)
+    _sign_again(hosted, wid, "after_json", icon_back)
+    assert HOSTED["file"]["url"] in json.dumps(_rows(hosted))
+
+    changed = write_journal.scrub_signed_links(hosted.conn)
+
+    rows = _rows(hosted)
+    assert changed == 1
+    assert HOSTED["file"]["url"] not in json.dumps(rows) and SIGNED not in json.dumps(rows)
+    before = json.loads(rows[0][1])
+    assert before["properties"]["efil"]["files"] == [
+        {"name": "kept.txt", "type": "file", "file": {}}, external(PLAN)]
+    assert json.loads(rows[0][2])["icon"] == {"type": "file", "file": {}}
+    assert json.loads(rows[0][2])["properties"] == json.loads(kept_now[0][2])["properties"]
+
+    assert write_journal.scrub_signed_links(hosted.conn) == 0
+    assert _rows(hosted) == rows
+
+    sent = len(fake.patches())
+    back = hosted.call(op="revert", profile="editor", write_id=wid)
+    assert back["ok"] is False and back["code"] == "api_unsupported", back
+    assert "kept.txt" in back["error"]
+    assert len(fake.patches()) == sent
+
+
+def test_an_old_database_row_loses_the_signed_link_of_its_image(
+    owner: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.database(database_of(DS_MAIN))["cover"] = HOSTED_IMAGE
+    done = owner.call(op="update_database", profile="owner", collection="example_db",
+                      cover=BRIEF["url"])
+    assert done["ok"] is True, done
+
+    def cover_back(value: dict) -> None:
+        value["cover"] = HOSTED_IMAGE
+
+    _sign_again(owner, done["write_id"], "before_json", cover_back)
+
+    assert write_journal.scrub_signed_links(owner.conn) == 1
+
+    assert SIGNED not in journal(owner, done["write_id"])
+    back = owner.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert back["ok"] is False and "cover" in back["error"], back
