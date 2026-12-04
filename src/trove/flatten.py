@@ -42,13 +42,35 @@ class PageMeta:
     version: str
 
 
-def _file_url(f: Mapping[str, Any]) -> Any:
-    t = f.get("type")
-    if t == "external":
-        return (f.get("external") or {}).get("url")
-    if t == "file":
-        return (f.get("file") or {}).get("url")
-    return f.get("url")
+# Icons that are no file object: they carry no file and stay as they are.
+_NOT_FILES = frozenset({"emoji", "custom_emoji"})
+
+
+def hosted(element: Any) -> bool:
+    """Whether a file object — an element of a files property, an icon, a cover,
+    the file of a media block — is a file Notion hosts: its link is signed and
+    lives an hour, and no link writes it back.
+
+    A file object is a link only as `external`, or with a `url` and no type (a
+    bookmark, an embed); every other type is Notion's own — `file`,
+    `file_upload`, or one Notion adds later. An emoji is no file object.
+    """
+    if not isinstance(element, Mapping):
+        return False
+    kind = element.get("type")
+    if kind is None:
+        return "url" not in element
+    return kind != "external" and kind not in _NOT_FILES
+
+
+def file_url(element: Mapping[str, Any]) -> Any:
+    """The link of a file object; None for a file Notion hosts, whose link is
+    signed and not given out."""
+    if hosted(element):
+        return None
+    if element.get("type") == "external":
+        return (element.get("external") or {}).get("url")
+    return element.get("url")
 
 
 def _rollup(prop: Mapping[str, Any]) -> Any:
@@ -98,7 +120,7 @@ _EXTRACTORS: dict[str, Callable[[Mapping[str, Any]], Any]] = {
     "relation": lambda p: sorted(x.get("id") for x in (p.get("relation") or []) if x.get("id")),
     "people": lambda p: sorted(x.get("id") for x in (p.get("people") or []) if x.get("id")),
     "files": lambda p: [
-        {"name": f.get("name"), "url": _file_url(f)} for f in (p.get("files") or [])
+        {"name": f.get("name"), "url": file_url(f)} for f in (p.get("files") or [])
     ],
     "created_time": lambda p: p.get("created_time"),
     "last_edited_time": lambda p: p.get("last_edited_time"),
@@ -175,23 +197,18 @@ def strip_volatile(properties: Mapping[str, Mapping[str, Any] | None]) -> dict[s
     return out
 
 
-def hosted(element: Any) -> bool:
-    """Whether a file object — an element of a files property, an icon, a cover —
-    is a file Notion hosts: its link is signed and lives an hour, and no link
-    writes it back."""
-    return isinstance(element, Mapping) and element.get("type") == "file"
-
-
 def strip_file(element: Any) -> Any:
-    """A file object without the signed link of a file Notion hosts (`file.url`,
-    `file.expiry_time`); any other value as it is. What a read, an answer and
-    the journal of writes keep of it."""
+    """A file object without the signed link of a file Notion hosts (`url` and
+    `expiry_time` of its payload, `file.url` for type `file`); any other value
+    as it is. What a read, an answer and the journal of writes keep of it."""
     if not hosted(element):
         return element
     element = dict(element)
-    element["file"] = {
-        k: v for k, v in (element.get("file") or {}).items() if k not in ("url", "expiry_time")
-    }
+    kind = element.get("type")
+    if isinstance(kind, str) and isinstance(element.get(kind), Mapping):
+        element[kind] = {
+            k: v for k, v in element[kind].items() if k not in ("url", "expiry_time")
+        }
     return element
 
 

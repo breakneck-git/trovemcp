@@ -292,6 +292,14 @@ def test_a_hosted_file_is_called_by_its_name_or_by_nothing() -> None:
     )
 
 
+def test_a_file_of_a_type_notion_adds_later_is_hosted_not_a_link() -> None:
+    # A link is only `external` (or a bare url): any other type is Notion's own.
+    later = other("image", {"type": "notion_hosted_v2",
+                            "notion_hosted_v2": {"url": _SIGNED.format("ccc")},
+                            "caption": [], "name": "chart.png"})
+    assert md(later) == f"<!-- notion:image {later['id']} --> chart.png\n"
+
+
 def test_a_link_in_a_caption_is_its_text_no_link_in_the_link() -> None:
     bookmark = other("bookmark", {"url": "https://example.com/page",
                                   "caption": [text("see "), text("x", href="https://example.com/u")]})

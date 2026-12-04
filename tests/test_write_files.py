@@ -580,3 +580,91 @@ def test_revert_of_set_icon_over_an_icon_notion_hosts_is_refused(
     assert back["ok"] is False and back["code"] == "invalid_value", back
     assert "icon" in back["error"] and "by hand" in back["error"], back
     assert len(fake.patches()) == sent
+
+
+# -- a file object is a link only as `external` --------------------------------
+
+LATER = {"name": "later.bin", "type": "notion_hosted_v2", "notion_hosted_v2": {
+    "url": "https://hosted.example.test/later.bin?signature=z"}}
+
+
+@pytest.mark.parametrize("icon", [
+    {"type": "file_upload", "file_upload": {"id": "00000000-0000-4000-8000-0000000000f1"}},
+    {"type": "notion_hosted_v2", "notion_hosted_v2": {"url": SIGNED}},
+])
+def test_revert_over_an_icon_of_any_type_but_a_link_is_refused(
+    daemon: Daemon, fake: FakeNotion, icon: dict  # noqa: F811
+) -> None:
+    fake.page(P1)["icon"] = icon
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌱")
+    assert done["ok"] is True, done
+    assert SIGNED not in json.dumps(done) + journal(daemon, done["write_id"])
+
+    back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert back["ok"] is False and back["code"] == "invalid_value", back
+    assert "icon" in back["error"] and "by hand" in back["error"], back
+    assert len(fake.patches()) == 1
+
+
+@pytest.mark.parametrize("icon", [
+    {"type": "emoji", "emoji": "🌵"},
+    {"type": "custom_emoji", "custom_emoji": {
+        "id": "00000000-0000-4000-8000-0000000000e1", "name": "badge",
+        "url": "https://example.test/badge.png"}},
+])
+def test_revert_puts_back_an_icon_that_is_no_file(
+    daemon: Daemon, fake: FakeNotion, icon: dict  # noqa: F811
+) -> None:
+    fake.page(P1)["icon"] = icon
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌱")
+    assert done["ok"] is True, done
+
+    back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert back["ok"] is True, back
+    assert fake.patches()[-1][1] == {"icon": icon}
+
+
+def test_a_file_of_a_type_notion_adds_later_is_one_notion_hosts(
+    short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.add_source(DS_MAIN, {"title": [], "properties": main_schema()})
+    page = main_page(1, link=[T11])
+    page["properties"]["Files"]["files"] = [LATER]
+    fake.put_page(DS_MAIN, page)
+    d = Daemon(short_dir, fake)
+    try:
+        refused = update(d, [BRIEF])
+        assert refused["ok"] is False and "later.bin" in refused["error"], refused
+        done = d.call(op="update_page_destructive", profile="editor", page_id=P1,
+                      expected_version=d.version(P1), properties={"Files": [BRIEF]})
+        assert done["ok"] is True, done
+        assert done["diff"]["Files"][0] == [{"name": "later.bin", "url": None}]
+        signed = LATER["notion_hosted_v2"]["url"]
+        assert signed not in json.dumps(done) + journal(d, done["write_id"])
+    finally:
+        d.close()
+
+
+def test_a_page_a_template_fills_with_a_file_notion_hosts_shows_no_link(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    made = fake._create_page
+
+    def from_template(body: object) -> dict:
+        page = made(body)
+        fake._pages[page["id"]]["properties"]["Files"]["files"] = [HOSTED]
+        page["properties"]["Files"]["files"] = [HOSTED]
+        return page
+
+    monkeypatch.setattr(fake, "_create_page", from_template)
+    answer = daemon.call(op="create_page", profile="editor",
+                         parent={"collection": "example_db"},
+                         properties={"Name": "From the template"}, template="default")
+
+    assert answer["ok"] is True, answer
+    assert answer["page"]["Files"] == [{"name": "kept.txt", "url": None}]
+    assert HOSTED["file"]["url"] not in json.dumps(answer) + journal(daemon, answer["write_id"])

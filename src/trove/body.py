@@ -45,6 +45,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
+from trove.flatten import file_url, hosted
 from trove.write_values import Refused, Span, rich_text
 
 # The version of `render` the sync's stored bodies were made by: raised when
@@ -60,8 +61,6 @@ NESTING = frozenset({*LIST_ITEMS, "quote"})
 EMPTY_PARAGRAPH = "<empty-block/>"
 # Blocks out of the subset read as a link to their file or page.
 _MEDIA = frozenset({"image", "file", "pdf", "video", "audio", "bookmark", "embed"})
-# Where a media block's file is Notion's own: its URL is signed, not the user's.
-_HOSTED = frozenset({"file", "file_upload"})
 # Code without a language (Notion's "plain text") is a fence with no info string.
 PLAIN_CODE = "plain text"
 
@@ -361,11 +360,11 @@ class _Out:
                     for r in payload.get("caption") or []]
         caption = " ".join(self.line(line) for line in _lines(unlinked)).strip()
         name = _escaped(payload["name"], start=False, end=False) if payload.get("name") else ""
-        if payload.get("type") in _HOSTED:
+        if hosted(payload):
             # Notion signs a hosted file's URL for an hour: the body holds the
             # block and what it is called, the file is reached through Notion.
             return [f"<!-- notion:{kind} {block.get('id')} --> {caption or name}".rstrip()]
-        url = payload.get("url") or (payload.get(payload.get("type") or "") or {}).get("url")
+        url = file_url(payload)
         if not url:
             return None
         label = caption or name or kind

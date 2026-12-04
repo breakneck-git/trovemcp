@@ -59,7 +59,8 @@ CASES: list[tuple[str, dict[str, Any], Any]] = [
         },
         [
             {"name": "a.txt", "url": "https://example.test/a"},
-            {"name": "b.txt", "url": "https://example.test/b"},
+            # A file Notion hosts: its signed link is not given out.
+            {"name": "b.txt", "url": None},
         ],
     ),
     (

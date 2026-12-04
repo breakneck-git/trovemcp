@@ -19,7 +19,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from trove.errors import TroveError
-from trove.flatten import READ_ONLY_TYPES, flatten_value
+from trove.flatten import READ_ONLY_TYPES, file_url, flatten_value, hosted
 from trove.settings import bare
 from trove.version import verification_state
 
@@ -153,9 +153,9 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
 def _link(name: str, element: Mapping[str, Any]) -> dict[str, Any]:
     """A file element as a page held it, in the write form: a link stays one; a
     file Notion hosts is refused, its link lives an hour."""
-    if element.get("type") != "external":
+    if hosted(element):
         raise _hosted(name, element.get("name"))
-    url = (element.get("external") or {}).get("url")
+    url = file_url(element)
     return {"name": element.get("name"), "type": "external", "external": {"url": url}}
 
 
@@ -165,7 +165,7 @@ def hosted_names(raw: Any) -> list[Any]:
     if not isinstance(raw, dict):
         return []
     return [f.get("name") for f in raw.get("files") or []
-            if isinstance(f, dict) and f.get("type") != "external"]
+            if hosted(f)]
 
 
 def _hosted(name: str, file: Any) -> Refused:

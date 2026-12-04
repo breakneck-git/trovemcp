@@ -12,7 +12,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from trove.flatten import READ_ONLY_TYPES, capped
+from trove.flatten import READ_ONLY_TYPES, capped, file_url, hosted
 
 CAPPED = {"capped": True}
 
@@ -74,8 +74,8 @@ def normalize_writable(prop: Mapping[str, Any]) -> Any:
         files = []
         for f in value or []:
             entry: dict[str, Any] = {"name": f.get("name"), "type": f.get("type")}
-            if f.get("type") == "external":
-                entry["external"] = {"url": (f.get("external") or {}).get("url")}
+            if not hosted(f):
+                entry["external"] = {"url": file_url(f)}
             files.append(entry)
         return files
     if kind == "verification":
