@@ -201,8 +201,10 @@ def test_a_tick_reads_the_pages_edited_since_its_mark_with_one_search(
     assert searches(fake, mark, "page") == 1 and searches(fake, mark) == 0
 
 
+# Listed above the pages that stop the walk; the second below its mark as text.
+@pytest.mark.parametrize("edited", ["not a time", "2026-10-17T05:00:00"])
 def test_a_page_with_no_edit_time_is_refused_and_the_walk_goes_on(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock, edited: str
 ) -> None:
     old = loose(1, T0 - timedelta(days=1))
     fake.put_loose_page(old)
@@ -211,9 +213,9 @@ def test_a_page_with_no_edit_time_is_refused_and_the_walk_goes_on(
     runner.tick()
 
     clock.advance(60)
-    broken = {**loose(2, clock.now), "last_edited_time": "not a time"}
+    broken = {**loose(2, clock.now), "last_edited_time": edited}
     new = loose(3, clock.now)
-    fake.put_loose_page(broken)  # listed first, newest by its text
+    fake.put_loose_page(broken)  # listed by its text
     fake.put_loose_page(new)
     assert runner.tick() == "incremental"
 
