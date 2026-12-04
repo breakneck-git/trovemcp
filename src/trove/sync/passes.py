@@ -30,7 +30,6 @@ from trove.flatten import strip_volatile
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
-    NotionIncomplete,
     NotionUnavailable,
     RateLimited,
     RequestStats,
@@ -731,10 +730,7 @@ def write_through(
         refused(exc, counters)
         return False
     now = db.utc_now()
-    try:
-        props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
-    except NotionIncomplete:
-        return False
+    props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
     props = strip_volatile(props)
     version = page_version(strip_volatile(by_id(page["properties"])))
     write.upsert_page(conn, source, page, props, version, incomplete, now, fetched_at=fetched_at,
