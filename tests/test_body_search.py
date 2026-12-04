@@ -301,6 +301,22 @@ def test_only_the_pages_the_other_conditions_keep_are_counted_unread(
     assert not any(line.startswith("body_unread") for line in answer["degraded"])
 
 
+def test_a_page_another_alternative_returns_is_not_counted_unread(kept: Bodies, sync_db) -> None:
+    kept.put(DRILL, "spare bits")
+    kept.put(SAW, "blade")
+    kept.put(LADDER, "rungs")
+    kept.read()
+    # Two pages met since, their bodies not read yet; one is kept by its name.
+    sync_db.put("loans", 14, Name="Spare saw")
+    sync_db.put("loans", 15, Name="Spare drill")
+
+    answer = tools_for(sync_db).query("loans", where={"any_of": [
+        {"body": {"contains": "spare"}}, {"Name": "Spare saw"}]})
+
+    assert ids(answer) == {DRILL, page_id(14)}
+    assert UNREAD.format(1) in answer["degraded"]
+
+
 def test_a_query_without_a_body_condition_says_nothing_of_bodies(kept: Bodies, sync_db) -> None:
     kept.read()
 

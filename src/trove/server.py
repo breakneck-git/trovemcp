@@ -142,7 +142,7 @@ class Tools:
         annotate(block, narrowed.notes)
         if read is not None:
             block["degraded"] = [*block["degraded"], *_bodies_unread(
-                answer, collection, items, asked, found, read)]
+                answer, collection, items, asked, found, read, narrowed.items)]
             if answer.has_field(collection, BODY):
                 block["degraded"].append(BODY_SHADOWS)
         return _wrap(answer, _touched(answer, [block]) + narrowed.read, {
@@ -379,17 +379,21 @@ BODY_SHADOWS = f"field {BODY}: not filterable — {BODY} in where is the page bo
 
 def _bodies_unread(
     answer: Answer, collection: str, items: list[dict[str, Any]], where: dict[str, Any],
-    found: dict[str, frozenset[str]], read: frozenset[str],
+    found: dict[str, frozenset[str]], read: frozenset[str], kept: list[dict[str, Any]],
 ) -> list[str]:
     """The `degraded` line of a condition on the body: how many pages with no
     body text kept would the condition keep if their body held the text — the
-    rest of it holds for them, and only the body is not there to look into."""
-    unread = frozenset(item["id"] for item in items if item["id"] not in read)
+    rest of it holds for them, and only the body is not there to look into.
+    A page the condition keeps already (`kept`, by another alternative) is
+    answered, not missed."""
+    answered = {item["id"] for item in kept}
+    unread = frozenset(item["id"] for item in items
+                       if item["id"] not in read and item["id"] not in answered)
     if not unread:
         return []
     widened = with_bodies(where, {text: ids | unread for text, ids in found.items()})
-    kept = narrow(answer, collection, items, widened, answer.calendar()).items
-    count = sum(1 for item in kept if item["id"] in unread)
+    widened_kept = narrow(answer, collection, items, widened, answer.calendar()).items
+    count = sum(1 for item in widened_kept if item["id"] in unread)
     if not count:
         return []
     return [(f"body_unread: {count} pages with no body text kept (not read yet, or past "
