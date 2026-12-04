@@ -19,7 +19,8 @@ pause that ends under way leaves it for the next.
 
 The requests a round sends for the bodies of a collection, and how many of its
 bodies it finished, are added to the collection's `sync_runs` row of kind
-`bodies` of the hour: requests a body (Z13). A request is counted when sent,
+`bodies` of the hour the round began in: requests a body (Z13), and the 429s
+they met. A request is counted when sent,
 in the round that sent it; a body is counted in the round that finished it.
 
 A body is stamped with when Notion read it (the Date of its first answer less
@@ -150,10 +151,12 @@ class Worker:
                 self._reading = _Reading(*found, Reader(self._client), db.stamp(self._clock()))
             reading = self._reading
             spent = reading.reader.gets
+            met_429 = self._client.stats().http_429
             outcome = self._read(reading, deadline, spent + budget, stop)
             budget -= reading.reader.gets - spent
             counters = spent_by.setdefault(reading.collection, write.RunCounters())
             counters.requests += reading.reader.gets - spent
+            counters.http_429 += self._client.stats().http_429 - met_429
             counters.pages_read += outcome is True
             if outcome is None:
                 break  # the round ended under way: the body is read on next round
@@ -163,9 +166,10 @@ class Worker:
         hour = write.hour_of(db.stamp(began))
         with db.transaction(self._conn):
             body_queue.count(self._conn, keeping, db.stamp(self._clock()))
+            # A collection is here only when a body of it was read on: a
+            # round that read none writes no row.
             for collection, counters in spent_by.items():
-                if counters.requests:
-                    write.add_to_hour(self._conn, "bodies", collection, hour, counters)
+                write.add_to_hour(self._conn, "bodies", collection, hour, counters)
         return max(0.0, (deadline - self._clock()).total_seconds())
 
     def _still_queued(self, reading: _Reading) -> bool:

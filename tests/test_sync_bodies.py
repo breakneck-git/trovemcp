@@ -1049,3 +1049,29 @@ def test_a_round_that_sends_no_request_writes_no_row_of_bodies(conn, fake) -> No
     worker.drain(15, threading.Event())
 
     assert body_runs(conn) == {}
+
+
+def test_a_round_across_the_hour_counts_in_the_hour_it_began(conn, fake) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1, 2)
+    stepping = SteppingClock()
+    stepping.now = T0 - timedelta(seconds=15)  # 06:59:45, ten seconds a reading
+    worker = worker_for(conn, fake, stepping)
+
+    worker.drain(60, threading.Event())
+
+    assert stepping.now > T0  # the round went on past 07:00
+    assert body_runs(conn)["loans"][0] == write.hour_of(db.stamp(T0 - timedelta(seconds=15)))
+
+
+def test_a_429_met_by_a_round_is_counted_in_its_row(conn, fake) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    fake.fail(r"/v1/blocks/.*/children", 429, times=1, retry_after="0")
+    worker = worker_for(conn, fake, clock)
+
+    worker.drain(15, threading.Event())
+
+    assert stored(conn, 1) is not None  # the client's own retry got through
+    row = conn.execute("SELECT http_429 FROM sync_runs WHERE kind = 'bodies'").fetchone()
+    assert row["http_429"] == 1
