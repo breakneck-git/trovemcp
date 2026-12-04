@@ -9,6 +9,7 @@ tick, whether it noticed the change itself or another process wrote it
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,6 +20,7 @@ from fake_notion import FakeNotion
 from test_sync_runner import FakeClock
 from test_write_admin import PROFILES_4, schema_call
 from test_write_daemon import (  # noqa: F401 - fixtures
+    TOKEN,
     Daemon,
     fake,
     short_dir,
@@ -27,8 +29,9 @@ from test_write_daemon import (  # noqa: F401 - fixtures
 from trove import db
 from trove.catalog import Catalog
 from trove.config import Scenarios
+from trove.notion import STOPPED, NotionClient, Stopped
 from trove.server import Tools
-from trove.sync import passes
+from trove.sync import passes, write
 from trove.sync.runner import Runner
 
 ADDED = [{"op": "add_property", "name": "Size", "type": "number", "config": {}}]
@@ -124,4 +127,101 @@ def test_a_full_pass_that_noticed_the_change_itself_leaves_the_collection_curren
 
     assert daemon.conn.execute(
         "SELECT schema_at FROM data_sources WHERE collection = 'example_db'").fetchone()[0] == at
+    assert not lagging(freshness(daemon))
+
+
+# -- a full pass that fails ----------------------------------------------------
+# The kind of pass is one for the tick: a collection behind its schema whose
+# full pass fails (an error not 403 / 404, so its mark does not move) would
+# otherwise have every tick read every collection in full. It stays stale; the
+# next full pass comes when something new asks for one.
+
+
+
+def query_of(d: Daemon) -> str:
+    return rf"/data_sources/{d.settings.sources[0].data_source_id}/query$"
+
+
+def full_error(d: Daemon) -> str | None:
+    return d.conn.execute(
+        "SELECT full_error FROM sync_state WHERE collection = 'example_db'").fetchone()[0]
+
+
+def test_a_full_pass_that_failed_after_the_change_pushes_no_full_tick_again(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    sync, clock = settled(daemon)
+    assert schema_call(daemon, ADDED)["ok"] is True
+    now_on(clock)
+    fake.fail(query_of(daemon), 400, times=1, code="validation_error")
+    assert sync.tick() == "full"
+    assert full_error(daemon) is not None
+
+    clock.advance(60)
+    assert sync.tick() == "incremental"
+    clock.advance(60)
+    assert sync.tick() == "incremental"
+    fresh = freshness(daemon)
+    assert fresh["stale"] is True and lagging(fresh)
+
+
+def test_a_full_pass_stopped_after_the_change_leaves_the_next_tick_full(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _, clock = settled(daemon)
+    assert schema_call(daemon, ADDED)["ok"] is True
+    now_on(clock)
+    stop = threading.Event()
+    stopping = NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url,
+                            sleep=stop.wait, stop=stop)
+    fake.fail(query_of(daemon), 429, times=1, retry_after="30", then=stop.set)
+    with pytest.raises(Stopped):
+        passes.full_pass(daemon.conn, stopping, daemon.settings, daemon.settings.sources[0],
+                         write._stamp(clock.now))
+    assert full_error(daemon) == STOPPED
+
+    clock.advance(60)
+    again = runner(daemon, clock)
+    again.start()
+    assert again.tick() == "full"
+    assert not lagging(freshness(daemon))
+
+
+def test_a_new_change_after_a_failed_full_pass_reads_in_full_again(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    sync, clock = settled(daemon)
+    assert schema_call(daemon, ADDED)["ok"] is True
+    # The failed pass a moment after the change by the wall clock, which stamps
+    # the next change too: that one comes after it.
+    clock.now = datetime.now(UTC) + timedelta(milliseconds=1)
+    fake.fail(query_of(daemon), 400, times=1, code="validation_error")
+    assert sync.tick() == "full"
+    failed_at = daemon.conn.execute(
+        "SELECT full_error_at FROM sync_state WHERE collection = 'example_db'").fetchone()[0]
+    clock.advance(60)
+    assert sync.tick() == "incremental"
+
+    while db.utc_now() <= failed_at:
+        pass  # a millisecond at most
+    more = [{"op": "add_property", "name": "Weight", "type": "number", "config": {}}]
+    assert schema_call(daemon, more)["ok"] is True
+    clock.advance(60)
+    assert sync.tick() == "full"
+    assert not lagging(freshness(daemon))
+
+
+def test_a_failed_full_pass_does_not_hold_back_the_planned_one(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    sync, clock = settled(daemon)
+    assert schema_call(daemon, ADDED)["ok"] is True
+    now_on(clock)
+    fake.fail(query_of(daemon), 400, times=1, code="validation_error")
+    assert sync.tick() == "full"
+    clock.advance(60)
+    assert sync.tick() == "incremental"
+
+    clock.advance(daemon.settings.sync.full_interval_s)
+    assert sync.tick() == "full"
     assert not lagging(freshness(daemon))

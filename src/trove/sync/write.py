@@ -447,18 +447,24 @@ def record_source_http(conn: sqlite3.Connection, collection: str, status: int | 
 
 def record_full(conn: sqlite3.Connection, collection: str, at: str, error: str | None) -> None:
     """A full pass ended: success moves `full_success_at`, an error only sets
-    `full_error`. A stop (`STOPPED`) is no failure of the pass: it is recorded
-    only where there is no error to keep."""
+    `full_error` and `full_error_at` (when the failed pass began). A stop
+    (`STOPPED`) is no failure of the pass: it is recorded only where there is no
+    error to keep, and leaves `full_error_at` as it was, so a collection behind
+    its schema still asks for a full pass (`db.PUSHES_FULL`)."""
     if error is None:
         conn.execute(
             "UPDATE sync_state SET full_success_at = ?, full_error = NULL WHERE collection = ?",
             (at, collection),
         )
+    elif error == STOPPED:
+        conn.execute(
+            "UPDATE sync_state SET full_error = COALESCE(full_error, ?) WHERE collection = ?",
+            (error, collection),
+        )
     else:
         conn.execute(
-            "UPDATE sync_state SET full_error = "
-            "CASE WHEN ? THEN COALESCE(full_error, ?) ELSE ? END WHERE collection = ?",
-            (error == STOPPED, error, error, collection),
+            "UPDATE sync_state SET full_error = ?, full_error_at = ? WHERE collection = ?",
+            (error, at, collection),
         )
 
 

@@ -28,7 +28,7 @@ from trove.errors import DatabaseNotFound
 
 log = logging.getLogger("trove.db")
 
-SCHEMA_VERSION: int = 7
+SCHEMA_VERSION: int = 8
 # The oldest schema this code reads: an older file the sync must migrate first.
 # A migration that only adds, whose addition the reader then reads, raises it
 # to that schema: a bump decides both this and `_ADDITIVE`.
@@ -178,11 +178,18 @@ CREATE TABLE body_queue(page_id TEXT PRIMARY KEY,
   last_error TEXT);
 """
 
+# When the last full pass of the collection that failed began (a stop is no
+# failure): a collection behind its schema whose full pass failed since the
+# change pushes no full tick (`PUSHES_FULL`). Only the sync reads it.
+_V8 = """
+ALTER TABLE sync_state ADD COLUMN full_error_at TEXT;
+"""
+
 # MIGRATIONS[n] takes a database at version n-1 to version n.
-_MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7}
+_MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8}
 # The migrations a reader of the version before reads the file after as well:
 # they only add what that reader does not ask for.
-_ADDITIVE = frozenset({6, 7})
+_ADDITIVE = frozenset({6, 7, 8})
 
 
 def reader_needs(version: int) -> int:
@@ -211,12 +218,20 @@ def readable(found: int, needs: int | None) -> bool:
 SCHEMA_AT = ("(SELECT schema_at FROM data_sources "
              "WHERE data_sources.collection = sync_state.collection)")
 BEHIND_SCHEMA = f"COALESCE({SCHEMA_AT} > COALESCE(sync_state.full_success_at, ''), 0)"
+# Behind its schema and asking the next tick to be a full pass: not when a full
+# pass of it failed since the change (an error not 403 / 404 leaves its mark
+# where it was). The kind of pass is the tick's: without this, a collection
+# whose full pass keeps failing would have every collection read in full every
+# tick. It stays behind, served stale; a newer change, or the full pass due by
+# `full_interval_s`, reads it again.
+PUSHES_FULL = (f"({BEHIND_SCHEMA} AND NOT "
+               f"COALESCE(sync_state.full_error_at >= {SCHEMA_AT}, 0))")
 
 
-def behind_schema(conn: sqlite3.Connection) -> set[str]:
-    """The collections behind their schema (`BEHIND_SCHEMA`)."""
+def pushes_full(conn: sqlite3.Connection) -> set[str]:
+    """The collections behind their schema that ask for a full pass (`PUSHES_FULL`)."""
     return {row[0] for row in conn.execute(
-        f"SELECT collection FROM sync_state WHERE {BEHIND_SCHEMA}")}
+        f"SELECT collection FROM sync_state WHERE {PUSHES_FULL}")}
 
 
 def utc_now() -> str:

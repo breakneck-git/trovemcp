@@ -343,7 +343,7 @@ class Runner:
             log.info("%s: recovered after %d failed ticks", source, last[2])
 
     def _choose(self, now: datetime) -> Kind:
-        if self._behind_schema() or not self._every_source_has_a_mark():
+        if self._pushes_full() or not self._every_source_has_a_mark():
             return "full"
         if self._ticks == 0:
             # After downtime: catch up from the marks first.
@@ -357,12 +357,13 @@ class Runner:
             return "full"
         return "incremental"
 
-    def _behind_schema(self) -> bool:
+    def _pushes_full(self) -> bool:
         """Whether a collection's schema changed after its last full pass began
-        (`db.BEHIND_SCHEMA`): noticed by this process or another (update_schema),
-        before a restart or after it. A source Notion refuses is left out, as in
-        `_every_source_has_a_mark`: its full pass is tried each tick anyway."""
-        behind = db.behind_schema(self._conn) - self._refused()
+        and no full pass of it failed since (`db.PUSHES_FULL`): noticed by this
+        process or another (update_schema), before a restart or after it. A
+        source Notion refuses is left out, as in `_every_source_has_a_mark`: its
+        full pass is tried each tick anyway."""
+        behind = db.pushes_full(self._conn) - self._refused()
         return any(
             source.name in behind
             for source in sources.known(self._conn, self._settings)
