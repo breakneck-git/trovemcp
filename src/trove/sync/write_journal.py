@@ -24,6 +24,8 @@ from trove.write_values import Refused
 
 # The reason of a row whose write landed and whose daemon broke after it.
 LANDED_THEN_FAILED = "after the write landed"
+# The most of Notion's own words a refusal passes on.
+_WORDS_MAX = 500
 
 
 class Failed(Exception):
@@ -215,9 +217,14 @@ def failure(
 
 
 def notion_error(exc: NotionHTTPError) -> str:
-    """`HTTP 400 code: Notion's words`; a part Notion did not send is left out."""
+    """`HTTP 400 code: Notion's words`; a part Notion did not send is left out,
+    and words past `_WORDS_MAX` are cut: Notion may list every value it would
+    have taken, tens of kilobytes of them."""
     text = f"HTTP {exc.status}" + (f" {exc.code}" if exc.code else "")
-    return text + (f": {exc.message}" if exc.message else "")
+    words = exc.message or ""
+    if len(words) > _WORDS_MAX:
+        words = f"{words[:_WORDS_MAX]}… (cut: {len(words)} characters in all)"
+    return text + (f": {words}" if words else "")
 
 
 def forbidden(name: Any, profile: Profile, collection: str, level: str) -> str:
