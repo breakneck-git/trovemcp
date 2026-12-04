@@ -70,12 +70,13 @@ class _Reading:
         self.reader = reader
         self.began = began
         self.steps = reader.steps(item[0])
+        next(self.steps)  # to just before the first request: none is sent
 
 
 class Worker:
-    """Reads queued bodies within the budget of `[bodies] rpm`. A body's
-    requests are known only once it is read: one that takes more than the
-    budget left is owed by the next round."""
+    """Reads queued bodies within the budget of `[bodies] rpm`, request by
+    request: a body that takes more than a round's budget or pause is read on
+    in the next round."""
 
     def __init__(self, conn: sqlite3.Connection, client: NotionClient, settings: Settings,
                  clock: Callable[[], datetime]) -> None:
@@ -83,7 +84,6 @@ class Worker:
         self._client = client
         self._settings = settings
         self._clock = clock
-        self._owed = 0.0
         # The body being read when a pause ended, read on in the next.
         self._reading: _Reading | None = None
 
@@ -99,22 +99,24 @@ class Worker:
             return body_queue.first(self._conn, keeping, now)
 
     def drain(self, seconds: float, stop: threading.Event) -> float:
-        """Read queued bodies for at most `seconds`, spending at most
-        `rpm × seconds / 60` requests less what earlier rounds overspent; the
-        seconds of the pause left. A body still being read when the pause ends
-        is left between two requests and read on from there in the next round,
-        before any other: the properties wait for no body longer than one
-        request."""
+        """Read queued bodies for at most `seconds` and `rpm × seconds / 60`
+        requests; the seconds of the pause left. A body still being read when
+        either runs out is left between two requests and read on from there in
+        the next round, before any other, unless its queuing changed meanwhile:
+        the properties wait for no body longer than one request, and a body
+        longer than a round is still read whole."""
         began = self._clock()
         deadline = began + timedelta(seconds=seconds)
         if not self._settings.bodies.enabled:
             return seconds
-        budget = self._settings.bodies.rpm * seconds / 60 - self._owed
+        budget = self._settings.bodies.rpm * seconds / 60
         keeping = self._keeping()
         with db.transaction(self._conn):
             body_queue.sweep(self._conn, keeping,
                              db.stamp(began - timedelta(seconds=SWEEP_S)), db.stamp(began))
         while budget >= 1 and not stop.is_set() and self._clock() < deadline:
+            if self._reading is not None and not self._still_queued(self._reading):
+                self._reading = None  # gone, or queued anew: read anew if at all
             if self._reading is None:
                 item = self._next(keeping)
                 if item is None:
@@ -122,15 +124,21 @@ class Worker:
                 self._reading = _Reading(item, Reader(self._client), db.stamp(self._clock()))
             reading = self._reading
             spent = reading.reader.gets
-            outcome = self._read(reading, deadline, stop)
+            outcome = self._read(reading, deadline, spent + budget, stop)
             budget -= reading.reader.gets - spent
             if outcome is None:
-                break  # the pause ended under way: the body is read on next round
+                break  # the round ended under way: the body is read on next round
             self._reading = None
             if not outcome:
                 break
-        self._owed = max(0.0, -budget)
         return max(0.0, (deadline - self._clock()).total_seconds())
+
+    def _still_queued(self, reading: _Reading) -> bool:
+        """Whether the page is queued as it was when its read began."""
+        page_id, queued_at = reading.item[:2]
+        return self._conn.execute(
+            "SELECT 1 FROM body_queue WHERE page_id = ? AND queued_at = ?", (page_id, queued_at)
+        ).fetchone() is not None
 
     def _keeping(self) -> list[str]:
         """The data sources whose bodies are kept."""
@@ -158,15 +166,15 @@ class Worker:
         ).fetchone()
         return None if row is None else (row[0], row[1], row[2], row[3])
 
-    def _read(self, reading: _Reading, deadline: datetime, stop: threading.Event
-              ) -> bool | None:
-        """Read on one body until it is read, the pause ends or a stop is asked
-        for, and write what came of it; whether Notion could be reached, None
-        when the read was left under way."""
+    def _read(self, reading: _Reading, deadline: datetime, gets: float,
+              stop: threading.Event) -> bool | None:
+        """Read on one body until it is read, the pause ends, its reader has
+        sent `gets` requests or a stop is asked for, and write what came of it;
+        whether Notion could be reached, None when the read was left under way."""
         page_id, queued_at, _edited_at, attempts = reading.item
         reader = reading.reader
         try:
-            tree = self._walk(reading, deadline, stop)
+            tree = self._walk(reading, deadline, gets, stop)
             if tree is None:
                 return None
             rendered = body.render(tree)
@@ -193,14 +201,16 @@ class Worker:
                                   int(rendered.lossless)), None)
         return True
 
-    def _walk(self, reading: _Reading, deadline: datetime, stop: threading.Event
-              ) -> list[dict] | None:
+    def _walk(self, reading: _Reading, deadline: datetime, gets: float,
+              stop: threading.Event) -> list[dict] | None:
         """The body's tree, read on request by request; None when the pause
-        ends or a stop is asked for first. The first request is not checked:
-        the round's own check let it through."""
+        ends, the reader has sent `gets` requests or a stop is asked for first.
+        Each step is one request; the first is not checked: the round's own
+        check let it through."""
         try:
             next(reading.steps)
-            while not stop.is_set() and self._clock() < deadline:
+            while (not stop.is_set() and self._clock() < deadline
+                   and reading.reader.gets + 1 <= gets):
                 next(reading.steps)
         except StopIteration as done:
             tree: list[dict] = done.value

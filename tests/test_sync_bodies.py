@@ -436,7 +436,7 @@ def test_a_failed_read_waits_60_then_120_seconds_and_never_more_than_6_hours(
     assert queued(conn)[page_id(1)]["attempts"] == 11
 
 
-def test_a_body_that_overspends_its_round_is_paid_for_by_the_next(conn, fake) -> None:
+def test_a_body_longer_than_its_rounds_budget_is_read_on_in_the_next(conn, fake) -> None:
     clock = FakeClock()
     synced(conn, fake, clock, 1, 2)
     for n in (1, 2):  # 250 blocks: three requests a body
@@ -444,12 +444,37 @@ def test_a_body_that_overspends_its_round_is_paid_for_by_the_next(conn, fake) ->
     worker = worker_for(conn, fake, clock, settings_for(rpm=60))
     stop = threading.Event()
 
-    worker.drain(1, stop)  # one request allowed, three spent: two owed
-    assert len(body_gets(fake)) == 3
-    worker.drain(2, stop)  # two allowed, two owed: none
-    assert len(body_gets(fake)) == 3
-    worker.drain(1, stop)
-    assert len(body_gets(fake)) == 6
+    worker.drain(1, stop)  # one request allowed: the first of body 1
+    assert len(body_gets(fake)) == 1 and stored(conn, 1) is None
+    worker.drain(3, stop)  # three: body 1 read on and done, and the first of body 2
+    assert len(body_gets(fake)) == 4 and stored(conn, 1) is not None
+    worker.drain(2, stop)
+    assert len(body_gets(fake)) == 6 and stored(conn, 2) is not None
+
+
+@pytest.mark.parametrize("meanwhile", ["edited", "gone"])
+def test_a_body_left_under_way_is_not_read_on_once_its_queuing_changed(
+    conn, fake, meanwhile: str
+) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", f"1.{i}") for i in range(250)])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    stop = threading.Event()
+    worker.drain(1, stop)  # the first of three requests
+    if meanwhile == "edited":
+        with db.transaction(conn):
+            body_queue.edited(conn, page_id(1), stamp(clock.now + timedelta(seconds=1)))
+    else:
+        write.mark_gone(conn, LOANS, [page_id(1)], stamp(clock.now))
+
+    worker.drain(10, stop)
+
+    gets = body_gets(fake)
+    if meanwhile == "edited":  # read anew from its first page of children
+        assert len(gets) == 4 and stored(conn, 1) is not None and queued(conn) == {}
+    else:
+        assert len(gets) == 1 and stored(conn, 1) is None
 
 
 def test_a_stop_ends_the_round_before_any_body(conn, fake) -> None:

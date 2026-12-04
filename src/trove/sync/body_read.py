@@ -82,14 +82,14 @@ class Reader:
                 return tree
 
     def steps(self, block_id: str) -> Generator[None, None, list[dict]]:
-        """`children`, one request at a time: it yields after each request
-        and returns the tree, so a caller may leave off between two requests
-        and go on later from the same place."""
+        """`children`, one request at a time: it yields before each request
+        and returns the tree with the last, so a caller may leave off between
+        two requests and go on later from the same place."""
         out: list[dict] = []
         cursor: str | None = None
         while True:
-            results, cursor = self.page(block_id, cursor)
             yield
+            results, cursor = self.page(block_id, cursor)
             self.blocks += len(results)
             if self.blocks > BLOCKS_MAX:
                 raise Refused(*_too_large())
