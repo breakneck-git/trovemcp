@@ -220,3 +220,20 @@ def test_the_tools_say_what_they_do_with_options(daemon: Daemon) -> None:  # noq
     assert (destructive.meta or {}).get(CONFIRM) is True
     assert "remove_options" in text and "add_options" in text and "pages" in text
     assert "option_rename" in described["api_limits"]
+
+
+def test_update_schema_destructive_says_a_removed_option_may_come_back_with_its_values(
+    daemon: Daemon,  # noqa: F811
+) -> None:
+    """Notion clears a removed option from the pages that hold it; add_options of
+    the same name has brought the values back under a new id. The description
+    does not promise either way."""
+    async def body(s):
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="owner", TROVE_CALLER=CALLER)
+    text = tools["update_schema_destructive"].description or ""
+
+    assert "without the values the pages held" not in text
+    assert "take them as lost" not in text
+    assert "add_options of the same name" in text and "new id" in text

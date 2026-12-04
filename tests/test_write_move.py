@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
+from test_server_write import CALLER, _config, _session
 from test_write_daemon import (  # noqa: F401 - fixtures
     DS_MAIN,
     DS_OTHER,
@@ -375,3 +376,19 @@ def test_a_move_made_outside_trove_reaches_both_collections_at_their_full_passes
     assert held(daemon, P2) == (DS_MAIN, later)  # left: gone from where it was
     passes.full_pass(daemon.conn, daemon.client, daemon.settings, OTHER, later)
     assert held(daemon, P2) == (DS_OTHER, None)  # and live where it went
+
+
+def test_move_page_says_what_notion_kept_comes_back_with_the_page(
+    daemon: Daemon,
+) -> None:
+    """A two-way relation Notion hides while the page is away comes back with a
+    revert; the description says so instead of that what was dropped stays
+    dropped."""
+    async def body(s):
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="mover", TROVE_CALLER=CALLER)
+    text = tools["move_page"].description or ""
+
+    assert "stays dropped" not in text
+    assert "two-way relation" in text and "comes back" in text
