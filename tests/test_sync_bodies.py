@@ -1075,3 +1075,42 @@ def test_a_429_met_by_a_round_is_counted_in_its_row(conn, fake) -> None:
     assert stored(conn, 1) is not None  # the client's own retry got through
     row = conn.execute("SELECT http_429 FROM sync_runs WHERE kind = 'bodies'").fetchone()
     assert row["http_429"] == 1
+
+
+def test_a_body_found_too_large_at_the_start_of_a_round_is_counted_read(conn, fake) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    # 100 items, each with a child: one request for the items and one a child,
+    # 101 in all, past the GETS_MAX of one read.
+    put_body(fake, page_id(1), [block("bulleted_list_item", f"{i}",
+                                      children=[block("paragraph", f"{i}.0")])
+                                for i in range(body_read.GETS_MAX)])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    stop = threading.Event()
+
+    worker.drain(body_read.GETS_MAX, stop)  # the round's budget is spent: under way
+    assert body_runs(conn)["loans"][1:3] == (body_read.GETS_MAX, 0)
+    worker.drain(10, stop)  # no request left to the read: too large at once
+
+    assert json.loads(stored(conn, 1)["too_large"])["gets"] == body_read.GETS_MAX
+    assert body_runs(conn)["loans"][1:3] == (body_read.GETS_MAX, 1)
+
+
+def test_the_429s_of_a_round_are_counted_in_the_row_of_the_body_that_met_them(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    # Read freshest first: 1 (loans), 3 (notices), then 2 (loans).
+    fake.put_page(DS_A, loan(1, edited="2026-10-16T12:00:00.000Z"))
+    fake.put_page(DS_B, loan(3, edited="2026-10-16T11:00:00.000Z"))
+    fake.put_page(DS_A, loan(2))
+    run_once(runner_for(conn, fake, clock, settings_for(LOANS, NOTICES, enabled=False)), clock)
+    for n in (1, 3):
+        fake.fail(rf"/v1/blocks/{page_id(n)}/children", 429, times=1, retry_after="0")
+    worker = worker_for(conn, fake, clock, settings_for(LOANS, NOTICES))
+
+    worker.drain(15, threading.Event())
+
+    assert all(stored(conn, n) is not None for n in (1, 2, 3))
+    rows = conn.execute("SELECT collection, http_429 FROM sync_runs WHERE kind = 'bodies'")
+    assert {r["collection"]: r["http_429"] for r in rows} == {"loans": 1, "notices": 1}
