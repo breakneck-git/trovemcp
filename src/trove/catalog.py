@@ -626,8 +626,8 @@ class Answer:
         source = next((s for s in self._known.values() if s.data_source_id == source_id), None)
         if source is None or not settings.keeps_bodies(source):
             return None
-        if markdown is None and too_large is None:
-            return None
+        # The sync writes a row with text, or with `too_large` and no text
+        # (`sync/bodies.py` `_store`); a failed read makes no row.
         return KeptBody(
             collection=source.name,
             markdown=markdown,

@@ -157,6 +157,17 @@ def test_a_fresh_body_is_answered_from_the_database_without_the_daemon(setup: Se
     assert setup.requests() == []
 
 
+def test_a_page_outside_databases_is_answered_from_the_database_too(setup: Setup) -> None:
+    loose = setup.sync.put_loose(51, "Loose page")
+    setup.keep((loose, [block("paragraph", "Loose text")]))
+    setup.daemon_up()
+
+    answer = _payload(setup.read(loose))
+
+    assert (answer["source"], answer["markdown"]) == ("db", "Loose text\n")
+    assert setup.requests() == []
+
+
 def test_an_id_without_dashes_finds_the_kept_body(setup: Setup) -> None:
     setup.keep((LOAN, [block("paragraph", "Kept text")]))
     setup.daemon_up()
@@ -301,6 +312,18 @@ def test_a_collection_behind_with_the_daemon_down_answers_its_current_copy_as_st
     assert (answer["source"], answer["markdown"]) == ("db", "Kept text\n")
     assert answer["body_stale"] is True
     assert answer["freshness"]["stale"] is True
+
+
+def test_with_the_daemon_down_a_copy_too_large_and_behind_is_no_answer(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.conn.execute(
+        "UPDATE bodies SET markdown = NULL, body_version = NULL, lossless = NULL, "
+        "too_large = ? WHERE page_id = ?", (json.dumps({"blocks": 1001, "gets": 11}), LOAN))
+    setup.sync.put("loans", 11, Name="Drill", edited="2026-10-18T07:59:00.000Z")
+
+    text = _refusal(setup.read(LOAN))
+
+    assert text.startswith("sync_down: "), text
 
 
 def test_with_the_daemon_down_and_no_copy_the_read_is_refused(setup: Setup) -> None:
