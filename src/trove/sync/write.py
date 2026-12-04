@@ -18,6 +18,7 @@ from typing import Any
 from trove import db
 from trove.notion import STOPPED
 from trove.settings import Source
+from trove.sync import body_queue
 
 
 @dataclass
@@ -196,8 +197,11 @@ def upsert_page(
     now: str,
     *,
     fetched_at: str | None = None,
+    keep_body: bool = False,
 ) -> Upsert:
-    """Write one page in its own transaction and clear its `gone_at`.
+    """Write one page in its own transaction and clear its `gone_at`; with
+    `keep_body` (`Settings.keeps_bodies`), a page new, back, or at a new
+    `last_edited_time` has its body queued in the same transaction.
 
     `props` is keyed by property id, already through `strip_volatile`.
     `fetched_at` is when the API answer the page comes from came, `now` if not
@@ -247,6 +251,9 @@ def upsert_page(
                 fetched_at,
             ),
         )
+        if keep_body and (old is None or old["gone_at"] is not None
+                              or old["last_edited_time"] != page["last_edited_time"]):
+            body_queue.edited(conn, page["id"], now)
         if changed:
             _touch_state(conn, source.data_source_id)
             if old is not None and old["data_source_id"] != source.data_source_id:

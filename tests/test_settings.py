@@ -791,3 +791,43 @@ def test_a_slug_source_name_loads(tmp_path: Path) -> None:
     named = SOURCES.replace('name = "loans"', 'name = "loans_2"', 1)
     loaded = settings.load_settings(write(tmp_path, HOSTS, named), host="example-replica")
     assert "loans_2" in {s.name for s in loaded.sources}
+
+
+def test_bodies_are_off_unless_the_file_turns_them_on(tmp_path: Path) -> None:
+    loaded = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-replica")
+
+    assert (loaded.bodies.enabled, loaded.bodies.rpm) == (False, 60)
+    assert loaded.source("loans").bodies is True
+
+
+def test_the_bodies_table_and_a_source_left_out_of_it_are_read(tmp_path: Path) -> None:
+    text = SOURCES.replace('closed_status = ["Done", "Cancelled"]\n',
+                           'closed_status = ["Done", "Cancelled"]\nbodies = false\n')
+    path = write(tmp_path, HOSTS, "[bodies]\nenabled = true\nrpm = 30\n", text,
+                 '[[sources]]\nname = "pages"\nbodies = false\n')
+
+    loaded = settings.load_settings(path, host="example-replica")
+
+    assert (loaded.bodies.enabled, loaded.bodies.rpm) == (True, 30)
+    assert loaded.source("loans").bodies is False
+    assert loaded.source("members").bodies is True
+    assert loaded.source("pages").bodies is False
+
+
+@pytest.mark.parametrize(("table", "words"), [
+    ("[bodies]\nenabled = 1\n", "[bodies] enabled must be true or false"),
+    ("[bodies]\nrpm = 0\n", "[bodies] rpm must be above 0"),
+    ("[bodies]\nrpm = true\n", "[bodies] rpm must be a number"),
+    ("[bodies]\nrmp = 10\n", "rmp"),
+])
+def test_a_wrong_bodies_table_names_its_key(tmp_path: Path, table: str, words: str) -> None:
+    with pytest.raises(ConfigInvalid) as caught:
+        settings.load_settings(write(tmp_path, HOSTS, table, SOURCES), host="example-replica")
+    assert words in str(caught.value)
+
+
+def test_a_source_bodies_key_must_be_true_or_false(tmp_path: Path) -> None:
+    text = SOURCES.replace('archived_fields = []\n', 'archived_fields = []\nbodies = "no"\n')
+    with pytest.raises(ConfigInvalid) as caught:
+        settings.load_settings(write(tmp_path, HOSTS, text), host="example-replica")
+    assert "source 'loans' bodies must be true or false" in str(caught.value)

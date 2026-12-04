@@ -45,6 +45,11 @@ from typing import Any, NamedTuple
 
 from trove.write_values import Refused, Span, rich_text
 
+# The version of `render` the sync's stored bodies were made by: raised when
+# a change to it changes the markdown of a tree already rendered, so the stored
+# ones are read and rendered again.
+RENDER_REV = 1
+
 HEADINGS = {f"heading_{n}": n for n in (1, 2, 3, 4)}
 LIST_ITEMS = ("bulleted_list_item", "numbered_list_item", "to_do")
 # The blocks markdown carries, and those of them whose children it carries too.

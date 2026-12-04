@@ -51,6 +51,9 @@ class Source:
     # Property id of the date the sync's writeback fills on a page closed by its
     # status ([sources.writeback] completed_field); None: off.
     writeback_field: str | None = None
+    # False: the sync keeps none of its bodies, [bodies] on or not
+    # (`Settings.keeps_bodies`).
+    bodies: bool = True
 
     def __hash__(self) -> int:
         # The generated one would hash the mappings, which are not hashable; the
@@ -59,7 +62,7 @@ class Source:
             self.name, self.data_source_id, self.coverage, self.window_field,
             self.archived_fields, self.archived_rollup, self.status_field,
             self.closed_status, frozenset(self.date_fields.items()), frozenset(self.relations.items()),
-            self.export, self.writeback_field,
+            self.export, self.writeback_field, self.bodies,
         ))
 
 
@@ -105,6 +108,16 @@ class SyncSettings:
 
 
 @dataclass(frozen=True)
+class BodySettings:
+    """[bodies]: whether the sync keeps the bodies of pages, and how many
+    requests a minute it spends reading them. Off unless the file turns it on:
+    the first reading of every body takes hours of requests."""
+
+    enabled: bool = False
+    rpm: float = 60
+
+
+@dataclass(frozen=True)
 class WriteSettings:
     """The daemon's write side: where its socket is and where
     the profile file is."""
@@ -143,6 +156,11 @@ class Settings:
     export_contract: Mapping[str, Shape] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    bodies: BodySettings = field(default_factory=BodySettings)
+
+    def keeps_bodies(self, source: Source) -> bool:
+        """Whether the sync keeps the bodies of the collection's pages."""
+        return self.bodies.enabled and source.bodies
 
     def source(self, name: str) -> Source:
         """The [[sources]] entry of that name."""
@@ -175,6 +193,7 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
         sources=sources,
         write=_write(raw["write"], where) if "write" in raw else None,
         export_contract=_export(raw.get("export", {}), where),
+        bodies=_bodies(raw.get("bodies", {}), where),
     )
 
 
@@ -230,7 +249,7 @@ def _types(raw: Any, label: str, where: str) -> Mapping[str, tuple[str, ...]]:
 
 # Tables trove.toml may hold at the top level; [briefing] and [dossier] are read by
 # config.py.
-_TOP_LEVEL = {"sync", "hosts", "sources", "write", "export", "briefing", "dossier"}
+_TOP_LEVEL = {"sync", "hosts", "sources", "write", "export", "bodies", "briefing", "dossier"}
 # sun_path is 104 bytes on macOS, 108 on Linux, the closing NUL included.
 _SOCKET_PATH_MAX = 103
 
@@ -398,6 +417,19 @@ def _in_range(value: Any, label: str, whole: bool, lowest: float | None, where: 
         raise ConfigInvalid(where, f"{label} must be at least {lowest}")
 
 
+def _bodies(raw: Any, where: str) -> BodySettings:
+    table = _table(raw, "[bodies]", where)
+    _reject_unknown(table, {f.name for f in fields(BodySettings)}, "[bodies]", where)
+    enabled = table.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigInvalid(where, "[bodies] enabled must be true or false")
+    rpm = table.get("rpm", BodySettings.rpm)
+    if isinstance(rpm, bool) or not isinstance(rpm, (int, float)):
+        raise ConfigInvalid(where, "[bodies] rpm must be a number")
+    _in_range(rpm, "[bodies] rpm", False, None, where)
+    return BodySettings(enabled=enabled, rpm=rpm)
+
+
 def _sync(raw: Any, where: str) -> SyncSettings:
     table = _table(raw, "[sync]", where)
     known = {f.name for f in fields(SyncSettings)}
@@ -494,13 +526,13 @@ def _host(hosts: Any, wanted: str | None, where: str) -> Host:
 _SOURCE_KEYS = {
     "name", "data_source_id", "coverage", "window_field", "archived_fields",
     "archived_rollup", "status_field", "closed_status", "date_fields", "relations",
-    "export", "writeback",
+    "export", "writeback", "bodies",
 }
 # What [sources.writeback] takes: the date the sync fills on a closed page.
 _WRITEBACK_KEYS = {"completed_field"}
 # What an override of `pages`, the pages outside databases, takes: it has no data
 # source, roles or name of its own to set, only whether it is exported.
-_PAGES_KEYS = {"name", "export"}
+_PAGES_KEYS = {"name", "export", "bodies"}
 
 
 def _writeback(
@@ -549,14 +581,19 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
         export = entry.get("export", True)
         if not isinstance(export, bool):
             raise ConfigInvalid(where, f"{label} export must be true or false")
+        bodies = entry.get("bodies", True)
+        if not isinstance(bodies, bool):
+            raise ConfigInvalid(where, f"{label} bodies must be true or false")
         if name == PAGES:
             for key in entry:
                 if key not in _PAGES_KEYS:
                     raise ConfigInvalid(
                         where, f"{label} has no key {key!r}: {PAGES!r} is the collection "
-                        "of pages outside databases, and its override takes export alone"
+                        "of pages outside databases, and its override takes export and "
+                        "bodies alone"
                     )
-            sources.append(Source(name=PAGES, data_source_id=PAGES, export=export))
+            sources.append(Source(name=PAGES, data_source_id=PAGES, export=export,
+                                  bodies=bodies))
             continue
         _reject_unknown(entry, _SOURCE_KEYS, label, where)
         if "archived_fields" not in entry:
@@ -595,6 +632,7 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                 ),
                 export=export,
                 writeback_field=_prop_id(writeback_field, "completed_field", label, where),
+                bodies=bodies,
             )
         )
     names = [s.name for s in sources]

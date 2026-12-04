@@ -563,7 +563,8 @@ def _write_listing(
             for b in moved:
                 reverse.pending[b] = max(reverse.pending.get(b, 0), seq)
         result = write.upsert_page(
-            conn, source, page, props, version, incomplete, now, fetched_at=fetched_at
+            conn, source, page, props, version, incomplete, now, fetched_at=fetched_at,
+            keep_body=settings.keeps_bodies(source),
         )
         counters.pages_upserted += result.changed
     return seen
@@ -716,7 +717,8 @@ def write_through(
         return False
     props = strip_volatile(props)
     version = page_version(strip_volatile(by_id(page["properties"])))
-    write.upsert_page(conn, source, page, props, version, incomplete, now, fetched_at=fetched_at)
+    write.upsert_page(conn, source, page, props, version, incomplete, now, fetched_at=fetched_at,
+                      keep_body=settings.keeps_bodies(source))
     old = json.loads(stored["props_json"]) if stored is not None else {}
     old_cut = (
         json.loads(stored["incomplete_json"])

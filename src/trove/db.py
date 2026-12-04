@@ -28,7 +28,7 @@ from trove.errors import DatabaseNotFound
 
 log = logging.getLogger("trove.db")
 
-SCHEMA_VERSION: int = 6
+SCHEMA_VERSION: int = 7
 # The oldest schema this code reads: an older file the sync must migrate first.
 # A migration that only adds, whose addition the reader then reads, raises it
 # to that schema: a bump decides both this and `_ADDITIVE`.
@@ -163,11 +163,25 @@ _V6 = """
 ALTER TABLE writes ADD COLUMN reverts INTEGER REFERENCES writes(id);
 """
 
+# Bodies of pages, kept by the sync (`sync/bodies.py`): the markdown `read_body`
+# would answer, and the queue of pages whose body is to be read. No key points at
+# `pages`: a page pruned or gone takes its rows with it by the sync's own hand.
+_V7 = """
+CREATE TABLE bodies(page_id TEXT PRIMARY KEY, markdown TEXT, body_version TEXT,
+  lossless INTEGER, render_rev INTEGER NOT NULL, page_edited_at TEXT NOT NULL,
+  synced_at TEXT NOT NULL, too_large TEXT, error TEXT);
+CREATE TABLE body_queue(page_id TEXT PRIMARY KEY,
+  reason TEXT NOT NULL
+    CHECK (reason IN ('first', 'edited', 'same_minute', 'refresh', 'sweep', 'render')),
+  queued_at TEXT NOT NULL, not_before TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT);
+"""
+
 # MIGRATIONS[n] takes a database at version n-1 to version n.
-_MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6}
+_MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7}
 # The migrations a reader of the version before reads the file after as well:
 # they only add what that reader does not ask for.
-_ADDITIVE = frozenset({6})
+_ADDITIVE = frozenset({6, 7})
 
 
 def reader_needs(version: int) -> int:

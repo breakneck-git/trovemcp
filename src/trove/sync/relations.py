@@ -217,7 +217,7 @@ def reread_reverse(
                 props, incomplete = complete(client, page, settings.sync.relation_page_limit)
                 version = page_version(strip_volatile(by_id(page["properties"])))
                 upsert_page(conn, source, page, strip_volatile(props), version, incomplete, now,
-                            fetched_at=fetched_at)
+                            fetched_at=fetched_at, keep_body=settings.keeps_bodies(source))
         except RateLimited:
             # Past the client's retries: the rest would meet the same limit.
             counters.rel_deferred += min(limit, len(todo)) - i

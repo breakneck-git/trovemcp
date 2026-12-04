@@ -51,6 +51,11 @@ SPEC_COLUMNS = {
         "state", "reason", "before_json", "after_json", "version_before", "version_after",
         "notion_request_id", "reverted_by", "reverts",
     ],
+    "bodies": [
+        "page_id", "markdown", "body_version", "lossless", "render_rev", "page_edited_at",
+        "synced_at", "too_large", "error",
+    ],
+    "body_queue": ["page_id", "reason", "queued_at", "not_before", "attempts", "last_error"],
 }
 
 
@@ -77,8 +82,8 @@ def test_migrate_is_idempotent(db_path: Path) -> None:
     db.open_writer(db_path).close()
     conn = db.open_writer(db_path)
     row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
-    assert row[0] == "6"
-    assert db.migrate(conn) == db.SCHEMA_VERSION == 6
+    assert row[0] == "7"
+    assert db.migrate(conn) == db.SCHEMA_VERSION == 7
 
 
 def test_reader_cannot_write(db_path: Path) -> None:
@@ -169,6 +174,14 @@ CREATE TABLE writes(id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, finished_a
   notion_request_id TEXT, reverted_by INTEGER REFERENCES writes(id), reverts INTEGER REFERENCES writes(id));
 CREATE INDEX writes_by_target ON writes(target_id);
 CREATE INDEX writes_by_created ON writes(created_at);
+CREATE TABLE bodies(page_id TEXT PRIMARY KEY, markdown TEXT, body_version TEXT,
+  lossless INTEGER, render_rev INTEGER NOT NULL, page_edited_at TEXT NOT NULL,
+  synced_at TEXT NOT NULL, too_large TEXT, error TEXT);
+CREATE TABLE body_queue(page_id TEXT PRIMARY KEY,
+  reason TEXT NOT NULL
+    CHECK (reason IN ('first', 'edited', 'same_minute', 'refresh', 'sweep', 'render')),
+  queued_at TEXT NOT NULL, not_before TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT);
 """
 
 
@@ -220,12 +233,12 @@ def test_v5_database_gets_the_row_a_revert_reverts_keeping_its_writes(
 
     conn = db.open_writer(db_path)
 
-    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "6"
+    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "7"
     assert [tuple(r) for r in conn.execute("SELECT id, reverted_by, reverts FROM writes")] == [
         (1, 2, None), (2, None, None)]
     # Opened again: nothing more to do, no error.
     conn.close()
-    assert db.migrate(db.open_writer(db_path)) == 6
+    assert db.migrate(db.open_writer(db_path)) == 7
 
 
 def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: Path) -> None:
@@ -627,11 +640,11 @@ def test_closing_writer_repairs_the_file_when_the_reader_leaves_mid_switch(
 def test_the_writer_says_the_oldest_schema_a_reader_reads_the_file_with(
     db_path: Path,
 ) -> None:
-    # V6 only adds a column a reader of 5 does not ask for.
+    # V6 only adds a column a reader of 5 does not ask for, V7 tables it does not read.
     conn = db.open_writer(db_path)
     meta = dict(conn.execute("SELECT key, value FROM sync_meta").fetchall())
-    assert (meta["db_schema"], meta["db_read_schema"]) == ("6", "5")
-    assert db.reader_needs(6) == 5 and db.reader_needs(5) == 5
+    assert (meta["db_schema"], meta["db_read_schema"]) == ("7", "5")
+    assert db.reader_needs(7) == 5 and db.reader_needs(6) == 5 and db.reader_needs(5) == 5
 
 
 def test_a_file_at_the_current_schema_without_the_word_gets_it_when_opened(
@@ -668,12 +681,12 @@ def test_the_word_for_readers_comes_in_the_same_transaction_as_the_schema(
 def test_a_writer_overtaken_by_a_newer_one_leaves_its_word_for_readers_alone(
     db_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Writer A, code 7 (V7 only adds), ends its migrations; before it says what
-    # readers need, writer B, code 8 (V8 renames a column), takes the file to 8.
+    # Writer A, code 8 (V8 only adds), ends its migrations; before it says what
+    # readers need, writer B, code 9 (V9 renames a column), takes the file to 9.
     db.open_writer(db_path).close()
-    monkeypatch.setattr(db, "SCHEMA_VERSION", 7)
-    monkeypatch.setitem(db._MIGRATIONS, 7, "ALTER TABLE writes ADD COLUMN extra TEXT;")
-    monkeypatch.setattr(db, "_ADDITIVE", frozenset({6, 7}))
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 8)
+    monkeypatch.setitem(db._MIGRATIONS, 8, "ALTER TABLE writes ADD COLUMN extra TEXT;")
+    monkeypatch.setattr(db, "_ADDITIVE", frozenset({6, 7, 8}))
     real_locked = db.locked
     overtaken = []
 
@@ -681,14 +694,14 @@ def test_a_writer_overtaken_by_a_newer_one_leaves_its_word_for_readers_alone(
         b = sqlite3.connect(db_path, isolation_level=None)
         b.execute("BEGIN IMMEDIATE")
         b.execute("ALTER TABLE writes RENAME COLUMN extra TO renamed")
-        b.execute("UPDATE sync_meta SET value = '8' WHERE key IN ('db_schema', 'db_read_schema')")
+        b.execute("UPDATE sync_meta SET value = '9' WHERE key IN ('db_schema', 'db_read_schema')")
         b.execute("COMMIT")
         b.close()
 
     @contextlib.contextmanager
     def locked(conn: sqlite3.Connection) -> Iterator[None]:
         at = conn.execute("SELECT value FROM sync_meta WHERE key = 'db_schema'").fetchone()[0]
-        if at == "7" and not overtaken:
+        if at == "8" and not overtaken:
             overtaken.append(True)
             writer_b()
         with real_locked(conn):
@@ -701,7 +714,7 @@ def test_a_writer_overtaken_by_a_newer_one_leaves_its_word_for_readers_alone(
 
     raw = sqlite3.connect(db_path)
     meta = dict(raw.execute("SELECT key, value FROM sync_meta").fetchall())
-    assert (meta["db_schema"], meta["db_read_schema"]) == ("8", "8")
+    assert (meta["db_schema"], meta["db_read_schema"]) == ("9", "9")
 
 
 # -- who may read the file -----------------------------------------------------------
@@ -810,3 +823,36 @@ def test_the_rows_of_a_statement_are_those_of_the_moment_it_ran(
         assert [row["title"] for row in held] == [None] * 3
     finally:
         writer.close()
+
+
+def test_a_v6_file_gets_the_body_tables_once_and_a_reader_of_6_still_reads_it(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(db, "SCHEMA_VERSION", 6)
+        old = db.open_writer(db_path)
+    old.execute("INSERT INTO data_sources(id, collection) VALUES (?, 'widgets')", (SOURCE,))
+    old.execute("INSERT INTO pages(id, data_source_id, props_json, version, last_edited_time, "
+                "created_time, synced_at) VALUES ('p1', ?, '{}', 'v', ?, ?, ?)",
+                (SOURCE, NOW, NOW, NOW))
+    old.commit()
+    old.close()
+
+    def state() -> tuple[list, list]:
+        conn = db.open_writer(db_path)
+        try:
+            ddl = sorted(tuple(r) for r in conn.execute("SELECT name, sql FROM sqlite_master"))
+            rows = [tuple(r) for r in conn.execute("SELECT id FROM pages")]
+            meta = conn.execute("SELECT value FROM sync_meta WHERE key IN "
+                                "('db_schema', 'db_read_schema') ORDER BY key").fetchall()
+            return ddl, rows + [tuple(r) for r in meta]
+        finally:
+            conn.close()
+
+    first = state()
+    assert first == state()
+    assert ("p1",) in first[1] and ("5",) in first[1] and ("7",) in first[1]
+    assert {"bodies", "body_queue"} <= {name for name, _sql in first[0]}
+    with monkeypatch.context() as m:
+        m.setattr(db, "SCHEMA_VERSION", 6)
+        assert db.readable(7, 5)

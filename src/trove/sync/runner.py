@@ -58,7 +58,7 @@ from trove.errors import ConfigInvalid, TroveError
 from trove.notion import API_URL, LOOPBACK, NotionClient
 from trove.settings import Settings, Source, load_settings, token
 from trove.profiles import ProfileStore
-from trove.sync import discover, export, heartbeat, outside, passes, write, writeback
+from trove.sync import bodies, discover, export, heartbeat, outside, passes, write, writeback
 from trove.sync.write_socket import WriteServer
 from trove.sync.writes import WriteService
 
@@ -174,6 +174,7 @@ class Runner:
         self._failing: dict[str, tuple[str, int, int]] = {}
         # The last heartbeat sent: when, and whether it said up.
         self._beaten: tuple[datetime, bool] | None = None
+        self._bodies = bodies.Worker(conn, client, settings, clock)
 
     # -- start --------------------------------------------------------------
 
@@ -217,6 +218,10 @@ class Runner:
                 log.warning("%s: schema not read at start: %s", source.name, exc)
                 continue
             self._schema_changed |= changed
+        if self._settings.bodies.enabled:
+            queued = self._bodies.start()
+            if queued:
+                log.info("%d pages queued for their bodies to be read", queued)
 
     # -- one tick -----------------------------------------------------------
 
@@ -431,7 +436,8 @@ class Runner:
                 pause = max(0.0, self.backoff.interval() - took)
             if stop.is_set():
                 break
-            sleep(pause)
+            # The pause before the next tick is the bodies' time.
+            sleep(self._bodies.drain(pause, stop))
         with write.transaction(self._conn):
             write.record_process_stop(self._conn, write._stamp(self._clock()))
 

@@ -140,7 +140,8 @@ def _read(
             write.touch_page(conn, page["id"], now)
             continue
         result = write.upsert_page(
-            conn, source, page, props, version, None, now, fetched_at=fetched_at
+            conn, source, page, props, version, None, now, fetched_at=fetched_at,
+            keep_body=settings.keeps_bodies(source),
         )
         counters.pages_upserted += result.changed
     return seen

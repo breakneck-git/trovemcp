@@ -406,10 +406,13 @@ answer: working while the API is down is half the point.
 
 ## What it does not do
 
-- **No page bodies in the database.** It holds page properties, not block
-  content. With a `[write]` table, `read_body` reads a body live from Notion
-  through the sync daemon; without one, results include each page's `id` and
-  `url`, so a Notion client can fetch the body when you actually need it.
+- **No page bodies in the database, unless you turn them on.** By default it
+  holds page properties, not block content. With a `[write]` table, `read_body`
+  reads a body live from Notion through the sync daemon; without one, results
+  include each page's `id` and `url`, so a Notion client can fetch the body when
+  you actually need it. `[bodies] enabled = true` makes the sync keep every
+  page's body too, read between its passes within `[bodies] rpm` requests a
+  minute (see `trove.example.toml`); the server does not read them yet.
 - **No write without a profile, or a writeback you switched on.** The server
   opens the database read-only and never writes Notion itself; only
   `trove-sync` writes: by the profile file, and the completion dates of

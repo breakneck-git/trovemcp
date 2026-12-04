@@ -1,0 +1,40 @@
+"""The queue of pages whose body the sync is to read (`body_queue`).
+
+Its one writer is the sync: a page written with a new `last_edited_time` is
+queued in the transaction that writes it (`edited`); the pages a start finds
+with no body are queued `first`; `sync/bodies.py` takes them off once read.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterable
+
+
+def edited(conn: sqlite3.Connection, page_id: str, now: str) -> None:
+    """Queue the page as edited, inside the caller's transaction. One already
+    queued is queued anew: a failed read waiting for its next try is tried
+    again at once, its count back at 0, and its `queued_at` changes, so a read
+    of it under way when this lands does not take it off the queue."""
+    conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at) VALUES (?, 'edited', ?) "
+        "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "
+        "queued_at = excluded.queued_at, not_before = NULL, attempts = 0, last_error = NULL",
+        (page_id, now),
+    )
+
+
+def first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) -> int:
+    """Queue every live page of these data sources that has no body and is not
+    queued yet; how many. Inside the caller's transaction; run again, it adds none."""
+    ids = list(data_source_ids)
+    if not ids:
+        return 0
+    cursor = conn.execute(
+        "INSERT OR IGNORE INTO body_queue(page_id, reason, queued_at) "
+        "SELECT id, 'first', ? FROM pages "
+        f"WHERE gone_at IS NULL AND data_source_id IN ({', '.join('?' * len(ids))}) "
+        "AND id NOT IN (SELECT page_id FROM bodies)",
+        (now, *ids),
+    )
+    return cursor.rowcount

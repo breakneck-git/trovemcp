@@ -35,6 +35,15 @@ integration = "example-integration"
 # socket = "/path/to/write.sock"
 # profiles = "/path/to/profiles.toml"
 
+# -- bodies ------------------------------------------------------------------------
+# Off by default. On, the sync also keeps the body of every page it syncs, read
+# in the pauses between passes at no more than rpm requests a minute; the first
+# reading of every body takes about two to three requests a page. A source with
+# bodies = false keeps none.
+# [bodies]
+# enabled = true
+# rpm = 60
+
 # -- sources -----------------------------------------------------------------------
 # The data sources the sync reads. Roles are addressed by property id,
 # percent-encoded as the API sends it; the name beside each is a comment, since a
