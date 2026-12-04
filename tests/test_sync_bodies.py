@@ -1009,3 +1009,43 @@ def test_a_page_whose_edit_time_is_no_time_has_its_body_read_and_done(
     assert stored(conn, 1)["markdown"] == "text\n"
     assert queued(conn) == {}
     assert "last_edited_time" in caplog.text
+
+
+def body_runs(conn: sqlite3.Connection) -> dict[str, tuple]:
+    rows = conn.execute("SELECT * FROM sync_runs WHERE kind = 'bodies'").fetchall()
+    return {r["collection"]: (r["started_at"], r["requests"], r["pages_read"], r["ok"])
+            for r in rows}
+
+
+def test_the_requests_spent_on_bodies_are_counted_in_the_hours_row_of_each_collection(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    fake.put_page(DS_A, loan(1))
+    fake.put_page(DS_A, loan(2))
+    fake.put_page(DS_B, loan(3))
+    run_once(runner_for(conn, fake, clock, settings_for(LOANS, NOTICES, enabled=False)), clock)
+    # 250 blocks: three requests; one with a child: two; an empty one: one.
+    put_body(fake, page_id(1), [block("paragraph", f"1.{i}") for i in range(250)])
+    put_body(fake, page_id(2), [block("bulleted_list_item", "a",
+                                      children=[block("paragraph", "b")])])
+    worker = worker_for(conn, fake, clock, settings_for(LOANS, NOTICES, rpm=60))
+    stop = threading.Event()
+    mark = len(fake.requests)
+
+    worker.drain(2, stop)  # two requests: body 1 is left under way
+    assert body_runs(conn)["loans"][1:3] == (2, 0)
+    worker.drain(10, stop)  # the rest of body 1, then bodies 2 and 3
+
+    assert len(body_gets(fake, mark)) == 6
+    hour = write.hour_of(db.stamp(clock()))
+    assert body_runs(conn) == {"loans": (hour, 5, 2, 1), "notices": (hour, 1, 1, 1)}
+
+
+def test_a_round_that_sends_no_request_writes_no_row_of_bodies(conn, fake) -> None:
+    clock = FakeClock()
+    worker = worker_for(conn, fake, clock)
+
+    worker.drain(15, threading.Event())
+
+    assert body_runs(conn) == {}

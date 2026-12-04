@@ -484,16 +484,17 @@ def hour_of(moment: str) -> str:
     return _stamp(utc.replace(minute=0, second=0, microsecond=0))
 
 
-def add_idle(conn: sqlite3.Connection, collection: str, hour: str, c: RunCounters) -> None:
-    """Add a pass that changed nothing to the collection's `incremental_idle` row of
-    `hour`; the row is made by the first such pass of the hour."""
+def add_to_hour(conn: sqlite3.Connection, kind: str, collection: str, hour: str,
+                c: RunCounters) -> None:
+    """Add counters to the collection's row of `kind` of `hour`; the row is made
+    by the first of the hour. A pass that changed nothing goes to
+    `incremental_idle`, the requests spent on bodies to `bodies`."""
     row = conn.execute(
-        "SELECT id FROM sync_runs WHERE kind = 'incremental_idle' AND collection = ? "
-        "AND started_at = ?",
-        (collection, hour),
+        "SELECT id FROM sync_runs WHERE kind = ? AND collection = ? AND started_at = ?",
+        (kind, collection, hour),
     ).fetchone()
     if row is None:
-        write_run(conn, "incremental_idle", collection, hour, db.utc_now(), True, None, c)
+        write_run(conn, kind, collection, hour, db.utc_now(), True, None, c)
         return
     added = ", ".join(f"{name} = {name} + ?" for name in _SUMMED)
     conn.execute(

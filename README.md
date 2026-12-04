@@ -419,7 +419,9 @@ answer: working while the API is down is half the point.
   `read_body` then answers from that copy
   while the page has not been edited since and the sync is not behind, and
   reads live otherwise; with the daemon down, a copy that may be behind comes
-  marked `body_stale`.
+  marked `body_stale`. The requests spent on the bodies of a collection, and
+  how many bodies they read, add up in its `sync_runs` row of kind `bodies`,
+  one an hour.
   With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:
   the pages whose title or body holds the text (3 characters or more, case
   aside), found by a full-text index the sync builds at its start. That needs

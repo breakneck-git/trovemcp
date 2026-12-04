@@ -17,6 +17,11 @@ tried again. A read that gets no answer at all (network, 429, a stop) ends the
 round and leaves the queue as it was. A body is read request by request, and a
 pause that ends under way leaves it for the next.
 
+The requests a round sends for the bodies of a collection, and how many of its
+bodies it finished, are added to the collection's `sync_runs` row of kind
+`bodies` of the hour: requests a body (Z13). A request is counted when sent,
+in the round that sent it; a body is counted in the round that finished it.
+
 A body is stamped with when Notion read it (the Date of its first answer less
 the round trip); read in the minute of the page's last edit, it is read again
 after that minute (`same_minute`): Notion's `last_edited_time` is to the minute.
@@ -35,7 +40,7 @@ from datetime import datetime, timedelta
 from trove import body, body_search, db, sources
 from trove.notion import NotionClient
 from trove.settings import Settings
-from trove.sync import body_queue, passes
+from trove.sync import body_queue, passes, write
 from trove.sync.body_read import Reader
 from trove.sync.write_journal import Failed
 from trove.write_values import Refused
@@ -76,10 +81,13 @@ def _moment(text: str) -> datetime:
 
 
 class _Reading:
-    """One body under way: its queue row, its reader and where the read is."""
+    """One body under way: its queue row, its collection, its reader and where
+    the read is."""
 
-    def __init__(self, item: tuple[str, str, str, int], reader: Reader, began: str) -> None:
+    def __init__(self, item: tuple[str, str, str, int], collection: str, reader: Reader,
+                 began: str) -> None:
         self.item = item
+        self.collection = collection
         self.reader = reader
         self.began = began
         self.steps = reader.steps(item[0])
@@ -131,25 +139,33 @@ class Worker:
         with db.transaction(self._conn):
             body_queue.sweep(self._conn, keeping,
                              db.stamp(began - timedelta(seconds=SWEEP_S)), db.stamp(began))
+        spent_by: dict[str, write.RunCounters] = {}
         while budget >= 1 and not stop.is_set() and self._clock() < deadline:
             if self._reading is not None and not self._still_queued(self._reading):
                 self._reading = None  # gone, or queued anew: read anew if at all
             if self._reading is None:
-                item = self._next(keeping)
-                if item is None:
+                found = self._next(keeping)
+                if found is None:
                     break
-                self._reading = _Reading(item, Reader(self._client), db.stamp(self._clock()))
+                self._reading = _Reading(*found, Reader(self._client), db.stamp(self._clock()))
             reading = self._reading
             spent = reading.reader.gets
             outcome = self._read(reading, deadline, spent + budget, stop)
             budget -= reading.reader.gets - spent
+            counters = spent_by.setdefault(reading.collection, write.RunCounters())
+            counters.requests += reading.reader.gets - spent
+            counters.pages_read += outcome is True
             if outcome is None:
                 break  # the round ended under way: the body is read on next round
             self._reading = None
             if not outcome:
                 break
+        hour = write.hour_of(db.stamp(began))
         with db.transaction(self._conn):
             body_queue.count(self._conn, keeping, db.stamp(self._clock()))
+            for collection, counters in spent_by.items():
+                if counters.requests:
+                    write.add_to_hour(self._conn, "bodies", collection, hour, counters)
         return max(0.0, (deadline - self._clock()).total_seconds())
 
     def _still_queued(self, reading: _Reading) -> bool:
@@ -164,14 +180,15 @@ class Worker:
         return [s.data_source_id for s in sources.known(self._conn, self._settings)
                 if self._settings.keeps_bodies(s)]
 
-    def _next(self, keeping: list[str]) -> tuple[str, str, str, int] | None:
-        """The page to read next: (id, `queued_at`, `last_edited_time`, attempts);
-        None when none is due."""
+    def _next(self, keeping: list[str]) -> tuple[tuple[str, str, str, int], str] | None:
+        """The page to read next: (id, `queued_at`, `last_edited_time`, attempts)
+        and its collection; None when none is due."""
         if not keeping:
             return None
         row = self._conn.execute(
-            "SELECT q.page_id, q.queued_at, p.last_edited_time, q.attempts "
+            "SELECT q.page_id, q.queued_at, p.last_edited_time, q.attempts, d.collection "
             "FROM body_queue q JOIN pages p ON p.id = q.page_id "
+            "JOIN data_sources d ON d.id = p.data_source_id "
             "LEFT JOIN bodies b ON b.page_id = q.page_id "
             "WHERE p.gone_at IS NULL AND (q.not_before IS NULL OR q.not_before <= ?) "
             f"AND p.data_source_id IN ({', '.join('?' * len(keeping))}) "
@@ -183,7 +200,7 @@ class Worker:
             "p.last_edited_time DESC, q.page_id LIMIT 1",
             (db.stamp(self._clock()), *keeping),
         ).fetchone()
-        return None if row is None else (row[0], row[1], row[2], row[3])
+        return None if row is None else ((row[0], row[1], row[2], row[3]), row[4])
 
     def _read(self, reading: _Reading, deadline: datetime, gets: float,
               stop: threading.Event) -> bool | None:

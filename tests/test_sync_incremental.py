@@ -313,7 +313,7 @@ def test_idle_pass_interrupted_right_after_its_end_counts_once(fake, conn, monke
     client = client_for(fake)
     passes.full_pass(conn, client, SETTINGS, LOANS, T0)
     passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
-    interrupted = interrupt_after_the_end(monkeypatch, conn, "add_idle")
+    interrupted = interrupt_after_the_end(monkeypatch, conn, "add_to_hour")
 
     with pytest.raises(KeyboardInterrupt):
         passes.incremental_pass(interrupted, client, SETTINGS, LOANS, T2)

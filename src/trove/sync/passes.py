@@ -463,7 +463,8 @@ def _finish_incremental(
         if error is None:
             write.record_success(conn, source.name, started_at)
         if error is None and counters.pages_upserted == 0:
-            write.add_idle(conn, source.name, write.hour_of(started_at), counters)
+            write.add_to_hour(conn, "incremental_idle", source.name,
+                              write.hour_of(started_at), counters)
         else:
             write.write_run(
                 conn, "incremental", source.name, started_at, db.utc_now(),
