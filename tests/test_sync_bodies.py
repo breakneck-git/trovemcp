@@ -996,8 +996,9 @@ def test_a_page_whose_edit_time_is_no_time_has_its_body_read_and_done(
     conn, fake, edited: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     clock = FakeClock()
-    fake.put_page(DS_A, loan(1, edited=edited))
-    synced(conn, fake, clock)
+    synced(conn, fake, clock, 1)
+    # A row stored before the sync refused such a time (`pages.edited_at`).
+    conn.execute("UPDATE pages SET last_edited_time = ? WHERE id = ?", (edited, page_id(1)))
     put_body(fake, page_id(1), [block("paragraph", "text")])
     worker = worker_for(conn, fake, clock)
 

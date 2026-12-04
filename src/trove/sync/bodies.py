@@ -41,7 +41,7 @@ from datetime import datetime, timedelta
 from trove import body, body_search, db, sources
 from trove.notion import NotionClient
 from trove.settings import Settings
-from trove.sync import body_queue, passes, write
+from trove.sync import body_queue, pages, passes, write
 from trove.sync.body_read import Reader
 from trove.sync.write_journal import Failed
 from trove.write_values import Refused
@@ -66,14 +66,14 @@ MIN_LEAD_S = 2
 MAX_SKEW_S = 300
 
 
-def _edit_time(text: str) -> datetime | None:
-    """A page's `last_edited_time` as Notion gave it and the sync stored it,
-    unchecked; None when it is no time with a zone."""
+def _edit_time(page_id: str, text: str) -> datetime | None:
+    """A page's `last_edited_time` as the sync stored it, read by the sync's one
+    rule (`pages.edited_at`); None when it is no time with a zone, as a row
+    stored before that rule may hold."""
     try:
-        moment = datetime.fromisoformat(text)
-    except (TypeError, ValueError):
+        return pages.edited_at({"id": page_id, "last_edited_time": text})
+    except pages.EditTimeRefused:
         return None
-    return moment if moment.tzinfo is not None else None
 
 
 def _moment(text: str) -> datetime:
@@ -268,7 +268,7 @@ class Worker:
         and the body never read again."""
         page_id, queued_at, edited_at, _attempts = reading.item
         synced, lead = self._synced_at(reading)
-        edited = _edit_time(edited_at)
+        edited = _edit_time(page_id, edited_at)
         if edited is None:
             # No minute to wait out: the body is read and done.
             log.warning("page %s: last_edited_time %r is no time with a zone; its body "

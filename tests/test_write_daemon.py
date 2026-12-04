@@ -591,6 +591,19 @@ def test_a_refusal_of_notion_is_passed_on_with_its_message(
     assert row["state"] == "failed" and row["reason"] == "notion_error"
 
 
+def test_a_page_read_back_with_no_edit_time_is_ok_but_not_fresh_and_not_stored(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    before = daemon.props(P1)
+    fake.edited_as = "not a time"
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Amount": 9})
+    assert answer["ok"] is True and answer["db_fresh"] is False, answer
+    assert fake.page(P1)["properties"]["Amount"]["number"] == 9
+    assert daemon.props(P1) == before  # the row stays as Trove held it
+    assert daemon.writes()[0]["state"] == "done"
+
+
 def test_a_failed_read_after_the_write_is_ok_but_not_fresh(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

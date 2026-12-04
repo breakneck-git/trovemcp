@@ -159,6 +159,9 @@ class FakeNotion:
         # (data source, property id) -> (data source, property id) of the other side.
         self._duals: dict[tuple[str, str], tuple[str, str]] = {}
         self._edits = 0
+        # The `last_edited_time` an update stamps, as given, in place of the
+        # one counted from its edits: a page Notion answers broken.
+        self.edited_as: str | None = None
         self._created = 0
         self.users_me = 0  # GET /v1/users/me answered
         # The body each created page was given: its `children` as sent.
@@ -679,7 +682,8 @@ class FakeNotion:
         if "in_trash" in body:
             page["in_trash"] = body["in_trash"]
         self._edits += 1
-        page["last_edited_time"] = f"2026-11-01T00:{self._edits // 60:02d}:{self._edits % 60:02d}.000Z"
+        page["last_edited_time"] = self.edited_as or (
+            f"2026-11-01T00:{self._edits // 60:02d}:{self._edits % 60:02d}.000Z")
         for pid, before, after in moved:
             self._move_other_side(ds_id, pid, page_id, before, after)
         return page

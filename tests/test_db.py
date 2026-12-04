@@ -43,7 +43,7 @@ SPEC_COLUMNS = {
         "id", "kind", "collection", "started_at", "finished_at", "ok", "error",
         "requests", "http_429", "pages_read", "pages_upserted", "pages_gone",
         "gone_refuted", "gone_unchecked", "pages_pruned", "rel_seen", "rel_moved", "rel_reread", "rel_deferred",
-        "seen_lag_max_s",
+        "seen_lag_max_s", "pages_refused",
     ],
     "sync_meta": ["key", "value", "updated_at"],
     "writes": [
@@ -83,8 +83,8 @@ def test_migrate_is_idempotent(db_path: Path) -> None:
     db.open_writer(db_path).close()
     conn = db.open_writer(db_path)
     row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
-    assert row[0] == "9"
-    assert db.migrate(conn) == db.SCHEMA_VERSION == 9
+    assert row[0] == "10"
+    assert db.migrate(conn) == db.SCHEMA_VERSION == 10
 
 
 def test_reader_cannot_write(db_path: Path) -> None:
@@ -162,7 +162,7 @@ CREATE TABLE sync_runs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, collection TE
   gone_unchecked INTEGER NOT NULL DEFAULT 0, pages_pruned INTEGER NOT NULL DEFAULT 0,
   rel_seen INTEGER NOT NULL DEFAULT 0, rel_moved INTEGER NOT NULL DEFAULT 0,
   rel_reread INTEGER NOT NULL DEFAULT 0, rel_deferred INTEGER NOT NULL DEFAULT 0,
-  seen_lag_max_s REAL);
+  seen_lag_max_s REAL, pages_refused INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX sync_runs_by_start ON sync_runs(started_at);
 CREATE TABLE sync_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE writes(id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, finished_at TEXT,
@@ -235,12 +235,12 @@ def test_v5_database_gets_the_row_a_revert_reverts_keeping_its_writes(
 
     conn = db.open_writer(db_path)
 
-    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "9"
+    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "10"
     assert [tuple(r) for r in conn.execute("SELECT id, reverted_by, reverts FROM writes")] == [
         (1, 2, None), (2, None, None)]
     # Opened again: nothing more to do, no error.
     conn.close()
-    assert db.migrate(db.open_writer(db_path)) == 9
+    assert db.migrate(db.open_writer(db_path)) == 10
 
 
 def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: Path) -> None:
@@ -250,9 +250,11 @@ def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: P
         PLAN_DDL.replace(", attempt_http INTEGER", "").replace(", full_error_at TEXT", "")
         .replace(",\n  bodies_pending INTEGER, bodies_first_done_at TEXT, bodies_sweep_at TEXT", "")
         .replace(", fetched_at TEXT", "")
+        .replace(", pages_refused INTEGER NOT NULL DEFAULT 0", "")
         .split("CREATE TABLE writes")[0]
     )
     assert "attempt_http" not in v1 and "fetched_at" not in v1 and "writes" not in v1
+    assert "pages_refused" not in v1
     raw.executescript(v1)
     raw.executescript(f"""
         INSERT INTO sync_meta VALUES ('db_schema', '1', '{NOW}');
@@ -282,10 +284,12 @@ def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: P
     assert [tuple(r) for r in conn.execute("SELECT collection FROM data_sources WHERE id != 'pages'")] == [("loans",)]
     assert conn.execute("SELECT count(*) FROM sync_runs").fetchone()[0] == 1
     # The migrated file is the same as a new one.
-    stored = conn.execute("SELECT sql FROM sqlite_master WHERE name='sync_state'").fetchone()[0]
     fresh = db.open_writer(db_path.with_name("fresh.db"))
-    new = fresh.execute("SELECT sql FROM sqlite_master WHERE name='sync_state'").fetchone()[0]
-    assert _squash(stored) == _squash(new)
+    for table in ("sync_state", "sync_runs"):
+        sql = "SELECT sql FROM sqlite_master WHERE name = ?"
+        stored = conn.execute(sql, (table,)).fetchone()[0]
+        assert _squash(stored) == _squash(fresh.execute(sql, (table,)).fetchone()[0]), table
+    assert conn.execute("SELECT pages_refused FROM sync_runs").fetchone()[0] == 0
 
 
 def test_utc_now_has_the_database_format() -> None:
@@ -646,11 +650,11 @@ def test_the_writer_says_the_oldest_schema_a_reader_reads_the_file_with(
 ) -> None:
     # V6 only adds a column a reader of 5 does not ask for, V7 tables it does not
     # read, V8 a column of sync_state only the sync reads, V9 columns of it a
-    # reader of 5 does not ask for.
+    # reader of 5 does not ask for, V10 a column of sync_runs read by `SELECT *`.
     conn = db.open_writer(db_path)
     meta = dict(conn.execute("SELECT key, value FROM sync_meta").fetchall())
-    assert (meta["db_schema"], meta["db_read_schema"]) == ("9", "5")
-    assert db.reader_needs(9) == 5 and db.reader_needs(8) == 5 and db.reader_needs(7) == 5
+    assert (meta["db_schema"], meta["db_read_schema"]) == ("10", "5")
+    assert db.reader_needs(10) == 5 and db.reader_needs(9) == 5 and db.reader_needs(8) == 5 and db.reader_needs(7) == 5
     assert db.reader_needs(6) == 5 and db.reader_needs(5) == 5
 
 

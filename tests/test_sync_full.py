@@ -147,6 +147,39 @@ def test_first_full_pass_writes_all(fake, conn) -> None:
     assert row["gone_at"] is None and row["synced_at"] == T0
 
 
+@pytest.mark.parametrize("edited", ["not a time", "2026-10-16T10:00:00", ""])
+def test_page_with_no_edit_time_is_refused_and_the_pass_goes_on(
+    fake, conn, caplog, edited
+) -> None:
+    fill(fake, 3)
+    fake.put_page(DS, make_page(2, edited=edited))
+    counters = passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, T0)
+
+    assert page_row(conn, 2) is None
+    assert page_row(conn, 1) is not None and page_row(conn, 3) is not None
+    assert counters.pages_refused == 1 and counters.pages_read == 3
+    (run,) = runs(conn)
+    assert (run["ok"], run["pages_refused"], run["pages_upserted"]) == (1, 1, 2)
+    assert state(conn)["full_success_at"] == T0
+    assert page_id(2) in caplog.text and repr(edited) in caplog.text
+
+
+def test_stored_page_whose_edit_time_breaks_keeps_its_row_and_is_not_gone(
+    fake, conn
+) -> None:
+    fill(fake, 2)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    before = dict(page_row(conn, 2))
+
+    fake.put_page(DS, make_page(2, title="Edited", edited="not a time"))
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert dict(page_row(conn, 2)) == before  # neither written nor touched
+    assert page_gets(fake) == []  # seen: no candidate for gone
+    assert runs(conn)[-1]["pages_refused"] == 1 and state(conn)["full_success_at"] == T1
+
+
 def test_page_missing_from_listing_gets_gone_at(fake, conn) -> None:
     fill(fake, 3)
     client = client_for(fake)

@@ -201,6 +201,28 @@ def test_a_tick_reads_the_pages_edited_since_its_mark_with_one_search(
     assert searches(fake, mark, "page") == 1 and searches(fake, mark) == 0
 
 
+def test_a_page_with_no_edit_time_is_refused_and_the_walk_goes_on(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    old = loose(1, T0 - timedelta(days=1))
+    fake.put_loose_page(old)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+
+    clock.advance(60)
+    broken = {**loose(2, clock.now), "last_edited_time": "not a time"}
+    new = loose(3, clock.now)
+    fake.put_loose_page(broken)  # listed first, newest by its text
+    fake.put_loose_page(new)
+    assert runner.tick() == "incremental"
+
+    assert in_pages(conn) == sorted([old["id"], new["id"]])
+    run = conn.execute("SELECT ok, pages_refused FROM sync_runs WHERE collection = ? "
+                       "ORDER BY id DESC", (db.PAGES,)).fetchone()
+    assert (run["ok"], run["pages_refused"]) == (1, 1)
+
+
 def test_a_partial_page_in_the_search_is_read_by_id(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
 ) -> None:

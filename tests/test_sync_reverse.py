@@ -339,6 +339,25 @@ def test_b_error_does_not_fail_a(fake, conn) -> None:
     assert back_ids(conn, b_id(1)) == []
 
 
+def test_b_with_no_edit_time_is_refused_not_written(fake, conn) -> None:
+    fake.put_page(DS, a_page(1, []))
+    fake.put_page(DS_OTHER, b_page(1, []))
+    fake.put_page(DS_OTHER, b_page(2, []))
+    client = client_for(fake)
+    baseline(fake, conn, client)
+    before = row(conn, b_id(1))
+
+    fake.put_page(DS, a_page(1, [b_id(1), b_id(2)], edited=NEW_EDIT))
+    fake.put_page(DS_OTHER, b_page(1, [page_id(1)], edited="not a time"))
+    fake.put_page(DS_OTHER, b_page(2, [page_id(1)], edited=B_EDIT))
+    counters = passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+
+    assert row(conn, b_id(1)) == before
+    assert back_ids(conn, b_id(2)) == [page_id(1)]
+    assert (counters.pages_refused, counters.rel_reread, counters.rel_deferred) == (1, 1, 0)
+    assert last_run(conn)["ok"] == 1 and last_run(conn)["pages_refused"] == 1
+
+
 def test_unreadable_b_does_not_fail_a(fake, conn) -> None:
     # B1 comes back by id without its properties: not a Notion error, yet still
     # B's failure alone, deferred like one.
@@ -528,8 +547,8 @@ def test_b_with_an_unreadable_start_is_written_not_cut(fake, conn) -> None:
 
 
 def test_b_before_window_without_edit_time_is_kept(fake, conn) -> None:
-    # B's answer lacks last_edited_time: it cannot be read, so it is deferred
-    # whole — not cut and deferred at once.
+    # B's answer lacks last_edited_time: it is refused whole (spec 1 §1.7.1),
+    # not cut.
     fake.add_source(DS_LOG, {"title": [], "properties": {
         "Name": TITLE, "Start": {"id": START, "name": "Start", "type": "date", "date": {}}}})
     fake.put_page(DS, a_page(1, []))
@@ -545,7 +564,8 @@ def test_b_before_window_without_edit_time_is_kept(fake, conn) -> None:
     counters = passes.incremental_pass(conn, client, WINDOWED, LOANS, T1)
 
     assert row(conn, b_id(1)) == before
-    assert (counters.pages_pruned, counters.rel_reread, counters.rel_deferred) == (0, 0, 1)
+    assert (counters.pages_pruned, counters.rel_reread, counters.rel_deferred) == (0, 0, 0)
+    assert counters.pages_refused == 1
 
 
 def test_database_failure_in_listing_reads_no_b(fake, conn, monkeypatch) -> None:

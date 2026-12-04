@@ -28,7 +28,7 @@ from trove.errors import DatabaseNotFound
 
 log = logging.getLogger("trove.db")
 
-SCHEMA_VERSION: int = 9
+SCHEMA_VERSION: int = 10
 # The oldest schema this code reads: an older file the sync must migrate first.
 # A migration that only adds, whose addition the reader then reads, raises it
 # to that schema: a bump decides both this and `_ADDITIVE`.
@@ -198,11 +198,16 @@ ALTER TABLE sync_state ADD COLUMN bodies_first_done_at TEXT;
 ALTER TABLE sync_state ADD COLUMN bodies_sweep_at TEXT;
 """
 
+# The pages a run did not write, their `last_edited_time` being no time.
+_V10 = """
+ALTER TABLE sync_runs ADD COLUMN pages_refused INTEGER NOT NULL DEFAULT 0;
+"""
+
 # MIGRATIONS[n] takes a database at version n-1 to version n.
-_MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9}
+_MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9, 10: _V10}
 # The migrations a reader of the version before reads the file after as well:
 # they only add what that reader does not ask for.
-_ADDITIVE = frozenset({6, 7, 8, 9})
+_ADDITIVE = frozenset({6, 7, 8, 9, 10})
 
 
 def reader_needs(version: int) -> int:

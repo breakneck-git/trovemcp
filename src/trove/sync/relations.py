@@ -25,7 +25,14 @@ from trove.notion import (
 )
 from trove.settings import Settings, Source, bare
 from trove.sources import known
-from trove.sync.pages import before_window, by_id, flagged_gone
+from trove.sync.pages import (
+    EditTimeRefused,
+    before_window,
+    by_id,
+    edited_at,
+    flagged_gone,
+    refused,
+)
 from trove.sync.write import RunCounters, prune_ids, upsert_page
 from trove.version import page_version
 
@@ -209,6 +216,7 @@ def reread_reverse(
             if source is None or flagged_gone(page):
                 counters.rel_deferred += 1
                 continue
+            edited_at(page)
             moved = page["last_edited_time"] != stored[b]
             window = (windows or {}).get(source.name)
             if window is not None and before_window(page, *window):
@@ -218,6 +226,9 @@ def reread_reverse(
                 version = page_version(strip_volatile(by_id(page["properties"])))
                 upsert_page(conn, source, page, strip_volatile(props), version, incomplete, now,
                             fetched_at=fetched_at, keep_body=settings.keeps_bodies(source))
+        except EditTimeRefused as exc:
+            refused(exc, counters)  # neither written nor cut: B's row stays
+            continue
         except RateLimited:
             # Past the client's retries: the rest would meet the same limit.
             counters.rel_deferred += min(limit, len(todo)) - i

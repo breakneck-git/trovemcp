@@ -39,7 +39,14 @@ from trove.notion import (
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
 from trove.settings import Settings, Source, bare, offset_zone
 from trove.sync import relations, write
-from trove.sync.pages import before_window, by_id, flagged_gone
+from trove.sync.pages import (
+    EditTimeRefused,
+    before_window,
+    by_id,
+    edited_at,
+    flagged_gone,
+    refused,
+)
 from trove.sync.write import RunCounters
 from trove.version import page_version
 
@@ -422,6 +429,7 @@ def _other_side(
     counters.rel_reread = other_side.rel_reread
     counters.rel_moved = other_side.rel_moved
     counters.rel_deferred = other_side.rel_deferred
+    counters.pages_refused += other_side.pages_refused
     counters.pages_pruned = other_side.pages_pruned
 
 
@@ -542,6 +550,11 @@ def _write_listing(
         seen.add(page["id"])
         if reverse is not None:
             reverse.read_at[page["id"]] = max(reverse.read_at.get(page["id"], 0), seq)
+        try:
+            edited = edited_at(page)
+        except EditTimeRefused as exc:
+            refused(exc, counters)  # seen all the same: Notion served it live
+            continue
         # `version` is taken from the page as listed, before any field is
         # completed: it comes out the same whether completing succeeds.
         version = page_version(strip_volatile(by_id(page["properties"])))
@@ -551,7 +564,7 @@ def _write_listing(
             write.touch_page(conn, page["id"], now)
             continue
         if lag_from is not None and _stored_version(conn, page["id"]) != version:
-            lag = (lag_from - datetime.fromisoformat(page["last_edited_time"])).total_seconds()
+            lag = (lag_from - edited).total_seconds()
             if counters.seen_lag_max_s is None or lag > counters.seen_lag_max_s:
                 counters.seen_lag_max_s = lag
         props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
@@ -709,7 +722,13 @@ def write_through(
     """A page just read back after a write into the database, then the other side
     of each relation that moved: what the daemon and the sync's
     writeback do with a page they wrote. `stored` is the row Trove held before,
-    None for a new page. Whether the row was written."""
+    None for a new page. Whether the row was written: not for a page whose
+    edit time is no time (`pages.edited_at`)."""
+    try:
+        edited_at(page)
+    except EditTimeRefused as exc:
+        refused(exc, None)
+        return False
     now = db.utc_now()
     try:
         props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)

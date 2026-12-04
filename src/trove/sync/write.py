@@ -41,6 +41,8 @@ class RunCounters:
     rel_reread: int = 0
     rel_deferred: int = 0
     seen_lag_max_s: float | None = None
+    # Pages not written: their `last_edited_time` is no time (`pages.edited_at`).
+    pages_refused: int = 0
 
 
 @dataclass(frozen=True)

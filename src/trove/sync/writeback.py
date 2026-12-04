@@ -23,7 +23,7 @@ as the daemon does with its own writes (`passes.write_through`).
 Each source written to leaves a `sync_runs` row of kind `writeback`:
 `pages_read` the pages read by GET, `pages_upserted` the dates written,
 `gone_unchecked` the candidates left unwritten, over the quota, refused or after a
-failure; a failure is the row's `ok = 0` and `error`, and stops neither the pass
+failure, `pages_refused` those whose `last_edited_time` is no time (never written); a failure is the row's `ok = 0` and `error`, and stops neither the pass
 nor the export.
 """
 
@@ -40,7 +40,7 @@ from trove.errors import TroveError
 from trove.notion import NotionClient, NotionHTTPError
 from trove.settings import Settings, Source
 from trove.sources import known
-from trove.sync import passes, write
+from trove.sync import pages, passes, write
 from trove.sync.write_journal import notion_error
 
 log = logging.getLogger("trove.sync")
@@ -73,6 +73,8 @@ def run(
             left -= 1
             try:
                 counters.pages_upserted += _fill(conn, client, settings, source, page_id)
+            except pages.EditTimeRefused as exc:
+                pages.refused(exc, counters)  # no date to write: the page is passed over
             except TroveError as exc:
                 said = notion_error(exc) if isinstance(exc, NotionHTTPError) else str(exc)
                 if _of_the_page(exc):
@@ -134,6 +136,7 @@ def _fill(
     props = {p.get("id"): p for p in (page.get("properties") or {}).values()}
     if page.get("in_trash") or not _closed_without_date(props, source):
         return 0
+    pages.edited_at(page)  # the date written is this text: EditTimeRefused before any PATCH
     client.patch_page(page_id, {"properties": {
         source.writeback_field: {"date": {"start": page["last_edited_time"]}}}})
     try:

@@ -1,15 +1,18 @@
 """What a page read from Notion says of itself, as the passes and the other side
 of a relation both read it: its properties by id, its deletion flags, its date
-against a window.
+against a window, when it was last edited.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from datetime import datetime, tzinfo
 from typing import Any
 
-from trove.sync.write import start_of
+from trove.sync.write import RunCounters, start_of
+
+log = logging.getLogger("trove.sync")
 
 GONE_FLAGS = ("in_trash", "is_archived", "archived")
 
@@ -35,3 +38,34 @@ def before_window(page: dict, field_id: str, start: datetime, tz: tzinfo) -> boo
         return False
     moment = start_of(by_id(properties), field_id, tz)
     return moment is not None and moment < start
+
+
+class EditTimeRefused(ValueError):
+    """A page whose `last_edited_time` is no time with a zone: the sync writes
+    none of it, neither its row nor its `synced_at`."""
+
+    def __init__(self, page_id: Any, raw: Any) -> None:
+        super().__init__(f"page {page_id}: last_edited_time {raw!r} is no time with a zone; "
+                         "the page is not written")
+
+
+def edited_at(page: Mapping[str, Any]) -> datetime:
+    """When the page was last edited, by its `last_edited_time` as Notion gave
+    it; EditTimeRefused when that is no time with a zone. The one reading of it
+    in the sync: the text itself is what is stored, once it passed here."""
+    raw = page.get("last_edited_time")
+    try:
+        moment = datetime.fromisoformat(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        raise EditTimeRefused(page.get("id"), raw) from None
+    if moment.tzinfo is None:
+        raise EditTimeRefused(page.get("id"), raw)
+    return moment
+
+
+def refused(exc: EditTimeRefused, counters: RunCounters | None) -> None:
+    """A page refused for its edit time: the warning, and the run's
+    `pages_refused` where there is a run to count it in."""
+    log.warning("%s", exc)
+    if counters is not None:
+        counters.pages_refused += 1

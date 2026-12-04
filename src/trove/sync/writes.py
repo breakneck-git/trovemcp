@@ -1496,8 +1496,8 @@ class WriteService:
         fresh, fetched_at = self._read_after(page_id)
         result = fresh if fresh is not None else patched
         after_live = strip_volatile(by_id(result["properties"]))
-        if fresh is not None:
-            self._write_through(source, schema, fresh, fetched_at, stored)
+        written = fresh is not None and self._write_through(
+            source, schema, fresh, fetched_at, stored)
         diff = {p.name: [diff[p.name][0], _flat(after_live.get(p.pid))] for p in planned}
         shown, version_after = _shown(page_id, result, names)
         answer = {
@@ -1506,7 +1506,7 @@ class WriteService:
             "page": shown,
             "version": version_after,
             "diff": diff,
-            "db_fresh": fresh is not None,
+            "db_fresh": written,
         }
         # Last: a row is done only once its answer is made.
         journal.end(

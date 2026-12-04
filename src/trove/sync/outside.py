@@ -21,7 +21,7 @@ from trove.flatten import strip_volatile
 from trove.notion import NotionClient, NotionHTTPError
 from trove.settings import Settings, Source
 from trove.sync import passes, write
-from trove.sync.pages import by_id, flagged_gone
+from trove.sync.pages import EditTimeRefused, by_id, edited_at, flagged_gone, refused
 from trove.sync.write import RunCounters
 from trove.version import page_version
 
@@ -116,6 +116,7 @@ def _read(
     """Write the pages outside databases search lists, down to `since` when given;
     the ids of those met."""
     seen: set[str] = set()
+    down_to = datetime.fromisoformat(since) if since is not None else None
     for fetched_at, found in client.iter_search_pages():
         page = found
         if "properties" not in found or "parent" not in found:
@@ -126,7 +127,13 @@ def _read(
                     continue  # gone between the search and the read
                 raise
             fetched_at = client.received_at() or fetched_at
-        if since is not None and page["last_edited_time"] < since:
+        edited: datetime | None = None
+        refusal: EditTimeRefused | None = None
+        try:
+            edited = edited_at(page)
+        except EditTimeRefused as exc:
+            refusal = exc  # no time to stop the walk at: it goes on
+        if down_to is not None and edited is not None and edited < down_to:
             break  # newest first: the rest were read by an earlier pass
         counters.pages_read += 1
         if (page.get("parent") or {}).get("type") not in passes._ELSEWHERE:
@@ -134,6 +141,9 @@ def _read(
         if flagged_gone(page):
             continue
         seen.add(page["id"])
+        if refusal is not None:
+            refused(refusal, counters)
+            continue
         props = strip_volatile(by_id(page["properties"]))
         version = page_version(props)
         if write.unchanged(conn, source, page, version, settings.sync.relation_page_limit):

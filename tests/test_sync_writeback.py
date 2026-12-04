@@ -11,6 +11,7 @@ Notion is the fake on 127.0.0.1; every id and value here is invented.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -394,6 +395,24 @@ def test_a_page_notion_refuses_is_passed_over_and_the_rest_are_written(
     (row,) = runs(conn)
     assert row["ok"] == 0 and row["pages_upserted"] == 2 and row["gone_unchecked"] == 1
     assert page_id(1) in row["error"] and "HTTP 400 validation_error" in row["error"]
+
+
+def test_a_page_read_with_no_edit_time_is_refused_before_any_write(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    for n in (1, 2):
+        fake.put_page(DS, page(n, "Done"))
+    broken = {"object": "page", **page(1, "Done", edited="not a time")}
+    fake.fail(rf"/v1/pages/{page_id(1)}$", 200, times=1, method="GET",
+              raw=json.dumps(broken).encode())
+
+    runner(conn, fake).tick()
+
+    assert [path for path, _ in patches(fake)] == [f"/v1/pages/{page_id(2)}"]
+    assert closed_at(fake, 1) is None
+    (row,) = runs(conn)
+    assert (row["ok"], row["pages_read"], row["pages_upserted"]) == (1, 2, 1)
+    assert (row["pages_refused"], row["gone_unchecked"]) == (1, 0)
 
 
 def test_a_page_refused_does_not_hold_back_another_source(
