@@ -377,6 +377,22 @@ def test_a_page_written_but_not_read_back_waits_for_the_next_pass(
     assert row["ok"] == 1 and row["pages_upserted"] == 1
 
 
+def test_a_page_read_back_with_no_edit_time_counts_refused_and_keeps_its_row(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    broken = {"object": "page", **page(1, "Done", closed=EDITED, edited="not a time")}
+    fake.fail(rf"/v1/pages/{page_id(1)}$", 200, times=1, method="GET", after=1,
+              raw=json.dumps(broken).encode())
+
+    runner(conn, fake).tick()
+
+    assert closed_at(fake, 1)["start"] == EDITED
+    assert stored_date(conn, 1) is None
+    (row,) = runs(conn)
+    assert (row["ok"], row["pages_upserted"], row["pages_refused"]) == (1, 1, 1)
+
+
 # -- one page refused ---------------------------------------------------------------
 
 

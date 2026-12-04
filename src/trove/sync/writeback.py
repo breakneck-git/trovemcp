@@ -23,8 +23,9 @@ as the daemon does with its own writes (`passes.write_through`).
 Each source written to leaves a `sync_runs` row of kind `writeback`:
 `pages_read` the pages read by GET, `pages_upserted` the dates written,
 `gone_unchecked` the candidates left unwritten, over the quota, refused or after a
-failure, `pages_refused` those whose `last_edited_time` is no time (never written); a failure is the row's `ok = 0` and `error`, and stops neither the pass
-nor the export.
+failure, `pages_refused` the pages whose `last_edited_time` is no time: read before
+the PATCH (never written) or read back after it (written, its row as it was); a
+failure is the row's `ok = 0` and `error`, and stops neither the pass nor the export.
 """
 
 from __future__ import annotations
@@ -72,7 +73,7 @@ def run(
                 continue
             left -= 1
             try:
-                counters.pages_upserted += _fill(conn, client, settings, source, page_id)
+                counters.pages_upserted += _fill(conn, client, settings, source, page_id, counters)
             except pages.EditTimeRefused as exc:
                 pages.refused(exc, counters)  # no date to write: the page is passed over
             except TroveError as exc:
@@ -126,12 +127,13 @@ def _closed_without_date(props: dict[str, Any], source: Source) -> bool:
 
 def _fill(
     conn: sqlite3.Connection, client: NotionClient, settings: Settings, source: Source,
-    page_id: str,
+    page_id: str, counters: write.RunCounters,
 ) -> int:
     """1 when the date was written, 0 when the GET shows the page is no candidate.
     A page written is read back into the database; one that cannot be read back,
     or whose way into the database fails, keeps its old row until the next full
-    pass: the date is written all the same."""
+    pass: the date is written all the same; one read back with no edit time is
+    counted refused in `counters`."""
     page = client.get_page(page_id)
     props = {p.get("id"): p for p in (page.get("properties") or {}).values()}
     if page.get("in_trash") or not _closed_without_date(props, source):
@@ -143,7 +145,7 @@ def _fill(
         fresh = client.get_page(page_id)
         stored = conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
         passes.write_through(conn, client, settings, source, write.stored_schema(conn, source),
-                             fresh, client.received_at(), stored)
+                             fresh, client.received_at(), stored, counters)
     except TroveError as exc:
         log.warning("writeback of %s: %s written, not read back: %s", source.name, page_id, exc)
     return 1

@@ -718,16 +718,17 @@ def write_through(
     page: dict,
     fetched_at: str | None,
     stored: sqlite3.Row | None,
+    counters: RunCounters | None = None,
 ) -> bool:
     """A page just read back after a write into the database, then the other side
     of each relation that moved: what the daemon and the sync's
     writeback do with a page they wrote. `stored` is the row Trove held before,
     None for a new page. Whether the row was written: not for a page whose
-    edit time is no time (`pages.edited_at`)."""
+    edit time is no time (`pages.edited_at`), counted in `counters` when given."""
     try:
         edited_at(page)
     except EditTimeRefused as exc:
-        refused(exc, None)
+        refused(exc, counters)
         return False
     now = db.utc_now()
     try:
