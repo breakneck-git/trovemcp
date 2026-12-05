@@ -432,9 +432,11 @@ def test_an_append_after_which_the_body_takes_more_requests_to_read_is_refused_f
 def test_an_append_after_which_the_body_reads_in_as_many_requests_is_written(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
+    # The read before (2), one append, the read after: the page, its children,
+    # the children of the item (3): 6 in the call.
     _put(fake, P1, [block("paragraph", "kept")])
     version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 3)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
 
     answer = _append(daemon, "- a\n\n  - a1\n- b\n", expected_body_version=version)
 
@@ -458,14 +460,15 @@ def test_an_append_after_which_the_body_holds_more_blocks_than_read_body_reads_i
 def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    # Read after: the page and its children in pages of 100 — 101 take two.
+    # The read before (2), the appends and the read after: the page and its
+    # children in pages of 100 — 101 take two appends and two pages: 7; 100, 5.
     _put(fake, P1, [])
     version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
 
     answer = _append(daemon, "\n\n".join(f"p{k}" for k in range(101)),
                      expected_body_version=version)
-    assert answer["code"] == "body_too_large" and "3 requests" in answer["error"], answer
+    assert answer["code"] == "body_too_large" and "7 requests" in answer["error"], answer
     assert fake.appends() == []
 
     answer = _append(daemon, "\n\n".join(f"p{k}" for k in range(100)),
@@ -509,13 +512,33 @@ def test_a_sub_page_with_children_is_not_counted_as_a_read(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     # read_body does not read into a sub-page, has_children or not: the page and
-    # its top level are 2, at CALL_GETS_MAX, before and after the append.
+    # its top level are 2 before and 2 after the append, 5 with it: at CALL_GETS_MAX.
     sub = {**other("child_page", {"title": "Sub"}), "has_children": True}
     _put(fake, P1, [sub])
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
     version = _read(daemon)["body_version"]
 
     answer = _append(daemon, "x\n", expected_body_version=version)
 
     assert answer["ok"] is True, answer
 
+
+
+@pytest.mark.parametrize(("budget", "lands"), [(4, False), (5, True)])
+def test_an_append_whose_requests_pass_one_call_is_refused_before_any_write(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    budget: int, lands: bool,
+) -> None:
+    # The read before: the page, its top level (2); one append; the read after:
+    # the page, its top level (2).
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", budget)
+
+    answer = _append(daemon, "x\n", expected_body_version=version)
+
+    if lands:
+        assert answer["ok"] is True, answer
+        return
+    assert answer["code"] == "body_too_large" and "5 requests" in answer["error"], answer
+    assert fake.appends() == []
