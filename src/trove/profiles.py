@@ -6,12 +6,17 @@ comment = ["<collection>", "page:<id>", "*"]
 write   = [...]
 delete  = [...]
 admin   = [...]
+create_options = ["<collection>.<field>"]
 roots   = ["/path/to/project", "~/project-clone"]
 ```
 
 `comment` comments on pages and changes nothing; `write` changes pages and
 comments too; `delete` moves pages to the trash and back, and nothing else;
-`admin` holds every level. `roots` are the directories whose sessions write by
+`admin` holds every level. `create_options` names the select and multi_select
+fields where a page write may make an option the schema lacks, as Notion does
+with a new name; it is no level and gives no write of its own: the write still
+needs `write` on the collection. Empty by default: a name the schema lacks is
+refused. `roots` are the directories whose sessions write by
 the profile when the launcher names none (`write_access.choose`); the file
 checks only how they are written. One directory belongs to one profile: named
 in two, it gives no session a profile by its roots (`twice_named`). Which levels include which is `INCLUDED_BY`; the
@@ -70,6 +75,7 @@ REVERT_LEVELS = ("write", "delete", "admin")
 ALL = "*"
 PAGE_PREFIX = "page:"
 ROOTS = "roots"
+CREATE_OPTIONS = "create_options"
 
 
 @dataclass(frozen=True)
@@ -81,6 +87,12 @@ class Profile:
     admin: tuple[str, ...] = ()
     # As written: absolute or under `~`, resolved where they are matched.
     roots: tuple[str, ...] = ()
+    # (collection, field) pairs of `create_options`.
+    create_options: tuple[tuple[str, str], ...] = ()
+
+    def option_fields(self, collection: str) -> frozenset[str]:
+        """The fields of `collection` where a write may make a new option."""
+        return frozenset(f for c, f in self.create_options if c == collection)
 
     def scopes(self, level: str) -> tuple[str, ...]:
         """Where the profile holds `level`: named for it, or for a level that
@@ -115,15 +127,17 @@ def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile
         label = f"[profiles.{name}]"
         if not isinstance(entry, dict):
             raise ConfigInvalid(where, f"{label} must be a table")
+        keys = (*LEVELS, CREATE_OPTIONS, ROOTS)
         for key in entry:
-            if key not in (*LEVELS, ROOTS):
+            if key not in keys:
                 raise ConfigInvalid(
-                    where, f"{label} has no key {key!r}; known: {', '.join((*LEVELS, ROOTS))}"
+                    where, f"{label} has no key {key!r}; known: {', '.join(keys)}"
                 )
         levels = {level: _scopes(entry.get(level, []), label, level, known, where)
                   for level in LEVELS}
+        options = _option_fields(entry.get(CREATE_OPTIONS, []), label, known, where)
         roots = _roots(entry.get(ROOTS, []), label, where)
-        profiles[name] = Profile(name=name, **levels, roots=roots)
+        profiles[name] = Profile(name=name, **levels, create_options=options, roots=roots)
     return MappingProxyType(profiles)
 
 
@@ -146,6 +160,31 @@ def _scopes(
                 f"known: {', '.join(sorted(known))}",
             )
     return tuple(value)
+
+
+def _option_fields(
+    value: Any, label: str, known: Collection[str], where: str
+) -> tuple[tuple[str, str], ...]:
+    """`create_options` as (collection, field) pairs. A collection's name may hold
+    a dot: the longest known name before one is the collection."""
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ConfigInvalid(where, f"{label} {CREATE_OPTIONS} must be a list of strings")
+    pairs: list[tuple[str, str]] = []
+    for entry in value:
+        collections = [c for c in known if entry.startswith(f"{c}.")]
+        if "." not in entry or entry.startswith(".") or entry.endswith("."):
+            raise ConfigInvalid(
+                where, f"{label} {CREATE_OPTIONS} {entry!r} is not <collection>.<field>"
+            )
+        if not collections:
+            raise ConfigInvalid(
+                where,
+                f"{label} {CREATE_OPTIONS} {entry!r} names no collection; "
+                f"known: {', '.join(sorted(known))}",
+            )
+        collection = max(collections, key=len)
+        pairs.append((collection, entry[len(collection) + 1:]))
+    return tuple(pairs)
 
 
 @dataclass(frozen=True)

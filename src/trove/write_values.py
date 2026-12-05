@@ -3,9 +3,11 @@ and told apart from what a page holds.
 
 The type of each property comes from the schema the sync keeps
 (`data_sources.schema_json`); the code knows no collection and no property.
-No new select, multi_select or status option is ever made: a name the schema
-lacks is refused, a name that matches one but for case and the spaces around it
-is written as the schema spells it.
+A name that matches an option of the schema but for case and the spaces around
+it is written as the schema spells it. A name the schema lacks is refused, unless
+the write may make options of that select or multi_select (`create_options` of
+the profile): then it goes to Notion as given, which makes the option. A status
+option is never made by a page write; Notion makes none.
 """
 
 from __future__ import annotations
@@ -27,6 +29,11 @@ from trove.version import verification_state
 
 # The property types that carry a list of options.
 OPTION_KINDS = ("select", "multi_select", "status")
+# The kinds whose options a page write makes (page-property-values: "A new option
+# name adds an option to the schema"); a status option it never makes.
+MADE_BY_A_WRITE = ("select", "multi_select")
+# The options one property holds at most.
+OPTIONS_MAX = 100
 
 # A text object holds at most 2000 characters, and a property or a
 # block at most 100 of them: 200 000 characters is the most one write
@@ -98,6 +105,8 @@ class Planned:
     kind: str
     api: Any
     flat: Any
+    # The names of the options the write makes, as sent.
+    created: tuple[str, ...] = ()
 
 
 def resolve(schema: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -109,13 +118,20 @@ def resolve(schema: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     raise Refused("unknown_property", f"no property {key!r}; known: {', '.join(sorted(properties))}")
 
 
-def plan(prop: Mapping[str, Any], value: Any) -> Planned:
-    """The API value of `value` for the schema entry `prop`; Refused if it cannot be."""
+def plan(prop: Mapping[str, Any], value: Any, *, create: bool = False) -> Planned:
+    """The API value of `value` for the schema entry `prop`; Refused if it cannot be.
+    With `create`, an option name the schema lacks is made (`_option`)."""
     name, kind = prop["name"], prop.get("type")
     if not isinstance(kind, str):
         raise Refused("unsupported_type", f"{name} has no type in the schema")
     if kind in READ_ONLY_TYPES:
         raise Refused("read_only_property", f"{name} is a {kind}: Notion computes it")
+    choose = _CHOOSE.get(kind)
+    if choose is not None:
+        created: list[str] = []
+        api, flat = choose(prop, value, (create, created))
+        return Planned(pid=prop["id"], name=name, kind=kind, api=api, flat=flat,
+                       created=tuple(created))
     convert = _CONVERT.get(kind)
     if convert is None:
         raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
@@ -336,32 +352,60 @@ def _string_or_null(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     return value, value
 
 
-def _option(prop: Mapping[str, Any], name: Any) -> str:
-    """The option's name as the schema spells it; Refused when there is none."""
+# Whether a write may make options, and the names it made so far.
+_Making = tuple[bool, list[str]]
+
+
+def _option(prop: Mapping[str, Any], name: Any, making: _Making) -> str:
+    """The option's name as the schema spells it. One the schema lacks is
+    Refused, unless `making` allows it: then the name stripped, as Notion will
+    make it, kept in the names made."""
     _expect(isinstance(name, str), prop, "an option name")
     wanted = option_key(name)
     options = ((prop.get(prop["type"]) or {}).get("options")) or []
-    for option in options:
-        if isinstance(option, dict) and option_key(str(option.get("name", ""))) == wanted:
-            return option["name"]
-    known = ", ".join(str(o.get("name")) for o in options if isinstance(o, dict))
-    raise Refused(
-        "unknown_option",
-        f"{prop['name']} has no option {name!r}; known: {known or 'none'} "
-        "(a new option is a change of the schema)",
-    )
+    create, created = making
+    for known_name in (*(str(o.get("name", "")) for o in options if isinstance(o, dict)),
+                       *created):
+        if option_key(known_name) == wanted:
+            return known_name
+    if not create or prop["type"] not in MADE_BY_A_WRITE:
+        known = ", ".join(str(o.get("name")) for o in options if isinstance(o, dict))
+        how = ("a status option is made only by update_schema (add_options)"
+               if prop["type"] not in MADE_BY_A_WRITE
+               else "a new option is a change of the schema")
+        raise Refused(
+            "unknown_option",
+            f"{prop['name']} has no option {name!r}; known: {known or 'none'} ({how})",
+        )
+    made = name.strip()
+    if not made:
+        raise Refused("invalid_value", f"{prop['name']}: an option name is empty")
+    if "," in made:
+        raise Refused("invalid_value",
+                      f"{prop['name']}: option {made!r} has a comma, which Notion "
+                      "does not take in an option name")
+    if len(options) + len(created) + 1 > OPTIONS_MAX:
+        raise Refused("invalid_value",
+                      f"{prop['name']} would hold {len(options) + len(created) + 1} "
+                      f"options; Notion takes at most {OPTIONS_MAX}")
+    created.append(made)
+    return made
 
 
-def _select(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+def _select(prop: Mapping[str, Any], value: Any, making: _Making) -> tuple[Any, Any]:
     if value is None:
         return None, None
-    name = _option(prop, value)
+    name = _option(prop, value, making)
     return {"name": name}, name
 
 
-def _multi_select(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+def _multi_select(prop: Mapping[str, Any], value: Any, making: _Making) -> tuple[Any, Any]:
     _expect(isinstance(value, list), prop, "a list of option names")
-    names = [_option(prop, v) for v in value]
+    names: list[str] = []
+    for v in value:
+        name = _option(prop, v, making)
+        if name not in names:
+            names.append(name)
     return [{"name": n} for n in names], sorted(names)
 
 
@@ -483,15 +527,18 @@ _CONVERT = {
     "url": _string_or_null,
     "email": _string_or_null,
     "phone_number": _string_or_null,
-    "select": _select,
-    "status": _select,
-    "multi_select": _multi_select,
     "date": _date,
     "verification": _verification,
     "place": _place_value,
     "files": _files,
     "relation": _ids,
     "people": _ids,
+}
+# The kinds whose value is an option or a list of them.
+_CHOOSE = {
+    "select": _select,
+    "status": _select,
+    "multi_select": _multi_select,
 }
 
 

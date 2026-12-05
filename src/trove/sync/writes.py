@@ -77,6 +77,7 @@ the next slot before the sync.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -84,7 +85,7 @@ import math
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -145,6 +146,7 @@ from trove.write_values import (
     hosted_names,
     landed,
     only,
+    option_key,
     plain,
     plan,
     resolve,
@@ -429,7 +431,7 @@ class WriteService:
             journal.note(collection=source.name)
             self._allow_held(profile, LEVEL[op], source, page_id)
             if op in ("update_page", "update_page_destructive"):
-                return self._update_page(journal, request, page_id, source, stored)
+                return self._update_page(journal, profile, request, page_id, source, stored)
             if op == "append_body":
                 return body_write.append_body(self._conn, self._client, journal, page_id,
                                               request, arrived=arrived)
@@ -485,8 +487,8 @@ class WriteService:
     # -- update_page ------------------------------------------------------
 
     def _update_page(
-        self, journal: _Journal, request: dict, page_id: str, source: Source,
-        stored: sqlite3.Row,
+        self, journal: _Journal, profile: Profile, request: dict, page_id: str,
+        source: Source, stored: sqlite3.Row,
     ) -> dict:
         expected = request.get("expected_version")
         if not isinstance(expected, str) or not expected:
@@ -506,7 +508,8 @@ class WriteService:
         return self._carry_out(
             journal, page_id, source, stored, expected,
             lambda schema, live, icon_now: self._plan(
-                properties, schema, live, request, icon_now),
+                properties, schema, live, request, icon_now,
+                option_fields=profile.option_fields(source.name)),
             icon=_KEEP if icon_object is None else icon_object,
             dry_run=bool(request.get("dry_run")),
         )
@@ -596,7 +599,8 @@ class WriteService:
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id,
                     "notion_request": notion_request,
-                    "diff": {p.name: [None, p.flat] for p in create.planned}}
+                    "diff": {p.name: [None, p.flat] for p in create.planned},
+                    **_made_key(_to_make(create.planned))}
         if key is not None:
             earlier = self._conn.execute(
                 "SELECT * FROM writes WHERE idempotency_key = ?", (key,)
@@ -652,7 +656,8 @@ class WriteService:
         if held is None:
             raise Refused("unknown_collection", f"collection {name!r} is not synced yet")
         schema = json.loads(held["schema_json"] or "{}")
-        planned = self._plan(properties, schema, {}, request)
+        planned = self._plan(properties, schema, {}, request,
+                             option_fields=profile.option_fields(name))
         api: dict[str, Any] = {
             "parent": api_parent,
             "properties": {p.pid: {p.kind: p.api} for p in planned},
@@ -1035,7 +1040,8 @@ class WriteService:
         page_id = page["id"]
         journal.update(target_id=page_id)
         try:
-            fresh = self._write_through(create.source, create.schema, page, fetched_at, None)
+            schema = self._learn(create.source, create.schema, create.planned, page)
+            fresh = self._write_through(create.source, schema, page, fetched_at, None)
             shown, version = _shown(page_id, page, create.names)
             live = strip_volatile(by_id(page["properties"]))
             after: dict[str, Any] = {"properties": {p.pid: live.get(p.pid)
@@ -1046,11 +1052,15 @@ class WriteService:
                 after["body"] = len(create.body)
             if create.template is not None:
                 after["template"] = create.template
+            made = _to_make(create.planned)
+            if made:
+                after["options_created"] = made
             answer = {
                 "ok": True, "write_id": journal.id, "id": page_id, "url": page_url(page_id),
                 "created": created, "page": shown, "version": version,
                 "diff": {p.name: [None, _flat(live.get(p.pid))] for p in create.planned},
                 "db_fresh": fresh,
+                **_made_key(made),
             }
             if create.template is not None:
                 # The body is empty in Notion's answer; the template fills it later.
@@ -1501,7 +1511,8 @@ class WriteService:
             notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id, "version": version,
-                    "notion_request": notion_request, "diff": diff}
+                    "notion_request": notion_request, "diff": diff,
+                    **_made_key(_to_make(planned))}
 
         def holds(seen: dict) -> bool:
             properties = by_id(seen["properties"])
@@ -1537,6 +1548,7 @@ class WriteService:
         fresh, fetched_at = self._read_after(page_id)
         result = fresh if fresh is not None else patched
         after_live = strip_volatile(by_id(result["properties"]))
+        schema = self._learn(source, schema, planned, result)
         written = fresh is not None and self._write_through(
             source, schema, fresh, fetched_at, stored)
         diff = {p.name: [diff[p.name][0], _flat(after_live.get(p.pid))] for p in planned}
@@ -1548,6 +1560,7 @@ class WriteService:
             "version": version_after,
             "diff": diff,
             "db_fresh": written,
+            **_made_key(_to_make(planned)),
         }
         # Last: a row is done only once its answer is made.
         journal.end(
@@ -1555,6 +1568,7 @@ class WriteService:
             after_json=_dumps(_record(
                 {p.pid: after_live.get(p.pid) for p in planned},
                 strip_file(result.get("icon")) if icon_written else _KEEP,
+                _to_make(planned),
             )),
             version_after=version_after,
         )
@@ -1562,10 +1576,12 @@ class WriteService:
 
     def _plan(
         self, properties: Mapping[str, Any], schema: dict, live: dict,
-        request: Mapping[str, Any], icon_now: Any = None,
+        request: Mapping[str, Any], icon_now: Any = None, *,
+        option_fields: Collection[str] = frozenset(),
     ) -> list[Planned]:
         """The values of a write; `icon_now` is the page's icon as read now, which
-        an icon in `request` replaces."""
+        an icon in `request` replaces. In `option_fields`, the names of the
+        properties where the profile may make an option (`create_options`)."""
         planned: list[Planned] = []
         seen: dict[str, str] = {}
         # The files Notion hosts that the write replaces: a link cannot put them back.
@@ -1578,7 +1594,7 @@ class WriteService:
                     f"{prop['name']} is given twice (as {seen[prop['id']]!r} and {key!r})",
                 )
             seen[prop["id"]] = key
-            one = plan(prop, value)
+            one = plan(prop, value, create=prop["name"] in option_fields)
             current = live.get(one.pid)
             if one.kind == "files":
                 lost = hosted_names(current)
@@ -1723,6 +1739,16 @@ class WriteService:
             self._conn, self._client, self._settings, source, schema, page, fetched_at, stored
         )
 
+    def _learn(self, source: Source, schema: dict, planned: list[Planned], page: dict) -> dict:
+        """The schema Trove holds, with the options the write made from `page` as
+        Notion answered with it, kept (`write.store_schema`); as it was when it
+        made none."""
+        learnt = _with_made(schema, planned, by_id(page.get("properties") or {}))
+        if learnt is None:
+            return schema
+        write.store_schema(self._conn, source, learnt, db.utc_now())
+        return learnt
+
 
 def _same_parent(a: dict, b: dict) -> bool:
     """Two Notion parents of one place: the same type and id, any spelling."""
@@ -1809,14 +1835,57 @@ def _planned_before(before: Mapping[str, Any], schema: dict) -> list[Planned]:
     return planned
 
 
-def _record(properties: Mapping[str, Any], icon: Any = _KEEP) -> dict[str, Any]:
+def _record(
+    properties: Mapping[str, Any], icon: Any = _KEEP,
+    options_created: Mapping[str, list[str]] | None = None,
+) -> dict[str, Any]:
     """The one form of `before_json` and `after_json` of an update: the raw
-    objects of the written properties by id, and the page's icon object when the
-    write set one (None: the page had none)."""
+    objects of the written properties by id, the page's icon object when the
+    write set one (None: the page had none), and in an after the options the
+    write made, by property name."""
     record: dict[str, Any] = {"properties": dict(properties)}
     if icon is not _KEEP:
         record["icon"] = icon
+    if options_created:
+        record["options_created"] = dict(options_created)
     return record
+
+
+def _to_make(planned: list[Planned]) -> dict[str, list[str]]:
+    """The options a write makes, by property name: those its schema lacks."""
+    return {p.name: list(p.created) for p in planned if p.created}
+
+
+def _made_key(made: Mapping[str, list[str]]) -> dict[str, Any]:
+    """`options_created` of an answer, when the write makes any."""
+    return {"options_created": dict(made)} if made else {}
+
+
+def _with_made(
+    schema: dict, planned: list[Planned], properties: Mapping[str, Any]
+) -> dict | None:
+    """The schema with the options a write made, as the page Notion answered with
+    holds them (`properties` by id): id, name and colour; None when it made none.
+    A name the page does not hold is left for the sync's next read of the schema."""
+    making = [p for p in planned if p.created]
+    if not making:
+        return None
+    schema = copy.deepcopy(schema)
+    for p in making:
+        entry = next((e for e in (schema.get("properties") or {}).values()
+                      if isinstance(e, dict) and e.get("id") == p.pid), None)
+        if entry is None:
+            continue
+        options = (entry.setdefault(p.kind, {}) or {}).setdefault("options", [])
+        held = {o.get("id") for o in options if isinstance(o, dict)}
+        wanted = {option_key(n) for n in p.created}
+        value = (properties.get(p.pid) or {}).get(p.kind)
+        for option in value if isinstance(value, list) else [value]:
+            if (isinstance(option, dict) and option.get("id") not in held
+                    and option_key(str(option.get("name", ""))) in wanted):
+                options.append({k: option[k] for k in ("id", "name", "color") if k in option})
+                held.add(option.get("id"))
+    return schema
 
 
 def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
@@ -1848,7 +1917,7 @@ def _read_record(text: str | None) -> tuple[dict[str, Any], Any] | None:
     if (
         not isinstance(record, dict)
         or not isinstance(record.get("properties"), dict)
-        or not set(record) <= {"properties", "icon"}
+        or not set(record) <= {"properties", "icon", "options_created"}
     ):
         return None
     return record["properties"], record.get("icon", _KEEP)

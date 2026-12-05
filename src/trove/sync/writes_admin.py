@@ -64,6 +64,7 @@ from trove.sync.write_journal import read as _read
 from trove.version import schema_hash
 from trove.write_values import (
     OPTION_KINDS,
+    OPTIONS_MAX,
     Refused,
     emoji_icon,
     hosted_names,
@@ -121,7 +122,6 @@ REVERSE: Mapping[str, str] = {
 _RELATION_KEYS = ("data_source_id", "type", "single_property", "dual_property")
 # Properties the API does not make.
 _NOT_MADE = ("button", "verification")
-OPTIONS_MAX = 100
 # The pages of each property in `lost_files` that an answer or a refusal names;
 # the rest are counted. The journal row keeps every one.
 LOST_PAGES_SHOWN = 20
