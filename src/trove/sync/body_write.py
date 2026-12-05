@@ -656,27 +656,35 @@ class _Writer:
             self.trashed += 1
 
     def _trash(self, block_id: str) -> None:
-        """DELETE a block: to the trash with its children. After an
-        answer lost, the block is read: in the trash, done; not, once more. A
-        refusal of that once more may be the first DELETE landing late, past the
-        read: the block is read again."""
+        """DELETE a block: to the trash with its children (`_twice`)."""
+        lost = self._twice(partial(self._client.delete_block, block_id),
+                           lambda lost: self._in_trash(block_id, lost))
+        if lost is not None:
+            raise Failed("notion_error", f"{lost}, twice; block {block_id} is not in the trash")
+
+    def _twice(self, send: Callable[[], object], landed: Callable[[str], bool]) -> str | None:
+        """A request that is the same sent again: after an answer lost, `landed`
+        reads whether it did; not, it is sent once more. A refusal of that once
+        more may be the first landing late, past the read: `landed` is read
+        again. None once it landed; the reason of the last answer lost when
+        neither did."""
         lost = ""
         for _attempt in (1, 2):
             self.sent = True
             try:
-                self._client.delete_block(block_id)
-                return
+                send()
+                return None
             except WriteUncertain as exc:
                 lost = exc.reason
             except NotionHTTPError as exc:
-                if not lost or not self._in_trash(block_id, lost):
+                if not lost or not landed(lost):
                     raise failure(exc) from None
-                return
+                return None
             except (RateLimited, Stopped) as exc:
                 raise failure(exc) from None
-            if self._in_trash(block_id, lost):
-                return
-        raise Failed("notion_error", f"{lost}, twice; block {block_id} is not in the trash")
+            if landed(lost):
+                return None
+        return lost
 
     def update(self, target: dict[str, Any], sent: dict[str, Any]) -> None:
         """PATCH a block with `sent`, its own content. Sent once: after an answer
@@ -702,19 +710,13 @@ class _Writer:
                           "and the block does not hold what was sent, yet")
 
     def restore(self, block_id: str) -> None:
-        """PATCH a block out of the trash. Sent once: after an answer lost, the
-        block is read: out of the trash, done; else Unknown."""
-        self.sent = True
-        try:
-            self._client.update_block(block_id, {"in_trash": False})
-            return
-        except WriteUncertain as exc:
-            lost = exc.reason
-        except (NotionHTTPError, RateLimited, Stopped) as exc:
-            raise failure(exc) from None
-        if self._in_trash(block_id, lost):
+        """PATCH a block out of the trash, the same PATCH sent again
+        (`_twice`); Unknown when both answers were lost."""
+        lost = self._twice(partial(self._client.update_block, block_id, {"in_trash": False}),
+                           lambda lost: not self._in_trash(block_id, lost))
+        if lost is not None:
             raise Unknown(f"the answer to taking block {block_id} out of the trash was lost "
-                          f"({lost}) and the block is still in the trash")
+                          f"({lost}), twice, and the block is still in the trash")
 
     def _in_trash(self, block_id: str, lost: str) -> bool:
         try:

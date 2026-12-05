@@ -137,6 +137,36 @@ def test_a_lost_answer_to_a_restore_that_landed_is_done(
     assert _read(daemon)["markdown"] == before
 
 
+def test_a_lost_answer_to_a_restore_that_did_not_land_is_sent_once_more(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _inner, blocks = _body(fake)
+    before = _read(daemon)["markdown"]
+    done = _delete(daemon, [blocks[2]["id"]])
+    fake.fail(rf"^/v1/blocks/{blocks[2]['id']}$", 502, 1, method="PATCH")
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert _restores(fake) == [blocks[2]["id"]] * 2
+    assert _read(daemon)["markdown"] == before
+    assert _row(daemon, "revert")["state"] == "done"
+
+
+def test_a_restore_whose_answer_is_lost_twice_is_unknown(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _inner, blocks = _body(fake)
+    done = _delete(daemon, [blocks[2]["id"]])
+    fake.fail(rf"^/v1/blocks/{blocks[2]['id']}$", 502, 2, method="PATCH")
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert _restores(fake) == [blocks[2]["id"]] * 2
+    assert _row(daemon, "revert")["state"] == "unknown"
+
+
 # -- refused, nothing sent ---------------------------------------------------------
 
 
@@ -238,9 +268,10 @@ def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
     ids = [blocks[0]["id"], blocks[2]["id"], blocks[4]["id"]]
     done = _delete(daemon, ids)
     assert done["ok"] is True, done
-    # The second restore fails: refused, or its answer lost with the block still trashed.
+    # The second restore fails: refused, or its answer lost twice with the block
+    # still trashed.
     if lost:
-        fake.fail(rf"^/v1/blocks/{ids[1]}$", 502, 1, method="PATCH")
+        fake.fail(rf"^/v1/blocks/{ids[1]}$", 502, 2, method="PATCH")
     else:
         fake.fail(rf"^/v1/blocks/{ids[1]}$", 400, 1, method="PATCH", code="validation_error")
 
@@ -259,7 +290,7 @@ def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
     assert undone["ok"] is True, undone
     assert undone["restored"] == 2, undone
     # Only what was left is sent: the block restored first is not sent again.
-    assert _restores(fake) == [ids[0], ids[1], ids[1], ids[2]]
+    assert _restores(fake) == [ids[0], *[ids[1]] * (3 if lost else 2), ids[2]]
     assert _read(daemon)["markdown"] == before
     rows = [r for r in daemon.writes() if r["op"] == "revert"]
     assert [r["reverts"] for r in rows] == [done["write_id"]] * 2
