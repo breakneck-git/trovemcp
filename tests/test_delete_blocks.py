@@ -167,6 +167,22 @@ def test_a_restore_whose_answer_is_lost_twice_is_unknown(
     assert _row(daemon, "revert")["state"] == "unknown"
 
 
+def test_a_delete_reverted_whole_says_to_delete_the_blocks_again_not_to_revert(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _inner, blocks = _body(fake)
+    done = _delete(daemon, [blocks[2]["id"]])
+    undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert undone["ok"] is True, undone
+
+    again = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert again["code"] == "invalid_value", again
+    assert again["error"].endswith(
+        f"already reverted by write {undone['write_id']}; to trash the blocks again, "
+        "delete_blocks them"), again
+
+
 # -- refused, nothing sent ---------------------------------------------------------
 
 

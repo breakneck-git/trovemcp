@@ -1411,10 +1411,12 @@ class WriteService:
                 f"write {write_id} is {row['state']}: it did not land, nothing to revert",
             )
         if row["reverted_by"] is not None:
+            # The revert of a delete_blocks has no revert of its own (below).
+            again = ("to trash the blocks again, delete_blocks them"
+                     if row["op"] == "delete_blocks" else "revert that one to do it again")
             raise Refused(
                 "invalid_value",
-                f"write {write_id} is already reverted by write {row['reverted_by']}; "
-                "revert that one to do it again",
+                f"write {write_id} is already reverted by write {row['reverted_by']}; {again}",
             )
         done = self._done_op(row)
         if done == "update_page_destructive":
