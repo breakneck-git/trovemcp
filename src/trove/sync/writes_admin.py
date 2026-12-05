@@ -727,11 +727,10 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
                 "update_schema_destructive",
             )
         kinds = _DESTRUCTIVE if destructive or takes_values else _SAFE
-        allowed = kinds.get(op)  # type: ignore[arg-type]
-        if allowed is None:
+        if not isinstance(op, str) or op not in kinds:
             known = ", ".join(_DESTRUCTIVE if destructive else _SAFE)
             raise Refused("invalid_value", f"no change {op!r}; this tool makes: {known}")
-        only(op, set(change) - {"op"}, allowed)
+        only(op, set(change) - {"op"}, kinds[op])
         if op in ("set_title", "set_icon"):
             if op in touched:
                 raise Refused("invalid_value", f"{op} is given twice")
@@ -761,7 +760,7 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
             _plan_remove_options(plan, name, prop, change.get("options"))
         elif op == "delete_property":
             plan.props()[prop["id"]] = None
-            plan.checks.append(lambda s, pid=prop["id"]: _by_id(s, pid) is None)
+            plan.checks.append(_gone(prop["id"]))
         else:  # change_type
             _plan_type(plan, name, prop, change)
     return plan
@@ -783,6 +782,28 @@ def _by_id(source: Mapping[str, Any], pid: str) -> dict | None:
         if prop.get("id") == pid:
             return prop
     return None
+
+
+# The checks of a plan on the schema as read after its PATCH, each bound to its
+# own values when made: a lambda made in a loop would see the loop's last.
+def _titled(title: str) -> Callable[[dict], bool]:
+    return lambda s: _plain(s.get("title")) == title
+
+
+def _with_icon(icon: Any) -> Callable[[dict], bool]:
+    return lambda s: s.get("icon") == icon
+
+
+def _gone(pid: str) -> Callable[[dict], bool]:
+    return lambda s: _by_id(s, pid) is None
+
+
+def _named(pid: str, name: Any) -> Callable[[dict], bool]:
+    return lambda s: (_by_id(s, pid) or {}).get("name") == name
+
+
+def _configured(pid: str, kind: str, config: Any) -> Callable[[dict], bool]:
+    return lambda s: ((_by_id(s, pid) or {}).get(kind) or {}) == config
 
 
 def _plan_add(plan: _Plan, change: dict, names: set[str]) -> None:
@@ -821,7 +842,7 @@ def _plan_rename(plan: _Plan, name: str, prop: dict, change: dict, names: set[st
     names.discard(name)
     names.add(new)
     plan.props()[prop["id"]] = {"name": new}
-    plan.checks.append(lambda s: (_by_id(s, prop["id"]) or {}).get("name") == new)
+    plan.checks.append(_named(prop["id"], new))
 
 
 def _plan_config(plan: _Plan, name: str, prop: dict, config: Any, *,
@@ -1041,13 +1062,13 @@ def _plan_page_level(plan: _Plan, op: str, change: dict, live: dict) -> None:
             raise Refused("invalid_value", "set_title takes the title as text")
         plan.body["title"] = rich_text("title", title)
         plan.before["title"] = live.get("title") or []
-        plan.checks.append(lambda s: _plain(s.get("title")) == title)
+        plan.checks.append(_titled(title))
     else:
         icon = change.get("icon")
         written = None if icon is None else emoji_icon(icon)
         plan.body["icon"] = written
         plan.before["icon"] = strip_file(live.get("icon"))
-        plan.checks.append(lambda s: s.get("icon") == written)
+        plan.checks.append(_with_icon(written))
     plan.changes.append({"op": op})
 
 
@@ -1065,10 +1086,10 @@ def _plan_back(changes: list[dict], before: dict, live: dict) -> _Plan:
             if key == "title":
                 plan.body["title"] = restore("title", "title", {"type": "title", "title": raw}).api
                 text = _plain(raw)
-                plan.checks.append(lambda s, t=text: _plain(s.get("title")) == t)
+                plan.checks.append(_titled(text))
             else:
                 plan.body["icon"] = raw
-                plan.checks.append(lambda s, i=raw: s.get("icon") == i)
+                plan.checks.append(_with_icon(raw))
             plan.changes.append({"op": op})
             continue
         pid = change["property"]
@@ -1080,16 +1101,14 @@ def _plan_back(changes: list[dict], before: dict, live: dict) -> _Plan:
         plan.changes.append({"op": op, "property": pid})
         if op == "rename_property":
             plan.props()[pid] = {"name": old["name"]}
-            plan.checks.append(lambda s, p=pid, n=old["name"]: (_by_id(s, p) or {}).get("name") == n)
+            plan.checks.append(_named(pid, old["name"]))
         elif op == "update_options":
             _plan_options_back(plan, pid, old, now, change.get("options") or [])
         else:  # set_config
             kind = old["type"]
             config = old.get(kind) or {}
             plan.props()[pid] = {kind: config}
-            plan.checks.append(
-                lambda s, p=pid, k=kind, c=config: ((_by_id(s, p) or {}).get(k) or {}) == c
-            )
+            plan.checks.append(_configured(pid, kind, config))
     return plan
 
 
