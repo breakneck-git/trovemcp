@@ -28,17 +28,35 @@ from test_write_daemon import (  # noqa: F401 - fixtures
 )
 
 from trove import write_access
-from trove.sync import body_read
+from trove.sync import body_read, body_write, writes
+
+
+class Clock:
+    """The clock a write measures its wait by: it moves only when a test moves
+    `now`, so what a call spends before its first request does not depend on
+    how fast the machine is. `reads` counts the looks at it."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.reads = 0
+
+    def monotonic(self) -> float:
+        self.reads += 1
+        return self.now
 
 
 def priced(monkeypatch: pytest.MonkeyPatch, seconds: float, *, get: float = 1.0,
-           patch: float = 1.0, delete: float = 1.0) -> None:
+           patch: float = 1.0, delete: float = 1.0) -> Clock:
     """One call of a write has `seconds` for its requests to Notion, each at
-    its price, and half a second more for what it spends before the first."""
+    its price; time passes for it only on the clock returned."""
     monkeypatch.setattr(write_access, "GET_COST_S", get)
     monkeypatch.setattr(write_access, "PATCH_COST_S", patch)
     monkeypatch.setattr(write_access, "DELETE_COST_S", delete)
-    monkeypatch.setattr(write_access, "CALL_SECONDS_MAX", seconds + 0.5)
+    monkeypatch.setattr(write_access, "CALL_SECONDS_MAX", seconds)
+    clock = Clock()
+    monkeypatch.setattr(writes, "time", clock)
+    monkeypatch.setattr(body_write, "time", clock)
+    return clock
 
 
 def _read(daemon: Daemon) -> dict:  # noqa: F811
@@ -744,7 +762,7 @@ def test_the_wait_for_the_write_under_way_comes_off_the_call(
     # for the write before: the client would stop waiting for the answer first.
     _put(fake, P1, [block("paragraph", "kept")])
     version = _read(daemon)["body_version"]
-    priced(monkeypatch, seconds, get=0.2, patch=0.2)
+    clock = priced(monkeypatch, seconds, get=0.2, patch=0.2)
     release = threading.Event()
     fake.hold(f"/v1/pages/{P2}$", release)
     answers: dict[str, dict] = {}
@@ -754,9 +772,15 @@ def test_the_wait_for_the_write_under_way_comes_off_the_call(
     def send() -> None:
         answers[P1] = _append(daemon, "x\n", expected_body_version=version)
 
+    looked = clock.reads
     second = threading.Thread(target=send)
     second.start()
-    time.sleep(0.6)
+    # The second call has noted when its client began to wait; then time passes.
+    deadline = time.monotonic() + 10
+    while clock.reads == looked:
+        assert time.monotonic() < deadline, "the second write never began"
+        time.sleep(0.01)
+    clock.now += 0.6
     release.set()
     first.join(30)
     second.join(30)
