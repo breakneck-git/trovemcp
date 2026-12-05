@@ -1099,7 +1099,8 @@ def build_server(tools: Tools) -> MCPServer:
             "Formulas, rollups and other computed properties are refused. "
             "'expected_version' is the version query gave for the page; if the "
             "page changed since, nothing is written (version_conflict). 'icon' is "
-            "one emoji. A page outside databases has one property, its title. "
+            "one emoji (over an icon Notion hosts, which no link puts back, it is "
+            "update_page_destructive). A page outside databases has one property, its title. "
             "'dry_run' checks everything and returns the request it "
             "would send, writing nothing. 'allow_flatten' lets a write replace "
             "formatted text with plain text. The answer carries the page as "
@@ -1125,8 +1126,9 @@ def build_server(tools: Tools) -> MCPServer:
         name="update_page_destructive",
         description=(
             "The write of update_page, in the same arguments, for one that replaces "
-            "files Notion hosts: a files write replaces the whole list, and Notion "
-            "takes such a file back only by a file upload, so they are lost. A "
+            "files Notion hosts — in a files property, whose write replaces the whole "
+            "list, or the page's icon: Notion takes such a file back only by a file "
+            "upload, so they are lost. A "
             "person confirms each call. There is no revert. A write that loses no "
             "such file is refused here (invalid_value): it is update_page."
         ),

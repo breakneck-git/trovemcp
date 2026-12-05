@@ -38,8 +38,9 @@ answers; `apply_template_destructive` erases the body first, read at the
 Notion cannot bring an erased body back, nor take a template's content out.
 
 A files write replaces the whole list, and a file Notion hosts is written back
-only by a file upload: `update_page` refuses a write that would lose one, and
-`update_page_destructive`, which a person confirms, makes it and has no revert.
+only by a file upload: `update_page` refuses a write that would lose one — in a
+files property or as the page's icon — and `update_page_destructive`, which a
+person confirms, makes it and has no revert.
 
 `move_page` (level `admin`, on the place the page leaves and on the one it
 goes to) POSTs the page's move under a page or into a collection; the parent
@@ -491,7 +492,8 @@ class WriteService:
         journal.open("pending")
         return self._carry_out(
             journal, page_id, source, stored, expected,
-            lambda schema, live: self._plan(properties, schema, live, request),
+            lambda schema, live, icon_now: self._plan(
+                properties, schema, live, request, icon_now),
             icon=_KEEP if icon_object is None else icon_object,
             dry_run=bool(request.get("dry_run")),
         )
@@ -1391,7 +1393,8 @@ class WriteService:
             )
         return self._carry_out(
             journal, page_id, source, stored, row["version_after"],
-            lambda schema, live: _planned_before(before, schema), icon=icon, dry_run=dry_run,
+            lambda schema, live, icon_now: _planned_before(before, schema), icon=icon,
+            dry_run=dry_run,
         )
 
     def _done_op(self, row: sqlite3.Row) -> str:
@@ -1416,13 +1419,14 @@ class WriteService:
         source: Source,
         stored: sqlite3.Row,
         expected: str,
-        planner: Callable[[dict, dict], list[Planned]],
+        planner: Callable[[dict, dict, Any], list[Planned]],
         *,
         icon: Any,
         dry_run: bool,
     ) -> dict:
         """GET, the version, the planned values, PATCH and the write-through of a
-        change of properties; `planner(schema, live)` makes the values. `icon` is
+        change of properties; `planner(schema, live, icon_now)` makes the values
+        from the page's properties and icon as read now. `icon` is
         the page's icon object to write (None clears it), or `_KEEP`."""
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
@@ -1433,7 +1437,7 @@ class WriteService:
         if version != expected:
             raise Refused("version_conflict", _conflict(_changed(live, stored_props, names)))
 
-        planned = planner(schema, live)
+        planned = planner(schema, live, page.get("icon"))
         whole = self._check_cut(page, planned, stored_props, stored["incomplete_json"])
         body: dict[str, Any] = {}
         if planned:
@@ -1519,8 +1523,10 @@ class WriteService:
 
     def _plan(
         self, properties: Mapping[str, Any], schema: dict, live: dict,
-        request: Mapping[str, Any],
+        request: Mapping[str, Any], icon_now: Any = None,
     ) -> list[Planned]:
+        """The values of a write; `icon_now` is the page's icon as read now, which
+        an icon in `request` replaces."""
         planned: list[Planned] = []
         seen: dict[str, str] = {}
         # The files Notion hosts that the write replaces: a link cannot put them back.
@@ -1551,6 +1557,8 @@ class WriteService:
                     "wipe; pass allow_flatten: true to write it as plain text",
                 )
             planned.append(one)
+        if request.get("icon") is not None and hosted(icon_now):
+            replaced.append("the icon")
         destructive = request.get("op") == "update_page_destructive"
         if replaced and not destructive:
             raise Refused(
@@ -1788,8 +1796,10 @@ def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
 def _lost(row: sqlite3.Row) -> str:
     """The files Notion hosts that a row's write replaced, from its before."""
     held = _read_record(row["before_json"])
-    names = [n for raw in (held[0] if held else {}).values() for n in hosted_names(raw)]
-    return ", ".join(repr(n) for n in names)
+    names = [repr(n) for raw in (held[0] if held else {}).values() for n in hosted_names(raw)]
+    if held and hosted(held[1]):
+        names.append("the icon")
+    return ", ".join(names)
 
 
 def _read_record(text: str | None) -> tuple[dict[str, Any], Any] | None:

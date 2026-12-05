@@ -479,8 +479,8 @@ def test_an_icon_notion_hosts_is_kept_without_its_link(
     daemon: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
 ) -> None:
     fake.page(P1)["icon"] = HOSTED_IMAGE
-    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
-                         icon="🌱", dry_run=dry_run)
+    answer = daemon.call(op="update_page_destructive", profile="editor", page_id=P1,
+                         expected_version=daemon.version(P1), icon="🌱", dry_run=dry_run)
 
     assert answer["ok"] is True, answer
     kept = json.loads(json.loads(journal(daemon, answer["write_id"]))[0])
@@ -488,13 +488,85 @@ def test_an_icon_notion_hosts_is_kept_without_its_link(
     assert SIGNED not in json.dumps(answer) + journal(daemon, answer["write_id"])
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_update_page_does_not_replace_an_icon_notion_hosts(
+    daemon: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
+) -> None:
+    """No link puts an icon Notion hosts back: update_page refuses to replace it
+    and names update_page_destructive."""
+    fake.page(P1)["icon"] = HOSTED_IMAGE
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         icon="🌱", dry_run=dry_run)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "icon" in answer["error"] and "update_page_destructive" in answer["error"]
+    assert fake.patches() == []
+    assert fake.page(P1)["icon"] == HOSTED_IMAGE
+
+
+def test_update_page_names_the_icon_with_the_files_it_would_lose(
+    hosted: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.page(P1)["icon"] = HOSTED_IMAGE
+    answer = hosted.call(profile="editor", page_id=P1, expected_version=hosted.version(P1),
+                         properties={"Files": [BRIEF]}, icon="🌱")
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "kept.txt" in answer["error"] and "icon" in answer["error"], answer
+    assert fake.patches() == []
+
+
+@pytest.mark.parametrize("icon", [
+    {"type": "emoji", "emoji": "🌵"},
+    {"type": "external", "external": {"url": "https://example.test/icon.png"}},
+    None,
+])
+def test_update_page_replaces_an_icon_that_no_file_of_notion_holds(
+    daemon: Daemon, fake: FakeNotion, icon: dict | None  # noqa: F811
+) -> None:
+    fake.page(P1)["icon"] = icon
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         icon="🌱")
+
+    assert answer["ok"] is True, answer
+    assert fake.patches() == [(f"/v1/pages/{P1}", {"icon": {"type": "emoji", "emoji": "🌱"}})]
+
+
+@pytest.mark.parametrize("icon", [
+    {"type": "emoji", "emoji": "🌵"},
+    {"type": "external", "external": {"url": "https://example.test/icon.png"}},
+])
+def test_update_page_destructive_over_an_icon_that_is_no_hosted_file_is_refused(
+    daemon: Daemon, fake: FakeNotion, icon: dict  # noqa: F811
+) -> None:
+    fake.page(P1)["icon"] = icon
+    answer = daemon.call(op="update_page_destructive", profile="editor", page_id=P1,
+                         expected_version=daemon.version(P1), icon="🌱")
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "loses nothing" in answer["error"], answer
+    assert fake.patches() == []
+
+
+def test_update_page_keeps_an_icon_notion_hosts_when_it_writes_no_icon(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.page(P1)["icon"] = HOSTED_IMAGE
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Files": [BRIEF]})
+
+    assert answer["ok"] is True, answer
+    assert "icon" not in fake.patches()[0][1]
+
+
 def test_revert_of_a_write_that_replaced_an_icon_notion_hosts_is_refused(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
     fake.page(P1)["icon"] = HOSTED_IMAGE
-    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
-                       icon="🌱")
+    done = daemon.call(op="update_page_destructive", profile="editor", page_id=P1,
+                       expected_version=daemon.version(P1), icon="🌱")
     assert done["ok"] is True, done
+    assert fake.patches() == [(f"/v1/pages/{P1}", {"icon": {"type": "emoji", "emoji": "🌱"}})]
 
     back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
@@ -597,8 +669,8 @@ def test_revert_over_an_icon_of_any_type_but_a_link_is_refused(
     daemon: Daemon, fake: FakeNotion, icon: dict  # noqa: F811
 ) -> None:
     fake.page(P1)["icon"] = icon
-    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
-                       icon="🌱")
+    done = daemon.call(op="update_page_destructive", profile="editor", page_id=P1,
+                       expected_version=daemon.version(P1), icon="🌱")
     assert done["ok"] is True, done
     assert SIGNED not in json.dumps(done) + journal(daemon, done["write_id"])
 
