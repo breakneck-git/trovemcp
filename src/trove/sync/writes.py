@@ -189,6 +189,9 @@ OPS = (*KEYS, *READS)
 # The level of a profile each operation needs: the profile file's table, which
 # the MCP server offers its tools by. Every operation but `revert` has one.
 LEVEL: Mapping[str, str] = OP_LEVEL
+# Notion fills a template into the page after it answers: the sync's copy of the
+# body is read again no sooner than this, or it may keep the body still empty.
+TEMPLATE_FILL_S = 60
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
 _KEEP = object()
 # What undoes each operation.
@@ -544,11 +547,11 @@ class WriteService:
             self._client.patch_page(page_id, api)
         except WriteUncertain as exc:
             # Never sent again: a second template is a second copy of its content.
-            body_write.queue_refresh(self._conn, page_id)
+            body_write.queue_refresh(self._conn, page_id, after_s=TEMPLATE_FILL_S)
             raise _Unknown(f"the answer to the template was lost ({exc.reason})") from None
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
             raise _failure(exc) from None
-        body_write.queue_refresh(self._conn, page_id)
+        body_write.queue_refresh(self._conn, page_id, after_s=TEMPLATE_FILL_S)
         done = {**template, "erase_content": erase}
         journal.end("done", after_json=_dumps({"template": done}))
         return {"ok": True, "write_id": journal.id, "page_id": page_id,

@@ -36,6 +36,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -264,11 +265,14 @@ def _carried_out(
             "body_version": None if version == "unknown" else version}
 
 
-def queue_refresh(conn: sqlite3.Connection, page_id: str) -> None:
+def queue_refresh(conn: sqlite3.Connection, page_id: str, *, after_s: float = 0) -> None:
     """The body was written, or may have been in part: the sync's copy of it is
-    read anew before any other (`body_queue.refresh`)."""
+    read anew before any other (`body_queue.refresh`), once `after_s` seconds
+    have passed."""
+    now = datetime.now(UTC)
+    not_before = db.stamp(now + timedelta(seconds=after_s)) if after_s else None
     with db.transaction(conn):
-        body_queue.refresh(conn, page_id, db.utc_now())
+        body_queue.refresh(conn, page_id, db.stamp(now), not_before)
 
 
 def _asked(request: dict, *, replace: bool) -> tuple[list[dict[str, Any]], Any, str]:

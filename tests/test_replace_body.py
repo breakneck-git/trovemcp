@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fake_notion import FakeNotion
@@ -668,3 +668,26 @@ def test_a_write_that_breaks_on_a_bug_ends_failed_and_holds_no_body_back(
         body_queue.refresh(daemon.conn, P1, db.utc_now())
     worker.drain(60, threading.Event())
     assert _copy(daemon) == OLD
+
+
+def test_a_template_applied_has_the_body_read_only_once_notion_had_time_to_fill_it(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _old(fake)
+    _kept(daemon)
+    ahead = [0.0]
+    settings = replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=6000))
+    worker = bodies.Worker(daemon.conn, daemon.client, settings,
+                           lambda: datetime.now(UTC) + timedelta(seconds=ahead[0]))
+    worker.start()
+
+    answer = daemon.call(op="apply_template", profile="editor", page_id=P1, template="default")
+    assert answer["ok"] is True, answer
+    worker.drain(30, threading.Event())
+
+    assert _copy(daemon) == "old"  # Notion fills the template after it answers
+    assert _queued(daemon)[P1]["reason"] == "refresh"
+    ahead[0] = 61
+    worker.drain(30, threading.Event())
+    assert _copy(daemon) == OLD
+    assert P1 not in _queued(daemon)
