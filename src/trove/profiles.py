@@ -61,7 +61,8 @@ INCLUDED_BY: Mapping[str, tuple[str, ...]] = MappingProxyType({
 OP_LEVEL: Mapping[str, str] = MappingProxyType({
     "add_comment": "comment",
     "update_page": "write", "update_page_destructive": "write", "create_page": "write", "append_body": "write",
-    "replace_body": "write", "update_block": "write", "apply_template": "write", "apply_template_destructive": "write",
+    "replace_body": "write", "update_block": "write", "delete_blocks": "write",
+"apply_template": "write", "apply_template_destructive": "write",
     "trash_page": "delete", "restore_page": "delete",
     **{op: "admin" for op in (
         "update_schema", "update_schema_destructive", "update_database", "create_database",

@@ -65,6 +65,7 @@ from trove.write_access import (
     WRITE_TOOLS,
     Access,
     root_paths,
+    trashes_max,
 )
 from trove.write_values import Refused
 
@@ -407,6 +408,10 @@ class Tools:
     def update_block(self, **arguments: Any) -> dict[str, Any]:
         """One block of a page's body made the markdown, by the daemon."""
         return self.access.send("update_block", arguments)
+
+    def delete_blocks(self, **arguments: Any) -> dict[str, Any]:
+        """Blocks of a page's body to Notion's trash, by the daemon."""
+        return self.access.send("delete_blocks", arguments)
 
     def apply_template(self, op: str, **arguments: Any) -> dict[str, Any]:
         """A template applied to a page, by the daemon; `op` says whether it erases."""
@@ -1403,6 +1408,37 @@ def build_server(tools: Tools) -> MCPServer:
         return _json(tools.update_block(
             page_id=page_id, block_id=block_id, markdown=markdown,
             expected_body_version=expected_body_version, dry_run=dry_run,
+        ))
+
+    @tool(
+        name="delete_blocks",
+        description=(
+            "Send blocks of the body of one page to Notion's trash through the sync "
+            "daemon, as the profile allows (level write), each with its children — "
+            "restorable there, not deleted. 'block_ids' are the ids read_body "
+            "with_ids names, at any depth, none twice and none inside another named "
+            f"(at most {trashes_max()}). 'expected_body_version' is the body_version "
+            "read_body gave: a body changed since is not touched (version_conflict). "
+            "One call is one write of the journal, one request to Notion a block; a "
+            "call whose requests together (reading the body, a request to trash each "
+            "block, reading it back) take longer than the "
+            f"{CALL_SECONDS_MAX:.0f} s of one call, {_PRICES}, is refused with "
+            "body_too_large before anything is sent. If a request fails in the "
+            "middle, the refusal and the journal name the blocks trashed and those "
+            "left, and a call again with the same expected_body_version is a "
+            "version_conflict. The answer carries 'trashed' and the new "
+            "'body_version'. 'dry_run' checks everything and sends nothing. revert "
+            "takes the blocks out of the trash, back where they were, if the body "
+            "has not changed since. A refusal starts with its code."
+        ),
+        annotations=WRITES,
+    )
+    def delete_blocks(
+        page_id: str, block_ids: list[str], expected_body_version: str, dry_run: bool = False,
+    ) -> str:
+        return _json(tools.delete_blocks(
+            page_id=page_id, block_ids=block_ids, expected_body_version=expected_body_version,
+            dry_run=dry_run,
         ))
 
     _template_applied = (

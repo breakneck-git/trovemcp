@@ -135,8 +135,8 @@ class FakeNotion:
         # Blocks that are not pages, by id: only their parent is kept.
         self._blocks: dict[str, dict] = {}
         self._trashed_blocks: dict[str, dict] = {}
-        # Where each trashed block stood: its parent and its index there.
-        self._trashed_from: dict[str, tuple[str, int]] = {}
+        # Where each trashed block stood: its parent and the blocks before it there.
+        self._trashed_from: dict[str, tuple[str, list[str]]] = {}
         # Comments, oldest first: each one's `parent` a page or a block.
         self._comments: list[dict] = []
         self._children: dict[str, list[dict]] = {}
@@ -1011,7 +1011,8 @@ class FakeNotion:
                 if block["id"] == block_id:
                     del blocks[n]
                     self._trashed_blocks[block_id] = {**block, "in_trash": True}
-                    self._trashed_from[block_id] = (parent_id, n)
+                    self._trashed_from[block_id] = (parent_id,
+                                                    [b["id"] for b in blocks[:n]])
                     return self._trashed_blocks[block_id]
         raise _Rejected(404, "object_not_found", "no such block")
 
@@ -1035,9 +1036,12 @@ class FakeNotion:
                     raise _Rejected(404, "object_not_found", "no such block")
                 return block
             block = {**self._trashed_blocks.pop(block_id), "in_trash": False}
-            parent_id, at = self._trashed_from.pop(block_id)
+            parent_id, before = self._trashed_from.pop(block_id)
             siblings = self._children.setdefault(parent_id, [])
-            siblings.insert(min(at, len(siblings)), block)
+            ids = [b["id"] for b in siblings]
+            # After the last of the blocks that stood before it still there.
+            at = max((ids.index(b) + 1 for b in before if b in ids), default=0)
+            siblings.insert(at, block)
             return block
         block = self._block_in_body(block_id)
         if block is None or block_id in self._trashed_blocks:

@@ -91,7 +91,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from trove import body as body_blocks
-from trove import db, sources
+from trove import db, sources, write_access
 from trove.errors import ConfigInvalid, UnknownType
 from trove.flatten import (
     READ_ONLY_TYPES,
@@ -175,6 +175,7 @@ KEYS: Mapping[str, frozenset[str]] = {
     "update_block": frozenset(
         _COMMON_KEYS | {"page_id", "block_id", "markdown", "expected_body_version"}
     ),
+    "delete_blocks": frozenset(_COMMON_KEYS | {"page_id", "block_ids", "expected_body_version"}),
     "add_comment": frozenset(_COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor"}),
     "apply_template": frozenset(_COMMON_KEYS | {"page_id", "template"}),
     "apply_template_destructive": frozenset(
@@ -207,6 +208,9 @@ REVERSE: Mapping[str, str] = {
     "append_body": "replace_body", "replace_body": "replace_body",
     # A block goes back by its markdown before.
     "update_block": "update_block",
+    # Blocks trashed come out of the trash, an operation of the same level
+    # (`body_write.undelete`); a revert of that is refused.
+    "delete_blocks": "delete_blocks",
     # Back to the parent it left.
     "move_page": "move_page",
     **writes_admin.REVERSE,
@@ -297,6 +301,20 @@ def _block_id(value: Any) -> str:
         raise Refused("invalid_value", "block_id must be the id of a block, as read_body "
                       "with_ids names it")
     return _hyphenated(value)
+
+
+def _block_ids(value: Any) -> list[str]:
+    """The blocks a delete_blocks names, as the API spells them: at most as
+    many as one call can trash, none twice."""
+    most = write_access.trashes_max()
+    if not isinstance(value, list) or not 1 <= len(value) <= most:
+        raise Refused("invalid_value", f"block_ids must be a list of 1 to {most} ids of "
+                      "blocks, as read_body with_ids names them")
+    ids = [_block_id(v) for v in value]
+    for n, block_id in enumerate(ids):
+        if block_id in ids[:n]:
+            raise Refused("invalid_value", f"block {block_id} is named twice")
+    return ids
 
 
 def _hyphenated(page_id: str) -> str:
@@ -444,7 +462,8 @@ class WriteService:
             source, stored = self._stored(
                 page_id, gone_too=op not in ("update_page", "update_page_destructive",
                                              "append_body", "replace_body",
-                                             "update_block", "add_comment", "apply_template",
+                                             "update_block", "delete_blocks",
+                                             "add_comment", "apply_template",
                                              "apply_template_destructive"))
             journal.note(collection=source.name)
             self._allow_held(profile, LEVEL[op], source, page_id)
@@ -460,6 +479,10 @@ class WriteService:
                 return body_write.update_block(self._conn, self._client, journal, page_id,
                                                _block_id(request.get("block_id")), request,
                                                arrived=arrived)
+            if op == "delete_blocks":
+                return body_write.delete_blocks(self._conn, self._client, journal, page_id,
+                                                _block_ids(request.get("block_ids")), request,
+                                                arrived=arrived)
             if op == "add_comment":
                 return comments.add_comment(self._conn, self._client, journal, page_id,
                                             request)
@@ -1343,6 +1366,16 @@ class WriteService:
                 "page first and write what it should hold",
             )
         partly = _body_partly_written(row, self._done_op(row))
+        if partly and row["version_after"] in (None, "unknown") \
+                and self._done_op(row) == "delete_blocks":
+            progress = json.loads(row["after_json"] or "{}")
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} sent blocks to the trash and failed part way, and the "
+                "body it left could not be read: read_body, and take out of Notion's trash "
+                f"by hand those it trashed ({', '.join(progress.get('trashed_ids') or [])}); "
+                f"it left {', '.join(progress.get('left') or [])}",
+            )
         if partly and row["version_after"] in (None, "unknown"):
             raise Refused(
                 "invalid_value",
@@ -1430,6 +1463,15 @@ class WriteService:
             left, version = self._append_left(write_id, made, row["version_after"])
             return body_write.unappend(self._conn, self._client, journal, page_id, left,
                                        version, dry_run=dry_run, arrived=arrived)
+        if done == "delete_blocks":
+            if row["op"] == "revert":
+                raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
+                              "that a delete_blocks trashed; to trash them again, "
+                              "delete_blocks them")
+            # The blocks it trashed, at the version it left: a failure part way too.
+            return body_write.undelete(self._conn, self._client, journal, page_id,
+                                       progress.get("trashed_ids") or [], row["version_after"],
+                                       dry_run=dry_run, arrived=arrived)
         if reverse == "update_block":
             # The block's markdown before, at the version the update left.
             return body_write.update_block(
@@ -1970,12 +2012,13 @@ def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
     out), that failed after some of it landed: blocks written or old
     ones trashed by its `after_json`, or the daemon failed after a request was
     sent."""
-    if op not in ("append_body", "replace_body") or row["state"] != "failed":
+    if op not in ("append_body", "replace_body", "delete_blocks") or row["state"] != "failed":
         return False
     if (row["reason"] or "").startswith(_LANDED_THEN_FAILED):
         return True
     progress = json.loads(row["after_json"]) if row["after_json"] else {}
-    return bool(progress.get("written") or progress.get("trashed"))
+    return bool(progress.get("written") or progress.get("trashed")
+                or progress.get("trashed_ids"))
 
 
 def _lost(row: sqlite3.Row) -> str:

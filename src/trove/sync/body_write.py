@@ -148,6 +148,105 @@ def _update_open(
             "body_version": None if version == "unknown" else version}
 
 
+def delete_blocks(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    block_ids: list[str], request: dict, *, arrived: float,
+) -> dict:
+    """Blocks of the body, at any depth, to Notion's trash by
+    `DELETE /v1/blocks/{id}`, their children with them, in order. `block_ids`
+    are ids as the API spells them, none twice."""
+    expected = _expected(request)
+    journal.open("pending")
+    writer = _Writer(client, 0)
+    writer.mode = "delete"
+    return _guarded(journal, writer, partial(
+        _delete_open, conn, client, journal, page_id, block_ids, expected, writer,
+        dry_run=bool(request.get("dry_run")), arrived=arrived))
+
+
+def _delete_open(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    block_ids: list[str], expected: str, writer: _Writer, *, dry_run: bool, arrived: float,
+) -> dict:
+    waited = time.monotonic() - arrived
+    live = read_before(conn, client, journal, page_id, expected)
+    targets = []
+    for block_id in block_ids:
+        found = _found(live, block_id, None)
+        if found is None:
+            raise Refused("invalid_value", f"block {block_id} is not a block of the body of "
+                          f"page {page_id}: read_body with_ids names them")
+        targets.append(found[0])
+    for outer in targets:
+        for inner in targets:
+            if inner is not outer and _found(outer.get("children") or [], inner["id"], None):
+                raise Refused("invalid_value", f"block {inner['id']} is inside block "
+                              f"{outer['id']}, which goes to the trash with its children: "
+                              "name only the outer one")
+    writer.old = [t["id"] for t in targets]
+    _within_one_call(live, _pruned(live, set(map(bare, writer.old))), 0, len(writer.old),
+                     "delete_blocks", waited)
+    if dry_run:
+        write_id = journal.end("dry_run")
+        return {"ok": True, "dry_run": True, "write_id": write_id, "trash": len(writer.old)}
+    try:
+        writer.trash_old()
+    except (Failed, Unknown) as exc:
+        said = f"; {writer.said(isinstance(exc, Unknown))}"
+        return _ended(conn, client, journal, page_id, exc, writer.progress(),
+                      f"{said}: revert write {journal.id} to take them out of the trash"
+                      if writer.sent or isinstance(exc, Unknown) else "")
+    version = _finished(conn, client, journal, page_id, writer.progress())
+    return {"ok": True, "write_id": journal.id, "trashed": writer.trashed,
+            "body_version": None if version == "unknown" else version}
+
+
+def undelete(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    trashed: list[str], expected: str, *, dry_run: bool, arrived: float,
+) -> dict:
+    """The revert of a delete_blocks: the blocks it trashed out of the trash
+    (`PATCH /v1/blocks/{id} {"in_trash": false}`), the body read first at
+    `expected`, the version the delete left."""
+    journal.open("pending")
+    writer = _Writer(client, 0)
+    writer.mode = "restore"
+    return _guarded(journal, writer, partial(
+        _undelete_open, conn, client, journal, page_id, trashed, expected, writer,
+        dry_run=dry_run, arrived=arrived))
+
+
+def _undelete_open(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    trashed: list[str], expected: str, writer: _Writer, *, dry_run: bool, arrived: float,
+) -> dict:
+    waited = time.monotonic() - arrived
+    live = read_before(conn, client, journal, page_id, expected)
+    # The body after holds the blocks back, their children unknown here: priced
+    # as the body before, a PATCH for each.
+    _within_one_call(live, live, len(trashed), 0, "revert", waited)
+    writer.old = list(trashed)
+    if dry_run:
+        write_id = journal.end("dry_run")
+        return {"ok": True, "dry_run": True, "write_id": write_id, "restore": len(trashed)}
+    try:
+        for block_id in writer.old:
+            writer.restore(block_id)
+            writer.trashed += 1
+    except (Failed, Unknown) as exc:
+        return _ended(conn, client, journal, page_id, exc, writer.progress(),
+                      f"; {writer.said(isinstance(exc, Unknown))}")
+    version = _finished(conn, client, journal, page_id, writer.progress())
+    return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
+            "body_version": None if version == "unknown" else version}
+
+
+def _pruned(blocks: list[dict[str, Any]], gone: set[str]) -> list[dict[str, Any]]:
+    """The tree without the blocks of `gone` (bare ids), at any depth."""
+    return [{**b, "children": _pruned(b.get("children") or [], gone)}
+            for b in blocks if bare(b["id"]) not in gone]
+
+
 def _found(blocks: list[dict[str, Any]], block_id: str,
            parent: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
     """The block of `block_id` in the tree, at any depth, and the block it is
@@ -267,8 +366,7 @@ def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: 
     (`_within_one_call`). A block with children takes the reads of them away
     too, so fewer may cost more: each count is priced, from the most DELETEs
     alone could fit. Refused when not one fits."""
-    most = int(write_access.CALL_SECONDS_MAX // write_access.DELETE_COST_S)
-    for count in range(min(len(blocks), most), 0, -1):
+    for count in range(min(len(blocks), write_access.trashes_max()), 0, -1):
         if _fits_one_call(live, _without(live, blocks[:count]), 0, count, waited):
             return count
     if blocks:
@@ -515,10 +613,17 @@ class _Writer:
         self.written = 0
         self.trashed = 0
         self.sent = False
+        # delete_blocks ("delete") and its revert ("restore"): `old` are the
+        # blocks to trash or to take out of the trash, `trashed` how many are.
+        self.mode: str | None = None
 
     def progress(self) -> dict[str, Any]:
         """`after_json`: blocks written of the markdown's, and for a replace
-        the old blocks trashed of how many."""
+        the old blocks trashed of how many; for delete_blocks the blocks
+        trashed and those left, for its revert the blocks restored and left."""
+        if self.mode is not None:
+            done = "trashed_ids" if self.mode == "delete" else "restored_ids"
+            return {done: self.old[:self.trashed], "left": self.old[self.trashed:]}
         out: dict[str, Any] = {"written": self.written, "of": self.of}
         if self.made is not None:
             out["made"] = self.made
@@ -533,6 +638,11 @@ class _Writer:
 
     def said(self, lost: bool) -> str:
         least = "at least " if lost else ""  # a lost answer may have landed too
+        if self.mode is not None:
+            done = "trashed" if self.mode == "delete" else "taken out of the trash"
+            left = self.old[self.trashed:]
+            return (f"{least}{self.trashed} of the {len(self.old)} blocks were {done}, "
+                    f"{len(left)} left ({', '.join(left)})")
         if self.rest is not None:  # a revert of an append trashes and writes nothing
             left = self.left()
             return (f"{least}{self.trashed} of the {len(self.old)} blocks were trashed, "
@@ -592,6 +702,21 @@ class _Writer:
         if body.content(now) != body.content(asked):
             raise Unknown(f"the answer to the update of block {block_id} was lost ({lost}) "
                           "and the block does not hold what was sent, yet")
+
+    def restore(self, block_id: str) -> None:
+        """PATCH a block out of the trash. Sent once: after an answer lost, the
+        block is read: out of the trash, done; else Unknown."""
+        self.sent = True
+        try:
+            self._client.update_block(block_id, {"in_trash": False})
+            return
+        except WriteUncertain as exc:
+            lost = exc.reason
+        except (NotionHTTPError, RateLimited, Stopped) as exc:
+            raise failure(exc) from None
+        if self._in_trash(block_id, lost):
+            raise Unknown(f"the answer to taking block {block_id} out of the trash was lost "
+                          f"({lost}) and the block is still in the trash")
 
     def _in_trash(self, block_id: str, lost: str) -> bool:
         try:

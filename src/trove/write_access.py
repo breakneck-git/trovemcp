@@ -87,6 +87,11 @@ def call_seconds(gets: int, patches: int = 0, deletes: int = 0) -> float:
     return gets * GET_COST_S + patches * PATCH_COST_S + deletes * DELETE_COST_S
 
 
+def trashes_max() -> int:
+    """The most blocks one call could send to the trash, its DELETEs alone."""
+    return int(CALL_SECONDS_MAX // DELETE_COST_S)
+
+
 def over_budget(seconds: float, waited: float) -> Literal["body_too_large", "busy"] | None:
     """None when requests of `seconds` fit in one call that spent `waited`
     seconds before its first (its turn behind another write, the checks before

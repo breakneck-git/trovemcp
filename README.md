@@ -267,6 +267,7 @@ tools; the rest appear only when you allow them.
 | `create_page` | creates a page in a collection, with properties and a body | profile: `write` |
 | `append_body`, `replace_body` | adds to or replaces a page's body from markdown | profile: `write` |
 | `update_block` | makes one block of a page's body, as `read_body` with `with_ids` names it, the given markdown | profile: `write` |
+| `delete_blocks` | sends blocks of a page's body, named as `update_block` names one, to Notion's trash with their children | profile: `write` |
 | `add_comment` | comments on a page or answers a thread | profile: `comment` (or `write`, `admin`) |
 | `trash_page`, `restore_page` | moves a page to Notion's trash and back | profile: `delete` |
 | `revert` | undoes one write from the journal | profile: `write`, `delete` or `admin` |
