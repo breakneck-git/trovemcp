@@ -163,6 +163,14 @@ class Journal:
                                  (self.id,)).fetchone()
         return row is not None and row[0] == "pending"
 
+    def keyed(self) -> bool:
+        """Whether the open row holds an idempotency key (a create_page's)."""
+        if self.id is None:
+            return False
+        row = self._conn.execute("SELECT idempotency_key FROM writes WHERE id = ?",
+                                 (self.id,)).fetchone()
+        return row is not None and row[0] is not None
+
     def update(self, **fields: Any) -> None:
         """Write fields into the open row, its state left as it is."""
         with write.transaction(self._conn):

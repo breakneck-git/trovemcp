@@ -1277,3 +1277,56 @@ def test_the_same_key_with_the_same_template_returns_the_same_page(
     assert again["ok"] is True and again["created"] is False, again
     assert again["id"] == first["id"] and again["version"] == first["version"]
     assert len(fake.posts()) == 1
+
+
+# -- a create the daemon broke in ------------------------------------------------
+# A bug of the daemon in a create with a key leaves its row as a lost answer
+# does: a retry with the key, another request too, looks for the page before
+# it makes one, instead of a mismatch that a client may take for "made".
+
+
+def _broken_create(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *, lands: bool) -> None:
+    real = daemon.client.create_page
+
+    def broken(body: dict) -> dict:
+        if lands:
+            real(body)
+        raise RuntimeError("a bug of the daemon")
+
+    monkeypatch.setattr(daemon.client, "create_page", broken)
+    with pytest.raises(RuntimeError):
+        daemon.service.handle({"op": "create_page", "profile": "editor", "caller": "t",
+                               "parent": MAIN_PARENT, "properties": {"Name": "Draft one"},
+                               "idempotency_key": "k-bug"})
+    monkeypatch.setattr(daemon.client, "create_page", real)
+
+
+def test_a_key_a_broken_create_left_without_a_page_moves_to_another_request(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _broken_create(daemon, monkeypatch, lands=False)
+    (first,) = daemon.writes()
+    assert (first["state"], first["reason"], first["idempotency_key"]) == (
+        "unknown", "RuntimeError", "k-bug")
+    age(daemon, first["id"], 61)
+
+    again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-bug")
+
+    assert again["ok"] is True and again["created"] is True, again
+    (made,) = created_ids(fake)
+    assert again["id"] == made and again["page"]["Name"] == "Draft two"
+
+
+def test_a_key_a_broken_create_left_with_a_page_answers_that_page(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _broken_create(daemon, monkeypatch, lands=True)
+    (made,) = created_ids(fake)
+    (first,) = daemon.writes()
+    age(daemon, first["id"], 61)
+
+    again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-bug")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == made and again["input_differed"] is True
+    assert len(fake.posts()) == 1 and created_ids(fake) == [made]

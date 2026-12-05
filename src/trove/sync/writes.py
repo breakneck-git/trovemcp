@@ -527,7 +527,12 @@ class WriteService:
             # A bug of ours, or a stop: no row is left pending, which would hold
             # the page's body back from the sync (`bodies.Worker._written`).
             if journal.pending():
-                journal.end("failed", reason=type(exc).__name__)
+                # A create with a key may have made its page: its row is left as
+                # a lost answer leaves it, so a retry with the key looks for the
+                # page before it makes one (`_create_again`, `_create_instead`)
+                # rather than being refused as another request's.
+                journal.end("unknown" if journal.keyed() else "failed",
+                            reason=type(exc).__name__)
             raise
 
     # -- update_page ------------------------------------------------------
