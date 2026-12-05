@@ -340,6 +340,53 @@ def test_the_revert_of_an_append_journaled_without_its_blocks_is_refused_on_a_lo
     assert fake.deletes() == [] and _read(daemon)["markdown"] == after != before
 
 
+def test_the_revert_of_an_append_trashes_its_top_level_not_the_children_written_after(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+    # Two levels below the top go in one request; the third in one of its own.
+    done = _append(daemon, "- a\n\n  - b\n\n    - c\n\n      - d\n")
+    assert len(fake.appends()) == 2
+    top = fake.block_ids(P1)[1:]
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.deletes() == top
+    assert _read(daemon)["markdown"] == "old\n"
+
+
+def test_the_revert_of_a_revert_of_an_append_on_a_lossy_body_is_refused_as_any_replace(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "old"), _table()])
+    done = _append(daemon, "new")
+    undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert undone["ok"] is True, undone
+
+    answer = daemon.call(op="revert", profile="editor", write_id=undone["write_id"])
+
+    # Its row keeps the ids it trashed of no block: it goes back by markdown, which
+    # the table refuses; only an append journaled before the ids is to revert by hand.
+    assert answer["code"] == "invalid_value", answer
+    assert "journaled before" not in answer["error"]
+
+
+def test_a_revert_of_an_append_whose_trashes_pass_one_call_is_refused_before_any(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "x\n\ny\n\nz\n")
+    # The read before (2), a DELETE for each of 3 blocks, the read after (2): 7 > 6;
+    # the reads alone fit.
+    priced(monkeypatch, 6)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "body_too_large" and "7 requests" in answer["error"], answer
+    assert fake.deletes() == []
+
+
 # -- a failure in the middle -----------------------------------------------------
 
 

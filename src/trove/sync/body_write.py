@@ -48,6 +48,7 @@ from trove.notion import (
     Stopped,
     WriteUncertain,
 )
+from trove.settings import bare
 from trove.sync import body_queue, body_read
 from trove.sync.write_journal import (
     LANDED_THEN_FAILED,
@@ -122,8 +123,8 @@ def _unappend_open(
 ) -> dict:
     waited = time.monotonic() - arrived
     live = read_before(conn, client, journal, page_id, expected)
-    made = {block_id.replace("-", "") for block_id in writer.old}
-    kept = [b for b in live if b["id"].replace("-", "") not in made]
+    made = {bare(block_id) for block_id in writer.old}
+    kept = [b for b in live if bare(b["id"]) not in made]
     _within_one_call(live, kept, 0, len(writer.old), "revert", waited)
     if dry_run:
         write_id = journal.end("dry_run")
@@ -334,12 +335,12 @@ class _Writer:
 
     def said(self, lost: bool) -> str:
         least = "at least " if lost else ""  # a lost answer may have landed too
-        trashed = f"{least}{self.trashed} of {len(self.old)} old ones trashed"
         if not self.of:  # a revert of an append trashes and writes nothing
-            return trashed
+            return (f"{least}{self.trashed} of the {len(self.old)} blocks the append made "
+                    "were trashed")
         out = f"{least}{self.written} of {self.of} blocks were written"
         if self.old and self.written == self.of:
-            out += f", {trashed}"
+            out += f", {least}{self.trashed} of {len(self.old)} old ones trashed"
         return out
 
     def trash_old(self) -> None:
