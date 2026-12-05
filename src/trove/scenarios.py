@@ -78,7 +78,7 @@ def _answered(
             if field in spec.relations
         }
         grouped = group_view(answer, name, items, fields)
-        result = aggregate(
+        measured = aggregate(
             grouped.items, group_by=group_by, resolve=resolve, collection=grouped.collection,
             bucket=declared.get("bucket"), calendar=calendar,
         )
@@ -86,16 +86,16 @@ def _answered(
         annotate(section, narrowed.notes, grouped.notes)
         _note_joins(section, narrowed.read + grouped.read)
         section["group_by"] = group_by
-        if result.bucket:
-            section["bucket"] = result.bucket
-        section["item_count"] = result.item_count
-        section["without_value"] = result.without_value
-        section["unresolved"] = result.unresolved
-        if result.partly_unresolved:
-            section["partly_unresolved"] = result.partly_unresolved
-        if result.counted_in_several_groups:
-            section["counted_in_several_groups"] = result.counted_in_several_groups
-        section["groups"] = result.groups
+        if measured.bucket:
+            section["bucket"] = measured.bucket
+        section["item_count"] = measured.item_count
+        section["without_value"] = measured.without_value
+        section["unresolved"] = measured.unresolved
+        if measured.partly_unresolved:
+            section["partly_unresolved"] = measured.partly_unresolved
+        if measured.counted_in_several_groups:
+            section["counted_in_several_groups"] = measured.counted_in_several_groups
+        section["groups"] = measured.groups
         return section
 
     result = run_query(

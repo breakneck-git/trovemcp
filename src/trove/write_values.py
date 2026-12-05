@@ -200,7 +200,9 @@ def _rich_item(item: Mapping[str, Any]) -> dict[str, Any]:
     """A rich text object as a page holds it, without what only a read carries
     (`plain_text`, `href`)."""
     kind = item.get("type")
-    out: dict[str, Any] = {"type": kind, kind: item.get(kind)}
+    out: dict[str, Any] = {"type": kind}
+    if isinstance(kind, str):
+        out[kind] = item.get(kind)
     if kind == "text":
         text = item.get("text") or {}
         out["text"] = {"content": text.get("content", ""), "link": text.get("link")}

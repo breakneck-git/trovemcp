@@ -313,9 +313,9 @@ class _Index:
         if path.last in spec.date_fields:
             stored = date_of(page, path.last, spec)
             return ([] if stored is None else [stored]), []
-        held = page.get(path.last)
-        values = [value for value in _flat(held) if value not in ("", None)]
-        return values, [held] if isinstance(held, str) and held else []
+        raw = page.get(path.last)
+        values = [value for value in _flat(raw) if value not in ("", None)]
+        return values, [raw] if isinstance(raw, str) and raw else []
 
     def notes(self) -> Notes:
         """What the pages reached beyond the first step say of the answer: for each step

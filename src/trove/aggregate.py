@@ -104,7 +104,7 @@ def aggregate(
         raise BadAggregate(f"metric {metric!r} needs a value_field to work on")
     fields = group_fields(group_by)
     cut = _check_bucket(fields, bucket, collection) if bucket is not None else None
-    if metric in _MEAN:
+    if metric in _MEAN and value_field is not None:
         _check_numbers(items, metric, value_field)
     resolvers = [resolve.get(field) if isinstance(resolve, dict) else resolve for field in fields]
 
@@ -140,7 +140,7 @@ def aggregate(
                 continue
             buckets.setdefault(combo, []).append(_value(item, value_field))
 
-    if bucket:
+    if cut is not None:
         # A series is read in calendar order, not by size: the cut axis first.
         first = fields.index(cut)
         ordered = sorted(buckets, key=lambda c: tuple(
@@ -200,7 +200,7 @@ def _check_bucket(fields: list[str], bucket: Any, collection: Collection | None)
     return dates[0]
 
 
-def _check_numbers(items: list[dict[str, Any]], metric: str, value_field: str | None) -> None:
+def _check_numbers(items: list[dict[str, Any]], metric: str, value_field: str) -> None:
     """avg and median of text would be a silent null; refuse it before grouping."""
     for item in items:
         value = item.get(value_field)
@@ -282,7 +282,7 @@ def _keys(value: Any, resolve: Callable[[Any], list[str]] | None) -> list[Any]:
     item with nothing there belongs to the group of items with nothing there.
     """
     if resolve is not None:
-        names = resolve(value)
+        names: list[Any] = resolve(value)
         return names or [None]
     if isinstance(value, list):
         return list(value) or [None]

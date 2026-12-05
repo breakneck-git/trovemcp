@@ -890,7 +890,7 @@ def _freshness(
     age = None if moment is None else int((now - moment).total_seconds() // 60)
     too_old = age is not None and age > threshold
     if attempt_error:
-        warning = f"the last sync attempt failed: {attempt_error}"
+        warning: str | None = f"the last sync attempt failed: {attempt_error}"
     elif age is None:
         missing = [row["collection"] for row in rows if _moment(row["success_at"]) is None]
         warning = f"no successful sync pass yet for {', '.join(missing)}: age unknown"

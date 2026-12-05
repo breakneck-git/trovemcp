@@ -212,6 +212,7 @@ def full_pass(
     write.record_attempt(conn, source.name, "full", now, None)
     counters = RunCounters()
     before = client.stats()
+    error: str | None
     try:
         refresh_schema(conn, client, source, now)
         window = _window(settings, source, now)
