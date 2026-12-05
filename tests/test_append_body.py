@@ -628,6 +628,47 @@ def test_a_revert_whose_trash_landed_with_its_answer_lost_goes_on_past_that_bloc
     assert _read(daemon)["markdown"] == "kept\n"
 
 
+def test_a_revert_whose_first_trash_landed_with_its_answer_lost_goes_on_past_it(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "x\n\ny\n\nz\n")
+    made = fake.block_ids(P1)[1:]
+    # The first DELETE lands, its answer is lost, and the block cannot be read:
+    # the row trashed none it knows of, yet the body it left is read.
+    fake.fail(f"/v1/blocks/{made[0]}$", 502, 1, method="DELETE", applied=True)
+    fake.fail(f"/v1/blocks/{made[0]}$", 500, 9, method="GET")
+
+    lost = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert lost["code"] == "outcome_unknown", lost
+    row = _revert_rows(daemon, done["write_id"])[-1]
+    assert json.loads(row["after_json"]).get("trashed", 0) == 0
+    assert fake.block_ids(P1)[1:] == made[1:]
+
+    rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert rest["ok"] is True and rest["left"] == [], rest
+    assert _read(daemon)["markdown"] == "kept\n"
+
+
+def test_the_rest_of_a_revert_that_trashed_some_and_left_no_body_after_is_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    write_id, made = _five(daemon, fake, monkeypatch)
+    first = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert first["ok"] is True, first
+    with daemon.conn:  # closed on the way out part way: no body after
+        daemon.conn.execute("UPDATE writes SET state = 'failed', version_after = NULL "
+                            "WHERE id = ?", (first["write_id"],))
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert answer["code"] == "invalid_value", answer
+    assert all(block_id in answer["error"] for block_id in made[3:]), answer
+    assert fake.deletes() == made[:3]
+
+
 def test_a_revert_failed_in_the_middle_names_the_blocks_left_and_the_next_trashes_them(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:

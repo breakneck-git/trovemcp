@@ -1451,16 +1451,20 @@ class WriteService:
     def _append_left(self, write_id: int, made: list[str],
                      version: str) -> tuple[list[str], str]:
         """What of append `write_id` is still to trash, and the version of the
-        body to find it at: those the last revert of it that trashed blocks left
-        (`left`), at the version it left; with none,
-        `made` at the version the append left. A revert that trashed nothing
-        changed nothing, and is passed over."""
+        body to find it at: those the last revert of it that may have moved the
+        body left (`left`), at the version it left; with none, `made` at the
+        version the append left. A revert may have moved the body when it
+        trashed blocks, or read the body after its trashes (a trash whose
+        answer was lost may have landed); one that did neither stopped before
+        any, and is passed over."""
         for row in self._conn.execute(
             "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? "
             "AND state IN ('done', 'failed', 'unknown') ORDER BY id DESC", (write_id,)
         ):
             progress = json.loads(row["after_json"]) if row["after_json"] else {}
-            if not isinstance(progress, dict) or not progress.get("trashed"):
+            if not isinstance(progress, dict):
+                continue
+            if row["version_after"] is None and not progress.get("trashed"):
                 continue
             # A row journaled before `left` was kept: all the append made, of
             # which what it trashed is no longer in the body (`unappend`).

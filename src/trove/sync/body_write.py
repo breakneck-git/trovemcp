@@ -38,8 +38,9 @@ is `version_conflict`. A row failed with `made` not whole, or failed before
 A revert of an append sends as many of its blocks to the trash as one call
 holds, from the first; its row keeps those still to trash (`"left"` in
 `after_json`), the ones after it took and any it failed on. A revert of the
-same append again takes them up from the last of its reverts that trashed
-some, at the version that one left; the append counts as reverted
+same append again takes them up from the last of its reverts that may have
+moved the body (it trashed some, or read the body after), at the version
+that one left; the append counts as reverted
 (`reverted_by`) once nothing is left. A block of `left` gone from the body
 (its trash landed, the answer lost) is not sent again.
 """
