@@ -556,7 +556,7 @@ def _known() -> str:
 def _project(item: dict[str, Any], fields: list[str]) -> dict[str, Any]:
     """Keep the asked-for fields plus the id and the version, so a result stays
     traceable and says which state of the page it is."""
-    kept = {key: item[key] for key in ("id", "version") if key in item}
+    kept: dict[str, Any] = {key: item[key] for key in ("id", "version") if key in item}
     kept.update({field: item[field] for field in fields if field in item})
     return kept
 
