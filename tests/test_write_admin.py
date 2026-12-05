@@ -281,14 +281,21 @@ def test_a_two_way_relation_into_one_way_is_not_the_safe_change(
 
 @pytest.mark.parametrize("op", ["update_schema", "update_schema_destructive"])
 @pytest.mark.parametrize("dry_run", [False, True])
-@pytest.mark.parametrize("named", [["x"], {"a": 1}])
+@pytest.mark.parametrize("change", [
+    {"op": ["x"], "property": "Notes"},
+    {"op": {"a": 1}, "property": "Notes"},
+    {"op": None, "property": "Notes"},
+    {"property": "Notes"},
+])
 def test_a_change_whose_op_is_not_a_string_is_refused_before_notion_is_asked(
-    daemon: Daemon, fake: FakeNotion, named: object, dry_run: bool, op: str
+    daemon: Daemon, fake: FakeNotion, change: dict, dry_run: bool, op: str
 ) -> None:
     asked = len(fake.requests)
 
-    answer = schema_call(daemon, [{"op": named, "property": "Notes"}], op=op,
-                         dry_run=dry_run)
+    # A schema other than the one Trove holds: past the entry of the call the
+    # changes are looked at only on the schema read from Notion.
+    answer = schema_call(daemon, [change], op=op, dry_run=dry_run,
+                         expected_schema_hash="not-the-held-one")
 
     assert answer["code"] == "invalid_value" and "no change" in answer["error"], answer
     assert fake.requests[asked:] == []
