@@ -26,9 +26,14 @@ back. After a lost answer to a trash the block is read: in the trash, done;
 not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
 
 `append_body` keeps in `after_json` the ids of the blocks it made at the top
-level (`"made"`, in order). Its revert (`unappend`) sends those to the trash,
-their children with them, and nothing else: read first at the version the
-append left, a body changed since is `version_conflict`.
+level (`"made"`, in order). An answer to a put not at the end lists the blocks
+that follow the new ones too: the new ones are those the body did not hold
+before. When an answer lists another number of new blocks than were sent, the
+call fails and `"made_whole"` is false: which blocks it made is not known. Its
+revert (`unappend`) sends `made` to the trash, their children with them, and
+nothing else: read first at the version the append left, a body changed since
+is `version_conflict`. A row failed with `made` not whole, or failed before
+`made_whole` was kept, is not reverted (`Writes.revert`).
 """
 
 from __future__ import annotations
@@ -161,6 +166,7 @@ def _after_open(
     _within_one_call(live, blocks if replace else [*live, *blocks], _appends(blocks),
                      len(live) if replace else 0, "replace" if replace else "append", waited)
     anchor = _anchor(position, live)
+    writer.there = {bare(b["id"]) for b in live}
     if replace:
         writer.old = [b["id"] for b in live]
     if request.get("dry_run"):
@@ -321,6 +327,9 @@ class _Writer:
         self.of = of
         self.old: list[str] = []  # the blocks of the top level to trash after (replace_body)
         self.made: list[str] | None = None  # the blocks made at the top level (append_body)
+        # False once an answer did not say which blocks it made: `made` is not all.
+        self.made_whole = True
+        self.there: set[str] = set()  # bare ids of the top level before the write
         self.written = 0
         self.trashed = 0
         self.sent = False
@@ -331,6 +340,7 @@ class _Writer:
         out: dict[str, Any] = {"written": self.written, "of": self.of}
         if self.made is not None:
             out["made"] = self.made
+            out["made_whole"] = self.made_whole
         return {**out, "trashed": self.trashed, "of_old": len(self.old)} if self.old else out
 
     def said(self, lost: bool) -> str:
@@ -382,18 +392,29 @@ class _Writer:
     def append(self, parent_id: str, blocks: list[dict[str, Any]], anchor: dict | None,
                *, top: bool = True) -> None:
         """`blocks` under `parent_id`, the first at `anchor` (None: at the end),
-        request after request, each one's children left out appended after it."""
+        request after request, each one's children left out appended after it.
+
+        An answer lists the new blocks and, after a put not at the end, children
+        of the parent that follow them: the new ones are those it lists that the
+        parent did not hold (`self.there` at the top level; a block made by this
+        call has no children before)."""
+        there = self.there if top else set()
         while blocks:
             request = body.next_request(blocks)
-            ids = self._send(parent_id, _body(request.children, anchor))
-            if top and self.made is not None:
-                self.made.extend(ids)
+            listed = self._send(parent_id, _body(request.children, anchor))
+            ids = [block_id for block_id in listed if bare(block_id) not in there]
             self.written += request.blocks
             if len(ids) != len(request.children):
                 # The request landed, but the answer does not say where: no anchor
-                # for the next one, no parent for the children left out.
+                # for the next one, no parent for the children left out, and
+                # not which blocks a revert is to trash.
+                if top:
+                    self.made_whole = False
                 raise Failed("notion_error", f"the answer to an append listed {len(ids)} of "
                              f"{len(request.children)} new blocks; the rest is not written")
+            if top and self.made is not None:
+                self.made.extend(ids)
+            there.update(bare(block_id) for block_id in ids)
             blocks = blocks[request.taken:]
             anchor = {"type": "after_block", "after_block": {"id": ids[-1]}}
             known: dict[tuple[int, ...], str] = {(i,): block_id for i, block_id in enumerate(ids)}

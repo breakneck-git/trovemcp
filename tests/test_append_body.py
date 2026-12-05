@@ -79,8 +79,10 @@ def _row(daemon: Daemon) -> dict:  # noqa: F811
 
 
 def _counts(row: dict) -> dict:
-    """The row's `after_json` but the ids of the blocks made."""
-    return {k: v for k, v in json.loads(row["after_json"]).items() if k != "made"}
+    """The row's `after_json` but the ids of the blocks made, and whether they
+    are all of them."""
+    return {k: v for k, v in json.loads(row["after_json"]).items()
+            if k not in ("made", "made_whole")}
 
 
 # -- what is written ----------------------------------------------------------
@@ -109,15 +111,101 @@ def test_markdown_is_appended_at_the_end_and_read_back(
         before["body_version"], after["body_version"])
 
 
+def _made(daemon: Daemon, write_id: int) -> list[str]:  # noqa: F811
+    row = next(r for r in daemon.writes() if r["id"] == write_id)
+    return json.loads(row["after_json"])["made"]
+
+
 def test_start_and_after_a_block(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
     first, last = block("paragraph", "first"), block("paragraph", "last")
     _put(fake, P1, [first, last])
 
-    assert _append(daemon, "top", position="start")["ok"] is True
+    top = _append(daemon, "top", position="start")
     answer = _append(daemon, "middle", position={"after_block": first["id"]})
 
-    assert answer["ok"] is True, answer
+    assert top["ok"] is True and answer["ok"] is True, (top, answer)
     assert _read(daemon)["markdown"] == "top\n\nfirst\n\nmiddle\n\nlast\n"
+    # Notion's answer lists the blocks after the new ones too: they are not the append's.
+    ids = fake.block_ids(P1)
+    assert len(fake.append_answers()[-1]) == 2
+    assert _made(daemon, top["write_id"]) == ids[:1]
+    assert _made(daemon, answer["write_id"]) == [ids[2]]
+
+
+def test_the_revert_of_an_append_in_the_middle_trashes_only_what_it_wrote(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    first, last = block("paragraph", "first"), block("paragraph", "last")
+    _put(fake, P1, [first, last])
+    done = _append(daemon, "middle", position={"after_block": first["id"]})
+    made = fake.block_ids(P1)[1:2]
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.deletes() == made
+    assert _read(daemon)["markdown"] == "first\n\nlast\n"
+
+
+def test_a_long_append_in_the_middle_keeps_only_its_own_blocks(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    first = block("paragraph", "first")
+    _put(fake, P1, [first, *(block("paragraph", f"tail{n}") for n in range(3))])
+    markdown = "\n\n".join(f"p{n}" for n in range(250))
+    priced(monkeypatch, 100, get=0.1, patch=0.1, delete=0.1)  # the revert's 250 trashes
+
+    answer = _append(daemon, markdown, position={"after_block": first["id"]})
+
+    assert answer["ok"] is True and answer["written"] == 250, answer
+    tail = "\n\n".join(f"tail{n}" for n in range(3))
+    assert _read(daemon)["markdown"] == f"first\n\n{markdown}\n\n{tail}\n"
+    assert [len(a) for a in fake.append_answers()] == [100, 100, 53]
+    ids = fake.block_ids(P1)
+    assert _made(daemon, answer["write_id"]) == ids[1:251]
+    undone = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
+    assert undone["ok"] is True, undone
+    assert fake.deletes() == ids[1:251]
+    assert _read(daemon)["markdown"] == f"first\n\n{tail}\n"
+
+
+def test_the_answer_to_an_append_before_a_long_tail_comes_in_pages(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    first = block("paragraph", "first")
+    _put(fake, P1, [first, *(block("paragraph", f"t{n}") for n in range(150))])
+
+    answer = _append(daemon, "new", position={"after_block": first["id"]})
+
+    assert answer["ok"] is True, answer
+    assert len(fake.append_answers()[-1]) == 100
+    assert _made(daemon, answer["write_id"]) == fake.block_ids(P1)[1:2]
+
+
+def test_a_failed_append_whose_journal_may_name_blocks_after_it_is_not_reverted(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A daemon before this one kept in `made` every id of the answer, the blocks
+    after the new ones too, then failed the row: trashing them would take away
+    blocks the append did not write."""
+    first, last = block("paragraph", "first"), block("paragraph", "last")
+    _put(fake, P1, [first, last])
+    done = _append(daemon, "middle", position={"after_block": first["id"]})
+    ids = fake.block_ids(P1)
+    with daemon.conn:  # the row as that daemon left it
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'failed', reason = 'notion_error', after_json = ? "
+            "WHERE id = ?",
+            (json.dumps({"written": 1, "of": 1, "made": ids[1:]}), done["write_id"]))
+
+    for dry_run in (True, False):
+        answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"],
+                             dry_run=dry_run)
+
+        assert answer["code"] == "invalid_value", answer
+        assert "by hand" in answer["error"] and "not sent to the trash" in answer["error"]
+    assert fake.deletes() == []
+    assert _read(daemon)["markdown"] == "first\n\nmiddle\n\nlast\n"
 
 
 def test_after_a_block_named_in_capitals(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
@@ -440,6 +528,10 @@ def test_a_failure_in_the_middle_says_what_was_written(
     # The same call again meets the body it changed: no copy of the first hundred.
     again = _append(daemon, markdown, expected_body_version=version)
     assert again["code"] == "version_conflict", again
+    # The ids are all those of the blocks it wrote: its revert trashes them.
+    assert json.loads(row["after_json"])["made_whole"] is True
+    undone = daemon.call(op="revert", profile="editor", write_id=row["id"])
+    assert undone["ok"] is True and undone["trashed"] == 100, undone
 
 
 def test_a_lost_answer_is_unknown_and_not_sent_again(
@@ -515,8 +607,14 @@ def test_an_answer_that_lists_fewer_blocks_is_a_failure_that_says_what_was_writt
     row = _row(daemon)
     assert row["state"] == "failed"
     assert _counts(row) == {"written": 100, "of": 250}
+    # Which blocks it made the answer does not say: none is kept to trash.
+    assert json.loads(row["after_json"])["made"] == []
+    assert json.loads(row["after_json"])["made_whole"] is False
     monkeypatch.undo()
     assert _append(daemon, markdown, expected_body_version=version)["code"] == "version_conflict"
+    undone = daemon.call(op="revert", profile="editor", write_id=row["id"])
+    assert undone["code"] == "invalid_value" and "by hand" in undone["error"], undone
+    assert fake.deletes() == []
 
 
 def test_a_written_block_its_parent_does_not_list_leaves_its_children_unwritten(

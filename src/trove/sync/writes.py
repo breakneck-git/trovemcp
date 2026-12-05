@@ -1380,8 +1380,19 @@ class WriteService:
         self._allow_held(profile, LEVEL[reverse], source, page_id)
         journal.reverts = write_id
         dry_run = bool(request.get("dry_run"))
-        made = json.loads(row["after_json"] or "{}").get("made")
+        progress = json.loads(row["after_json"] or "{}")
+        made = progress.get("made")
         if done == "append_body" and made is not None:
+            if not progress.get("made_whole", row["state"] == "done"):
+                # A row that failed before `made_whole` was kept may list blocks
+                # after the new ones: the answer to a put not at the end names them.
+                raise Refused(
+                    "invalid_value",
+                    f"write {write_id} failed part way, and its journal cannot tell the "
+                    "blocks it made from those beside them: its blocks are not sent to "
+                    "the trash, which could take away blocks it did not write; read_body "
+                    "and remove what it wrote by hand",
+                )
             # Only the blocks the append made, at the version the write left.
             return body_write.unappend(self._conn, self._client, journal, page_id, made,
                                        row["version_after"], dry_run=dry_run, arrived=arrived)

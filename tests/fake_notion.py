@@ -138,6 +138,7 @@ class FakeNotion:
         # Comments, oldest first: each one's `parent` a page or a block.
         self._comments: list[dict] = []
         self._children: dict[str, list[dict]] = {}
+        self._append_answers: list[list[str]] = []
         self._block_seq = 0
         self._items: dict[tuple[str, str], list[dict]] = {}
         self._failures: list[dict] = []
@@ -953,8 +954,11 @@ class FakeNotion:
 
     def _append_children(self, parent_id: str, body: Any) -> dict:
         """Append block children: `children` ≤ 100 put at `position` — start,
-        end (by default) or after a child of the parent; the answer lists the new
-        blocks of the first level only, their own children not in it."""
+        end (by default) or after a child of the parent. The answer lists the new
+        blocks of the first level, their own children not in it, and after them
+        the children of the parent that follow them, a page of 100 at most: so
+        Notion answered a block put after the first of two (ASSUMPTION past one
+        block that follows)."""
         if parent_id not in self._children and parent_id not in self._pages:
             raise _Rejected(404, "object_not_found", "no such block")
         if not isinstance(body, dict) or set(body) - {"children", "position"}:
@@ -978,7 +982,11 @@ class FakeNotion:
         for block in (b for blocks in self._children.values() for b in blocks):
             if block["id"] == parent_id:
                 block["has_children"] = True
-        return {"object": "list", "results": made, "next_cursor": None, "has_more": False}
+        listed = siblings[at:at + 100]
+        more = at + 100 < len(siblings)
+        self._append_answers.append([b["id"] for b in listed])
+        return {"object": "list", "results": listed,
+                "next_cursor": siblings[at + 100]["id"] if more else None, "has_more": more}
 
     def _block_in_body(self, block_id: str) -> dict | None:
         """A block of a body, listed under its parent or in the trash."""
@@ -1066,6 +1074,10 @@ class FakeNotion:
         """The id of each block deleted, in order."""
         return [path.split("/")[3] for method, path, _body, _ in self.requests
                 if method == "DELETE" and path.startswith("/v1/blocks/")]
+
+    def append_answers(self) -> list[list[str]]:
+        """The ids each answer to an append listed, in order."""
+        return [list(ids) for ids in self._append_answers]
 
     def appends(self) -> list[tuple[str, dict]]:
         """(parent id, body) of each append of block children, in order."""
