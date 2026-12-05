@@ -29,6 +29,7 @@ from test_write_daemon import (  # noqa: F401 - fixtures
 
 from trove import body, write_access
 from trove.sync import body_read, body_write, writes
+from trove.sync.write_journal import LANDED_THEN_FAILED
 
 
 class Clock:
@@ -667,6 +668,32 @@ def test_the_rest_of_a_revert_that_trashed_some_and_left_no_body_after_is_refuse
     assert answer["code"] == "invalid_value", answer
     assert all(block_id in answer["error"] for block_id in made[3:]), answer
     assert fake.deletes() == made[:3]
+
+
+def test_the_rest_of_a_revert_the_daemon_failed_in_after_a_trash_was_sent_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "x\n\ny\n\nz\n")
+    made = fake.block_ids(P1)[1:]
+    # The first DELETE lands; then the daemon fails, before it counts the trash
+    # or reads the body after (`_guarded`).
+    fake.fail(f"/v1/blocks/{made[0]}$", 400, 1, method="DELETE", applied=True)
+    failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert failed["code"] == "notion_error", failed
+    row = _revert_rows(daemon, done["write_id"])[-1]
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET version_after = NULL, reason = ?, after_json = ? WHERE id = ?",
+            (f"{LANDED_THEN_FAILED}: RuntimeError",
+             json.dumps({"written": 0, "of": 0, "left": made}), row["id"]))
+    sent = fake.deletes()
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert all(block_id in answer["error"] for block_id in made), answer
+    assert fake.deletes() == sent
 
 
 def test_a_revert_failed_in_the_middle_names_the_blocks_left_and_the_next_trashes_them(

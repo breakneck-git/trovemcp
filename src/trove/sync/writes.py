@@ -1454,9 +1454,9 @@ class WriteService:
         body to find it at: those the last revert of it that may have moved the
         body left (`left`), at the version it left; with none, `made` at the
         version the append left. A revert may have moved the body when it
-        trashed blocks, or read the body after its trashes (a trash whose
-        answer was lost may have landed); one that did neither stopped before
-        any, and is passed over."""
+        trashed blocks, read the body after its trashes (a trash whose answer
+        was lost may have landed), or failed after a trash was sent; one that
+        did none of these stopped before any, and is passed over."""
         for row in self._conn.execute(
             "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? "
             "AND state IN ('done', 'failed', 'unknown') ORDER BY id DESC", (write_id,)
@@ -1464,7 +1464,8 @@ class WriteService:
             progress = json.loads(row["after_json"]) if row["after_json"] else {}
             if not isinstance(progress, dict):
                 continue
-            if row["version_after"] is None and not progress.get("trashed"):
+            if row["version_after"] is None and not progress.get("trashed") \
+                    and not (row["reason"] or "").startswith(_LANDED_THEN_FAILED):
                 continue
             # A row journaled before `left` was kept: all the append made, of
             # which what it trashed is no longer in the body (`unappend`).
