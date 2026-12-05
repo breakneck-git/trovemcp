@@ -435,6 +435,19 @@ def test_a_replace_weighs_each_request_at_its_price(
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 
+def test_a_replace_of_140_blocks_by_one_passes_what_one_call_holds(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    # At the real prices: a DELETE costs about 0.7 s live, and 140 of them
+    # do not fit in one call.
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(140)])
+
+    answer = _replace(daemon, "new")
+
+    assert answer["code"] == "body_too_large", answer
+    assert (fake.appends(), fake.deletes()) == ([], [])
+
+
 # -- a write that touches the body queues the sync's copy to be read anew -------------
 
 
