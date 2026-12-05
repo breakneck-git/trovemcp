@@ -9,6 +9,9 @@ id and text is invented.
 from __future__ import annotations
 
 import json
+import threading
+from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 from fake_notion import FakeNotion
@@ -22,7 +25,9 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     short_dir,
 )
 
-from trove.sync import body_read
+from trove import body_search, db
+from trove.settings import BodySettings
+from trove.sync import bodies, body_queue, body_read, body_write
 
 OLD = "old\n\n- item\n\n  - under\n"
 
@@ -523,3 +528,98 @@ def test_a_template_whose_answer_was_lost_queues_the_kept_copy_too(
 
     assert answer["ok"] is False and answer["code"] == "outcome_unknown", answer
     assert _queued(daemon)[P1]["reason"] == "refresh"
+
+
+# -- a read of the sync that meets a body write is no copy of the body --------------
+
+
+def _worker(daemon: Daemon) -> bodies.Worker:  # noqa: F811
+    """The sync's reader of bodies beside the daemon's writes, as `trove-sync` has
+    it: the same connection and client, the host's clock."""
+    settings = replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=6000))
+    worker = bodies.Worker(daemon.conn, daemon.client, settings, lambda: datetime.now(UTC))
+    worker.start()
+    return worker
+
+
+def _copy(daemon: Daemon) -> str | None:  # noqa: F811
+    row = daemon.conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (P1,)).fetchone()
+    return None if row is None else row[0]
+
+
+def test_a_body_read_by_the_sync_half_way_through_a_replace_is_not_kept(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _old(fake)
+    _kept(daemon)
+    worker = _worker(daemon)
+    real = body_write._Writer.trash_old
+
+    def trash_old(self: body_write._Writer) -> None:
+        # The new body appended, the old one not yet in the trash: the sync reads
+        # the page now, the old body and the new one in it.
+        worker.drain(60, threading.Event())
+        real(self)
+
+    monkeypatch.setattr(body_write._Writer, "trash_old", trash_old)
+
+    answer = _replace(daemon, "new\n")
+
+    assert answer["ok"] is True, answer
+    assert _copy(daemon) == "old"  # the copy before, not the half
+    assert _queued(daemon)[P1]["reason"] == "refresh"
+    worker.drain(60, threading.Event())
+    assert _copy(daemon) == "new\n"
+    assert P1 not in _queued(daemon)
+
+
+def test_a_body_read_by_the_sync_across_the_end_of_a_write_is_not_kept(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _old(fake)
+    _kept(daemon)
+    worker = _worker(daemon)
+    with daemon.conn:
+        body_queue.refresh(daemon.conn, P1, db.utc_now())
+    real = body_read.Reader.page
+    written: list[dict] = []
+    sync_read = threading.get_ident()
+
+    def page(self: body_read.Reader, block_id: str, cursor: str | None):
+        answer = real(self, block_id, cursor)
+        if threading.get_ident() == sync_read and not written:
+            # The sync's read has its first answer; a whole replace lands before
+            # its next request.
+            written.append({})
+            written[0] = _replace(daemon, "new\n")
+        return answer
+
+    monkeypatch.setattr(body_read.Reader, "page", page)
+    kept: list[str | None] = []
+    put = body_search.put
+    monkeypatch.setattr(body_search, "put", lambda conn, pid, text: (
+        pid == P1 and kept.append(text), put(conn, pid, text))[1])
+    worker.drain(60, threading.Event())
+
+    assert written[0]["ok"] is True, written
+    # The read across the write was never the copy: it was dropped and read anew.
+    assert kept == ["new\n"] and _copy(daemon) == "new\n"
+    assert P1 not in _queued(daemon)
+
+
+def test_a_write_left_pending_by_an_earlier_process_holds_no_body_back(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _old(fake)
+    _kept(daemon)
+    with daemon.conn:
+        daemon.conn.execute(
+            "INSERT INTO writes(created_at, op, target_kind, target_id, state) "
+            "VALUES ('2026-01-01T00:00:00.000Z', 'replace_body', 'page', ?, 'pending')", (P1,))
+        body_queue.refresh(daemon.conn, P1, db.utc_now())
+    worker = _worker(daemon)
+
+    worker.drain(60, threading.Event())
+
+    assert _copy(daemon) == OLD
+    assert P1 not in _queued(daemon)

@@ -16,7 +16,10 @@ it anew. A read that fails writes no part of the body: the old one stays,
 the queue keeps the page with its error and a time before which it is not
 tried again. A read that gets no answer at all (network, 429, a stop) ends the
 round and leaves the queue as it was. A body is read request by request, and a
-pause that ends under way leaves it for the next.
+pause that ends under way leaves it for the next. A read that met a write of
+the page through the daemon — queued anew while it was read, or a write still
+under way when it ends — is no copy: Notion may have answered part of it before
+the write and part after; the old copy stays and the page is read again.
 
 The requests a round sends for the bodies of a collection, and how many of its
 bodies it finished, are added to the collection's `sync_runs` row of kind
@@ -109,6 +112,9 @@ class Worker:
         self._clock = clock
         # The body being read when a pause ended, read on in the next.
         self._reading: _Reading | None = None
+        # A write journaled `pending` before this is one an earlier process left:
+        # no write of this one is under way under it (`_written`).
+        self._born = db.utc_now()
 
     def start(self) -> int:
         """Drop the bodies of pages no longer kept (a collection turned to
@@ -265,9 +271,14 @@ class Worker:
         return None
 
     def _store(self, reading: _Reading, text: tuple, too_large: str | None) -> None:
-        """Write the body and take the page off the queue, unless it was queued
-        anew while it was read: then it is read again. A page taken off the
-        queue meanwhile — gone, out of the window — gets no body.
+        """Write the body and take the page off the queue. A read that met a
+        write of the page through the daemon is no copy of the body: Notion may
+        have answered part of it before the write and part after. One queued
+        anew while it was read (the daemon queues `refresh` at the end of a body
+        write, `edited` after a page write) is dropped and read again at once;
+        one with a write of the page still under way is dropped and waits
+        `RETRY_BASE_S`, or the end of the write, which queues it anew. A page
+        taken off the queue meanwhile — gone, out of the window — gets no body.
 
         A body read in the minute of the page's last edit is read again once
         that minute is over (`same_minute`): Notion gives `last_edited_time`
@@ -283,8 +294,15 @@ class Worker:
         due = edited + timedelta(seconds=SAME_MINUTE_S) if edited is not None else synced
         with db.transaction(self._conn):
             if self._conn.execute(
-                "SELECT 1 FROM body_queue WHERE page_id = ?", (page_id,)
+                "SELECT 1 FROM body_queue WHERE page_id = ? AND queued_at = ?",
+                (page_id, queued_at),
             ).fetchone() is None:
+                return  # gone, or queued anew: read anew if at all
+            if self._written(page_id):
+                self._conn.execute(
+                    "UPDATE body_queue SET not_before = ? WHERE page_id = ? AND queued_at = ?",
+                    (db.stamp(self._clock() + timedelta(seconds=RETRY_BASE_S)), page_id,
+                     queued_at))
                 return
             self._conn.execute(
                 "INSERT OR REPLACE INTO bodies(page_id, markdown, body_version, lossless, "
@@ -307,6 +325,15 @@ class Worker:
             else:
                 self._conn.execute("DELETE FROM body_queue WHERE page_id = ? AND queued_at = ?",
                                    (page_id, queued_at))
+
+    def _written(self, page_id: str) -> bool:
+        """Whether a write of the page through the daemon is under way: journaled
+        `pending` by this process (one an earlier process left pending is no
+        write under way)."""
+        return self._conn.execute(
+            "SELECT 1 FROM writes WHERE target_id = ? AND state = 'pending' "
+            "AND created_at >= ?", (page_id, self._born),
+        ).fetchone() is not None
 
     def _synced_at(self, reading: _Reading) -> tuple[datetime, float]:
         """When Notion read the body, and the seconds taken off for it: the

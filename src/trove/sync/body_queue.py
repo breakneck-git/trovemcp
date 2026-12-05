@@ -24,7 +24,8 @@ def edited(conn: sqlite3.Connection, page_id: str, now: str) -> None:
     """Queue the page as edited, inside the caller's transaction. One already
     queued is queued anew: a failed read waiting for its next try is tried
     again at once, its count back at 0, and its `queued_at` changes, so a read
-    of it under way when this lands does not take it off the queue."""
+    of it under way when this lands is not kept and does not take it off the
+    queue (`bodies.Worker._store`)."""
     conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at) VALUES (?, 'edited', ?) "
         "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "

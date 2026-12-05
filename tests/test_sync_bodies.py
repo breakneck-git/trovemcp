@@ -437,7 +437,7 @@ def worker_for(conn, fake, clock, settings: Settings | None = None) -> bodies.Wo
     return worker
 
 
-def test_a_page_queued_anew_while_its_body_is_read_stays_queued(
+def test_a_body_read_while_its_page_was_queued_anew_is_not_kept_and_stays_queued(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = FakeClock()
@@ -457,7 +457,7 @@ def test_a_page_queued_anew_while_its_body_is_read_stays_queued(
     monkeypatch.setattr(Reader, "page", page)
     worker.drain(4, threading.Event())  # budget for one body: 15 a minute, 4 s
 
-    assert stored(conn, 1)["markdown"] == "old\n"
+    assert stored(conn, 1) is None  # Notion may have answered part before the write
     entry = queued(conn)[page_id(1)]
     assert (entry["reason"], entry["queued_at"]) == ("edited", later)
 
@@ -862,7 +862,7 @@ def test_a_page_queued_anew_while_read_in_its_minute_stays_edited(
     monkeypatch.setattr(Reader, "page", page)
     worker.drain(15, threading.Event())
 
-    assert stored(conn, 1)["markdown"] == "first\n"
+    assert stored(conn, 1) is None
     entry = queued(conn)[page_id(1)]
     assert (entry["reason"], entry["queued_at"], entry["not_before"]) == ("edited", later, None)
 
