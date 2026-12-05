@@ -17,6 +17,7 @@ from typing import Any
 
 from trove import db
 from trove.notion import STOPPED
+from trove.schema_map import property_name
 from trove.settings import Source
 from trove.sync import body_queue
 
@@ -145,7 +146,7 @@ def _former_names(prev_json: str | None, old: Any, new: Any) -> str | None:
     # use leave it below. An entry without a string id or type is dropped too: the
     # MCP side would not read the journal at all with it.
     journal = {
-        name: {"id": entry.get("id"), "name": entry.get("name", name), "type": entry.get("type")}
+        name: {"id": entry.get("id"), "name": property_name(name, entry), "type": entry.get("type")}
         for name, entry in (table.items() if isinstance(table, dict) else ())
         if isinstance(entry, dict)
         and isinstance(entry.get("id"), str) and isinstance(entry.get("type"), str)
@@ -153,18 +154,18 @@ def _former_names(prev_json: str | None, old: Any, new: Any) -> str | None:
     old = old if isinstance(old, dict) else {}
     new = new if isinstance(new, dict) else {}
     names_now = {
-        prop.get("id"): prop.get("name", name)
+        prop.get("id"): property_name(name, prop)
         for name, prop in new.items() if isinstance(prop, dict)
     }
     for name, prop in old.items():
         if not isinstance(prop, dict):
             continue
-        former = prop.get("name", name)
+        former = property_name(name, prop)
         if names_now.get(prop.get("id")) != former:
             journal.pop(former, None)
             journal[former] = {"id": prop.get("id"), "name": former, "type": prop.get("type")}
     for name, prop in new.items():
-        journal.pop(prop.get("name", name) if isinstance(prop, dict) else name, None)
+        journal.pop(property_name(name, prop) if isinstance(prop, dict) else name, None)
     if not journal:
         return None
     # Not _dumps: the order of the entries is the order of the changes.

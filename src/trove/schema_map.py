@@ -9,11 +9,24 @@ turned into a name here.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from trove.config import Collection
 from trove.settings import Source
+
+
+def property_name(key: str, prop: Mapping[str, Any]) -> str:
+    """The name of a property in a schema of the API, where `key` is what the
+    table holds `prop` under: the key is the name, the object's own `name` says
+    the same when present, and an absent or null one says nothing."""
+    return prop.get("name") or key
+
+
+def with_name(key: str, prop: Mapping[str, Any]) -> dict[str, Any]:
+    """The schema entry held under `key`, its `name` filled by `property_name`."""
+    return {**prop, "name": property_name(key, prop)}
 
 
 @dataclass(frozen=True)
@@ -94,9 +107,7 @@ def _properties(text: str) -> list[_Property]:
         pid, kind = prop.get("id"), prop.get("type")
         if not isinstance(pid, str) or not isinstance(kind, str):
             raise ValueError(f"schema property {name!r} has no id or no type")  # noqa: TRY004
-        # The key is the name; the object's own `name` says the same when present,
-        # and a null there says nothing.
-        out.append(_Property(pid=pid, name=prop.get("name") or name, kind=kind))
+        out.append(_Property(pid=pid, name=property_name(name, prop), kind=kind))
     return out
 
 

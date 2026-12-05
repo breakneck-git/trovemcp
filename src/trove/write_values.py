@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from trove.errors import TroveError
 from trove.flatten import READ_ONLY_TYPES, file_url, flatten_value, hosted
+from trove.schema_map import with_name
 from trove.settings import bare
 from trove.version import verification_state
 
@@ -104,7 +105,7 @@ def resolve(schema: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     properties = schema.get("properties") or {}
     for name, prop in properties.items():
         if isinstance(prop, dict) and key in (name, prop.get("id")):
-            return {**prop, "name": prop.get("name", name)}
+            return with_name(name, prop)
     raise Refused("unknown_property", f"no property {key!r}; known: {', '.join(sorted(properties))}")
 
 

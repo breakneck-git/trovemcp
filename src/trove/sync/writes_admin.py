@@ -48,6 +48,7 @@ from trove.notion import (
     WriteUncertain,
 )
 from trove.profiles import OP_LEVEL, Profile
+from trove.schema_map import with_name
 from trove.settings import Settings, Source, bare
 from trove.sync import discover, passes, write
 from trove.sync.write_journal import (
@@ -777,17 +778,17 @@ def _resolve(props: Mapping[str, dict], key: Any) -> tuple[str, dict]:
     if not isinstance(key, str) or not key:
         raise Refused("invalid_value", "property must be a property name or id")
     if key in props:
-        return key, props[key]
+        return key, with_name(key, props[key])
     for name, prop in props.items():
         if prop.get("id") == key:
-            return name, prop
+            return name, with_name(name, prop)
     raise Refused("unknown_property", f"no property {key!r} in the schema")
 
 
 def _by_id(source: Mapping[str, Any], pid: str) -> dict | None:
-    for prop in (source.get("properties") or {}).values():
+    for name, prop in (source.get("properties") or {}).items():
         if prop.get("id") == pid:
-            return prop
+            return with_name(name, prop)
     return None
 
 

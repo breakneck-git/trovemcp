@@ -837,3 +837,27 @@ def test_update_view_clears_the_fields_it_names(daemon: Daemon, fake: FakeNotion
     assert answer["code"] == "invalid_value", answer
     assert "given and named in clear" in answer["error"]
     assert len(view_requests(fake)) == 1
+
+
+def test_a_rename_of_a_property_whose_name_is_null_keeps_its_key_as_the_name(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.source(DS_MAIN)["properties"]["Notes"]["name"] = None
+    first = daemon.call(
+        op="update_schema", profile="owner", collection="example_db",
+        expected_schema_hash=schema_hash(fake.source(DS_MAIN)["properties"]),
+        changes=[{"op": "rename_property", "property": "Notes", "name": "Remarks"}],
+    )
+
+    assert first["ok"] is True, first
+    assert list(first["diff"]) == ["Notes"]
+    (prev,) = daemon.conn.execute(
+        "SELECT schema_prev_json FROM data_sources WHERE id = ?", (DS_MAIN,)
+    ).fetchone()
+    assert json.loads(prev)["properties"]["Notes"]["name"] == "Notes"
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert source_patches(fake)[-1] == {"properties": {"enot": {"name": "Notes"}}}
+    assert "Notes" in fake.source(DS_MAIN)["properties"]

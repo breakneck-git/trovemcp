@@ -1209,3 +1209,18 @@ def test_a_key_a_write_does_not_take_is_refused_before_notion(
 
     assert answer["code"] == "invalid_value" and "expected_versoin" in answer["error"], answer
     assert fake.patches() == []
+
+
+def test_a_write_names_a_property_whose_name_is_null_by_its_key(
+    short_dir: Path, fake: FakeNotion
+) -> None:
+    fake.source(DS_MAIN)["properties"]["Done"]["name"] = None
+    d = Daemon(short_dir, fake)
+    try:
+        answer = d.call(profile="editor", page_id=P1, expected_version=d.version(P1),
+                        properties={"Done": True})
+    finally:
+        d.close()
+
+    assert answer["ok"] is True, answer
+    assert answer["diff"] == {"Done": [False, True]}

@@ -473,3 +473,45 @@ def test_a_pass_that_stops_on_the_window_field_still_prunes_the_journal(fake, co
 
     assert state(conn, "checkins")["full_error"].startswith("window field deleted")
     assert [r["started_at"] for r in conn.execute("SELECT started_at FROM sync_runs")] == [NOW]
+
+
+def former_names(conn) -> dict[str, str] | None:
+    """The journal of former names of loans: each entry's key and the name it holds."""
+    text = source_row(conn, DS_LOANS)["schema_prev_json"]
+    if text is None:
+        return None
+    return {key: entry["name"] for key, entry in json.loads(text)["properties"].items()}
+
+
+def test_the_journal_names_a_property_whose_name_is_null_by_its_key(fake, conn) -> None:
+    def with_fee_as(key: str) -> dict:
+        return {"Name": TITLE, key: {**LOAN_SCHEMA["Fee"], "name": None}}
+
+    fake.set_schema(DS_LOANS, with_fee_as("Fee"))
+    run_full(fake, conn, LOANS, NOW)
+    # Another column comes: no name was given up.
+    due = {"id": "due", "name": "Due", "type": "date", "date": {}}
+    fake.set_schema(DS_LOANS, {**with_fee_as("Fee"), "Due": due})
+    run_full(fake, conn, LOANS, LATER)
+    assert former_names(conn) is None
+
+    fake.set_schema(DS_LOANS, {**with_fee_as("Score"), "Due": due})
+    run_full(fake, conn, LOANS, "2026-10-17T07:30:00.000Z")
+    assert former_names(conn) == {"Fee": "Fee"}
+
+    # The first name is in use again, and leaves the journal.
+    fake.set_schema(DS_LOANS, {**with_fee_as("Fee"), "Due": due})
+    run_full(fake, conn, LOANS, "2026-10-17T07:45:00.000Z")
+    assert former_names(conn) == {"Score": "Score"}
+
+
+def test_a_journal_entry_whose_name_is_null_is_read_by_its_key(fake, conn) -> None:
+    run_full(fake, conn, LOANS, NOW)
+    kept = {"properties": {"Old": {"id": "old", "name": None, "type": "number"}}}
+    conn.execute("UPDATE data_sources SET schema_prev_json = ? WHERE id = ?",
+                 (json.dumps(kept), DS_LOANS))
+
+    fake.set_schema(DS_LOANS, {"Name": TITLE})
+    run_full(fake, conn, LOANS, LATER)
+
+    assert former_names(conn) == {"Old": "Old", "Fee": "Fee"}
