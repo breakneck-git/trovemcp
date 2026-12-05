@@ -220,13 +220,16 @@ class AdminWrites:
             isinstance(c, dict) for c in changes
         ):
             raise Refused("invalid_value", "changes must be a list of {op: ..., ...}")
+        destructive = op == "update_schema_destructive"
+        for change in changes:
+            if not isinstance(change.get("op"), str):
+                raise _no_change(change.get("op"), destructive=destructive)
         expected = request.get("expected_schema_hash")
         if not isinstance(expected, str) or not expected:
             raise Refused(
                 "invalid_value",
                 "expected_schema_hash is required: the schema_hash describe gives",
             )
-        destructive = op == "update_schema_destructive"
         # What the API cannot do is refused before Notion is asked, where the
         # schema Trove holds is the one the caller saw; else by the plan below,
         # on the schema read.
@@ -702,6 +705,11 @@ class AdminWrites:
 # -- planning a change of the schema -------------------------------------------
 
 
+def _no_change(op: object, *, destructive: bool) -> Refused:
+    known = ", ".join(_DESTRUCTIVE if destructive else _SAFE)
+    return Refused("invalid_value", f"no change {op!r}; this tool makes: {known}")
+
+
 def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
     """The PATCH of `changes` on the data source as read now (`live`)."""
     props: dict[str, dict] = live.get("properties") or {}
@@ -727,9 +735,8 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
                 "update_schema_destructive",
             )
         kinds = _DESTRUCTIVE if destructive or takes_values else _SAFE
-        if not isinstance(op, str) or op not in kinds:
-            known = ", ".join(_DESTRUCTIVE if destructive else _SAFE)
-            raise Refused("invalid_value", f"no change {op!r}; this tool makes: {known}")
+        if op not in kinds:
+            raise _no_change(op, destructive=destructive)
         only(op, set(change) - {"op"}, kinds[op])
         if op in ("set_title", "set_icon"):
             if op in touched:

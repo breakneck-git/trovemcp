@@ -280,6 +280,21 @@ def test_a_two_way_relation_into_one_way_is_not_the_safe_change(
 
 
 @pytest.mark.parametrize("op", ["update_schema", "update_schema_destructive"])
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("named", [["x"], {"a": 1}])
+def test_a_change_whose_op_is_not_a_string_is_refused_before_notion_is_asked(
+    daemon: Daemon, fake: FakeNotion, named: object, dry_run: bool, op: str
+) -> None:
+    asked = len(fake.requests)
+
+    answer = schema_call(daemon, [{"op": named, "property": "Notes"}], op=op,
+                         dry_run=dry_run)
+
+    assert answer["code"] == "invalid_value" and "no change" in answer["error"], answer
+    assert fake.requests[asked:] == []
+
+
+@pytest.mark.parametrize("op", ["update_schema", "update_schema_destructive"])
 @pytest.mark.parametrize("config", [
     {"database_id": "00000000-0000-4000-8000-0000000000d9", "single_property": {}},
     {"database_id": "00000000-0000-4000-8000-0000000000d9"},
