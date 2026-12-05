@@ -4,7 +4,8 @@ Its one writer is the sync process (the daemon's writes are in it): a page writt
 queued in the transaction that writes it (`edited`); the pages a start finds
 with no body are queued `first`; a body written through the daemon is queued `refresh`;
 a body read a week ago is queued `sweep`, one made by an older render
-`render`; `sync/bodies.py` takes them off once read. A page gone, out
+`render`, as is one kept too large under other bounds of a read (`bounds`);
+`sync/bodies.py` takes them off once read. A page gone, out
 of the window or of a collection that keeps no bodies takes its body and its
 queuing with it (`forget`, `forget_unkept`). How the queue of each collection
 stands goes to `sync_state` at each start and round of the worker (`count`), so
@@ -144,4 +145,18 @@ def render(conn: sqlite3.Connection, render_rev: int, now: str) -> None:
         "INSERT OR IGNORE INTO body_queue(page_id, reason, queued_at) "
         "SELECT page_id, 'render', ? FROM bodies WHERE render_rev != ?",
         (now, render_rev),
+    )
+
+
+def bounds(conn: sqlite3.Connection, blocks_max: int, gets_max: int, now: str) -> None:
+    """Queue `render` every body kept too large under bounds of a read other
+    than these (or none said, kept before they were written down with it), not
+    queued yet: under these it may be read whole. Inside the caller's
+    transaction; run again, it adds none."""
+    conn.execute(
+        "INSERT OR IGNORE INTO body_queue(page_id, reason, queued_at) "
+        "SELECT page_id, 'render', ? FROM bodies WHERE too_large IS NOT NULL "
+        "AND (IFNULL(json_extract(too_large, '$.blocks_max'), -1) != ? "
+        "OR IFNULL(json_extract(too_large, '$.gets_max'), -1) != ?)",
+        (now, blocks_max, gets_max),
     )

@@ -11,7 +11,8 @@ is a page.
 
 A read writes its row of `bodies` and takes the page off the queue in one
 transaction. A body past `body_read.TREE_*` is a row with no text and
-`too_large`. A read that fails writes no part of the body: the old one stays,
+`too_large`, the bounds it was read under in it: a start under others reads
+it anew. A read that fails writes no part of the body: the old one stays,
 the queue keeps the page with its error and a time before which it is not
 tried again. A read that gets no answer at all (network, 429, a stop) ends the
 round and leaves the queue as it was. A body is read request by request, and a
@@ -120,6 +121,8 @@ class Worker:
             body_search.ensure(self._conn)
             body_queue.forget_unkept(self._conn, keeping)
             body_queue.render(self._conn, body.RENDER_REV, now)
+            body_queue.bounds(self._conn, body_read.TREE_BLOCKS_MAX,
+                              body_read.TREE_GETS_MAX, now)
             queued = body_queue.first(self._conn, keeping, now)
             body_queue.count(self._conn, keeping, now)
             return queued
@@ -223,7 +226,10 @@ class Worker:
             if exc.code != "body_too_large":
                 self._unexpected(page_id, queued_at, attempts, exc)
             else:
-                too_large = json.dumps({"blocks": reader.blocks, "gets": reader.gets})
+                # The bounds it was read under go with it: other bounds, read anew.
+                too_large = json.dumps({"blocks": reader.blocks, "gets": reader.gets,
+                                        "blocks_max": body_read.TREE_BLOCKS_MAX,
+                                        "gets_max": reader.gets_max})
                 self._store(reading, (None, None, None), too_large)
         except Failed as exc:
             if not exc.answered:

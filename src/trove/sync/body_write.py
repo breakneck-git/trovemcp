@@ -109,6 +109,8 @@ def _after_open(
     # A body read_body cannot read after is one no write can follow.
     body_read.readable(blocks if replace else [*live, *blocks],
                        "replace" if replace else "append")
+    if replace:
+        _within_one_call(live, blocks)
     anchor = _anchor(position, live)
     if replace:
         writer.old = [b["id"] for b in live]
@@ -120,6 +122,31 @@ def _after_open(
                 "notion_request": {"method": "PATCH", "path": f"/v1/blocks/{page_id}/children",
                                    "body": _body(first.children, anchor)}}
     return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
+
+
+def _within_one_call(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> None:
+    """Refused `body_too_large`, before anything is written, when a replace of
+    `live` by `blocks` takes more requests than one call has
+    (`body_read.CALL_GETS_MAX`): the read before, the appends, a DELETE for each
+    block of the old top level and the read after."""
+    spent = (body_read.reads(live)[0] + _appends(blocks) + len(live)
+             + body_read.reads(blocks)[0])
+    if spent > body_read.CALL_GETS_MAX:
+        raise Refused("body_too_large", f"this replace takes {spent} requests to Notion: "
+                      f"reading the body, writing the new one, trashing {len(live)} old "
+                      f"blocks and reading it back; one call makes at most "
+                      f"{body_read.CALL_GETS_MAX}; nothing was written")
+
+
+def _appends(blocks: list[dict[str, Any]]) -> int:
+    """The requests `_Writer.append` makes to write `blocks`."""
+    count = 0
+    while blocks:
+        request = body.next_request(blocks)
+        count += 1
+        blocks = blocks[request.taken:]
+        count += sum(_appends(children) for _path, children in request.later)
+    return count
 
 
 def read_before(

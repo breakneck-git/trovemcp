@@ -265,6 +265,20 @@ UNREAD = ("body_unread: {} pages with no body text kept (not read yet, or past "
           "read_body's limits) match no body condition")
 
 
+def test_a_body_too_large_once_is_found_after_the_bounds_grow(
+    kept: Bodies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 1000)
+    kept.fake.put_children(LADDER, [block("paragraph", f"rung {i}") for i in range(1001)])
+    kept.read()
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 2000)
+
+    kept.read()
+
+    answer = tools_for(kept.sync_db).query("loans", where={"body": {"contains": "rung 1000"}})
+    assert ids(answer) == {LADDER}
+
+
 def test_pages_whose_body_is_not_read_are_counted_not_matched(
     kept: Bodies, sync_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:

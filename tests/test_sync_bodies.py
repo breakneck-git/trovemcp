@@ -302,8 +302,61 @@ def test_a_body_too_large_to_read_is_kept_as_a_row_without_text(
 
     row = stored(conn, 1)
     assert (row["markdown"], row["body_version"], row["lossless"]) == (None, None, None)
-    assert json.loads(row["too_large"]) == {"blocks": 1001, "gets": 11}
+    assert json.loads(row["too_large"]) == {"blocks": 1001, "gets": 11,
+                                            "blocks_max": 1000, "gets_max": 2000}
     assert queued(conn) == {}
+
+
+def _too_large_at(conn, fake, monkeypatch: pytest.MonkeyPatch, clock: FakeClock) -> None:
+    """Page 1, its body of 1001 blocks kept too large under a bound of 1000."""
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 1000)
+    fake.put_page(DS_A, loan(1))
+    put_body(fake, page_id(1), [block("paragraph", f"line {i}") for i in range(1001)])
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    assert stored(conn, 1)["markdown"] is None
+
+
+def test_a_body_too_large_under_other_bounds_is_read_anew_at_start(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    _too_large_at(conn, fake, monkeypatch, clock)
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 2000)
+
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+
+    row = stored(conn, 1)
+    assert row["too_large"] is None and row["markdown"].count("line ") == 1001
+    assert queued(conn) == {}
+
+
+def test_a_body_too_large_under_the_same_bounds_is_not_read_again(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    _too_large_at(conn, fake, monkeypatch, clock)
+    mark = len(fake.requests)
+
+    runner = runner_for(conn, fake, clock, settings_for())
+    assert queued(conn) == {}
+    run_once(runner, clock)
+
+    assert body_gets(fake, mark) == []
+
+
+def test_a_body_too_large_kept_with_no_bounds_said_is_queued_anew(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row kept before the bounds were written down with it was kept under others."""
+    clock = FakeClock()
+    _too_large_at(conn, fake, monkeypatch, clock)
+    conn.execute("UPDATE bodies SET too_large = ? WHERE page_id = ?",
+                 (json.dumps({"blocks": 1001, "gets": 11}), page_id(1)))
+
+    runner_for(conn, fake, clock, settings_for())
+    runner_for(conn, fake, clock, settings_for())  # a start again queues it once
+
+    assert list(queued(conn)) == [page_id(1)]
 
 
 def test_a_body_the_sync_cannot_render_is_kept_queued_and_the_rest_are_read(

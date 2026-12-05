@@ -375,6 +375,25 @@ def test_a_refusal_with_no_code_or_words_says_its_status_alone(
     assert answer["error"].startswith("notion_error: HTTP 400; 1 of 1 blocks"), answer
 
 
+@pytest.mark.parametrize(("budget", "lands"), [(7, False), (8, True)])
+def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    budget: int, lands: bool,
+) -> None:
+    # The read before: the page, its top level, the item's children (3); one
+    # append; two old blocks to the trash; the read after: the page, its top level (2).
+    _old(fake)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", budget)
+
+    answer = _replace(daemon, "a\n\nb\n")
+
+    if lands:
+        assert answer["ok"] is True, answer
+        return
+    assert answer["code"] == "body_too_large" and "8 requests" in answer["error"], answer
+    assert (fake.appends(), fake.deletes()) == ([], [])
+
+
 def test_a_replace_counts_only_the_new_body_against_what_read_body_reads(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
