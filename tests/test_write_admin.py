@@ -839,14 +839,15 @@ def test_update_view_clears_the_fields_it_names(daemon: Daemon, fake: FakeNotion
     assert len(view_requests(fake)) == 1
 
 
+@pytest.mark.parametrize("named_by", ["Notes", "enot"], ids=["name", "id"])
 def test_a_rename_of_a_property_whose_name_is_null_keeps_its_key_as_the_name(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, named_by: str
 ) -> None:
     fake.source(DS_MAIN)["properties"]["Notes"]["name"] = None
     first = daemon.call(
         op="update_schema", profile="owner", collection="example_db",
         expected_schema_hash=schema_hash(fake.source(DS_MAIN)["properties"]),
-        changes=[{"op": "rename_property", "property": "Notes", "name": "Remarks"}],
+        changes=[{"op": "rename_property", "property": named_by, "name": "Remarks"}],
     )
 
     assert first["ok"] is True, first
@@ -861,3 +862,20 @@ def test_a_rename_of_a_property_whose_name_is_null_keeps_its_key_as_the_name(
     assert answer["ok"] is True, answer
     assert source_patches(fake)[-1] == {"properties": {"enot": {"name": "Notes"}}}
     assert "Notes" in fake.source(DS_MAIN)["properties"]
+
+
+def test_a_revert_names_a_property_whose_name_is_null_by_its_key(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.source(DS_MAIN)["properties"]["Total"]["name"] = None
+    first = daemon.call(
+        op="update_schema", profile="owner", collection="example_db",
+        expected_schema_hash=schema_hash(fake.source(DS_MAIN)["properties"]),
+        changes=[{"op": "set_config", "property": "Total", "config": {"expression": "2 + 2"}}],
+    )
+    assert first["ok"] is True, first
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert list(answer["diff"]) == ["Total"]
