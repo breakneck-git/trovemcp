@@ -1403,9 +1403,11 @@ class WriteService:
                     "the trash, which could take away blocks it did not write; read_body "
                     "and remove what it wrote by hand",
                 )
-            # Only the blocks the append made, at the version the write left.
-            return body_write.unappend(self._conn, self._client, journal, page_id, made,
-                                       row["version_after"], dry_run=dry_run, arrived=arrived)
+            # Only the blocks the append made and no revert of it trashed yet, at
+            # the version the last write to take some of them left.
+            left, version = self._append_left(write_id, made, row["version_after"])
+            return body_write.unappend(self._conn, self._client, journal, page_id, left,
+                                       version, dry_run=dry_run, arrived=arrived)
         if reverse == "replace_body":
             # The markdown before, at the version the write left (an append
             # journaled before its blocks were kept by id too).
@@ -1445,6 +1447,33 @@ class WriteService:
             lambda schema, live, icon_now: _planned_before(before, schema), icon=icon,
             dry_run=dry_run,
         )
+
+    def _append_left(self, write_id: int, made: list[str],
+                     version: str) -> tuple[list[str], str]:
+        """What of append `write_id` is still to trash, and the version of the
+        body to find it at: those the last revert of it that trashed blocks left
+        (`left`), at the version it left; with none,
+        `made` at the version the append left. A revert that trashed nothing
+        changed nothing, and is passed over."""
+        for row in self._conn.execute(
+            "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? "
+            "AND state IN ('done', 'failed', 'unknown') ORDER BY id DESC", (write_id,)
+        ):
+            progress = json.loads(row["after_json"]) if row["after_json"] else {}
+            if not isinstance(progress, dict) or not progress.get("trashed"):
+                continue
+            # A row journaled before `left` was kept: all the append made, of
+            # which what it trashed is no longer in the body (`unappend`).
+            left = progress.get("left", made)
+            if row["version_after"] in (None, "unknown"):
+                raise Refused(
+                    "invalid_value",
+                    f"write {write_id} was reverted in part by write {row['id']}, and the "
+                    "body it left could not be read: read_body, then send what is left of "
+                    f"the append to the trash by hand: {', '.join(left)}",
+                )
+            return left, row["version_after"]
+        return made, version
 
     def _done_op(self, row: sqlite3.Row) -> str:
         """What a row did to its page: its own op, or for a revert the reverse of

@@ -532,18 +532,184 @@ def test_the_revert_of_a_revert_of_an_append_on_a_lossy_body_is_refused_as_any_r
     assert "journaled before" not in answer["error"]
 
 
-def test_a_revert_of_an_append_whose_trashes_pass_one_call_is_refused_before_any(
+# -- a revert over several calls: what is left of it -----------------------------
+
+
+def _five(daemon: Daemon, fake: FakeNotion,  # noqa: F811
+          monkeypatch: pytest.MonkeyPatch) -> tuple[int, list[str]]:
+    """An append of five blocks after one kept, and a call priced so that a
+    revert trashes three of them: the read before (2), three DELETEs, the read
+    after (2) make 7. Its write id and the blocks it made."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
+    made = fake.block_ids(P1)[1:]
+    assert len(made) == 5
+    priced(monkeypatch, 7)
+    return done["write_id"], made
+
+
+def _revert_rows(daemon: Daemon, write_id: int) -> list[dict]:  # noqa: F811
+    return [r for r in daemon.writes() if r["op"] == "revert" and r["reverts"] == write_id]
+
+
+def test_a_revert_of_an_append_past_one_call_trashes_what_fits_and_the_next_the_rest(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    write_id, made = _five(daemon, fake, monkeypatch)
+
+    first = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert first["ok"] is True, first
+    assert (first["trashed"], first["left"]) == (3, made[3:])
+    assert fake.deletes() == made[:3]
+    assert fake.block_ids(P1)[1:] == made[3:]
+    assert json.loads(_revert_rows(daemon, write_id)[-1]["after_json"])["left"] == made[3:]
+
+    second = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert second["ok"] is True, second
+    assert (second["trashed"], second["left"]) == (2, [])
+    assert fake.deletes() == made
+    assert _read(daemon)["markdown"] == "kept\n"
+
+
+def test_an_append_is_reverted_only_once_nothing_of_it_is_left(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    write_id, _made = _five(daemon, fake, monkeypatch)
+
+    daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    reverted = next(r for r in daemon.writes() if r["id"] == write_id)["reverted_by"]
+    assert reverted is None
+    last = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert last["ok"] is True and last["left"] == [], last
+    again = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert again["code"] == "invalid_value", again
+    assert f"already reverted by write {last['write_id']}" in again["error"]
+
+
+def test_the_rest_of_a_revert_after_the_body_changed_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    write_id, made = _five(daemon, fake, monkeypatch)
+    first = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert first["ok"] is True, first
+    _append(daemon, "later")
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert answer["code"] == "version_conflict", answer
+    # A revert that trashed nothing does not move where the next one starts.
+    again = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert again["code"] == "version_conflict", again
+    assert fake.deletes() == made[:3]
+
+
+def test_a_revert_whose_trash_landed_with_its_answer_lost_goes_on_past_that_block(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "x\n\ny\n\nz\n")
-    # The read before (2), a DELETE for each of 3 blocks, the read after (2): 7 > 6;
-    # the reads alone fit.
-    priced(monkeypatch, 6)
+    made = fake.block_ids(P1)[1:]
+    # The second DELETE lands, its answer is lost, and the block cannot be read.
+    fake.fail(f"/v1/blocks/{made[1]}$", 502, 1, method="DELETE", applied=True)
+    fake.fail(f"/v1/blocks/{made[1]}$", 500, 9, method="GET")
 
-    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    lost = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
-    assert answer["code"] == "body_too_large" and "7 requests" in answer["error"], answer
+    assert lost["code"] == "outcome_unknown", lost
+    assert fake.block_ids(P1)[1:] == made[2:]
+
+    rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert rest["ok"] is True and rest["left"] == [], rest
+    assert fake.deletes() == [*made[:2], made[2]]  # the block in the trash is not sent again
+    assert _read(daemon)["markdown"] == "kept\n"
+
+
+def test_a_revert_failed_in_the_middle_names_the_blocks_left_and_the_next_trashes_them(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "x\n\ny\n\nz\n")
+    made = fake.block_ids(P1)[1:]
+    fake.fail(r"^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=1)
+
+    failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert failed["code"] == "notion_error", failed
+    assert "1 of the 3 blocks" in failed["error"]
+    assert all(block_id in failed["error"] for block_id in made[1:]), failed
+    row = _revert_rows(daemon, done["write_id"])[-1]
+    assert row["state"] == "failed"
+    assert json.loads(row["after_json"])["left"] == made[1:]
+    assert fake.block_ids(P1)[1:] == made[1:]
+
+    rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert rest["ok"] is True and rest["left"] == [], rest
+    assert _read(daemon)["markdown"] == "kept\n"
+
+
+def test_a_revert_failed_before_the_rest_was_journaled_goes_on_from_what_it_trashed(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "x\n\ny\n\nz\n")
+    fake.fail(r"^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=1)
+    failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert failed["code"] == "notion_error", failed
+    row = _revert_rows(daemon, done["write_id"])[-1]
+    with daemon.conn:  # a row of a revert written before `left` was kept
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?", (json.dumps(
+            {"written": 0, "of": 0, "trashed": 1, "of_old": 3}), row["id"]))
+
+    rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert rest["ok"] is True and rest["left"] == [], rest
+    assert _read(daemon)["markdown"] == "kept\n"
+
+
+def test_the_rest_of_a_revert_whose_body_after_is_unknown_is_refused_with_its_blocks(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    write_id, made = _five(daemon, fake, monkeypatch)
+    first = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert first["ok"] is True, first
+    with daemon.conn:  # the body after could not be read
+        daemon.conn.execute("UPDATE writes SET version_after = 'unknown' WHERE id = ?",
+                            (first["write_id"],))
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert answer["code"] == "invalid_value", answer
+    assert all(block_id in answer["error"] for block_id in made[3:]), answer
+    assert fake.deletes() == made[:3]
+
+
+def test_a_revert_of_an_append_that_cannot_trash_one_block_in_a_call_is_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    write_id, _made = _five(daemon, fake, monkeypatch)
+    # The reads before and after (4) fit, a DELETE besides them does not.
+    priced(monkeypatch, 4.5)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert answer["code"] == "body_too_large", answer
+    assert fake.deletes() == []
+
+
+def test_a_dry_run_of_a_revert_past_one_call_says_what_it_would_trash_and_leave(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    write_id, _made = _five(daemon, fake, monkeypatch)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id, dry_run=True)
+
+    assert answer["ok"] is True and answer["dry_run"] is True, answer
+    assert (answer["trash"], answer["left"]) == (3, 2)
     assert fake.deletes() == []
 
 

@@ -180,7 +180,9 @@ class Journal:
                 f"UPDATE writes SET {', '.join(f'{k} = ?' for k in row)} WHERE id = ?",
                 (*row.values(), self.id),
             )
-            if state == "done" and self.reverts is not None:
+            # A revert that leaves some of what it reverts for the next call
+            # (`left`, the revert of an append) has not reverted it yet.
+            if state == "done" and self.reverts is not None and not _left(fields):
                 self._conn.execute(
                     "UPDATE writes SET reverted_by = ? WHERE id = ?", (self.id, self.reverts)
                 )
@@ -191,6 +193,12 @@ class Journal:
             return self.open(state, **fields)
         self.close(state, **fields)
         return self.id
+
+
+def _left(fields: dict[str, Any]) -> bool:
+    """Whether a row's `after_json` among `fields` names blocks left to trash."""
+    after = json.loads(fields["after_json"]) if fields.get("after_json") else None
+    return isinstance(after, dict) and bool(after.get("left"))
 
 
 def read(call: Callable[[str], Any], oid: str, *, unreadable_none: bool = False) -> Any:
