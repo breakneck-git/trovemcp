@@ -62,6 +62,15 @@ READS = frozenset({"read_body", "comments", "list_templates"})
 # How long a write may take the daemon: a PATCH waits its turn behind the
 # throttle and the retries of a 429.
 ANSWER_TIMEOUT_S = 120.0
+# A GET of the children of a block as the daemon makes it, measured on a live
+# workspace with the sync running beside it: 0.59-0.77 s (one request at a time
+# goes through the client, and each waits for its answer); the worst is taken.
+GET_COST_S = 0.77
+# What is left of the wait for all else in a call.
+ANSWER_MARGIN_S = 20.0
+# The requests to Notion of one live read for a client (`sync/body_read.py`):
+# as many as the wait for the daemon's answer holds.
+CALL_GETS_MAX = round((ANSWER_TIMEOUT_S - ANSWER_MARGIN_S) / GET_COST_S)
 # An answer is one line; the daemon's are far shorter than this.
 MAX_ANSWER = 16 << 20
 

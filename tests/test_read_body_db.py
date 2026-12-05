@@ -30,6 +30,7 @@ from test_server_write import Stub, _env
 from test_write_daemon import short_dir  # noqa: F401 - fixture
 
 from trove import db
+from trove.body import render
 from trove.notion import NotionClient
 from trove.settings import BodySettings
 from trove.sync import bodies
@@ -76,8 +77,8 @@ class Setup:
         worker.start()
         worker.drain(60, threading.Event())
 
-    def daemon_up(self) -> Stub:
-        self.stub = Stub(self.socket, (json.dumps(LIVE) + "\n").encode())
+    def daemon_up(self, reply: dict[str, Any] = LIVE) -> Stub:
+        self.stub = Stub(self.socket, (json.dumps(reply) + "\n").encode())
         return self.stub
 
     def config(self, *, enabled: bool = True, loans_kept: bool = True,
@@ -93,8 +94,9 @@ class Setup:
         path.write_text(text)
         return path
 
-    def read(self, page: str, **config: Any) -> types.CallToolResult:
-        """`read_body` of `page` by a client over stdio, the clock at NOW."""
+    def read(self, page: str, args: dict[str, Any] | None = None,
+             **config: Any) -> types.CallToolResult:
+        """`read_body` of `page` (and `args`) by a client over stdio, the clock at NOW."""
         params = StdioServerParameters(
             command=sys.executable, args=["-m", "trove.server"],
             env=_env(self.config(**config)), cwd=self.root)
@@ -103,7 +105,7 @@ class Setup:
             async with stdio_client(params) as (read, write_), \
                     ClientSession(read, write_) as session:
                 await session.initialize()
-                return await session.call_tool("read_body", {"page_id": page})
+                return await session.call_tool("read_body", {"page_id": page, **(args or {})})
 
         return asyncio.run(run())
 
@@ -467,3 +469,108 @@ def test_without_write_a_collection_that_keeps_no_bodies_is_refused(setup: Setup
     text = _refusal(setup.read(LOAN, write=False, loans_kept=False))
 
     assert text.startswith("body_not_kept: ") and "not kept for loans" in text, text
+
+
+# -- in pieces -------------------------------------------------------------------
+
+
+def _pieces(setup: Setup, page: str, max_chars: int) -> list[dict[str, Any]]:
+    """Every piece of the body, each call going on from the one before."""
+    out = [_payload(setup.read(page, {"max_chars": max_chars}))]
+    while out[-1]["next_offset"] is not None:
+        assert len(out) < 1000
+        out.append(_payload(setup.read(page, {"offset": out[-1]["next_offset"],
+                                              "max_chars": max_chars})))
+    return out
+
+
+def test_a_kept_body_of_two_thousand_blocks_is_read_in_pieces(setup: Setup) -> None:
+    blocks = [block("paragraph", f"Paragraph {n}") for n in range(2100)]
+    setup.keep((LOAN, blocks))
+    whole = render(blocks)
+    setup.daemon_up()
+
+    pieces = _pieces(setup, LOAN, 4000)
+
+    assert len(pieces) > 5
+    assert "".join(p["markdown"] for p in pieces) == whole.markdown
+    assert {p["body_version"] for p in pieces} == {whole.version}
+    assert {p["total_chars"] for p in pieces} == {len(whole.markdown)}
+    assert all(p["source"] == "db" for p in pieces)
+    # Cut only at the end of a line, each piece within the bound.
+    assert all(p["markdown"].endswith("\n") and len(p["markdown"]) <= 4000 for p in pieces)
+    assert setup.requests() == []
+
+
+def test_a_small_body_is_one_piece(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+
+    answer = _payload(setup.read(LOAN))
+
+    assert answer["markdown"] == "Kept text\n"
+    assert (answer["next_offset"], answer["total_chars"]) == (None, len("Kept text\n"))
+
+
+def test_a_line_longer_than_max_chars_comes_whole(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "a" * 300), block("paragraph", "short")]))
+
+    first = _payload(setup.read(LOAN, {"max_chars": 100}))
+
+    assert first["markdown"] == "a" * 300 + "\n"
+    rest = _pieces(setup, LOAN, 100)
+    assert "".join(p["markdown"] for p in rest) == "a" * 300 + "\n\nshort\n"
+
+
+@pytest.mark.parametrize("args", [{"max_chars": 40001}, {"max_chars": 0}, {"offset": -1},
+                                  {"offset": 1000}])
+def test_a_piece_out_of_bounds_is_invalid_value(setup: Setup, args: dict) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+
+    assert _refusal(setup.read(LOAN, args)).startswith("invalid_value: ")
+
+
+def test_a_live_body_is_read_in_pieces_too(setup: Setup) -> None:
+    text = "".join(f"line {n}\n" for n in range(3000))
+    setup.daemon_up({**LIVE, "markdown": text})
+
+    pieces = _pieces(setup, MEMBER, 5000)
+
+    assert "".join(p["markdown"] for p in pieces) == text
+    assert {p["body_version"] for p in pieces} == {"v-live"}
+    assert all(p["source"] == "live" for p in pieces)
+    # Each piece is a whole live read: no copy of it waits in the daemon.
+    assert len(setup.requests()) == len(pieces)
+
+
+def test_the_tool_says_to_start_again_when_the_version_moves(setup: Setup) -> None:
+    described = setup.tools()["read_body"]
+
+    assert "offset=0" in (described.description or "")
+    assert {"offset", "max_chars"} <= set(described.input_schema["properties"])
+
+
+# -- past one call's live read -----------------------------------------------------
+
+
+TOO_LARGE = {"ok": False, "code": "body_too_large",
+             "error": "body_too_large: the body takes more than 130 requests to read"}
+
+
+def test_a_live_body_too_large_with_no_copy_says_to_keep_bodies(setup: Setup) -> None:
+    setup.daemon_up(TOO_LARGE)
+
+    text = _refusal(setup.read(MEMBER))
+
+    assert text.startswith("body_too_large: ") and "[bodies]" in text, text
+
+
+def test_a_copy_behind_answers_when_the_live_read_is_too_large(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.put("loans", 11, Name="Drill", edited="2026-10-18T07:59:00.000Z")
+    setup.daemon_up(TOO_LARGE)
+
+    answer = _payload(setup.read(LOAN))
+
+    assert (answer["source"], answer["markdown"]) == ("db", "Kept text\n")
+    assert answer["body_stale"] is True
+    assert "body_too_large" in answer["warning"]

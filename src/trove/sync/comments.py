@@ -112,9 +112,9 @@ def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     whether it carries all of it (`lossless`); one on a block names it (`block`).
 
     Notion lists a block's comments only by that block: a request for each. One
-    call spends at most `GETS_MAX` requests, the tree's and the lists' together:
-    the page's list first, then the tree as it is walked, each block's list
-    before its children. When they are spent the answer is what was read and
+    call spends at most `body_read.CALL_GETS_MAX` requests, the tree's and the
+    lists' together: the page's list first, then the tree as it is walked, each
+    block's list before its children. When they are spent the answer is what was read and
     `next`, where the walk stands (the page's own id when the tree is not begun);
     `after` carries the next call on from there without reading again what was
     passed (blocks put in above it since are not read), only its path asked
@@ -393,8 +393,9 @@ def _texts(block: dict) -> tuple[str, ...]:
 
 def _too_many() -> Refused:
     return Refused("too_many_comments", "the comments of one page or block take more "
-                   f"requests than one call has for them: it makes at most {body_read.GETS_MAX} "
-                   "requests to Notion, those spent on finding the block among them")
+                   "requests than one call has for them: it makes at most "
+                   f"{body_read.CALL_GETS_MAX} requests to Notion, those spent on finding "
+                   "the block among them")
 
 
 def _listed(client: NotionClient, on: str, reader: body_read.Reader) -> Iterator[dict]:

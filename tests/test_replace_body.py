@@ -380,7 +380,7 @@ def test_a_replace_counts_only_the_new_body_against_what_read_body_reads(
 ) -> None:
     # The old blocks go to the trash: three of them and two new ones fit in 3.
     _old(fake)
-    monkeypatch.setattr(body_read, "BLOCKS_MAX", 3)
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 3)
 
     assert _replace(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n")["code"] == "body_too_large"
     answer = _replace(daemon, "a\n\nb\n")

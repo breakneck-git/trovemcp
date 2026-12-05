@@ -81,9 +81,9 @@ def _write(
     blocks, position, expected = _asked(request, replace=replace)
     op = "replace_body" if replace else "append_body"
     of = body.size(blocks)
-    if of > body_read.BLOCKS_MAX:
+    if of > body.REQUEST_BLOCKS_MAX:
         raise Refused("body_too_large", f"the markdown makes {of} blocks; {op} "
-                      f"writes at most {body_read.BLOCKS_MAX} in one call")
+                      f"writes at most {body.REQUEST_BLOCKS_MAX} in one call")
     journal.open("pending")
     writer = _Writer(client, of)
     try:

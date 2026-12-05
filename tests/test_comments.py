@@ -235,7 +235,7 @@ def _many(fake: FakeNotion, n: int) -> None:  # noqa: F811
 def test_comments_read_in_more_requests_than_a_live_read_takes_are_refused(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
     _many(fake, 201)
 
     answer = daemon.call(op="comments", page_id=P1)
@@ -249,7 +249,7 @@ def test_comments_read_in_more_requests_than_a_live_read_takes_are_refused(
 def test_a_discussion_looked_for_in_more_requests_is_refused_and_nothing_sent(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
     _many(fake, 201)
     last = fake.comments()[-1]["discussion_id"]
 
@@ -262,7 +262,7 @@ def test_a_discussion_looked_for_in_more_requests_is_refused_and_nothing_sent(
 def test_comments_read_in_as_many_requests_as_a_live_read_takes_are_read(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
     _many(fake, 200)
 
     answer = daemon.call(op="comments", page_id=P1)
@@ -520,7 +520,7 @@ def test_a_page_past_the_bound_is_read_in_turns_by_next_and_after(
 ) -> None:
     blocks = _three(fake, daemon)
     # The page's list, its block and its children, then the lists of two blocks.
-    monkeypatch.setattr(body_read, "GETS_MAX", 5)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
 
     first = daemon.call(op="comments", page_id=P1)
     assert first["ok"] is True, first
@@ -536,7 +536,7 @@ def test_the_tree_and_the_lists_share_one_bound(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     _three(fake, daemon)
-    monkeypatch.setattr(body_read, "GETS_MAX", 5)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
     before = len(fake.requests)
 
     daemon.call(op="comments", page_id=P1)
@@ -549,7 +549,7 @@ def test_a_tree_past_what_is_left_after_the_page_s_list_is_next_by_the_page(
 ) -> None:
     _three(fake, daemon)
     _many(fake, 100)  # the page's list takes two requests
-    monkeypatch.setattr(body_read, "GETS_MAX", 3)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 3)
 
     first = daemon.call(op="comments", page_id=P1)
     assert len(first["comments"]) == 101 and first["next"] == P1, first
@@ -564,7 +564,7 @@ def test_after_a_block_no_longer_in_the_tree_is_refused(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     blocks = _three(fake, daemon)
-    monkeypatch.setattr(body_read, "GETS_MAX", 5)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
     first = daemon.call(op="comments", page_id=P1)
     _body(fake, P1, blocks[:2])
 
@@ -591,7 +591,7 @@ def test_the_next_of_one_page_is_not_taken_for_another(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     _three(fake, daemon)
-    monkeypatch.setattr(body_read, "GETS_MAX", 5)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
     first = daemon.call(op="comments", page_id=P1)
 
     answer = daemon.call(op="comments", page_id=P2, after=first["next"])
@@ -614,7 +614,7 @@ def test_a_block_whose_own_list_does_not_fit_the_bound_is_too_many_comments(
     for k in range(300):
         fake._create_comment({"parent": {"block_id": blocks[0]["id"]}, "rich_text": [
             {"type": "text", "text": {"content": f"c{k}"}}]})
-    monkeypatch.setattr(body_read, "GETS_MAX", 4)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 4)
 
     first = daemon.call(op="comments", page_id=P1)
     assert [c["text"] for c in first["comments"]] == ["on the page"], first
@@ -675,7 +675,7 @@ def test_going_on_does_not_read_the_subtree_already_passed(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     named = _nest(fake, daemon)
-    monkeypatch.setattr(body_read, "GETS_MAX", 8)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 8)
     first = daemon.call(op="comments", page_id=P1)
     assert [c["text"] for c in first["comments"]] == ["A", "a1", "a2", "B"], first
     since = len(fake.requests)
@@ -691,7 +691,7 @@ def test_going_on_inside_a_subtree_reads_its_level_and_climbs_back(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     named = _nest(fake, daemon)
-    monkeypatch.setattr(body_read, "GETS_MAX", 6)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
     first = daemon.call(op="comments", page_id=P1)
     assert [c["text"] for c in first["comments"]] == ["A", "a1"], first
     since = len(fake.requests)
@@ -711,7 +711,7 @@ def test_every_comment_of_a_nested_body_is_read_once_whatever_the_bound(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, bound: int  # noqa: F811
 ) -> None:
     _nest(fake, daemon)
-    monkeypatch.setattr(body_read, "GETS_MAX", bound)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", bound)
 
     assert _texts_of(_read_in_turns(daemon)) == ["A", "a1", "a2", "B", "C"]
 
@@ -719,8 +719,8 @@ def test_every_comment_of_a_nested_body_is_read_once_whatever_the_bound(
 def test_a_body_past_the_bounds_of_a_live_read_is_read_whole_in_turns(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    monkeypatch.setattr(body_read, "BLOCKS_MAX", 2)
-    monkeypatch.setattr(body_read, "GETS_MAX", 10)
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 2)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 10)
     tops = [block("bulleted_list_item", f"p{n}", children=[block("paragraph", f"c{n}")])
             for n in range(30)]
     _body(fake, P1, tops)
@@ -741,8 +741,9 @@ def test_a_body_past_the_bounds_of_a_live_read_is_read_whole_in_turns(
 
 
 def test_going_on_past_the_first_hundred_blocks_asks_from_their_page_of_the_listing(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 100)
     blocks = [block("paragraph", f"p{n}") for n in range(230)]
     _body(fake, P1, blocks)
     fake._create_comment({"parent": {"block_id": blocks[220]["id"]}, "rich_text": [
@@ -769,7 +770,7 @@ def _next_inside_a_subtree(
 ) -> tuple[dict[str, dict], str]:
     """`_nest` read as far as a1: `next` stands two levels deep."""
     named = _nest(fake, daemon)
-    monkeypatch.setattr(body_read, "GETS_MAX", 6)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
     first = daemon.call(op="comments", page_id=P1)
     assert [c["text"] for c in first["comments"]] == ["A", "a1"], first
     return named, first["next"]
@@ -810,7 +811,7 @@ def test_a_subtree_taken_out_of_the_page_is_not_gone_on_in(
     named, next_id = _next_inside_a_subtree(daemon, fake, monkeypatch)
     _body(fake, P1, [named["B"], named["C"]])
     # Too few to climb back: only the path asked first can tell the subtree is gone.
-    monkeypatch.setattr(body_read, "GETS_MAX", 2)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
     since = len(fake.requests)
 
     answer = daemon.call(op="comments", page_id=P1, after=next_id)
@@ -828,7 +829,7 @@ def test_a_block_moved_to_the_next_page_of_the_listing_is_gone_on_from(
     for n in (10, 80):
         fake._create_comment({"parent": {"block_id": blocks[n]["id"]}, "rich_text": [
             {"type": "text", "text": {"content": f"on p{n}"}}]})
-    monkeypatch.setattr(body_read, "GETS_MAX", 53)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 53)
     first = daemon.call(op="comments", page_id=P1)
     assert [c["text"] for c in first["comments"]] == ["on p10"], first
     # Where the walk stands, the 51st block, is now the 111th: on the second page.

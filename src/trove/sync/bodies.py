@@ -10,7 +10,7 @@ tree are the same bytes. The page itself is not asked for: the sync knows it
 is a page.
 
 A read writes its row of `bodies` and takes the page off the queue in one
-transaction. A body past `read_body`'s limits is a row with no text and
+transaction. A body past `body_read.TREE_*` is a row with no text and
 `too_large`. A read that fails writes no part of the body: the old one stays,
 the queue keeps the page with its error and a time before which it is not
 tried again. A read that gets no answer at all (network, 429, a stop) ends the
@@ -41,7 +41,7 @@ from datetime import datetime, timedelta
 from trove import body, body_search, db, sources
 from trove.notion import NotionClient
 from trove.settings import Settings
-from trove.sync import body_queue, pages, passes, write
+from trove.sync import body_queue, body_read, pages, passes, write
 from trove.sync.body_read import Reader
 from trove.sync.write_journal import Failed
 from trove.write_values import Refused
@@ -148,7 +148,8 @@ class Worker:
                 found = self._next(keeping)
                 if found is None:
                     break
-                self._reading = _Reading(*found, Reader(self._client), db.stamp(self._clock()))
+                self._reading = _Reading(*found, Reader(self._client, body_read.TREE_GETS_MAX),
+                                         db.stamp(self._clock()))
             reading = self._reading
             spent = reading.reader.gets
             met_429 = self._client.stats().http_429

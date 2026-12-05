@@ -265,12 +265,15 @@ UNREAD = ("body_unread: {} pages with no body text kept (not read yet, or past "
           "read_body's limits) match no body condition")
 
 
-def test_pages_whose_body_is_not_read_are_counted_not_matched(kept: Bodies, sync_db) -> None:
+def test_pages_whose_body_is_not_read_are_counted_not_matched(
+    kept: Bodies, sync_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 1000)
     kept.put(DRILL, "spare bits")
     kept.put(SAW, "blade")
     # Past read_body's limits: kept with no text.
     kept.fake.put_children(LADDER, [block("paragraph", f"spare {i}")
-                                    for i in range(body_read.BLOCKS_MAX + 1)])
+                                    for i in range(1001)])
     kept.read()
     # Two pages the sync has met since: queued, their bodies not read yet.
     sync_db.put("loans", 14, Name="Spare saw")

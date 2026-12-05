@@ -56,7 +56,7 @@ from trove.scenarios import briefing as build_briefing
 from trove.scenarios import project_dossier as build_dossier
 from trove.schema_map import BODY
 from trove.settings import load_settings
-from trove.write_access import WRITE_TOOLS, Access, root_paths
+from trove.write_access import CALL_GETS_MAX, WRITE_TOOLS, Access, root_paths
 from trove.write_values import Refused
 
 log = logging.getLogger("trove.server")
@@ -72,6 +72,8 @@ LIVE_READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldH
 # A change that loses data asks a person each time (delete_view too): the mark is
 # on the tool.
 CONFIRM = {"anthropic/requiresUserInteraction": True}
+# The most of a body one answer of read_body carries, in characters.
+PIECE_CHARS_MAX = 40000
 
 # How many `sync_runs` rows `status` reports.
 RUNS_IN_STATUS = 10
@@ -310,11 +312,21 @@ class Tools:
         rows = answer.writes(since, page_id, caller, limit)
         return _wrap(answer, _registered(answer), {"count": len(rows), "writes": rows})
 
-    def read_body(self, page_id: str) -> dict[str, Any]:
+    def read_body(self, page_id: str, offset: int = 0,
+                  max_chars: int = PIECE_CHARS_MAX) -> dict[str, Any]:
+        """A piece of the body of a page from `offset` (`_piece`): the whole
+        body is read each time, so its `body_version` is in every piece."""
+        if not 1 <= max_chars <= PIECE_CHARS_MAX:
+            raise Refused("invalid_value",
+                          f"max_chars is from 1 to {PIECE_CHARS_MAX}, not {max_chars}")
+        return _piece(self._whole_body(page_id), offset, max_chars)
+
+    def _whole_body(self, page_id: str) -> dict[str, Any]:
         """The body of a page: the sync's copy while it is current and the sync
         has not fallen behind on the page's collection, else read live by the
-        daemon; with the daemon down, a copy behind is answered as stale. With
-        no daemon at all (no [write]) only the copy answers, never Notion."""
+        daemon; with the daemon down or the body past one live read, a copy
+        behind is answered as stale. With no daemon at all (no [write]) only
+        the copy answers, never Notion."""
         answer = self._catalog.answer()
         if not self.access.reads_live:
             return _copy_only(answer, page_id)
@@ -326,7 +338,11 @@ class Tools:
         try:
             live = self.access.send("read_body", {"page_id": page_id})
         except Refused as exc:
-            if exc.code != "sync_down" or kept is None or kept.markdown is None:
+            if exc.code not in ("sync_down", "body_too_large"):
+                raise
+            if kept is None or kept.markdown is None:
+                if exc.code == "body_too_large":
+                    raise Refused(exc.code, f"{exc.message}; {_KEEP_IT}") from None
                 raise
             return _wrap(answer, [kept.collection], {
                 **_kept(kept), "body_stale": True,
@@ -534,6 +550,31 @@ def _kept(kept: KeptBody) -> dict[str, Any]:
     """read_body's answer from the sync's copy of the body."""
     return {"ok": True, "markdown": kept.markdown, "body_version": kept.version,
             "lossless": kept.lossless, "source": "db", "body_synced_at": kept.synced_at}
+
+
+# Said by a body too large for one live read when the sync keeps no copy of it.
+_KEEP_IT = ("the sync reads bodies far larger in the background: turn on [bodies] in "
+            "trove.toml for the page's collection, and read_body answers from its copy")
+
+
+def _piece(whole: dict[str, Any], offset: int, max_chars: int) -> dict[str, Any]:
+    """The answer of `whole` cut to its markdown from `offset`, ending at the end
+    of a line within `max_chars` (a line longer than that whole); `next_offset`
+    goes on from there, None after the last piece."""
+    text: str = whole["markdown"]
+    total = len(text)
+    if not 0 <= offset <= total:
+        raise Refused("invalid_value", f"offset is from 0 to the body's {total} "
+                      f"characters, not {offset}")
+    end = offset + max_chars
+    if end < total:
+        cut = text.rfind("\n", offset, end)
+        if cut < 0:
+            cut = text.find("\n", end)
+        end = total if cut < 0 else cut + 1
+    end = min(end, total)
+    return {**whole, "markdown": text[offset:end], "offset": offset,
+            "next_offset": end if end < total else None, "total_chars": total}
 
 
 # Said by every answer of read_body with no daemon to read Notion live.
@@ -1012,13 +1053,25 @@ def build_server(tools: Tools) -> MCPServer:
                 "'body_version' to pass to a write of the body, and 'lossless': false "
                 "when the markdown does not carry all of the body (a block rendered "
                 "only to be read, a placeholder, a "
-                "colour, underline, a mention). A body of more than 1000 blocks or "
-                "100 requests to Notion is refused with body_too_large."
+                "colour, underline, a mention). "
+                f"A body comes in pieces of at most max_chars characters (at most "
+                f"{PIECE_CHARS_MAX}, the default), cut at the end of a line (a line "
+                "longer than that comes whole): 'offset' where the piece begins, "
+                "'next_offset' to pass as offset for the next one (null after the "
+                "last) and 'total_chars' of the whole body. Every piece is cut from "
+                "the whole body as it is read for that call, and carries the "
+                "'body_version' of the whole: if a piece's body_version differs from "
+                "the first one's, the body changed in between; start again with "
+                f"offset=0. A body that takes more than {CALL_GETS_MAX} requests to "
+                "Notion to read live is refused with body_too_large where the sync "
+                "keeps no copy of it; a copy that may be behind is answered instead "
+                "with 'body_stale': true and a 'warning'."
             ),
             annotations=LIVE_READ if tools.access.reads_live else READ_ONLY,
         )
-        def read_body(page_id: str) -> str:
-            return _json(tools.read_body(page_id))
+        def read_body(page_id: str, offset: int = 0,
+                      max_chars: int = PIECE_CHARS_MAX) -> str:
+            return _json(tools.read_body(page_id, offset, max_chars))
 
     if tools.access.reads_live:
         @tool(
@@ -1041,7 +1094,8 @@ def build_server(tools: Tools) -> MCPServer:
                 "synced blocks are not searched, their blocks belong to another "
                 "page; an anchor "
                 "found in no block or in more than one is refused with invalid_value. "
-                "One call makes at most 100 requests to Notion, the body's and the "
+                f"One call makes at most {CALL_GETS_MAX} requests to Notion, the body's "
+                "and the "
                 "lists' together: the page's list first, then the body as it is walked, "
                 "each block's list in order. When they are spent the answer is what was read "
                 "and 'next'; call again with after=<next> to go on (not with "
@@ -1053,7 +1107,7 @@ def build_server(tools: Tools) -> MCPServer:
                 "was is refused with invalid_value: start again without it. The comments of one page or "
                 "block that alone take more than a call's requests are refused with "
                 "too_many_comments. With 'anchor' the body is read whole: one of more "
-                "than 1000 blocks or 100 requests is refused with body_too_large."
+                f"than {CALL_GETS_MAX} requests is refused with body_too_large."
             ),
             annotations=LIVE_READ,
         )
@@ -1166,7 +1220,7 @@ def build_server(tools: Tools) -> MCPServer:
             "a sign writes the sign itself. Anything else (an image, HTML, a heading "
             "of level 5) is refused by its line, and so is a body one request cannot "
             "carry: more than 100 blocks side by side or nesting deeper than 2 levels; "
-            "one read_body could not read back (more than 100 requests to Notion, "
+            f"one read_body could not read back (more than {CALL_GETS_MAX} requests to Notion, "
             "about one per block with children) is body_too_large. "
             "'idempotency_key' (up to 200 "
             "characters, chosen from what the page means, e.g. '<import-batch>:<row>') "
@@ -1219,7 +1273,7 @@ def build_server(tools: Tools) -> MCPServer:
             "the id of a block of the body's top level, as a placeholder of "
             "read_body names it. A long text goes in several requests to Notion, "
             "in order; at most 1000 blocks in one call, and none after which "
-            "read_body could not read the body back (more than 1000 blocks or 100 "
+            f"read_body could not read the body back (more than {CALL_GETS_MAX} "
             "requests to Notion): body_too_large, before anything is sent. If a "
             "request fails in the middle, what was written stays: the refusal and "
             "the journal say how many blocks of how many, and a call again with "
@@ -1256,7 +1310,7 @@ def build_server(tools: Tools) -> MCPServer:
             "gives with 'lossless': false (a placeholder, a sub-page, a database, "
             "a colour, underline, a mention) is refused: replacing it would trash "
             "what markdown cannot write back; use append_body. A body read_body "
-            "could not read back (more than 1000 blocks or 100 requests to Notion) "
+            f"could not read back (more than {CALL_GETS_MAX} requests to Notion) "
             "is refused with body_too_large before anything is sent. If a request fails "
             "in the middle, the refusal and the journal say how many new blocks "
             "were written and how many old ones trashed. 'dry_run' checks "

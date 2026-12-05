@@ -28,6 +28,7 @@ from test_write_daemon import (  # noqa: F401 - fixtures
 
 from trove.body import render
 from trove.notion import Stopped
+from trove.sync import body_read
 from trove.write_access import Access
 from trove.write_values import Refused
 
@@ -182,47 +183,43 @@ def test_a_page_notion_does_not_give_is_its_error_as_it_is(daemon: Daemon) -> No
     assert "404 object_not_found" in answer["error"]
 
 
-def test_more_than_a_thousand_blocks_is_body_too_large(
+def test_more_than_a_thousand_blocks_are_read_in_one_call(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
-    _put(fake, LOOSE, [block("paragraph", f"p{n}") for n in range(1001)])
+    _put(fake, LOOSE, [block("paragraph", f"p{n}") for n in range(2500)])
+
+    answer = _read(daemon, LOOSE)
+
+    assert answer["markdown"].count("\n\n") == 2499, answer.get("error")
+    assert len(_gets(daemon)) == 26
+
+
+def _chain(depth: int) -> list[dict]:
+    """Items each holding the next: a request for each of `depth`, after the
+    page's own two."""
+    items = [block("bulleted_list_item", "leaf")]
+    for n in range(depth):
+        items = [block("bulleted_list_item", f"i{n}", children=items)]
+    return items
+
+
+def test_more_requests_than_one_call_has_is_body_too_large(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, LOOSE, _chain(body_read.CALL_GETS_MAX - 1))
 
     answer = _read(daemon, LOOSE)
 
     assert answer["code"] == "body_too_large", answer
-    assert "1000 blocks" in answer["error"] and "100 requests" in answer["error"]
-    assert len(_gets(daemon)) == 12
+    assert f"{body_read.CALL_GETS_MAX} requests" in answer["error"]
+    assert len(_gets(daemon)) == body_read.CALL_GETS_MAX
 
 
-def test_a_thousand_blocks_are_read(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
-    _put(fake, LOOSE, [block("paragraph", f"p{n}") for n in range(1000)])
-
-    assert _read(daemon, LOOSE)["markdown"].count("\n\n") == 999
-
-
-def test_more_than_a_hundred_requests_is_body_too_large(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
-) -> None:
-    # Each item holds the next: a request for each of 99, after the page's own two.
-    items = [block("bulleted_list_item", "leaf")]
-    for n in range(99):
-        items = [block("bulleted_list_item", f"i{n}", children=items)]
-    _put(fake, LOOSE, items)
-
-    answer = _read(daemon, LOOSE)
-
-    assert answer["code"] == "body_too_large", answer
-    assert len(_gets(daemon)) == 100
-
-
-def test_a_hundred_requests_are_read(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
-    items = [block("bulleted_list_item", "leaf")]
-    for n in range(98):
-        items = [block("bulleted_list_item", f"i{n}", children=items)]
-    _put(fake, LOOSE, items)
+def test_the_requests_of_one_call_are_read(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    _put(fake, LOOSE, _chain(body_read.CALL_GETS_MAX - 2))
 
     assert "leaf" in _read(daemon, LOOSE)["markdown"]
-    assert len(_gets(daemon)) == 100
+    assert len(_gets(daemon)) == body_read.CALL_GETS_MAX
 
 
 def test_read_body_takes_no_other_key(daemon: Daemon) -> None:

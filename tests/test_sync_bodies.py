@@ -290,17 +290,19 @@ def test_a_read_that_fails_part_way_keeps_the_old_body_and_is_tried_again(
     assert queued(conn) == {}
 
 
-def test_a_body_too_large_to_read_is_kept_as_a_row_without_text(conn, fake) -> None:
+def test_a_body_too_large_to_read_is_kept_as_a_row_without_text(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 1000)
     fake.put_page(DS_A, loan(1))
-    put_body(fake, page_id(1), [block("paragraph", f"line {i}")
-                                for i in range(body_read.BLOCKS_MAX + 1)])
+    put_body(fake, page_id(1), [block("paragraph", f"line {i}") for i in range(1001)])
     clock = FakeClock()
 
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
 
     row = stored(conn, 1)
     assert (row["markdown"], row["body_version"], row["lossless"]) == (None, None, None)
-    assert json.loads(row["too_large"]) == {"blocks": body_read.BLOCKS_MAX + 1, "gets": 11}
+    assert json.loads(row["too_large"]) == {"blocks": 1001, "gets": 11}
     assert queued(conn) == {}
 
 
@@ -1075,23 +1077,26 @@ def test_a_429_met_by_a_round_is_counted_in_its_row(conn, fake) -> None:
     assert row["http_429"] == 1
 
 
-def test_a_body_found_too_large_at_the_start_of_a_round_is_counted_read(conn, fake) -> None:
+def test_a_body_found_too_large_at_the_start_of_a_round_is_counted_read(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_read, "TREE_GETS_MAX", 100)
     clock = FakeClock()
     synced(conn, fake, clock, 1)
     # 100 items, each with a child: one request for the items and one a child,
-    # 101 in all, past the GETS_MAX of one read.
+    # 101 in all, past the TREE_GETS_MAX of one read.
     put_body(fake, page_id(1), [block("bulleted_list_item", f"{i}",
                                       children=[block("paragraph", f"{i}.0")])
-                                for i in range(body_read.GETS_MAX)])
+                                for i in range(100)])
     worker = worker_for(conn, fake, clock, settings_for(rpm=60))
     stop = threading.Event()
 
-    worker.drain(body_read.GETS_MAX, stop)  # the round's budget is spent: under way
-    assert body_runs(conn)["loans"][1:3] == (body_read.GETS_MAX, 0)
+    worker.drain(100, stop)  # the round's budget is spent: under way
+    assert body_runs(conn)["loans"][1:3] == (100, 0)
     worker.drain(10, stop)  # no request left to the read: too large at once
 
-    assert json.loads(stored(conn, 1)["too_large"])["gets"] == body_read.GETS_MAX
-    assert body_runs(conn)["loans"][1:3] == (body_read.GETS_MAX, 1)
+    assert json.loads(stored(conn, 1)["too_large"])["gets"] == 100
+    assert body_runs(conn)["loans"][1:3] == (100, 1)
 
 
 def test_the_429s_of_a_round_are_counted_in_the_row_of_the_body_that_met_them(

@@ -9,9 +9,10 @@ and again for each block that has children — but a sub-page or a database
 inside, whose content is not this page's body. The children of a block go
 under its key `children`, and `trove.body` renders the tree.
 
-A call reads at most `BLOCKS_MAX` blocks in at most `GETS_MAX` requests, the
-first one of the page included; past either it stops at once with
-`body_too_large`: a body that big is no answer for an agent to read whole.
+A read of a tree takes at most `TREE_BLOCKS_MAX` blocks in at most the
+requests its reader is given, the first one of the page included: the sync's
+reads `TREE_GETS_MAX`, a call of a client `CALL_GETS_MAX`; past either it
+stops at once with `body_too_large`.
 """
 
 from __future__ import annotations
@@ -24,16 +25,19 @@ from typing import Any
 from trove import body
 from trove.notion import Answer, NotionClient, NotionIncomplete, next_cursor
 from trove.sync.write_journal import Failed, failure, read
+from trove.write_access import CALL_GETS_MAX
 from trove.write_values import Refused
 
-BLOCKS_MAX = 1000
-GETS_MAX = 100
+# The bound of any read of a tree, the sync's in the background included: past
+# it a body is `too_large`, kept as no text.
+TREE_BLOCKS_MAX = 20000
+TREE_GETS_MAX = 2000
 # A block of these is a page or a database of its own: its children are not the body.
 OWN_CONTENT = frozenset({"child_page", "child_database"})
 
 
 class OutOfGets(Refused):
-    """`body_too_large` for the `GETS_MAX` requests of one call all spent."""
+    """`body_too_large` for the requests of a reader all spent."""
 
 
 def holds_body(block: dict) -> bool:
@@ -42,12 +46,14 @@ def holds_body(block: dict) -> bool:
 
 
 class Reader:
-    """The requests of one call to Notion, counted: at most `GETS_MAX`, the
-    blocks read at most `BLOCKS_MAX`. One call that reads more than a body
-    (`comments`) passes its reader to `tree` and spends the rest itself."""
+    """The requests of one read of Notion, counted: at most `gets_max`
+    (`CALL_GETS_MAX` by default, a client's call), the blocks read at most
+    `TREE_BLOCKS_MAX`. One call that reads more than a body (`comments`) passes
+    its reader to `tree` and spends the rest itself."""
 
-    def __init__(self, client: NotionClient) -> None:
+    def __init__(self, client: NotionClient, gets_max: int | None = None) -> None:
         self._client = client
+        self.gets_max = CALL_GETS_MAX if gets_max is None else gets_max
         self.gets = 0
         self.blocks = 0
         # The first answer: when Notion read the body (`sync/bodies.py`).
@@ -55,8 +61,8 @@ class Reader:
 
     def get(self, call: Any, oid: str) -> dict:
         """One GET, counted; its failure is `write_journal.read`'s `Failed`."""
-        if self.gets >= GETS_MAX:
-            raise OutOfGets(*_too_large())
+        if self.gets >= self.gets_max:
+            raise OutOfGets(*_too_large(self.gets_max))
         self.gets += 1
         result: dict = read(call, oid)
         if self.first_answer is None:
@@ -91,8 +97,8 @@ class Reader:
             yield
             results, cursor = self.page(block_id, cursor)
             self.blocks += len(results)
-            if self.blocks > BLOCKS_MAX:
-                raise Refused(*_too_large())
+            if self.blocks > TREE_BLOCKS_MAX:
+                raise Refused(*_too_large(self.gets_max))
             out += results
             if cursor is None:
                 break
@@ -124,20 +130,21 @@ def reads(tree: list[dict]) -> tuple[int, int]:
 
 
 def readable(tree: list[dict], after: str) -> None:
-    """Refused `body_too_large` when read_body could not read a body of `tree`
-    (`reads`): no write could follow it. `after` names the write."""
+    """Refused `body_too_large` when one call could not read a body of `tree`
+    live (`reads`): no write could follow it. `after` names the write."""
     gets, blocks = reads(tree)
-    if gets > GETS_MAX or blocks > BLOCKS_MAX:
+    if gets > CALL_GETS_MAX or blocks > TREE_BLOCKS_MAX:
         raise Refused("body_too_large", f"after this {after} the body would hold {blocks} "
                       f"blocks and take {gets} requests to read; read_body reads at most "
-                      f"{BLOCKS_MAX} in {GETS_MAX}, and no write could follow it")
+                      f"{TREE_BLOCKS_MAX} in {CALL_GETS_MAX} in one call, and no write "
+                      "could follow it")
 
 
-def _too_large() -> tuple[str, str]:
+def _too_large(gets_max: int) -> tuple[str, str]:
     return (
         "body_too_large",
-        (f"the body holds more than {BLOCKS_MAX} blocks or takes more than {GETS_MAX} "
-         "requests to read; read_body reads no more in one call"),
+        (f"the body holds more than {TREE_BLOCKS_MAX} blocks or takes more than "
+         f"{gets_max} requests to read; no more is read at once"),
     )
 
 
