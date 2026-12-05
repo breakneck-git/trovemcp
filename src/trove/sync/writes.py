@@ -478,7 +478,7 @@ class WriteService:
         except BaseException as exc:
             # A bug of ours, or a stop: no row is left pending, which would hold
             # the page's body back from the sync (`bodies.Worker._written`).
-            if journal.id is not None and body_write._pending(self._conn, journal.id):
+            if journal.pending():
                 journal.end("failed", reason=type(exc).__name__)
             raise
 

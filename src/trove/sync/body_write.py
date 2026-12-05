@@ -97,7 +97,7 @@ def _write(
     writer = _Writer(client, of)
     if not replace:
         writer.made = []
-    return _guarded(conn, journal, writer, partial(
+    return _guarded(journal, writer, partial(
         _after_open, conn, client, journal, page_id, request, blocks, position, expected,
         writer, replace=replace, arrived=arrived))
 
@@ -111,7 +111,7 @@ def unappend(
     journal.open("pending")
     writer = _Writer(client, 0)
     writer.old = list(made)
-    return _guarded(conn, journal, writer, partial(
+    return _guarded(journal, writer, partial(
         _unappend_open, conn, client, journal, page_id, expected, writer, dry_run=dry_run,
         arrived=arrived))
 
@@ -131,8 +131,7 @@ def _unappend_open(
     return _carried_out(conn, client, journal, page_id, [], None, writer)
 
 
-def _guarded(conn: sqlite3.Connection, journal: Journal, writer: _Writer,
-             call: Callable[[], dict]) -> dict:
+def _guarded(journal: Journal, writer: _Writer, call: Callable[[], dict]) -> dict:
     """`call`, the row opened: closed by any way out."""
     try:
         return call()
@@ -140,7 +139,7 @@ def _guarded(conn: sqlite3.Connection, journal: Journal, writer: _Writer,
         raise  # `writes._call` ends the row by its code
     except BaseException as exc:
         # Nothing leaves the row pending: what was written is said.
-        if _pending(conn, journal.id):
+        if journal.pending():
             journal.end("failed", reason=(f"{LANDED_THEN_FAILED}: " if writer.sent else "")
                         + type(exc).__name__, after_json=dumps(writer.progress()))
         raise
@@ -232,11 +231,6 @@ def read_before(
                       f"mention): {op} would take it away; use {instead} or edit it "
                       "in Notion")
     return live
-
-
-def _pending(conn: sqlite3.Connection, write_id: int | None) -> bool:
-    row = conn.execute("SELECT state FROM writes WHERE id = ?", (write_id,)).fetchone()
-    return row is not None and row[0] == "pending"
 
 
 def _carried_out(

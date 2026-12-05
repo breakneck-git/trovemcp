@@ -155,6 +155,14 @@ class Journal:
         self.id = cursor.lastrowid
         return self.id  # type: ignore[return-value]
 
+    def pending(self) -> bool:
+        """Whether the row is open and still `pending`: no way out has ended it."""
+        if self.id is None:
+            return False
+        row = self._conn.execute("SELECT state FROM writes WHERE id = ?",
+                                 (self.id,)).fetchone()
+        return row is not None and row[0] == "pending"
+
     def update(self, **fields: Any) -> None:
         """Write fields into the open row, its state left as it is."""
         with write.transaction(self._conn):
