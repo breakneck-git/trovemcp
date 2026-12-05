@@ -104,7 +104,7 @@ def test_start_and_after_a_block(daemon: Daemon, fake: FakeNotion) -> None:  # n
 
 def test_after_a_block_named_in_capitals(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
     first, last = block("paragraph", "first"), block("paragraph", "last")
-    first["id"] = "abcdef00-0000-4000-8000-00000000feed"
+    first["id"] = "00000000-0000-4000-8000-0000000abcde"
     _put(fake, P1, [first, last])
 
     answer = _append(daemon, "middle", position={"after_block": first["id"].upper()})
