@@ -23,6 +23,8 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     short_dir,
 )
 
+from trove.sync import body_read
+
 
 def _read(daemon: Daemon) -> dict:  # noqa: F811
     answer = daemon.call(op="read_body", page_id=P1)
@@ -76,7 +78,9 @@ def test_the_blocks_go_to_the_trash_and_the_revert_brings_them_back(
     assert fake.deletes() == gone
     row = _row(daemon)
     assert row["state"] == "done" and row["target_id"] == P1
-    assert json.loads(row["after_json"]) == {"trashed_ids": gone, "left": []}
+    # The item's one child is read in one request when it comes back.
+    assert json.loads(row["after_json"]) == {"trashed_ids": gone, "left": [],
+                                             "reads": {gone[0]: 1}}
     assert json.loads(row["before_json"]) == before["markdown"]
 
     undone = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
@@ -342,8 +346,8 @@ def test_more_trashes_than_one_call_holds_is_refused_before_the_first(
     blocks = [block("paragraph", f"p{n}") for n in range(12)]
     _put(fake, P1, blocks)
     version = _read(daemon)["body_version"]
-    # Reading the body before and after, 2 requests each, and 12 trashes at 1 s.
-    priced(monkeypatch, 15, get=1, delete=1)
+    # Reading the body before, 2 requests, and 12 trashes at 1 s; no read after.
+    priced(monkeypatch, 13, get=1, delete=1)
 
     answer = _delete(daemon, [b["id"] for b in blocks], expected_body_version=version)
 
@@ -351,6 +355,138 @@ def test_more_trashes_than_one_call_holds_is_refused_before_the_first(
     assert fake.deletes() == []
     fits = _delete(daemon, [b["id"] for b in blocks[:10]], expected_body_version=version)
     assert fits["ok"] is True, fits
+
+
+def _gets_after_the_last_delete(daemon: Daemon) -> list[str]:  # noqa: F811
+    sent = daemon.since_mark()
+    last = max(n for n, (method, _path) in enumerate(sent) if method == "DELETE")
+    return [path for method, path in sent[last + 1:] if method == "GET"]
+
+
+def test_a_delete_on_a_body_two_reads_of_which_pass_one_call_reads_none_after(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Twenty items, each with a child: 22 requests to read. Read before and
+    after, a DELETE does not fit 30 s; read only before, it does, and the
+    version kept is the one read_body gives."""
+    items = [block("bulleted_list_item", f"item {n}",
+                   children=[block("bulleted_list_item", f"under {n}")]) for n in range(20)]
+    _put(fake, P1, items)
+    version = _read(daemon)["body_version"]
+    priced(monkeypatch, 30)
+    daemon.mark = len(fake.requests)
+
+    answer = _delete(daemon, [items[3]["id"]], expected_body_version=version)
+
+    assert answer["ok"] is True, answer
+    assert _gets_after_the_last_delete(daemon) == []
+    assert answer["body_version"] == _row(daemon)["version_after"] \
+        == _read(daemon)["body_version"]
+
+
+def test_a_delete_below_the_top_level_keeps_the_version_read_body_gives(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    kept, gone = block("bulleted_list_item", "kept"), block("bulleted_list_item", "gone")
+    blocks = [block("paragraph", "p0"),
+              block("bulleted_list_item", "item", children=[kept, gone])]
+    _put(fake, P1, blocks)
+    daemon.mark = len(fake.requests)
+
+    answer = _delete(daemon, [gone["id"]])
+
+    assert answer["ok"] is True, answer
+    assert _gets_after_the_last_delete(daemon) == []
+    assert _row(daemon)["version_after"] == _read(daemon)["body_version"]
+
+
+def test_a_delete_of_the_last_child_of_a_block_reads_the_body_after(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Whether Notion says the block has children once the last one is in the
+    trash is not known here: the body after is read, not reckoned."""
+    inner, _blocks = _body(fake)
+    daemon.mark = len(fake.requests)
+
+    answer = _delete(daemon, [inner["id"]])
+
+    assert answer["ok"] is True, answer
+    assert _gets_after_the_last_delete(daemon) != []
+    assert _row(daemon)["version_after"] == _read(daemon)["body_version"]
+
+
+def _deep(fake: FakeNotion) -> dict:  # noqa: F811
+    """A body of two paragraphs and an item between them with three children,
+    each with one of its own: reading the item's children takes 4 requests."""
+    item = block("bulleted_list_item", "item", children=[
+        block("bulleted_list_item", f"c{n}", children=[block("bulleted_list_item", f"g{n}")])
+        for n in range(3)])
+    _put(fake, P1, [block("paragraph", "p0"), item, block("paragraph", "p2")])
+    return item
+
+
+def test_a_delete_keeps_the_reads_of_the_children_of_each_block_it_trashes(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    item = _deep(fake)
+    plain = fake.block_ids(P1)[0]
+
+    done = _delete(daemon, [plain, item["id"]])
+
+    assert done["ok"] is True, done
+    assert json.loads(_row(daemon)["after_json"])["reads"] == {item["id"]: 4}
+
+
+def test_the_revert_of_a_delete_counts_the_reads_of_the_children_it_brings_back(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    item = _deep(fake)
+    done = _delete(daemon, [item["id"]])
+    assert done["ok"] is True, done
+    # Read before (2), one PATCH, read after (2, and 4 for the item's children):
+    # 9 requests at 1 s. Without the children, 5.
+    priced(monkeypatch, 8)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "body_too_large", answer
+    assert _restores(fake) == []
+    priced(monkeypatch, 9)
+    undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert undone["ok"] is True, undone
+    assert undone["body_version"] == _read(daemon)["body_version"]
+
+
+def test_the_revert_of_a_delete_whose_body_after_takes_more_reads_than_a_call_is_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    item = _deep(fake)
+    done = _delete(daemon, [item["id"]])
+    assert done["ok"] is True, done
+    # The body after takes 6 requests to read: more than a call reads.
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "body_too_large", answer
+    assert _restores(fake) == []
+
+
+def test_the_revert_of_a_delete_journaled_without_its_reads_is_priced_as_before(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    item = _deep(fake)
+    done = _delete(daemon, [item["id"]])
+    row = _row(daemon)
+    with daemon.conn:  # a row of a delete written before `reads` was kept
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?", (json.dumps(
+            {"trashed_ids": [item["id"]], "left": []}), row["id"]))
+    priced(monkeypatch, 5)
+
+    undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert _restores(fake) == [item["id"]]
 
 
 # -- (j) the profile ----------------------------------------------------------------------

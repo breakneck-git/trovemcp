@@ -1491,7 +1491,8 @@ class WriteService:
                 write_id, progress.get("trashed_ids") or [], row["version_after"],
                 "bring back from the page history in Notion what is left of the delete")
             return body_write.undelete(self._conn, self._client, journal, page_id, left,
-                                       version, dry_run=dry_run, arrived=arrived)
+                                       version, progress.get("reads"), dry_run=dry_run,
+                                       arrived=arrived)
         if reverse == "update_block":
             # The block's markdown before, at the version the update left.
             return body_write.update_block(

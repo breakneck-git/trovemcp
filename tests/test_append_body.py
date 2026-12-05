@@ -539,13 +539,14 @@ def test_the_revert_of_a_revert_of_an_append_on_a_lossy_body_is_refused_as_any_r
 def _five(daemon: Daemon, fake: FakeNotion,  # noqa: F811
           monkeypatch: pytest.MonkeyPatch) -> tuple[int, list[str]]:
     """An append of five blocks after one kept, and a call priced so that a
-    revert trashes three of them: the read before (2), three DELETEs, the read
-    after (2) make 7. Its write id and the blocks it made."""
+    revert trashes three of them: the read before (2) and three DELETEs make 5;
+    a revert that only trashes reads no body after. Its write id and the blocks
+    it made."""
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
     made = fake.block_ids(P1)[1:]
     assert len(made) == 5
-    priced(monkeypatch, 7)
+    priced(monkeypatch, 5)
     return done["write_id"], made
 
 
@@ -795,8 +796,8 @@ def test_a_revert_of_an_append_that_cannot_trash_one_block_in_a_call_is_refused(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     write_id, _made = _five(daemon, fake, monkeypatch)
-    # The reads before and after (4) fit, a DELETE besides them does not.
-    priced(monkeypatch, 4.5)
+    # The read before (2) fits, a DELETE besides it does not.
+    priced(monkeypatch, 2.5)
 
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
@@ -822,9 +823,9 @@ def test_a_revert_of_a_large_append_prices_no_more_counts_than_a_call_could_tras
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
-    assert answer["ok"] is True and answer["trashed"] == 3, answer
-    # Each count priced reads the body before and after it: seven counts at most.
-    assert len(calls) <= 2 * 7, len(calls)
+    assert answer["ok"] is True and answer["trashed"] == 5, answer
+    # Each count priced reads the body before it: seven counts at most.
+    assert len(calls) <= 7, len(calls)
 
 
 def test_a_dry_run_of_a_revert_past_one_call_says_what_it_would_trash_and_leave(
@@ -837,6 +838,54 @@ def test_a_dry_run_of_a_revert_past_one_call_says_what_it_would_trash_and_leave(
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert (answer["trash"], answer["left"]) == (3, 2)
     assert fake.deletes() == []
+
+
+def test_a_revert_of_an_append_reads_no_body_after_and_keeps_the_version_read_body_gives(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """An append of many blocks with children onto a small body: the body
+    after takes 22 requests to read. Read before and after, no count of
+    DELETEs fits 30 s; read only before, eight do. The version the revert
+    keeps is the one read_body gives, and the next revert goes on from it."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "\n\n".join(f"- item {n}\n\n  - under {n}" for n in range(20)))
+    assert done["ok"] is True, done
+    made = fake.block_ids(P1)[1:]
+    priced(monkeypatch, 30)
+    daemon.mark = len(fake.requests)
+
+    first = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert first["ok"] is True, first
+    assert (first["trashed"], first["left"]) == (8, made[8:])
+    sent = daemon.since_mark()
+    last = max(n for n, (method, _path) in enumerate(sent) if method == "DELETE")
+    assert [p for m, p in sent[last + 1:] if m == "GET"] == []
+    row = _revert_rows(daemon, done["write_id"])[-1]
+    assert first["body_version"] == row["version_after"] == _read(daemon)["body_version"]
+
+    rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert rest["ok"] is True and rest["left"] == [], rest
+    assert _read(daemon)["markdown"] == "kept\n"
+
+
+def test_a_revert_failed_part_way_keeps_the_version_of_what_it_trashed(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "- x\n\n  - under x\n\ny\n\nz\n")
+    fake.fail(r"^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=1)
+    daemon.mark = len(fake.requests)
+
+    failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert failed["code"] == "notion_error", failed
+    sent = daemon.since_mark()
+    last = max(n for n, (method, _path) in enumerate(sent) if method == "DELETE")
+    assert [p for m, p in sent[last + 1:] if m == "GET"] == []
+    row = _revert_rows(daemon, done["write_id"])[-1]
+    assert row["version_after"] == _read(daemon)["body_version"]
 
 
 # -- a failure in the middle -----------------------------------------------------
