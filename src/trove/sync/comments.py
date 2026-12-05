@@ -321,13 +321,13 @@ def _label(block: dict) -> str:
 def _discussion(client: NotionClient, on: str, named: str, discussion: str) -> str:
     """The discussion as Notion names it, found among the comments of the page
     or block `on`, which the refusal calls `named`."""
-    wanted = discussion.replace("-", "")
+    wanted = bare(discussion)
     try:
         listed = list(_listed(client, on, body_read.Reader(client)))
     except body_read.OutOfGets:
         raise _too_many() from None
     for comment in listed:
-        if (comment.get("discussion_id") or "").replace("-", "") == wanted:
+        if bare(comment.get("discussion_id") or "") == wanted:
             return comment["discussion_id"]
     raise Refused("invalid_value", f"no discussion {discussion} on {named}: the discussions "
                   "are those comments gives, a block's with its anchor")

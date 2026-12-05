@@ -150,6 +150,21 @@ def test_a_reply_goes_into_the_discussion_of_the_page(
     assert json.loads(_rows(daemon)[1]["after_json"])["discussion_id"] == first["discussion_id"]
 
 
+def test_a_reply_names_its_discussion_in_capitals(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    first = _comment(daemon, "first")
+    named = first["discussion_id"].upper()
+    assert named != first["discussion_id"]
+
+    answer = _comment(daemon, "reply", discussion_id=named)
+
+    assert answer["ok"] is True, answer
+    # Notion is sent the id as it spells it.
+    (_, _, sent, _) = [r for r in fake.requests if r[0] == "POST"][-1]
+    assert sent["discussion_id"] == first["discussion_id"]
+
+
 def test_a_discussion_not_on_the_page_is_refused_and_nothing_is_sent(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:

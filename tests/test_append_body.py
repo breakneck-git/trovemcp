@@ -102,6 +102,19 @@ def test_start_and_after_a_block(daemon: Daemon, fake: FakeNotion) -> None:  # n
     assert _read(daemon)["markdown"] == "top\n\nfirst\n\nmiddle\n\nlast\n"
 
 
+def test_after_a_block_named_in_capitals(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    first, last = block("paragraph", "first"), block("paragraph", "last")
+    first["id"] = "abcdef00-0000-4000-8000-00000000feed"
+    _put(fake, P1, [first, last])
+
+    answer = _append(daemon, "middle", position={"after_block": first["id"].upper()})
+
+    assert answer["ok"] is True, answer
+    assert _read(daemon)["markdown"] == "first\n\nmiddle\n\nlast\n"
+    # Notion is sent the id as it spells it.
+    assert fake.appends()[-1][1]["position"]["after_block"] == {"id": first["id"]}
+
+
 def test_after_a_block_that_is_not_on_the_top_level_is_refused(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:

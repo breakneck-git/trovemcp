@@ -295,11 +295,11 @@ def _anchor(position: Any, live: list[dict]) -> dict:
     if position in _POSITIONS:
         return {"type": position}
     block_id = position["after_block"]
-    tops = {b["id"].replace("-", ""): b["id"] for b in live}
-    if block_id.replace("-", "") not in tops:
+    tops = {bare(b["id"]): b["id"] for b in live}
+    if bare(block_id) not in tops:
         raise Refused("invalid_value", f"after_block {block_id} is not a block of the "
                       "body's top level")
-    return {"type": "after_block", "after_block": {"id": tops[block_id.replace("-", "")]}}
+    return {"type": "after_block", "after_block": {"id": tops[bare(block_id)]}}
 
 
 def _body(payload: list[dict[str, Any]], anchor: dict | None) -> dict:
