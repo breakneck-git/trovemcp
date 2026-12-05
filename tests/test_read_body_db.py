@@ -599,3 +599,11 @@ def test_a_line_counts_with_its_line_break(setup: Setup) -> None:
 
     assert first["markdown"] == "a" * 100 + "\n" and first["next_offset"] == 101
     assert "with its line break" in (setup.tools()["read_body"].description or "")
+
+
+def test_an_offset_at_the_end_is_an_empty_last_piece(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+
+    answer = _payload(setup.read(LOAN, {"offset": len("Kept text\n")}))
+
+    assert (answer["markdown"], answer["next_offset"]) == ("", None)
