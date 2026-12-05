@@ -548,6 +548,14 @@ def test_the_revert_tool_warns_that_undoing_a_restore_checks_no_version(
     assert "checks no version" in text and "30 days" in text
 
 
+def test_update_block_says_how_an_empty_paragraph_is_written(daemon: Daemon) -> None:
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    text = _session(_config(daemon), body, TROVE_PROFILE="editor")["update_block"].description
+    assert "<empty-block/>" in (text or "")
+
+
 def test_create_page_is_offered_with_its_key_and_goes_through_the_daemon(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:

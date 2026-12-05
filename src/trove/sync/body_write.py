@@ -205,9 +205,9 @@ def undelete(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     trashed: list[str], expected: str, *, dry_run: bool, arrived: float,
 ) -> dict:
-    """The revert of a delete_blocks: the blocks it trashed out of the trash
-    (`PATCH /v1/blocks/{id} {"in_trash": false}`), the body read first at
-    `expected`, the version the delete left."""
+    """The revert of a delete_blocks: the blocks of it still in the trash
+    (`trashed`) out of the trash (`PATCH /v1/blocks/{id} {"in_trash": false}`),
+    the body read first at `expected`, the version the last write to it left."""
     journal.open("pending")
     writer = _Writer(client, 0)
     writer.mode = "restore"
@@ -222,20 +222,22 @@ def _undelete_open(
 ) -> dict:
     waited = time.monotonic() - arrived
     live = read_before(conn, client, journal, page_id, expected)
+    # A block whose restore landed with its answer lost is in the body again.
+    writer.old = [block_id for block_id in trashed if _found(live, block_id, None) is None]
     # The body after holds the blocks back, their children unknown here: priced
     # as the body before, a PATCH for each.
-    _within_one_call(live, live, len(trashed), 0, "revert", waited)
-    writer.old = list(trashed)
+    _within_one_call(live, live, len(writer.old), 0, "revert", waited)
     if dry_run:
         write_id = journal.end("dry_run")
-        return {"ok": True, "dry_run": True, "write_id": write_id, "restore": len(trashed)}
+        return {"ok": True, "dry_run": True, "write_id": write_id, "restore": len(writer.old)}
     try:
         for block_id in writer.old:
             writer.restore(block_id)
             writer.trashed += 1
     except (Failed, Unknown) as exc:
         return _ended(conn, client, journal, page_id, exc, writer.progress(),
-                      f"; {writer.said(isinstance(exc, Unknown))}")
+                      f"; {writer.said(isinstance(exc, Unknown))}: revert write "
+                      f"{journal.reverts} again to take them out of the trash")
     version = _finished(conn, client, journal, page_id, writer.progress())
     return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
             "body_version": None if version == "unknown" else version}
@@ -367,16 +369,12 @@ def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: 
     too, so fewer may cost more: each count is priced, from the most DELETEs
     alone could fit. Refused when not one fits."""
     for count in range(min(len(blocks), write_access.trashes_max()), 0, -1):
-        if _fits_one_call(live, _without(live, blocks[:count]), 0, count, waited):
+        if _fits_one_call(live, _pruned(live, set(map(bare, blocks[:count]))), 0, count,
+                          waited):
             return count
     if blocks:
-        _within_one_call(live, _without(live, blocks[:1]), 0, 1, "revert", waited)
+        _within_one_call(live, _pruned(live, {bare(blocks[0])}), 0, 1, "revert", waited)
     return 0
-
-
-def _without(live: list[dict[str, Any]], blocks: list[str]) -> list[dict[str, Any]]:
-    gone = {bare(block_id) for block_id in blocks}
-    return [b for b in live if bare(b["id"]) not in gone]
 
 
 def _guarded(journal: Journal, writer: _Writer, call: Callable[[], dict]) -> dict:

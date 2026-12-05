@@ -209,7 +209,8 @@ REVERSE: Mapping[str, str] = {
     # A block goes back by its markdown before.
     "update_block": "update_block",
     # Blocks trashed come out of the trash, an operation of the same level
-    # (`body_write.undelete`); a revert of that is refused.
+    # (`body_write.undelete`); a revert of that is refused once done, and
+    # carried on, as the delete's revert again, after it stopped part way.
     "delete_blocks": "delete_blocks",
     # Back to the parent it left.
     "move_page": "move_page",
@@ -1359,6 +1360,12 @@ class WriteService:
             raise Refused("invalid_value", f"there is no write {write_id}")
         journal.note(target_kind=row["target_kind"], target_id=row["target_id"],
                      collection=row["collection"])
+        if row["op"] == "revert" and row["state"] in ("failed", "unknown") \
+                and row["reverts"] is not None and self._done_op(row) == "delete_blocks":
+            # A revert of a delete_blocks that stopped part way: the delete's
+            # revert again, which takes up what it left in the trash.
+            return self._revert(journal, profile, {**request, "write_id": row["reverts"]},
+                                arrived)
         if row["state"] == "unknown":
             raise Refused(
                 "invalid_value",
@@ -1372,8 +1379,9 @@ class WriteService:
             raise Refused(
                 "invalid_value",
                 f"write {write_id} sent blocks to the trash and failed part way, and the "
-                "body it left could not be read: read_body, and take out of Notion's trash "
-                f"by hand those it trashed ({', '.join(progress.get('trashed_ids') or [])}); "
+                "body it left could not be read: read_body, and bring back from the page "
+                "history in Notion those it trashed "
+                f"({', '.join(progress.get('trashed_ids') or [])}); "
                 f"it left {', '.join(progress.get('left') or [])}",
             )
         if partly and row["version_after"] in (None, "unknown"):
@@ -1460,7 +1468,9 @@ class WriteService:
                 )
             # Only the blocks the append made and no revert of it trashed yet, at
             # the version the last write to take some of them left.
-            left, version = self._append_left(write_id, made, row["version_after"])
+            left, version = self._left_by_reverts(
+                write_id, made, row["version_after"],
+                "send what is left of the append to the trash by hand")
             return body_write.unappend(self._conn, self._client, journal, page_id, left,
                                        version, dry_run=dry_run, arrived=arrived)
         if done == "delete_blocks":
@@ -1468,10 +1478,13 @@ class WriteService:
                 raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
                               "that a delete_blocks trashed; to trash them again, "
                               "delete_blocks them")
-            # The blocks it trashed, at the version it left: a failure part way too.
-            return body_write.undelete(self._conn, self._client, journal, page_id,
-                                       progress.get("trashed_ids") or [], row["version_after"],
-                                       dry_run=dry_run, arrived=arrived)
+            # The blocks it trashed and no revert of it restored yet, at the
+            # version the last write to restore some of them left.
+            left, version = self._left_by_reverts(
+                write_id, progress.get("trashed_ids") or [], row["version_after"],
+                "bring back from the page history in Notion what is left of the delete")
+            return body_write.undelete(self._conn, self._client, journal, page_id, left,
+                                       version, dry_run=dry_run, arrived=arrived)
         if reverse == "update_block":
             # The block's markdown before, at the version the update left.
             return body_write.update_block(
@@ -1519,15 +1532,17 @@ class WriteService:
             dry_run=dry_run,
         )
 
-    def _append_left(self, write_id: int, made: list[str],
-                     version: str) -> tuple[list[str], str]:
-        """What of append `write_id` is still to trash, and the version of the
-        body to find it at: those the last revert of it that may have moved the
-        body left (`left`), at the version it left; with none, `made` at the
-        version the append left. A revert may have moved the body when it
-        trashed blocks, read the body after its trashes (a trash whose answer
-        was lost may have landed), or failed after a trash was sent; one that
-        did none of these stopped before any, and is passed over."""
+    def _left_by_reverts(self, write_id: int, made: list[str], version: str,
+                         by_hand: str) -> tuple[list[str], str]:
+        """What of write `write_id` (an append, its blocks to trash, or a
+        delete_blocks, its blocks to restore) is still to carry back, and the
+        version of the body to find it at: those the last revert of it that may
+        have moved the body left (`left`), at the version it left; with none,
+        `made` at the version the write left. A revert may have moved the body
+        when it trashed or restored blocks, read the body after them (a request
+        whose answer was lost may have landed), or failed after one was sent; one
+        that did none of these stopped before any, and is passed over. Its body
+        after not known, refused: the caller is told to `by_hand`."""
         for row in self._conn.execute(
             "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? "
             "AND state IN ('done', 'failed', 'unknown') ORDER BY id DESC", (write_id,)
@@ -1535,18 +1550,20 @@ class WriteService:
             progress = json.loads(row["after_json"]) if row["after_json"] else {}
             if not isinstance(progress, dict):
                 continue
-            if row["version_after"] is None and not progress.get("trashed") \
+            if row["version_after"] is None \
+                    and not (progress.get("trashed") or progress.get("restored_ids")) \
                     and not (row["reason"] or "").startswith(_LANDED_THEN_FAILED):
                 continue
             # A row journaled before `left` was kept: all the append made, of
-            # which what it trashed is no longer in the body (`unappend`).
+            # which what it trashed is no longer in the body (`unappend`);
+            # a revert of a delete_blocks keeps `left` always.
             left = progress.get("left", made)
             if row["version_after"] in (None, "unknown"):
                 raise Refused(
                     "invalid_value",
                     f"write {write_id} was reverted in part by write {row['id']}, and the "
-                    "body it left could not be read: read_body, then send what is left of "
-                    f"the append to the trash by hand: {', '.join(left)}",
+                    f"body it left could not be read: read_body, then {by_hand}: "
+                    f"{', '.join(left)}",
                 )
             return left, row["version_after"]
         return made, version

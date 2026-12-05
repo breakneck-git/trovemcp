@@ -223,7 +223,53 @@ def test_a_failure_in_the_middle_whose_body_after_is_not_known_is_not_reverted(
 
     assert answer["code"] == "invalid_value", answer
     assert ids[0] in answer["error"] and ids[1] in answer["error"], answer
+    # Notion's trash gives a block back to no one by hand: the page's history does.
+    assert "page history" in answer["error"] and "trash by hand" not in answer["error"]
     assert _restores(fake) == []
+
+
+@pytest.mark.parametrize("lost", [False, True])
+@pytest.mark.parametrize("by", ["the delete again", "the failed revert"])
+def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
+    daemon: Daemon, fake: FakeNotion, lost: bool, by: str  # noqa: F811
+) -> None:
+    _inner, blocks = _body(fake)
+    before = _read(daemon)["markdown"]
+    ids = [blocks[0]["id"], blocks[2]["id"], blocks[4]["id"]]
+    done = _delete(daemon, ids)
+    assert done["ok"] is True, done
+    # The second restore fails: refused, or its answer lost with the block still trashed.
+    if lost:
+        fake.fail(rf"^/v1/blocks/{ids[1]}$", 502, 1, method="PATCH")
+    else:
+        fake.fail(rf"^/v1/blocks/{ids[1]}$", 400, 1, method="PATCH", code="validation_error")
+
+    failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert failed["ok"] is False, failed
+    assert f"revert write {done['write_id']} again" in failed["error"], failed
+    restore = _row(daemon, "revert")
+    assert restore["state"] == ("unknown" if lost else "failed")
+    assert json.loads(restore["after_json"]) == {"restored_ids": ids[:1], "left": ids[1:]}
+    assert _read(daemon)["markdown"] != before
+
+    again = done["write_id"] if by == "the delete again" else restore["id"]
+    undone = daemon.call(op="revert", profile="editor", write_id=again)
+
+    assert undone["ok"] is True, undone
+    assert undone["restored"] == 2, undone
+    # Only what was left is sent: the block restored first is not sent again.
+    assert _restores(fake) == [ids[0], ids[1], ids[1], ids[2]]
+    assert _read(daemon)["markdown"] == before
+    rows = [r for r in daemon.writes() if r["op"] == "revert"]
+    assert [r["reverts"] for r in rows] == [done["write_id"]] * 2
+    # Once every block is back, a revert again sends nothing.
+    for write_id in (done["write_id"], restore["id"], rows[-1]["id"]):
+        sent = len(_restores(fake))
+        refused = daemon.call(op="revert", profile="editor", write_id=write_id)
+        assert refused["ok"] is False, refused
+        assert len(_restores(fake)) == sent
+        assert fake.deletes() == ids
 
 
 def test_the_revert_of_a_restore_is_refused(
