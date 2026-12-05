@@ -94,8 +94,9 @@ def _properties(text: str) -> list[_Property]:
         pid, kind = prop.get("id"), prop.get("type")
         if not isinstance(pid, str) or not isinstance(kind, str):
             raise ValueError(f"schema property {name!r} has no id or no type")  # noqa: TRY004
-        # The key is the name; the object's own `name` says the same when present.
-        out.append(_Property(pid=pid, name=prop.get("name", name), kind=kind))
+        # The key is the name; the object's own `name` says the same when present,
+        # and a null there says nothing.
+        out.append(_Property(pid=pid, name=prop.get("name") or name, kind=kind))
     return out
 
 

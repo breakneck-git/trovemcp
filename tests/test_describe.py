@@ -196,6 +196,24 @@ def test_describe_gives_the_hash_of_the_schema_s_properties(cat: Catalog, sync_d
     assert moved == schema_hash(gone["properties"]) != first
 
 
+def test_a_property_whose_name_is_null_is_named_by_its_key(
+    cat: Catalog, sync_db: SyncDb
+) -> None:
+    from trove.config import Scenarios
+    from trove.server import Tools
+
+    nameless = schema("loans")
+    nameless["properties"]["Fee"]["name"] = None
+    write.store_schema(sync_db.conn, sync_db.sources["loans"], nameless, LATER)
+
+    fields = describe(cat.answer())["collections"]["loans"]["fields"]
+    items = Tools(cat, Scenarios()).query("loans", fields=["Fee"], where={"Fee": 3})["items"]
+
+    assert fields["Fee"] == "number"
+    assert None not in fields
+    assert [item["Fee"] for item in items] == [3]
+
+
 def _stored(sync_db: SyncDb, collection: str, **props: dict) -> None:
     """Put Notion's own `select`/`status`/`relation` bodies into the stored schema."""
     import json
