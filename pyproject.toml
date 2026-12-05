@@ -17,7 +17,7 @@ trove-sync = "trove.sync.runner:main"
 trove-export-check = "trove.sync.contract:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "mypy>=1.15,<1.16"]
 
 [build-system]
 requires = ["hatchling"]
