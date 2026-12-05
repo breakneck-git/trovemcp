@@ -304,8 +304,8 @@ class _WriterCursor(sqlite3.Cursor):
     def fetchall(self) -> list[Any]:
         return list(self._rows)
 
-    def __iter__(self) -> Iterator[Any]:
-        return self._rows
+    def __next__(self) -> Any:
+        return next(self._rows)
 
 
 class WriterConnection(sqlite3.Connection):
