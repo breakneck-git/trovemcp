@@ -588,3 +588,14 @@ def test_a_body_the_sync_gave_up_on_is_not_told_to_turn_on_bodies(setup: Setup) 
 
     assert text.startswith("body_too_large: ") and "20001 blocks" in text, text
     assert "[bodies]" not in text
+
+
+def test_a_line_counts_with_its_line_break(setup: Setup) -> None:
+    """A line of max_chars characters and its line break pass max_chars: it
+    comes whole, alone."""
+    setup.keep((LOAN, [block("paragraph", "a" * 100), block("paragraph", "b")]))
+
+    first = _payload(setup.read(LOAN, {"max_chars": 100}))
+
+    assert first["markdown"] == "a" * 100 + "\n" and first["next_offset"] == 101
+    assert "with its line break" in (setup.tools()["read_body"].description or "")
