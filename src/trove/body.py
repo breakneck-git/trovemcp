@@ -114,8 +114,11 @@ class _Run:
         return [self.text, *self.key()]
 
 
-def render(blocks: Sequence[Mapping[str, Any]]) -> Body:
-    out = _Out()
+def render(blocks: Sequence[Mapping[str, Any]], *, with_ids: bool = False) -> Body:
+    """`with_ids`: each block's id in the markdown, `<!-- b:<id> -->` on a
+    line before it at its indent, a row of a table's at the end of its line;
+    to name a block to a write, not to write back. The version is the same."""
+    out = _Out(with_ids)
     lines = out.blocks(blocks)
     tree = [_normal(b) for b in blocks]
     digest = hashlib.sha256(
@@ -237,8 +240,9 @@ def carried(block: Mapping[str, Any]) -> bool:
 
 
 class _Out:
-    def __init__(self) -> None:
+    def __init__(self, with_ids: bool = False) -> None:
         self.lossless = True
+        self.with_ids = with_ids
         # In a cell of a GFM table, where a `|` anywhere ends the cell.
         self.in_cell = False
 
@@ -246,6 +250,8 @@ class _Out:
         lines: list[str] = []
         for block in blocks:
             part = self.block(block)
+            if self.with_ids:
+                part = [_anchor(block), *part]
             if lines and part:
                 lines.append("")
             lines += part
@@ -312,7 +318,7 @@ class _Out:
         under = block.get("children") or []
         if kind in SUBSET:
             # A toggle heading, or a block holding children markdown cannot.
-            own: dict[str, Any] = {**block, "children": [], "has_children": False}
+            own = _alone(block)
             if kind in HEADINGS:
                 own[kind] = {**payload, "is_toggleable": False}
             return _then(self.block(own), self.blocks(under))
@@ -335,14 +341,18 @@ class _Out:
 
     def table(self, payload: Mapping[str, Any],
               rows: Sequence[Mapping[str, Any]]) -> list[str] | None:
+        rows = [r for r in rows if r.get("type") == "table_row"]
         cells = [[self.cell(c) for c in (r.get("table_row") or {}).get("cells") or []]
-                 for r in rows if r.get("type") == "table_row"]
+                 for r in rows]
         width = max([payload.get("table_width") or 0, *(len(r) for r in cells)])
         if not width:
             return None
-        cells = [r + [""] * (width - len(r)) for r in cells]
-        header = cells.pop(0) if cells and payload.get("has_column_header") else [""] * width
-        return ["| " + " | ".join(r) + " |" for r in (header, ["---"] * width, *cells)]
+        lines = [_row(r + [""] * (width - len(r)))
+                 + (f" {_anchor(row)}" if self.with_ids else "")
+                 for r, row in zip(cells, rows, strict=True)]
+        header = lines.pop(0) if lines and payload.get("has_column_header") \
+            else _row([""] * width)
+        return [header, _row(["---"] * width), *lines]
 
     def cell(self, rich: Sequence[Mapping[str, Any]]) -> str:
         self.in_cell = True
@@ -408,6 +418,39 @@ class _Out:
         if not _flanking(out):
             self.lossless = False
         return "".join(p if isinstance(p, str) else p[0] for p in out)
+
+
+def _anchor(block: Mapping[str, Any]) -> str:
+    return f"<!-- b:{block.get('id')} -->"
+
+
+def _row(cells: Sequence[str]) -> str:
+    """A line of a GFM table."""
+    return "| " + " | ".join(cells) + " |"
+
+
+def own(block: Mapping[str, Any]) -> tuple[str, bool]:
+    """A block's own content as markdown, without its children, and whether
+    the markdown carries all of it (`lossless`): a row of a table as its line,
+    any other block as `render` writes it alone."""
+    out = _Out()
+    if block.get("type") == "table_row":
+        cells = (block.get("table_row") or {}).get("cells") or []
+        return _row([out.cell(c) for c in cells]), out.lossless
+    return "\n".join(out.block(_alone(block))), out.lossless
+
+
+def content(block: Mapping[str, Any]) -> Any:
+    """A block's own content normalized, as `version` holds it (`_normal`): two
+    blocks whose content reads the same give the same."""
+    if block.get("type") == "table_row":
+        cells = (block.get("table_row") or {}).get("cells") or []
+        return [[[run.dump() for run in line] for line in _lines(c)] for c in cells]
+    return _normal(_alone(block))
+
+
+def _alone(block: Mapping[str, Any]) -> dict[str, Any]:
+    return {**block, "children": [], "has_children": False}
 
 
 def _then(head: list[str], children: list[str]) -> list[str]:
@@ -557,14 +600,70 @@ _COMMENT = _Where("text", "a comment takes one paragraph of text: bold, italic, 
                   "strikethrough, code spans and links")
 
 
-def _tokens(markdown: str, where: _Where) -> list[Any]:
+_CELL = _Where("cell", "a cell takes text: bold, italic, strikethrough, code spans, links "
+                "and <br> for a line break")
+# A line break in a cell of a GFM table, as `_Out.cell` writes it.
+_CELL_BREAK = "<br>"
+
+
+def row(markdown: str, width: int) -> list[list[dict[str, Any]]]:
+    """The `cells` of a row of a table `width` cells wide from one line of a
+    GFM table, `| a | b |`, as `render` writes it: in a cell `\\|` is a `|`,
+    `<br>` a line break, the rest the marks and links of `inline`, a sign that
+    would start a block only text. Anything else is `invalid_value`."""
+    line = markdown.strip()
+    pieces = _cells(line)
+    if "\n" in line or len(pieces) < 3 or pieces[0].strip() or pieces[-1].strip():
+        raise Refused("invalid_value", "markdown of a row of a table is one line of a GFM "
+                      "table, | a | b |")
+    cells = pieces[1:-1]
+    if len(cells) != width:
+        raise Refused("invalid_value", f"the table is {width} cells wide; the row has "
+                      f"{len(cells)} cells")
+    out = []
+    for cell in cells:
+        spans: list[Span] = []
+        for n, part in enumerate(cell.strip().split(_CELL_BREAK)):
+            if n:
+                spans.append(Span("\n"))
+            tokens = _reader().parseInline(part, {})
+            spans += _Parser(tokens, _CELL).inline(tokens[0]) if tokens else []
+        out.append(rich_text("cell", spans))
+    return out
+
+
+def _cells(line: str) -> list[str]:
+    """A line of a GFM table cut at each `|` not escaped; an escaped one, `\\|`,
+    is a `|` of its cell, as GFM reads it inside a code span too."""
+    pieces = [""]
+    escaped = False
+    for c in line:
+        if escaped:
+            pieces[-1] += c if c == "|" else "\\" + c
+            escaped = False
+        elif c == "\\":
+            escaped = True
+        elif c == "|":
+            pieces.append("")
+        else:
+            pieces[-1] += c
+    if escaped:
+        pieces[-1] += "\\"
+    return pieces
+
+
+def _reader() -> Any:
     from markdown_it import MarkdownIt
 
     reader = MarkdownIt("commonmark").enable("strikethrough")
     # A link is written to Notion as it was written, not percent-encoded.
     reader.normalizeLink = lambda url: url  # type: ignore[method-assign]
+    return reader
+
+
+def _tokens(markdown: str, where: _Where) -> list[Any]:
     env: dict[str, Any] = {}
-    tokens = reader.parse(markdown, env)
+    tokens = _reader().parse(markdown, env)
     if env.get("references"):
         raise _definition(markdown, env["references"], where)
     return tokens

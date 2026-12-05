@@ -135,6 +135,8 @@ class FakeNotion:
         # Blocks that are not pages, by id: only their parent is kept.
         self._blocks: dict[str, dict] = {}
         self._trashed_blocks: dict[str, dict] = {}
+        # Where each trashed block stood: its parent and its index there.
+        self._trashed_from: dict[str, tuple[str, int]] = {}
         # Comments, oldest first: each one's `parent` a page or a block.
         self._comments: list[dict] = []
         self._children: dict[str, list[dict]] = {}
@@ -602,6 +604,9 @@ class FakeNotion:
         if method == "DELETE" and len(parts) == 2 and parts[0] == "blocks":
             with self._lock:
                 return 200, self._trash_block(parts[1])
+        if method == "PATCH" and len(parts) == 2 and parts[0] == "blocks":
+            with self._lock:
+                return 200, self._update_block(parts[1], body)
         if method == "GET" and len(parts) == 2 and parts[0] == "blocks":
             block = self._blocks.get(parts[1]) or self._block_in_body(parts[1])
             if block is None and parts[1] in self._pages:
@@ -1000,14 +1005,64 @@ class FakeNotion:
 
     def _trash_block(self, block_id: str) -> dict:
         """Delete a block: out of its parent's children, `in_trash`, its own
-        children kept with it."""
-        for blocks in self._children.values():
+        children kept with it, and where it stood kept for a restore."""
+        for parent_id, blocks in self._children.items():
             for n, block in enumerate(blocks):
                 if block["id"] == block_id:
                     del blocks[n]
                     self._trashed_blocks[block_id] = {**block, "in_trash": True}
+                    self._trashed_from[block_id] = (parent_id, n)
                     return self._trashed_blocks[block_id]
         raise _Rejected(404, "object_not_found", "no such block")
+
+    def _update_block(self, block_id: str, body: Any) -> dict:
+        """Update a block (PATCH /v1/blocks/{id}): `{"in_trash": false}` takes it
+        out of the trash back where it stood, its children with it (ASSUMPTION:
+        Notion's reference says it restores the block; the place it comes back
+        to is not said there); `{<its type>: {...}}` replaces the fields given of
+        its own content, its children left alone. Another type than the block's
+        is refused (ASSUMPTION: the reference updates a block's content by its
+        own type and names no change of type); the cells of a row are as many
+        as it has (ASSUMPTION: a table keeps its width)."""
+        if not isinstance(body, dict) or not body:
+            raise _invalid("body failed validation")
+        if "in_trash" in body:
+            if set(body) != {"in_trash"} or body["in_trash"] is not False:
+                raise _invalid("only in_trash: false is understood here")
+            if block_id not in self._trashed_blocks:
+                block = self._block_in_body(block_id)
+                if block is None:
+                    raise _Rejected(404, "object_not_found", "no such block")
+                return block
+            block = {**self._trashed_blocks.pop(block_id), "in_trash": False}
+            parent_id, at = self._trashed_from.pop(block_id)
+            siblings = self._children.setdefault(parent_id, [])
+            siblings.insert(min(at, len(siblings)), block)
+            return block
+        block = self._block_in_body(block_id)
+        if block is None or block_id in self._trashed_blocks:
+            raise _Rejected(404, "object_not_found", "no such block")
+        kind = block["type"]
+        if set(body) != {kind}:
+            raise _invalid(f"body.{min(set(body) - {kind} or set(body))}: a block of type "
+                           f"{kind} is updated by its own type")
+        asked = dict(body[kind] or {})
+        payload = dict(block[kind])
+        if kind == "table_row":
+            cells = asked.get("cells")
+            if not isinstance(cells, list) or len(cells) != len(payload.get("cells") or []):
+                raise _invalid("table_row.cells: as many cells as the table is wide")
+            payload["cells"] = [_rich_text(c, "cells") for c in cells]
+        else:
+            if kind not in _WRITABLE_BLOCKS or kind == "divider":
+                raise _invalid(f"block type {kind!r} is not updated here")
+            if "children" in asked:
+                raise _invalid("body.children should be not present")
+            for key, value in asked.items():
+                payload[key] = _rich_text(value, key) if key in ("rich_text", "caption") \
+                    else value
+        block[kind] = payload
+        return block
 
     def _create_comment(self, body: Any) -> dict:
         """Create a comment: exactly one of `parent.page_id`,
@@ -1074,6 +1129,12 @@ class FakeNotion:
         """The id of each block deleted, in order."""
         return [path.split("/")[3] for method, path, _body, _ in self.requests
                 if method == "DELETE" and path.startswith("/v1/blocks/")]
+
+    def block_updates(self) -> list[tuple[str, Any]]:
+        """(block id, body) of each update of a block itself, in order."""
+        return [(path.split("/")[3], body) for method, path, body, _ in self.requests
+                if method == "PATCH" and path.startswith("/v1/blocks/")
+                and not path.endswith("/children")]
 
     def append_answers(self) -> list[list[str]]:
         """The ids each answer to an append listed, in order."""

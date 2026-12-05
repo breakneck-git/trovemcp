@@ -325,12 +325,19 @@ class Tools:
         return _wrap(answer, _registered(answer), {"count": len(rows), "writes": rows})
 
     def read_body(self, page_id: str, offset: int = 0,
-                  max_chars: int = PIECE_CHARS_MAX) -> dict[str, Any]:
+                  max_chars: int = PIECE_CHARS_MAX, with_ids: bool = False) -> dict[str, Any]:
         """A piece of the body of a page from `offset` (`_piece`): the whole
-        body is read each time, so its `body_version` is in every piece."""
+        body is read each time, so its `body_version` is in every piece. With
+        the ids of its blocks it is read live: the sync's copy holds none."""
         if not 1 <= max_chars <= PIECE_CHARS_MAX:
             raise Refused("invalid_value",
                           f"max_chars is from 1 to {PIECE_CHARS_MAX}, not {max_chars}")
+        if with_ids:
+            if not self.access.reads_live:
+                raise Refused("sync_down", f"with_ids reads the body live; {_NO_WRITE}")
+            whole = {**self.access.send("read_body", {"page_id": page_id, "with_ids": True}),
+                     "source": "live"}
+            return _piece(whole, offset, max_chars)
         return _piece(self._whole_body(page_id), offset, max_chars)
 
     def _whole_body(self, page_id: str) -> dict[str, Any]:
@@ -396,6 +403,10 @@ class Tools:
     def replace_body(self, **arguments: Any) -> dict[str, Any]:
         """A page's body replaced with markdown, by the daemon."""
         return self.access.send("replace_body", arguments)
+
+    def update_block(self, **arguments: Any) -> dict[str, Any]:
+        """One block of a page's body made the markdown, by the daemon."""
+        return self.access.send("update_block", arguments)
 
     def apply_template(self, op: str, **arguments: Any) -> dict[str, Any]:
         """A template applied to a page, by the daemon; `op` says whether it erases."""
@@ -1080,13 +1091,18 @@ def build_server(tools: Tools) -> MCPServer:
                 f"offset=0. A body that takes more than {CALL_GETS_MAX} requests to "
                 "Notion to read live is refused with body_too_large where the sync "
                 "keeps no copy of it; a copy that may be behind is answered instead "
-                "with 'body_stale': true and a 'warning'."
+                "with 'body_stale': true and a 'warning'. 'with_ids': true reads the "
+                "body live through the daemon (refused with sync_down without one) and "
+                "puts the id of each block in the markdown, to name it to update_block: "
+                "a line <!-- b:<id> --> before the block at its indent, at any depth, and "
+                "for a row of a table at the end of its line; that markdown is for "
+                "reading, not to write back, and its body_version is the same."
             ),
             annotations=LIVE_READ if tools.access.reads_live else READ_ONLY,
         )
         def read_body(page_id: str, offset: int = 0,
-                      max_chars: int = PIECE_CHARS_MAX) -> str:
-            return _json(tools.read_body(page_id, offset, max_chars))
+                      max_chars: int = PIECE_CHARS_MAX, with_ids: bool = False) -> str:
+            return _json(tools.read_body(page_id, offset, max_chars, with_ids))
 
     if tools.access.reads_live:
         @tool(
@@ -1354,6 +1370,39 @@ def build_server(tools: Tools) -> MCPServer:
         return _json(tools.replace_body(
             page_id=page_id, markdown=markdown, expected_body_version=expected_body_version,
             dry_run=dry_run,
+        ))
+
+    @tool(
+        name="update_block",
+        description=(
+            "Make one block of the body of one page the given markdown through the "
+            "sync daemon, as the profile allows (level write), its children left as "
+            "they are. 'block_id' is the id read_body with_ids names, at any depth. "
+            "'markdown' is one block of the subset append_body takes, without "
+            "children, of the block's own type: a paragraph, a heading 1-4 that does "
+            "not fold, a list item, a to-do, a quote, code; a row of a table is one "
+            "line of a GFM table, | a | b |, as many cells as the table is wide, "
+            "<br> for a line break in a cell. Refused with invalid_value: another "
+            "type (delete the block and append_body the new one after_block), more "
+            "than one block, a block of another type (a rule, a toggle, a callout, "
+            "a table itself, columns, a file), and a block holding what markdown "
+            "does not carry (a colour, underline, a mention), which the write would "
+            "take away. 'expected_body_version' is the body_version read_body gave: "
+            "a body changed since is not written (version_conflict); the answer "
+            "carries the new 'body_version', to write the next block without "
+            "reading again. 'dry_run' checks everything and returns the request it "
+            "would send. revert puts the block's markdown before back, if the body "
+            "has not changed since. A refusal starts with its code."
+        ),
+        annotations=WRITES,
+    )
+    def update_block(
+        page_id: str, block_id: str, markdown: str, expected_body_version: str,
+        dry_run: bool = False,
+    ) -> str:
+        return _json(tools.update_block(
+            page_id=page_id, block_id=block_id, markdown=markdown,
+            expected_body_version=expected_body_version, dry_run=dry_run,
         ))
 
     _template_applied = (

@@ -97,6 +97,111 @@ def replace_body(
     return _write(conn, client, journal, page_id, request, replace=True, arrived=arrived)
 
 
+def update_block(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    block_id: str, request: dict, *, arrived: float,
+) -> dict:
+    """One block of the body, at any depth, made the markdown by
+    `PATCH /v1/blocks/{id}`: its own content, of the same type, its children
+    left alone. `block_id` is an id, as the API spells it."""
+    markdown = request.get("markdown")
+    if not isinstance(markdown, str):
+        raise Refused("invalid_value", "markdown must be the new content of the block, a text")
+    expected = _expected(request)
+    journal.open("pending")
+    writer = _Writer(client, 1)
+    return _guarded(journal, writer, partial(
+        _update_open, conn, client, journal, page_id, block_id, markdown, expected, writer,
+        dry_run=bool(request.get("dry_run")), arrived=arrived))
+
+
+def _update_open(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    block_id: str, markdown: str, expected: str, writer: _Writer, *, dry_run: bool,
+    arrived: float,
+) -> dict:
+    waited = time.monotonic() - arrived
+    live = read_before(conn, client, journal, page_id, expected)
+    found = _found(live, block_id, None)
+    if found is None:
+        raise Refused("invalid_value", f"block {block_id} is not a block of the body of "
+                      f"page {page_id}: read_body with_ids names them")
+    target, parent = found
+    sent = _update_of(target, parent, markdown)
+    # The block's markdown before is what its revert writes back: lossless (`_update_of`).
+    journal.update(before_json=dumps(body.own(target)[0]),
+                   after_json=dumps({"block_id": target["id"]}))
+    _within_one_call(live, live, 1, 0, "update_block", waited)
+    if dry_run:
+        write_id = journal.end("dry_run")
+        return {"ok": True, "dry_run": True, "write_id": write_id,
+                "notion_request": {"method": "PATCH", "path": f"/v1/blocks/{target['id']}",
+                                   "body": sent}}
+    try:
+        writer.update(target, sent)
+    except (Failed, Unknown) as exc:
+        return _ended(conn, client, journal, page_id, exc, {"block_id": target["id"]},
+                      "; read the body before writing it again"
+                      if isinstance(exc, Unknown) else "")
+    version = _finished(conn, client, journal, page_id, {"block_id": target["id"]})
+    return {"ok": True, "write_id": journal.id,
+            "body_version": None if version == "unknown" else version}
+
+
+def _found(blocks: list[dict[str, Any]], block_id: str,
+           parent: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+    """The block of `block_id` in the tree, at any depth, and the block it is
+    under (None at the top level)."""
+    for b in blocks:
+        if bare(b["id"]) == bare(block_id):
+            return b, parent
+        below = _found(b.get("children") or [], block_id, b)
+        if below is not None:
+            return below
+    return None
+
+
+# The blocks update_block writes: those markdown carries as themselves, but the rule.
+_UPDATED = body.SUBSET - {"divider"}
+
+
+def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
+               markdown: str) -> dict[str, Any]:
+    """The body of the PATCH that makes `target` the markdown, or Refused: a
+    block markdown does not carry all of (a revert could not put it back), a
+    type update_block does not write, markdown that is not one block of the
+    block's type without children."""
+    kind = target.get("type", "")
+    block_id = target["id"]
+    toggle = kind in body.HEADINGS and (target.get(kind) or {}).get("is_toggleable")
+    if kind != "table_row" and (kind not in _UPDATED or toggle):
+        raise Refused("invalid_value", f"block {block_id} is a "
+                      f"{'toggle heading' if toggle else kind}: update_block writes a "
+                      "paragraph, a heading 1-4 that does not fold, a list item, a to-do, a "
+                      "quote, code, and a row of a table by its cells")
+    if not body.own(target)[1]:
+        raise Refused("invalid_value", f"block {block_id} holds what markdown does not carry "
+                      "(a colour, underline, a mention, an equation, a caption of code): "
+                      "update_block would take it away; edit it in Notion")
+    if kind == "table_row":
+        width = ((parent or {}).get("table") or {}).get("table_width") \
+            or len((target.get("table_row") or {}).get("cells") or [])
+        return {"table_row": {"cells": body.row(markdown, width)}}
+    blocks = body.parse(markdown)
+    if len(blocks) != 1:
+        raise Refused("invalid_value", f"markdown must be one block, the new content of block "
+                      f"{block_id}; it makes {len(blocks)}")
+    new = blocks[0]
+    if new.get("children"):
+        raise Refused("invalid_value", "markdown must be one block without children: "
+                      "update_block leaves the children of the block as they are")
+    if new["type"] != kind:
+        raise Refused("invalid_value", f"block {block_id} is a {kind} and the markdown a "
+                      f"{new['type']}: update_block does not change the type of a block; "
+                      "delete_blocks it and append_body the new one after_block")
+    return {kind: new[kind]}
+
+
 def _write(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, *, replace: bool, arrived: float,
@@ -300,24 +405,40 @@ def _carried_out(
         writer.append(page_id, blocks, anchor)
         writer.trash_old()
     except (Failed, Unknown) as exc:
-        queue_refresh(conn, page_id)
-        version = _version_after(conn, client, page_id)
-        done = {"after_json": dumps(writer.progress()), "version_after": version}
         then = f"revert write {journal.reverts} again to trash them" \
             if writer.rest is not None else "read the body before writing it again"
         said = f"; {writer.said(isinstance(exc, Unknown))}: {then}"
-        if isinstance(exc, Unknown):
-            write_id = journal.end("unknown", reason="outcome_unknown", **done)
-            return refusal("outcome_unknown", f"{exc}{said}", write_id)
-        write_id = journal.end("failed", reason=exc.code, **done)
-        return refusal(exc.code, f"{exc.message}{said if writer.sent else ''}", write_id)
-    queue_refresh(conn, page_id)
-    version = _version_after(conn, client, page_id)
-    journal.end("done", after_json=dumps(writer.progress()), version_after=version)
+        return _ended(conn, client, journal, page_id, exc, writer.progress(),
+                      said if writer.sent or isinstance(exc, Unknown) else "")
+    version = _finished(conn, client, journal, page_id, writer.progress())
     return {"ok": True, "write_id": journal.id, "written": writer.written,
             **({"trashed": writer.trashed} if writer.old else {}),
             **({"left": writer.left()} if writer.rest is not None else {}),
             "body_version": None if version == "unknown" else version}
+
+
+def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+           exc: Failed | Unknown, progress: dict[str, Any], said: str) -> dict:
+    """The row of a write that failed, or whose outcome is not known, once it
+    was under way: what landed in `after_json`, the body read after, and the
+    refusal, `said` after the reason."""
+    queue_refresh(conn, page_id)
+    done = {"after_json": dumps(progress),
+            "version_after": _version_after(conn, client, page_id)}
+    if isinstance(exc, Unknown):
+        write_id = journal.end("unknown", reason="outcome_unknown", **done)
+        return refusal("outcome_unknown", f"{exc}{said}", write_id)
+    write_id = journal.end("failed", reason=exc.code, **done)
+    return refusal(exc.code, f"{exc.message}{said}", write_id)
+
+
+def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+              progress: dict[str, Any]) -> str:
+    """The row of a write done, with the body read after; that body's version."""
+    queue_refresh(conn, page_id)
+    version = _version_after(conn, client, page_id)
+    journal.end("done", after_json=dumps(progress), version_after=version)
+    return version
 
 
 def queue_refresh(conn: sqlite3.Connection, page_id: str, *, after_s: float = 0) -> None:
@@ -335,10 +456,7 @@ def _asked(request: dict, *, replace: bool) -> tuple[list[dict[str, Any]], Any, 
     if not isinstance(markdown, str) or not (markdown.strip() or replace):
         raise Refused("invalid_value", "markdown must be the text to append, not empty"
                       if not replace else "markdown must be the new body, a text")
-    expected = request.get("expected_body_version")
-    if not isinstance(expected, str) or not expected:
-        raise Refused("invalid_value", "expected_body_version is required: the "
-                      "body_version of read_body")
+    expected = _expected(request)
     position = request.get("position", "end")  # replace_body's keys take none
     if position not in _POSITIONS and not (
         isinstance(position, dict) and set(position) == {"after_block"}
@@ -347,6 +465,14 @@ def _asked(request: dict, *, replace: bool) -> tuple[list[dict[str, Any]], Any, 
         raise Refused("invalid_value", 'position must be "start", "end" or '
                       '{"after_block": "<id of a block of the body>"}')
     return body.parse(markdown), position, expected
+
+
+def _expected(request: dict) -> str:
+    expected = request.get("expected_body_version")
+    if not isinstance(expected, str) or not expected:
+        raise Refused("invalid_value", "expected_body_version is required: the "
+                      "body_version of read_body")
+    return expected
 
 
 def _anchor(position: Any, live: list[dict]) -> dict:
@@ -443,6 +569,29 @@ class _Writer:
             if self._in_trash(block_id, lost):
                 return
         raise Failed("notion_error", f"{lost}, twice; block {block_id} is not in the trash")
+
+    def update(self, target: dict[str, Any], sent: dict[str, Any]) -> None:
+        """PATCH a block with `sent`, its own content. Sent once: after an answer
+        lost, the block is read: holding what was sent, done; else Unknown."""
+        block_id = target["id"]
+        self.sent = True
+        try:
+            self._client.update_block(block_id, sent)
+            return
+        except WriteUncertain as exc:
+            lost = exc.reason
+        except (NotionHTTPError, RateLimited, Stopped) as exc:
+            raise failure(exc) from None
+        try:
+            now = read(self._client.get_block, block_id)
+        except Failed as exc:
+            raise Unknown(f"the answer to the update of block {block_id} was lost ({lost}) "
+                          f"and the block could not be read ({exc.message})") from None
+        kind = target.get("type", "")
+        asked = {**target, kind: {**(target.get(kind) or {}), **sent[kind]}}
+        if body.content(now) != body.content(asked):
+            raise Unknown(f"the answer to the update of block {block_id} was lost ({lost}) "
+                          "and the block does not hold what was sent, yet")
 
     def _in_trash(self, block_id: str, lost: str) -> bool:
         try:

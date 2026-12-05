@@ -172,6 +172,9 @@ KEYS: Mapping[str, frozenset[str]] = {
         _COMMON_KEYS | {"page_id", "markdown", "expected_body_version", "position"}
     ),
     "replace_body": frozenset(_COMMON_KEYS | {"page_id", "markdown", "expected_body_version"}),
+    "update_block": frozenset(
+        _COMMON_KEYS | {"page_id", "block_id", "markdown", "expected_body_version"}
+    ),
     "add_comment": frozenset(_COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor"}),
     "apply_template": frozenset(_COMMON_KEYS | {"page_id", "template"}),
     "apply_template_destructive": frozenset(
@@ -183,7 +186,7 @@ KEYS: Mapping[str, frozenset[str]] = {
 # Reads through the daemon (level read): no profile decides them, no row
 # of `writes` is made. A profile or caller named is let be.
 READS: Mapping[str, frozenset[str]] = {
-    "read_body": frozenset({"op", "profile", "caller", "page_id"}),
+    "read_body": frozenset({"op", "profile", "caller", "page_id", "with_ids"}),
     "comments": frozenset({"op", "profile", "caller", "page_id", "anchor", "after"}),
     "list_templates": frozenset({"op", "profile", "caller", "collection", "after"}),
 }
@@ -202,6 +205,8 @@ REVERSE: Mapping[str, str] = {
     "create_page": "trash_page",
     # A body goes back by its markdown before; an append, by its blocks to the trash.
     "append_body": "replace_body", "replace_body": "replace_body",
+    # A block goes back by its markdown before.
+    "update_block": "update_block",
     # Back to the parent it left.
     "move_page": "move_page",
     **writes_admin.REVERSE,
@@ -285,6 +290,15 @@ def _is_id(value: str) -> bool:
     return len(hexes) == 32 and all(c in "0123456789abcdef" for c in hexes)
 
 
+def _block_id(value: Any) -> str:
+    """A block id asked for, as the API spells it; it goes into the path of a
+    request to Notion: nothing else may."""
+    if not isinstance(value, str) or not _is_id(value):
+        raise Refused("invalid_value", "block_id must be the id of a block, as read_body "
+                      "with_ids names it")
+    return _hyphenated(value)
+
+
 def _hyphenated(page_id: str) -> str:
     """An id as the API and the database spell it: 8-4-4-4-12, lower case."""
     if not _is_id(page_id):
@@ -344,7 +358,11 @@ class WriteService:
             if op == "comments":
                 return comments.read_comments(self._conn, self._client, _hyphenated(page_id),
                                               request.get("anchor"), request.get("after"))
-            return body_read.read_body(self._conn, self._client, _hyphenated(page_id))
+            with_ids = request.get("with_ids", False)
+            if not isinstance(with_ids, bool):
+                raise Refused("invalid_value", "with_ids must be true or false")
+            return body_read.read_body(self._conn, self._client, _hyphenated(page_id),
+                                       with_ids=with_ids)
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)
 
@@ -426,7 +444,7 @@ class WriteService:
             source, stored = self._stored(
                 page_id, gone_too=op not in ("update_page", "update_page_destructive",
                                              "append_body", "replace_body",
-                                             "add_comment", "apply_template",
+                                             "update_block", "add_comment", "apply_template",
                                              "apply_template_destructive"))
             journal.note(collection=source.name)
             self._allow_held(profile, LEVEL[op], source, page_id)
@@ -438,6 +456,10 @@ class WriteService:
             if op == "replace_body":
                 return body_write.replace_body(self._conn, self._client, journal, page_id,
                                                request, arrived=arrived)
+            if op == "update_block":
+                return body_write.update_block(self._conn, self._client, journal, page_id,
+                                               _block_id(request.get("block_id")), request,
+                                               arrived=arrived)
             if op == "add_comment":
                 return comments.add_comment(self._conn, self._client, journal, page_id,
                                             request)
@@ -1408,6 +1430,13 @@ class WriteService:
             left, version = self._append_left(write_id, made, row["version_after"])
             return body_write.unappend(self._conn, self._client, journal, page_id, left,
                                        version, dry_run=dry_run, arrived=arrived)
+        if reverse == "update_block":
+            # The block's markdown before, at the version the update left.
+            return body_write.update_block(
+                self._conn, self._client, journal, page_id, _block_id(progress.get("block_id")),
+                {"markdown": json.loads(row["before_json"]),
+                 "expected_body_version": row["version_after"], "dry_run": dry_run},
+                arrived=arrived)
         if reverse == "replace_body":
             # The markdown before, at the version the write left (an append
             # journaled before its blocks were kept by id too).

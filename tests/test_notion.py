@@ -365,7 +365,8 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
     """Writes go through the daemon alone: PATCH and POST of a
     page, POST of its move, PATCH of a data source and a database, POST of a database and
     the views of level admin, PATCH of the children of a block, which
-    appends to a body, DELETE of a block, which sends it to the trash.
+    appends to a body, PATCH of a block, which writes its own content or takes it
+    out of the trash, DELETE of a block, which sends it to the trash.
     Nothing goes away for good: a page or a block goes to the trash,
     only a view is deleted and a body erased by a PATCH that applies a template."""
     public = {
@@ -381,6 +382,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "get_block",
         "block_children",
         "append_block_children",
+        "update_block",
         "delete_block",
         "list_comments",
         "create_comment",

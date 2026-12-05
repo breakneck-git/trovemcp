@@ -326,6 +326,12 @@ class NotionClient:
         its own: a second append is a second copy."""
         return self._call("PATCH", f"/blocks/{quote(block_id, safe='')}/children", body, write=True)
 
+    def update_block(self, block_id: str, body: dict) -> dict:
+        """PATCH a block (update-a-block): `{<its type>: {...}}`, its own
+        content, or `{"in_trash": false}`; the answer is the block. Never sent
+        twice on its own, as `patch_page`."""
+        return self._call("PATCH", f"/blocks/{quote(block_id, safe='')}", body, write=True)
+
     def delete_block(self, block_id: str) -> dict:
         """DELETE a block: to the trash, its children with it; the
         answer is the block. Never sent twice on its own."""

@@ -49,7 +49,8 @@ from trove.write_values import Refused
 # With [write] in trove.toml: read_body reads Notion through the daemon.
 READ_TOOLS = {"describe", "query", "aggregate", "briefing", "project_dossier", "status",
               "writes", "read_body", "comments", "list_templates", "search"}
-WRITE_TOOLS = {"update_page", "create_page", "append_body", "replace_body", "add_comment",
+WRITE_TOOLS = {"update_page", "create_page", "append_body", "replace_body", "update_block",
+               "add_comment",
                "apply_template", "apply_template_destructive", "update_page_destructive",
                "revert"}
 CALLER = "nightly-job"
@@ -1003,6 +1004,24 @@ def test_without_a_profile_a_write_is_forbidden_before_the_socket_and_a_read_goe
     finally:
         stub.close()
     assert [json.loads(line) for line in stub.requests] == [{"op": "read_body", "page_id": P1}]
+
+
+def test_read_body_with_ids_is_read_live_and_refused_without_a_daemon(daemon: Daemon) -> None:
+    """The sync's copy holds no ids: with_ids asks the daemon every time, and
+    with no [write] there is none to ask."""
+    stub = Stub(daemon.root / "stub.sock", b'{"ok": true, "markdown": "<!-- b:x -->\\np\\n"}\n')
+    catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
+    try:
+        tools = Tools(catalog, Scenarios(), Access(socket_path=daemon.root / "stub.sock"))
+        answer = tools.read_body(P1, with_ids=True)
+    finally:
+        stub.close()
+    assert answer["source"] == "live" and answer["markdown"] == "<!-- b:x -->\np\n"
+    assert [json.loads(line) for line in stub.requests] == [
+        {"op": "read_body", "page_id": P1, "with_ids": True}]
+    with pytest.raises(Refused) as refused:
+        Tools(catalog, Scenarios(), Access()).read_body(P1, with_ids=True)
+    assert refused.value.code == "sync_down"
 
 
 # -- comments ------------------------------------------------

@@ -150,10 +150,12 @@ def _too_large(gets_max: int) -> tuple[str, str]:
     )
 
 
-def read_body(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> dict[str, Any]:
-    """The page's body: `markdown`, `body_version`, `lossless`; Refused, or
-    `Failed` when Notion refuses or cannot be reached."""
-    rendered = body.render(tree(conn, client, page_id))
+def read_body(conn: sqlite3.Connection, client: NotionClient, page_id: str, *,
+              with_ids: bool = False) -> dict[str, Any]:
+    """The page's body: `markdown` (with the id of each block, `with_ids`),
+    `body_version`, `lossless`; Refused, or `Failed` when Notion refuses or
+    cannot be reached."""
+    rendered = body.render(tree(conn, client, page_id), with_ids=with_ids)
     return {"ok": True, "markdown": rendered.markdown, "body_version": rendered.version,
             "lossless": rendered.lossless}
 
