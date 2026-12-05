@@ -1547,10 +1547,42 @@ class WriteService:
         when it trashed or restored blocks, read the body after them (a request
         whose answer was lost may have landed), or failed after one was sent; one
         that did none of these stopped before any, and is passed over. Its body
-        after not known, refused: the caller is told to `by_hand`."""
+        after not known, refused: the caller is told to `by_hand`.
+
+        A revert left `pending` was under way when its daemon stopped (a write
+        holds the daemon alone: none of this process is under way now), and may
+        have moved the body: it is closed `unknown`, its body after not known,
+        with what the reverts before it left; so it is refused, now and after."""
         for row in self._conn.execute(
-            "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? "
-            "AND state IN ('done', 'failed', 'unknown') ORDER BY id DESC", (write_id,)
+            "SELECT id FROM writes WHERE op = 'revert' AND reverts = ? "
+            "AND state = 'pending' ORDER BY id", (write_id,)
+        ).fetchall():
+            left, _version, _by = self._last_revert(write_id, made, version, below=row["id"])
+            stopped = _Journal(self._conn)
+            stopped.id = row["id"]
+            stopped.close("unknown", reason="outcome_unknown", version_after="unknown",
+                          after_json=_dumps({"left": left}))
+        left, after, by = self._last_revert(write_id, made, version)
+        if by is None:
+            return made, version
+        if after is None or after == "unknown":
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} was reverted in part by write {by}, and the "
+                f"body it left could not be read: read_body, then {by_hand}: "
+                f"{', '.join(left)}",
+            )
+        return left, after
+
+    def _last_revert(self, write_id: int, made: list[str], version: str, *,
+                     below: int | None = None) -> tuple[list[str], str | None, int | None]:
+        """What the last revert of write `write_id` (below row `below`) that may
+        have moved the body left (`_left_by_reverts`), the version it left, its
+        row; with none, `made` at `version` and no row."""
+        for row in self._conn.execute(
+            "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND id < ? "
+            "AND state IN ('done', 'failed', 'unknown') ORDER BY id DESC",
+            (write_id, below if below is not None else 2**63 - 1),
         ):
             progress = json.loads(row["after_json"]) if row["after_json"] else {}
             if not isinstance(progress, dict):
@@ -1562,16 +1594,8 @@ class WriteService:
             # A row journaled before `left` was kept: all the append made, of
             # which what it trashed is no longer in the body (`unappend`);
             # a revert of a delete_blocks keeps `left` always.
-            left = progress.get("left", made)
-            if row["version_after"] in (None, "unknown"):
-                raise Refused(
-                    "invalid_value",
-                    f"write {write_id} was reverted in part by write {row['id']}, and the "
-                    f"body it left could not be read: read_body, then {by_hand}: "
-                    f"{', '.join(left)}",
-                )
-            return left, row["version_after"]
-        return made, version
+            return progress.get("left", made), row["version_after"], row["id"]
+        return made, version, None
 
     def _done_op(self, row: sqlite3.Row) -> str:
         """What a row did to its page: its own op, or for a revert the reverse of

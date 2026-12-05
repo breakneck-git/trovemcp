@@ -761,6 +761,36 @@ def test_the_rest_of_a_revert_whose_body_after_is_unknown_is_refused_with_its_bl
     assert fake.deletes() == made[:3]
 
 
+def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its_blocks(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """A revert whose daemon stopped under way leaves its row pending, the body
+    maybe moved: the next revert names the blocks left instead of a
+    version_conflict at the version before it, this call and every one after."""
+    write_id, made = _five(daemon, fake, monkeypatch)
+    first = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert first["ok"] is True, first
+    # The next revert trashes one block; its daemon stops before the second.
+    fake.fail(r"^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=1)
+    stopped = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert stopped["code"] == "notion_error", stopped
+    with daemon.conn:  # as the row stands while the call is under way
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'pending', reason = NULL, after_json = NULL, "
+            "version_after = NULL, finished_at = NULL WHERE id = ?", (stopped["write_id"],))
+    assert fake.block_ids(P1)[1:] == made[4:]
+
+    for _ in range(2):
+        answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+        assert answer["code"] == "invalid_value", answer
+        assert f"by write {stopped['write_id']}" in answer["error"], answer
+        assert answer["error"].endswith(f"by hand: {', '.join(made[3:])}"), answer
+    row = next(r for r in daemon.writes() if r["id"] == stopped["write_id"])
+    assert (row["state"], row["version_after"]) == ("unknown", "unknown")
+    assert fake.deletes() == made  # the second of the stopped revert's, refused
+
+
 def test_a_revert_of_an_append_that_cannot_trash_one_block_in_a_call_is_refused(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
