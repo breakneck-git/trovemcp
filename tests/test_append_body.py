@@ -601,6 +601,9 @@ def test_the_rest_of_a_revert_after_the_body_changed_is_a_version_conflict(
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
     assert answer["code"] == "version_conflict", answer
+    # The blocks of the append still to trash are named, to remove by hand.
+    assert answer["error"].endswith(
+        f"the append's blocks not yet trashed: {', '.join(made[3:])}"), answer
     # A revert that trashed nothing does not move where the next one starts.
     again = daemon.call(op="revert", profile="editor", write_id=write_id)
     assert again["code"] == "version_conflict", again
@@ -666,7 +669,8 @@ def test_the_rest_of_a_revert_that_trashed_some_and_left_no_body_after_is_refuse
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
     assert answer["code"] == "invalid_value", answer
-    assert all(block_id in answer["error"] for block_id in made[3:]), answer
+    # The blocks left, and not those trashed already.
+    assert answer["error"].endswith(f"by hand: {', '.join(made[3:])}"), answer
     assert fake.deletes() == made[:3]
 
 
@@ -752,7 +756,8 @@ def test_the_rest_of_a_revert_whose_body_after_is_unknown_is_refused_with_its_bl
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
     assert answer["code"] == "invalid_value", answer
-    assert all(block_id in answer["error"] for block_id in made[3:]), answer
+    # The blocks left, and not those trashed already.
+    assert answer["error"].endswith(f"by hand: {', '.join(made[3:])}"), answer
     assert fake.deletes() == made[:3]
 
 
@@ -767,6 +772,29 @@ def test_a_revert_of_an_append_that_cannot_trash_one_block_in_a_call_is_refused(
 
     assert answer["code"] == "body_too_large", answer
     assert fake.deletes() == []
+
+
+def test_a_revert_of_a_large_append_prices_no_more_counts_than_a_call_could_trash(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "\n\n".join(f"p{n}" for n in range(60)))
+    # Seven seconds, a second a request: not more than seven DELETEs in a call.
+    priced(monkeypatch, 7)
+    reads = body_read.reads
+    calls = []
+
+    def counted(tree: list[dict]) -> tuple[int, int]:
+        calls.append(len(tree))
+        return reads(tree)
+
+    monkeypatch.setattr(body_read, "reads", counted)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True and answer["trashed"] == 3, answer
+    # Each count priced reads the body before and after it: seven counts at most.
+    assert len(calls) <= 2 * 7, len(calls)
 
 
 def test_a_dry_run_of_a_revert_past_one_call_says_what_it_would_trash_and_leave(

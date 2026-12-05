@@ -137,7 +137,13 @@ def _unappend_open(
     left: list[str], expected: str, writer: _Writer, *, dry_run: bool, arrived: float,
 ) -> dict:
     waited = time.monotonic() - arrived
-    live = read_before(conn, client, journal, page_id, expected)
+    try:
+        live = read_before(conn, client, journal, page_id, expected)
+    except Failed as exc:
+        if exc.code != "version_conflict":
+            raise
+        raise Failed(exc.code, f"{exc.message}; the append's blocks not yet trashed: "
+                     f"{', '.join(left)}") from None
     # A block whose trash landed with its answer lost is no longer in the body.
     there = {bare(b["id"]) for b in live}
     ours = [block_id for block_id in left if bare(block_id) in there]
@@ -154,9 +160,10 @@ def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: 
     """How many of `blocks` of the top level of `live`, from the first, one
     call sends to the trash: the most whose requests fit in it
     (`_within_one_call`). A block with children takes the reads of them away
-    too, so fewer may cost more: each count is priced. Refused when not one
-    fits."""
-    for count in range(len(blocks), 0, -1):
+    too, so fewer may cost more: each count is priced, from the most DELETEs
+    alone could fit. Refused when not one fits."""
+    most = int(write_access.CALL_SECONDS_MAX // write_access.DELETE_COST_S)
+    for count in range(min(len(blocks), most), 0, -1):
         if _fits_one_call(live, _without(live, blocks[:count]), 0, count, waited):
             return count
     if blocks:
