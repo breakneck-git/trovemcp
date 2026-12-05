@@ -34,7 +34,7 @@ from test_write_daemon import (  # noqa: F401 - fixtures
 )
 
 from trove import db
-from trove.sync import passes
+from trove.sync import body_read, passes
 from trove.notion import NotionClient, WriteUncertain
 
 PROFILES_3 = PROFILES + """
@@ -1026,10 +1026,11 @@ def test_more_than_100_paragraphs_is_refused(daemon: Daemon, fake: FakeNotion) -
 
 
 def test_a_body_read_body_could_not_read_back_is_refused_before_the_post(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     # One request carries it, but read_body would take the page, its top level
-    # and one request per item with children: 1 + 1 + 99 past its 100.
+    # and one request per item with children: 1 + 1 + 99 past a call's 100.
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 100)
     def items(n: int) -> str:
         return "\n\n".join(f"- i{k}\n\n  - c{k}" for k in range(n))
 
