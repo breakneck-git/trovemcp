@@ -19,6 +19,8 @@ from fake_notion import FakeNotion
 from test_server_write import CALLER, _config, _session
 from test_write_daemon import (  # noqa: F401 - fixtures
     DS_MAIN,
+    MAIN,
+    NOW,
     P1,
     PROFILES,
     Daemon,
@@ -28,6 +30,7 @@ from test_write_daemon import (  # noqa: F401 - fixtures
 
 from trove.errors import ConfigInvalid
 from trove.profiles import parse
+from trove.sync import passes
 from trove.write_values import OPTIONS_MAX, Refused, plan
 
 PROFILES_OPTIONS = PROFILES + """
@@ -137,6 +140,43 @@ def test_a_create_makes_the_option_too(daemon: Daemon) -> None:
     assert held_options(daemon, "Status")[-1]["name"] == "Delta"
 
 
+def test_the_option_joins_the_schema_as_held_after_the_write_not_before(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The sync reads the schema anew while the PATCH is under way: the option
+    is added to that schema, not to the one the write read before it."""
+    sent = daemon.client.patch_page
+
+    def schema_read_then_sent(page_id: str, body: dict) -> dict:
+        fake._sources[DS_MAIN]["properties"]["Extra"] = {
+            "id": "extr", "name": "Extra", "type": "checkbox", "checkbox": {}}
+        passes.refresh_schema(daemon.conn, daemon.client, MAIN, NOW)
+        return sent(page_id, body)
+
+    monkeypatch.setattr(daemon.client, "patch_page", schema_read_then_sent)
+    answer = update(daemon, "maker", {"Status": "Gamma"})
+    assert answer["ok"] is True, answer
+    row = daemon.conn.execute(
+        "SELECT schema_json, schema_prev_json FROM data_sources WHERE id = ?", (DS_MAIN,)
+    ).fetchone()
+    assert "Extra" in json.loads(row[0])["properties"]
+    assert "Gamma" in [o["name"] for o in held_options(daemon, "Status")]
+    assert "Extra" not in json.loads(row[1] or "{}").get("properties", {})
+
+
+def test_an_option_joins_a_schema_that_held_no_config_for_it(daemon: Daemon) -> None:
+    row = daemon.conn.execute("SELECT schema_json FROM data_sources WHERE id = ?",
+                              (DS_MAIN,)).fetchone()
+    schema = json.loads(row[0])
+    schema["properties"]["Status"]["select"] = None
+    daemon.conn.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?",
+                        (json.dumps(schema), DS_MAIN))
+    daemon.conn.commit()
+    answer = update(daemon, "maker", {"Status": "Gamma"})
+    assert answer["ok"] is True, answer
+    assert [o["name"] for o in held_options(daemon, "Status")] == ["Gamma"]
+
+
 def test_a_create_without_the_right_is_refused(daemon: Daemon) -> None:
     answer = daemon.call(op="create_page", profile="editor",
                          parent={"collection": "example_db"},
@@ -160,6 +200,8 @@ def test_the_descriptions_say_an_option_is_made_and_stays(daemon: Daemon) -> Non
         return await s.tools()
 
     tools = _session(_config(daemon), body, TROVE_PROFILE="maker", TROVE_CALLER=CALLER)
+    for text in (tools["update_page"].description or "", tools["revert"].description or ""):
+        assert ",{" not in text and ";a " not in text
     assert "create_options" in (tools["update_page"].description or "")
     assert "options_created" in (tools["update_page"].description or "")
     assert "stays in the schema" in (tools["revert"].description or "")

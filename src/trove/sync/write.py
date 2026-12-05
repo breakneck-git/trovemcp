@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import astuple, dataclass, fields
 from datetime import datetime, timezone, tzinfo
 from typing import Any
@@ -99,12 +99,26 @@ def store_schema(conn: sqlite3.Connection, source: Source, schema: dict, at: str
     `data_rev`; the same properties again write nothing. A change of the
     rest (title, description) is kept as the schema but moves none of those.
     """
+    return change_schema(conn, source, lambda _held: schema, at)
+
+
+def change_schema(
+    conn: sqlite3.Connection, source: Source, change: Callable[[dict | None], dict | None],
+    at: str,
+) -> bool:
+    """Keep what `change` makes of the schema held now (None: none is held), read
+    and written in one transaction, as `store_schema` keeps a schema; nothing
+    when it makes None. Whether the properties changed."""
     with transaction(conn):
         row = conn.execute(
             "SELECT schema_json, schema_prev_json FROM data_sources WHERE id = ?",
             (source.data_source_id,),
         ).fetchone()
         old = row["schema_json"] if row is not None else None
+        made = change(json.loads(old) if old is not None else None)
+        if made is None:
+            return False
+        schema = made
         if old is not None and json.loads(old).get("properties") == schema.get("properties"):
             if json.loads(old) != schema:
                 conn.execute(

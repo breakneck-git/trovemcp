@@ -1740,14 +1740,23 @@ class WriteService:
         )
 
     def _learn(self, source: Source, schema: dict, planned: list[Planned], page: dict) -> dict:
-        """The schema Trove holds, with the options the write made from `page` as
-        Notion answered with it, kept (`write.store_schema`); as it was when it
-        made none."""
-        learnt = _with_made(schema, planned, by_id(page.get("properties") or {}))
-        if learnt is None:
+        """The options the write made, from `page` as Notion answered with it,
+        added to the schema Trove holds now — read again in the transaction that
+        keeps it, for the sync may have read the schema anew while the write was
+        under way — and that schema; `schema` when it made none."""
+        if not any(p.created for p in planned):
             return schema
-        write.store_schema(self._conn, source, learnt, db.utc_now())
-        return learnt
+        properties = by_id(page.get("properties") or {})
+        learnt: list[dict] = []
+
+        def add(held: dict | None) -> dict | None:
+            made = _with_made(held, planned, properties)
+            if made is not None:
+                learnt.append(made)
+            return made
+
+        write.change_schema(self._conn, source, add, db.utc_now())
+        return learnt[0] if learnt else schema
 
 
 def _same_parent(a: dict, b: dict) -> bool:
@@ -1862,13 +1871,14 @@ def _made_key(made: Mapping[str, list[str]]) -> dict[str, Any]:
 
 
 def _with_made(
-    schema: dict, planned: list[Planned], properties: Mapping[str, Any]
+    schema: dict | None, planned: list[Planned], properties: Mapping[str, Any]
 ) -> dict | None:
-    """The schema with the options a write made, as the page Notion answered with
-    holds them (`properties` by id): id, name and colour; None when it made none.
-    A name the page does not hold is left for the sync's next read of the schema."""
+    """`schema` with the options a write made, as the page Notion answered with
+    holds them (`properties` by id): id, name and colour; None when it made none
+    or there is no schema. A name the page does not hold is left for the sync's
+    next read of the schema."""
     making = [p for p in planned if p.created]
-    if not making:
+    if not making or schema is None:
         return None
     schema = copy.deepcopy(schema)
     for p in making:
@@ -1876,7 +1886,11 @@ def _with_made(
                       if isinstance(e, dict) and e.get("id") == p.pid), None)
         if entry is None:
             continue
-        options = (entry.setdefault(p.kind, {}) or {}).setdefault("options", [])
+        if not isinstance(entry.get(p.kind), dict):
+            entry[p.kind] = {}
+        if not isinstance(entry[p.kind].get("options"), list):
+            entry[p.kind]["options"] = []
+        options = entry[p.kind]["options"]
         held = {o.get("id") for o in options if isinstance(o, dict)}
         wanted = {option_key(n) for n in p.created}
         value = (properties.get(p.pid) or {}).get(p.kind)
@@ -1917,7 +1931,7 @@ def _read_record(text: str | None) -> tuple[dict[str, Any], Any] | None:
     if (
         not isinstance(record, dict)
         or not isinstance(record.get("properties"), dict)
-        or not set(record) <= {"properties", "icon", "options_created"}
+        or not set(record) <= {"properties", "icon"}
     ):
         return None
     return record["properties"], record.get("icon", _KEEP)
