@@ -956,9 +956,9 @@ class FakeNotion:
         """Append block children: `children` ≤ 100 put at `position` — start,
         end (by default) or after a child of the parent. The answer lists the new
         blocks of the first level, their own children not in it, and after them
-        the children of the parent that follow them, a page of 100 at most: so
-        Notion answered a block put after the first of two (ASSUMPTION past one
-        block that follows)."""
+        the children of the parent that follow them, 100 in all at most, at the
+        start as after a block: so Notion answered, read live. Its `has_more` and
+        `next_cursor` past the hundred were not seen (ASSUMPTION)."""
         if parent_id not in self._children and parent_id not in self._pages:
             raise _Rejected(404, "object_not_found", "no such block")
         if not isinstance(body, dict) or set(body) - {"children", "position"}:
