@@ -24,12 +24,18 @@ go with it, and it can be restored. A body the markdown does not carry
 all of is refused: `before_json`, the markdown before, is what a revert writes
 back. After a lost answer to a trash the block is read: in the trash, done;
 not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
+
+`append_body` keeps in `after_json` the ids of the blocks it made at the top
+level (`"made"`, in order). Its revert (`unappend`) sends those to the trash,
+their children with them, and nothing else: read first at the version the
+append left, a body changed since is `version_conflict`.
 """
 
 from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
@@ -88,9 +94,47 @@ def _write(
                       f"writes at most {body.REQUEST_BLOCKS_MAX} in one call")
     journal.open("pending")
     writer = _Writer(client, of)
+    if not replace:
+        writer.made = []
+    return _guarded(conn, journal, writer, partial(
+        _after_open, conn, client, journal, page_id, request, blocks, position, expected,
+        writer, replace=replace, arrived=arrived))
+
+
+def unappend(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    made: list[str], expected: str, *, dry_run: bool, arrived: float,
+) -> dict:
+    """The revert of an append: the blocks it made at the top level (`made`) to
+    the trash, the body read first at `expected`, the version the append left."""
+    journal.open("pending")
+    writer = _Writer(client, 0)
+    writer.old = list(made)
+    return _guarded(conn, journal, writer, partial(
+        _unappend_open, conn, client, journal, page_id, expected, writer, dry_run=dry_run,
+        arrived=arrived))
+
+
+def _unappend_open(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    expected: str, writer: _Writer, *, dry_run: bool, arrived: float,
+) -> dict:
+    waited = time.monotonic() - arrived
+    live = read_before(conn, client, journal, page_id, expected)
+    made = {block_id.replace("-", "") for block_id in writer.old}
+    kept = [b for b in live if b["id"].replace("-", "") not in made]
+    _within_one_call(live, kept, 0, len(writer.old), "revert", waited)
+    if dry_run:
+        write_id = journal.end("dry_run")
+        return {"ok": True, "dry_run": True, "write_id": write_id, "trash": len(writer.old)}
+    return _carried_out(conn, client, journal, page_id, [], None, writer)
+
+
+def _guarded(conn: sqlite3.Connection, journal: Journal, writer: _Writer,
+             call: Callable[[], dict]) -> dict:
+    """`call`, the row opened: closed by any way out."""
     try:
-        return _after_open(conn, client, journal, page_id, request, blocks, position,
-                           expected, writer, replace=replace, arrived=arrived)
+        return call()
     except (Failed, Refused):
         raise  # `writes._call` ends the row by its code
     except BaseException as exc:
@@ -113,7 +157,8 @@ def _after_open(
     # here, its requests with those of the whole call.
     body_read.readable(blocks if replace else [*live, *blocks],
                        "replace" if replace else "append", count_gets=False)
-    _within_one_call(live, blocks, replace=replace, waited=waited)
+    _within_one_call(live, blocks if replace else [*live, *blocks], _appends(blocks),
+                     len(live) if replace else 0, "replace" if replace else "append", waited)
     anchor = _anchor(position, live)
     if replace:
         writer.old = [b["id"] for b in live]
@@ -127,31 +172,28 @@ def _after_open(
     return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
 
 
-def _within_one_call(live: list[dict[str, Any]], blocks: list[dict[str, Any]], *,
-                     replace: bool, waited: float) -> None:
-    """Refused before anything is written when the write of `blocks` into the
-    body `live` does not fit in one call (`write_access.over_budget`), each
-    request at its price: the read before, the appends, for a replace a DELETE
-    for each block of the old top level, and the read after. `waited`: the
+def _within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]], patches: int,
+                     trashed: int, op: str, waited: float) -> None:
+    """Refused before anything is written when the write that makes the body
+    `live` the body `after` does not fit in one call (`write_access.over_budget`),
+    each request at its price: the read before, `patches` appends, a DELETE for
+    each of `trashed` blocks of the top level, and the read after. `waited`: the
     seconds the call spent before its first request."""
-    after = blocks if replace else [*live, *blocks]
-    trashed = len(live) if replace else 0
     gets = body_read.reads(live)[0] + body_read.reads(after)[0]
-    patches = _appends(blocks)
     seconds = write_access.call_seconds(gets, patches, trashed)
     code = write_access.over_budget(seconds, waited)
     if code is None:
         return
-    op = "replace" if replace else "append"
     whole = write_access.CALL_SECONDS_MAX
     if code == "busy":
         raise Refused("busy", f"this {op} takes about {seconds:.1f} s of requests to "
                       f"Notion, and {waited:.1f} s of the call's {whole:.0f} s went on "
                       "waiting for the write before it; nothing was written: call again")
-    trash = f"trashing {trashed} old blocks, " if replace else ""
+    writing = "writing the markdown, " if patches else ""
+    trash = f"trashing {trashed} blocks, " if trashed else ""
     raise Refused("body_too_large", f"this {op} takes {gets + patches + trashed} "
                   f"requests to Notion, about {seconds:.0f} s: reading the body, "
-                  f"writing the markdown, {trash}reading it back; one call has "
+                  f"{writing}{trash}reading it back; one call has "
                   f"{whole:.0f} s; nothing was written")
 
 
@@ -198,7 +240,7 @@ def _pending(conn: sqlite3.Connection, write_id: int | None) -> bool:
 
 def _carried_out(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    blocks: list[dict[str, Any]], anchor: dict, writer: _Writer,
+    blocks: list[dict[str, Any]], anchor: dict | None, writer: _Writer,
 ) -> dict:
     try:
         writer.append(page_id, blocks, anchor)
@@ -279,21 +321,27 @@ class _Writer:
         self._client = client
         self.of = of
         self.old: list[str] = []  # the blocks of the top level to trash after (replace_body)
+        self.made: list[str] | None = None  # the blocks made at the top level (append_body)
         self.written = 0
         self.trashed = 0
         self.sent = False
 
-    def progress(self) -> dict[str, int]:
+    def progress(self) -> dict[str, Any]:
         """`after_json`: blocks written of the markdown's, and for a replace
         the old blocks trashed of how many."""
-        out = {"written": self.written, "of": self.of}
+        out: dict[str, Any] = {"written": self.written, "of": self.of}
+        if self.made is not None:
+            out["made"] = self.made
         return {**out, "trashed": self.trashed, "of_old": len(self.old)} if self.old else out
 
     def said(self, lost: bool) -> str:
         least = "at least " if lost else ""  # a lost answer may have landed too
+        trashed = f"{least}{self.trashed} of {len(self.old)} old ones trashed"
+        if not self.of:  # a revert of an append trashes and writes nothing
+            return trashed
         out = f"{least}{self.written} of {self.of} blocks were written"
         if self.old and self.written == self.of:
-            out += f", {least}{self.trashed} of {len(self.old)} old ones trashed"
+            out += f", {trashed}"
         return out
 
     def trash_old(self) -> None:
@@ -332,12 +380,15 @@ class _Writer:
                           f"({lost}) and the block could not be read ({exc.message})") \
                 from None
 
-    def append(self, parent_id: str, blocks: list[dict[str, Any]], anchor: dict | None) -> None:
+    def append(self, parent_id: str, blocks: list[dict[str, Any]], anchor: dict | None,
+               *, top: bool = True) -> None:
         """`blocks` under `parent_id`, the first at `anchor` (None: at the end),
         request after request, each one's children left out appended after it."""
         while blocks:
             request = body.next_request(blocks)
             ids = self._send(parent_id, _body(request.children, anchor))
+            if top and self.made is not None:
+                self.made.extend(ids)
             self.written += request.blocks
             if len(ids) != len(request.children):
                 # The request landed, but the answer does not say where: no anchor
@@ -348,7 +399,7 @@ class _Writer:
             anchor = {"type": "after_block", "after_block": {"id": ids[-1]}}
             known: dict[tuple[int, ...], str] = {(i,): block_id for i, block_id in enumerate(ids)}
             for path, children in request.later:
-                self.append(self._id_of(path, known), children, None)
+                self.append(self._id_of(path, known), children, None, top=False)
 
     def _send(self, parent_id: str, request: dict) -> list[str]:
         self.sent = True

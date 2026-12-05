@@ -195,7 +195,7 @@ _KEEP = object()
 REVERSE: Mapping[str, str] = {
     "update_page": "update_page", "trash_page": "restore_page", "restore_page": "trash_page",
     "create_page": "trash_page",
-    # A body goes back by its markdown before.
+    # A body goes back by its markdown before; an append, by its blocks to the trash.
     "append_body": "replace_body", "replace_body": "replace_body",
     # Back to the parent it left.
     "move_page": "move_page",
@@ -1377,12 +1377,25 @@ class WriteService:
         self._allow_held(profile, LEVEL[reverse], source, page_id)
         journal.reverts = write_id
         dry_run = bool(request.get("dry_run"))
+        made = json.loads(row["after_json"] or "{}").get("made")
+        if done == "append_body" and made is not None:
+            # Only the blocks the append made, at the version the write left.
+            return body_write.unappend(self._conn, self._client, journal, page_id, made,
+                                       row["version_after"], dry_run=dry_run, arrived=arrived)
         if reverse == "replace_body":
-            # The markdown before, at the version the write left.
-            return body_write.replace_body(self._conn, self._client, journal, page_id, {
-                "markdown": json.loads(row["before_json"]),
-                "expected_body_version": row["version_after"], "dry_run": dry_run},
-                arrived=arrived)
+            # The markdown before, at the version the write left (an append
+            # journaled before its blocks were kept by id too).
+            try:
+                return body_write.replace_body(self._conn, self._client, journal, page_id, {
+                    "markdown": json.loads(row["before_json"]),
+                    "expected_body_version": row["version_after"], "dry_run": dry_run},
+                    arrived=arrived)
+            except Refused as exc:
+                if done != "append_body" or exc.code != "invalid_value":
+                    raise
+                raise Refused(exc.code, f"{exc.message}; write {write_id} was journaled "
+                              "before the ids of its blocks were kept: revert it by hand") \
+                    from None
         journal.open("pending")
         if reverse != "update_page":
             return self._flip(journal, page_id, source, stored, trash=reverse == "trash_page",

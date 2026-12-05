@@ -60,6 +60,11 @@ def _row(daemon: Daemon) -> dict:  # noqa: F811
     return rows[0]
 
 
+def _counts(row: dict) -> dict:
+    """The row's `after_json` but the ids of the blocks made."""
+    return {k: v for k, v in json.loads(row["after_json"]).items() if k != "made"}
+
+
 # -- what is written ----------------------------------------------------------
 
 
@@ -78,7 +83,9 @@ def test_markdown_is_appended_at_the_end_and_read_back(
     assert len(fake.appends()) == 1
     row = _row(daemon)
     assert row["state"] == "done" and row["target_id"] == P1
-    assert json.loads(row["after_json"]) == {"written": 4, "of": 4}
+    assert _counts(row) == {"written": 4, "of": 4}
+    # The blocks of the top level the append made, its revert's to trash.
+    assert json.loads(row["after_json"])["made"] == fake.block_ids(P1)[1:]
     assert json.loads(row["before_json"]) == "old\n"
     assert (row["version_before"], row["version_after"]) == (
         before["body_version"], after["body_version"])
@@ -128,7 +135,7 @@ def test_a_long_text_goes_in_requests_in_order(
     assert [body["position"] for _parent, body in sent[1:]] == [
         {"type": "after_block", "after_block": {"id": ids[99]}},
         {"type": "after_block", "after_block": {"id": ids[199]}}]
-    assert json.loads(_row(daemon)["after_json"]) == {"written": 250, "of": 250}
+    assert _counts(_row(daemon)) == {"written": 250, "of": 250}
 
 
 def test_nesting_deeper_than_one_request_carries_goes_under_the_ids(
@@ -270,6 +277,69 @@ def test_the_revert_of_an_append_puts_the_body_back(
     assert _read(daemon)["markdown"] == "old\n"
 
 
+def _table() -> dict:
+    table = other("table", {"table_width": 2, "has_column_header": True,
+                            "has_row_header": False})
+    table["children"] = [other("table_row", {"cells": [[_text(c)] for c in row]})
+                         for row in (("Name", "Status"), ("a", "Done"))]
+    return table
+
+
+def _text(content: str) -> dict:
+    return {"type": "text", "text": {"content": content, "link": None},
+            "annotations": {"bold": False, "italic": False, "strikethrough": False,
+                            "underline": False, "code": False, "color": "default"},
+            "plain_text": content, "href": None}
+
+
+def test_the_revert_of_an_append_trashes_only_its_blocks(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    table = _table()
+    _put(fake, P1, [block("paragraph", "old"), table])
+    before = _read(daemon)["markdown"]
+    done = _append(daemon, "new\n\n- a\n\n  - b\n")
+    made = fake.block_ids(P1)[2:]
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert _read(daemon)["markdown"] == before  # the table as it was
+    assert fake.deletes() == made  # the new blocks of the top level, nothing else
+
+
+def test_the_revert_of_an_append_after_the_body_changed_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "old"), _table()])
+    done = _append(daemon, "new")
+    _append(daemon, "later")
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "version_conflict", answer
+    assert fake.deletes() == []
+
+
+def test_the_revert_of_an_append_journaled_without_its_blocks_is_refused_on_a_lossy_body(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "old"), _table()])
+    before = _read(daemon)["markdown"]
+    done = _append(daemon, "new")
+    with daemon.conn:  # a row written before the ids were kept
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps({"written": 1, "of": 1}), done["write_id"]))
+    after = _read(daemon)["markdown"]
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert (f"write {done['write_id']} was journaled before the ids of its blocks were "
+            "kept: revert it by hand") in answer["error"]
+    assert fake.deletes() == [] and _read(daemon)["markdown"] == after != before
+
+
 # -- a failure in the middle -----------------------------------------------------
 
 
@@ -286,7 +356,8 @@ def test_a_failure_in_the_middle_says_what_was_written(
     assert "100 of 250 blocks were written" in answer["error"]
     row = _row(daemon)
     assert row["state"] == "failed"
-    assert json.loads(row["after_json"]) == {"written": 100, "of": 250}
+    assert _counts(row) == {"written": 100, "of": 250}
+    assert json.loads(row["after_json"])["made"] == fake.block_ids(P1)
     assert row["version_after"] == _read(daemon)["body_version"]
     # The same call again meets the body it changed: no copy of the first hundred.
     again = _append(daemon, markdown, expected_body_version=version)
@@ -365,7 +436,7 @@ def test_an_answer_that_lists_fewer_blocks_is_a_failure_that_says_what_was_writt
     assert len(fake.appends()) == 1
     row = _row(daemon)
     assert row["state"] == "failed"
-    assert json.loads(row["after_json"]) == {"written": 100, "of": 250}
+    assert _counts(row) == {"written": 100, "of": 250}
     monkeypatch.undo()
     assert _append(daemon, markdown, expected_body_version=version)["code"] == "version_conflict"
 
@@ -386,7 +457,7 @@ def test_a_written_block_its_parent_does_not_list_leaves_its_children_unwritten(
                      expected_body_version=version)
 
     assert answer["code"] == "notion_error" and "not listed" in answer["error"], answer
-    assert json.loads(_row(daemon)["after_json"]) == {"written": 3, "of": 4}
+    assert _counts(_row(daemon)) == {"written": 3, "of": 4}
 
 
 def test_nothing_after_the_write_leaves_the_row_pending(
@@ -408,7 +479,7 @@ def test_nothing_after_the_write_leaves_the_row_pending(
     row = _row(daemon)
     assert row["state"] == "failed", row
     assert row["reason"] == "after the write landed: RuntimeError"
-    assert json.loads(row["after_json"]) == {"written": 0, "of": 1}
+    assert _counts(row) == {"written": 0, "of": 1}
 
 
 def test_nothing_before_the_write_leaves_the_row_pending(
