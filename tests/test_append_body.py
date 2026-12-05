@@ -542,3 +542,24 @@ def test_an_append_whose_requests_pass_one_call_is_refused_before_any_write(
         return
     assert answer["code"] == "body_too_large" and "5 requests" in answer["error"], answer
     assert fake.appends() == []
+
+
+@pytest.mark.parametrize(("budget", "lands"), [(6, False), (7, True)])
+def test_the_read_after_an_append_counts_the_body_already_there(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    budget: int, lands: bool,
+) -> None:
+    # The read before: the page, its top level, the item's children (3); one
+    # append; the read after the body there and the new block: 3 again. 7.
+    _put(fake, P1, [block("bulleted_list_item", "item",
+                          children=[block("bulleted_list_item", "under")])])
+    version = _read(daemon)["body_version"]
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", budget)
+
+    answer = _append(daemon, "x\n", expected_body_version=version)
+
+    if lands:
+        assert answer["ok"] is True, answer
+        return
+    assert answer["code"] == "body_too_large" and "7 requests" in answer["error"], answer
+    assert fake.appends() == []
