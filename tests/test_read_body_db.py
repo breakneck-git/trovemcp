@@ -574,3 +574,17 @@ def test_a_copy_behind_answers_when_the_live_read_is_too_large(setup: Setup) -> 
     assert (answer["source"], answer["markdown"]) == ("db", "Kept text\n")
     assert answer["body_stale"] is True
     assert "body_too_large" in answer["warning"]
+
+
+def test_a_body_the_sync_gave_up_on_is_not_told_to_turn_on_bodies(setup: Setup) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.conn.execute(
+        "UPDATE bodies SET markdown = NULL, body_version = NULL, lossless = NULL, "
+        "too_large = ? WHERE page_id = ?", (json.dumps({"blocks": 20001, "gets": 201}), LOAN))
+    setup.sync.put("loans", 11, Name="Drill", edited="2026-10-18T07:59:00.000Z")
+    setup.daemon_up(TOO_LARGE)
+
+    text = _refusal(setup.read(LOAN))
+
+    assert text.startswith("body_too_large: ") and "20001 blocks" in text, text
+    assert "[bodies]" not in text

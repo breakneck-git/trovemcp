@@ -341,9 +341,11 @@ class Tools:
             if exc.code not in ("sync_down", "body_too_large"):
                 raise
             if kept is None or kept.markdown is None:
-                if exc.code == "body_too_large":
-                    raise Refused(exc.code, f"{exc.message}; {_KEEP_IT}") from None
-                raise
+                if exc.code != "body_too_large":
+                    raise
+                # The sync keeps the body and stopped reading it itself, or keeps none.
+                raise Refused(exc.code, _too_large(kept) if kept is not None
+                              else f"{exc.message}; {_KEEP_IT}") from None
             return _wrap(answer, [kept.collection], {
                 **_kept(kept), "body_stale": True,
                 "warning": f"the body may be behind Notion: it was read at {kept.synced_at}, "
