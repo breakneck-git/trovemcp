@@ -9,6 +9,8 @@ invented.
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 from fake_notion import FakeNotion
@@ -16,7 +18,10 @@ from test_body import block, other
 from test_read_body import _put
 from test_write_daemon import (  # noqa: F401 - fixtures
     P1,
+    P2,
     Daemon,
+    _update_in_thread,
+    _wait_for_request,
     daemon,
     fake,
     short_dir,
@@ -28,11 +33,12 @@ from trove.sync import body_read
 
 def priced(monkeypatch: pytest.MonkeyPatch, seconds: float, *, get: float = 1.0,
            patch: float = 1.0, delete: float = 1.0) -> None:
-    """One call of a write has `seconds`, each request to Notion its price."""
+    """One call of a write has `seconds` for its requests to Notion, each at
+    its price, and half a second more for what it spends before the first."""
     monkeypatch.setattr(write_access, "GET_COST_S", get)
     monkeypatch.setattr(write_access, "PATCH_COST_S", patch)
     monkeypatch.setattr(write_access, "DELETE_COST_S", delete)
-    monkeypatch.setattr(write_access, "CALL_SECONDS_MAX", float(seconds))
+    monkeypatch.setattr(write_access, "CALL_SECONDS_MAX", seconds + 0.5)
 
 
 def _read(daemon: Daemon) -> dict:  # noqa: F811
@@ -595,4 +601,39 @@ def test_an_append_weighs_each_request_at_its_price(
         return
     assert answer["code"] == "body_too_large", answer
     assert "5 requests" in answer["error"] and "7 s" in answer["error"], answer
+    assert fake.appends() == []
+
+
+@pytest.mark.parametrize(("seconds", "lands"), [(1, False), (5, True)])
+def test_the_wait_for_the_write_under_way_comes_off_the_call(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    seconds: int, lands: bool,
+) -> None:
+    # 5 requests at 0.2 s fit in a call of 1 s alone, not after 0.6 s of waiting
+    # for the write before: the client would stop waiting for the answer first.
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    priced(monkeypatch, seconds, get=0.2, patch=0.2)
+    release = threading.Event()
+    fake.hold(f"/v1/pages/{P2}$", release)
+    answers: dict[str, dict] = {}
+    first = _update_in_thread(daemon, P2, answers)
+    _wait_for_request(daemon, f"/pages/{P2}")
+
+    def send() -> None:
+        answers[P1] = _append(daemon, "x\n", expected_body_version=version)
+
+    second = threading.Thread(target=send)
+    second.start()
+    time.sleep(0.6)
+    release.set()
+    first.join(30)
+    second.join(30)
+
+    assert answers[P2]["ok"] is True, answers
+    if lands:
+        assert answers[P1]["ok"] is True, answers
+        return
+    assert answers[P1]["code"] == "busy", answers
+    assert "call again" in answers[P1]["error"], answers
     assert fake.appends() == []

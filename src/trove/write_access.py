@@ -86,6 +86,18 @@ def call_seconds(gets: int, patches: int = 0, deletes: int = 0) -> float:
     return gets * GET_COST_S + patches * PATCH_COST_S + deletes * DELETE_COST_S
 
 
+def over_budget(seconds: float, waited: float) -> Literal["body_too_large", "busy"] | None:
+    """None when requests of `seconds` fit in one call that spent `waited`
+    seconds before its first (its turn behind another write, the checks before
+    it); otherwise the refusal: `body_too_large` when they pass a call that
+    waits for nothing, `busy` when the wait took what they need."""
+    if seconds > CALL_SECONDS_MAX:
+        return "body_too_large"
+    if seconds + waited > CALL_SECONDS_MAX:
+        return "busy"
+    return None
+
+
 # An answer is one line; the daemon's are far shorter than this.
 MAX_ANSWER = 16 << 20
 

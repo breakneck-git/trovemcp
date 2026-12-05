@@ -29,6 +29,7 @@ not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
 from __future__ import annotations
 
 import sqlite3
+import time
 from functools import partial
 from typing import Any
 
@@ -58,24 +59,25 @@ _POSITIONS = ("start", "end")
 
 def append_body(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    request: dict,
+    request: dict, *, arrived: float,
 ) -> dict:
-    """The markdown added to the body at `position`."""
-    return _write(conn, client, journal, page_id, request, replace=False)
+    """The markdown added to the body at `position`. `arrived`: when the client's
+    wait began (`time.monotonic`)."""
+    return _write(conn, client, journal, page_id, request, replace=False, arrived=arrived)
 
 
 def replace_body(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    request: dict,
+    request: dict, *, arrived: float,
 ) -> dict:
     """The body made the markdown: appended at the end, then the blocks of the
     top level before it to the trash."""
-    return _write(conn, client, journal, page_id, request, replace=True)
+    return _write(conn, client, journal, page_id, request, replace=True, arrived=arrived)
 
 
 def _write(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    request: dict, *, replace: bool,
+    request: dict, *, replace: bool, arrived: float,
 ) -> dict:
     """The call, its row opened here and closed by any way out."""
     blocks, position, expected = _asked(request, replace=replace)
@@ -88,7 +90,7 @@ def _write(
     writer = _Writer(client, of)
     try:
         return _after_open(conn, client, journal, page_id, request, blocks, position,
-                           expected, writer, replace=replace)
+                           expected, writer, replace=replace, arrived=arrived)
     except (Failed, Refused):
         raise  # `writes._call` ends the row by its code
     except BaseException as exc:
@@ -102,15 +104,16 @@ def _write(
 def _after_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, blocks: list[dict[str, Any]], position: Any, expected: str,
-    writer: _Writer, *, replace: bool,
+    writer: _Writer, *, replace: bool, arrived: float,
 ) -> dict:
+    waited = time.monotonic() - arrived
     live = read_before(conn, client, journal, page_id, expected,
                        erased_by=("replace_body", "append_body") if replace else None)
     # A body read_body cannot read after is one no write can follow: its blocks
     # here, its requests with those of the whole call.
     body_read.readable(blocks if replace else [*live, *blocks],
                        "replace" if replace else "append", count_gets=False)
-    _within_one_call(live, blocks, replace=replace)
+    _within_one_call(live, blocks, replace=replace, waited=waited)
     anchor = _anchor(position, live)
     if replace:
         writer.old = [b["id"] for b in live]
@@ -125,24 +128,31 @@ def _after_open(
 
 
 def _within_one_call(live: list[dict[str, Any]], blocks: list[dict[str, Any]], *,
-                     replace: bool) -> None:
-    """Refused `body_too_large`, before anything is written, when the write of
-    `blocks` into the body `live` takes longer than one call has
-    (`write_access.CALL_SECONDS_MAX`), each request at its price: the read
-    before, the appends, for a replace a DELETE for each block of the old top
-    level, and the read after."""
+                     replace: bool, waited: float) -> None:
+    """Refused before anything is written when the write of `blocks` into the
+    body `live` does not fit in one call (`write_access.over_budget`), each
+    request at its price: the read before, the appends, for a replace a DELETE
+    for each block of the old top level, and the read after. `waited`: the
+    seconds the call spent before its first request."""
     after = blocks if replace else [*live, *blocks]
     trashed = len(live) if replace else 0
     gets = body_read.reads(live)[0] + body_read.reads(after)[0]
     patches = _appends(blocks)
     seconds = write_access.call_seconds(gets, patches, trashed)
-    if seconds > write_access.CALL_SECONDS_MAX:
-        op = "replace" if replace else "append"
-        trash = f"trashing {trashed} old blocks, " if replace else ""
-        raise Refused("body_too_large", f"this {op} takes {gets + patches + trashed} "
-                      f"requests to Notion, about {seconds:.0f} s: reading the body, "
-                      f"writing the markdown, {trash}reading it back; one call has "
-                      f"{write_access.CALL_SECONDS_MAX:.0f} s; nothing was written")
+    code = write_access.over_budget(seconds, waited)
+    if code is None:
+        return
+    op = "replace" if replace else "append"
+    whole = write_access.CALL_SECONDS_MAX
+    if code == "busy":
+        raise Refused("busy", f"this {op} takes about {seconds:.1f} s of requests to "
+                      f"Notion, and {waited:.1f} s of the call's {whole:.0f} s went on "
+                      "waiting for the write before it; nothing was written: call again")
+    trash = f"trashing {trashed} old blocks, " if replace else ""
+    raise Refused("body_too_large", f"this {op} takes {gets + patches + trashed} "
+                  f"requests to Notion, about {seconds:.0f} s: reading the body, "
+                  f"writing the markdown, {trash}reading it back; one call has "
+                  f"{whole:.0f} s; nothing was written")
 
 
 def _appends(blocks: list[dict[str, Any]]) -> int:

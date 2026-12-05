@@ -83,6 +83,7 @@ import logging
 import math
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -369,14 +370,17 @@ class WriteService:
 
     def _call(self, op: str, request: dict) -> dict:
         """One write, in its turn: the profile is read once the turn is taken."""
+        # The client waits from here: what goes before the write's first request
+        # comes off what the call has for them (`write_access.over_budget`).
+        arrived = time.monotonic()
         held = self._one_write.acquire(timeout=self._write_wait_s)
         try:
-            return self._journaled(op, request, held=held)
+            return self._journaled(op, request, held=held, arrived=arrived)
         finally:
             if held:
                 self._one_write.release()
 
-    def _journaled(self, op: str, request: dict, *, held: bool) -> dict:
+    def _journaled(self, op: str, request: dict, *, held: bool, arrived: float) -> dict:
         """One call, from the profile to its row's last state; `busy` without its turn."""
         profile_name = request.get("profile")
         caller = request.get("caller") or "interactive"
@@ -400,7 +404,7 @@ class WriteService:
                 if not isinstance(request.get(flag, False), bool):
                     raise Refused("invalid_value", f"{flag} must be true or false")
             if op == "revert":
-                return self._revert(journal, profile, request)
+                return self._revert(journal, profile, request, arrived)
             if op == "create_page":
                 return self._create(journal, profile, request)
             if op == "create_database":
@@ -425,10 +429,10 @@ class WriteService:
                 return self._update_page(journal, request, page_id, source, stored)
             if op == "append_body":
                 return body_write.append_body(self._conn, self._client, journal, page_id,
-                                              request)
+                                              request, arrived=arrived)
             if op == "replace_body":
                 return body_write.replace_body(self._conn, self._client, journal, page_id,
-                                               request)
+                                               request, arrived=arrived)
             if op == "add_comment":
                 return comments.add_comment(self._conn, self._client, journal, page_id,
                                             request)
@@ -1286,7 +1290,8 @@ class WriteService:
 
     # -- revert --------------------------------------------------------------
 
-    def _revert(self, journal: _Journal, profile: Profile, request: dict) -> dict:
+    def _revert(self, journal: _Journal, profile: Profile, request: dict,
+                arrived: float) -> dict:
         """The reverse of a done write, by its row."""
         write_id = request.get("write_id")
         if isinstance(write_id, bool) or not isinstance(write_id, int):
@@ -1376,7 +1381,8 @@ class WriteService:
             # The markdown before, at the version the write left.
             return body_write.replace_body(self._conn, self._client, journal, page_id, {
                 "markdown": json.loads(row["before_json"]),
-                "expected_body_version": row["version_after"], "dry_run": dry_run})
+                "expected_body_version": row["version_after"], "dry_run": dry_run},
+                arrived=arrived)
         journal.open("pending")
         if reverse != "update_page":
             return self._flip(journal, page_id, source, stored, trash=reverse == "trash_page",
