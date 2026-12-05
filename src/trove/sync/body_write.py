@@ -106,9 +106,10 @@ def _after_open(
 ) -> dict:
     live = read_before(conn, client, journal, page_id, expected,
                        erased_by=("replace_body", "append_body") if replace else None)
-    # A body read_body cannot read after is one no write can follow.
+    # A body read_body cannot read after is one no write can follow: its blocks
+    # here, its requests with those of the whole call.
     body_read.readable(blocks if replace else [*live, *blocks],
-                       "replace" if replace else "append")
+                       "replace" if replace else "append", count_gets=False)
     _within_one_call(live, blocks, replace=replace)
     anchor = _anchor(position, live)
     if replace:

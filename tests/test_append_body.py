@@ -418,14 +418,15 @@ def test_nothing_before_the_write_leaves_the_row_pending(
 def test_an_append_after_which_the_body_takes_more_requests_to_read_is_refused_first(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    # Read after: the page, its children, the children of each new item: 4 > 3.
+    # The read before (2), one append, the read after: the page, its children,
+    # the children of each new item (4): 7 > 6.
     _put(fake, P1, [block("paragraph", "kept")])
     version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 3)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
 
     answer = _append(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n", expected_body_version=version)
 
-    assert answer["code"] == "body_too_large" and "read_body" in answer["error"], answer
+    assert answer["code"] == "body_too_large" and "7 requests" in answer["error"], answer
     assert fake.appends() == []
 
 
@@ -494,17 +495,18 @@ def test_a_block_notion_says_has_children_is_counted_as_its_read_even_with_none(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     # read_body asks for the children of each block with has_children, listed
-    # or not: 1 + 1 + 2 now, and the new item with its child one more: 5 > 4.
+    # or not: 1 + 1 + 2 before, one append, and after the new item with its
+    # child one more: 4 + 1 + 5 = 10 > 9 (6 if the empty ones were not counted).
     empty = [{**block("toggle", "t"), "has_children": True} for _ in range(2)]
     _put(fake, P1, empty)
     for b in empty:
         fake.put_children(b["id"], [])
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 4)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 9)
     version = _read(daemon)["body_version"]
 
     answer = _append(daemon, "- y\n\n  - z\n", expected_body_version=version)
 
-    assert answer["code"] == "body_too_large" and "5 requests" in answer["error"], answer
+    assert answer["code"] == "body_too_large" and "10 requests" in answer["error"], answer
     assert fake.appends() == []
 
 
