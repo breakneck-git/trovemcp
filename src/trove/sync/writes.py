@@ -114,7 +114,7 @@ from trove.notion import (
     next_cursor,
 )
 from trove.profiles import ALL, OP_LEVEL, REVERT_LEVELS, Profile, ProfileStore
-from trove.settings import Settings, Source
+from trove.settings import Settings, Source, bare
 from trove.sync import (
     body_read,
     body_write,
@@ -279,7 +279,7 @@ def _listing_wait(earlier: sqlite3.Row) -> float:
 
 def _is_id(value: str) -> bool:
     """32 hex digits, with dashes or without, in either case."""
-    hexes = value.replace("-", "").lower()
+    hexes = bare(value)
     return len(hexes) == 32 and all(c in "0123456789abcdef" for c in hexes)
 
 
@@ -287,7 +287,7 @@ def _hyphenated(page_id: str) -> str:
     """An id as the API and the database spell it: 8-4-4-4-12, lower case."""
     if not _is_id(page_id):
         return page_id
-    hexes = page_id.replace("-", "").lower()
+    hexes = bare(page_id)
     return f"{hexes[:8]}-{hexes[8:12]}-{hexes[12:16]}-{hexes[16:20]}-{hexes[20:]}"
 
 

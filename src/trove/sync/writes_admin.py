@@ -48,7 +48,7 @@ from trove.notion import (
     WriteUncertain,
 )
 from trove.profiles import OP_LEVEL, Profile
-from trove.settings import Settings, Source
+from trove.settings import Settings, Source, bare
 from trove.sync import discover, passes, write
 from trove.sync.write_journal import (
     LANDED_THEN_FAILED,
@@ -483,9 +483,9 @@ class AdminWrites:
         journal.note(target_kind="database", target_id=db_id)
         journal.update(target_kind="database", target_id=db_id)
         database = _read(self._client.get_database, db_id)
-        synced = {_bare(s.data_source_id): s for s in sources.known(self._conn, self._settings)}
+        synced = {bare(s.data_source_id): s for s in sources.known(self._conn, self._settings)}
         for held in database.get("data_sources") or []:
-            other = synced.get(_bare(held.get("id") or ""))
+            other = synced.get(bare(held.get("id") or ""))
             if other is None:
                 raise Refused(
                     "forbidden",
@@ -1237,10 +1237,6 @@ def _database_shown(database: dict) -> dict[str, Any]:
         key: _database_flat(key, database.get(key))
         for key in (*_DATABASE_FIELDS, "in_trash")
     }}
-
-
-def _bare(an_id: str) -> str:
-    return an_id.replace("-", "").lower()
 
 
 def _plain(title: Any) -> str:

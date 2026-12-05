@@ -13,16 +13,13 @@ from collections.abc import Callable
 
 from trove import db
 from trove.profiles import ALL, PAGE_PREFIX, Profile
+from trove.settings import bare
 
 MAX_DEPTH = 16
 
 # kind ("page", "block", "data_source", "database"), id → the object, or None when
 # the integration cannot read it.
 Reader = Callable[[str, str], dict | None]
-
-
-def bare(object_id: str) -> str:
-    return object_id.replace("-", "").lower()
 
 
 def refusal(

@@ -590,9 +590,11 @@ def test_two_sources_may_not_share_a_data_source_id(tmp_path: Path) -> None:
 def test_config_and_sync_compare_ids_by_one_function() -> None:
     # Two copies of the normalisation could drift: a duplicate the config lets
     # through would be one source to the sync.
-    from trove.sync import passes, relations
+    from trove.sync import comments, passes, relations, write_area, writes, writes_admin
 
-    assert passes.bare is relations.bare is settings.bare
+    for module in (passes, relations, write_area, comments, writes_admin, writes):
+        assert module.bare is settings.bare, module.__name__
+        assert not hasattr(module, "_bare"), module.__name__
     assert settings.bare("0000-ABcd") == "0000abcd"
 
 

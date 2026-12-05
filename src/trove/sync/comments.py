@@ -49,6 +49,7 @@ from trove.notion import (
     WriteUncertain,
     next_cursor,
 )
+from trove.settings import bare
 from trove.sync import body_read
 from trove.sync.write_journal import (
     LANDED_THEN_FAILED,
@@ -190,7 +191,7 @@ def _walk(client: NotionClient, reader: body_read.Reader, page_id: str,
             try:
                 out += _whole(client, block["id"], block, reader, first=False)
             except body_read.OutOfGets:
-                if stuck is not None and _bare(block["id"]) == _bare(stuck):
+                if stuck is not None and bare(block["id"]) == bare(stuck):
                     raise _too_many() from None
                 raise
         if body_read.holds_body(block) and not _is_copy(block):
@@ -219,7 +220,7 @@ def _stand(reader: body_read.Reader, page_id: str, stack: list[_Level], depth: i
         if at.block is None:
             return blocks, following, 0
         for n, block in enumerate(blocks):
-            if _bare(block["id"]) == _bare(at.block):
+            if bare(block["id"]) == bare(at.block):
                 return blocks, following, n + at.done
         # Blocks put in before it have moved it down the listing.
         if following is None:
@@ -229,7 +230,7 @@ def _stand(reader: body_read.Reader, page_id: str, stack: list[_Level], depth: i
 
 def _next(page_id: str, stack: list[_Level]) -> str:
     """`stack` as the text `next` carries it, the page it is of with it."""
-    held = [_bare(page_id), stack[-1].done, [[level.cursor, level.block] for level in stack]]
+    held = [bare(page_id), stack[-1].done, [[level.cursor, level.block] for level in stack]]
     return base64.urlsafe_b64encode(dumps(held).encode()).decode().rstrip("=")
 
 
@@ -241,7 +242,7 @@ def _position(after: Any, page_id: str) -> list[_Level] | None:
                   "gave: start again without after")
     if not isinstance(after, str):
         raise bad
-    if _bare(after) == _bare(page_id):
+    if bare(after) == bare(page_id):
         return None
     try:
         page, done, levels = json.loads(base64.b64decode(
@@ -251,7 +252,7 @@ def _position(after: Any, page_id: str) -> list[_Level] | None:
     except (ValueError, TypeError, IndexError):
         raise bad from None
     *above, last = stack
-    if (page != _bare(page_id) or not isinstance(done, bool)
+    if (page != bare(page_id) or not isinstance(done, bool)
             or not all(level.cursor is None or isinstance(level.cursor, str) for level in stack)
             or not all(_is_block_id(level.block) for level in above)
             or not (_is_block_id(last.block) or (last.block is None and not done))):
@@ -260,7 +261,7 @@ def _position(after: Any, page_id: str) -> list[_Level] | None:
 
 
 def _is_block_id(value: Any) -> bool:
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", _bare(value)) is not None
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", bare(value)) is not None
 
 
 def _changed() -> Refused:
@@ -272,10 +273,6 @@ def _answer(out: list[dict], next_id: str | None) -> dict:
     # Each list is oldest first; Notion's times are ISO 8601 in UTC.
     out.sort(key=lambda c: c["created_time"] or "")
     return {"ok": True, "comments": out, **({"next": next_id} if next_id else {})}
-
-
-def _bare(oid: str) -> str:
-    return oid.replace("-", "").lower()
 
 
 def _whole(client: NotionClient, on: str, where: dict | None, reader: body_read.Reader,
