@@ -27,7 +27,7 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     short_dir,
 )
 
-from trove import write_access
+from trove import body, write_access
 from trove.sync import body_read, body_write, writes
 
 
@@ -167,6 +167,47 @@ def test_a_long_append_in_the_middle_keeps_only_its_own_blocks(
     assert undone["ok"] is True, undone
     assert fake.deletes() == ids[1:251]
     assert _read(daemon)["markdown"] == f"first\n\n{tail}\n"
+
+
+def test_each_request_of_an_append_in_the_middle_goes_after_the_last_block_it_made(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    # With 100 side by side a request before the last fills the answer's hundred
+    # with new blocks; two to a request, its answer lists the blocks after too.
+    monkeypatch.setattr(body, "REQUEST_ARRAY_MAX", 2)
+    first = block("paragraph", "first")
+    _put(fake, P1, [first, block("paragraph", "t0"), block("paragraph", "t1")])
+    markdown = "p0\n\n- p1\n\n  - c1\n\np2\n\np3\n\np4"
+
+    answer = _append(daemon, markdown, position={"after_block": first["id"]})
+
+    assert answer["ok"] is True, answer
+    assert _read(daemon)["markdown"] == f"first\n\n{markdown}\n\nt0\n\nt1\n"
+    assert [len(a) for a in fake.append_answers()] == [4, 4, 3]
+    ids = fake.block_ids(P1)
+    assert [body["position"] for _parent, body in fake.appends()[1:]] == [
+        {"type": "after_block", "after_block": {"id": ids[2]}},
+        {"type": "after_block", "after_block": {"id": ids[4]}}]
+    assert _made(daemon, answer["write_id"]) == ids[1:6]
+
+
+def test_the_revert_of_a_done_append_journaled_before_made_whole_trashes_its_blocks(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    first, last = block("paragraph", "first"), block("paragraph", "last")
+    _put(fake, P1, [first, last])
+    done = _append(daemon, "middle", position={"after_block": first["id"]})
+    made = fake.block_ids(P1)[1:2]
+    with daemon.conn:  # the row as a daemon before `made_whole` left it
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps({"written": 1, "of": 1, "made": made}),
+                             done["write_id"]))
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.deletes() == made
+    assert _read(daemon)["markdown"] == "first\n\nlast\n"
 
 
 def test_the_answer_to_an_append_before_a_long_tail_comes_in_pages(
