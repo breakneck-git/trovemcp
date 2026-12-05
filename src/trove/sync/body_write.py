@@ -32,7 +32,7 @@ import sqlite3
 from functools import partial
 from typing import Any
 
-from trove import body, db
+from trove import body, db, write_access
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -127,20 +127,22 @@ def _after_open(
 def _within_one_call(live: list[dict[str, Any]], blocks: list[dict[str, Any]], *,
                      replace: bool) -> None:
     """Refused `body_too_large`, before anything is written, when the write of
-    `blocks` into the body `live` takes more requests than one call has
-    (`body_read.CALL_GETS_MAX`): the read before, the appends, for a replace a
-    DELETE for each block of the old top level, and the read after."""
+    `blocks` into the body `live` takes longer than one call has
+    (`write_access.CALL_SECONDS_MAX`), each request at its price: the read
+    before, the appends, for a replace a DELETE for each block of the old top
+    level, and the read after."""
     after = blocks if replace else [*live, *blocks]
     trashed = len(live) if replace else 0
-    spent = (body_read.reads(live)[0] + _appends(blocks) + trashed
-             + body_read.reads(after)[0])
-    if spent > body_read.CALL_GETS_MAX:
+    gets = body_read.reads(live)[0] + body_read.reads(after)[0]
+    patches = _appends(blocks)
+    seconds = write_access.call_seconds(gets, patches, trashed)
+    if seconds > write_access.CALL_SECONDS_MAX:
         op = "replace" if replace else "append"
         trash = f"trashing {trashed} old blocks, " if replace else ""
-        raise Refused("body_too_large", f"this {op} takes {spent} requests to Notion: "
-                      f"reading the body, writing the markdown, {trash}reading it back; "
-                      f"one call makes at most {body_read.CALL_GETS_MAX}; nothing was "
-                      "written")
+        raise Refused("body_too_large", f"this {op} takes {gets + patches + trashed} "
+                      f"requests to Notion, about {seconds:.0f} s: reading the body, "
+                      f"writing the markdown, {trash}reading it back; one call has "
+                      f"{write_access.CALL_SECONDS_MAX:.0f} s; nothing was written")
 
 
 def _appends(blocks: list[dict[str, Any]]) -> int:

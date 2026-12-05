@@ -22,7 +22,17 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     short_dir,
 )
 
+from trove import write_access
 from trove.sync import body_read
+
+
+def priced(monkeypatch: pytest.MonkeyPatch, seconds: float, *, get: float = 1.0,
+           patch: float = 1.0, delete: float = 1.0) -> None:
+    """One call of a write has `seconds`, each request to Notion its price."""
+    monkeypatch.setattr(write_access, "GET_COST_S", get)
+    monkeypatch.setattr(write_access, "PATCH_COST_S", patch)
+    monkeypatch.setattr(write_access, "DELETE_COST_S", delete)
+    monkeypatch.setattr(write_access, "CALL_SECONDS_MAX", float(seconds))
 
 
 def _read(daemon: Daemon) -> dict:  # noqa: F811
@@ -422,7 +432,7 @@ def test_an_append_after_which_the_body_takes_more_requests_to_read_is_refused_f
     # the children of each new item (4): 7 > 6.
     _put(fake, P1, [block("paragraph", "kept")])
     version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
+    priced(monkeypatch, 6)
 
     answer = _append(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n", expected_body_version=version)
 
@@ -437,7 +447,7 @@ def test_an_append_after_which_the_body_reads_in_as_many_requests_is_written(
     # the children of the item (3): 6 in the call.
     _put(fake, P1, [block("paragraph", "kept")])
     version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
+    priced(monkeypatch, 6)
 
     answer = _append(daemon, "- a\n\n  - a1\n- b\n", expected_body_version=version)
 
@@ -465,7 +475,7 @@ def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
     # children in pages of 100 — 101 take two appends and two pages: 7; 100, 5.
     _put(fake, P1, [])
     version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
+    priced(monkeypatch, 6)
 
     answer = _append(daemon, "\n\n".join(f"p{k}" for k in range(101)),
                      expected_body_version=version)
@@ -501,7 +511,7 @@ def test_a_block_notion_says_has_children_is_counted_as_its_read_even_with_none(
     _put(fake, P1, empty)
     for b in empty:
         fake.put_children(b["id"], [])
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 9)
+    priced(monkeypatch, 9)
     version = _read(daemon)["body_version"]
 
     answer = _append(daemon, "- y\n\n  - z\n", expected_body_version=version)
@@ -517,7 +527,7 @@ def test_a_sub_page_with_children_is_not_counted_as_a_read(
     # its top level are 2 before and 2 after the append, 5 with it: at CALL_GETS_MAX.
     sub = {**other("child_page", {"title": "Sub"}), "has_children": True}
     _put(fake, P1, [sub])
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
+    priced(monkeypatch, 5)
     version = _read(daemon)["body_version"]
 
     answer = _append(daemon, "x\n", expected_body_version=version)
@@ -535,7 +545,7 @@ def test_an_append_whose_requests_pass_one_call_is_refused_before_any_write(
     # the page, its top level (2).
     _put(fake, P1, [block("paragraph", "kept")])
     version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", budget)
+    priced(monkeypatch, budget)
 
     answer = _append(daemon, "x\n", expected_body_version=version)
 
@@ -556,7 +566,7 @@ def test_the_read_after_an_append_counts_the_body_already_there(
     _put(fake, P1, [block("bulleted_list_item", "item",
                           children=[block("bulleted_list_item", "under")])])
     version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", budget)
+    priced(monkeypatch, budget)
 
     answer = _append(daemon, "x\n", expected_body_version=version)
 
@@ -564,4 +574,25 @@ def test_the_read_after_an_append_counts_the_body_already_there(
         assert answer["ok"] is True, answer
         return
     assert answer["code"] == "body_too_large" and "7 requests" in answer["error"], answer
+    assert fake.appends() == []
+
+
+@pytest.mark.parametrize(("seconds", "lands"), [(6, False), (7, True)])
+def test_an_append_weighs_each_request_at_its_price(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    seconds: int, lands: bool,
+) -> None:
+    # The read before (2 GETs), one PATCH, the read after (2 GETs): 5 requests,
+    # 2 + 3 + 2 = 7 s at a GET of 1 s and a PATCH of 3 s.
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    priced(monkeypatch, seconds, patch=3.0)
+
+    answer = _append(daemon, "x\n", expected_body_version=version)
+
+    if lands:
+        assert answer["ok"] is True, answer
+        return
+    assert answer["code"] == "body_too_large", answer
+    assert "5 requests" in answer["error"] and "7 s" in answer["error"], answer
     assert fake.appends() == []

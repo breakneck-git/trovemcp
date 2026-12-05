@@ -56,7 +56,16 @@ from trove.scenarios import briefing as build_briefing
 from trove.scenarios import project_dossier as build_dossier
 from trove.schema_map import BODY
 from trove.settings import load_settings
-from trove.write_access import CALL_GETS_MAX, WRITE_TOOLS, Access, root_paths
+from trove.write_access import (
+    CALL_GETS_MAX,
+    CALL_SECONDS_MAX,
+    DELETE_COST_S,
+    GET_COST_S,
+    PATCH_COST_S,
+    WRITE_TOOLS,
+    Access,
+    root_paths,
+)
 from trove.write_values import Refused
 
 log = logging.getLogger("trove.server")
@@ -74,6 +83,9 @@ LIVE_READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldH
 CONFIRM = {"anthropic/requiresUserInteraction": True}
 # The most of a body one answer of read_body carries, in characters.
 PIECE_CHARS_MAX = 40000
+# What each request of a body write takes, as the tools say it.
+_PRICES = (f"a read of a list of blocks about {GET_COST_S:g} s, a write of up to 100 "
+           f"blocks {PATCH_COST_S:g} s, a block to the trash {DELETE_COST_S:g} s")
 
 # How many `sync_runs` rows `status` reports.
 RUNS_IN_STATUS = 10
@@ -1278,8 +1290,9 @@ def build_server(tools: Tools) -> MCPServer:
             "in order; at most 1000 blocks in one call, and none after which "
             f"read_body could not read the body back (more than {CALL_GETS_MAX} "
             "requests to Notion), and none whose requests together (reading the "
-            "body, writing the markdown, reading it back) pass "
-            f"{CALL_GETS_MAX}: body_too_large, before anything is sent. If a "
+            "body, writing the markdown, reading it back) take longer than the "
+            f"{CALL_SECONDS_MAX:.0f} s of one call, {_PRICES}: body_too_large, "
+            "before anything is sent. If a "
             "request fails in the middle, what was written stays: the refusal and "
             "the journal say how many blocks of how many, and a call again with "
             "the same expected_body_version is a version_conflict — read the body "
@@ -1318,7 +1331,8 @@ def build_server(tools: Tools) -> MCPServer:
             f"could not read back (more than {CALL_GETS_MAX} requests to Notion), "
             "or a replace whose requests together (reading the body, writing the "
             "new one, a request to trash each old block of the top level, reading "
-            f"it back) pass {CALL_GETS_MAX}, is refused with body_too_large before "
+            f"it back) take longer than the {CALL_SECONDS_MAX:.0f} s of one call, "
+            f"{_PRICES}, is refused with body_too_large before "
             "anything is sent. If a request fails "
             "in the middle, the refusal and the journal say how many new blocks "
             "were written and how many old ones trashed. 'dry_run' checks "

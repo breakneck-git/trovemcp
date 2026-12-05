@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 
 import pytest
 from fake_notion import FakeNotion
+from test_append_body import priced
 from test_body import block, other
 from test_read_body import _put
 from test_write_daemon import (  # noqa: F401 - fixtures
@@ -389,7 +390,7 @@ def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
     # The read before: the page, its top level, the item's children (3); one
     # append; two old blocks to the trash; the read after: the page, its top level (2).
     _old(fake)
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", budget)
+    priced(monkeypatch, budget)
 
     answer = _replace(daemon, "a\n\nb\n")
 
@@ -412,6 +413,26 @@ def test_a_replace_counts_only_the_new_body_against_what_read_body_reads(
 
     assert answer["ok"] is True, answer
     assert _read(daemon)["markdown"] == "a\n\nb\n"
+
+
+@pytest.mark.parametrize(("seconds", "lands"), [(15, False), (16, True)])
+def test_a_replace_weighs_each_request_at_its_price(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    seconds: int, lands: bool,
+) -> None:
+    # The read before (3 GETs), one PATCH, two DELETEs, the read after (2 GETs):
+    # 8 requests, 5 + 3 + 2 * 4 = 16 s at a GET of 1 s, a PATCH of 3, a DELETE of 4.
+    _old(fake)
+    priced(monkeypatch, seconds, patch=3.0, delete=4.0)
+
+    answer = _replace(daemon, "a\n\nb\n")
+
+    if lands:
+        assert answer["ok"] is True, answer
+        return
+    assert answer["code"] == "body_too_large", answer
+    assert "8 requests" in answer["error"] and "16 s" in answer["error"], answer
+    assert (fake.appends(), fake.deletes()) == ([], [])
 
 
 # -- a write that touches the body queues the sync's copy to be read anew -------------
