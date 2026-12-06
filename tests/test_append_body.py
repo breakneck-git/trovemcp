@@ -792,6 +792,40 @@ def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its
     assert fake.deletes() == made  # the second of the stopped revert's, refused
 
 
+def stopped_revert(daemon: Daemon, write_id: int) -> int:  # noqa: F811
+    """The row of a revert of write `write_id` whose daemon was stopped before
+    its first request to Notion, as it stands: pending, journaled by an earlier
+    process."""
+    target = next(r for r in daemon.writes() if r["id"] == write_id)["target_id"]
+    with daemon.conn:
+        cursor = daemon.conn.execute(
+            "INSERT INTO writes(created_at, op, target_kind, target_id, state, reverts) "
+            "VALUES ('2026-01-01T00:00:00.000Z', 'revert', 'page', ?, 'pending', ?)",
+            (target, write_id))
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
+
+
+def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_back_no_revert(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """A revert whose daemon stopped before it sent anything left the body as
+    the reverts before it did: its row ends failed, and the next revert trashes
+    what is left of the append."""
+    write_id, made = _five(daemon, fake, monkeypatch)
+    first = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert first["ok"] is True, first
+    stopped = stopped_revert(daemon, write_id)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert fake.deletes() == made
+    assert _read(daemon)["markdown"] == "kept\n"
+    row = next(r for r in daemon.writes() if r["id"] == stopped)
+    assert (row["state"], row["reason"], row["version_after"]) == ("failed", "not_landed", None)
+
+
 def test_a_revert_of_an_append_that_cannot_trash_one_block_in_a_call_is_refused(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:

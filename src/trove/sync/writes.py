@@ -1476,8 +1476,8 @@ class WriteService:
             # Only the blocks the append made and no revert of it trashed yet, at
             # the version the last write to take some of them left.
             left, version = self._left_by_reverts(
-                write_id, made, row["version_after"],
-                "send what is left of the append to the trash by hand")
+                write_id, page_id, made, row["version_after"],
+                "send what is left of the append to the trash by hand", in_body=True)
             return body_write.unappend(self._conn, self._client, journal, page_id, left,
                                        version, dry_run=dry_run, arrived=arrived)
         if done == "delete_blocks":
@@ -1488,8 +1488,9 @@ class WriteService:
             # The blocks it trashed and no revert of it restored yet, at the
             # version the last write to restore some of them left.
             left, version = self._left_by_reverts(
-                write_id, progress.get("trashed_ids") or [], row["version_after"],
-                "bring back from the page history in Notion what is left of the delete")
+                write_id, page_id, progress.get("trashed_ids") or [], row["version_after"],
+                "bring back from the page history in Notion what is left of the delete",
+                in_body=False)
             return body_write.undelete(self._conn, self._client, journal, page_id, left,
                                        version, progress.get("reads"), dry_run=dry_run,
                                        arrived=arrived)
@@ -1540,8 +1541,8 @@ class WriteService:
             dry_run=dry_run,
         )
 
-    def _left_by_reverts(self, write_id: int, made: list[str], version: str,
-                         by_hand: str) -> tuple[list[str], str]:
+    def _left_by_reverts(self, write_id: int, page_id: str, made: list[str], version: str,
+                         by_hand: str, *, in_body: bool) -> tuple[list[str], str]:
         """What of write `write_id` (an append, its blocks to trash, or a
         delete_blocks, its blocks to restore) is still to carry back, and the
         version of the body to find it at: those the last revert of it that may
@@ -1553,16 +1554,24 @@ class WriteService:
         after not known, refused: the caller is told to `by_hand`.
 
         A revert left `pending` was under way when its daemon stopped (a write
-        holds the daemon alone: none of this process is under way now), and may
+        holds the daemon alone: none of this process is under way now). With the
+        body as the reverts before it left it, and each of their `left` in the
+        body (`in_body`: the blocks of an append) or none (those of a delete),
+        it moved nothing: it is closed `failed` and passed over. Else it may
         have moved the body: it is closed `unknown`, its body after not known,
-        with what the reverts before it left; so it is refused, now and after."""
+        with what the reverts before it left; so it is refused, now and after.
+        A read of the body Notion fails leaves it pending, looked at again."""
         for row in self._conn.execute(
             "SELECT id FROM writes WHERE op = 'revert' AND reverts = ? "
             "AND state = 'pending' ORDER BY id", (write_id,)
         ).fetchall():
-            left, _version, _by = self._last_revert(write_id, made, version, below=row["id"])
+            left, before, _by = self._last_revert(write_id, made, version, below=row["id"])
             stopped = _Journal(self._conn)
             stopped.id = row["id"]
+            if before not in (None, "unknown") and body_write.unmoved(
+                    self._conn, self._client, page_id, left, before, in_body=in_body):
+                stopped.close("failed", reason="not_landed", after_json=_dumps({"left": left}))
+                continue
             stopped.close("unknown", reason="outcome_unknown", version_after="unknown",
                           after_json=_dumps({"left": left}))
         left, after, by = self._last_revert(write_id, made, version)

@@ -635,6 +635,20 @@ def _reckoned(kept: list[dict[str, Any]] | None, writer: _Writer,
     return body.render(_pruned(kept, set(map(bare, writer.old[:writer.trashed])))).version
 
 
+def unmoved(conn: sqlite3.Connection, client: NotionClient, page_id: str, blocks: list[str],
+            version: str, *, in_body: bool) -> bool:
+    """Whether the body as read now is the one at `version` with each of
+    `blocks` in it (`in_body`) or none of them: as a revert that sent nothing
+    to Notion left it. A body Trove does not read whole is not known to be.
+    A read Notion fails is `Failed`, raised: nothing is known of it."""
+    try:
+        live = body_read.tree(conn, client, page_id)
+    except Refused:
+        return False
+    return body.render(live).version == version \
+        and all((_found(live, block_id, None) is not None) == in_body for block_id in blocks)
+
+
 def _version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> str:
     try:
         return body.render(body_read.tree(conn, client, page_id)).version

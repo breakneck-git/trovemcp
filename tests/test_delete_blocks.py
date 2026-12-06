@@ -11,7 +11,7 @@ import json
 
 import pytest
 from fake_notion import FakeNotion
-from test_append_body import priced
+from test_append_body import priced, stopped_revert
 from test_body import block
 from test_read_body import _put
 from test_write_daemon import (  # noqa: F401 - fixtures
@@ -321,6 +321,55 @@ def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
         assert refused["ok"] is False, refused
         assert len(_restores(fake)) == sent
         assert fake.deletes() == ids
+
+
+def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_back_no_revert(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Nothing of the delete came out of the trash under the stopped revert:
+    its row ends failed, and the next revert brings every block back."""
+    _inner, blocks = _body(fake)
+    before = _read(daemon)["markdown"]
+    gone = [blocks[1]["id"], blocks[3]["id"]]
+    done = _delete(daemon, gone)
+    assert done["ok"] is True, done
+    stopped = stopped_revert(daemon, done["write_id"])
+
+    undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert undone["ok"] is True and undone["restored"] == 2, undone
+    assert _restores(fake) == gone
+    assert _read(daemon)["markdown"] == before
+    row = next(r for r in daemon.writes() if r["id"] == stopped)
+    assert (row["state"], row["reason"], row["version_after"]) == ("failed", "not_landed", None)
+
+
+def test_a_revert_an_earlier_daemon_left_pending_after_a_restore_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A block of the delete is in the body again under the stopped revert:
+    the body may have moved, and the revert is refused as before."""
+    _inner, blocks = _body(fake)
+    gone = [blocks[0]["id"], blocks[2]["id"], blocks[4]["id"]]
+    done = _delete(daemon, gone)
+    assert done["ok"] is True, done
+    # The stopped revert brought the first block back before its daemon stopped.
+    fake.fail(rf"^/v1/blocks/{gone[1]}$", 400, 1, method="PATCH", code="validation_error")
+    failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert failed["ok"] is False, failed
+    with daemon.conn:  # as the row stands while the call is under way
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'pending', reason = NULL, after_json = NULL, "
+            "version_after = NULL, finished_at = NULL WHERE id = ?", (failed["write_id"],))
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert f"by write {failed['write_id']}" in answer["error"], answer
+    # The first restored, the second's refused by Notion; none sent since.
+    assert _restores(fake) == gone[:2]
+    row = next(r for r in daemon.writes() if r["id"] == failed["write_id"])
+    assert (row["state"], row["version_after"]) == ("unknown", "unknown")
 
 
 def test_the_revert_of_a_restore_is_refused(
