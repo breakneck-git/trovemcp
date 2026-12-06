@@ -786,7 +786,8 @@ class _Writer:
     def _trash(self, block_id: str) -> None:
         """DELETE a block: to the trash with its children (`_twice`)."""
         lost = self._twice(partial(self._client.delete_block, block_id),
-                           lambda lost: self._in_trash(block_id, lost))
+                           lambda lost: self._in_trash(
+                               block_id, lost, f"the trash of block {block_id}"))
         if lost is not None:
             raise Failed("notion_error", f"{lost}, twice; block {block_id} is not in the trash")
 
@@ -841,18 +842,20 @@ class _Writer:
         """PATCH a block out of the trash, the same PATCH sent again
         (`_twice`); Unknown when both answers were lost."""
         lost = self._twice(partial(self._client.update_block, block_id, {"in_trash": False}),
-                           lambda lost: not self._in_trash(block_id, lost))
+                           lambda lost: not self._in_trash(
+                               block_id, lost, f"taking block {block_id} out of the trash"))
         if lost is not None:
             raise Unknown(f"the answer to taking block {block_id} out of the trash was lost "
                           f"({lost}), twice, and the block is still in the trash")
 
-    def _in_trash(self, block_id: str, lost: str) -> bool:
+    def _in_trash(self, block_id: str, lost: str, sent: str) -> bool:
+        """Whether the block is in the trash, read after the answer to `sent`,
+        the request that moved it, was lost."""
         try:
             return bool(read(self._client.get_block, block_id).get("in_trash"))
         except Failed as exc:
-            raise Unknown(f"the answer to the trash of block {block_id} was lost "
-                          f"({lost}) and the block could not be read ({exc.message})") \
-                from None
+            raise Unknown(f"the answer to {sent} was lost ({lost}) and the block could "
+                          f"not be read ({exc.message})") from None
 
     def append(self, parent_id: str, blocks: list[dict[str, Any]], anchor: dict | None,
                *, top: bool = True) -> None:

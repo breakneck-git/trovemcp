@@ -171,6 +171,23 @@ def test_a_restore_whose_answer_is_lost_twice_is_unknown(
     assert _row(daemon, "revert")["state"] == "unknown"
 
 
+def test_a_lost_restore_of_a_block_that_cannot_be_read_says_it_was_a_restore(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _inner, blocks = _body(fake)
+    done = _delete(daemon, [blocks[4]["id"]])
+    fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 502, 1, method="PATCH")
+    fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 400, 1, method="GET",
+              code="validation_error")
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert (f"the answer to taking block {blocks[4]['id']} out of the trash was lost"
+            in answer["error"]), answer
+    assert "the trash of block" not in answer["error"], answer
+
+
 def test_a_delete_reverted_whole_says_to_delete_the_blocks_again_not_to_revert(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
