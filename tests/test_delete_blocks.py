@@ -452,6 +452,23 @@ def test_a_delete_of_the_last_blocks_comes_back_in_the_order_they_stood(
     assert _read(daemon)["markdown"] == "A\n\nB\n\nC\n\nD\n"
 
 
+def test_a_block_added_to_the_parent_after_the_delete_holds_back_every_restore(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Brought to the end of the parent, the blocks would stand after the new
+    one: the revert meets a body changed since the delete and sends nothing."""
+    _inner, blocks = _body(fake)
+    done = _delete(daemon, [blocks[3]["id"], blocks[4]["id"]])
+    assert done["ok"] is True and done["revertible"] is True, done
+    _put(fake, P1, [*blocks[:3], block("paragraph", "someone else's")])
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "version_conflict", answer
+    assert _restores(fake) == []
+    assert _read(daemon)["markdown"] == "p0\n\n- item\n\n  - inner\n\np2\n\nsomeone else's\n"
+
+
 def test_blocks_at_the_end_of_each_of_two_parents_come_back(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
