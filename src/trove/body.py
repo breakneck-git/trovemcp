@@ -22,11 +22,13 @@ children attached under its own key `children`, and answers three things:
   one line, an emphasis delimiter that does not flank where it stands
   (`a**(b)**`). `replace_body` refuses such a body: its markdown cannot put it
   back;
-- `version` — `body_version`: sha256 of the normalized tree. It holds the type,
-  the text by runs of the same marks and link, colour and underline too,
-  a to-do's tick, code's language and its text whole, every space kept, the
-  nesting; a block rendered only to be read, or a placeholder, by its id and
-  its children.
+- `version` — `body_version`: sha256 of the normalized tree. It moves with any
+  edit of the content of any block. It holds the type, the text by runs of the
+  same marks and link, colour and underline too, a mention or an equation by
+  what it names as Notion gives it, a to-do's tick, code's language and its
+  text whole, every space kept, the nesting; a block rendered only to be read,
+  or a placeholder, by its id, its content as Notion gives it, less the signed
+  link of a file Notion hosts and when that link expires, and its children.
   It holds no time and no other id.
 
 The normalized text is the text markdown can carry: split into lines, spaces
@@ -45,13 +47,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from trove.flatten import file_url, hosted
+from trove.flatten import file_url, hosted, strip_file
 from trove.write_values import Refused, Span, rich_text
 
 # The version of `render` the sync's stored bodies were made by: raised when
-# a change to it changes the markdown of a tree already rendered, so the stored
-# ones are read and rendered again.
-RENDER_REV = 2
+# a change to it changes the markdown or the version of a tree already
+# rendered, so the stored ones are read and rendered again.
+RENDER_REV = 3
 
 HEADINGS = {f"heading_{n}": n for n in (1, 2, 3, 4)}
 LIST_ITEMS = ("bulleted_list_item", "numbered_list_item", "to_do")
@@ -102,16 +104,21 @@ class _Run:
     color: str = "default"
     href: str | None = None
     kind: str = "text"
+    # A mention's or an equation's own object as Notion gives it, as JSON:
+    # what it names, which its text may not tell.
+    raw: str | None = None
 
     def key(self) -> tuple[Any, ...]:
         return (self.bold, self.italic, self.strikethrough, self.underline, self.code,
-                self.color, self.href, self.kind)
+                self.color, self.href, self.kind, self.raw)
 
     def plain_marks(self) -> bool:
         return not self.underline and self.color == "default" and self.kind == "text"
 
     def dump(self) -> list[Any]:
-        return [self.text, *self.key()]
+        # A run of text holds no `raw`: its dump is as it was before `raw`.
+        dumped = [self.text, *self.key()]
+        return dumped if self.raw is not None else dumped[:-1]
 
 
 def render(blocks: Sequence[Mapping[str, Any]], *, with_ids: bool = False) -> Body:
@@ -121,9 +128,7 @@ def render(blocks: Sequence[Mapping[str, Any]], *, with_ids: bool = False) -> Bo
     out = _Out(with_ids)
     lines = out.blocks(blocks)
     tree = [_normal(b) for b in blocks]
-    digest = hashlib.sha256(
-        json.dumps(tree, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
-    ).hexdigest()
+    digest = hashlib.sha256(_json(tree).encode()).hexdigest()
     return Body("".join(line + "\n" for line in lines), digest, out.lossless)
 
 
@@ -135,10 +140,12 @@ def _runs(rich: Sequence[Mapping[str, Any]]) -> list[_Run]:
     for item in rich:
         marks = item.get("annotations") or {}
         kind = item.get("type") or "text"
+        raw = None
         if kind == "text":
             content = (item.get("text") or {}).get("content", item.get("plain_text", ""))
         else:
             content = item.get("plain_text", "")
+            raw = _json(item.get(kind))
         runs.append(_Run(
             content, bold=bool(marks.get("bold")), italic=bool(marks.get("italic")),
             strikethrough=bool(marks.get("strikethrough")),
@@ -146,6 +153,7 @@ def _runs(rich: Sequence[Mapping[str, Any]]) -> list[_Run]:
             color=marks.get("color") or "default", kind=kind,
             # A block as Notion gives it has `href`; one to write, its text's link.
             href=item.get("href") or ((item.get("text") or {}).get("link") or {}).get("url"),
+            raw=raw,
         ))
     return runs
 
@@ -209,7 +217,8 @@ def _normal(block: Mapping[str, Any]) -> dict[str, Any]:
     payload = block.get(kind) or {}
     children = [_normal(c) for c in block.get("children") or []]
     if not carried(block):
-        return {"t": kind, "id": block.get("id"), "children": children}
+        return {"t": kind, "id": block.get("id"), "p": _lasting(payload),
+                "children": children}
     node: dict[str, Any] = {"t": kind, "color": payload.get("color") or "default",
                             "children": children}
     if kind == "code":
@@ -224,6 +233,23 @@ def _normal(block: Mapping[str, Any]) -> dict[str, Any]:
         node["language"] = payload.get("language") or PLAIN_CODE
         node["caption"] = [run.dump() for run in _runs(payload.get("caption") or [])]
     return node
+
+
+def _lasting(payload: Any) -> Any:
+    """The content of a block of a type as Notion gives it, less what changes
+    with no edit: the signed link of a file Notion hosts and when it expires,
+    of the block's own file and of its icon (`strip_file`)."""
+    if not isinstance(payload, Mapping):
+        return payload
+    out = dict(strip_file(payload))
+    if "icon" in out:
+        out["icon"] = strip_file(out["icon"])
+    return out
+
+
+def _json(value: Any) -> str:
+    """`value` as the version hashes it: one spelling for one value."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
 def carried(block: Mapping[str, Any]) -> bool:

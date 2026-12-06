@@ -316,14 +316,14 @@ def test_a_block_rendered_for_reading_inside_a_list_item_is_indented() -> None:
     assert body.lossless is False
 
 
-def test_the_version_is_the_same_as_when_these_blocks_were_placeholders() -> None:
-    # The version holds a block markdown cannot write back by its id and its
-    # children, not by what is rendered for reading.
+def test_a_block_markdown_does_not_carry_moves_the_version_by_what_it_holds() -> None:
+    # The version holds such a block by its id, its children and its content
+    # as Notion gives it, less a signed link: not only by what is read of it.
     image = other("image", {"type": "external", "external": {"url": "https://example.com/1"},
                             "caption": []})
     moved = {**image, "image": {"type": "external", "external": {"url": "https://example.com/2"},
                                 "caption": []}}
-    assert render([image]).version == render([moved]).version
+    assert render([image]).version != render([moved]).version
 
 
 def test_colour_underline_and_mentions_show_their_text_but_are_not_lossless() -> None:

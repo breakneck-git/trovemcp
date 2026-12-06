@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from fake_notion import FakeNotion
-from test_body import block, other, text
+from test_body import _SIGNED, block, hosted, other, text
 from test_read_body import _put
 from test_write_daemon import (  # noqa: F401 - fixtures
     P1,
@@ -432,3 +432,143 @@ def test_a_refused_update_is_failed_and_not_sent_again(
     assert answer["code"] == "notion_error" and "HTTP 400" in answer["error"], answer
     assert len(fake.block_updates()) == 1
     assert _rows(daemon, "update_block")[0]["state"] == "failed"
+
+
+# -- (i) the version holds what any block holds -----------------------------------
+
+
+def _edited(fake: FakeNotion, parent: str, blocks: list[dict], at: int,  # noqa: F811
+            **payload: Any) -> None:
+    """The blocks under `parent` again, block `at` with the fields of its own
+    content `payload` changed, as an edit in Notion leaves them."""
+    target = blocks[at]
+    kind = target["type"]
+    blocks[at] = {**target, kind: {**target[kind], **payload}}
+    _put(fake, parent, blocks)
+
+
+def test_two_updates_of_a_table_row_at_one_version_are_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The second update read at the version before the first is refused, and
+    the revert of the first does not write over the second."""
+    table = _table(["h1", "h2"], ["x", "y"])
+    _put(fake, P1, [table])
+    row = table["children"][1]
+    before = _read(daemon)["body_version"]
+
+    first = _update(daemon, row["id"], "| a | b |", expected_body_version=before)
+    assert first["ok"] is True, first
+    assert first["body_version"] != before
+    second = _update(daemon, row["id"], "| c | d |", expected_body_version=before)
+
+    assert second["code"] == "version_conflict", second
+    third = _update(daemon, row["id"], "| c | d |", expected_body_version=first["body_version"])
+    assert third["ok"] is True, third
+    reverted = daemon.call(op="revert", profile="editor", write_id=first["write_id"])
+    assert reverted["code"] == "version_conflict", reverted
+    assert _read(daemon)["markdown"].endswith("| c | d |\n")
+    assert len(fake.block_updates()) == 2
+
+
+def test_two_updates_of_a_paragraph_with_children_at_one_version_are_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    para = block("paragraph", "old", children=[block("paragraph", "under")])
+    _put(fake, P1, [para])
+    before = _read(daemon)["body_version"]
+
+    first = _update(daemon, para["id"], "new", expected_body_version=before)
+    assert first["ok"] is True, first
+    second = _update(daemon, para["id"], "newer", expected_body_version=before)
+
+    assert second["code"] == "version_conflict", second
+    reverted_first_then_second = _update(daemon, para["id"], "newer",
+                                         expected_body_version=first["body_version"])
+    assert reverted_first_then_second["ok"] is True, reverted_first_then_second
+    reverted = daemon.call(op="revert", profile="editor", write_id=first["write_id"])
+    assert reverted["code"] == "version_conflict", reverted
+
+
+@pytest.mark.parametrize("make", [
+    lambda: other("toggle", {"rich_text": [text("t")], "color": "default"}),
+    lambda: other("callout", {"rich_text": [text("t")], "color": "default",
+                              "icon": {"type": "emoji", "emoji": "💡"}}),
+    lambda: block("paragraph", "t"),
+    lambda: block("heading_2", "t", is_toggleable=True),
+], ids=["toggle", "callout", "paragraph", "toggle heading"])
+def test_an_edit_of_the_text_of_a_block_with_children_moves_the_version(
+    daemon: Daemon, fake: FakeNotion, make: Any  # noqa: F811
+) -> None:
+    parent = make()
+    parent["has_children"] = True
+    blocks = [parent]
+    _put(fake, P1, blocks)
+    _put(fake, parent["id"], [block("paragraph", "under")])
+    before = _read(daemon)["body_version"]
+
+    _edited(fake, P1, blocks, 0, rich_text=[text("t2")])
+
+    assert _read(daemon)["body_version"] != before
+
+
+def test_an_edit_of_the_icon_or_colour_of_a_callout_moves_the_version(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    blocks = [other("callout", {"rich_text": [text("t")], "color": "default",
+                                "icon": {"type": "emoji", "emoji": "💡"}})]
+    _put(fake, P1, blocks)
+    versions = {_read(daemon)["body_version"]}
+
+    _edited(fake, P1, blocks, 0, icon={"type": "emoji", "emoji": "🔥"})
+    versions.add(_read(daemon)["body_version"])
+    _edited(fake, P1, blocks, 0, color="red_background")
+    versions.add(_read(daemon)["body_version"])
+
+    assert len(versions) == 3
+
+
+def test_a_file_signed_anew_is_the_same_version_and_its_caption_is_not(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    blocks = [hosted("image", "aaa"), other("image", {
+        "type": "external", "external": {"url": "https://example.com/1.png"}, "caption": []})]
+    _put(fake, P1, blocks)
+    before = _read(daemon)["body_version"]
+
+    _edited(fake, P1, blocks, 0, file={"url": _SIGNED.format("bbb"),
+                                       "expiry_time": "2026-01-01T02:00:00.000Z"})
+    assert _read(daemon)["body_version"] == before
+    _edited(fake, P1, blocks, 0, caption=[text("A chart")])
+    captioned = _read(daemon)["body_version"]
+    assert captioned != before
+    _edited(fake, P1, blocks, 1, external={"url": "https://example.com/2.png"})
+    assert _read(daemon)["body_version"] != captioned
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ({"type": "mention", "mention": {"type": "user", "user": {"id": "u1"}}},
+     {"type": "mention", "mention": {"type": "user", "user": {"id": "u2"}}}),
+    ({"type": "equation", "equation": {"expression": "x^2"}},
+     {"type": "equation", "equation": {"expression": "y^2"}}),
+], ids=["mention", "equation"])
+def test_another_target_of_a_mention_or_equation_of_the_same_text_moves_the_version(
+    daemon: Daemon, fake: FakeNotion, old: dict, new: dict  # noqa: F811
+) -> None:
+    """A run read as the same text: the mention or equation behind it moves
+    the version all the same."""
+    marks = {"bold": False, "italic": False, "strikethrough": False, "underline": False,
+             "code": False, "color": "default"}
+
+    def run(payload: dict) -> dict:
+        return {**payload, "plain_text": "@Same", "href": None, "annotations": marks}
+
+    blocks = [block("paragraph", "hi ", run(old))]
+    _put(fake, P1, blocks)
+    before = _read(daemon)
+
+    _edited(fake, P1, blocks, 0, rich_text=[text("hi "), run(new)])
+
+    after = _read(daemon)
+    assert after["markdown"] == before["markdown"]
+    assert after["body_version"] != before["body_version"]
