@@ -728,6 +728,35 @@ def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_tras
     assert _read(daemon)["markdown"] == "p0\n\np9\n"
 
 
+def test_a_delete_that_ends_right_at_the_seconds_of_one_call_is_sent(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Each request takes just its price: the last DELETE ends right at the
+    seconds of one call, not past them, and is sent."""
+    clock = priced(monkeypatch, 10)  # a read 1 s, a DELETE 1 s
+    blocks = [block("paragraph", f"p{n}") for n in range(9)]
+    _put(fake, P1, blocks)
+    gone = [b["id"] for b in blocks[1:]]  # two reads and eight DELETEs: 10 s
+    version = _read(daemon)["body_version"]
+    ended: list[float] = []
+
+    def get_takes() -> None:
+        clock.now += 1
+
+    def delete_takes() -> None:
+        clock.now += 1
+        ended.append(clock.now)
+
+    fake.slow("GET", get_takes)
+    fake.slow("DELETE", delete_takes)
+
+    answer = _delete(daemon, gone, expected_body_version=version)
+
+    assert ended == [3, 4, 5, 6, 7, 8, 9, 10], ended
+    assert answer["ok"] is True and answer["trashed"] == 8 and answer["left"] == [], answer
+    assert fake.deletes() == gone
+
+
 def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_restores_the_rest(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:

@@ -575,6 +575,44 @@ def test_a_revert_of_an_append_past_one_call_trashes_what_fits_and_the_next_the_
     assert _read(daemon)["markdown"] == "kept\n"
 
 
+def test_trashes_of_a_revert_of_an_append_slower_than_their_price_stop_by_the_clock(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Each DELETE takes twice its price: the revert sends none that would end
+    past the seconds of one call, names those it left, and a revert again
+    trashes them."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
+    made = fake.block_ids(P1)[1:]
+    clock = priced(monkeypatch, 10)  # the read (2) and five DELETEs: 7 s
+    ended: list[float] = []
+
+    def get_takes() -> None:
+        clock.now += 1
+
+    def delete_takes() -> None:
+        clock.now += 2
+        ended.append(clock.now)
+
+    fake.slow("GET", get_takes)
+    fake.slow("DELETE", delete_takes)
+
+    first = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    # Read by 2 s, DELETEs end at 4 ... 10: a fifth would end past 10.
+    assert ended == [4, 6, 8, 10], ended
+    assert first["ok"] is True, first
+    assert (first["trashed"], first["left"]) == (4, made[4:])
+    assert fake.deletes() == made[:4]
+
+    second = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert second["ok"] is True, second
+    assert (second["trashed"], second["left"]) == (1, [])
+    assert fake.deletes() == made
+    assert _read(daemon)["markdown"] == "kept\n"
+
+
 def test_an_append_is_reverted_only_once_nothing_of_it_is_left(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
