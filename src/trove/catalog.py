@@ -113,7 +113,8 @@ WRITES_MAX = 100
 # A queue row of these says the page was edited or written since its body was
 # read (spec 4 §4.6); `first`, `sweep` and `render` only check a body that may
 # well be current. A body made by another version of `body.render` is not
-# current either (`_kept_current`): its version is not the one a write meets.
+# current either (`KeptBody.current`, set in `Answer.kept_body`): its version is
+# not the one a write meets.
 _BEHIND = ("edited", "same_minute", "refresh")
 _KEPT = (
     "SELECT p.data_source_id, p.gone_at, b.page_id IS NOT NULL, p.last_edited_time, "
