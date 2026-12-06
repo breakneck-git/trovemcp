@@ -1491,6 +1491,27 @@ class WriteService:
                 write_id, page_id, progress.get("trashed_ids") or [], row["version_after"],
                 "bring back from the page history in Notion what is left of the delete",
                 in_body=False)
+            # Notion brings a block out of the trash to the end of its parent:
+            # only blocks that stood there come back where they were.
+            siblings = progress.get("siblings")
+            if siblings is None:
+                raise Refused(
+                    "invalid_value",
+                    f"write {write_id} was journaled before where its blocks stood was "
+                    "kept: Notion brings a block out of the trash to the end of its "
+                    "parent, and whether that is where they stood is not known; they stay "
+                    "in the trash: bring back from the page history in Notion what is "
+                    "left of the delete")
+            trashed = progress.get("trashed_ids") or []
+            if not body_write.revertible(trashed, siblings):
+                raise Refused(
+                    "invalid_value",
+                    f"write {write_id} trashed blocks that did not stand at the end of "
+                    f"their parent ({', '.join(trashed)}): Notion brings a block out of "
+                    "the trash to the end of its parent, not where it stood; they stay in "
+                    "the trash: bring back from the page history in Notion what is left "
+                    "of the delete")
+            left = body_write.as_they_stood(left, siblings)
             return body_write.undelete(self._conn, self._client, journal, page_id, left,
                                        version, progress.get("reads"), dry_run=dry_run,
                                        arrived=arrived)

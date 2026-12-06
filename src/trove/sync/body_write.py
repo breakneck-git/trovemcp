@@ -196,6 +196,13 @@ def _delete_open(
                               "name only the outer one")
     writer.old = [t["id"] for t in targets]
     gone = set(map(bare, writer.old))
+    # The children of the parent of each block as they stand: Notion brings a
+    # block out of the trash to the end of its parent, so a revert holds only
+    # for blocks that stood there.
+    writer.siblings = {page_id if parent is None else parent["id"]:
+                       [c["id"] for c in (live if parent is None else parent["children"])]
+                       for parent in parents}
+    back = revertible(writer.old, writer.siblings)
     # The reads of the children its revert brings back with each block.
     writer.reads = {t["id"]: body_read.reads(t.get("children") or [])[0] - 1
                     for t in targets if body_read.holds_body(t)}
@@ -208,7 +215,8 @@ def _delete_open(
                      "delete_blocks", waited)
     if dry_run:
         write_id = journal.end("dry_run")
-        return {"ok": True, "dry_run": True, "write_id": write_id, "trash": len(writer.old)}
+        return {"ok": True, "dry_run": True, "write_id": write_id, "trash": len(writer.old),
+                "revertible": back}
     try:
         writer.trash_old()
     except (Failed, Unknown) as exc:
@@ -220,7 +228,32 @@ def _delete_open(
     version = _finished(conn, client, journal, page_id, writer.progress(),
                         _reckoned(kept, writer))
     return {"ok": True, "write_id": journal.id, "trashed": writer.trashed,
-            "body_version": None if version == "unknown" else version}
+            "body_version": None if version == "unknown" else version, "revertible": back}
+
+
+def revertible(trashed: list[str], siblings: dict[str, list[str]]) -> bool:
+    """Whether a revert brings the blocks `trashed` back where they stood:
+    in each parent of `siblings` (its children before the delete), every
+    block from the first of them trashed on is trashed. Notion brings a block
+    out of the trash to the end of its parent, not where it stood."""
+    gone = set(map(bare, trashed))
+    placed = set()
+    for children in siblings.values():
+        ids = [bare(c) for c in children]
+        first = next((n for n, c in enumerate(ids) if c in gone), None)
+        if first is None:
+            continue
+        if not all(c in gone for c in ids[first:]):
+            return False
+        placed.update(ids[first:])
+    return placed == gone
+
+
+def as_they_stood(block_ids: list[str], siblings: dict[str, list[str]]) -> list[str]:
+    """`block_ids` in the order they stood in their parents: brought out of the
+    trash in that order, each to the end of its parent, they stand as before."""
+    at = {bare(c): n for children in siblings.values() for n, c in enumerate(children)}
+    return sorted(block_ids, key=lambda block_id: at.get(bare(block_id), 0))
 
 
 def undelete(
@@ -675,8 +708,11 @@ class _Writer:
         # delete_blocks ("delete") and its revert ("restore"): `old` are the
         # blocks to trash or to take out of the trash, `trashed` how many are.
         self.mode: str | None = None
-        # delete_blocks: the requests reading the children of each block takes.
+        # delete_blocks: the requests reading the children of each block takes,
+        # and the children of the parent of each, by parent (the page's id at
+        # the top level), as they stood.
         self.reads: dict[str, int] = {}
+        self.siblings: dict[str, list[str]] = {}
 
     def progress(self) -> dict[str, Any]:
         """`after_json`: blocks written of the markdown's, and for a replace
@@ -685,7 +721,8 @@ class _Writer:
         if self.mode is not None:
             done = "trashed_ids" if self.mode == "delete" else "restored_ids"
             return {done: self.old[:self.trashed], "left": self.old[self.trashed:],
-                    **({"reads": self.reads} if self.reads else {})}
+                    **({"reads": self.reads} if self.reads else {}),
+                    **({"siblings": self.siblings} if self.siblings else {})}
         out: dict[str, Any] = {"written": self.written, "of": self.of}
         if self.made is not None:
             out["made"] = self.made

@@ -136,7 +136,7 @@ class FakeNotion:
         self._blocks: dict[str, dict] = {}
         self._trashed_blocks: dict[str, dict] = {}
         # Where each trashed block stood: its parent and the blocks before it there.
-        self._trashed_from: dict[str, tuple[str, list[str]]] = {}
+        self._trashed_from: dict[str, str] = {}
         # Comments, oldest first: each one's `parent` a page or a block.
         self._comments: list[dict] = []
         self._children: dict[str, list[dict]] = {}
@@ -1005,22 +1005,21 @@ class FakeNotion:
 
     def _trash_block(self, block_id: str) -> dict:
         """Delete a block: out of its parent's children, `in_trash`, its own
-        children kept with it, and where it stood kept for a restore."""
+        children kept with it, and its parent kept for a restore."""
         for parent_id, blocks in self._children.items():
             for n, block in enumerate(blocks):
                 if block["id"] == block_id:
                     del blocks[n]
                     self._trashed_blocks[block_id] = {**block, "in_trash": True}
-                    self._trashed_from[block_id] = (parent_id,
-                                                    [b["id"] for b in blocks[:n]])
+                    self._trashed_from[block_id] = parent_id
                     return self._trashed_blocks[block_id]
         raise _Rejected(404, "object_not_found", "no such block")
 
     def _update_block(self, block_id: str, body: Any) -> dict:
         """Update a block (PATCH /v1/blocks/{id}): `{"in_trash": false}` takes it
-        out of the trash back where it stood, its children with it (ASSUMPTION:
-        Notion's reference says it restores the block; the place it comes back
-        to is not said there); `{<its type>: {...}}` replaces the fields given of
+        out of the trash to the end of its parent's children, not where it stood,
+        its children with it (as Notion did live: A B C D, B and C trashed, then
+        restored B first, reads A D B C); `{<its type>: {...}}` replaces the fields given of
         its own content, its children left alone. Another type than the block's
         is refused (ASSUMPTION: the reference updates a block's content by its
         own type and names no change of type); the cells of a row are as many
@@ -1036,12 +1035,7 @@ class FakeNotion:
                     raise _Rejected(404, "object_not_found", "no such block")
                 return block
             block = {**self._trashed_blocks.pop(block_id), "in_trash": False}
-            parent_id, before = self._trashed_from.pop(block_id)
-            siblings = self._children.setdefault(parent_id, [])
-            ids = [b["id"] for b in siblings]
-            # After the last of the blocks that stood before it still there.
-            at = max((ids.index(b) + 1 for b in before if b in ids), default=0)
-            siblings.insert(at, block)
+            self._children.setdefault(self._trashed_from.pop(block_id), []).append(block)
             return block
         block = self._block_in_body(block_id)
         if block is None or block_id in self._trashed_blocks:

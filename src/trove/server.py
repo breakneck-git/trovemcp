@@ -1427,10 +1427,14 @@ def build_server(tools: Tools) -> MCPServer:
             "body_too_large before anything is sent. If a request fails in the "
             "middle, the refusal and the journal name the blocks trashed and those "
             "left, and a call again with the same expected_body_version is a "
-            "version_conflict. The answer carries 'trashed' and the new "
-            "'body_version'. 'dry_run' checks everything and sends nothing. revert "
-            "takes the blocks out of the trash, back where they were, if the body "
-            "has not changed since. A refusal starts with its code."
+            "version_conflict. The answer carries 'trashed', the new 'body_version' "
+            "and 'revertible'. 'dry_run' checks everything, sends nothing and says "
+            "'revertible' too. revert takes the blocks out of the trash, if the body "
+            "has not changed since; Notion puts each at the end of its parent, so "
+            "revert is refused (the blocks stay in the trash, the page history in "
+            "Notion brings them back) unless each stood at the end of its parent, "
+            "after it only blocks trashed by the same call: 'revertible' says which. "
+            "A refusal starts with its code."
         ),
         annotations=WRITES,
     )
