@@ -16,11 +16,11 @@ import json
 import re
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime, timezone
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Self
 from urllib.parse import parse_qs, unquote, urlsplit
+from zoneinfo import ZoneInfo
 
 MAX_PAGE_SIZE = 100
 # A property item list comes in pages of 100 when no page_size is asked for
@@ -39,7 +39,7 @@ class _Rejected(Exception):
 def _when(text: str) -> datetime:
     """A date or date-time as an aware datetime; a bare date is midnight UTC."""
     moment = datetime.fromisoformat(text)
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 def _compare(op: str, have: str | None, want: Any) -> bool:
@@ -177,7 +177,7 @@ class FakeNotion:
 
     # -- life cycle ---------------------------------------------------------
 
-    def __enter__(self) -> FakeNotion:
+    def __enter__(self) -> Self:
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
