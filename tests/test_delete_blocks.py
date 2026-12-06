@@ -363,6 +363,29 @@ def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_
     assert (row["state"], row["reason"], row["version_after"]) == ("failed", "not_landed", None)
 
 
+def test_a_dry_run_revert_closes_a_revert_an_earlier_daemon_left_pending_and_sends_nothing(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The stopped revert is closed as a real call would close it: what the
+    journal says of a process gone holds for a dry run too; nothing is sent."""
+    _inner, blocks = _body(fake)
+    gone = [blocks[3]["id"], blocks[4]["id"]]
+    done = _delete(daemon, gone)
+    assert done["ok"] is True, done
+    stopped = stopped_revert(daemon, done["write_id"])
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"],
+                         dry_run=True)
+
+    assert answer == {"ok": True, "dry_run": True, "write_id": answer["write_id"],
+                      "restore": 2}, answer
+    assert _restores(fake) == []
+    row = next(r for r in daemon.writes() if r["id"] == stopped)
+    assert (row["state"], row["reason"], row["version_after"]) == ("failed", "not_landed", None)
+    mine = next(r for r in daemon.writes() if r["id"] == answer["write_id"])
+    assert mine["state"] == "dry_run"
+
+
 def test_a_revert_an_earlier_daemon_left_pending_after_a_restore_is_refused(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
