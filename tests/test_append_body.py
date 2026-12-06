@@ -806,6 +806,13 @@ def stopped_revert(daemon: Daemon, write_id: int) -> int:  # noqa: F811
     return cursor.lastrowid
 
 
+def gets_after_the_last_delete(daemon: Daemon) -> list[str]:  # noqa: F811
+    """The paths read since the mark after the last DELETE sent."""
+    sent = daemon.since_mark()
+    last = max(n for n, (method, _path) in enumerate(sent) if method == "DELETE")
+    return [path for method, path in sent[last + 1:] if method == "GET"]
+
+
 def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_back_no_revert(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
@@ -892,9 +899,7 @@ def test_a_revert_of_an_append_reads_no_body_after_and_keeps_the_version_read_bo
 
     assert first["ok"] is True, first
     assert (first["trashed"], first["left"]) == (8, made[8:])
-    sent = daemon.since_mark()
-    last = max(n for n, (method, _path) in enumerate(sent) if method == "DELETE")
-    assert [p for m, p in sent[last + 1:] if m == "GET"] == []
+    assert gets_after_the_last_delete(daemon) == []
     row = _revert_rows(daemon, done["write_id"])[-1]
     assert first["body_version"] == row["version_after"] == _read(daemon)["body_version"]
 
@@ -915,9 +920,7 @@ def test_a_revert_failed_part_way_keeps_the_version_of_what_it_trashed(
     failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert failed["code"] == "notion_error", failed
-    sent = daemon.since_mark()
-    last = max(n for n, (method, _path) in enumerate(sent) if method == "DELETE")
-    assert [p for m, p in sent[last + 1:] if m == "GET"] == []
+    assert gets_after_the_last_delete(daemon) == []
     row = _revert_rows(daemon, done["write_id"])[-1]
     assert row["version_after"] == _read(daemon)["body_version"]
 

@@ -11,7 +11,7 @@ import json
 
 import pytest
 from fake_notion import FakeNotion
-from test_append_body import priced, stopped_revert
+from test_append_body import gets_after_the_last_delete, priced, stopped_revert
 from test_body import block
 from test_read_body import _put
 from test_write_daemon import (  # noqa: F401 - fixtures
@@ -406,12 +406,6 @@ def test_more_trashes_than_one_call_holds_is_refused_before_the_first(
     assert fits["ok"] is True, fits
 
 
-def _gets_after_the_last_delete(daemon: Daemon) -> list[str]:  # noqa: F811
-    sent = daemon.since_mark()
-    last = max(n for n, (method, _path) in enumerate(sent) if method == "DELETE")
-    return [path for method, path in sent[last + 1:] if method == "GET"]
-
-
 def test_a_delete_on_a_body_two_reads_of_which_pass_one_call_reads_none_after(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
@@ -428,7 +422,7 @@ def test_a_delete_on_a_body_two_reads_of_which_pass_one_call_reads_none_after(
     answer = _delete(daemon, [items[3]["id"]], expected_body_version=version)
 
     assert answer["ok"] is True, answer
-    assert _gets_after_the_last_delete(daemon) == []
+    assert gets_after_the_last_delete(daemon) == []
     assert answer["body_version"] == _row(daemon)["version_after"] \
         == _read(daemon)["body_version"]
 
@@ -445,7 +439,7 @@ def test_a_delete_below_the_top_level_keeps_the_version_read_body_gives(
     answer = _delete(daemon, [gone["id"]])
 
     assert answer["ok"] is True, answer
-    assert _gets_after_the_last_delete(daemon) == []
+    assert gets_after_the_last_delete(daemon) == []
     assert _row(daemon)["version_after"] == _read(daemon)["body_version"]
 
 
@@ -460,7 +454,7 @@ def test_a_delete_of_the_last_child_of_a_block_reads_the_body_after(
     answer = _delete(daemon, [inner["id"]])
 
     assert answer["ok"] is True, answer
-    assert _gets_after_the_last_delete(daemon) != []
+    assert gets_after_the_last_delete(daemon) != []
     assert _row(daemon)["version_after"] == _read(daemon)["body_version"]
 
 
