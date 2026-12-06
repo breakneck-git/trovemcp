@@ -368,8 +368,7 @@ class Tools:
                               else f"{exc.message}; {_KEEP_IT}") from None
             return _wrap(answer, [kept.collection], {
                 **_kept(kept), "body_stale": True,
-                "warning": f"the body may be behind Notion: it was read at {kept.synced_at}, "
-                           f"and reading it now failed ({exc})",
+                "warning": _stale(kept, f"reading it now failed ({exc})"),
             })
         return {**live, "source": "live"}
 
@@ -624,9 +623,15 @@ def _copy_only(answer: Answer, page_id: str) -> dict[str, Any]:
         return _wrap(answer, [kept.collection], _kept(kept))
     return _wrap(answer, [kept.collection], {
         **_kept(kept), "body_stale": True,
-        "warning": f"the body may be behind Notion: it was read at {kept.synced_at}, "
-                   f"and {_NO_WRITE}",
+        "warning": _stale(kept, _NO_WRITE),
     })
+
+
+def _stale(kept: KeptBody, why: str) -> str:
+    """The warning on a copy answered though not current: `why` no live read."""
+    return ("the body may be behind Notion, or made by another version of Trove (its "
+            f"body_version is not the one a write meets): it was read at {kept.synced_at}, "
+            f"and {why}")
 
 
 def _too_large(kept: KeptBody) -> str:

@@ -411,6 +411,23 @@ def test_without_write_a_copy_behind_its_page_is_answered_as_stale(setup: Setup)
     assert answer["body_synced_at"] == _kept_row(setup, LOAN)["synced_at"]
 
 
+def test_without_write_a_copy_made_by_another_version_of_render_is_answered_as_stale(
+    setup: Setup,
+) -> None:
+    """Its body_version is not the one a write meets, though Notion has not
+    changed: the warning says so, not only that it may be behind."""
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.conn.execute("UPDATE bodies SET render_rev = render_rev - 1 WHERE page_id = ?",
+                            (LOAN,))
+
+    answer = _payload(setup.read(LOAN, write=False))
+
+    assert (answer["source"], answer["markdown"]) == ("db", "Kept text\n")
+    assert answer["body_stale"] is True
+    assert "another version of Trove" in answer["warning"], answer["warning"]
+    assert "no [write]" in answer["warning"]
+
+
 def test_without_write_a_copy_in_a_collection_behind_is_answered_as_stale(
     setup: Setup,
 ) -> None:
