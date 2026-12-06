@@ -204,12 +204,14 @@ def _delete_open(
                               "name only the outer one")
     writer.old = [t["id"] for t in targets]
     gone = set(map(bare, writer.old))
-    # The children of the parent of each block as they stand: Notion brings a
-    # block out of the trash to the end of its parent, so a revert holds only
-    # for blocks that stood there.
-    writer.siblings = {page_id if parent is None else parent["id"]:
-                       [c["id"] for c in (live if parent is None else parent["children"])]
-                       for parent in parents}
+    # The children of the parent of each block as they stand, from the first
+    # of them to trash on: Notion brings a block out of the trash to the end of
+    # its parent, so a revert holds only for blocks that stood there.
+    writer.siblings = {}
+    for parent in parents:
+        ids = [c["id"] for c in (live if parent is None else parent["children"])]
+        first = next(n for n, c in enumerate(ids) if bare(c) in gone)
+        writer.siblings[page_id if parent is None else parent["id"]] = ids[first:]
     back = revertible(writer.old, writer.siblings)
     # The reads of the children its revert brings back with each block.
     writer.reads = {t["id"]: body_read.reads(t.get("children") or [])[0] - 1
@@ -724,8 +726,8 @@ class _Writer:
         # blocks to trash or to take out of the trash, `trashed` how many are.
         self.mode: str | None = None
         # delete_blocks: the requests reading the children of each block takes,
-        # and the children of the parent of each, by parent (the page's id at
-        # the top level), as they stood.
+        # and the children of the parent of each from the first to trash on, by
+        # parent (the page's id at the top level), as they stood.
         self.reads: dict[str, int] = {}
         self.siblings: dict[str, list[str]] = {}
         # The moment (`time.monotonic`) by which the call's last request ends:

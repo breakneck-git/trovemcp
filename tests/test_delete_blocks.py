@@ -78,9 +78,10 @@ def test_the_blocks_go_to_the_trash_and_the_revert_brings_them_back(
     assert fake.deletes() == gone
     row = _row(daemon)
     assert row["state"] == "done" and row["target_id"] == P1
-    # The children of the parent of each block, as they stood before.
+    # The children of the parent of each block from the first trashed on, as
+    # they stood before.
     assert json.loads(row["after_json"]) == {
-        "trashed_ids": gone, "left": [], "siblings": {P1: [b["id"] for b in blocks]}}
+        "trashed_ids": gone, "left": [], "siblings": {P1: gone}}
     assert json.loads(row["before_json"]) == before["markdown"]
 
     undone = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
@@ -264,7 +265,7 @@ def test_a_failure_in_the_middle_keeps_what_is_left_and_the_revert_restores_what
     row = _row(daemon)
     assert row["state"] == "failed"
     assert json.loads(row["after_json"]) == {
-        "trashed_ids": ids[:1], "left": ids[1:], "siblings": {P1: [b["id"] for b in blocks]}}
+        "trashed_ids": ids[:1], "left": ids[1:], "siblings": {P1: ids[::-1]}}
     assert row["version_after"] == _read(daemon)["body_version"]
     # The same call again meets the body it changed.
     again = _delete(daemon, ids, expected_body_version=version)
@@ -520,7 +521,7 @@ def test_blocks_at_the_end_of_each_of_two_parents_come_back(
     done = _delete(daemon, [gone["id"], blocks[2]["id"]])
     assert done["ok"] is True and done["revertible"] is True, done
     assert json.loads(_row(daemon)["after_json"])["siblings"] == {
-        blocks[0]["id"]: [kept["id"], gone["id"]], P1: [b["id"] for b in blocks]}
+        blocks[0]["id"]: [gone["id"]], P1: [blocks[2]["id"]]}
 
     undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
