@@ -135,7 +135,7 @@ class FakeNotion:
         # Blocks that are not pages, by id: only their parent is kept.
         self._blocks: dict[str, dict] = {}
         self._trashed_blocks: dict[str, dict] = {}
-        # Where each trashed block stood: its parent and the blocks before it there.
+        # Where each trashed block stood: its parent; restore puts it at the end of it.
         self._trashed_from: dict[str, str] = {}
         # Comments, oldest first: each one's `parent` a page or a block.
         self._comments: list[dict] = []
