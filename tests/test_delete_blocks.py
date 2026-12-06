@@ -73,7 +73,7 @@ def test_the_blocks_go_to_the_trash_and_the_revert_brings_them_back(
 
     after = _read(daemon)
     assert after["markdown"] == "p0\n\n- item\n\n  - inner\n\np2\n"
-    assert answer == {"ok": True, "write_id": answer["write_id"], "trashed": 2,
+    assert answer == {"ok": True, "write_id": answer["write_id"], "trashed": 2, "left": [],
                       "body_version": after["body_version"], "revertible": True}
     assert fake.deletes() == gone
     row = _row(daemon)
@@ -666,6 +666,89 @@ def test_the_revert_of_a_delete_journaled_without_its_reads_is_priced_as_before(
 
     assert undone["ok"] is True, undone
     assert _restores(fake) == [item["id"]]
+
+
+def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_trashes_the_rest(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Each DELETE takes longer than its price: the call sends none that would
+    end past the seconds of one call, names those it left, and a call again
+    with them and the body_version it gave trashes them."""
+    clock = priced(monkeypatch, 10)  # a read 1 s, a DELETE 1 s
+    blocks = [block("paragraph", f"p{n}") for n in range(10)]
+    _put(fake, P1, blocks)
+    gone = [b["id"] for b in blocks[1:9]]  # two reads and eight DELETEs: 10 s
+    version = _read(daemon)["body_version"]
+    ended: list[float] = []
+
+    def get_takes() -> None:
+        clock.now += 1
+
+    def delete_takes() -> None:
+        clock.now += 1.25
+        ended.append(clock.now)
+
+    fake.slow("GET", get_takes)
+    fake.slow("DELETE", delete_takes)
+
+    answer = _delete(daemon, gone, expected_body_version=version)
+
+    # Read by 2 s, DELETEs end at 3.25 ... 9.5: a seventh would end past 10.
+    assert ended == [3.25, 4.5, 5.75, 7.0, 8.25, 9.5], ended
+    assert answer["ok"] is True and answer["trashed"] == 6, answer
+    assert answer["left"] == gone[6:], answer
+    assert fake.deletes() == gone[:6]
+    after = _read(daemon)
+    assert after["markdown"] == "p0\n\np7\n\np8\n\np9\n"
+    assert answer["body_version"] == after["body_version"]
+    progress = json.loads(_row(daemon)["after_json"])
+    assert (progress["trashed_ids"], progress["left"]) == (gone[:6], gone[6:])
+
+    again = _delete(daemon, answer["left"], expected_body_version=answer["body_version"])
+
+    assert again["ok"] is True and again["trashed"] == 2 and again["left"] == [], again
+    assert fake.deletes() == gone
+    assert _read(daemon)["markdown"] == "p0\n\np9\n"
+
+
+def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_restores_the_rest(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Each PATCH out of the trash takes longer than its price: the revert sends
+    none that would end past the seconds of one call, names those it left, and
+    a revert again takes them out of the trash."""
+    clock = priced(monkeypatch, 10)  # a read 1 s, a PATCH 1 s
+    blocks = [block("paragraph", f"p{n}") for n in range(10)]
+    _put(fake, P1, blocks)
+    gone = [b["id"] for b in blocks[7:]]
+    done = _delete(daemon, gone)
+    assert done["ok"] is True and done["revertible"] is True, done
+    ended: list[float] = []
+
+    def get_takes() -> None:
+        clock.now += 1
+
+    def patch_takes() -> None:
+        clock.now += 3.75
+        ended.append(clock.now)
+
+    fake.slow("GET", get_takes)
+    fake.slow("PATCH", patch_takes)
+    start = clock.now
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    # Read by 2 s, PATCHes end at 5.75 and 9.5: a third would end past 10.
+    assert [t - start for t in ended] == [5.75, 9.5], ended
+    assert answer["ok"] is True and answer["restored"] == 2, answer
+    assert answer["left"] == gone[2:], answer
+    assert _restores(fake) == gone[:2]
+
+    again = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert again["ok"] is True and again["restored"] == 1 and again["left"] == [], again
+    assert _restores(fake) == gone
+    assert _read(daemon)["markdown"] == "".join(f"p{n}\n\n" for n in range(10))[:-1]
 
 
 # -- (j) the profile ----------------------------------------------------------------------

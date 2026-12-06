@@ -159,6 +159,8 @@ class FakeNotion:
         # Search marks its answers incomplete (query_result_limit_reached).
         self._search_cut = False
         self._held: list[tuple[re.Pattern[str], threading.Event]] = []
+        # What runs before each request of a method is answered (`slow`).
+        self._slow: dict[str, Callable[[], object]] = {}
         # (data source, property id) -> (data source, property id) of the other side.
         self._duals: dict[tuple[str, str], tuple[str, str]] = {}
         self._edits = 0
@@ -427,6 +429,11 @@ class FakeNotion:
             }
         )
 
+    def slow(self, method: str, passes: Callable[[], object]) -> None:
+        """Before answering each request of `method`, run `passes`: the time the
+        request takes, on a clock the test keeps."""
+        self._slow[method] = passes
+
     def hold(self, path_regex: str, release: threading.Event) -> None:
         """Keep the answer to every request whose path matches until `release` is set."""
         self._held.append((re.compile(path_regex), release))
@@ -470,6 +477,8 @@ class FakeNotion:
             if self._clock is not None:
                 self.request_times.append(self._clock())
             failure = self._next_failure(method, split.path)
+        if method in self._slow:
+            self._slow[method]()
         for pattern, release in self._held:
             if pattern.search(split.path):
                 release.wait(30)

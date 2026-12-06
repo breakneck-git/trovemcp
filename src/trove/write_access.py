@@ -70,9 +70,9 @@ GET_COST_S = 0.77
 # a PATCH appending up to 100 blocks, 1.9-2.5 s (one of 0.8 s and one of 4.0 s
 # outside that run);
 PATCH_COST_S = 2.5
-# a DELETE of a block to the trash, 0.54-0.62 s, and about 0.7 s over a long run
-# of them (a replace of 140 blocks took 103.6 s where 0.62 gave 92), with a margin.
-DELETE_COST_S = 0.75
+# a DELETE of a block to the trash, 0.54-0.62 s alone, about 0.83 s over a long
+# run of them (128 DELETEs in 105-110 s), with a margin.
+DELETE_COST_S = 0.85
 # What is left of the wait for all else in a call.
 ANSWER_MARGIN_S = 20.0
 # What the requests to Notion of one call of a client may take: as much as the

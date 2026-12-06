@@ -50,6 +50,13 @@ the body read before without the blocks it trashed, done or failed, which
 blocks those were known. With the outcome of a trash not known the body is
 read after. So is it after a `delete_blocks` that trashes the last children
 of a block: whether Notion then says the block has children is not known.
+A write that has a way to leave blocks for a call again (the revert of an
+append, `delete_blocks` and its revert) stops by the clock: no request is
+sent that would end, at its price, past `CALL_SECONDS_MAX` from the call's
+arrival; the blocks from it on are `left`. `replace_body` does not: stopped
+in the middle its body is half old, half new; its price before the first
+request keeps it in one call.
+
 `delete_blocks` keeps in `after_json` the requests reading the children of
 each block it trashes takes (`"reads"`, by id); its revert counts them in
 the read of the body after.
@@ -169,6 +176,7 @@ def delete_blocks(
     journal.open("pending")
     writer = _Writer(client, 0)
     writer.mode = "delete"
+    writer.until = arrived + write_access.CALL_SECONDS_MAX
     return _guarded(journal, writer, partial(
         _delete_open, conn, client, journal, page_id, block_ids, expected, writer,
         dry_run=bool(request.get("dry_run")), arrived=arrived))
@@ -228,7 +236,9 @@ def _delete_open(
     version = _finished(conn, client, journal, page_id, writer.progress(),
                         _reckoned(kept, writer))
     return {"ok": True, "write_id": journal.id, "trashed": writer.trashed,
-            "body_version": None if version == "unknown" else version, "revertible": back}
+            "left": writer.old[writer.trashed:],
+            "body_version": None if version == "unknown" else version,
+            "revertible": revertible(writer.old[:writer.trashed], writer.siblings)}
 
 
 def revertible(trashed: list[str], siblings: dict[str, list[str]]) -> bool:
@@ -269,6 +279,7 @@ def undelete(
     journal.open("pending")
     writer = _Writer(client, 0)
     writer.mode = "restore"
+    writer.until = arrived + write_access.CALL_SECONDS_MAX
     return _guarded(journal, writer, partial(
         _undelete_open, conn, client, journal, page_id, trashed, expected, reads or {},
         writer, dry_run=dry_run, arrived=arrived))
@@ -293,6 +304,8 @@ def _undelete_open(
         return {"ok": True, "dry_run": True, "write_id": write_id, "restore": len(writer.old)}
     try:
         for block_id in writer.old:
+            if not writer.in_time(write_access.PATCH_COST_S):
+                break
             writer.restore(block_id)
             writer.trashed += 1
     except (Failed, Unknown) as exc:
@@ -301,6 +314,7 @@ def _undelete_open(
                       f"{journal.reverts} again to take them out of the trash")
     version = _finished(conn, client, journal, page_id, writer.progress())
     return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
+            "left": writer.old[writer.trashed:],
             "body_version": None if version == "unknown" else version}
 
 
@@ -394,6 +408,7 @@ def unappend(
     journal.open("pending")
     writer = _Writer(client, 0)
     writer.rest = []
+    writer.until = arrived + write_access.CALL_SECONDS_MAX
     return _guarded(journal, writer, partial(
         _unappend_open, conn, client, journal, page_id, left, expected, writer,
         dry_run=dry_run, arrived=arrived))
@@ -713,6 +728,12 @@ class _Writer:
         # the top level), as they stood.
         self.reads: dict[str, int] = {}
         self.siblings: dict[str, list[str]] = {}
+        # The moment (`time.monotonic`) by which the call's last request ends:
+        # one that would end past it is not sent, the blocks from it on are
+        # left for a call again. None for replace_body: stopped in the middle,
+        # its body is half old, half new, and nothing takes it up; the price
+        # before its first request keeps it in one call.
+        self.until: float | None = None
 
     def progress(self) -> dict[str, Any]:
         """`after_json`: blocks written of the markdown's, and for a replace
@@ -751,8 +772,14 @@ class _Writer:
             out += f", {least}{self.trashed} of {len(self.old)} old ones trashed"
         return out
 
+    def in_time(self, cost: float) -> bool:
+        """Whether a request of price `cost` sent now ends by `until`."""
+        return self.until is None or time.monotonic() + cost <= self.until
+
     def trash_old(self) -> None:
         for block_id in self.old:
+            if not self.in_time(write_access.DELETE_COST_S):
+                break
             self._trash(block_id)
             self.trashed += 1
 
