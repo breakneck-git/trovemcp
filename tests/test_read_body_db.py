@@ -236,6 +236,20 @@ def test_a_page_queued_to_be_read_anew_is_read_live(setup: Setup, reason: str) -
     assert _payload(setup.read(LOAN))["source"] == "live"
 
 
+def test_a_body_made_by_another_version_of_render_is_read_live(setup: Setup) -> None:
+    """Its version is the hash an earlier render made: a write against it would
+    meet a version_conflict until the sync reads the body anew."""
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.conn.execute("UPDATE bodies SET render_rev = render_rev - 1 WHERE page_id = ?",
+                            (LOAN,))
+    setup.daemon_up()
+
+    answer = _payload(setup.read(LOAN))
+
+    assert (answer["source"], answer["markdown"]) == ("live", "live text\n")
+    assert setup.requests() == [{"op": "read_body", "page_id": LOAN}]
+
+
 @pytest.mark.parametrize("reason", ["first", "sweep", "render"])
 def test_a_page_queued_only_to_be_checked_is_answered_from_the_database(
     setup: Setup, reason: str

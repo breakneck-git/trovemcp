@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from trove import body_search, db
+from trove import body, body_search, db
 from trove.config import Collection
 from trove.domain import Calendar
 from trove.errors import (
@@ -112,11 +112,13 @@ WRITES_MAX = 100
 
 # A queue row of these says the page was edited or written since its body was
 # read (spec 4 §4.6); `first`, `sweep` and `render` only check a body that may
-# well be current.
+# well be current. A body made by another version of `body.render` is not
+# current either (`_kept_current`): its version is not the one a write meets.
 _BEHIND = ("edited", "same_minute", "refresh")
 _KEPT = (
     "SELECT p.data_source_id, p.gone_at, b.page_id IS NOT NULL, p.last_edited_time, "
     "b.markdown, b.body_version, b.lossless, b.page_edited_at, b.synced_at, b.too_large, "
+    "b.render_rev, "
     "EXISTS(SELECT 1 FROM body_queue q "
     f"WHERE q.page_id = p.id AND q.reason IN ({', '.join('?' * len(_BEHIND))})) "
     "FROM pages p LEFT JOIN bodies b ON b.page_id = p.id WHERE p.id = ?"
@@ -678,7 +680,7 @@ class Answer:
             raise NotKept("the page is not in Trove's database: it is in no collection "
                           "the sync reads, or out of its collection's window")
         (_, gone_at, read, edited_at, markdown, version, lossless, read_at, synced_at,
-         too_large, queued) = tuple(rows[0])
+         too_large, render_rev, queued) = tuple(rows[0])
         if gone_at is not None:
             raise NotKept(f"the page of {source.name} is gone: the sync found it "
                           f"trashed, archived or deleted in Notion at {gone_at}")
@@ -696,7 +698,7 @@ class Answer:
             lossless=None if lossless is None else bool(lossless),
             synced_at=synced_at,
             too_large=None if too_large is None else json.loads(too_large),
-            current=read_at == edited_at and not queued,
+            current=read_at == edited_at and not queued and render_rev == body.RENDER_REV,
         )
 
     def _state(self, name: str) -> dict[str, Any]:
