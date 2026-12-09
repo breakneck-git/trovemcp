@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from trove.errors import UnknownType
+from trove.settings import bare
 
 # Types a writer cannot set; they are left out of `page_version`.
 READ_ONLY_TYPES = frozenset(
@@ -152,7 +153,7 @@ def page_url(page_id: str) -> str:
     page (the Notion MCP's create-pages answer); a bare
     `/<hex>` is a 404.
     """
-    return "https://app.notion.com/p/" + page_id.replace("-", "")
+    return "https://app.notion.com/p/" + bare(page_id)
 
 
 def flatten_page(

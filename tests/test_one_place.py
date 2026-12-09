@@ -37,3 +37,7 @@ def test_the_keys_a_page_owns_are_one_set() -> None:
 
 def test_the_least_text_the_body_index_finds_is_one_constant() -> None:
     assert _spelled(r"^\s*\w*MIN_TEXT\s*=") == ["query.py"]
+
+
+def test_an_id_is_made_bare_in_one_place() -> None:
+    assert _spelled(r'replace\("-", ""\)') == ["settings.py"]
