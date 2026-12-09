@@ -478,6 +478,25 @@ def test_a_delete_in_the_middle_is_not_revertible_and_its_revert_leaves_the_bloc
     assert _read(daemon)["markdown"] == "A\n\nD\n"
 
 
+def test_a_delete_of_blocks_apart_under_one_parent_is_not_revertible(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """B and D of A B C D: D stood last, but C, kept, stood between them;
+    brought back to the end, B would stand after C."""
+    blocks = _abcd(fake)
+    gone = [blocks[1]["id"], blocks[3]["id"]]
+
+    done = _delete(daemon, gone)
+
+    assert done["ok"] is True and done["revertible"] is False, done
+    assert _read(daemon)["markdown"] == "A\n\nC\n"
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert answer["code"] == "invalid_value", answer
+    assert "end of their parent" in answer["error"], answer
+    assert _restores(fake) == []
+    assert _read(daemon)["markdown"] == "A\n\nC\n"
+
+
 @pytest.mark.parametrize("order", ["as they stood", "the last first"])
 def test_a_delete_of_the_last_blocks_comes_back_in_the_order_they_stood(
     daemon: Daemon, fake: FakeNotion, order: str  # noqa: F811
