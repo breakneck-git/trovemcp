@@ -6,6 +6,8 @@ Every id and name here is invented.
 from __future__ import annotations
 
 import json
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -283,6 +285,63 @@ def test_token_missing_names_variable_not_value(
         settings.token(host)
     assert "TEST_NOTION_TOKEN" in str(caught.value)
     assert "synthetic-other-value" not in str(caught.value)
+
+
+REL_HOST = """
+[hosts.example-host]
+role = "primary"
+db_path = "data/trove.db"
+export_dir = "out"
+incremental_interval_s = 30
+integration = "test-sync"
+
+[write]
+socket = "run/write.sock"
+profiles = "~/profiles.toml"
+"""
+
+
+@pytest.fixture
+def short_dir() -> Iterator[Path]:
+    """A folder with a short path: a unix socket path may be at most 103 bytes."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as name:
+        yield Path(name).resolve()
+
+
+def test_relative_paths_of_the_config_are_read_from_its_folder_not_the_cwd(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp_path = short_dir
+    home = tmp_path / "home"
+    folder = home / ".config" / "trove"
+    folder.mkdir(parents=True)
+    config = folder / "trove.toml"
+    config.write_text(REL_HOST, encoding="utf-8")
+    elsewhere = tmp_path / "someone-elses-clone"
+    elsewhere.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(elsewhere)
+
+    loaded = settings.load_settings(config, host="example-host")
+
+    assert loaded.host.db_path == folder / "data" / "trove.db"
+    assert loaded.host.export_dir == folder / "out"
+    assert loaded.write is not None
+    assert loaded.write.socket == folder / "run" / "write.sock"
+    assert loaded.write.profiles == home / "profiles.toml"
+
+
+def test_a_db_path_from_the_environment_is_taken_as_given_with_the_tilde_expanded(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp_path = short_dir
+    config = write(tmp_path, REL_HOST)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TROVE_DB", "~/mine.db")
+
+    assert settings.load_settings(config, host="example-host").host.db_path == (
+        tmp_path / "home" / "mine.db"
+    )
 
 
 def test_example_toml_hosts_parse() -> None:
@@ -707,7 +766,7 @@ def test_example_config_exports_its_collections_and_not_pages() -> None:
     """No export_dir in the example: no export until one is named; the collections
     it would write are the sources not marked export = false."""
     laptop = settings.load_settings(EXAMPLE_TOML, host="laptop")
-    assert laptop.host.db_path == Path("trove.db")
+    assert laptop.host.db_path == EXAMPLE_TOML.parent / "trove.db"
     assert laptop.host.export_dir is None
     assert [s.name for s in laptop.sources if s.export] == [
         "example_db", "example_places", "example_log"]

@@ -77,7 +77,6 @@ Add it to Claude Code (run in the clone, so `$PWD` is its root):
 claude mcp add trove-demo \
   -e TROVE_CONFIG="$PWD/examples/demo.toml" \
   -e TROVE_HOST=demo \
-  -e TROVE_DB="$PWD/examples/demo.db" \
   -- uv run --directory "$PWD" trove
 ```
 
@@ -92,16 +91,17 @@ or, in any client that takes a JSON config (Claude Desktop's
       "args": ["run", "--directory", "/path/to/trovemcp", "trove"],
       "env": {
         "TROVE_CONFIG": "/path/to/trovemcp/examples/demo.toml",
-        "TROVE_HOST": "demo",
-        "TROVE_DB": "/path/to/trovemcp/examples/demo.db"
+        "TROVE_HOST": "demo"
       }
     }
   }
 }
 ```
 
-`TROVE_DB` is there because `db_path` in `demo.toml` is relative and the client
-decides where the server starts. The database is stamped when it is generated:
+A relative path in a config (`db_path`, `export_dir`, `[write]`) is read from
+the folder of the config file, so the demo works wherever the client starts the
+server; `~` is the home folder. `TROVE_DB`, being an environment variable, is
+taken as the process sees it: relative to its working directory. The database is stamped when it is generated:
 left for a few hours it is stale, and the answers will say so.
 
 ## Pointing it at your own workspace
@@ -226,8 +226,9 @@ closed_status = ["Printed", "Withdrawn"]
 [`examples/demo.toml`](examples/demo.toml) is the same shape over the demo.
 
 The config is found via `TROVE_CONFIG`, else
-`~/.config/trove/trove.toml`; the working directory is never read. `TROVE_HOST` picks the host; `TROVE_DB` replaces
-its `db_path`.
+`~/.config/trove/trove.toml`; the working directory is never read. Relative
+paths in it start at its folder. `TROVE_HOST` picks the host; `TROVE_DB`
+replaces its `db_path`.
 
 ### Heartbeat
 

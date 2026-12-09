@@ -6,8 +6,8 @@
 #
 # The file differs from trove.example.toml at the repository root only in the host, the
 # sources and the properties they name. Nothing about the server changes between
-# them, which is the point. db_path is read from the directory the server runs
-# in, so start it from the repository root (or set TROVE_DB).
+# them, which is the point. A relative path in a config is read from the folder of
+# the config file, so db_path below is examples/demo.db wherever the server starts.
 
 [sync]
 # At most one heartbeat (TROVE_HEARTBEAT_URL) per this many seconds while the
@@ -16,7 +16,7 @@
 
 [hosts.demo]
 role = "replica"
-db_path = "examples/demo.db"
+db_path = "demo.db"
 incremental_interval_s = 30
 integration = "demo"
 

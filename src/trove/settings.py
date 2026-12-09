@@ -174,6 +174,8 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
     """Read [sync], the chosen [hosts.*] entry and every [[sources]] entry.
 
     The host is the argument, else TROVE_HOST. TROVE_DB replaces its db_path.
+    A path in the file is read from the file's folder (see _file_path); a path
+    from the environment is the process's own: `~` expanded, relative to the cwd.
     """
     where = str(path)
     raw = _read(path)
@@ -189,9 +191,9 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
             )
     return Settings(
         sync=sync,
-        host=_host(raw.get("hosts", {}), host, where),
+        host=_host(raw.get("hosts", {}), host, where, path),
         sources=sources,
-        write=_write(raw["write"], where) if "write" in raw else None,
+        write=_write(raw["write"], where, path) if "write" in raw else None,
         export_contract=_export(raw.get("export", {}), where),
         bodies=_bodies(raw.get("bodies", {}), where),
     )
@@ -203,6 +205,13 @@ def load_export_contract(path: Path) -> Mapping[str, Shape]:
     raw = _read(path)
     _reject_unknown(raw, _TOP_LEVEL, "the file", str(path))
     return _export(raw.get("export", {}), str(path))
+
+
+def _file_path(text: str, config: Path) -> Path:
+    """The one rule for a path written in trove.toml: `~` is the home folder, a
+    relative path starts at the folder of the file, never at the working
+    directory (a client may start the server anywhere)."""
+    return (config.parent / Path(text).expanduser()).absolute()
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -254,16 +263,17 @@ _TOP_LEVEL = {"sync", "hosts", "sources", "write", "export", "bodies", "briefing
 _SOCKET_PATH_MAX = 103
 
 
-def _write(raw: Any, where: str) -> WriteSettings:
+def _write(raw: Any, where: str, config: Path) -> WriteSettings:
     table = _table(raw, "[write]", where)
     _reject_unknown(table, {"socket", "profiles"}, "[write]", where)
-    socket = _text(table, "socket", "[write]", where)
-    if len(socket.encode()) > _SOCKET_PATH_MAX:
+    socket = _file_path(_text(table, "socket", "[write]", where), config)
+    if len(str(socket).encode()) > _SOCKET_PATH_MAX:
         raise ConfigInvalid(
             where, f"[write] socket is too long for a unix socket: at most {_SOCKET_PATH_MAX} bytes"
         )
     return WriteSettings(
-        socket=Path(socket), profiles=Path(_text(table, "profiles", "[write]", where))
+        socket=socket,
+        profiles=_file_path(_text(table, "profiles", "[write]", where), config),
     )
 
 
@@ -474,7 +484,7 @@ def _sync(raw: Any, where: str) -> SyncSettings:
     return SyncSettings(**table)
 
 
-def _host(hosts: Any, wanted: str | None, where: str) -> Host:
+def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
     table = _table(hosts, "[hosts]", where)
     name = wanted or os.environ.get("TROVE_HOST")
     if not name:
@@ -515,11 +525,14 @@ def _host(hosts: Any, wanted: str | None, where: str) -> Host:
     return Host(
         name=name,
         role=role,
-        db_path=Path(os.environ.get("TROVE_DB") or db_path),
+        db_path=(
+            Path(env_db).expanduser() if (env_db := os.environ.get("TROVE_DB"))
+            else _file_path(db_path, config)
+        ),
         incremental_interval_s=interval,
         integration=_text(entry, "integration", label, where),
         token_env=token_env,
-        export_dir=None if export_dir is None else Path(export_dir),
+        export_dir=None if export_dir is None else _file_path(export_dir, config),
     )
 
 

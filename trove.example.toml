@@ -23,7 +23,7 @@
 # collection; no key, no export.
 [hosts.laptop]
 role = "primary"
-db_path = "trove.db"
+db_path = "trove.db"                # relative paths start at the folder of this file
 # export_dir = "export"
 incremental_interval_s = 30
 integration = "example-integration"

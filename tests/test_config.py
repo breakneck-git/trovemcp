@@ -12,6 +12,7 @@ def test_the_config_path_comes_from_the_environment_first(
     chosen = tmp_path / "elsewhere.toml"
     chosen.write_text('[sync]\n')
     monkeypatch.setenv("TROVE_CONFIG", str(chosen))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
     (tmp_path / "trove.toml").write_text('[sync]\n')
 
@@ -57,6 +58,7 @@ def test_a_missing_config_says_where_it_was_looked_for(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.delenv("TROVE_CONFIG", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
 
     with pytest.raises(ConfigNotFound) as raised:
