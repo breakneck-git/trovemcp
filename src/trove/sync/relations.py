@@ -9,6 +9,7 @@ in the second value, so the reader knows it is cut.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Mapping
 from datetime import datetime, tzinfo
@@ -35,6 +36,8 @@ from trove.sync.pages import (
 )
 from trove.sync.write import RunCounters, prune_ids, upsert_page
 from trove.version import page_version
+
+log = logging.getLogger("trove.sync")
 
 _FAILURES = (NotionHTTPError, NotionUnavailable, RateLimited, NotionIncomplete)
 
@@ -237,6 +240,8 @@ def reread_reverse(
             raise
         except Exception:
             # Notion's failure or an answer of an unexpected shape: B's alone.
+            log.warning("page %s on the other side of a relation not read again", b,
+                        exc_info=True)
             counters.rel_deferred += 1
             continue
         counters.rel_reread += 1

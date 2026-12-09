@@ -11,6 +11,7 @@ left as it is, and a failing B never fails the pass of A. Notion is the fake on
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 from pathlib import Path
@@ -356,6 +357,22 @@ def test_b_with_no_edit_time_is_refused_not_written(fake, conn) -> None:
     assert back_ids(conn, b_id(2)) == [page_id(1)]
     assert (counters.pages_refused, counters.rel_reread, counters.rel_deferred) == (1, 1, 0)
     assert last_run(conn)["ok"] == 1 and last_run(conn)["pages_refused"] == 1
+
+
+def test_a_b_deferred_by_its_failure_is_logged_with_its_id(fake, conn, caplog) -> None:
+    fake.put_page(DS, a_page(1, []))
+    fake.put_page(DS_OTHER, b_page(1, []))
+    client = client_for(fake)
+    baseline(fake, conn, client)
+
+    fake.put_page(DS, a_page(1, [b_id(1)], edited=NEW_EDIT))
+    fake.drop_key(b_id(1), "properties")
+    with caplog.at_level(logging.WARNING, logger="trove.sync"):
+        counters = passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+
+    assert counters.rel_deferred == 1
+    (record,) = [r for r in caplog.records if b_id(1) in r.getMessage()]
+    assert record.levelno == logging.WARNING and record.exc_info is not None
 
 
 def test_unreadable_b_does_not_fail_a(fake, conn) -> None:
