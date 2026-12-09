@@ -12,6 +12,7 @@ Notion is the fake on 127.0.0.1; every id and value here is invented.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -506,6 +507,28 @@ def test_a_page_written_that_fails_on_its_way_into_the_database_counts_as_writte
     assert closed_at(fake, 1)["start"] == closed_at(fake, 2)["start"] == EDITED
     (row,) = runs(conn)
     assert row["ok"] == 1 and row["pages_upserted"] == 2 and row["gone_unchecked"] == 0
+
+
+def test_a_failure_of_ours_in_the_writeback_is_logged_and_the_export_still_goes(
+    conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    """A bug of ours or an answer of a shape we do not expect, not a TroveError:
+    the tick ends and the export goes, the traceback in the log."""
+    fake.put_page(DS, page(1, "Done"))
+
+    def unexpected(*args, **kwargs):
+        raise KeyError("status")
+
+    monkeypatch.setattr(writeback, "_closed_without_date", unexpected)
+    spy = SpyExporter()
+
+    with caplog.at_level(logging.ERROR, logger="trove.sync"):
+        assert runner(conn, fake, exporter=spy).tick() == "full"
+
+    assert spy.calls == 1
+    assert patches(fake) == []
+    (record,) = [r for r in caplog.records if "writeback" in r.getMessage()]
+    assert record.exc_info is not None and record.exc_info[0] is KeyError
 
 
 def test_a_database_error_on_the_way_in_is_not_swallowed(

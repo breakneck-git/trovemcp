@@ -274,13 +274,26 @@ class Runner:
             self._last_full = now
             if not self._stop.is_set():
                 # Before the export, so that it carries the dates written.
-                writeback.run(self._conn, self._client, self._settings,
-                              db.stamp(self._clock()), self._stop)
+                self._writeback()
             if self._exporter is not None and not self._stop.is_set():
                 self._exporter.export()
         if whole and not self._stop.is_set():
             self._beat(failures)
         return kind
+
+    def _writeback(self) -> None:
+        """Fill the dates of closed pages. Its failures of Notion are its own to
+        journal; one of another kind (a bug of ours, an answer of a shape we do
+        not expect) is logged with its traceback and keeps neither the export
+        nor the next tick from going."""
+        try:
+            writeback.run(self._conn, self._client, self._settings,
+                          db.stamp(self._clock()), self._stop)
+        except (sqlite3.Error, MemoryError):
+            # Everyone's, not the writeback's: it ends the process.
+            raise
+        except Exception:
+            log.exception("writeback failed")
 
     def _pass_stamp(self, collection: str, moment: datetime) -> str:
         """The stamp of a pass of `collection` begun at `moment`: its time, made
