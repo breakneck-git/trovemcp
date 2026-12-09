@@ -6,7 +6,7 @@ goes into `pages`, its one property the title. A pass reads down to the mark of
 the last one, less `overlap_s`: one search as a rule. Search gives no complete
 inventory, so being absent from it proves nothing: once a day a sweep reads
 the whole list and asks Notion by id about each live page it did not meet
-(`passes._confirmed_gone`): gone on 404 / 403, a trash flag, or a parent that is a
+(`passes.mark_confirmed_gone`): gone on 404 / 403, a trash flag, or a parent that is a
 data source now.
 
 A partial page in the search (an id and no more) is read by id.
@@ -71,10 +71,9 @@ def outside_pass(
                     (source.data_source_id,),
                 )
             }
-            gone, _cut = passes._confirmed_gone(
-                client, source, live - seen, now, settings.sync.gone_check_max, counters
+            passes.mark_confirmed_gone(
+                conn, client, source, live - seen, now, settings.sync.gone_check_max, counters
             )
-            counters.pages_gone = write.mark_gone(conn, source, gone, now)
     except BaseException as exc:
         finish(passes.describe(exc))
         raise

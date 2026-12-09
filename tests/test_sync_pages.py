@@ -26,6 +26,7 @@ from test_sync_discover import (  # noqa: F401 - fixtures
     settings_for,
     title,
 )
+from test_sync_full import restored_while_checked
 
 from trove import db, sources
 from trove.catalog import Catalog
@@ -392,6 +393,28 @@ def test_a_sweep_keeps_a_page_search_missed_but_notion_still_has(
     clock.advance(86400 + 1000)
     runner.tick()
     assert in_pages(conn) == [kept["id"]]
+
+
+def test_a_sweep_leaves_a_page_restored_while_it_was_checked(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    restored = loose(1, T0)
+    fake.put_loose_page(restored)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(restored["id"])
+    settings = settings_for(db_path=path)
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+    client = client_for(fake)
+    restored_while_checked(conn, client, fake, pages, restored["id"])
+
+    counters = outside.outside_pass(conn, client, settings, pages,
+                                    db.stamp(T0 + timedelta(days=1, seconds=1000)))
+
+    assert in_pages(conn) == [restored["id"]]
+    assert counters.pages_gone == 0
 
 
 # -- exported as every collection synced ------------------------------------------

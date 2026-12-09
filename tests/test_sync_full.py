@@ -567,6 +567,49 @@ def test_restored_page_clears_gone_at(fake, conn) -> None:
     assert st["data_rev"] > rev
 
 
+def restored_while_checked(conn, client: NotionClient, fake: FakeNotion, source: Source,
+                           pid: str) -> None:
+    """Notion answers the pass's check of `pid` in the trash; right after that
+    answer the daemon, with a client of its own, restores the page and writes it
+    through as `restore_page` does, before the pass marks anything."""
+    read = client.get_page
+    daemon = client_for(fake)
+
+    def get_page(page_id: str) -> dict:
+        page = read(page_id)
+        if page_id == pid:
+            answered = client.received_at()
+            assert answered is not None
+            while db.utc_now() <= answered:  # the restore comes after, not in the same ms
+                pass
+            fake.restore(pid)
+            live = daemon.get_page(pid)
+            props = {p["id"]: p for p in live["properties"].values()}
+            write.upsert_page(conn, source, live, props, "v-restored", None, db.utc_now(),
+                              fetched_at=daemon.received_at())
+        return page
+
+    client.get_page = get_page  # type: ignore[method-assign]
+
+
+def test_page_restored_during_the_gone_check_is_not_marked_gone(fake, conn) -> None:
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    conn.execute("INSERT INTO bodies(page_id, markdown, render_rev, page_edited_at, synced_at) "
+                 "VALUES (?, 'kept', 1, ?, ?)", (page_id(3), T0, T0))
+    fake.trash(page_id(3))
+    restored_while_checked(conn, client, fake, SOURCE, page_id(3))
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_row(conn, 3)["gone_at"] is None
+    assert conn.execute("SELECT markdown FROM bodies WHERE page_id = ?",
+                        (page_id(3),)).fetchone()[0] == "kept"
+    assert counters.pages_gone == 0
+    assert state(conn)["pages_live"] == 3
+
+
 def test_upsert_reports_revived(conn) -> None:
     write.ensure_source(conn, SOURCE, None)
     page = make_page(1)

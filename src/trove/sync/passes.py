@@ -240,11 +240,10 @@ def full_pass(
                 (source.data_source_id,),
             )
         }
-        gone, left_window = _confirmed_gone(
-            client, source, live - seen, now, settings.sync.gone_check_max, counters, window
+        left_window = mark_confirmed_gone(
+            conn, client, source, live - seen, now, settings.sync.gone_check_max, counters, window
         )
         counters.pages_pruned += write.prune_ids(conn, source, left_window)
-        counters.pages_gone = write.mark_gone(conn, source, gone, now)
     except _WindowUnusable as exc:
         # Not a failure to reach Notion: the attempt stays clean, the full pass
         # did not run.
@@ -637,6 +636,31 @@ def left_source(page: dict, source: Source) -> bool | None:
     return None
 
 
+def mark_confirmed_gone(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    source: Source,
+    candidates: set[str],
+    now: str,
+    limit: int,
+    counters: RunCounters,
+    window: _Window | None = None,
+) -> list[str]:
+    """Set `gone_at` on the candidates Notion confirms deleted (`_confirmed_gone`),
+    counted in `pages_gone`; the live ones of a windowed collection that left its
+    window are returned for the caller to cut.
+
+    The marks are dated by the first answer that showed a page gone: a row
+    written after it, a page the daemon restored while the check ran, is newer
+    than what the check knows and stays as it is (`write.mark_gone`'s
+    `fetched_at`)."""
+    gone, left_window, answered_at = _confirmed_gone(
+        client, source, candidates, now, limit, counters, window
+    )
+    counters.pages_gone = write.mark_gone(conn, source, gone, now, fetched_at=answered_at)
+    return left_window
+
+
 def _confirmed_gone(
     client: NotionClient,
     source: Source,
@@ -645,9 +669,10 @@ def _confirmed_gone(
     limit: int,
     counters: RunCounters,
     window: _Window | None = None,
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], str | None]:
     """The candidates Notion itself confirms deleted from `source`, read by id,
-    and those of a windowed collection that are live but left its window.
+    those of a windowed collection that are live but left its window, and when
+    the first answer that showed one gone came (None if none did).
 
     A listing has no guaranteed order and may skip a page, so being absent from
     it proves nothing. Gone: 404, 403, a trash or archive flag, or a
@@ -661,6 +686,7 @@ def _confirmed_gone(
     order = sorted(candidates, key=lambda i: hashlib.sha256((now + i).encode()).hexdigest())
     gone: list[str] = []
     left_window: list[str] = []
+    answered_at: str | None = None
     # Counted down as each is read, so an interrupt partway leaves the true count.
     counters.gone_unchecked = len(order)
     for page_id in order[:limit]:
@@ -670,6 +696,7 @@ def _confirmed_gone(
             if exc.status not in GONE_STATUSES:
                 break
             gone.append(page_id)
+            answered_at = answered_at or client.received_at()
             counters.gone_unchecked -= 1
             continue
         except (NotionUnavailable, RateLimited):
@@ -677,11 +704,12 @@ def _confirmed_gone(
         counters.gone_unchecked -= 1
         if flagged_gone(page) or left_source(page, source):
             gone.append(page_id)
+            answered_at = answered_at or client.received_at()
         elif window is not None and before_window(page, *window):
             left_window.append(page_id)
         else:
             counters.gone_refuted += 1
-    return gone, left_window
+    return gone, left_window, answered_at
 
 
 def _finish(
