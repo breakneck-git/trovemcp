@@ -1025,7 +1025,8 @@ def test_a_failure_after_the_patch_leaves_the_before_in_the_journal(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The PATCH landed and the process fails before the end: the row keeps what
-    the page held before, so the write can be undone, and says it failed."""
+    the page held before, to put back by hand, and says it failed. revert refuses
+    it: the journal holds no state after the write to check the page against."""
     version = daemon.version(P1)
 
     def stopped(*_args: Any, **_kwargs: Any) -> Any:
@@ -1041,6 +1042,11 @@ def test_a_failure_after_the_patch_leaves_the_before_in_the_journal(
     assert row["state"] == "failed" and "Stopped" in row["reason"]
     assert row["version_before"] == version
     assert json.loads(row["before_json"])["properties"]["eamt"]["number"] == 1
+    monkeypatch.undo()
+    answer = daemon.call(op="revert", profile="editor", write_id=row["id"])
+    assert answer["code"] == "invalid_value", answer
+    assert "holds no state after it to check against" in answer["error"]
+    assert fake.page(P1)["properties"]["Amount"]["number"] == 42
 
 
 def test_the_before_is_in_the_pending_row_before_the_patch(
