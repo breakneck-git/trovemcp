@@ -416,3 +416,13 @@ def test_a_page_outside_databases_takes_no_template(daemon: Daemon) -> None:
     assert answer["code"] == "invalid_value", answer
     assert "outside databases" in answer["error"], answer
     assert daemon.fake.patches() == []
+
+
+def test_a_page_under_the_root_of_the_profile_is_read_once(daemon: Daemon) -> None:
+    """The page read for where it is now starts the chain up to the root: it is
+    not read a second time for the chain before the PATCH."""
+    assert retitle(daemon, CHILD, "root")["ok"] is True
+
+    asked = asked_after_setup(daemon)
+    before = asked[:asked.index(("PATCH", f"/v1/pages/{CHILD}"))]
+    assert before.count(("GET", f"/v1/pages/{CHILD}")) == 1, asked
