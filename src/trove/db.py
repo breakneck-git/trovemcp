@@ -333,7 +333,15 @@ class WriterConnection(sqlite3.Connection):
         return super().cursor(factory)
 
     def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
-        return self.cursor().execute(sql, parameters)
+        with self.lock:  # the close below resets a statement threads share
+            cursor = self.cursor()
+            try:
+                return cursor.execute(sql, parameters)
+            except BaseException:
+                # The traceback holds the cursor, and on Python 3.11 close()
+                # does not close the file while its failed statement is alive.
+                cursor.close()
+                raise
 
     def executemany(self, sql: str, parameters: Iterable[Any], /) -> sqlite3.Cursor:
         return self.cursor().executemany(sql, parameters)
