@@ -280,7 +280,7 @@ def _template(value: Any) -> dict | None:
         return None
     if value == "default":
         return {"type": "default"}
-    if isinstance(value, str) and is_id(value):
+    if is_id(value):
         return {"type": "template_id", "template_id": _hyphenated(value)}
     raise Refused(
         "invalid_value",
@@ -297,7 +297,7 @@ def _listing_wait(earlier: sqlite3.Row) -> float:
 def _block_id(value: Any) -> str:
     """A block id asked for, as the API spells it; it goes into the path of a
     request to Notion: nothing else may."""
-    if not isinstance(value, str) or not is_id(value):
+    if not is_id(value):
         raise Refused("invalid_value", "block_id must be the id of a block, as read_body "
                       "with_ids names it")
     return _hyphenated(value)
@@ -381,7 +381,7 @@ class WriteService:
                 return self._list_templates(request.get("collection"), request.get("after"))
             page_id = request.get("page_id")
             # The id goes into the path of a request to Notion: nothing else may.
-            if not isinstance(page_id, str) or not is_id(page_id):
+            if not is_id(page_id):
                 raise Refused("invalid_value", "page_id must be a page id")
             if op == "comments":
                 return comments.read_comments(self._conn, self._client, _hyphenated(page_id),
@@ -1239,7 +1239,7 @@ class WriteService:
 
     def _move_page(self, journal: _Journal, profile: Profile, request: dict) -> dict:
         page_id = request.get("page_id")
-        if not isinstance(page_id, str) or not is_id(page_id):
+        if not is_id(page_id):
             raise Refused("invalid_value", "page_id must be a page id")
         missing = request.get("missing_properties")
         if missing is not None and missing not in ("add", "omit"):

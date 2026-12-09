@@ -605,7 +605,7 @@ class AdminWrites:
 
     def _view(self, journal: Journal, profile: Profile, op: str, view_id: Any) -> dict:
         """The view read now; the level of `op` on the collection it shows."""
-        if not isinstance(view_id, str) or not is_id(view_id):
+        if not is_id(view_id):
             raise Refused("invalid_value", "view_id must be the id of a view, as list_views "
                           "gives it")
         journal.note(target_kind="view", target_id=view_id)

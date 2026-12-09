@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime, tzinfo
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 from urllib.parse import quote
 
 from trove.db import PAGES
@@ -35,9 +35,11 @@ def bare(notion_id: str) -> str:
     return notion_id.replace("-", "").lower()
 
 
-def is_id(value: str) -> bool:
-    """32 hex digits, with dashes or without, in either case: what may go into
-    the path of a request to Notion as an id."""
+def is_id(value: object) -> TypeGuard[str]:
+    """A text of 32 hex digits, with dashes or without, in either case: what may
+    go into the path of a request to Notion as an id."""
+    if not isinstance(value, str):
+        return False
     hexes = bare(value)
     return len(hexes) == 32 and all(c in "0123456789abcdef" for c in hexes)
 

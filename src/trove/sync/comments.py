@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 import sqlite3
 from collections.abc import Iterator
 from functools import partial
@@ -49,7 +48,7 @@ from trove.notion import (
     WriteUncertain,
     next_cursor,
 )
-from trove.settings import bare
+from trove.settings import bare, is_id
 from trove.sync import body_read
 from trove.sync.write_journal import (
     LANDED_THEN_FAILED,
@@ -254,14 +253,10 @@ def _position(after: Any, page_id: str) -> list[_Level] | None:
     *above, last = stack
     if (page != bare(page_id) or not isinstance(done, bool)
             or not all(level.cursor is None or isinstance(level.cursor, str) for level in stack)
-            or not all(_is_block_id(level.block) for level in above)
-            or not (_is_block_id(last.block) or (last.block is None and not done))):
+            or not all(is_id(level.block) for level in above)
+            or not (is_id(last.block) or (last.block is None and not done))):
         raise bad
     return stack
-
-
-def _is_block_id(value: Any) -> bool:
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", bare(value)) is not None
 
 
 def _changed() -> Refused:
