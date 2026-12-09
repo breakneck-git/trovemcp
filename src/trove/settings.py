@@ -24,6 +24,10 @@ from urllib.parse import quote
 from trove.db import PAGES
 from trove.errors import ConfigInvalid, UnknownCollection
 
+# Notion gives `last_edited_time` to the minute: an edit is dated up to this
+# long before it was made.
+EDIT_TIME_STEP_S = 60
+
 
 def bare(notion_id: str) -> str:
     """An id as compared: trove.toml may spell one without dashes or in capitals;
@@ -404,10 +408,12 @@ def _by_prop_id(table: Mapping[str, str], key: str, label: str, where: str) -> M
 
 
 # key -> (whole number?, lowest allowed value). A rate or an interval of 0 divides
-# by zero or spins; a count of 0 means "none" and is allowed.
+# by zero or spins; a count of 0 means "none" and is allowed. The overlap is at
+# least the minute Notion dates edits to: an incremental bound inside the minute
+# of an edit would not list it.
 _SYNC_RANGES: dict[str, tuple[bool, float | None]] = {
     "full_interval_s": (False, None),
-    "overlap_s": (False, 0),
+    "overlap_s": (False, EDIT_TIME_STEP_S),
     "reverse_reread_max": (True, 0),
     "backoff_floor_s": (False, None),
     "backoff_cap_s": (False, None),

@@ -599,6 +599,8 @@ def test_a_wrongly_encoded_property_id_in_the_file_names_key_and_source(
         ("full_interval_s", "0"),
         ("full_interval_s", "-5"),
         ("overlap_s", "-1"),
+        ("overlap_s", "0"),
+        ("overlap_s", "59.5"),
         ("backoff_floor_s", "0"),
         ("backoff_recover_s", "-1"),
         ("stale_after_minutes", "0"),
@@ -626,10 +628,18 @@ def test_backoff_cap_may_not_be_below_the_floor(tmp_path: Path) -> None:
 
 def test_zero_is_fine_where_it_means_none(tmp_path: Path) -> None:
     path = write(
-        tmp_path, "[sync]\noverlap_s = 0\nreverse_reread_max = 0\ngone_check_max = 0\n", HOSTS, SOURCES
+        tmp_path, "[sync]\nreverse_reread_max = 0\ngone_check_max = 0\n", HOSTS, SOURCES
     )
     sync = settings.load_settings(path, host="example-replica").sync
-    assert (sync.overlap_s, sync.reverse_reread_max, sync.gone_check_max) == (0, 0, 0)
+    assert (sync.reverse_reread_max, sync.gone_check_max) == (0, 0)
+
+
+def test_the_overlap_is_at_least_the_minute_notion_dates_edits_to(tmp_path: Path) -> None:
+    # An edit at 07:00:45 is dated 07:00:00: a bound of 07:00:30 would not list it.
+    message = load_error(write(tmp_path, "[sync]\noverlap_s = 30\n", HOSTS, SOURCES))
+    assert "[sync] overlap_s must be at least 60" in message
+    path = write(tmp_path, "[sync]\noverlap_s = 60\n", HOSTS, SOURCES)
+    assert settings.load_settings(path, host="example-replica").sync.overlap_s == 60
 
 
 @pytest.mark.parametrize("value", ["0", "-15", "nan"])

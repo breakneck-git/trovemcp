@@ -44,7 +44,7 @@ from datetime import datetime, timedelta
 
 from trove import body, body_search, db, sources
 from trove.notion import NotionClient
-from trove.settings import Settings
+from trove.settings import EDIT_TIME_STEP_S, Settings
 from trove.sync import body_queue, body_read, pages, passes, write
 from trove.sync.body_read import Reader
 from trove.sync.write_journal import Failed
@@ -59,9 +59,9 @@ RETRY_CAP_S = 6 * 3600
 # A body is read again this long after it was last read (`sweep`): an edit of a
 # block below the top level may move no `last_edited_time` of the page.
 SWEEP_S = 7 * 24 * 3600
-# Notion gives `last_edited_time` to the minute: a body read before the end of
-# that minute is read again after it.
-SAME_MINUTE_S = 60
+# A body read before the end of the minute of its `last_edited_time` is read
+# again after it.
+SAME_MINUTE_S = EDIT_TIME_STEP_S
 # The least taken off an answer's Date for when Notion read the body: the Date
 # is to the second, and the read began before it was stamped.
 MIN_LEAD_S = 2
