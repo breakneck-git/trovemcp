@@ -85,8 +85,8 @@ def run_query(
     return QueryResult(count=count, items=window)
 
 
-# The least text a condition on the body looks for: the index of bodies finds
-# three characters and more (`body_search.MIN_TEXT`).
+# The least text a condition on the body looks for: the index of bodies
+# (`body_search`) finds three characters and more, which make one trigram.
 BODY_MIN_TEXT = 3
 # The most: the index reads a text as a phrase of all its trigrams, one lookup
 # each, in every collection searched, so the time of a search grows with the

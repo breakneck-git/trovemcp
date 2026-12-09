@@ -32,8 +32,6 @@ from trove.errors import TroveError
 from trove.flatten import flatten_value
 
 TABLE = "body_search"
-# The least text the index can find: three characters make one trigram.
-MIN_TEXT = 3
 _TOKENIZE = "trigram case_sensitive 1"
 
 
