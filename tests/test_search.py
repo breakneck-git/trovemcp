@@ -36,6 +36,7 @@ from trove import db
 from trove.errors import BadCondition
 from trove.settings import Settings
 from trove.sync import bodies
+from trove.write_values import Refused
 
 DRILL, SAW = page_id(11), page_id(12)
 ALICE, BOB = page_id(21), page_id(22)
@@ -148,7 +149,7 @@ def test_pages_whose_body_is_not_read_are_counted_by_collection(two: Bodies, syn
 
 def test_a_text_of_2_characters_is_refused(two: Bodies, sync_db) -> None:
     two.read(two_kept(sync_db))
-    with pytest.raises(BadCondition, match="3 characters or more"):
+    with pytest.raises(Refused, match="invalid_value: a body is searched for 3 to"):
         tools_for(sync_db, two_kept(sync_db)).search("sp")
 
 

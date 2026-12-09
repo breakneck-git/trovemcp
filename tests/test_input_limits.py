@@ -18,7 +18,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from test_server_stdio import _call, _env
 
-from trove.query import BODY_TEXT_MAX
+from trove.query import BODY_TEXT_MAX, run_query
 from trove.server import ECHO_MAX, LIMIT_MAX
 
 HUGE = 200_000
@@ -142,3 +142,40 @@ def _descriptions(config: Path) -> dict[str, str]:
             return {tool.name: tool.description or "" for tool in listed.tools}
 
     return asyncio.run(run())
+
+
+def test_a_refusal_repeats_only_the_head_of_a_long_tool_name(server_config: Path) -> None:
+    _, result = _call(server_config, "T" * HUGE, {})
+
+    text = _refusal(result)
+    assert "T" * ECHO_MAX in text
+    assert "T" * (ECHO_MAX + 1) not in text
+    assert len(text) < SHORT
+
+
+def test_a_body_text_too_short_is_refused_as_one_too_long_is(server_config: Path) -> None:
+    _, result = _call(server_config, "search", {"text": "ab"})
+
+    text = _refusal(result)
+    assert text.startswith("invalid_value")
+    assert f"3 to {BODY_TEXT_MAX} characters" in text
+
+
+class _Counted(str):
+    """A text that counts how often it is casefolded."""
+
+    folds = 0
+
+    def casefold(self) -> str:
+        type(self).folds += 1
+        return super().casefold()
+
+
+def test_contains_folds_its_text_once_for_all_the_items() -> None:
+    items = [{"id": f"i{n}", "Name": f"name {n}"} for n in range(200)]
+    _Counted.folds = 0
+
+    result = run_query(items, where={"Name": {"contains": _Counted("Name 1")}})
+
+    assert result.count == 111  # name 1, name 10..19, name 100..199
+    assert _Counted.folds == 1

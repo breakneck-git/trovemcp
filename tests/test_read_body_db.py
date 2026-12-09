@@ -638,3 +638,13 @@ def test_an_offset_at_the_end_is_an_empty_last_piece(setup: Setup) -> None:
     answer = _payload(setup.read(LOAN, {"offset": len("Kept text\n")}))
 
     assert (answer["markdown"], answer["next_offset"]) == ("", None)
+
+
+def test_a_refusal_of_read_body_repeats_only_the_head_of_a_long_page_id(setup: Setup) -> None:
+    from trove.server import ECHO_MAX
+
+    text = _refusal(setup.read("N" * 200_000, write=False))
+
+    assert text.startswith("body_not_kept")
+    assert "N" * ECHO_MAX in text
+    assert "N" * (ECHO_MAX + 1) not in text

@@ -824,14 +824,16 @@ class _Server(MCPServer):
         except UnexpectedToolError:
             raise
         except ToolError as exc:
-            # Whatever it is refused for, the refusal repeats little of the input.
+            # Whatever it is refused for, the refusal repeats little of the input,
+            # the tool's name among it.
+            sent = [name, arguments]
             cause = exc.__cause__
             if isinstance(cause, ValidationError):
                 raise _Coded(_echo_cut(f"invalid_value: {_wrong_arguments(cause)}",
-                                       arguments)) from None
+                                       sent)) from None
             if isinstance(cause, _Coded):
-                raise _Coded(_echo_cut(str(cause), arguments)) from None
-            raise ToolError(_echo_cut(str(exc), arguments)) from None
+                raise _Coded(_echo_cut(str(cause), sent)) from None
+            raise ToolError(_echo_cut(str(exc), sent)) from None
 
     async def run_stdio_async(self) -> None:
         # MCPServer's own run says nothing of list_changed in its capabilities.

@@ -39,6 +39,7 @@ from trove.notion import NotionClient
 from trove.server import Tools
 from trove.settings import BodySettings, Settings
 from trove.sync import bodies, body_queue, body_read, write
+from trove.write_values import Refused
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 DRILL, SAW, LADDER = page_id(11), page_id(12), page_id(13)
@@ -351,7 +352,8 @@ def test_a_body_condition_but_contains_of_3_characters_is_refused(
 ) -> None:
     kept.read()
 
-    with pytest.raises(BadCondition, match="condition on 'body'"):
+    # A text of the wrong length is refused as a value; any other test as a condition.
+    with pytest.raises((BadCondition, Refused), match="condition on 'body'|a body is searched"):
         tools_for(sync_db).query("loans", where={"body": test})
 
 
@@ -365,7 +367,7 @@ def test_another_operator_on_the_body_is_refused_in_words(kept: Bodies, sync_db)
 def test_a_short_text_is_refused_in_words(kept: Bodies, sync_db) -> None:
     kept.read()
 
-    with pytest.raises(BadCondition, match="3 characters"):
+    with pytest.raises(Refused, match="invalid_value: a body is searched for 3 to"):
         tools_for(sync_db).query("loans", where={"any_of": [{"body": {"contains": "ab"}}]})
 
 
@@ -412,7 +414,8 @@ def test_a_client_over_stdio_finds_a_page_by_its_body(short_dir, fake) -> None: 
         setup.close()
 
     assert [item["id"] for item in json.loads(found.content[0].text)["items"]] == [LOAN]
-    assert short.is_error and "3 characters" in short.content[0].text
+    assert short.is_error and short.content[0].text.startswith("invalid_value")
+    assert "3 to" in short.content[0].text
 
 
 # -- a property named body ---------------------------------------------------------

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import lru_cache
 from typing import Any, Callable
 from uuid import UUID
 
@@ -97,7 +98,8 @@ BODY_TEXT_MAX = 256
 def body_texts(where: dict[str, Any]) -> list[str]:
     """The texts the condition looks for in page bodies, `any_of` alternatives
     included, once each; BadCondition for a test on the body that is not
-    `{"contains": text}` of 3 characters or more. A form `run_query` refuses
+    `{"contains": text}`, Refused `invalid_value` for a text shorter than
+    BODY_MIN_TEXT or longer than BODY_TEXT_MAX. A form `run_query` refuses
     otherwise is skipped: refusing it is its job."""
     found: list[str] = []
     _collect_texts(where, found)
@@ -127,13 +129,9 @@ def _body_text(test: Any) -> str:
     text = test["contains"]
     if not isinstance(text, str):
         raise BadCondition(BODY, f"contains expects text, got {type(text).__name__}")
-    if len(text) < BODY_MIN_TEXT:
-        raise BadCondition(
-            BODY, f"a body is searched for {BODY_MIN_TEXT} characters or more, got {text!r}"
-        )
-    if len(text) > BODY_TEXT_MAX:
-        raise Refused("invalid_value", f"a body is searched for at most {BODY_TEXT_MAX} "
-                                       f"characters, got {len(text)}")
+    if not BODY_MIN_TEXT <= len(text) <= BODY_TEXT_MAX:
+        raise Refused("invalid_value", f"a body is searched for {BODY_MIN_TEXT} to "
+                                       f"{BODY_TEXT_MAX} characters, got {len(text)}")
     return text
 
 
@@ -472,12 +470,19 @@ def _contains(field: str, value: Any, operand: Any) -> bool:
     """Substring for text, membership for a list — including a nested one. A list read
     through a relation (join.py) also names the texts a part of which is enough."""
     if isinstance(value, str) and isinstance(operand, str):
-        return operand.casefold() in value.casefold()
+        return _folded(operand) in value.casefold()
     if isinstance(value, list):
         if operand in _leaves(value):
             return True
         return any(_contains(field, text, operand) for text in getattr(value, "texts", ()))
     return False
+
+
+@lru_cache(maxsize=16)
+def _folded(text: str) -> str:
+    """`text` casefolded, once for all the items a condition is tested on: an
+    operand may be long, the items many."""
+    return text.casefold()
 
 
 def _leaves(value: Any) -> list[Any]:
