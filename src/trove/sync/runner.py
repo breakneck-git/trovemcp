@@ -274,26 +274,34 @@ class Runner:
             self._last_full = now
             if not self._stop.is_set():
                 # Before the export, so that it carries the dates written.
-                self._writeback()
+                failures.extend(self._writeback())
             if self._exporter is not None and not self._stop.is_set():
                 self._exporter.export()
         if whole and not self._stop.is_set():
             self._beat(failures)
         return kind
 
-    def _writeback(self) -> None:
-        """Fill the dates of closed pages. Its failures of Notion are its own to
-        journal; one of another kind (a bug of ours, an answer of a shape we do
-        not expect) is logged with its traceback and keeps neither the export
-        nor the next tick from going."""
+    def _writeback(self) -> list[tuple[str, str]]:
+        """Fill the dates of closed pages; the failure the heartbeat is to tell, if
+        any. Its failures of Notion are its own to journal. One of another kind
+        (a bug of ours, an answer of a shape we do not expect) is logged with its
+        traceback and goes where a failed pass goes, a `sync_runs` row of kind
+        `writeback` that `status` shows, and the heartbeat's failures; it keeps
+        neither the export nor the next tick from going."""
+        at = db.stamp(self._clock())
         try:
-            writeback.run(self._conn, self._client, self._settings,
-                          db.stamp(self._clock()), self._stop)
+            writeback.run(self._conn, self._client, self._settings, at, self._stop)
         except (sqlite3.Error, MemoryError):
             # Everyone's, not the writeback's: it ends the process.
             raise
-        except Exception:
+        except Exception as exc:
             log.exception("writeback failed")
+            error = passes.describe(exc)
+            with write.transaction(self._conn):
+                write.write_run(self._conn, "writeback", None, at, db.utc_now(), False, error,
+                                write.RunCounters())
+            return [("writeback", error)]
+        return []
 
     def _pass_stamp(self, collection: str, moment: datetime) -> str:
         """The stamp of a pass of `collection` begun at `moment`: its time, made

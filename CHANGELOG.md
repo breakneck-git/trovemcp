@@ -59,8 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   host's clock was set back; before, it waited for the next full pass.
 - A page on the other side of a relation that fails to be read again is logged
   with its id and the error.
-- A writeback failure that is not Notion's is logged with its traceback, and
-  the export and the next tick still go.
+- A writeback failure that is not Notion's is logged with its traceback, shows
+  in `status` as a failed `writeback` run and makes the heartbeat down, as a
+  failed pass does; the export and the next tick still go.
 
 ## [0.1.0]
 

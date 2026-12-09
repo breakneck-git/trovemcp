@@ -22,9 +22,12 @@ import pytest
 from fake_notion import FakeNotion
 
 from trove import db
+from trove.catalog import Catalog
+from trove.config import Scenarios
 from trove.notion import NotionClient
+from trove.server import Tools
 from trove.settings import Host, Settings, Source, SyncSettings
-from trove.sync import outside, writeback
+from trove.sync import heartbeat, outside, writeback
 from trove.sync.runner import Runner
 
 DS = "00000000-0000-4000-8000-0000000000c1"
@@ -509,26 +512,45 @@ def test_a_page_written_that_fails_on_its_way_into_the_database_counts_as_writte
     assert row["ok"] == 1 and row["pages_upserted"] == 2 and row["gone_unchecked"] == 0
 
 
-def test_a_failure_of_ours_in_the_writeback_is_logged_and_the_export_still_goes(
-    conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, caplog
+def test_a_failure_of_ours_in_the_writeback_shows_in_status_and_heartbeat(
+    conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, caplog,
+    tmp_path: Path,
 ) -> None:
     """A bug of ours or an answer of a shape we do not expect, not a TroveError:
-    the tick ends and the export goes, the traceback in the log."""
+    the tick ends and the export goes, the traceback in the log, and the
+    failure is where a failed pass is: a `sync_runs` row that `status` shows
+    and the heartbeat's down."""
     fake.put_page(DS, page(1, "Done"))
 
     def unexpected(*args, **kwargs):
         raise KeyError("status")
 
     monkeypatch.setattr(writeback, "_closed_without_date", unexpected)
+    beats: list[tuple[bool, str]] = []
+    monkeypatch.setattr(heartbeat, "send", lambda url, up, why: beats.append((up, why)) or True)
     spy = SpyExporter()
+    clock = Clock()
+    r = Runner(conn, client_for(fake), settings_for(), clock=clock, sleep=clock.sleep,
+               exporter=spy, heartbeat_url="http://127.0.0.1:9/beat")
+    r.start()
 
     with caplog.at_level(logging.ERROR, logger="trove.sync"):
-        assert runner(conn, fake, exporter=spy).tick() == "full"
+        assert r.tick() == "full"
 
     assert spy.calls == 1
     assert patches(fake) == []
-    (record,) = [r for r in caplog.records if "writeback" in r.getMessage()]
+    (record,) = [rec for rec in caplog.records if "writeback" in rec.getMessage()]
     assert record.exc_info is not None and record.exc_info[0] is KeyError
+    assert beats == [(False, "writeback: KeyError: 'status'")]
+    settings = replace(settings_for(), host=replace(settings_for().host,
+                                                    db_path=tmp_path / "trove.db"))
+    catalog = Catalog(settings, now=lambda: T0)
+    try:
+        runs_shown = Tools(catalog, Scenarios()).status()["sync_runs"]
+    finally:
+        catalog.close()
+    (shown,) = [run for run in runs_shown if run["kind"] == "writeback"]
+    assert shown["ok"] == 0 and shown["error"] == "KeyError: 'status'", shown
 
 
 def test_a_database_error_on_the_way_in_is_not_swallowed(
