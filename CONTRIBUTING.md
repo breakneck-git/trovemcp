@@ -32,8 +32,11 @@ touch a real workspace.
 - A change comes with a test that goes through the same entry a user of the code
   uses (a tool call, the config, the sync) and checks what that user sees. A test
   that passes with empty function bodies does not count.
-- The repository is in English; `tests/test_english_only.py` and
-  `tests/test_synthetic_guard.py` check it.
+- The repository is in English; `tests/test_english_only.py` checks it.
+  `tests/test_synthetic_guard.py` also scans the tracked files for the ids,
+  hosts and names of one deployment, which it reads from a file the maintainers
+  keep outside the repository (`TROVE_DEPLOYMENT_GUARD`); without that file, as
+  for any outside contributor, those two scans are skipped, and that is fine.
 
 ## Commits
 

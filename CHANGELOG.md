@@ -36,11 +36,12 @@ First public release.
 
 - MCP server over stdio that answers questions over a local SQLite database kept
   in step with a Notion workspace; read-only, no network calls, no key.
-- Tools to read: `describe`, `query`, `aggregate`, `briefing`, `project_dossier`,
-  `status`, `writes`; `read_body` and `comments` with a `[write]` table.
+- Tools to read: `describe`, `query`, `search`, `aggregate`, `briefing`,
+  `project_dossier`, `status`, `writes`; `read_body`, `comments` and
+  `list_templates` with a `[write]` table; `list_views` with the `admin` profile.
 - Writing by profile (`write`, `comment`, `delete`, `admin`): pages, bodies,
-  comments, schemas, databases and views, with a journal and `revert`; off
-  unless the config gives a profile.
+  comments, templates, schemas, databases and views, with a journal and
+  `revert`; off unless the config gives a profile.
 - `trove-sync`: reads every data source shared with a Notion integration into
   the database, keeps it current, optionally keeps page bodies with full-text
   search, and publishes a JSON export folder checked by `trove-export-check`.
