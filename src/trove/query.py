@@ -25,6 +25,7 @@ from trove.domain import (
 )
 from trove.errors import BadCondition
 from trove.schema_map import BODY
+from trove.write_values import Refused
 
 __all__ = [
     "ANY_OF", "BadCondition", "QueryResult", "body_texts", "condition_fields", "run_query",
@@ -87,6 +88,10 @@ def run_query(
 # The least text a condition on the body looks for: the index of bodies finds
 # three characters and more (`body_search.MIN_TEXT`).
 BODY_MIN_TEXT = 3
+# The most: the index reads a text as a phrase of all its trigrams, one lookup
+# each, in every collection searched, so the time of a search grows with the
+# length of its text.
+BODY_TEXT_MAX = 256
 
 
 def body_texts(where: dict[str, Any]) -> list[str]:
@@ -126,6 +131,9 @@ def _body_text(test: Any) -> str:
         raise BadCondition(
             BODY, f"a body is searched for {BODY_MIN_TEXT} characters or more, got {text!r}"
         )
+    if len(text) > BODY_TEXT_MAX:
+        raise Refused("invalid_value", f"a body is searched for at most {BODY_TEXT_MAX} "
+                                       f"characters, got {len(text)}")
     return text
 
 

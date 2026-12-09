@@ -24,7 +24,7 @@ from mcp import MCPError
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel.server import NotificationOptions
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.server.mcpserver.resolve import ListRoots, Resolve
 from mcp.server.stdio import stdio_server
 from mcp.shared.message import ServerMessageMetadata
@@ -40,6 +40,7 @@ from mcp.types import (
 )
 from mcp.types import Tool as MCPTool
 from mcp_types.version import is_version_at_least
+from pydantic import ValidationError
 
 from trove.aggregate import aggregate as aggregate_items
 from trove.aggregate import group_fields
@@ -51,7 +52,13 @@ from trove.describe import describe as describe_database
 from trove.domain import select_state
 from trove.errors import BadCondition, CollectionUnavailable, TroveError
 from trove.join import annotate, cut_fields, group_view, narrow
-from trove.query import body_texts, condition_fields, run_query, with_bodies
+from trove.query import (
+    BODY_TEXT_MAX,
+    body_texts,
+    condition_fields,
+    run_query,
+    with_bodies,
+)
 from trove.scenarios import briefing as build_briefing
 from trove.scenarios import project_dossier as build_dossier
 from trove.schema_map import BODY
@@ -90,6 +97,13 @@ _PRICES = (f"a read of a list of blocks about {GET_COST_S:g} s, a write of up to
 
 # How many `sync_runs` rows `status` reports.
 RUNS_IN_STATUS = 10
+# The most items one answer of query or search lists: past it, page with offset.
+LIMIT_MAX = 1000
+# The most of one text of the caller's that a refusal repeats, in characters;
+# past it the text is cut to its head and the length of what was cut.
+ECHO_MAX = 100
+# The most argument errors a refusal of the arguments names.
+ARGUMENT_ERRORS_SHOWN = 5
 # How long a write call of a client before 2026-07-28 waits for its roots;
 # without them it has no profile but the launcher's.
 ROOTS_TIMEOUT_S = 5.0
@@ -133,6 +147,7 @@ class Tools:
         offset: int = 0,
         state: str = "any",
     ) -> dict[str, Any]:
+        _check_limit(limit, 0)
         answer = self._catalog.answer()
         found = self._query(answer, collection, where or {}, fields, sort, order, limit,
                             offset, state)
@@ -146,8 +161,7 @@ class Tools:
         of `query` in each, the same index and rule, with a fragment of the
         body around the first match."""
         body_texts({BODY: {"contains": text}})  # refused as query refuses it
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-            raise BadCondition("limit", f"takes 1 or more, got {limit!r}")
+        _check_limit(limit, 1)
         if collections is not None and not collections:
             raise BadCondition("collections", "is empty: name one or more, or leave "
                                               "it out to search every one")
@@ -640,6 +654,56 @@ def _too_large(kept: KeptBody) -> str:
             f"{stop.get('gets')} requests, past what read_body reads in one call")
 
 
+def _check_limit(limit: int | None, least: int) -> None:
+    """Refused `invalid_value` unless `limit` is from `least` to `LIMIT_MAX`.
+    None, every item, is asked only inside Trove (the export): the tools take
+    no null."""
+    if limit is None:
+        return
+    if isinstance(limit, bool) or not isinstance(limit, int) or not least <= limit <= LIMIT_MAX:
+        raise Refused("invalid_value", f"limit is from {least} to {LIMIT_MAX}, not {limit!r}")
+
+
+def _echo_cut(message: str, arguments: Any) -> str:
+    """`message` with each text of the caller's `arguments` longer than
+    `ECHO_MAX` cut to its head wherever it is repeated: as it was sent, quoted
+    by repr or by JSON. The one rule for every refusal a tool sends back."""
+    long = {text for text in _texts(arguments) if len(text) > ECHO_MAX}
+    for text in sorted(long, key=len, reverse=True):
+        head = text[:ECHO_MAX]
+        for form, cut in ((json.dumps(text)[1:-1], json.dumps(head)[1:-1]),
+                          (json.dumps(text, ensure_ascii=False)[1:-1],
+                           json.dumps(head, ensure_ascii=False)[1:-1]),
+                          (repr(text)[1:-1], repr(head)[1:-1]),
+                          (text, head)):
+            message = message.replace(form, f"{cut}… ({len(text) - ECHO_MAX} more characters)")
+    return message
+
+
+def _texts(value: Any) -> Iterable[str]:
+    """Every text in `value`: itself, the keys and the values of a mapping, the
+    elements of a list, all the way down."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _texts(key)
+            yield from _texts(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _texts(item)
+
+
+def _wrong_arguments(exc: ValidationError) -> str:
+    """The arguments the tool's schema refused, by name and why, without the
+    values sent: at most `ARGUMENT_ERRORS_SHOWN` of them."""
+    errors = exc.errors(include_url=False, include_input=False)
+    named = [f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+             for error in errors[:ARGUMENT_ERRORS_SHOWN]]
+    more = len(errors) - len(named)
+    return "; ".join(named) + (f"; and {more} more" if more else "")
+
+
 def _json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
@@ -758,10 +822,17 @@ class _Server(MCPServer):
                 await context.request_context.session.send_tool_list_changed()
         try:
             return await super().call_tool(name, arguments, context)
-        except ToolError as exc:
-            if isinstance(exc.__cause__, _Coded):
-                raise exc.__cause__ from None
+        except UnexpectedToolError:
             raise
+        except ToolError as exc:
+            # Whatever it is refused for, the refusal repeats little of the input.
+            cause = exc.__cause__
+            if isinstance(cause, ValidationError):
+                raise _Coded(_echo_cut(f"invalid_value: {_wrong_arguments(cause)}",
+                                       arguments)) from None
+            if isinstance(cause, _Coded):
+                raise _Coded(_echo_cut(str(cause), arguments)) from None
+            raise ToolError(_echo_cut(str(exc), arguments)) from None
 
     async def run_stdio_async(self) -> None:
         # MCPServer's own run says nothing of list_changed in its capabilities.
@@ -880,14 +951,15 @@ def build_server(tools: Tools) -> MCPServer:
             "hold); it sits beside other fields, which still all must hold. "
             "Where the sync keeps page bodies ([bodies] in trove.toml), "
             "{\"body\": {\"contains\": \"text\"}} keeps the pages whose title or body "
-            "holds the text (a part of it, ignoring case, 3 characters or more; no "
-            "other operator); 'body' in where is always the body, never a property of "
+            f"holds the text (a part of it, ignoring case, 3 to {BODY_TEXT_MAX} characters; "
+            "no other operator); 'body' in where is always the body, never a property of "
             "that name, which stays in the items and is named in 'degraded'. A page whose body the sync has not read yet matches no such "
             "condition, not even by its title, and is counted in 'degraded' "
             "(body_unread); contains on the title field finds it by title. Where bodies are "
             "not kept, or their index not built yet, the condition is refused. "
             "'state' is active, closed or any; 'order' is asc or desc, and a "
             "date field sorts by its date rather than by the object around it. "
+            f"'limit' is 0 to {LIMIT_MAX}; page on with 'offset'. "
             "The answer reports how many items "
             "matched as well as how many were returned, so a truncated result is "
             "never mistaken for the whole of it. A field in 'fields' of a type "
@@ -903,7 +975,7 @@ def build_server(tools: Tools) -> MCPServer:
         fields: list[str] | None = None,
         sort: str | None = None,
         order: str = "asc",
-        limit: int | None = 50,
+        limit: int = 50,
         offset: int = 0,
         state: str = "any",
     ) -> str:
@@ -915,14 +987,16 @@ def build_server(tools: Tools) -> MCPServer:
             "Find pages by the text of their title or body across collections at "
             "once: every collection whose page bodies the sync keeps ([bodies] in "
             "trove.toml), pages outside databases among them, or only those named in "
-            "'collections'. The text is found as a part, ignoring case, 3 characters "
-            "or more: the same as {\"body\": {\"contains\": text}} in query's where, "
+            "'collections'. The text is found as a part, ignoring case, 3 to "
+            f"{BODY_TEXT_MAX} characters: the same as "
+            "{\"body\": {\"contains\": text}} in query's where, "
             "with no other condition; deleted pages are not found. Each item is "
             "the page's 'id', its 'collection', its 'title', 'version', and a "
             "'fragment' of the body up to 80 characters on each side of the first "
             "place it holds the text ('…' where the body goes on; null when only "
             "the title holds it). 'count' is how many pages matched, 'returned' how "
-            "many are listed, at most 'limit'. A page whose body the sync has not "
+            f"many are listed, at most 'limit' (1 to {LIMIT_MAX}). A page whose body "
+            "the sync has not "
             "read yet matches nothing: 'body_unread' counts them by collection. "
             "Where bodies are not kept, or a collection named keeps none, or their "
             "index is not built yet, search is refused; so is an empty "

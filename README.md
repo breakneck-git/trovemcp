@@ -280,6 +280,15 @@ tools; the rest appear only when you allow them.
 Every answer carries an envelope: when the sync last succeeded, how old that
 makes the data, and a warning once it has fallen behind.
 
+What a call may ask for is bounded, and past a bound it is refused with
+`invalid_value` naming the bound: the text `search` looks for, and a
+`{"body": {"contains": ...}}` in `query`, is 3 to 256 characters (the index
+reads a text trigram by trigram, so a longer one takes longer in every
+collection); `limit` of `query` is 0 to 1000 and of `search` 1 to 1000 (page
+on with `offset`). Arguments of the wrong type are refused with
+`invalid_value` too, naming the argument and why. A refusal repeats at most
+the first 100 characters of a text the call sent.
+
 ## Writing, by profile
 
 By default Trove only reads: a session with no profile offers no write tool at
