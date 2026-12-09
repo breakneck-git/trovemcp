@@ -30,6 +30,8 @@ _BACKOFF_BASE_S = 0.5
 # The most 429 pauses kept for `retry_after_since`; past it the oldest goes.
 _429_PAUSES_KEPT = 64
 API_URL = "https://api.notion.com/v1"
+# The most items Notion gives in one page of a list; every list here asks for it.
+PAGE_SIZE = 100
 # Hosts of this machine, as urlsplit gives them: requests to them skip any proxy.
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
@@ -226,7 +228,7 @@ class NotionClient:
         *,
         filter: dict | None,
         start_cursor: str | None = None,
-        page_size: int = 100,
+        page_size: int = PAGE_SIZE,
     ) -> dict:
         body: dict[str, Any] = {"page_size": page_size}
         if filter is not None:
@@ -280,26 +282,26 @@ class NotionClient:
         return self._call("GET", f"/blocks/{quote(block_id, safe='')}")
 
     def block_children(self, block_id: str, start_cursor: str | None = None) -> dict:
-        """One page of the children of a page or a block, up to 100 (retrieve block
+        """One page of the children of a page or a block, up to `PAGE_SIZE` (retrieve block
         children): its `next_cursor` asks for the next. One level: a child's own
         children are a request of their own."""
-        query: dict[str, Any] = {"page_size": 100}
+        query: dict[str, Any] = {"page_size": PAGE_SIZE}
         if start_cursor is not None:
             query["start_cursor"] = start_cursor
         return self._call("GET", f"/blocks/{quote(block_id, safe='')}/children?" + urlencode(query))
 
     def list_comments(self, block_id: str, start_cursor: str | None = None) -> dict:
-        """One page of the unresolved comments on a page or a block, up to 100,
+        """One page of the unresolved comments on a page or a block, up to `PAGE_SIZE`,
         oldest first: its `next_cursor` asks for the next."""
-        query: dict[str, Any] = {"block_id": block_id, "page_size": 100}
+        query: dict[str, Any] = {"block_id": block_id, "page_size": PAGE_SIZE}
         if start_cursor is not None:
             query["start_cursor"] = start_cursor
         return self._call("GET", "/comments?" + urlencode(query))
 
     def list_templates(self, ds_id: str, start_cursor: str | None = None) -> dict:
-        """One page of the templates of a data source, up to 100: `templates`
+        """One page of the templates of a data source, up to `PAGE_SIZE`: `templates`
         ({id, name, is_default}), `has_more`, `next_cursor`."""
-        query: dict[str, Any] = {"page_size": 100}
+        query: dict[str, Any] = {"page_size": PAGE_SIZE}
         if start_cursor is not None:
             query["start_cursor"] = start_cursor
         return self._call("GET", f"/data_sources/{quote(ds_id, safe='')}/templates?"
@@ -374,7 +376,7 @@ class NotionClient:
         ids: list[str] = []
         cursor: str | None = None
         while True:
-            query = {"data_source_id": ds_id, "page_size": 100}
+            query = {"data_source_id": ds_id, "page_size": PAGE_SIZE}
             if cursor is not None:
                 query["start_cursor"] = cursor
             answer = self._call("GET", "/views?" + urlencode(query))
@@ -439,7 +441,7 @@ class NotionClient:
 
     def _search(self, body: dict) -> Iterator[tuple[int, str, dict]]:
         def send(cursor: str | None) -> dict:
-            page = {**body, "page_size": 100}
+            page = {**body, "page_size": PAGE_SIZE}
             if cursor is not None:
                 page["start_cursor"] = cursor
             return self._call("POST", "/search", page)

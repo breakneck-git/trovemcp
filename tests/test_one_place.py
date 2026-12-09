@@ -41,3 +41,7 @@ def test_the_least_text_the_body_index_finds_is_one_constant() -> None:
 
 def test_an_id_is_made_bare_in_one_place() -> None:
     assert _spelled(r'replace\("-", ""\)') == ["settings.py"]
+
+
+def test_the_page_size_of_a_notion_list_is_one_constant() -> None:
+    assert _spelled(r"page_size\D*\b100\b|PAGE_SIZE = 100") == ["notion.py"]
