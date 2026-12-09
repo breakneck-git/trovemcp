@@ -454,7 +454,7 @@ answer: working while the API is down is half the point.
 ## Development
 
 ```bash
-uv sync                                  # project + pytest, into .venv
+uv sync                                  # project + pytest and mypy, into .venv
 uv run python tools/full_test_run.py     # the full run, behind a local lock: one at a time
 ```
 
