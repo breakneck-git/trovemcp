@@ -467,9 +467,10 @@ class WriteService:
                                              "add_comment", "apply_template",
                                              "apply_template_destructive"))
             journal.note(collection=source.name)
-            self._allow_held(profile, LEVEL[op], source, page_id)
+            live = self._allow_held(profile, LEVEL[op], source, page_id)
             if op in ("update_page", "update_page_destructive"):
-                return self._update_page(journal, profile, request, page_id, source, stored)
+                return self._update_page(journal, profile, request, page_id, source, stored,
+                                         live)
             if op == "append_body":
                 return body_write.append_body(self._conn, self._client, journal, page_id,
                                               request, arrived=arrived)
@@ -495,8 +496,8 @@ class WriteService:
                 raise Refused("invalid_value", "expected_version must be a version from query")
             journal.open("pending")
             return self._flip(
-                journal, page_id, source, stored, trash=op == "trash_page", expected=expected,
-                dry_run=bool(request.get("dry_run")),
+                journal, page_id, source, stored, live, trash=op == "trash_page",
+                expected=expected, dry_run=bool(request.get("dry_run")),
             )
         except Refused as exc:
             write_id = journal.end("refused", reason=exc.code)
@@ -539,7 +540,7 @@ class WriteService:
 
     def _update_page(
         self, journal: _Journal, profile: Profile, request: dict, page_id: str,
-        source: Source, stored: sqlite3.Row,
+        source: Source, stored: sqlite3.Row, page: dict | None,
     ) -> dict:
         expected = request.get("expected_version")
         if not isinstance(expected, str) or not expected:
@@ -557,7 +558,7 @@ class WriteService:
             raise Refused("invalid_value", "nothing to write: give properties or icon")
         journal.open("pending")
         return self._carry_out(
-            journal, page_id, source, stored, expected,
+            journal, page_id, source, stored, page, expected,
             lambda schema, live, icon_now: self._plan(
                 properties, schema, live, request, icon_now,
                 option_fields=profile.option_fields(source.name)),
@@ -818,13 +819,30 @@ class WriteService:
         if why is not None:
             raise Refused("forbidden", why)
 
-    def _allow_held(self, profile: Profile, level: str, source: Source, page_id: str) -> None:
-        """Refused `forbidden` unless the profile holds `level` where Trove holds the
-        page: its collection, or for a page outside databases its place."""
+    def _allow_held(
+        self, profile: Profile, level: str, source: Source, page_id: str
+    ) -> dict | None:
+        """Refused `forbidden` unless the profile holds `level` where the page is: for a
+        page outside databases its place, read up its chain in Notion; for a page of a
+        collection where Notion has it now, read once and returned for the write to
+        take, and `version_conflict` when that is not where Trove holds it — a move
+        the sync has not seen yet."""
         if sources.is_pages(source):
             self._allow_page(profile, level, page_id)
-        else:
-            _allow(profile, level, source.name)
+            return None
+        page = self._get(page_id)
+        parent = page.get("parent")
+        self._allow_live(profile, level, page_id, parent if isinstance(parent, dict) else {})
+        self._not_moved(page, source, page_id)
+        return page
+
+    def _not_moved(self, page: dict, source: Source, page_id: str) -> None:
+        """`version_conflict` unless Notion has the page where Trove holds it."""
+        if passes.left_source(page, source) is not False:
+            parent = page.get("parent")
+            was = parent if isinstance(parent, dict) else {}
+            raise Refused("version_conflict", f"page {page_id} is not where Trove holds it: "
+                          f"it is now {_place_text(self._place(was))}; wait for the sync")
 
     def _read_link(self, kind: str, oid: str) -> dict | None:
         """One link of a chain of parents; None when the integration cannot read it
@@ -1135,15 +1153,17 @@ class WriteService:
         page_id: str,
         source: Source,
         stored: sqlite3.Row,
+        read: dict | None,
         *,
         trash: bool,
         expected: str | None,
         dry_run: bool,
     ) -> dict:
-        """PATCH `in_trash` and take the page from the PATCH's answer."""
+        """PATCH `in_trash` and take the page from the PATCH's answer. `read`: the
+        page as `_allow_held` read it, or None to read it here."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
-        page = self._get(page_id)
+        page = self._get(page_id) if read is None else read
         live = by_id(page["properties"])
         version = page_version(strip_volatile(live))
         if expected is not None and version != expected:
@@ -1224,12 +1244,12 @@ class WriteService:
         level = LEVEL["move_page"]
         source, stored = self._stored(page_id)
         journal.note(collection=source.name)
-        if expected is None:
-            self._allow_held(profile, level, source, page_id)
+        held = None if expected is not None else self._allow_held(profile, level, source,
+                                                                   page_id)
         target, to = self._move_target(profile, parent, missing, level)
         journal.note(collection=target.name)
         journal.open("pending")
-        page = self._get(page_id)
+        page = self._get(page_id) if held is None else held
         parent_now = page.get("parent")
         was: dict = parent_now if isinstance(parent_now, dict) else {}
         if expected is not None and not _same_parent(was, expected):
@@ -1237,9 +1257,8 @@ class WriteService:
                           f"{_place_text(self._place(was))}; read it again")
         if expected is not None:
             self._allow_live(profile, level, page_id, was)
-        if expected is None and passes.left_source(page, source) is not False:
-            raise Refused("version_conflict", f"page {page_id} is not where Trove holds it: "
-                          f"it is now {_place_text(self._place(was))}; wait for the sync")
+        if expected is None:
+            self._not_moved(page, source, page_id)
         if _same_parent(was, to):
             raise Refused("invalid_value", f"page {page_id} is already "
                           f"{_place_text(self._place(to))}")
@@ -1457,7 +1476,7 @@ class WriteService:
                               dry_run=bool(request.get("dry_run")))
         source, stored = self._stored(page_id, gone_too=True)
         journal.note(collection=source.name)
-        self._allow_held(profile, LEVEL[reverse], source, page_id)
+        live = self._allow_held(profile, LEVEL[reverse], source, page_id)
         journal.reverts = write_id
         dry_run = bool(request.get("dry_run"))
         progress = json.loads(row["after_json"] or "{}")
@@ -1538,8 +1557,8 @@ class WriteService:
                     from None
         journal.open("pending")
         if reverse != "update_page":
-            return self._flip(journal, page_id, source, stored, trash=reverse == "trash_page",
-                              expected=None, dry_run=dry_run)
+            return self._flip(journal, page_id, source, stored, live,
+                              trash=reverse == "trash_page", expected=None, dry_run=dry_run)
         if stored["gone_at"] is not None:
             raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
         record = _read_record(row["before_json"])
@@ -1557,7 +1576,7 @@ class WriteService:
                 "back through its API; set it again by hand",
             )
         return self._carry_out(
-            journal, page_id, source, stored, row["version_after"],
+            journal, page_id, source, stored, live, row["version_after"],
             lambda schema, live, icon_now: _planned_before(before, schema), icon=icon,
             dry_run=dry_run,
         )
@@ -1651,6 +1670,7 @@ class WriteService:
         page_id: str,
         source: Source,
         stored: sqlite3.Row,
+        read: dict | None,
         expected: str,
         planner: Callable[[dict, dict, Any], list[Planned]],
         *,
@@ -1660,10 +1680,11 @@ class WriteService:
         """GET, the version, the planned values, PATCH and the write-through of a
         change of properties; `planner(schema, live, icon_now)` makes the values
         from the page's properties and icon as read now. `icon` is
-        the page's icon object to write (None clears it), or `_KEEP`."""
+        the page's icon object to write (None clears it), or `_KEEP`. `read`: the
+        page as `_allow_held` read it, or None to read it here."""
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
-        page = self._get(page_id)
+        page = self._get(page_id) if read is None else read
         live = by_id(page["properties"])
         version = page_version(strip_volatile(live))
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}

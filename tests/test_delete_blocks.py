@@ -472,7 +472,8 @@ def test_a_delete_in_the_middle_is_not_revertible_and_its_revert_leaves_the_bloc
     assert answer["code"] == "invalid_value", answer
     assert "end of their parent" in answer["error"], answer
     assert "page history in Notion" in answer["error"], answer
-    assert daemon.since_mark() == []  # refused before the first request
+    # Refused after the read of where the page is, before any request of the body.
+    assert daemon.since_mark() == [("GET", f"/v1/pages/{P1}")]
     assert _restores(fake) == []
     assert _read(daemon)["markdown"] == "A\n\nD\n"
 
@@ -732,10 +733,10 @@ def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_tras
     """Each DELETE takes longer than its price: the call sends none that would
     end past the seconds of one call, names those it left, and a call again
     with them and the body_version it gave trashes them."""
-    clock = priced(monkeypatch, 10)  # a read 1 s, a DELETE 1 s
+    clock = priced(monkeypatch, 11)  # a read 1 s, a DELETE 1 s
     blocks = [block("paragraph", f"p{n}") for n in range(10)]
     _put(fake, P1, blocks)
-    gone = [b["id"] for b in blocks[1:9]]  # two reads and eight DELETEs: 10 s
+    gone = [b["id"] for b in blocks[1:9]]  # the page, two reads, eight DELETEs: 11 s
     version = _read(daemon)["body_version"]
     ended: list[float] = []
 
@@ -751,8 +752,8 @@ def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_tras
 
     answer = _delete(daemon, gone, expected_body_version=version)
 
-    # Read by 2 s, DELETEs end at 3.25 ... 9.5: a seventh would end past 10.
-    assert ended == [3.25, 4.5, 5.75, 7.0, 8.25, 9.5], ended
+    # Read by 3 s, DELETEs end at 4.25 ... 10.5: a seventh would end past 11.
+    assert ended == [4.25, 5.5, 6.75, 8.0, 9.25, 10.5], ended
     assert answer["ok"] is True and answer["trashed"] == 6, answer
     assert answer["left"] == gone[6:], answer
     assert fake.deletes() == gone[:6]
@@ -774,10 +775,10 @@ def test_a_delete_that_ends_right_at_the_seconds_of_one_call_is_sent(
 ) -> None:
     """Each request takes just its price: the last DELETE ends right at the
     seconds of one call, not past them, and is sent."""
-    clock = priced(monkeypatch, 10)  # a read 1 s, a DELETE 1 s
+    clock = priced(monkeypatch, 11)  # a read 1 s, a DELETE 1 s
     blocks = [block("paragraph", f"p{n}") for n in range(9)]
     _put(fake, P1, blocks)
-    gone = [b["id"] for b in blocks[1:]]  # two reads and eight DELETEs: 10 s
+    gone = [b["id"] for b in blocks[1:]]  # the page, two reads, eight DELETEs: 11 s
     version = _read(daemon)["body_version"]
     ended: list[float] = []
 
@@ -793,7 +794,7 @@ def test_a_delete_that_ends_right_at_the_seconds_of_one_call_is_sent(
 
     answer = _delete(daemon, gone, expected_body_version=version)
 
-    assert ended == [3, 4, 5, 6, 7, 8, 9, 10], ended
+    assert ended == [4, 5, 6, 7, 8, 9, 10, 11], ended
     assert answer["ok"] is True and answer["trashed"] == 8 and answer["left"] == [], answer
     assert fake.deletes() == gone
 
@@ -804,7 +805,7 @@ def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_r
     """Each PATCH out of the trash takes longer than its price: the revert sends
     none that would end past the seconds of one call, names those it left, and
     a revert again takes them out of the trash."""
-    clock = priced(monkeypatch, 10)  # a read 1 s, a PATCH 1 s
+    clock = priced(monkeypatch, 11)  # a read 1 s, a PATCH 1 s; the page read first
     blocks = [block("paragraph", f"p{n}") for n in range(10)]
     _put(fake, P1, blocks)
     gone = [b["id"] for b in blocks[7:]]
@@ -825,8 +826,8 @@ def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_r
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
-    # Read by 2 s, PATCHes end at 5.75 and 9.5: a third would end past 10.
-    assert [t - start for t in ended] == [5.75, 9.5], ended
+    # Read by 3 s, PATCHes end at 6.75 and 10.5: a third would end past 11.
+    assert [t - start for t in ended] == [6.75, 10.5], ended
     assert answer["ok"] is True and answer["restored"] == 2, answer
     assert answer["left"] == gone[2:], answer
     assert _restores(fake) == gone[:2]

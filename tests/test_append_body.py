@@ -584,7 +584,7 @@ def test_trashes_of_a_revert_of_an_append_slower_than_their_price_stop_by_the_cl
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
     made = fake.block_ids(P1)[1:]
-    clock = priced(monkeypatch, 10)  # the read (2) and five DELETEs: 7 s
+    clock = priced(monkeypatch, 11)  # the page (1), the body (2), five DELETEs: 8 s
     ended: list[float] = []
 
     def get_takes() -> None:
@@ -599,8 +599,8 @@ def test_trashes_of_a_revert_of_an_append_slower_than_their_price_stop_by_the_cl
 
     first = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
-    # Read by 2 s, DELETEs end at 4 ... 10: a fifth would end past 10.
-    assert ended == [4, 6, 8, 10], ended
+    # Read by 3 s, DELETEs end at 5 ... 11: a fifth would end past 11.
+    assert ended == [5, 7, 9, 11], ended
     assert first["ok"] is True, first
     assert (first["trashed"], first["left"]) == (4, made[4:])
     assert fake.deletes() == made[:4]
