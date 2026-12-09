@@ -353,6 +353,13 @@ comments too; `delete` moves pages to the trash and back and nothing else;
 `admin` holds them all, and the schema, the database, the views and moves
 of pages besides.
 
+A level is checked on the page a call writes, not on the pages Notion changes
+because of it. Writing a two-way relation makes Notion change the pages on its
+other side too, and those may lie in a collection the profile holds no level
+on; Trove reads them into the database at once, and a revert of the write
+moves them back. A profile that may write a two-way relation may change its
+other side that way.
+
 and the profile a session writes by, in one of two ways:
 
 - `TROVE_PROFILE=example-editor` in the `env` of the `trove` server: every
