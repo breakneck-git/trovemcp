@@ -939,6 +939,31 @@ def test_a_lost_answer_without_a_key_is_looked_for_too(daemon: Daemon, fake: Fak
     assert len(fake.posts()) == 1
 
 
+def test_a_lost_answer_without_a_key_and_no_page_found_says_a_retry_makes_a_second(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Without a key a retry is a new call with nothing to look for: it posts again."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    answer = create(daemon, properties={"Name": "Keyless"})
+
+    assert answer["ok"] is False and answer["code"] == "outcome_unknown", answer
+    assert "a retry without idempotency_key makes a second page; look under the parent " \
+        "and in `writes` first" in answer["error"], answer
+    assert "a retry with the same idempotency_key" not in answer["error"], answer
+
+
+def test_a_lost_answer_with_a_key_does_not_warn_of_a_second_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    answer = create(daemon, properties={"Name": "Keyed"}, idempotency_key="k-warn")
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert "makes a second page" not in answer["error"], answer
+
+
 # -- 3. body: the markdown subset -----------------------------------------
 
 

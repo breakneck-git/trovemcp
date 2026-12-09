@@ -449,6 +449,18 @@ def test_a_write_the_daemon_took_and_gave_no_answer_to_is_outcome_unknown(
     assert "a retry without idempotency_key may do it twice" in text
 
 
+def test_a_page_made_without_a_key_whose_answer_is_lost_warns_of_a_second_page(
+    daemon: Daemon,
+) -> None:
+    text, stub = _stubbed(daemon, b"", "create_page", parent={"collection": "example_db"},
+                          properties={"Name": "Keyless"})
+
+    assert len(stub.requests) == 1
+    assert text.startswith("outcome_unknown: "), text
+    assert "a retry without idempotency_key makes a second page; look under the parent " \
+        "and in `writes` first" in text
+
+
 def test_a_write_answered_without_a_code_is_outcome_unknown(daemon: Daemon) -> None:
     text, stub = _stubbed(daemon, b'{"ok": false}\n')
 

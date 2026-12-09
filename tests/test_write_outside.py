@@ -267,6 +267,8 @@ def test_a_lost_answer_under_a_page_is_outcome_unknown_without_a_look(
                          properties={"title": "New"})
 
     assert answer["code"] == "outcome_unknown", answer
+    assert "a retry without idempotency_key makes a second page; look under the parent " \
+        "and in `writes` first" in answer["error"], answer
     assert [m for m, _p in asked_after_setup(daemon)].count("POST") == 1
     assert not any("/query" in p or p == "/v1/search" for _m, p in asked_after_setup(daemon))
     (row,) = daemon.writes()

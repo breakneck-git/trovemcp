@@ -995,10 +995,21 @@ class WriteService:
             lost = f"the answer to the write was lost ({exc.reason})"
             if sources.is_pages(create.source):
                 raise _Unknown(
-                    f"{lost}; a page under a page has no key to be looked for by: look "
-                    "under the parent before making it again"
+                    f"{lost}; a page under a page has no key to be looked for by: "
+                    f"{write_access.SECOND_PAGE}"
                 ) from None
-            found = self._look(journal, create, lost)
+            keyed = journal.keyed()
+            try:
+                found = self._look(journal, create, lost)
+            except _Unknown as unknown:
+                if keyed:
+                    raise
+                raise _Unknown(f"{unknown}; {write_access.SECOND_PAGE}") from None
+            if found is None and not keyed:
+                raise _Unknown(
+                    f"{lost}, and no page made since is the one it made, yet; "
+                    f"{write_access.SECOND_PAGE}"
+                ) from None
             if found is None:
                 raise _Unknown(
                     f"{lost}, and no page made since is the one it made, yet; a retry "

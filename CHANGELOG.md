@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused `outcome_unknown`, not `sync_down`: it may have landed. `sync_down` is
   now only a call that was never sent, or a read whose answer was lost. A client
   that retried on `sync_down` should look at `writes` on `outcome_unknown` first.
+- A `create_page` without `idempotency_key` whose answer is lost, and whose page
+  is not found, says in its `outcome_unknown` that a retry makes a second page.
 - A text searched in page bodies, by `search` or by `query`'s `body` `contains`,
   must be 3 to 256 characters: a longer one is refused `invalid_value` (a long
   text made a search slow). `query`'s `limit` is 0 to 1000 and `search`'s 1 to

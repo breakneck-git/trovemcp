@@ -349,12 +349,12 @@ class Access:
         caller = choice.caller(self._caller)
         if caller is not None:
             request["caller"] = caller
-        answer = _ask(self._socket, request, reading=reading)
+        answer = _ask(self._socket, request, reading=reading, op=op)
         if answer.get("ok") is True:
             return answer
         code, error = answer.get("code"), answer.get("error")
         if not isinstance(code, str) or not isinstance(error, str):
-            raise _lost(reading, f"the daemon answered with no code: {answer!r}")
+            raise _lost(reading, f"the daemon answered with no code: {answer!r}", op)
         raise Refused(code, error.removeprefix(f"{code}: "))
 
 
@@ -383,16 +383,23 @@ def json_line(message: Mapping[str, Any]) -> bytes:
     return json.dumps(message, ensure_ascii=False).encode() + b"\n"
 
 
-def _lost(reading: bool, what: str) -> Refused:
+# What a create_page whose answer is lost says when nothing can find its page
+# again: the daemon's, and the server's when the daemon's own answer is lost.
+SECOND_PAGE = ("a retry without idempotency_key makes a second page; look under the "
+               "parent and in `writes` first")
+
+
+def _lost(reading: bool, what: str, op: str) -> Refused:
     """A call that left for the daemon and whose answer is lost: a read is only
     lost (`sync_down`); a write may have landed (`outcome_unknown`)."""
     if reading:
         return Refused("sync_down", f"{what}; nothing was read")
-    return Refused("outcome_unknown", f"{what}; it may have landed: see `writes`; a retry "
-                   "without idempotency_key may do it twice")
+    retry = SECOND_PAGE if op == "create_page" else \
+        "a retry without idempotency_key may do it twice"
+    return Refused("outcome_unknown", f"{what}; it may have landed: see `writes`; {retry}")
 
 
-def _ask(path: Path, request: Mapping[str, Any], *, reading: bool = False) -> dict[str, Any]:
+def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str) -> dict[str, Any]:
     line = json_line(request)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(ANSWER_TIMEOUT_S)
@@ -413,11 +420,12 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool = False) -> di
         else:
             why = "it closed the connection"
     if not data.endswith(b"\n"):
-        raise _lost(reading, f"the sync daemon took the call but gave no answer ({why})")
+        raise _lost(reading, f"the sync daemon took the call but gave no answer ({why})", op)
     try:
         answer = json.loads(data)
     except ValueError:
         answer = None
     if not isinstance(answer, dict):
-        raise _lost(reading, "the sync daemon took the call but its answer is no JSON object")
+        raise _lost(reading, "the sync daemon took the call but its answer is no JSON object",
+                    op)
     return answer
