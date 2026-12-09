@@ -156,7 +156,8 @@ changes between workspaces**. It holds:
   Pages outside databases (under another page, or in the workspace) are the
   collection `pages`, with the title alone: each tick reads the ones edited
   since the last, and once a day a sweep notices the ones that went. They are
-  read only; a `[[sources]]` entry named `pages` takes `export` alone.
+  read only; a `[[sources]]` entry named `pages` takes `export` and `bodies`
+  alone.
 - `[[sources]]` — optional overrides of the data sources they name:
   `data_source_id`, the collection's `name` (`a-z`, `0-9` and `_` only: it
   names a file of the export), and the roles of their fields,
