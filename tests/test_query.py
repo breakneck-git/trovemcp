@@ -517,7 +517,6 @@ def test_a_long_contains_operand_is_folded_once_per_query_not_once_per_item() ->
     assert first.count == again.count == 0
     assert after_one == 1
     assert _CountingText.folds == 2  # one per query: nothing outlives it
-    assert run_query(items, where={"any_of": [{"Name": {"contains": "OF THE LONG"}}]}).count == 500
     assert type(where["Name"]["contains"]) is _CountingText  # the caller's condition is as sent
 
 
@@ -525,3 +524,16 @@ def test_the_query_module_keeps_no_cache_of_operands() -> None:
     import trove.query as module
 
     assert not [name for name, value in vars(module).items() if hasattr(value, "cache_info")]
+
+
+def test_an_operand_inside_any_of_is_folded_once_per_query_too() -> None:
+    items = [{"id": str(n), "Name": f"Item {n} of the long list"} for n in range(500)]
+    operand = _CountingText("OF THE LONG")
+    where = {"any_of": [{"Name": {"contains": operand}}, {"Name": {"contains": "nothing"}}]}
+    _CountingText.folds = 0
+
+    result = run_query(items, where=where)
+
+    assert result.count == 500
+    assert _CountingText.folds == 1
+    assert type(where["any_of"][0]["Name"]["contains"]) is _CountingText
