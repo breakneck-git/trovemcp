@@ -16,7 +16,6 @@ import os
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from functools import wraps
 from typing import Annotated, Any
 
@@ -46,7 +45,7 @@ from trove.aggregate import aggregate as aggregate_items
 from trove.aggregate import group_fields
 from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody, NotKept
 from trove.config import Scenarios, find_config, load_scenarios
-from trove.db import PAGES
+from trove.db import PAGES, now_utc
 from trove.describe import about
 from trove.describe import describe as describe_database
 from trove.domain import select_state
@@ -1949,7 +1948,7 @@ def main() -> None:
         path = find_config()
         settings = load_settings(path)
         scenarios = load_scenarios(path)
-        catalog = Catalog(settings, now=lambda: datetime.now(UTC))
+        catalog = Catalog(settings, now=now_utc)
         access = Access.from_env(settings, os.environ, lambda: catalog.names)
     except TroveError as exc:
         raise SystemExit(str(exc)) from None

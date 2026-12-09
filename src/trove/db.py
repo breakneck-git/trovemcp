@@ -253,9 +253,14 @@ def pushes_full(conn: sqlite3.Connection) -> set[str]:
         f"SELECT collection FROM sync_state WHERE {PUSHES_FULL}")}
 
 
+def now_utc() -> datetime:
+    """Now, an aware moment in UTC: the clock the server and the sync read."""
+    return datetime.now(timezone.utc)
+
+
 def utc_now() -> str:
     """Now in the database's time format: UTC ISO-8601, milliseconds, `Z`."""
-    return stamp(datetime.now(timezone.utc))
+    return stamp(now_utc())
 
 
 def stamp(moment: datetime) -> str:

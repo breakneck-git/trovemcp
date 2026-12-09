@@ -46,7 +46,7 @@ import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import FrameType
 from typing import Literal
@@ -119,10 +119,6 @@ class _Incremental:
     ok: bool
 
 
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def sync_version() -> str:
     """TROVE_SYNC_VERSION, else the short git sha of the package's checkout,
     else "unknown"."""
@@ -156,7 +152,7 @@ class Runner:
         client: NotionClient,
         settings: Settings,
         *,
-        clock: Callable[[], datetime] = _utc_now,
+        clock: Callable[[], datetime] = db.now_utc,
         sleep: Callable[[float], None] | None = None,
         exporter: export.Exporter | None = None,
         heartbeat_url: str | None = None,
@@ -562,7 +558,7 @@ def main() -> None:
                      scrubbed)
         runner = Runner(
             conn, client, settings,
-            exporter=export.exporter_for(conn, settings, clock=_utc_now),
+            exporter=export.exporter_for(conn, settings, clock=db.now_utc),
             heartbeat_url=heartbeat.url_from(os.environ),
         )
         runner.start()
