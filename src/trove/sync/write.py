@@ -223,7 +223,9 @@ def upsert_page(
     values back. An equal time writes: the same answer again. A later
     `last_edited_time` writes whatever the times: Notion's clock, not this
     host's, says the answer is newer, and a host clock set back must not keep
-    an edit out until the next full pass.
+    an edit out until the next full pass. Not over a gone mark: `mark_gone`
+    moves no `last_edited_time`, and an older answer must not bring back a
+    page later found gone.
     """
     fetched_at = fetched_at if fetched_at is not None else now
     props_json = canonical_json(props)
@@ -235,7 +237,8 @@ def upsert_page(
             (page["id"],),
         ).fetchone()
         if (old is not None and old["fetched_at"] is not None and fetched_at < old["fetched_at"]
-                and page["last_edited_time"] <= old["last_edited_time"]):
+                and (page["last_edited_time"] <= old["last_edited_time"]
+                     or old["gone_at"] is not None)):
             return Upsert(changed=False, revived=False)
         new = (
             source.data_source_id,
