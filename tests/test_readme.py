@@ -1,8 +1,10 @@
-"""README's table of tools against the list the server gives a client.
+"""README's tables against what they describe, and trove.example.toml with them.
 
 Both ways: a tool the server lists has a row, and a row names a tool the server
 lists. The rows offered "always" are the list of a session whose config has
-neither [write] nor [bodies].
+neither [write] nor [bodies]. The table of [sync] keys is written into a config
+and loaded, and so are the keys trove.example.toml shows commented out: both
+must give the settings of a file that sets nothing.
 """
 
 from __future__ import annotations
@@ -10,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import tomllib
+from dataclasses import fields
 from pathlib import Path
 
 from db_fixtures import build, settings_toml
@@ -19,19 +23,26 @@ from trove.catalog import Catalog
 from trove.config import load_scenarios
 from trove.db import now_utc
 from trove.server import Tools, build_server
-from trove.settings import load_settings
+from trove.settings import SyncSettings, load_settings
 from trove.write_access import Access
 
-README = Path(__file__).resolve().parent.parent / "README.md"
+ROOT = Path(__file__).resolve().parent.parent
+README = ROOT / "README.md"
+EXAMPLE = ROOT / "trove.example.toml"
+
+
+def _table(heading: str) -> list[list[str]]:
+    """The cells of each row of the table under `heading` in README."""
+    section = README.read_text(encoding="utf-8").split(f"\n{heading}\n")[1].split("\n## ")[0]
+    lines = [line for line in section.splitlines() if line.startswith("|")]
+    # past the header and its rule
+    return [[cell.strip() for cell in line.strip("|").split("|")] for line in lines[2:]]
 
 
 def _rows() -> dict[str, str]:
     """Each tool of README's table with what its row says in "offered"."""
-    section = README.read_text(encoding="utf-8").split("\n## Tools\n")[1].split("\n## ")[0]
-    table = [line for line in section.splitlines() if line.startswith("|")]
     rows: dict[str, str] = {}
-    for line in table[2:]:  # past the header and its rule
-        cells = [cell.strip() for cell in line.strip("|").split("|")]
+    for cells in _table("## Tools"):
         for name in re.findall(r"`([a-z_]+)`", cells[0]):
             rows[name] = cells[-1]
     return rows
@@ -71,3 +82,30 @@ def test_the_table_names_every_tool_the_server_can_list(tmp_path: Path) -> None:
 def test_the_rows_offered_always_are_the_list_with_nothing_added(tmp_path: Path) -> None:
     always = {name for name, offered in _rows().items() if offered == "always"}
     assert always == _listed(tmp_path, everything=False)
+
+
+def _loaded(tmp_path: Path, assignments: list[str]) -> SyncSettings:
+    """[sync] as a config with these lines in it loads."""
+    config = tmp_path / "trove.toml"
+    config.write_text(settings_toml(tmp_path / "t.db") + "\n[sync]\n" + "\n".join(assignments))
+    return load_settings(config, "example-host").sync
+
+
+def _assert_the_defaults(tmp_path: Path, assignments: list[str]) -> None:
+    named = [line.split("=")[0].strip() for line in assignments]
+    assert sorted(named) == sorted(f.name for f in fields(SyncSettings))
+    assert _loaded(tmp_path, assignments) == SyncSettings()
+
+
+def test_the_table_of_sync_keys_names_every_key_with_its_default(tmp_path: Path) -> None:
+    _assert_the_defaults(tmp_path, [
+        f"{key.strip('`')} = {default.strip('`')}"
+        for key, default, _ in _table("### The `[sync]` keys")
+    ])
+
+
+def test_the_example_config_shows_every_sync_key_with_its_default(tmp_path: Path) -> None:
+    text = EXAMPLE.read_text(encoding="utf-8")
+    assert tomllib.loads(text)["sync"] == {}  # shown, none set
+    section = text.split("\n[sync]\n")[1].split("\n# -- ")[0]
+    _assert_the_defaults(tmp_path, re.findall(r"^# ([a-z_]+ = .+)$", section, re.MULTILINE))

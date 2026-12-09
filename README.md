@@ -231,6 +231,36 @@ The config is found via `TROVE_CONFIG`, else
 paths in it start at its folder. `TROVE_HOST` picks the host; `TROVE_DB`
 replaces its `db_path`.
 
+### The `[sync]` keys
+
+All are optional; list only the ones you change. A key the table lacks is
+refused, and so is a value out of its range: a number is above 0 unless the row
+says otherwise.
+
+| key | default | what it sets |
+|---|---|---|
+| `full_interval_s` | `900` | seconds after a full pass until the next one; the passes between, every `incremental_interval_s` of the host, read what was edited |
+| `overlap_s` | `120` | how many seconds before its last success an incremental pass starts reading edits; at least 60, as Notion dates edits to the minute |
+| `reverse_reread_max` | `25` | pages on the other side of changed relations that one pass reads again, the rest waiting for a full pass; a whole number, 0 reads none |
+| `backoff_floor_s` | `120` | after a 429 the interval between passes doubles, to this many seconds at least |
+| `backoff_cap_s` | `480` | ... and to this many at most; not below `backoff_floor_s` |
+| `backoff_recover_s` | `600` | seconds after the last 429 when the host's own interval is back |
+| `window_days` | `7` | how many days back from today's midnight a `coverage = "window"` source reaches; a whole number above 0 |
+| `timezone` | `"+00:00"` | the fixed offset `±HH:MM` days are counted in (above) |
+| `stale_after_minutes` | `20` | the age of the data past which the server's answers carry a warning |
+| `runs_keep_days` | `7` | days the passes stay in `sync_runs`; a whole number, at least 1 |
+| `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next; a whole number, 0 reads none |
+| `relation_page_limit` | `25` | requests one cut relation, people or text property may take to be read whole; past it the value stays cut and is flagged; a whole number, at least 1 |
+| `rps` | `3.0` | requests to Notion a second at most |
+| `writeback_max_per_pass` | `50` | pages `[sources.writeback]` writes after one full pass at most; a whole number, 0 writes none |
+| `heartbeat_interval_s` | `60` | seconds between heartbeats that say the same state (below); 0 sends one after every tick |
+| `notion_version` | `"2026-03-11"` | the `Notion-Version` header the sync sends |
+| `exclude` | `[]` | ids of data sources the sync leaves out though the integration sees them |
+
+One setting of the sync is an environment variable: `TROVE_SYNC_VERSION` is the
+version it records of itself (`sync_version`). Without it that is the short git
+sha of the package's checkout, else `unknown`.
+
 ### Heartbeat
 
 `trove-sync` can tell a monitor that it is alive. Set `TROVE_HEARTBEAT_URL` in

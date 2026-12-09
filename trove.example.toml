@@ -7,14 +7,47 @@
 # TROVE_CONFIG, else ~/.config/trove/trove.toml (never the working directory).
 
 # -- the sync ----------------------------------------------------------------------
-# Defaults live in settings.py; list only the keys you change.
+# Every key is optional; each is shown commented out with its default. Uncomment
+# only the ones you change (README has the ranges).
 [sync]
+# Seconds after a full pass until the next; the incremental passes between them
+# run every incremental_interval_s of the host.
+# full_interval_s = 900
+# How far before its last success an incremental pass starts reading; at least 60.
+# overlap_s = 120
+# Pages on the other side of changed relations that one pass reads again.
+# reverse_reread_max = 25
+# After a 429 the interval between passes doubles, within floor and cap, until
+# this long after the last 429.
+# backoff_floor_s = 120
+# backoff_cap_s = 480
+# backoff_recover_s = 600
+# How many days back a source with coverage = "window" reaches.
+# window_days = 7
 # The zone, as a fixed offset ±HH:MM, in which "today", day and hour buckets and
 # the window of a windowed source are counted. No zone names, no summer time.
-# timezone = "+00:00"    # the default: UTC
+# timezone = "+00:00"    # UTC
+# The server's answers warn once the data is older than this.
+# stale_after_minutes = 20
+# Days the passes stay in sync_runs.
+# runs_keep_days = 7
+# Pages missing from a listing that one full pass reads by id.
+# gone_check_max = 25
+# Requests one cut relation, people or text property may take to be read whole.
+# relation_page_limit = 25
+# Requests to Notion a second at most.
+# rps = 3.0
+# Pages [sources.writeback] writes after one full pass at most.
+# writeback_max_per_pass = 50
 # At most one heartbeat (TROVE_HEARTBEAT_URL) per this many seconds while the
 # state stays the same; a change between up and down goes at once.
-# heartbeat_interval_s = 60    # the default
+# heartbeat_interval_s = 60
+# The Notion-Version header the sync sends.
+# notion_version = "2026-03-11"
+# Ids of data sources the sync leaves out though the integration sees them.
+# exclude = []
+# The version the sync records of itself is TROVE_SYNC_VERSION in its
+# environment, else the git sha of its checkout.
 
 # -- hosts -------------------------------------------------------------------------
 # TROVE_HOST picks one; TROVE_DB replaces its db_path. role and integration are
