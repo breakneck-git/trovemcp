@@ -94,6 +94,12 @@ def normalize_writable(prop: Mapping[str, Any]) -> Any:
     return value
 
 
+def canonical_json(value: Any) -> str:
+    """`value` as JSON in one spelling: keys sorted, no spaces, text as it is.
+    The one form Trove hashes and keeps, so an unchanged value is the same text."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
 def page_version(properties: Mapping[str, Mapping[str, Any]]) -> str:
     """sha256 hex of the writable properties, keyed by property id."""
     writable = {
@@ -101,7 +107,7 @@ def page_version(properties: Mapping[str, Mapping[str, Any]]) -> str:
         for pid, prop in properties.items()
         if prop.get("type") not in READ_ONLY_TYPES
     }
-    blob = json.dumps(writable, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    blob = canonical_json(writable)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
@@ -110,5 +116,5 @@ def schema_hash(properties: Mapping[str, Any]) -> str:
     sorted: the `schema_hash` of `describe` and the `expected_schema_hash` of a
     change of the schema. The properties alone: a title
     or an icon changed meanwhile does not undo a change of a property."""
-    blob = json.dumps(properties, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    blob = canonical_json(properties)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()

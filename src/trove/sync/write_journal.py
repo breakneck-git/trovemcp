@@ -20,6 +20,7 @@ from trove.notion import (
 )
 from trove.profiles import PAGE_PREFIX, Profile
 from trove.sync import write
+from trove.version import canonical_json
 from trove.write_values import Refused
 
 # The reason of a row whose write landed and whose daemon broke after it.
@@ -62,10 +63,6 @@ class Ambiguous(Exception):
         self.other = other
 
 
-def dumps(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-
-
 # The sync_meta key of the last row of `writes` the scrub went through.
 # `writes.id` has no AUTOINCREMENT: an id is reused only once the rows above
 # it are deleted. Whatever comes to delete rows of `writes` resets this mark,
@@ -104,7 +101,7 @@ def scrub_signed_links(conn: sqlite3.Connection) -> int:
             value = json.loads(text)
             kept = strip_record(value)
             if kept != value:
-                fields[name] = dumps(kept)
+                fields[name] = canonical_json(kept)
         if not fields:
             continue
         with write.transaction(conn):

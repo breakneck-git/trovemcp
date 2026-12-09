@@ -86,11 +86,11 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     Unknown,
-    dumps,
     failure,
     read,
 )
 from trove.sync.write_socket import refusal
+from trove.version import canonical_json
 from trove.write_values import Refused
 
 _POSITIONS = ("start", "end")
@@ -146,8 +146,8 @@ def _update_open(
     target, parent = found
     sent = _update_of(target, parent, markdown)
     # The block's markdown before is what its revert writes back: lossless (`_update_of`).
-    journal.update(before_json=dumps(body.own(target)[0]),
-                   after_json=dumps({"block_id": target["id"]}))
+    journal.update(before_json=canonical_json(body.own(target)[0]),
+                   after_json=canonical_json({"block_id": target["id"]}))
     _within_one_call(live, live, 1, 0, "update_block", waited)
     if dry_run:
         write_id = journal.end("dry_run")
@@ -463,7 +463,7 @@ def _guarded(journal: Journal, writer: _Writer, call: Callable[[], dict]) -> dic
         # Nothing leaves the row pending: what was written is said.
         if journal.pending():
             journal.end("failed", reason=(f"{LANDED_THEN_FAILED}: " if writer.sent else "")
-                        + type(exc).__name__, after_json=dumps(writer.progress()))
+                        + type(exc).__name__, after_json=canonical_json(writer.progress()))
         raise
 
 
@@ -559,7 +559,7 @@ def read_before(
     markdown kept is not all of the body."""
     live = body_read.tree(conn, client, page_id)
     before = body.render(live)
-    journal.update(before_json=dumps(before.markdown), version_before=before.version)
+    journal.update(before_json=canonical_json(before.markdown), version_before=before.version)
     if before.version != expected:
         raise Failed("version_conflict", "the body has changed since it was read: read it "
                      "again with read_body and write against its body_version; nothing "
@@ -605,7 +605,7 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
     was under way: what landed in `after_json`, the version of the body after
     (read when `version` is None), and the refusal, `said` after the reason."""
     queue_refresh(conn, page_id)
-    done = {"after_json": dumps(progress),
+    done = {"after_json": canonical_json(progress),
             "version_after": version or _version_after(conn, client, page_id)}
     if isinstance(exc, Unknown):
         write_id = journal.end("unknown", reason="outcome_unknown", **done)
@@ -620,7 +620,7 @@ def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, 
     `version` is None); that version."""
     queue_refresh(conn, page_id)
     version = version or _version_after(conn, client, page_id)
-    journal.end("done", after_json=dumps(progress), version_after=version)
+    journal.end("done", after_json=canonical_json(progress), version_after=version)
     return version
 
 

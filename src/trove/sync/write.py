@@ -20,6 +20,7 @@ from trove.notion import STOPPED
 from trove.schema_map import property_name
 from trove.settings import Source
 from trove.sync import body_queue
+from trove.version import canonical_json
 
 
 @dataclass
@@ -54,11 +55,6 @@ class Upsert:
 
 # One write transaction of the sync: the database's own (`db.transaction`).
 transaction = db.transaction
-
-
-def _dumps(value: Any) -> str:
-    # Canonical, so an unchanged page serialises to the same text every time.
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
 def ensure_source(conn: sqlite3.Connection, source: Source, title: str | None) -> None:
@@ -123,7 +119,7 @@ def change_schema(
             if json.loads(old) != schema:
                 conn.execute(
                     "UPDATE data_sources SET schema_json = ? WHERE id = ?",
-                    (_dumps(schema), source.data_source_id),
+                    (canonical_json(schema), source.data_source_id),
                 )
             return False
         prev = _former_names(
@@ -134,7 +130,7 @@ def change_schema(
         conn.execute(
             "UPDATE data_sources SET schema_prev_json = ?, schema_json = ?, schema_at = ? "
             "WHERE id = ?",
-            (prev, _dumps(schema), at, source.data_source_id),
+            (prev, canonical_json(schema), at, source.data_source_id),
         )
         _touch_state(conn, source.data_source_id)
     return True
@@ -227,8 +223,8 @@ def upsert_page(
     values back. An equal time writes: the same answer again.
     """
     fetched_at = fetched_at if fetched_at is not None else now
-    props_json = _dumps(props)
-    incomplete_json = _dumps(incomplete) if incomplete is not None else None
+    props_json = canonical_json(props)
+    incomplete_json = canonical_json(incomplete) if incomplete is not None else None
     with transaction(conn):
         old = conn.execute(
             "SELECT data_source_id, props_json, version, last_edited_time, gone_at, "

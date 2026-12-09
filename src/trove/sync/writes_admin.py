@@ -57,11 +57,10 @@ from trove.sync.write_journal import (
     Journal,
     Unknown,
     allow,
-    dumps,
     failure,
 )
 from trove.sync.write_journal import read as _read
-from trove.version import schema_hash
+from trove.version import canonical_json, schema_hash
 from trove.write_values import (
     OPTION_KINDS,
     OPTIONS_MAX,
@@ -291,7 +290,7 @@ class AdminWrites:
             stored = write.stored_schema(self._conn, source).get("properties") or {}
             raise Refused("version_conflict", _schema_conflict(stored, held))
         plan = planner(live)
-        journal.update(before_json=dumps(plan.before), version_before=now_hash)
+        journal.update(before_json=canonical_json(plan.before), version_before=now_hash)
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
                               "body": plan.body}
@@ -318,7 +317,7 @@ class AdminWrites:
                 "diff": _schema_diff(plan.before, after), "db_fresh": fresh,
                 **_lost_shown(plan),
             }
-            journal.end("done", after_json=dumps(after), version_after=after_hash)
+            journal.end("done", after_json=canonical_json(after), version_after=after_hash)
             return answer
         except BaseException as exc:
             journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
@@ -450,7 +449,7 @@ class AdminWrites:
             "title": rich_text("title", title),
             "initial_data_source": {"properties": properties},
         }
-        journal.open("pending", before_json=dumps({}))
+        journal.open("pending", before_json=canonical_json({}))
         if request.get("dry_run"):
             notion_request = {"method": "POST", "path": "/v1/databases", "body": body}
             write_id = journal.end("dry_run")
@@ -470,7 +469,7 @@ class AdminWrites:
                 "data_source_id": ds_id, "database": _database_shown(made),
                 "db_fresh": fresh,
             }
-            journal.end("done", collection=name, after_json=dumps(
+            journal.end("done", collection=name, after_json=canonical_json(
                 {"in_trash": False, "data_source_id": ds_id}))
             return answer
         except BaseException as exc:
@@ -528,7 +527,7 @@ class AdminWrites:
                     f"the database changed after the write: {', '.join(moved)}; undo by hand",
                 )
         before = {key: strip_file(database.get(key)) for key in body}
-        journal.update(before_json=dumps(before))
+        journal.update(before_json=canonical_json(before))
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/databases/{db_id}", "body": body}
             write_id = journal.end("dry_run")
@@ -550,7 +549,7 @@ class AdminWrites:
                 "diff": {key: [_database_flat(key, before[key]), _database_flat(key, after[key])]
                          for key in body},
             }
-            journal.end("done", after_json=dumps(after))
+            journal.end("done", after_json=canonical_json(after))
             return answer
         except BaseException as exc:
             journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
@@ -598,7 +597,7 @@ class AdminWrites:
                      "the views; see list_views for whether the view was made")
         try:
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(made)}
-            journal.end("done", target_id=made["id"], after_json=dumps(made))
+            journal.end("done", target_id=made["id"], after_json=canonical_json(made))
             return answer
         except BaseException as exc:
             journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
@@ -641,7 +640,7 @@ class AdminWrites:
                     f"the view changed after the write: {', '.join(moved)}; undo by hand",
                 )
         before = {key: view.get(key) for key in body}
-        journal.update(before_json=dumps(before))
+        journal.update(before_json=canonical_json(before))
         if dry_run:
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id, "notion_request": {
@@ -656,7 +655,7 @@ class AdminWrites:
             after = {key: patched.get(key) for key in body}
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(patched),
                       "diff": {key: [before[key], after[key]] for key in body}}
-            journal.end("done", after_json=dumps(after))
+            journal.end("done", after_json=canonical_json(after))
             return answer
         except BaseException as exc:
             journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
@@ -665,7 +664,7 @@ class AdminWrites:
     def _delete_view(self, journal: Journal, view: dict, *, dry_run: bool) -> dict:
         """DELETE a view; the row keeps the whole view from before it."""
         view_id = view["id"]
-        journal.update(before_json=dumps(view))
+        journal.update(before_json=canonical_json(view))
         if dry_run:
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id, "notion_request": {

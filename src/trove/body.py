@@ -40,7 +40,6 @@ text, so its markdown read back is the same tree (the parser, next commit).
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
@@ -48,6 +47,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from trove.flatten import file_url, hosted, strip_file
+from trove.version import canonical_json
 from trove.write_values import Refused, Span, rich_text
 
 # The version of `render` the sync's stored bodies were made by: raised when
@@ -128,7 +128,7 @@ def render(blocks: Sequence[Mapping[str, Any]], *, with_ids: bool = False) -> Bo
     out = _Out(with_ids)
     lines = out.blocks(blocks)
     tree = [_normal(b) for b in blocks]
-    digest = hashlib.sha256(_json(tree).encode()).hexdigest()
+    digest = hashlib.sha256(canonical_json(tree).encode()).hexdigest()
     return Body("".join(line + "\n" for line in lines), digest, out.lossless)
 
 
@@ -145,7 +145,7 @@ def _runs(rich: Sequence[Mapping[str, Any]]) -> list[_Run]:
             content = (item.get("text") or {}).get("content", item.get("plain_text", ""))
         else:
             content = item.get("plain_text", "")
-            raw = _json(item.get(kind))
+            raw = canonical_json(item.get(kind))
         runs.append(_Run(
             content, bold=bool(marks.get("bold")), italic=bool(marks.get("italic")),
             strikethrough=bool(marks.get("strikethrough")),
@@ -245,11 +245,6 @@ def _lasting(payload: Any) -> Any:
     if "icon" in out:
         out["icon"] = strip_file(out["icon"])
     return out
-
-
-def _json(value: Any) -> str:
-    """`value` as the version hashes it: one spelling for one value."""
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
 def carried(block: Mapping[str, Any]) -> bool:

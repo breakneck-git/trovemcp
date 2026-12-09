@@ -1,0 +1,27 @@
+"""Ratchets: a rule the code keeps in one place stays in one place.
+
+Each test reads the package's source and finds where a rule is spelled out; a
+second spelling of it fails here, so it comes back through the one.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "trove"
+
+
+def _spelled(pattern: str) -> list[str]:
+    """The files of the package, relative to it, with a line matching `pattern`,
+    one entry per line."""
+    found = []
+    for path in sorted(SRC.rglob("*.py")):
+        for line in path.read_text("utf-8").splitlines():
+            if re.search(pattern, line):
+                found.append(str(path.relative_to(SRC)))
+    return found
+
+
+def test_canonical_json_is_spelled_once() -> None:
+    assert _spelled(r"sort_keys=True") == ["version.py"]

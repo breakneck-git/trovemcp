@@ -135,11 +135,10 @@ from trove.sync.write_journal import Journal as _Journal
 from trove.sync.write_journal import Unknown as _Unknown
 from trove.sync.write_journal import allow as _allow
 from trove.sync.write_journal import close_stopped
-from trove.sync.write_journal import dumps as _dumps
 from trove.sync.write_journal import failure as _failure
 from trove.sync.write_journal import read as _read
 from trove.sync.write_socket import refusal
-from trove.version import normalize_writable, page_version
+from trove.version import canonical_json, normalize_writable, page_version
 from trove.write_values import (
     REQUEST_BYTES_MAX,
     Planned,
@@ -624,7 +623,7 @@ class WriteService:
             raise _failure(exc) from None
         body_write.queue_refresh(self._conn, page_id, after_s=TEMPLATE_FILL_S)
         done = {**template, "erase_content": erase}
-        journal.end("done", after_json=_dumps({"template": done}))
+        journal.end("done", after_json=canonical_json({"template": done}))
         return {"ok": True, "write_id": journal.id, "page_id": page_id,
                 "template": {**done, "body": "filled by Notion after this answer"}}
 
@@ -658,7 +657,7 @@ class WriteService:
                 "invalid_value", f"idempotency_key must be a string of 1 to {KEY_MAX} characters"
             )
         create = self._checked(journal, profile, request)
-        request_hash = hashlib.sha256(_dumps({
+        request_hash = hashlib.sha256(canonical_json({
             "op": "create_page", **create.asked, "body": create.body,
         }).encode()).hexdigest()
         journal.note(request_hash=request_hash)
@@ -683,7 +682,7 @@ class WriteService:
         retry with the key and another request looks for the page as asked."""
         fields: dict[str, Any] = {"idempotency_key": key}
         if key is not None:
-            fields["after_json"] = _dumps({"asked": create.asked})
+            fields["after_json"] = canonical_json({"asked": create.asked})
         journal.open("pending", **fields)
 
     def _checked(
@@ -1161,7 +1160,7 @@ class WriteService:
             if differed:
                 # The key's page, made by another request than this one.
                 answer["input_differed"] = True
-            journal.end("done", after_json=_dumps(after), version_after=version,
+            journal.end("done", after_json=canonical_json(after), version_after=version,
                         reason="input_differed" if differed else None)
             return answer
         except BaseException as exc:
@@ -1193,7 +1192,7 @@ class WriteService:
             raise Refused("version_conflict", _conflict(_changed(live, stored_props, names)))
         was = flagged_gone(page)
         body = {"in_trash": trash}
-        journal.update(before_json=_dumps({"in_trash": was}), version_before=version)
+        journal.update(before_json=canonical_json({"in_trash": was}), version_before=version)
         diff = {"in_trash": [was, trash]}
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}
@@ -1218,7 +1217,7 @@ class WriteService:
                 "diff": {"in_trash": [was, flagged_gone(patched)]},
                 "db_fresh": fresh,
             }
-            journal.end("done", after_json=_dumps({"in_trash": flagged_gone(patched)}),
+            journal.end("done", after_json=canonical_json({"in_trash": flagged_gone(patched)}),
                         version_after=version_after)
             return answer
         except BaseException as exc:
@@ -1285,7 +1284,7 @@ class WriteService:
         body: dict[str, Any] = {"parent": to}
         if missing is not None:
             body["missing_properties"] = missing
-        journal.update(before_json=_dumps({"parent": was}),
+        journal.update(before_json=canonical_json({"parent": was}),
                        version_before=page_version(strip_volatile(by_id(page["properties"]))))
         moved = {"from": self._place(was), "to": self._place(to)}
         if dry_run:
@@ -1311,7 +1310,7 @@ class WriteService:
                                                          stored)
                 answer["page"], version_after = _shown(page_id, after, names)
                 answer["version"] = version_after
-            journal.end("done", after_json=_dumps({"parent": to}), version_after=version_after)
+            journal.end("done", after_json=canonical_json({"parent": to}), version_after=version_after)
             return answer
         except BaseException as exc:
             journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
@@ -1660,10 +1659,10 @@ class WriteService:
             stopped.id = row["id"]
             if before not in (None, "unknown") and body_write.unmoved(
                     self._conn, self._client, page_id, left, before, in_body=in_body):
-                stopped.close("failed", reason="not_landed", after_json=_dumps({"left": left}))
+                stopped.close("failed", reason="not_landed", after_json=canonical_json({"left": left}))
                 continue
             stopped.close("unknown", reason="outcome_unknown", version_after="unknown",
-                          after_json=_dumps({"left": left}))
+                          after_json=canonical_json({"left": left}))
         left, after, by = self._last_revert(write_id, made, version)
         if by is None:
             return made, version
@@ -1757,7 +1756,7 @@ class WriteService:
         # What the page held goes into the row before anything is sent: a write
         # that lands and a process that dies after it can still be undone.
         journal.update(
-            before_json=_dumps(_record(
+            before_json=canonical_json(_record(
                 before, strip_file(page.get("icon")) if "icon" in body else _KEEP)),
             version_before=version,
         )
@@ -1819,7 +1818,7 @@ class WriteService:
         # Last: a row is done only once its answer is made.
         journal.end(
             "done",
-            after_json=_dumps(_record(
+            after_json=canonical_json(_record(
                 {p.pid: after_live.get(p.pid) for p in planned},
                 strip_file(result.get("icon")) if icon_written else _KEEP,
                 _to_make(planned),

@@ -55,9 +55,9 @@ from trove.sync.write_journal import (
     LANDED_THEN_FAILED,
     Journal,
     Unknown,
-    dumps,
     failure,
 )
+from trove.version import canonical_json
 from trove.write_values import Refused
 
 
@@ -84,7 +84,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
         payload = {"discussion_id": _discussion(client, on, named, discussion),
                    "rich_text": rich}
     where = {} if block_id is None else {"block_id": block_id, "anchor": anchor}
-    journal.open("pending", after_json=dumps({**where, "text": text}))
+    journal.open("pending", after_json=canonical_json({**where, "text": text}))
     if request.get("dry_run"):
         write_id = journal.end("dry_run")
         return {"ok": True, "dry_run": True, "write_id": write_id,
@@ -99,7 +99,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
         done = {"comment_id": made["id"], "discussion_id": made.get("discussion_id")}
         if block_id is not None:
             done["block_id"] = block_id
-        journal.end("done", after_json=dumps({**done, **where, "text": text}))
+        journal.end("done", after_json=canonical_json({**done, **where, "text": text}))
     except BaseException as exc:
         journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
         raise
@@ -231,7 +231,7 @@ def _stand(reader: body_read.Reader, page_id: str, stack: list[_Level], depth: i
 def _next(page_id: str, stack: list[_Level]) -> str:
     """`stack` as the text `next` carries it, the page it is of with it."""
     held = [bare(page_id), stack[-1].done, [[level.cursor, level.block] for level in stack]]
-    return base64.urlsafe_b64encode(dumps(held).encode()).decode().rstrip("=")
+    return base64.urlsafe_b64encode(canonical_json(held).encode()).decode().rstrip("=")
 
 
 def _position(after: Any, page_id: str) -> list[_Level] | None:
