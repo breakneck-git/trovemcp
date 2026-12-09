@@ -49,7 +49,7 @@ from trove.notion import (
 )
 from trove.profiles import OP_LEVEL, Profile
 from trove.schema_map import with_name
-from trove.settings import Settings, Source, bare
+from trove.settings import Settings, Source, bare, is_id
 from trove.sync import discover, passes, write
 from trove.sync.write_journal import (
     LANDED_THEN_FAILED,
@@ -605,8 +605,9 @@ class AdminWrites:
 
     def _view(self, journal: Journal, profile: Profile, op: str, view_id: Any) -> dict:
         """The view read now; the level of `op` on the collection it shows."""
-        if not isinstance(view_id, str) or not view_id:
-            raise Refused("invalid_value", "view_id must be the id of a view")
+        if not isinstance(view_id, str) or not is_id(view_id):
+            raise Refused("invalid_value", "view_id must be the id of a view, as list_views "
+                          "gives it")
         journal.note(target_kind="view", target_id=view_id)
         journal.open("pending")
         view = _read(self._client.get_view, view_id)

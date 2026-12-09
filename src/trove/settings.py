@@ -31,6 +31,13 @@ def bare(notion_id: str) -> str:
     return notion_id.replace("-", "").lower()
 
 
+def is_id(value: str) -> bool:
+    """32 hex digits, with dashes or without, in either case: what may go into
+    the path of a request to Notion as an id."""
+    hexes = bare(value)
+    return len(hexes) == 32 and all(c in "0123456789abcdef" for c in hexes)
+
+
 @dataclass(frozen=True)
 class Source:
     name: str

@@ -115,7 +115,7 @@ from trove.notion import (
     next_cursor,
 )
 from trove.profiles import ALL, OP_LEVEL, REVERT_LEVELS, Profile, ProfileStore
-from trove.settings import Settings, Source, bare
+from trove.settings import Settings, Source, bare, is_id
 from trove.sync import (
     body_read,
     body_write,
@@ -280,7 +280,7 @@ def _template(value: Any) -> dict | None:
         return None
     if value == "default":
         return {"type": "default"}
-    if isinstance(value, str) and _is_id(value):
+    if isinstance(value, str) and is_id(value):
         return {"type": "template_id", "template_id": _hyphenated(value)}
     raise Refused(
         "invalid_value",
@@ -294,16 +294,10 @@ def _listing_wait(earlier: sqlite3.Row) -> float:
     return (lost_at + LIST_DELAY - datetime.fromisoformat(db.utc_now())).total_seconds()
 
 
-def _is_id(value: str) -> bool:
-    """32 hex digits, with dashes or without, in either case."""
-    hexes = bare(value)
-    return len(hexes) == 32 and all(c in "0123456789abcdef" for c in hexes)
-
-
 def _block_id(value: Any) -> str:
     """A block id asked for, as the API spells it; it goes into the path of a
     request to Notion: nothing else may."""
-    if not isinstance(value, str) or not _is_id(value):
+    if not isinstance(value, str) or not is_id(value):
         raise Refused("invalid_value", "block_id must be the id of a block, as read_body "
                       "with_ids names it")
     return _hyphenated(value)
@@ -325,7 +319,7 @@ def _block_ids(value: Any) -> list[str]:
 
 def _hyphenated(page_id: str) -> str:
     """An id as the API and the database spell it: 8-4-4-4-12, lower case."""
-    if not _is_id(page_id):
+    if not is_id(page_id):
         return page_id
     hexes = bare(page_id)
     return f"{hexes[:8]}-{hexes[8:12]}-{hexes[12:16]}-{hexes[16:20]}-{hexes[20:]}"
@@ -387,7 +381,7 @@ class WriteService:
                 return self._list_templates(request.get("collection"), request.get("after"))
             page_id = request.get("page_id")
             # The id goes into the path of a request to Notion: nothing else may.
-            if not isinstance(page_id, str) or not _is_id(page_id):
+            if not isinstance(page_id, str) or not is_id(page_id):
                 raise Refused("invalid_value", "page_id must be a page id")
             if op == "comments":
                 return comments.read_comments(self._conn, self._client, _hyphenated(page_id),
@@ -1245,7 +1239,7 @@ class WriteService:
 
     def _move_page(self, journal: _Journal, profile: Profile, request: dict) -> dict:
         page_id = request.get("page_id")
-        if not isinstance(page_id, str) or not _is_id(page_id):
+        if not isinstance(page_id, str) or not is_id(page_id):
             raise Refused("invalid_value", "page_id must be a page id")
         missing = request.get("missing_properties")
         if missing is not None and missing not in ("add", "omit"):

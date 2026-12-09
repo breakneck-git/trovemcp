@@ -747,6 +747,14 @@ def test_a_view_of_a_data_source_trove_does_not_sync_is_unknown(
     assert view_requests(fake) == []
 
 
+def test_a_view_id_that_is_not_an_id_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
+    for op, extra in (("update_view", {"name": "x"}), ("delete_view", {})):
+        for view_id in ("..", "../pages/x", "not-an-id"):
+            answer = daemon.call(op=op, profile="owner", view_id=view_id, **extra)
+            assert answer["code"] == "invalid_value", answer
+    assert [p for _m, p, _b, _h in fake.requests if p.startswith("/v1/views")] == []
+
+
 def test_delete_view_and_its_row(daemon: Daemon, fake: FakeNotion) -> None:
     made = daemon.call(op="create_view", profile="owner", collection="example_db",
                        name="Open", type="table")
