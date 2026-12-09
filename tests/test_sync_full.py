@@ -6,6 +6,7 @@ and value is invented.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import threading
 from dataclasses import replace
@@ -608,6 +609,29 @@ def test_page_restored_during_the_gone_check_is_not_marked_gone(fake, conn) -> N
                         (page_id(3),)).fetchone()[0] == "kept"
     assert counters.pages_gone == 0
     assert state(conn)["pages_live"] == 3
+
+
+def test_page_restored_before_a_later_gone_answer_is_still_not_marked_gone(fake, conn) -> None:
+    """The marks are dated by the first answer that showed a page gone, not the
+    last: the restored page is checked first, another candidate is confirmed
+    gone after the restore was written."""
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    # The order the check reads its candidates in, at the start of the next pass.
+    first, second = sorted([page_id(2), page_id(3)],
+                           key=lambda i: hashlib.sha256((T1 + i).encode()).hexdigest())
+    fake.trash(first)
+    fake.trash(second)
+    restored_while_checked(conn, client, fake, SOURCE, first)
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_gets(fake) == [first, first, second]  # the check, the daemon's read, the check
+    gone_at = dict(conn.execute("SELECT id, gone_at FROM pages WHERE id IN (?, ?)",
+                                (first, second)).fetchall())
+    assert gone_at == {first: None, second: T1}
+    assert counters.pages_gone == 1
 
 
 def test_upsert_reports_revived(conn) -> None:
