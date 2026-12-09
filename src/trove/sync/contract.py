@@ -134,7 +134,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("dir", type=Path)
     parser.add_argument("--config", type=Path, help="trove.toml (default: TROVE_CONFIG, "
-                                                     "./trove.toml, ~/.config/trove/trove.toml)")
+                                                     "~/.config/trove/trove.toml)")
     args = parser.parse_args(argv)
     try:
         path = args.config or find_config()

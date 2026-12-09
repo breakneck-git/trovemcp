@@ -47,7 +47,7 @@ class BadCondition(TroveError):
 class ConfigNotFound(TroveError):
     def __init__(self, looked_in: list[str]) -> None:
         super().__init__(
-            "no trove config found; set TROVE_CONFIG or put trove.toml in one of: "
+            "no trove config found; set TROVE_CONFIG or put trove.toml in: "
             + ", ".join(looked_in)
         )
         self.looked_in = looked_in

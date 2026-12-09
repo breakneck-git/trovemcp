@@ -18,15 +18,39 @@ def test_the_config_path_comes_from_the_environment_first(
     assert find_config() == chosen
 
 
-def test_without_the_environment_the_working_directory_is_used(
+def test_without_the_environment_the_working_directory_is_not_read(
     tmp_path: Path, monkeypatch
 ) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "trove.toml").write_text('[sync]\n')
     monkeypatch.delenv("TROVE_CONFIG", raising=False)
-    monkeypatch.chdir(tmp_path)
-    here = tmp_path / "trove.toml"
-    here.write_text('[sync]\n')
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(work)
 
-    assert find_config() == here
+    with pytest.raises(ConfigNotFound) as raised:
+        find_config()
+
+    assert str(work) not in str(raised.value)
+
+
+def test_without_the_environment_the_per_user_config_is_used(
+    tmp_path: Path, monkeypatch
+) -> None:
+    home = tmp_path / "home"
+    mine = home / ".config" / "trove" / "trove.toml"
+    mine.parent.mkdir(parents=True)
+    mine.write_text('[sync]\n')
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "trove.toml").write_text('[sync]\n')
+    monkeypatch.delenv("TROVE_CONFIG", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(work)
+
+    assert find_config() == mine
 
 
 def test_a_missing_config_says_where_it_was_looked_for(

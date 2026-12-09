@@ -4,7 +4,7 @@
 #
 # Every id below is invented (00000000-…); every property id ("exStat", …) stands
 # for the one the Notion API gives the property. The config is found via
-# TROVE_CONFIG, then ./trove.toml, then ~/.config/trove/trove.toml.
+# TROVE_CONFIG, else ~/.config/trove/trove.toml (never the working directory).
 
 # -- the sync ----------------------------------------------------------------------
 # Defaults live in settings.py; list only the keys you change.

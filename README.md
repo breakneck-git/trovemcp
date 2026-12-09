@@ -225,8 +225,8 @@ closed_status = ["Printed", "Withdrawn"]
 
 [`examples/demo.toml`](examples/demo.toml) is the same shape over the demo.
 
-The config is found via `TROVE_CONFIG`, then `./trove.toml`, then
-`~/.config/trove/trove.toml`. `TROVE_HOST` picks the host; `TROVE_DB` replaces
+The config is found via `TROVE_CONFIG`, else
+`~/.config/trove/trove.toml`; the working directory is never read. `TROVE_HOST` picks the host; `TROVE_DB` replaces
 its `db_path`.
 
 ### Heartbeat

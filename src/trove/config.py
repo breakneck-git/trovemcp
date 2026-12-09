@@ -105,18 +105,15 @@ def load_scenarios(path: Path) -> Scenarios:
 def find_config() -> Path:
     """Where trove.toml lives.
 
-    Explicit beats implicit: an environment variable wins over the working
-    directory, which wins over the per-user location.
+    TROVE_CONFIG, else the per-user location. The working directory is never
+    read: a client started inside someone else's folder must not pick up the
+    trove.toml found there.
     """
     from_env = os.environ.get("TROVE_CONFIG")
     if from_env:
         return Path(from_env).expanduser()
 
-    candidates = [
-        Path.cwd() / "trove.toml",
-        Path.home() / ".config" / "trove" / "trove.toml",
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    raise ConfigNotFound([str(c) for c in candidates])
+    candidate = Path.home() / ".config" / "trove" / "trove.toml"
+    if candidate.is_file():
+        return candidate
+    raise ConfigNotFound([str(candidate)])
