@@ -128,11 +128,13 @@ from trove.sync import (
 )
 from trove.sync.pages import by_id, flagged_gone
 from trove.sync.write_journal import LANDED_THEN_FAILED as _LANDED_THEN_FAILED
+from trove.sync.write_journal import STOPPED as _STOPPED
 from trove.sync.write_journal import Ambiguous as _Ambiguous
 from trove.sync.write_journal import Failed as _Failed
 from trove.sync.write_journal import Journal as _Journal
 from trove.sync.write_journal import Unknown as _Unknown
 from trove.sync.write_journal import allow as _allow
+from trove.sync.write_journal import close_stopped
 from trove.sync.write_journal import dumps as _dumps
 from trove.sync.write_journal import failure as _failure
 from trove.sync.write_journal import read as _read
@@ -200,6 +202,10 @@ LEVEL: Mapping[str, str] = OP_LEVEL
 TEMPLATE_FILL_S = 60
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
 _KEEP = object()
+# The writes that keep the page's version and what they change in their row before
+# their PATCH is sent (`_carry_out`, `_flip`): a page that still holds it shows the
+# write did not land.
+_BEFORE_SENT = frozenset({"update_page", "trash_page", "restore_page"})
 # What undoes each operation.
 REVERSE: Mapping[str, str] = {
     "update_page": "update_page", "trash_page": "restore_page", "restore_page": "trash_page",
@@ -352,6 +358,10 @@ class WriteService:
         # take no turn.
         self._one_write = threading.Lock()
         self._write_wait_s = write_wait_s
+        stopped = close_stopped(conn)
+        if stopped:
+            log.warning("journal: %d writes an earlier daemon stopped in are unknown",
+                        stopped)
 
     def handle(self, request: dict) -> dict:
         op = request.get("op")
@@ -1359,6 +1369,30 @@ class WriteService:
             return {"workspace": True}
         return {"parent": parent}
 
+    def _stopped(self, profile: Profile, row: sqlite3.Row) -> None:
+        """A write of `_BEFORE_SENT` an earlier daemon stopped in (`close_stopped`):
+        the page read, within the profile's level for its revert, to tell whether
+        it landed. Still as before the write, it did not: the row is closed
+        `failed`. Otherwise it landed, or the page was edited since: the row stays
+        `unknown`. Refused either way: there is nothing to revert, or nothing
+        journaled after the write to check a revert against."""
+        write_id, page_id = row["id"], row["target_id"]
+        done = self._done_op(row)
+        source, _stored = self._stored(page_id, gone_too=True)
+        held = self._allow_held(profile, LEVEL[REVERSE[done]], source, page_id)
+        page = self._get(page_id) if held is None else held
+        if row["version_before"] is None or _holds_before(row, done, page):
+            stopped = _Journal(self._conn)
+            stopped.id = write_id
+            stopped.close("failed", reason="not_landed")
+            raise Refused("invalid_value", f"write {write_id} did not land: its daemon "
+                          f"stopped before it, and page {page_id} holds what it held "
+                          "before the write; nothing to revert")
+        raise Refused("invalid_value", f"write {write_id} may have landed: its daemon "
+                      f"stopped in the middle of it, and page {page_id} is not as it was "
+                      "before the write, by it or by another edit; look at the page and "
+                      "write what it should hold")
+
     def _parent_asked(self, parent: dict, write_id: int) -> dict:
         """The parent a revert moves a page back to, as `move_page` takes it."""
         place = self._place(parent)
@@ -1390,6 +1424,9 @@ class WriteService:
             # revert again, which takes up what it left in the trash.
             return self._revert(journal, profile, {**request, "write_id": row["reverts"]},
                                 arrived)
+        if row["state"] == "unknown" and row["reason"] == _STOPPED \
+                and self._done_op(row) in _BEFORE_SENT:
+            self._stopped(profile, row)
         if row["state"] == "unknown":
             raise Refused(
                 "invalid_value",
@@ -1593,17 +1630,19 @@ class WriteService:
         that did none of these stopped before any, and is passed over. Its body
         after not known, refused: the caller is told to `by_hand`.
 
-        A revert left `pending` was under way when its daemon stopped (a write
+        A revert left `pending`, or closed `unknown` as its daemon stopped
+        (`close_stopped`), was under way when its daemon stopped (a write
         holds the daemon alone: none of this process is under way now). With the
         body as the reverts before it left it, and each of their `left` in the
         body (`in_body`: the blocks of an append) or none (those of a delete),
         it moved nothing: it is closed `failed` and passed over. Else it may
         have moved the body: it is closed `unknown`, its body after not known,
         with what the reverts before it left; so it is refused, now and after.
-        A read of the body Notion fails leaves it pending, looked at again."""
+        A read of the body Notion fails leaves it as it was, looked at again."""
         for row in self._conn.execute(
             "SELECT id FROM writes WHERE op = 'revert' AND reverts = ? "
-            "AND state = 'pending' ORDER BY id", (write_id,)
+            "AND (state = 'pending' OR (state = 'unknown' AND reason = ?)) ORDER BY id",
+            (write_id, _STOPPED)
         ).fetchall():
             left, before, _by = self._last_revert(write_id, made, version, below=row["id"])
             stopped = _Journal(self._conn)
@@ -2128,6 +2167,20 @@ def _lost(row: sqlite3.Row) -> str:
     if held and hosted(held[1]):
         names.append("the icon")
     return ", ".join(names)
+
+
+def _holds_before(row: sqlite3.Row, done: str, page: dict) -> bool:
+    """Whether `page` as read now holds what the row of a `_BEFORE_SENT` write kept
+    before its PATCH: the version of its properties, and its trash flag or the
+    icon the write would have changed."""
+    if page_version(strip_volatile(by_id(page["properties"]))) != row["version_before"]:
+        return False
+    if done in ("trash_page", "restore_page"):
+        before = json.loads(row["before_json"] or "null")
+        return isinstance(before, dict) and before.get("in_trash") == flagged_gone(page)
+    record = _read_record(row["before_json"])
+    icon = _KEEP if record is None else record[1]
+    return icon is _KEEP or strip_file(page.get("icon")) == icon
 
 
 def _read_record(text: str | None) -> tuple[dict[str, Any], Any] | None:

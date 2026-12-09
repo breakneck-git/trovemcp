@@ -24,6 +24,9 @@ from trove.write_values import Refused
 
 # The reason of a row whose write landed and whose daemon broke after it.
 LANDED_THEN_FAILED = "after the write landed"
+# The reason of a row an earlier daemon left `pending`: stopped in the middle of
+# the write, it may have sent its request and never ended the row.
+STOPPED = "daemon_stopped"
 # The most of Notion's own words a refusal passes on.
 _WORDS_MAX = 500
 
@@ -114,6 +117,18 @@ def scrub_signed_links(conn: sqlite3.Connection) -> int:
     with write.transaction(conn):
         db.set_meta(conn, SCRUBBED_THROUGH, str(last), db.utc_now())
     return changed
+
+
+def close_stopped(conn: sqlite3.Connection) -> int:
+    """The rows earlier daemons left `pending` closed `unknown` (`STOPPED`): their
+    write may have landed. Called as the write side starts, before it takes a
+    call, so no row of this process is pending yet; once more closes none. The
+    number closed."""
+    with write.transaction(conn):
+        cursor = conn.execute(
+            "UPDATE writes SET state = 'unknown', reason = ?, finished_at = ? "
+            "WHERE state = 'pending'", (STOPPED, db.utc_now()))
+    return cursor.rowcount
 
 
 class Journal:
