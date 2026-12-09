@@ -1,0 +1,73 @@
+"""README's table of tools against the list the server gives a client.
+
+Both ways: a tool the server lists has a row, and a row names a tool the server
+lists. The rows offered "always" are the list of a session whose config has
+neither [write] nor [bodies].
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from pathlib import Path
+
+from db_fixtures import build, settings_toml
+from mcp.client import Client
+
+from trove.catalog import Catalog
+from trove.config import load_scenarios
+from trove.db import now_utc
+from trove.server import Tools, build_server
+from trove.settings import load_settings
+from trove.write_access import Access
+
+README = Path(__file__).resolve().parent.parent / "README.md"
+
+
+def _rows() -> dict[str, str]:
+    """Each tool of README's table with what its row says in "offered"."""
+    section = README.read_text(encoding="utf-8").split("\n## Tools\n")[1].split("\n## ")[0]
+    table = [line for line in section.splitlines() if line.startswith("|")]
+    rows: dict[str, str] = {}
+    for line in table[2:]:  # past the header and its rule
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        for name in re.findall(r"`([a-z_]+)`", cells[0]):
+            rows[name] = cells[-1]
+    return rows
+
+
+def _listed(tmp_path: Path, *, everything: bool) -> set[str]:
+    """What `tools/list` gives a client: of a config with nothing added, or with
+    [write], [bodies] and a profile that holds every level."""
+    build(tmp_path / "t.db")
+    text = settings_toml(tmp_path / "t.db")
+    environ: dict[str, str] = {}
+    if everything:
+        profiles = tmp_path / "profiles.toml"
+        profiles.write_text('[profiles.example-admin]\nadmin = ["*"]\n')
+        # A listing opens no socket; the path only has to fit one.
+        text += (f"\n[write]\nsocket = \"/nonexistent/w.sock\"\n"
+                 f"profiles = {json.dumps(str(profiles))}\n[bodies]\nenabled = true\n")
+        environ["TROVE_PROFILE"] = "example-admin"
+    config = tmp_path / "trove.toml"
+    config.write_text(text)
+    settings = load_settings(config, "example-host")
+    catalog = Catalog(settings, now=now_utc)
+    access = Access.from_env(settings, environ, lambda: catalog.names)
+    server = build_server(Tools(catalog, load_scenarios(config), access))
+
+    async def listed() -> set[str]:
+        async with Client(server) as client:
+            return {tool.name for tool in (await client.list_tools()).tools}
+
+    return asyncio.run(listed())
+
+
+def test_the_table_names_every_tool_the_server_can_list(tmp_path: Path) -> None:
+    assert set(_rows()) == _listed(tmp_path, everything=True)
+
+
+def test_the_rows_offered_always_are_the_list_with_nothing_added(tmp_path: Path) -> None:
+    always = {name for name, offered in _rows().items() if offered == "always"}
+    assert always == _listed(tmp_path, everything=False)

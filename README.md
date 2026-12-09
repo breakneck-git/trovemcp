@@ -257,6 +257,7 @@ tools; the rest appear only when you allow them.
 |---|---|---|
 | `describe` | what collections exist, their fields and types, what is truncated, what could not be read; per collection the Notion `data_source_id`, `schema_hash` and `properties` (type, the `options` of a select, multi-select or status, a relation's `target`) for writing; `api_limits`, what the Notion API cannot do at any level (a write that asks for it is refused `api_unsupported`) | always |
 | `query` | items from one collection, filtered, sorted, sliced | always |
+| `search` | pages found by a text in their title or body across collections at once, each with a fragment; refused where bodies are not kept (`[bodies]`) | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes | always |
 | `briefing` | the standing sections your config declares | always |
 | `project_dossier` | everything pointing at one project | always |
@@ -264,11 +265,13 @@ tools; the rest appear only when you allow them.
 | `writes` | the journal of writes made through Trove, refusals and dry runs included | always |
 | `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion | with `[write]` |
 | `comments` | the unresolved comments on one page, read live | with `[write]` |
+| `list_templates` | the templates of one collection, read live | with `[write]` |
 | `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts | profile: `write` |
 | `create_page` | creates a page in a collection, with properties and a body | profile: `write` |
 | `append_body`, `replace_body` | adds to or replaces a page's body from markdown | profile: `write` |
 | `update_block` | makes one block of a page's body, as `read_body` with `with_ids` names it, the given markdown | profile: `write` |
 | `delete_blocks` | sends blocks of a page's body, named as `update_block` names one, to Notion's trash with their children | profile: `write` |
+| `apply_template`, `apply_template_destructive` | adds a template's content to a page of a collection; the second erases the body first | profile: `write` |
 | `add_comment` | comments on a page or answers a thread | profile: `comment` (or `write`, `admin`) |
 | `trash_page`, `restore_page` | moves a page to Notion's trash and back | profile: `delete` |
 | `revert` | undoes one write from the journal | profile: `write`, `delete` or `admin` |
