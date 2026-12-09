@@ -20,14 +20,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1000, refused `invalid_value` past them. Arguments the tool schema refuses
   also come back as `invalid_value` naming the argument and why, without the
   value sent.
+- **Incompatible:** `query`'s `limit` no longer takes `null`. It meant every
+  item; now `limit` is an integer from 0 to 1000 (default 50) and `null` is
+  refused `invalid_value` naming the argument. To read a whole collection, page
+  with `limit` and `offset` (`offset` += `limit`) until a page comes back short.
 - A body text shorter than 3 characters is refused `invalid_value: a body is
   searched for 3 to 256 characters, got <n>`; it was refused as a bad condition
   (`condition on 'body': a body is searched for 3 characters or more, got
   '<text>'`).
-- A refusal repeats at most the first 100 characters of a text the caller sent,
-  and of the tool name, the SDK's "Unknown tool" among them.
-- `contains` on a field folds its operand once, not for every item: a long
-  operand over many items no longer takes seconds.
+- Where a refusal repeats a text the caller sent (an argument, a key, or the
+  tool name, the SDK's "Unknown tool" among them) verbatim, as written or
+  quoted by `repr` or JSON, a text longer than 100 characters is cut to its
+  first 100 with the count of the rest. A text the refusal only mentions in
+  other words is not covered.
 - Config lookup: without `TROVE_CONFIG` only the per-user `trove.toml` is read,
   never one in the working directory.
 - Config paths: a relative path in `trove.toml` (`db_path`, `export_dir`,
@@ -35,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `contains` on a field folds its operand once, not for every item: a long
+  operand over many items no longer takes seconds.
 - A page restored while the gone check runs is no longer marked gone: the full
   pass and the daily sweep date the marks by the first answer that showed a
   page gone, and a row written after that answer stays as it is.
