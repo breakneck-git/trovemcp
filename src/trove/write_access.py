@@ -375,8 +375,14 @@ def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
     return "this server has no [write] table to name the daemon's socket: it only reads"
 
 
+def json_line(message: Mapping[str, Any]) -> bytes:
+    """A message of the write socket as it crosses, either way: one JSON object
+    on one line."""
+    return json.dumps(message, ensure_ascii=False).encode() + b"\n"
+
+
 def _ask(path: Path, request: Mapping[str, Any], *, reading: bool = False) -> dict[str, Any]:
-    line = json.dumps(request, ensure_ascii=False).encode() + b"\n"
+    line = json_line(request)
     # A write whose answer is lost may have landed; a read lost is only lost.
     lost = "nothing was read" if reading else "it may have landed: see `writes`"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:

@@ -49,3 +49,7 @@ def test_the_page_size_of_a_notion_list_is_one_constant() -> None:
 
 def test_the_clock_is_read_in_one_place() -> None:
     assert _spelled(r"datetime\.now\(") == ["db.py"]
+
+
+def test_a_message_of_the_write_socket_is_made_in_one_place() -> None:
+    assert _spelled(r'\.encode\(\) \+ b"\\n"') == ["write_access.py"]

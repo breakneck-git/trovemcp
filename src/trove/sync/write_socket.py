@@ -22,6 +22,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from trove.write_access import json_line
+
 log = logging.getLogger("trove.sync.write")
 
 # A request is one line of JSON; anything longer is no request of ours.
@@ -44,7 +46,7 @@ class _Handler(socketserver.StreamRequestHandler):
         server: _Server = self.server  # type: ignore[assignment]
         answer = server.answer(self.rfile.readline(MAX_REQUEST + 1))
         try:
-            self.wfile.write(json.dumps(answer, ensure_ascii=False).encode() + b"\n")
+            self.wfile.write(json_line(answer))
         except OSError:
             # The caller went away: the write stands in the journal either way.
             log.warning("the caller left before its answer")
