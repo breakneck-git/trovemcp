@@ -27,9 +27,10 @@ READ_ONLY_TYPES = frozenset(
 )
 
 
-# Keys the page itself owns; a property with one of these names cannot replace it
-# (the earlier export's `_RESERVED_FIELDS`, plus `version`).
-_SYSTEM_KEYS = frozenset({"id", "url", "created_time", "last_edited_time", "archived", "version"})
+# Keys a flat item takes from the page itself, not from a property: a property
+# with one of these names cannot replace it, and a role in trove.toml may name
+# one of them (`created_time` as a date field).
+PAGE_KEYS = frozenset({"id", "url", "created_time", "last_edited_time", "archived", "version"})
 
 
 @dataclass(frozen=True)
@@ -170,7 +171,7 @@ def flatten_page(
         "version": meta.version,
     }
     for pid, prop in row_props.items():
-        if pid in names and names[pid] not in _SYSTEM_KEYS:
+        if pid in names and names[pid] not in PAGE_KEYS:
             flat[names[pid]] = flatten_value(prop)
     return flat
 

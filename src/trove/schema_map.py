@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from trove.config import Collection
+from trove.flatten import PAGE_KEYS
 from trove.settings import Source
 
 
@@ -111,9 +112,6 @@ def _properties(text: str) -> list[_Property]:
     return out
 
 
-# Keys a flat item takes from the page itself, not from a property: a role in
-# trove.toml may name one of them (`created_time` as a date field).
-PAGE_KEYS = frozenset({"id", "url", "created_time", "last_edited_time", "archived", "version"})
 # The key of a condition on the text of the page's body (`query.body_texts`): no
 # field of an item, and in a condition it is the body, whatever property bears
 # the name.

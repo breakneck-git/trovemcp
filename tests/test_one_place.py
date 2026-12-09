@@ -29,3 +29,7 @@ def test_canonical_json_is_spelled_once() -> None:
 
 def test_what_notion_answers_for_a_gone_object_is_one_constant() -> None:
     assert _spelled(r"[({]\s*403,\s*404\s*[)}]|[({]\s*404,\s*403\s*[)}]") == ["notion.py"]
+
+
+def test_the_keys_a_page_owns_are_one_set() -> None:
+    assert _spelled(r'"last_edited_time", "archived", "version"') == ["flatten.py"]
