@@ -82,6 +82,7 @@ class WriteServer:
 
     def __init__(self, path: Path, service: Any) -> None:
         self._path = Path(path)
+        self._service = service
         _clear_stale(self._path)
         # Bound under a umask that leaves others out: no moment when anyone may
         # connect before the chmod. The umask is the process's, so it is put back.
@@ -97,6 +98,10 @@ class WriteServer:
         )
 
     def start(self) -> None:
+        """`service.open()`, then calls taken: the socket is this process's from the
+        bind on (a live one at the path refused it in `__init__`), so what the
+        service finds left over is no other process's."""
+        self._service.open()
         self._thread.start()
         log.info("taking writes on %s", self._path)
 

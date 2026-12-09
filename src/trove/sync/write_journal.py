@@ -121,9 +121,10 @@ def scrub_signed_links(conn: sqlite3.Connection) -> int:
 
 def close_stopped(conn: sqlite3.Connection) -> int:
     """The rows earlier daemons left `pending` closed `unknown` (`STOPPED`): their
-    write may have landed. Called as the write side starts, before it takes a
-    call, so no row of this process is pending yet; once more closes none. The
-    number closed."""
+    write may have landed. Called once the write socket is this process's and
+    before it takes a call (`WriteServer.start`): no other daemon takes writes on
+    the database then, and no row of this process is pending yet; once more
+    closes none. The number closed."""
     with write.transaction(conn):
         cursor = conn.execute(
             "UPDATE writes SET state = 'unknown', reason = ?, finished_at = ? "

@@ -358,7 +358,13 @@ class WriteService:
         # take no turn.
         self._one_write = threading.Lock()
         self._write_wait_s = write_wait_s
-        stopped = close_stopped(conn)
+
+    def open(self) -> None:
+        """Called by `WriteServer.start`, the socket bound by this process and no
+        call taken yet: the rows an earlier daemon left pending are closed
+        (`close_stopped`). Before the socket is held they may be a live daemon's
+        writes under way."""
+        stopped = close_stopped(self._conn)
         if stopped:
             log.warning("journal: %d writes an earlier daemon stopped in are unknown",
                         stopped)
