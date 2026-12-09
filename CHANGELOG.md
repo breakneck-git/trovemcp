@@ -10,10 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and this changelog;
-  licence, authors, classifiers and project URLs in the package metadata.
+  licence, classifiers and project URLs in the package metadata.
 
 ### Changed
 
+- A text searched in page bodies, by `search` or by `query`'s `body` `contains`,
+  must be 3 to 256 characters: a longer one is refused `invalid_value` (a long
+  text made a search slow). `query`'s `limit` is 0 to 1000 and `search`'s 1 to
+  1000, refused `invalid_value` past them. Arguments the tool schema refuses
+  also come back as `invalid_value` naming the argument and why, without the
+  value sent.
+- A body text shorter than 3 characters is refused `invalid_value: a body is
+  searched for 3 to 256 characters, got <n>`; it was refused as a bad condition
+  (`condition on 'body': a body is searched for 3 characters or more, got
+  '<text>'`).
+- A refusal repeats at most the first 100 characters of a text the caller sent,
+  and of the tool name, the SDK's "Unknown tool" among them.
+- `contains` on a field folds its operand once, not for every item: a long
+  operand over many items no longer takes seconds.
 - Config lookup: without `TROVE_CONFIG` only the per-user `trove.toml` is read,
   never one in the working directory.
 - Config paths: a relative path in `trove.toml` (`db_path`, `export_dir`,
