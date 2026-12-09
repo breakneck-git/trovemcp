@@ -417,8 +417,9 @@ unavailable", not `0`. The second one is worse than an error, because every
 other number in the response stays correct.
 
 **A stale database is not fresh data.** A sync can lag or fail. Every answer
-states by how much and warns past a threshold you set. It never refuses to
-answer: working while the API is down is half the point.
+states by how much and warns past a threshold you set (`[sync]
+stale_after_minutes`, 20 by default). It never refuses to answer: working while
+the API is down is half the point.
 
 ## What it does not do
 
