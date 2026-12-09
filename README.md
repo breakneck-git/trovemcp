@@ -263,7 +263,7 @@ tools; the rest appear only when you allow them.
 | `project_dossier` | everything pointing at one project | always |
 | `status` | how far behind the database is and what the last sync passes did | always |
 | `writes` | the journal of writes made through Trove, refusals and dry runs included | always |
-| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion | with `[write]` |
+| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers) | with `[write]` or `[bodies]` |
 | `comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
 | `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts | profile: `write` |
@@ -423,9 +423,10 @@ answer: working while the API is down is half the point.
 
 - **No page bodies in the database, unless you turn them on.** By default it
   holds page properties, not block content. With a `[write]` table, `read_body`
-  reads a body live from Notion through the sync daemon; without one, results
-  include each page's `id` and `url`, so a Notion client can fetch the body when
-  you actually need it. `[bodies] enabled = true` makes the sync keep every
+  reads a body live from Notion through the sync daemon. With neither that nor
+  `[bodies]` there is no `read_body`: results include each page's `id` and
+  `url`, so a Notion client can fetch the body when you actually need it.
+  `[bodies] enabled = true` makes the sync keep every
   page's body too, read between its passes within `[bodies] rpm` requests a
   minute (see `trove.example.toml`). A body is read again when its page is
   edited or its body written through the daemon, once more after the minute
@@ -433,8 +434,8 @@ answer: working while the API is down is half the point.
   read in any case: an edit deep inside a body may not mark the page edited.
   `read_body` then answers from that copy
   while the page has not been edited since and the sync is not behind, and
-  reads live otherwise; with the daemon down, a copy that may be behind comes
-  marked `body_stale`. The requests spent on the bodies of a collection, and
+  reads live otherwise; with the daemon down, or with no `[write]`, a copy that
+  may be behind comes marked `body_stale`. The requests spent on the bodies of a collection, and
   how many bodies they read, add up in its `sync_runs` row of kind `bodies`,
   one an hour.
   With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:
