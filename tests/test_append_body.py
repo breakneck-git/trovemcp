@@ -749,7 +749,7 @@ def test_a_revert_failed_in_the_middle_names_the_blocks_left_and_the_next_trashe
 
     failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
-    assert failed["code"] == "notion_error", failed
+    assert failed["code"] == "partial_write", failed
     assert "1 of the 3 blocks" in failed["error"]
     assert all(block_id in failed["error"] for block_id in made[1:]), failed
     row = _revert_rows(daemon, done["write_id"])[-1]
@@ -770,7 +770,7 @@ def test_a_revert_failed_before_the_rest_was_journaled_goes_on_from_what_it_tras
     done = _append(daemon, "x\n\ny\n\nz\n")
     fake.fail(r"^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=1)
     failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
-    assert failed["code"] == "notion_error", failed
+    assert failed["code"] == "partial_write", failed
     row = _revert_rows(daemon, done["write_id"])[-1]
     with daemon.conn:  # a row of a revert written before `left` was kept
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?", (json.dumps(
@@ -812,7 +812,7 @@ def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its
     # The next revert trashes one block; its daemon stops before the second.
     fake.fail(r"^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=1)
     stopped = daemon.call(op="revert", profile="editor", write_id=write_id)
-    assert stopped["code"] == "notion_error", stopped
+    assert stopped["code"] == "partial_write", stopped
     with daemon.conn:  # as the row stands while the call is under way
         daemon.conn.execute(
             "UPDATE writes SET state = 'pending', reason = NULL, after_json = NULL, "
@@ -957,7 +957,7 @@ def test_a_revert_failed_part_way_keeps_the_version_of_what_it_trashed(
 
     failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
-    assert failed["code"] == "notion_error", failed
+    assert failed["code"] == "partial_write", failed
     assert gets_after_the_last_delete(daemon) == []
     row = _revert_rows(daemon, done["write_id"])[-1]
     assert row["version_after"] == _read(daemon)["body_version"]
@@ -975,7 +975,7 @@ def test_a_failure_in_the_middle_says_what_was_written(
 
     answer = _append(daemon, markdown, expected_body_version=version)
 
-    assert answer["code"] == "notion_error", answer
+    assert answer["code"] == "partial_write", answer
     assert "100 of 250 blocks were written" in answer["error"]
     row = _row(daemon)
     assert row["state"] == "failed"
@@ -1057,7 +1057,7 @@ def test_an_answer_that_lists_fewer_blocks_is_a_failure_that_says_what_was_writt
 
     answer = _append(daemon, markdown, expected_body_version=version)
 
-    assert answer["code"] == "notion_error", answer
+    assert answer["code"] == "partial_write", answer
     assert "listed 1 of 100 new blocks" in answer["error"]
     assert "100 of 250 blocks were written" in answer["error"]
     assert len(fake.appends()) == 1
@@ -1089,7 +1089,7 @@ def test_a_written_block_its_parent_does_not_list_leaves_its_children_unwritten(
     answer = _append(daemon, "- a\n\n  - b\n\n    - c\n\n      - d\n",
                      expected_body_version=version)
 
-    assert answer["code"] == "notion_error" and "not listed" in answer["error"], answer
+    assert answer["code"] == "partial_write" and "not listed" in answer["error"], answer
     assert _counts(_row(daemon)) == {"written": 3, "of": 4}
 
 

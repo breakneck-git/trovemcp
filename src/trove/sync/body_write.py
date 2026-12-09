@@ -157,9 +157,10 @@ def _update_open(
     try:
         writer.update(target, sent)
     except (Failed, Unknown) as exc:
+        # One request: a failure of it left nothing written.
         return _ended(conn, client, journal, page_id, exc, {"block_id": target["id"]},
                       "; read the body before writing it again"
-                      if isinstance(exc, Unknown) else "")
+                      if isinstance(exc, Unknown) else "", landed=False)
     version = _finished(conn, client, journal, page_id, {"block_id": target["id"]})
     return {"ok": True, "write_id": journal.id,
             "body_version": None if version == "unknown" else version}
@@ -234,7 +235,7 @@ def _delete_open(
         return _ended(conn, client, journal, page_id, exc, writer.progress(),
                       f"{said}: revert write {journal.id} to take them out of the trash"
                       if writer.sent or isinstance(exc, Unknown) else "",
-                      _reckoned(kept, writer, exc))
+                      landed=writer.landed, version=_reckoned(kept, writer, exc))
     version = _finished(conn, client, journal, page_id, writer.progress(),
                         _reckoned(kept, writer))
     return {"ok": True, "write_id": journal.id, "trashed": writer.trashed,
@@ -313,7 +314,8 @@ def _undelete_open(
     except (Failed, Unknown) as exc:
         return _ended(conn, client, journal, page_id, exc, writer.progress(),
                       f"; {writer.said(isinstance(exc, Unknown))}: revert write "
-                      f"{journal.reverts} again to take them out of the trash")
+                      f"{journal.reverts} again to take them out of the trash",
+                      landed=writer.landed)
     version = _finished(conn, client, journal, page_id, writer.progress())
     return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
             "left": writer.old[writer.trashed:],
@@ -589,7 +591,7 @@ def _carried_out(
         said = f"; {writer.said(isinstance(exc, Unknown))}: {then}"
         return _ended(conn, client, journal, page_id, exc, writer.progress(),
                       said if writer.sent or isinstance(exc, Unknown) else "",
-                      _reckoned(kept, writer, exc))
+                      landed=writer.landed, version=_reckoned(kept, writer, exc))
     version = _finished(conn, client, journal, page_id, writer.progress(),
                         _reckoned(kept, writer))
     return {"ok": True, "write_id": journal.id, "written": writer.written,
@@ -599,11 +601,13 @@ def _carried_out(
 
 
 def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-           exc: Failed | Unknown, progress: dict[str, Any], said: str,
+           exc: Failed | Unknown, progress: dict[str, Any], said: str, *, landed: bool,
            version: str | None = None) -> dict:
     """The row of a write that failed, or whose outcome is not known, once it
     was under way: what landed in `after_json`, the version of the body after
-    (read when `version` is None), and the refusal, `said` after the reason."""
+    (read when `version` is None), and the refusal, `said` after the reason.
+    A failure once part of the write `landed` is `partial_write`, its reason in
+    the text and in the row; with nothing landed, the reason's own code."""
     queue_refresh(conn, page_id)
     done = {"after_json": canonical_json(progress),
             "version_after": version or _version_after(conn, client, page_id)}
@@ -611,7 +615,7 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
         write_id = journal.end("unknown", reason="outcome_unknown", **done)
         return refusal("outcome_unknown", f"{exc}{said}", write_id)
     write_id = journal.end("failed", reason=exc.code, **done)
-    return refusal(exc.code, f"{exc.message}{said}", write_id)
+    return refusal("partial_write" if landed else exc.code, f"{exc.message}{said}", write_id)
 
 
 def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
@@ -736,6 +740,13 @@ class _Writer:
         # its body is half old, half new, and nothing takes it up; the price
         # before its first request keeps it in one call.
         self.until: float | None = None
+
+    @property
+    def landed(self) -> bool:
+        """Whether part of the write is known to have landed: a block written or
+        trashed (or taken out of the trash). Not `sent`, which is true of a
+        request refused or stopped too."""
+        return self.written > 0 or self.trashed > 0
 
     def progress(self) -> dict[str, Any]:
         """`after_json`: blocks written of the markdown's, and for a replace

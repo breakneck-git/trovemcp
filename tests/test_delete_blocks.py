@@ -260,7 +260,7 @@ def test_a_failure_in_the_middle_keeps_what_is_left_and_the_revert_restores_what
 
     answer = _delete(daemon, ids, expected_body_version=version)
 
-    assert answer["code"] == "notion_error", answer
+    assert answer["code"] == "partial_write", answer
     assert ids[1] in answer["error"] and ids[2] in answer["error"], answer
     row = _row(daemon)
     assert row["state"] == "failed"
@@ -572,7 +572,7 @@ def test_a_failure_that_leaves_a_block_after_those_trashed_is_not_reverted(
     blocks = _abcd(fake)
     ids = [blocks[2]["id"], blocks[3]["id"]]
     fake.fail(rf"^/v1/blocks/{ids[1]}$", 400, 1, method="DELETE", code="validation_error")
-    assert _delete(daemon, ids)["code"] == "notion_error"
+    assert _delete(daemon, ids)["code"] == "partial_write"
 
     answer = daemon.call(op="revert", profile="editor", write_id=_row(daemon)["id"])
 

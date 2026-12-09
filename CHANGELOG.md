@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A refusal code `partial_write`: a write of a body in more than one request
+  (`append_body`, `replace_body`, `delete_blocks`, the reverts of an append and
+  of a delete) that fails once part of it landed says so, with what landed;
+  the reason (`notion_error`, `sync_down`, …) stays in its text and in the
+  journal's `reason`. Before, it was refused by that reason's code.
 - `add_comment` takes `idempotency_key`: a repeat of the same request returns the
   comment the first made (`created: false`), from the journal or, after a lost
   answer, by looking through the comments the integration made since; a key

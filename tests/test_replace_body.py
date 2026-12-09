@@ -197,7 +197,7 @@ def test_a_body_write_that_failed_part_way_is_reverted_by_its_version_after(
     old = _old(fake)
     fake.fail(f"/v1/blocks/{old[1]['id']}$", 400, 1, method="DELETE")
     failed = _replace(daemon, "new")
-    assert failed["code"] == "notion_error", failed
+    assert failed["code"] == "partial_write", failed
 
     back = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
 
@@ -215,7 +215,7 @@ def test_a_revert_that_failed_part_way_is_reverted_to_the_body_before_it(
     new_block = fake.block_ids(P1)[0]
     fake.fail(f"/v1/blocks/{new_block}$", 400, 1, method="DELETE")
     failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
-    assert failed["code"] == "notion_error", failed
+    assert failed["code"] == "partial_write", failed
     assert _read(daemon)["markdown"] == "new\n\n" + OLD
 
     back = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
@@ -336,7 +336,7 @@ def test_a_refused_trash_again_of_a_block_not_in_the_trash_fails(
 
     answer = _replace(daemon, "new")
 
-    assert answer["code"] == "notion_error" and "HTTP 400" in answer["error"], answer
+    assert answer["code"] == "partial_write" and "HTTP 400" in answer["error"], answer
     assert "0 of 2 old ones trashed" in answer["error"]
 
 
@@ -362,7 +362,7 @@ def test_a_failure_while_trashing_says_how_far_it_went(
 
     answer = _replace(daemon, "new")
 
-    assert answer["code"] == "notion_error", answer
+    assert answer["code"] == "partial_write", answer
     assert "1 of 1 blocks were written, 1 of 2 old ones trashed" in answer["error"]
     (row,) = _rows(daemon)
     assert row["state"] == "failed"
@@ -380,7 +380,7 @@ def test_a_refusal_with_no_code_or_words_says_its_status_alone(
 
     answer = _replace(daemon, "new")
 
-    assert answer["error"].startswith("notion_error: HTTP 400; 1 of 1 blocks"), answer
+    assert answer["error"].startswith("partial_write: HTTP 400; 1 of 1 blocks"), answer
 
 
 @pytest.mark.parametrize(("budget", "lands"), [(7, False), (8, True)])

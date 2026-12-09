@@ -400,7 +400,9 @@ against the schema, writes to Notion, puts the fresh page into the database at
 once and journals the call. An edit of the profile file takes effect without a
 restart, and the server tells the client its tools changed. A refusal starts
 with its code: `forbidden`, `version_conflict`, `invalid_value`,
-`unknown_option`, `sync_down`, `config_invalid`, `busy`, …. `outcome_unknown`
+`unknown_option`, `sync_down`, `config_invalid`, `busy`, `partial_write`, ….
+`partial_write`: the write stopped part-way: what landed is in the answer and in
+`writes`; read the body before writing the rest. `outcome_unknown`
 says an answer was lost after the write was sent — Notion's to the daemon, or
 the daemon's to the server (it closed the connection, the answer did not come
 in time or is not one) — and the write may have landed: look at `writes`
