@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Incompatible:** a write the server sent to `trove-sync` whose answer was lost
+  (the connection closed, no answer in time, an answer that is not one) is
+  refused `outcome_unknown`, not `sync_down`: it may have landed. `sync_down` is
+  now only a call that was never sent, or a read whose answer was lost. A client
+  that retried on `sync_down` should look at `writes` on `outcome_unknown` first.
 - A text searched in page bodies, by `search` or by `query`'s `body` `contains`,
   must be 3 to 256 characters: a longer one is refused `invalid_value` (a long
   text made a search slow). `query`'s `limit` is 0 to 1000 and `search`'s 1 to

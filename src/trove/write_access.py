@@ -335,7 +335,9 @@ class Access:
 
     def send(self, op: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """The daemon's answer to one write or read; Refused with the daemon's code
-        when it refuses, `sync_down` when it cannot be reached or does not answer."""
+        when it refuses; `sync_down` when the call never reached it, and when a
+        read gets no answer; `outcome_unknown` when a write was sent and its
+        answer is lost (`_lost`)."""
         reading = op in READS
         choice = self.choice()
         if self._socket is None or (choice.profile is None and not reading):
@@ -352,7 +354,7 @@ class Access:
             return answer
         code, error = answer.get("code"), answer.get("error")
         if not isinstance(code, str) or not isinstance(error, str):
-            raise Refused("sync_down", f"the daemon answered with no code: {answer!r}")
+            raise _lost(reading, f"the daemon answered with no code: {answer!r}")
         raise Refused(code, error.removeprefix(f"{code}: "))
 
 
@@ -381,10 +383,17 @@ def json_line(message: Mapping[str, Any]) -> bytes:
     return json.dumps(message, ensure_ascii=False).encode() + b"\n"
 
 
+def _lost(reading: bool, what: str) -> Refused:
+    """A call that left for the daemon and whose answer is lost: a read is only
+    lost (`sync_down`); a write may have landed (`outcome_unknown`)."""
+    if reading:
+        return Refused("sync_down", f"{what}; nothing was read")
+    return Refused("outcome_unknown", f"{what}; it may have landed: see `writes`; a retry "
+                   "without idempotency_key may do it twice")
+
+
 def _ask(path: Path, request: Mapping[str, Any], *, reading: bool = False) -> dict[str, Any]:
     line = json_line(request)
-    # A write whose answer is lost may have landed; a read lost is only lost.
-    lost = "nothing was read" if reading else "it may have landed: see `writes`"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(ANSWER_TIMEOUT_S)
         try:
@@ -393,7 +402,7 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool = False) -> di
             raise Refused(
                 "sync_down",
                 f"the sync daemon takes no calls on {path} ({exc.strerror or exc}); "
-                + ("nothing was read" if reading else "nothing was written"),
+                + ("nothing was read" if reading else "nothing was sent"),
             ) from None
         try:
             sock.sendall(line)
@@ -404,17 +413,11 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool = False) -> di
         else:
             why = "it closed the connection"
     if not data.endswith(b"\n"):
-        raise Refused(
-            "sync_down",
-            f"the sync daemon took the call but gave no answer ({why}); {lost}",
-        )
+        raise _lost(reading, f"the sync daemon took the call but gave no answer ({why})")
     try:
         answer = json.loads(data)
     except ValueError:
         answer = None
     if not isinstance(answer, dict):
-        raise Refused(
-            "sync_down",
-            f"the sync daemon took the call but its answer is no JSON object; {lost}",
-        )
+        raise _lost(reading, "the sync daemon took the call but its answer is no JSON object")
     return answer

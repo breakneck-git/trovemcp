@@ -353,7 +353,7 @@ def test_a_daemon_that_is_down_is_sync_down(daemon: Daemon, fake: FakeNotion) ->
 
     text = _session(config, body, TROVE_PROFILE="editor")
 
-    assert text.startswith("sync_down: ")
+    assert text.startswith("sync_down: ") and "nothing was sent" in text, text
     assert fake.patches() == []
     assert daemon.writes() == []
 
@@ -417,13 +417,14 @@ class Stub:
         self._server.server_close()
 
 
-def _stubbed(daemon: Daemon, reply: bytes) -> tuple[str, Stub]:
+def _stubbed(daemon: Daemon, reply: bytes, tool: str = "update_page",
+             **arguments: Any) -> tuple[str, Stub]:
     stub = Stub(daemon.root / "stub.sock", reply)
+    asked = arguments or {"page_id": P1, "expected_version": "v",
+                          "properties": {"Done": True}}
     try:
         async def body(s: Session) -> types.CallToolResult:
-            return await s.call(
-                "update_page", page_id=P1, expected_version="v", properties={"Done": True},
-            )
+            return await s.call(tool, **asked)
 
         result = _session(
             _config(daemon, socket_path=daemon.root / "stub.sock"), body, TROVE_PROFILE="editor"
@@ -435,21 +436,33 @@ def _stubbed(daemon: Daemon, reply: bytes) -> tuple[str, Stub]:
 
 
 @pytest.mark.parametrize("reply", [b"", b"not json\n", b'{"ok": tr'])
-def test_a_daemon_that_gives_no_answer_says_the_write_may_have_landed(
+def test_a_write_the_daemon_took_and_gave_no_answer_to_is_outcome_unknown(
     daemon: Daemon, reply: bytes
 ) -> None:
+    """The call was sent: it may have landed, so it is not `sync_down`, which is
+    a call that never left."""
     text, stub = _stubbed(daemon, reply)
 
     assert len(stub.requests) == 1
-    assert text.startswith("sync_down: ")
-    assert "it may have landed: see `writes`" in text
+    assert text.startswith("outcome_unknown: "), text
+    assert "see `writes`" in text
+    assert "a retry without idempotency_key may do it twice" in text
 
 
-def test_a_refusal_without_a_code_is_an_error(daemon: Daemon) -> None:
+def test_a_write_answered_without_a_code_is_outcome_unknown(daemon: Daemon) -> None:
     text, stub = _stubbed(daemon, b'{"ok": false}\n')
 
     assert len(stub.requests) == 1
-    assert text.startswith("sync_down: ")
+    assert text.startswith("outcome_unknown: "), text
+
+
+def test_a_read_the_daemon_gave_no_answer_to_is_sync_down(daemon: Daemon) -> None:
+    """A read lost is only lost: nothing to look for."""
+    text, stub = _stubbed(daemon, b"", "read_body", page_id=P1, with_ids=True)
+
+    assert len(stub.requests) == 1
+    assert text.startswith("sync_down: "), text
+    assert "nothing was read" in text
 
 
 # -- the journal -------------------------------------------------------------

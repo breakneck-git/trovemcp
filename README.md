@@ -407,14 +407,15 @@ against the schema, writes to Notion, puts the fresh page into the database at
 once and journals the call. An edit of the profile file takes effect without a
 restart, and the server tells the client its tools changed. A refusal starts
 with its code: `forbidden`, `version_conflict`, `invalid_value`,
-`unknown_option`, `sync_down`, `config_invalid`, `busy`, …; `outcome_unknown` says
-Notion's answer was lost and the write may have landed. Writes go one at a time
-and reads beside them: a write kept waiting a minute for the one under way is
-refused `busy`, with nothing written. `sync_down` is a daemon that cannot be
-reached, with nothing written, or one that took the call and gave no answer
-(it closed the connection, or the answer did not come in time): that write may
-have landed, and the message says so. Look at `writes` before calling again;
-only the message tells the two apart.
+`unknown_option`, `sync_down`, `config_invalid`, `busy`, …. `outcome_unknown`
+says an answer was lost after the write was sent — Notion's to the daemon, or
+the daemon's to the server (it closed the connection, the answer did not come
+in time or is not one) — and the write may have landed: look at `writes`
+before calling again, as a retry without `idempotency_key` may do it twice.
+`sync_down` is a call that was never sent: the daemon cannot be reached. Writes
+go one at a time and reads beside them: a write kept waiting a minute for the
+one under way is refused `busy`, with nothing written. A read whose answer is
+lost is `sync_down` too: nothing was read.
 
 **Who may write is who may open the socket.** The daemon makes the socket
 `0660`: its owner and group can connect, and so can anyone the socket's
