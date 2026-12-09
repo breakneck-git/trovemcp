@@ -62,7 +62,7 @@ from trove.errors import (
     UnknownType,
 )
 from trove.flatten import PageMeta, flatten_page, flatten_value, page_url
-from trove.notion import STOPPED
+from trove.notion import GONE_STATUSES, STOPPED
 from trove.join import Path as JoinPath
 from trove.join import parse_path
 from trove.query import condition_fields
@@ -91,11 +91,6 @@ NOT_HELD = frozenset(
     }
 )
 
-# `attempt_http` the sync records when the data source itself, GET or query,
-# answers 403 / 404: it is removed or no longer shared with the integration.
-# A Notion outage or a 429 leaves it alone, and the rows are served as
-# stale.
-_SOURCE_GONE = frozenset({403, 404})
 
 # How the queue of bodies of a collection stands (`sync/body_queue.py` `count`).
 BODY_STATE = ("bodies_pending", "bodies_first_done_at", "bodies_sweep_at")
@@ -712,7 +707,10 @@ class Answer:
     def _current(self, name: str) -> _Cached:
         state = self._state(name)
         status = state["attempt_http"]
-        if status in _SOURCE_GONE:
+        # The data source itself, GET or query, answered that it is removed or
+        # unshared. A Notion outage or a 429 leaves it alone: its rows are served
+        # as stale.
+        if status in GONE_STATUSES:
             raise CollectionUnavailable(name, _gone(status, state["attempt_error"]))
         with self._catalog._lock:
             cache = self._catalog._cache

@@ -90,6 +90,10 @@ class NotionIncomplete(TroveError):
 # not a failure (`catalog` tells them apart by it).
 STOPPED = "the sync was asked to stop"
 
+# What Notion answers for an object the integration cannot read: removed, or
+# no longer shared with it.
+GONE_STATUSES = (403, 404)
+
 
 class Stopped(TroveError):
     """The sync was asked to stop: a pause was cut short, or a request was

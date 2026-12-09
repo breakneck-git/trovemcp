@@ -28,6 +28,7 @@ from trove import db, sources
 from trove.errors import TroveError
 from trove.flatten import strip_volatile
 from trove.notion import (
+    GONE_STATUSES,
     NotionClient,
     NotionHTTPError,
     NotionUnavailable,
@@ -611,7 +612,6 @@ def _stored(
     return json.loads(found["props_json"]), json.loads(cut) if cut else None
 
 
-GONE_STATUSES = (403, 404)
 # Parents that are never a data source: the page left every collection.
 _ELSEWHERE = ("page_id", "workspace", "block_id")
 
