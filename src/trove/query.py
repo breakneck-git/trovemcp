@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import date, datetime
-from functools import lru_cache
 from typing import Any, Callable
 from uuid import UUID
 
@@ -73,7 +72,8 @@ def run_query(
     # that fails, so a bad one behind it — or no rows at all — would pass unseen.
     _validate(where or {}, collection, calendar)
     _refuse_lone_on_list(items, where or {}, collection)
-    matched = [item for item in items if _matches(item, where or {}, collection, calendar)]
+    folded_where = _folding(where or {})
+    matched = [item for item in items if _matches(item, folded_where, collection, calendar)]
     if sort:
         matched = _sorted(matched, sort, order, collection)
     count = len(matched)
@@ -470,7 +470,8 @@ def _contains(field: str, value: Any, operand: Any) -> bool:
     """Substring for text, membership for a list — including a nested one. A list read
     through a relation (join.py) also names the texts a part of which is enough."""
     if isinstance(value, str) and isinstance(operand, str):
-        return _folded(operand) in value.casefold()
+        folded = operand.folded if isinstance(operand, _Folded) else operand.casefold()
+        return folded in value.casefold()
     if isinstance(value, list):
         if operand in _leaves(value):
             return True
@@ -478,11 +479,40 @@ def _contains(field: str, value: Any, operand: Any) -> bool:
     return False
 
 
-@lru_cache(maxsize=16)
-def _folded(text: str) -> str:
-    """`text` casefolded, once for all the items a condition is tested on: an
-    operand may be long, the items many."""
-    return text.casefold()
+class _Folded(str):
+    """A `contains` operand with its casefold, made once for the query: it is
+    equal to the text it was made from, and travels in the condition beside it."""
+
+    folded: str
+
+    def __new__(cls, text: str) -> "_Folded":
+        made = super().__new__(cls, text)
+        made.folded = text.casefold()
+        return made
+
+
+def _folding(where: Any) -> Any:
+    """`where` with the text of every `contains` folded once, `any_of`
+    alternatives included; a copy, the caller's condition is left as it is. An
+    operand may be long and the items many."""
+    if isinstance(where, list):
+        return [_folding(part) for part in where]
+    if not isinstance(where, dict):
+        return where
+    return {
+        key: _folded_test(test) if key != ANY_OF else _folding(test)
+        for key, test in where.items()
+    }
+
+
+def _folded_test(test: Any) -> Any:
+    if not isinstance(test, dict):
+        return test
+    return {
+        operator: _Folded(operand)
+        if operator == "contains" and isinstance(operand, str) else operand
+        for operator, operand in test.items()
+    }
 
 
 def _leaves(value: Any) -> list[Any]:

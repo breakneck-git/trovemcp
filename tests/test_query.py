@@ -492,3 +492,36 @@ def test_a_list_against_a_list_field_and_contains_and_exists_still_answer() -> N
 def test_a_lone_value_on_a_field_holding_no_list_is_not_refused() -> None:
     assert run_query(ITEMS, where={"Name": "Fold the paper"}).count == 1
     assert run_query([], where={"Labels": "tools"}).count == 0
+
+
+class _CountingText(str):
+    """An operand that counts how often it is casefolded."""
+
+    folds = 0
+
+    def casefold(self) -> str:
+        type(self).folds += 1
+        return super().casefold()
+
+
+def test_a_long_contains_operand_is_folded_once_per_query_not_once_per_item() -> None:
+    items = [{"id": str(n), "Name": f"Item {n} of the long list"} for n in range(500)]
+    operand = _CountingText("OF THE LONG " * 50)
+    where = {"Name": {"contains": operand}}
+    _CountingText.folds = 0
+
+    first = run_query(items, where=where)
+    after_one = _CountingText.folds
+    again = run_query(items, where=where)
+
+    assert first.count == again.count == 0
+    assert after_one == 1
+    assert _CountingText.folds == 2  # one per query: nothing outlives it
+    assert run_query(items, where={"any_of": [{"Name": {"contains": "OF THE LONG"}}]}).count == 500
+    assert type(where["Name"]["contains"]) is _CountingText  # the caller's condition is as sent
+
+
+def test_the_query_module_keeps_no_cache_of_operands() -> None:
+    import trove.query as module
+
+    assert not [name for name, value in vars(module).items() if hasattr(value, "cache_info")]
