@@ -47,12 +47,14 @@ def _calls(
         params = StdioServerParameters(
             command=sys.executable, args=["-m", "trove.server"], env=_env(config, env)
         )
-        async with stdio_client(params) as (read, write_):
-            async with ClientSession(read, write_) as session:
-                await session.initialize()
-                tools = await session.list_tools()
-                results = [await session.call_tool(tool, args) for tool, args in calls]
-                return [t.name for t in tools.tools], results
+        async with (
+            stdio_client(params) as (read, write_),
+            ClientSession(read, write_) as session,
+        ):
+            await session.initialize()
+            tools = await session.list_tools()
+            results = [await session.call_tool(tool, args) for tool, args in calls]
+            return [t.name for t in tools.tools], results
 
     return asyncio.run(run())
 
@@ -184,10 +186,12 @@ def test_the_dossier_tool_says_it_needs_the_projects_collection_key(server_confi
         params = StdioServerParameters(
             command=sys.executable, args=["-m", "trove.server"], env=_env(server_config)
         )
-        async with stdio_client(params) as (read, write_):
-            async with ClientSession(read, write_) as session:
-                await session.initialize()
-                return (await session.list_tools()).tools
+        async with (
+            stdio_client(params) as (read, write_),
+            ClientSession(read, write_) as session,
+        ):
+            await session.initialize()
+            return (await session.list_tools()).tools
 
     (tool,) = [t for t in asyncio.run(run()) if t.name == "project_dossier"]
     assert "[dossier] projects_collection" in (tool.description or "")
@@ -319,7 +323,7 @@ def test_r3_archive_checkbox(tmp_path: Path) -> None:
         "Closed": {"id": archive, "name": "Closed", "type": "checkbox", "checkbox": {}},
     }}, NOW)
     for n in range(5):
-        props = {
+        props: dict[str, Any] = {
             "title": {"id": "title", "type": "title", "title": [
                 {"type": "text", "text": {"content": f"Place {n}", "link": None},
                  "annotations": {}, "plain_text": f"Place {n}"}]},
@@ -376,7 +380,7 @@ def test_no_database_stops_the_server_at_start(tmp_path: Path) -> None:
 
     done = subprocess.run(
         [sys.executable, "-m", "trove.server"], env=_env(config), input="",
-        capture_output=True, text=True, timeout=60,
+        check=False, capture_output=True, text=True, timeout=60,
     )
 
     assert done.returncode != 0

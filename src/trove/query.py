@@ -8,9 +8,10 @@ to reason about.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Callable
+from typing import Any, Self
 from uuid import UUID
 
 from trove.config import Collection
@@ -485,7 +486,7 @@ class _Folded(str):
 
     folded: str
 
-    def __new__(cls, text: str) -> "_Folded":
+    def __new__(cls, text: str) -> Self:
         made = super().__new__(cls, text)
         made.folded = text.casefold()
         return made

@@ -96,7 +96,7 @@ def test_random_text_rendered_lossless_always_comes_back() -> None:
     lossless, CommonMark reads back as it was."""
     rng = random.Random(20261123)
     alphabet = list("ab *_`~[]()<>&\\#-+=.!|:\t\n\u00a0\u20ac\u00ab1")
-    marks = ({}, {"bold": True}, {"italic": True}, {"strikethrough": True},
+    marks: tuple[dict[str, bool], ...] = ({}, {"bold": True}, {"italic": True}, {"strikethrough": True},
              {"code": True}, {"bold": True, "italic": True})
     lossless = 0
     for _ in range(3000):

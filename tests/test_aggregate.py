@@ -1,4 +1,5 @@
 from datetime import UTC, date, timedelta, timezone
+from typing import Any
 
 import pytest
 
@@ -7,7 +8,7 @@ from trove.config import Collection
 from trove.domain import Calendar
 from trove.errors import BadCondition
 
-ITEMS = [
+ITEMS: list[dict[str, Any]] = [
     {"id": "a", "Stage": "Done", "Branch": [["d1"]], "Weight": 30},
     {"id": "b", "Stage": "Done", "Branch": [["d1"], ["d2"]], "Weight": 20},
     {"id": "c", "Stage": "Not started", "Branch": [], "Weight": 5},
@@ -83,7 +84,7 @@ def test_that_count_is_zero_when_every_item_has_a_value() -> None:
 
 def test_a_relation_that_points_nowhere_is_not_counted_as_no_relation_at_all() -> None:
     """An id whose target is gone and an empty field are different failures."""
-    items = [
+    items: list[dict[str, Any]] = [
         {"Member": []},
         {"Member": ["id-that-is-not-there"]},
         {"Member": ["id-that-is"]},
@@ -255,7 +256,7 @@ def test_an_unknown_bucket_names_the_known_ones(bucket) -> None:
 
 # --- two axes and the averages ------------------------------------------------------
 
-PAIRS = [
+PAIRS: list[dict[str, Any]] = [
     {"id": "a", "Stage": "Done", "team": "x", "n": 2},
     {"id": "b", "Stage": "Done", "team": "y", "n": 4},
     {"id": "c", "Stage": "Open", "team": "x", "n": 9},
@@ -309,7 +310,7 @@ def test_a_relation_axis_is_keyed_by_name_beside_a_plain_one() -> None:
 
 
 def test_an_item_naming_something_the_database_lacks_is_unresolved_not_empty() -> None:
-    items = [{"id": "z", "Stage": "Done", "Branch": [["gone"]]}, {"id": "y", "Stage": "Done", "Branch": []}]
+    items: list[dict[str, Any]] = [{"id": "z", "Stage": "Done", "Branch": [["gone"]]}, {"id": "y", "Stage": "Done", "Branch": []}]
 
     result = aggregate(items, group_by=["Stage", "Branch"], resolve={"Branch": _resolve})
 
@@ -380,7 +381,7 @@ def test_the_median_of_an_odd_count_is_the_middle_one() -> None:
 
 
 def test_a_group_with_no_number_has_a_null_average_and_median() -> None:
-    items = [{"id": "a", "g": "x", "n": None}, {"id": "b", "g": "x"}, {"id": "c", "g": "y", "n": 4}]
+    items: list[dict[str, Any]] = [{"id": "a", "g": "x", "n": None}, {"id": "b", "g": "x"}, {"id": "c", "g": "y", "n": 4}]
 
     for metric in ("avg", "median"):
         values = {g["key"]: g["value"] for g in aggregate(items, group_by="g", metric=metric, value_field="n").groups}

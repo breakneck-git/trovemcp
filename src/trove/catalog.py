@@ -62,9 +62,9 @@ from trove.errors import (
     UnknownType,
 )
 from trove.flatten import PAGE_KEYS, PageMeta, flatten_page, flatten_value, page_url
-from trove.notion import GONE_STATUSES, STOPPED
 from trove.join import Path as JoinPath
 from trove.join import parse_path
+from trove.notion import GONE_STATUSES, STOPPED
 from trove.query import condition_fields
 from trove.schema_map import (
     BODY,

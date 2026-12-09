@@ -56,7 +56,7 @@ def _get(url: str, params: dict[str, str], delivered: list[bool]) -> None:
         # those, and a parameter of the monitor's own (a token) stays.
         kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in OURS]
         full = urlunsplit(parts._replace(query=urlencode(kept + list(params.items())), fragment=""))
-        with urllib.request.urlopen(full, timeout=TIMEOUT_S):  # noqa: S310 - the configured URL
+        with urllib.request.urlopen(full, timeout=TIMEOUT_S):
             pass
         delivered.append(True)
     except urllib.error.HTTPError as exc:

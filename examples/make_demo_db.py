@@ -16,18 +16,18 @@ from __future__ import annotations
 
 import random
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "src"))
 
-from trove import db  # noqa: E402
-from trove.settings import Settings, load_settings, offset_zone  # noqa: E402
-from trove.sync import write  # noqa: E402
-from trove.version import page_version  # noqa: E402
-from trove.write_values import OPTION_KINDS  # noqa: E402
+from trove import db
+from trove.settings import Settings, load_settings, offset_zone
+from trove.sync import write
+from trove.version import page_version
+from trove.write_values import OPTION_KINDS
 
 DEFAULT_PATH = HERE / "demo.db"
 
@@ -181,7 +181,10 @@ def _options(rows: list[dict[str, Any]], name: str) -> list[dict[str, str]]:
     held: set[str] = set()
     for row in rows:
         value = row.get(name)
-        held |= set(value) if isinstance(value, list) else {value} - {None}
+        if isinstance(value, list):
+            held |= set(value)
+        elif value is not None:
+            held.add(value)
     return [{"id": f"opt-{v}", "name": v} for v in sorted(held)]
 
 
@@ -189,7 +192,7 @@ def generate() -> dict[str, list[dict[str, Any]]]:
     """The invented rows, one flat dict per page, by collection."""
     rng = random.Random(7)
 
-    imprints = [
+    imprints: list[dict[str, Any]] = [
         {
             "id": uid("i", i),
             "Label": label,
@@ -201,7 +204,7 @@ def generate() -> dict[str, list[dict[str, Any]]]:
         for i, label in enumerate(IMPRINTS)
     ]
 
-    authors = []
+    authors: list[dict[str, Any]] = []
     for i in range(40):
         imprint = imprints[i % len(imprints)]
         name = HOUSE_NAME if i == 0 else (
@@ -222,7 +225,7 @@ def generate() -> dict[str, list[dict[str, Any]]]:
         imprint["Authors"].append(uid("a", i))
     label_of = {imprint["id"]: imprint["Label"] for imprint in imprints}
 
-    manuscripts = []
+    manuscripts: list[dict[str, Any]] = []
     for i in range(320):
         author = authors[0] if i < 90 else rng.choice(authors)
         imprint = author["Imprint"][0]
@@ -287,7 +290,7 @@ def build(path: Path = DEFAULT_PATH, config: Path = HERE / "demo.toml") -> None:
     settings = load_settings(config, "demo")
     for suffix in ("", "-wal", "-shm"):
         Path(f"{path}{suffix}").unlink(missing_ok=True)
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     rows = generate()
     conn = db.open_writer(path)
     try:

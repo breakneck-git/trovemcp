@@ -52,7 +52,7 @@ BAD_LOCK_RC = 125  # like timeout(1): the wrapper itself could not start
 
 
 def _fmt(seconds):
-    m, s = divmod(int(round(seconds)), 60)
+    m, s = divmod(round(seconds), 60)
     return f"{m} min {s:02d} s"
 
 
@@ -62,8 +62,10 @@ def _holder(fd):
     raw = os.read(fd, 4096)
     try:
         info = json.loads(raw)
-        started = datetime.fromisoformat(info["started"])
-        ago = _fmt((datetime.now() - started).total_seconds())
+        # A holder of the shared lock may be another project's wrapper, which
+        # writes a local time with no offset: that one is read as local too.
+        started = datetime.fromisoformat(info["started"]).astimezone()
+        ago = _fmt((datetime.now().astimezone() - started).total_seconds())
         return (f"pid {info['pid']}, cwd {info['cwd']}, "
                 f"started {started:%H:%M:%S} ({ago} ago)")
     except (ValueError, KeyError, TypeError):
@@ -102,7 +104,7 @@ def acquire(path):
         fcntl.flock(fd, fcntl.LOCK_EX)
     waited = time.monotonic() - t0
     info = {"pid": os.getpid(), "cwd": str(ROOT),
-            "started": datetime.now().isoformat(timespec="seconds")}
+            "started": datetime.now().astimezone().isoformat(timespec="seconds")}
     os.ftruncate(fd, 0)
     os.pwrite(fd, json.dumps(info).encode(), 0)
     return fd, waited
@@ -116,8 +118,8 @@ def release(fd):
 
 def _descendants(pid):
     r = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="],
-                       capture_output=True, text=True)
-    children = {}
+                       check=False, capture_output=True, text=True)
+    children: dict[int, list[int]] = {}
     for line in r.stdout.splitlines():
         parts = line.split()
         if len(parts) == 2:

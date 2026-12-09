@@ -9,7 +9,13 @@ from __future__ import annotations
 import json
 
 from fake_notion import FakeNotion
-from test_write_daemon import P1, Daemon, daemon, fake, short_dir  # noqa: F401 - fixtures
+from test_write_daemon import (  # noqa: F401 - fixtures
+    P1,
+    Daemon,
+    daemon,
+    fake,
+    short_dir,
+)
 
 
 def refused_with(d: Daemon, fake: FakeNotion, words: str) -> dict:  # noqa: F811

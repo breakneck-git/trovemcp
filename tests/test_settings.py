@@ -517,7 +517,8 @@ def test_timezone_offset_is_accepted(tmp_path: Path, value: str, hours: float) -
     loaded = settings.load_settings(path, host="example-replica").sync
     assert loaded.timezone == value
     zone = settings.offset_zone(value)
-    assert zone.utcoffset(None).total_seconds() == hours * 3600
+    offset = zone.utcoffset(None)
+    assert offset is not None and offset.total_seconds() == hours * 3600
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "7.5", "true"])

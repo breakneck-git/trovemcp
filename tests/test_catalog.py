@@ -30,8 +30,8 @@ from trove.errors import (
     TroveError,
     UnknownCollection,
 )
-from trove.schema_map import SchemaMap
 from trove.notion import STOPPED
+from trove.schema_map import SchemaMap
 from trove.sync import write
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
@@ -219,8 +219,8 @@ def test_stale_by_error(cat: Catalog, sync: SyncDb) -> None:
     fresh = cat.answer().freshness(["loans"])
     assert fresh.stale is True
     assert fresh.success_at == NOW
-    assert "HTTP 503" in fresh.attempt_error
-    assert "HTTP 503" in fresh.warning
+    assert fresh.attempt_error is not None and "HTTP 503" in fresh.attempt_error
+    assert fresh.warning is not None and "HTTP 503" in fresh.warning
 
 
 def _stopped(sync: SyncDb, at: str) -> None:
@@ -287,7 +287,7 @@ def test_full_error_does_not_make_stale(cat: Catalog, sync: SyncDb) -> None:
     fresh = cat.answer().freshness(["loans"])
     assert fresh.stale is False
     assert fresh.full_success_at == NOW
-    assert "listing failed" in fresh.full_error
+    assert fresh.full_error is not None and "listing failed" in fresh.full_error
 
 
 def test_freshness_is_oldest_of_collections(cat: Catalog, sync: SyncDb, clock: Clock) -> None:

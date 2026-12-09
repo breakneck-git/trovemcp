@@ -48,8 +48,8 @@ EMOJI = [
 SAYS = "icon takes one emoji; a file or a link is not supported here"
 
 
-def set_icon(d: Daemon, icon: object, **request: object) -> dict:
-    return schema_call(d, [{"op": "set_icon", "icon": icon}], **request)
+def set_icon(d: Daemon, icon: object, *, dry_run: bool = False) -> dict:
+    return schema_call(d, [{"op": "set_icon", "icon": icon}], dry_run=dry_run)
 
 
 def update_database(d: Daemon, icon: object, **request: object) -> dict:

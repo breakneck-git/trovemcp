@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -129,7 +129,7 @@ def test_window_start_uses_config_tz_not_host(fake, conn, monkeypatch) -> None:
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
     try:
-        now = datetime(2026, 10, 16, 22, 30, tzinfo=timezone.utc)
+        now = datetime(2026, 10, 16, 22, 30, tzinfo=UTC)
         assert passes.window_start(now, PLUS2, 7) == datetime(2026, 10, 10, tzinfo=PLUS2)
 
         fake.put_page(DS, make_entry(1, "2026-10-12"))
@@ -174,6 +174,7 @@ def test_rows_without_start_never_pruned(fake, conn) -> None:
 
     # Asked for in every listing, and kept even when everything else ages out.
     for flt in query_filters(fake):
+        assert flt is not None
         assert {"property": START, "date": {"is_empty": True}} in flt["or"]
     assert stored_ids(conn) == {page_id(1)}
     assert counters.pages_pruned == 1 and counters.pages_gone == 0
@@ -188,7 +189,7 @@ def test_date_only_start_compared_in_local_tz(fake, conn) -> None:
         2026, 10, 10, tzinfo=PLUS2
     )
     moment = write.start_of(props("2026-10-09T23:30:00.000+00:00"), START, PLUS2)
-    assert moment == datetime(2026, 10, 9, 23, 30, tzinfo=timezone.utc)
+    assert moment == datetime(2026, 10, 9, 23, 30, tzinfo=UTC)
     assert write.start_of(props(None), START, PLUS2) is None
 
     fake.put_page(DS, make_entry(1, "2026-10-10"))

@@ -11,6 +11,7 @@ import dataclasses
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 from db_fixtures import NOW, page_id
 
@@ -54,7 +55,7 @@ def _bookings(tmp_path: Path) -> Tools:
         "Arrival": {"id": arrival, "name": "Arrival", "type": "date", "date": {}},
     }}, NOW)
     for n, (state, day) in enumerate(zip((*OPEN, *CLOSED), ARRIVAL, strict=True)):
-        props = {
+        props: dict[str, Any] = {
             "title": {"id": "title", "type": "title", "title": [
                 {"type": "text", "text": {"content": f"Booking {n}", "link": None},
                  "annotations": {}, "plain_text": f"Booking {n}"}]},

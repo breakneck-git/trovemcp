@@ -299,7 +299,7 @@ def test_pass_interrupted_right_after_its_end_stays_as_written(fake, conn, monke
     interrupted = interrupt_after_the_end(monkeypatch, conn, "write_run")
 
     with pytest.raises(KeyboardInterrupt):
-        passes.incremental_pass(interrupted, client, SETTINGS, LOANS, T1)
+        passes.incremental_pass(interrupted.connection, client, SETTINGS, LOANS, T1)
 
     # The end committed: the pass took place as written, and nothing is written twice.
     st = state(conn)
@@ -317,7 +317,7 @@ def test_idle_pass_interrupted_right_after_its_end_counts_once(fake, conn, monke
     interrupted = interrupt_after_the_end(monkeypatch, conn, "add_to_hour")
 
     with pytest.raises(KeyboardInterrupt):
-        passes.incremental_pass(interrupted, client, SETTINGS, LOANS, T2)
+        passes.incremental_pass(interrupted.connection, client, SETTINGS, LOANS, T2)
 
     st = state(conn)
     assert (st["attempt_at"], st["attempt_error"], st["success_at"]) == (T2, None, T2)

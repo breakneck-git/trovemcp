@@ -9,6 +9,8 @@ from __future__ import annotations
 import inspect
 import threading
 import time
+import urllib.request
+from typing import Any, Self
 
 import pytest
 from fake_notion import FakeNotion
@@ -110,19 +112,20 @@ def test_iter_query_follows_cursor(fake: FakeNotion, time_: FakeTime) -> None:
     assert client.seq == 3
 
 
-class _SecondThreadInTheGap:
+class _SecondThreadInTheGap(urllib.request.OpenerDirector):
     """The client's opener: right after the first query is answered, and
     before iter_query sees the answer, another thread sends a request of its own
     on the same client and finishes it."""
 
     def __init__(self, client: NotionClient) -> None:
+        super().__init__()
         self._client = client
         self._real = client._opener
         self._done = False
 
-    def open(self, request, timeout=None):
-        response = self._real.open(request, timeout=timeout)
-        if not self._done and request.full_url.endswith("/query"):
+    def open(self, fullurl: Any, data: Any = None, timeout: float | None = None) -> Any:
+        response = self._real.open(fullurl, data, timeout=timeout)
+        if not self._done and fullurl.full_url.endswith("/query"):
             self._done = True
             other = threading.Thread(target=self._client.get_page, args=(page_id(1),))
             other.start()
@@ -752,7 +755,8 @@ class _RecordingProxy:
     def __init__(self) -> None:
         import http.server
 
-        seen = self.seen = []
+        seen: list[tuple[str, str | None]] = []
+        self.seen = seen
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
@@ -768,7 +772,7 @@ class _RecordingProxy:
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
-    def __enter__(self) -> "_RecordingProxy":
+    def __enter__(self) -> Self:
         self.thread.start()
         return self
 

@@ -12,7 +12,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Collection
 from dataclasses import astuple, dataclass, fields
-from datetime import datetime, timezone, tzinfo
+from datetime import UTC, datetime, tzinfo
 from typing import Any
 
 from trove import db
@@ -494,7 +494,7 @@ _SUMMED = [name for name in _COUNTERS if name != "seen_lag_max_s"]
 
 def hour_of(moment: str) -> str:
     """The start of the UTC hour `moment` falls in, in the database's time format."""
-    utc = datetime.fromisoformat(moment).astimezone(timezone.utc)
+    utc = datetime.fromisoformat(moment).astimezone(UTC)
     return db.stamp(utc.replace(minute=0, second=0, microsecond=0))
 
 

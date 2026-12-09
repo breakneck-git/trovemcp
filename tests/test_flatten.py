@@ -124,7 +124,7 @@ def test_flatten_page_drops_ids_not_in_schema() -> None:
         in_trash=False,
         version="abc",
     )
-    row_props = {
+    row_props: dict[str, Any] = {
         "p1": {"type": "title", "title": [text("Hello")]},
         "p2": {"type": "number", "number": 1},
         "props_json": {"type": "rich_text", "rich_text": [text("junk")]},

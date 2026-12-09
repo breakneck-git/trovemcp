@@ -9,6 +9,7 @@ id and text is invented.
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -632,8 +633,13 @@ def test_a_body_read_by_the_sync_across_the_end_of_a_write_is_not_kept(
     monkeypatch.setattr(body_read.Reader, "page", page)
     kept: list[str | None] = []
     put = body_search.put
-    monkeypatch.setattr(body_search, "put", lambda conn, pid, text: (
-        pid == P1 and kept.append(text), put(conn, pid, text))[1])
+
+    def kept_put(conn: sqlite3.Connection, pid: str, text: str | None) -> None:
+        if pid == P1:
+            kept.append(text)
+        put(conn, pid, text)
+
+    monkeypatch.setattr(body_search, "put", kept_put)
     worker.drain(60, threading.Event())
 
     assert written[0]["ok"] is True, written

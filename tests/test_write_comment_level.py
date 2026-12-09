@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 from fake_notion import FakeNotion
@@ -177,7 +178,8 @@ def test_an_unknown_key_names_comment_among_the_known() -> None:
     ("admin", {"comment", "write", "delete", "admin"}),
 ])
 def test_the_levels_a_level_includes(held: str, includes: set[str]) -> None:
-    profile = Profile(name="p", **{held: ("example_db",)})
+    held_on: dict[str, Any] = {held: ("example_db",)}
+    profile = Profile(name="p", **held_on)
 
     assert {level for level in LEVELS if profile.covers(level, "example_db")} == includes
 

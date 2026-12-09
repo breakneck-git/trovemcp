@@ -26,16 +26,16 @@ from test_write_daemon import (  # noqa: F401 - fixtures
 from trove.sync import body_read
 
 
-def _comment(daemon: Daemon, text: str = "a **note**", **extra: object) -> dict:  # noqa: F811
+def _comment(daemon: Daemon, text: str = "a **note**", **extra: object) -> dict:
     return daemon.call(op="add_comment", profile="editor", page_id=P1, text=text, **extra)
 
 
-def _rows(daemon: Daemon) -> list[dict]:  # noqa: F811
+def _rows(daemon: Daemon) -> list[dict]:
     return [r for r in daemon.writes() if r["op"] in ("add_comment", "revert")]
 
 
 def test_a_comment_is_made_on_the_page_and_its_text_kept_in_the_journal(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = _comment(daemon)
 
@@ -52,7 +52,7 @@ def test_a_comment_is_made_on_the_page_and_its_text_kept_in_the_journal(
 
 
 def test_block_markup_is_refused_by_its_line_and_nothing_is_sent(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = _comment(daemon, "ok\n\n- item\n")
 
@@ -61,7 +61,7 @@ def test_block_markup_is_refused_by_its_line_and_nothing_is_sent(
 
 
 def test_a_text_that_is_not_a_string_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = _comment(daemon, text=None)  # type: ignore[arg-type]
 
@@ -69,7 +69,7 @@ def test_a_text_that_is_not_a_string_is_refused(
 
 
 def test_a_profile_without_write_on_the_page_s_collection_is_forbidden(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = daemon.call(op="add_comment", profile="bystander", page_id=P1, text="x")
 
@@ -77,7 +77,7 @@ def test_a_profile_without_write_on_the_page_s_collection_is_forbidden(
     assert fake.comments() == []
 
 
-def test_a_page_in_the_trash_is_not_commented(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_page_in_the_trash_is_not_commented(daemon: Daemon, fake: FakeNotion) -> None:
     assert daemon.call(op="trash_page", profile="wide", page_id=P1)["ok"] is True
 
     answer = _comment(daemon)
@@ -87,7 +87,7 @@ def test_a_page_in_the_trash_is_not_commented(daemon: Daemon, fake: FakeNotion) 
 
 
 def test_a_dry_run_shows_the_request_and_sends_nothing(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = _comment(daemon, dry_run=True)
 
@@ -99,7 +99,7 @@ def test_a_dry_run_shows_the_request_and_sends_nothing(
     assert _rows(daemon)[0]["state"] == "dry_run"
 
 
-def test_a_comment_has_no_revert(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_comment_has_no_revert(daemon: Daemon, fake: FakeNotion) -> None:
     done = _comment(daemon)
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
@@ -108,7 +108,7 @@ def test_a_comment_has_no_revert(daemon: Daemon, fake: FakeNotion) -> None:  # n
     assert len(fake.comments()) == 1
 
 
-def test_a_refusal_of_notion_is_a_failed_row(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_refusal_of_notion_is_a_failed_row(daemon: Daemon, fake: FakeNotion) -> None:
     fake.fail("/v1/comments$", 403, 1, method="POST", code="restricted_resource")
 
     answer = _comment(daemon)
@@ -119,7 +119,7 @@ def test_a_refusal_of_notion_is_a_failed_row(daemon: Daemon, fake: FakeNotion) -
 
 
 def test_a_lost_answer_is_unknown_and_not_sent_again(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
 
@@ -136,7 +136,7 @@ def test_a_lost_answer_is_unknown_and_not_sent_again(
 
 
 def test_a_reply_goes_into_the_discussion_of_the_page(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     first = _comment(daemon, "first")
 
@@ -151,7 +151,7 @@ def test_a_reply_goes_into_the_discussion_of_the_page(
 
 
 def test_a_reply_names_its_discussion_in_capitals(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     first = _comment(daemon, "first")
     named = first["discussion_id"].upper()
@@ -166,7 +166,7 @@ def test_a_reply_names_its_discussion_in_capitals(
 
 
 def test_a_discussion_not_on_the_page_is_refused_and_nothing_is_sent(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     # The page of a discussion is the one Notion lists it under, not the
     # caller's word: one on another page is not found on this one.
@@ -181,7 +181,7 @@ def test_a_discussion_not_on_the_page_is_refused_and_nothing_is_sent(
 
 
 def test_a_discussion_is_looked_for_past_the_first_hundred_comments(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     for n in range(101):
         fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
@@ -198,7 +198,7 @@ def test_a_discussion_is_looked_for_past_the_first_hundred_comments(
 
 
 def test_the_comments_of_a_page_are_read_live_oldest_first_as_markdown(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     first = _comment(daemon, "a **note** [l](https://example.com/p)")
     _comment(daemon, "reply", discussion_id=first["discussion_id"])
@@ -218,7 +218,7 @@ def test_the_comments_of_a_page_are_read_live_oldest_first_as_markdown(
 
 
 def test_the_comments_of_a_page_are_read_past_the_first_hundred(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     for n in range(101):
         fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
@@ -230,7 +230,7 @@ def test_the_comments_of_a_page_are_read_past_the_first_hundred(
 
 
 def test_the_comments_of_no_page_is_a_notion_error(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = daemon.call(op="comments", page_id="00000000-0000-4000-8000-0000000000ff")
 
@@ -241,14 +241,14 @@ def test_the_comments_of_no_page_is_a_notion_error(
 # -- bounds and refusals -------------------------------------------------------------
 
 
-def _many(fake: FakeNotion, n: int) -> None:  # noqa: F811
+def _many(fake: FakeNotion, n: int) -> None:
     for k in range(n):
         fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
             {"type": "text", "text": {"content": f"c{k}"}}]})
 
 
 def test_comments_read_in_more_requests_than_a_live_read_takes_are_refused(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
     _many(fake, 201)
@@ -262,7 +262,7 @@ def test_comments_read_in_more_requests_than_a_live_read_takes_are_refused(
 
 
 def test_a_discussion_looked_for_in_more_requests_is_refused_and_nothing_sent(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
     _many(fake, 201)
@@ -275,7 +275,7 @@ def test_a_discussion_looked_for_in_more_requests_is_refused_and_nothing_sent(
 
 
 def test_comments_read_in_as_many_requests_as_a_live_read_takes_are_read(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
     _many(fake, 200)
@@ -287,7 +287,7 @@ def test_comments_read_in_as_many_requests_as_a_live_read_takes_are_read(
 
 
 def test_each_comment_says_whether_its_markdown_carries_all_of_it(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _comment(daemon, "plain")
     fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
@@ -301,7 +301,7 @@ def test_each_comment_says_whether_its_markdown_carries_all_of_it(
 
 @pytest.mark.parametrize("discussion_id", [123, ""])
 def test_a_discussion_id_that_is_not_an_id_is_refused(
-    daemon: Daemon, fake: FakeNotion, discussion_id: object  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, discussion_id: object
 ) -> None:
     answer = _comment(daemon, "reply", discussion_id=discussion_id)
 
@@ -310,7 +310,7 @@ def test_a_discussion_id_that_is_not_an_id_is_refused(
 
 
 def test_a_key_add_comment_does_not_take_is_refused_and_nothing_sent(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     # Notion would take it without a word; the daemon refuses it first.
     answer = _comment(daemon, display_name={"type": "custom", "custom": {"name": "x"}})
@@ -321,7 +321,7 @@ def test_a_key_add_comment_does_not_take_is_refused_and_nothing_sent(
 
 @pytest.mark.parametrize("cut", ["drop_next_cursor", "drop_has_more"])
 def test_a_listing_of_comments_notion_left_without_its_next_page_is_a_notion_error(
-    daemon: Daemon, fake: FakeNotion, cut: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, cut: str
 ) -> None:
     _many(fake, 101)
     getattr(fake, cut)()
@@ -338,7 +338,7 @@ def test_a_listing_of_comments_notion_left_without_its_next_page_is_a_notion_err
 # the text of exactly one block, looked for in the live tree of the page.
 
 
-def _body(fake: FakeNotion, parent: str, blocks: list[dict]) -> None:  # noqa: F811
+def _body(fake: FakeNotion, parent: str, blocks: list[dict]) -> None:
     """The blocks under `parent`, each one's children under it, one level per listing."""
     fake.put_children(parent, [{k: v for k, v in b.items() if k != "children"} for b in blocks])
     for b in blocks:
@@ -346,7 +346,7 @@ def _body(fake: FakeNotion, parent: str, blocks: list[dict]) -> None:  # noqa: F
             _body(fake, b["id"], b["children"])
 
 
-def _nested(fake: FakeNotion) -> dict:  # noqa: F811
+def _nested(fake: FakeNotion) -> dict:
     """A body whose block "the nested **line**" sits inside a list item; returns it."""
     inner = block("paragraph", "the nested ", {"type": "text", "text": {"content": "line"},
                                                "annotations": {"bold": True}})
@@ -355,12 +355,12 @@ def _nested(fake: FakeNotion) -> dict:  # noqa: F811
     return inner
 
 
-def _gets_of_blocks(fake: FakeNotion) -> list[str]:  # noqa: F811
+def _gets_of_blocks(fake: FakeNotion) -> list[str]:
     return [p for m, p, _b, _h in fake.requests if m == "GET" and p.startswith("/v1/blocks/")]
 
 
 def test_an_anchor_puts_the_comment_on_its_block_nested_or_not(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     inner = _nested(fake)
 
@@ -379,7 +379,7 @@ def test_an_anchor_puts_the_comment_on_its_block_nested_or_not(
 
 
 def test_an_anchor_is_matched_by_the_plain_text_of_a_block_too(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     inner = _nested(fake)
 
@@ -390,7 +390,7 @@ def test_an_anchor_is_matched_by_the_plain_text_of_a_block_too(
 
 @pytest.mark.parametrize(("anchor", "found"), [("nowhere", 0), ("an ", 2)])
 def test_an_anchor_of_no_block_or_of_two_is_refused_and_nothing_is_sent(
-    daemon: Daemon, fake: FakeNotion, anchor: str, found: int  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, anchor: str, found: int
 ) -> None:
     _nested(fake)
 
@@ -405,7 +405,7 @@ def test_an_anchor_of_no_block_or_of_two_is_refused_and_nothing_is_sent(
 
 
 def test_an_anchor_inside_a_sub_page_is_not_found(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     sub = {**other("child_page", {"title": "Sub"}), "has_children": True}
     _body(fake, P1, [block("paragraph", "top"), sub])
@@ -419,7 +419,7 @@ def test_an_anchor_inside_a_sub_page_is_not_found(
 
 @pytest.mark.parametrize("anchor", ["", "   ", 7])
 def test_an_anchor_that_is_no_text_is_refused(
-    daemon: Daemon, fake: FakeNotion, anchor: object  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, anchor: object
 ) -> None:
     _nested(fake)
 
@@ -430,7 +430,7 @@ def test_an_anchor_that_is_no_text_is_refused(
 
 
 def test_a_thread_of_a_block_is_answered_with_its_anchor_only(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     inner = _nested(fake)
     first = _comment(daemon, "first", anchor="nested")
@@ -451,7 +451,7 @@ def test_a_thread_of_a_block_is_answered_with_its_anchor_only(
 
 
 def test_the_comments_of_a_block_are_read_by_its_anchor(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _nested(fake)
     _comment(daemon, "on the page")
@@ -465,7 +465,7 @@ def test_the_comments_of_a_block_are_read_by_its_anchor(
 
 
 def test_without_an_anchor_the_comments_of_every_block_are_read_each_naming_its_block(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     inner = _nested(fake)
     on_page = _comment(daemon, "on the page")
@@ -485,7 +485,7 @@ def test_without_an_anchor_the_comments_of_every_block_are_read_each_naming_its_
 
 
 def test_the_comments_of_a_block_read_by_its_anchor_name_their_block(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     inner = _nested(fake)
     _comment(daemon, "on the block", anchor="nested")
@@ -497,7 +497,7 @@ def test_the_comments_of_a_block_read_by_its_anchor_name_their_block(
 
 
 def test_a_long_text_of_a_block_is_cut_where_its_comment_names_it(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     long = block("paragraph", "word " * 40)
     _body(fake, P1, [long])
@@ -509,7 +509,7 @@ def test_a_long_text_of_a_block_is_cut_where_its_comment_names_it(
 
 
 def test_the_comments_of_a_sub_page_inside_are_not_read(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     sub = other("child_page", {"title": "Sub"})
     _body(fake, P1, [block("paragraph", "kept"), sub])
@@ -520,7 +520,7 @@ def test_the_comments_of_a_sub_page_inside_are_not_read(
     assert len(asked) == 2 and not any(sub["id"] in p for p in asked), asked
 
 
-def _three(fake: FakeNotion, daemon: Daemon) -> list[dict]:  # noqa: F811
+def _three(fake: FakeNotion, daemon: Daemon) -> list[dict]:
     """A body of three paragraphs, a comment on the page and one on each block."""
     blocks = [block("paragraph", f"line {n}") for n in (1, 2, 3)]
     _body(fake, P1, blocks)
@@ -531,9 +531,9 @@ def _three(fake: FakeNotion, daemon: Daemon) -> list[dict]:  # noqa: F811
 
 
 def test_a_page_past_the_bound_is_read_in_turns_by_next_and_after(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    blocks = _three(fake, daemon)
+    _three(fake, daemon)
     # The page's list, its block and its children, then the lists of two blocks.
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
 
@@ -548,7 +548,7 @@ def test_a_page_past_the_bound_is_read_in_turns_by_next_and_after(
 
 
 def test_the_tree_and_the_lists_share_one_bound(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _three(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
@@ -560,7 +560,7 @@ def test_the_tree_and_the_lists_share_one_bound(
 
 
 def test_a_tree_past_what_is_left_after_the_page_s_list_is_next_by_the_page(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _three(fake, daemon)
     _many(fake, 100)  # the page's list takes two requests
@@ -576,7 +576,7 @@ def test_a_tree_past_what_is_left_after_the_page_s_list_is_next_by_the_page(
 
 
 def test_after_a_block_no_longer_in_the_tree_is_refused(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     blocks = _three(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
@@ -591,7 +591,7 @@ def test_after_a_block_no_longer_in_the_tree_is_refused(
 @pytest.mark.parametrize("after", [
     "00000000-0000-4000-c000-0000000009ff", "e30", "not a cursor!", "W10", 7])
 def test_an_after_that_is_no_next_is_refused_and_nothing_is_asked(
-    daemon: Daemon, fake: FakeNotion, after: object  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, after: object
 ) -> None:
     _three(fake, daemon)
     before = len(fake.requests)
@@ -603,7 +603,7 @@ def test_an_after_that_is_no_next_is_refused_and_nothing_is_asked(
 
 
 def test_the_next_of_one_page_is_not_taken_for_another(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _three(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
@@ -614,7 +614,7 @@ def test_the_next_of_one_page_is_not_taken_for_another(
     assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
 
 
-def test_after_with_an_anchor_is_refused(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_after_with_an_anchor_is_refused(daemon: Daemon, fake: FakeNotion) -> None:
     blocks = _three(fake, daemon)
 
     answer = daemon.call(op="comments", page_id=P1, anchor="line 1", after=blocks[1]["id"])
@@ -623,7 +623,7 @@ def test_after_with_an_anchor_is_refused(daemon: Daemon, fake: FakeNotion) -> No
 
 
 def test_a_block_whose_own_list_does_not_fit_the_bound_is_too_many_comments(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     blocks = _three(fake, daemon)
     for k in range(300):
@@ -644,7 +644,7 @@ def test_a_block_whose_own_list_does_not_fit_the_bound_is_too_many_comments(
 # -- going on without reading the tree again ------------------------------------------
 
 
-def _asked(fake: FakeNotion, since: int) -> list[str]:  # noqa: F811
+def _asked(fake: FakeNotion, since: int) -> list[str]:
     """What was read after request `since`: `tree:<block>` for a listing of
     children, `list:<block>` for one of comments, `block:<id>` for a block."""
     out = []
@@ -659,7 +659,7 @@ def _asked(fake: FakeNotion, since: int) -> list[str]:  # noqa: F811
     return out
 
 
-def _read_in_turns(daemon: Daemon) -> list[dict]:  # noqa: F811
+def _read_in_turns(daemon: Daemon) -> list[dict]:
     """Every answer of comments on P1, `after` carried from each to the next."""
     answers = [daemon.call(op="comments", page_id=P1)]
     while "next" in answers[-1]:
@@ -673,7 +673,7 @@ def _texts_of(answers: list[dict]) -> list[str]:
     return [c["text"] for a in answers for c in a["comments"]]
 
 
-def _nest(fake: FakeNotion, daemon: Daemon) -> dict[str, dict]:  # noqa: F811
+def _nest(fake: FakeNotion, daemon: Daemon) -> dict[str, dict]:
     """Blocks A (with a1, a2), B and C, a comment on each."""
     a1, a2 = block("paragraph", "child one"), block("paragraph", "child two")
     top = [block("bulleted_list_item", "first top", children=[a1, a2]),
@@ -687,7 +687,7 @@ def _nest(fake: FakeNotion, daemon: Daemon) -> dict[str, dict]:  # noqa: F811
 
 
 def test_going_on_does_not_read_the_subtree_already_passed(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     named = _nest(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 8)
@@ -703,7 +703,7 @@ def test_going_on_does_not_read_the_subtree_already_passed(
 
 
 def test_going_on_inside_a_subtree_reads_its_level_and_climbs_back(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     named = _nest(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
@@ -723,7 +723,7 @@ def test_going_on_inside_a_subtree_reads_its_level_and_climbs_back(
 
 @pytest.mark.parametrize("bound", [3, 4, 5, 6, 7, 11])
 def test_every_comment_of_a_nested_body_is_read_once_whatever_the_bound(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, bound: int  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, bound: int
 ) -> None:
     _nest(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", bound)
@@ -732,7 +732,7 @@ def test_every_comment_of_a_nested_body_is_read_once_whatever_the_bound(
 
 
 def test_a_body_past_the_bounds_of_a_live_read_is_read_whole_in_turns(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 2)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 10)
@@ -756,7 +756,7 @@ def test_a_body_past_the_bounds_of_a_live_read_is_read_whole_in_turns(
 
 
 def test_going_on_past_the_first_hundred_blocks_asks_from_their_page_of_the_listing(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 100)
     blocks = [block("paragraph", f"p{n}") for n in range(230)]
@@ -781,7 +781,7 @@ def _forged(next_id: str, change) -> str:
 
 
 def _next_inside_a_subtree(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[dict[str, dict], str]:
     """`_nest` read as far as a1: `next` stands two levels deep."""
     named = _nest(fake, daemon)
@@ -792,7 +792,7 @@ def _next_inside_a_subtree(
 
 
 def test_a_next_from_inside_a_subtree_is_not_taken_for_another_page(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, next_id = _next_inside_a_subtree(daemon, fake, monkeypatch)
     since = len(fake.requests)
@@ -805,7 +805,7 @@ def test_a_next_from_inside_a_subtree_is_not_taken_for_another_page(
 
 @pytest.mark.parametrize("forged", ["../../users/me", "x", 7, None])
 def test_a_next_with_no_id_above_where_it_stands_is_refused_and_nothing_is_asked(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     forged: object,
 ) -> None:
     _, next_id = _next_inside_a_subtree(daemon, fake, monkeypatch)
@@ -821,7 +821,7 @@ def test_a_next_with_no_id_above_where_it_stands_is_refused_and_nothing_is_asked
 
 
 def test_a_subtree_taken_out_of_the_page_is_not_gone_on_in(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     named, next_id = _next_inside_a_subtree(daemon, fake, monkeypatch)
     _body(fake, P1, [named["B"], named["C"]])
@@ -837,7 +837,7 @@ def test_a_subtree_taken_out_of_the_page_is_not_gone_on_in(
 
 
 def test_a_block_moved_to_the_next_page_of_the_listing_is_gone_on_from(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     blocks = [block("paragraph", f"p{n}") for n in range(90)]
     _body(fake, P1, blocks)
@@ -858,7 +858,7 @@ def test_a_block_moved_to_the_next_page_of_the_listing_is_gone_on_from(
 
 
 def test_a_copy_of_a_synced_block_is_not_looked_in(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     copy = {**other("synced_block", {"synced_from": {"block_id": "x"}}), "has_children": True}
     _body(fake, P1, [copy])
@@ -884,7 +884,7 @@ def _table(fake: FakeNotion, *rows: tuple[str, str]) -> list[dict]:
 
 
 def test_an_anchor_finds_the_row_of_a_table_by_the_text_of_a_cell(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     rows = _table(fake, ("north", "cold"), ("south", "warm"))
 
@@ -896,7 +896,7 @@ def test_an_anchor_finds_the_row_of_a_table_by_the_text_of_a_cell(
 
 
 def test_an_anchor_in_cells_of_two_rows_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _table(fake, ("north", "same words"), ("south", "same words"))
 
@@ -908,7 +908,7 @@ def test_an_anchor_in_cells_of_two_rows_is_refused(
 
 @pytest.mark.parametrize("kind", ["image", "code"])
 def test_an_anchor_finds_a_block_by_its_caption(
-    daemon: Daemon, fake: FakeNotion, kind: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, kind: str
 ) -> None:
     if kind == "image":
         captioned = other("image", {"type": "external", "external": {"url": "https://example.com/a.png"},
@@ -931,7 +931,7 @@ def test_an_anchor_finds_a_block_by_its_caption(
     ("quote", {}, "> Weekly plan"),
 ])
 def test_an_anchor_copied_from_read_body_with_its_markdown_prefix_is_found(
-    daemon: Daemon, fake: FakeNotion, kind: str, fields: dict, anchor: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, kind: str, fields: dict, anchor: str
 ) -> None:
     target = block(kind, "Weekly plan", **fields)
     _body(fake, P1, [block("paragraph", "Weekly plan review"), target])
@@ -942,7 +942,7 @@ def test_an_anchor_copied_from_read_body_with_its_markdown_prefix_is_found(
 
 
 def test_a_prefix_is_not_taken_off_the_anchor(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """`## Weekly plan` names the heading, not a paragraph whose text is `Weekly plan`."""
     _body(fake, P1, [block("paragraph", "Weekly plan")])

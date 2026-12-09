@@ -49,15 +49,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import FrameType
-from typing import Literal
+from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
 from trove import db, sources
 from trove.config import find_config
 from trove.errors import ConfigInvalid, TroveError
 from trove.notion import API_URL, LOOPBACK, NotionClient
-from trove.settings import Settings, Source, load_settings, token
 from trove.profiles import ProfileStore
+from trove.settings import Settings, Source, load_settings, token
 from trove.sync import (
     bodies,
     discover,
@@ -129,6 +129,7 @@ def sync_version() -> str:
         head = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=Path(__file__).resolve().parent,
+            check=False,
             capture_output=True,
             text=True,
             timeout=5,
@@ -137,6 +138,15 @@ def sync_version() -> str:
         return "unknown"
     sha = head.stdout.strip()
     return sha if head.returncode == 0 and sha else "unknown"
+
+
+class Exports(Protocol):
+    """What the runner asks of an exporter (`export.Exporter`): an export after
+    a round, and a close when it stops."""
+
+    def export(self) -> bool: ...
+
+    def close(self) -> None: ...
 
 
 class Runner:
@@ -154,7 +164,7 @@ class Runner:
         *,
         clock: Callable[[], datetime] = db.now_utc,
         sleep: Callable[[float], None] | None = None,
-        exporter: export.Exporter | None = None,
+        exporter: Exports | None = None,
         heartbeat_url: str | None = None,
     ) -> None:
         self._conn = conn
@@ -261,7 +271,7 @@ class Runner:
             except (sqlite3.Error, MemoryError):
                 # Everyone's, not the collection's: it ends the process.
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - recorded and logged, see below
                 # A bug of ours or an answer of a shape we do not expect: the pass
                 # has recorded it as it does any error, `_failed` logs it with its
                 # traceback; the other collections go on.

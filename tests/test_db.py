@@ -200,8 +200,9 @@ def test_stored_ddl_equals_the_plan(db_path: Path) -> None:
     planned = {}
     for statement in PLAN_DDL.split(";\n"):
         if statement.strip():
-            name = re.search(r"CREATE (?:TABLE|INDEX) (\w+)", statement).group(1)
-            planned[name] = _squash(statement)
+            made = re.search(r"CREATE (?:TABLE|INDEX) (\w+)", statement)
+            assert made, statement
+            planned[made.group(1)] = _squash(statement)
     assert stored == planned
 
 
@@ -322,7 +323,7 @@ def _open_new_database(path: str, barrier, results) -> None:
         ).fetchone()[0]
         conn.close()
         results.put(("ok", version))
-    except BaseException as exc:  # reported to the parent, which asserts on it
+    except BaseException as exc:  # noqa: BLE001 - reported to the parent, which asserts on it
         results.put(("error", repr(exc)))
 
 
@@ -569,9 +570,11 @@ def test_closing_writer_mid_transaction_raises_and_still_leaves_a_readable_file(
     writer = _writer_with_a_row(db_path)
     writer.execute("BEGIN IMMEDIATE")
 
-    with caplog.at_level(logging.INFO, logger="trove.db"):
-        with pytest.raises(sqlite3.OperationalError, match="within a transaction"):
-            db.close_writer(writer, db_path)
+    with (
+        caplog.at_level(logging.INFO, logger="trove.db"),
+        pytest.raises(sqlite3.OperationalError, match="within a transaction"),
+    ):
+        db.close_writer(writer, db_path)
 
     assert _db_files(db_path) == ["trove.db"]
     assert _header_mode(db_path) == 1
@@ -700,7 +703,7 @@ def test_a_writer_overtaken_by_a_newer_one_leaves_its_word_for_readers_alone(
     monkeypatch.setitem(db._MIGRATIONS, a_at, "ALTER TABLE writes ADD COLUMN extra TEXT;")
     monkeypatch.setattr(db, "_ADDITIVE", db._ADDITIVE | {a_at})
     real_locked = db.locked
-    overtaken = []
+    overtaken: list[bool] = []
 
     def writer_b() -> None:
         b = sqlite3.connect(db_path, isolation_level=None)
@@ -798,7 +801,7 @@ def test_threads_sharing_the_writer_each_read_the_collections_whole(db_path: Pat
         for _ in range(1500):
             try:
                 got = sources.names(writer, settings)
-            except Exception as exc:  # whatever breaks is the failure to report
+            except Exception as exc:  # noqa: BLE001 - whatever breaks is the failure to report
                 wrong.append(repr(exc))
                 return
             if got != whole:

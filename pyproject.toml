@@ -34,7 +34,11 @@ trove-sync = "trove.sync.runner:main"
 trove-export-check = "trove.sync.contract:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "mypy>=1.15"]
+dev = [
+    "pytest>=8.0",
+ "mypy>=1.15",
+ "ruff>=0.16",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -49,3 +53,16 @@ pythonpath = ["."]
 markers = [
     "host: needs a live sync database and an account that may only read it; run with -m host",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# These modules take pytest fixtures by importing them from the module that
+# defines them; a test then names the fixture as its parameter, which pyflakes
+# reads as a redefinition of the import.
+"tests/test_{api_limits,comments,read_body,sync_heartbeat,sync_pages,write_admin,write_create,write_place_verification,write_trash_revert}.py" = ["F811"]
+
+[tool.mypy]
+files = ["src", "tests", "tools", "examples"]
+python_version = "3.11"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true

@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import itertools
 import statistics
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from trove.config import Collection
 from trove.domain import BUCKETS, Calendar, Reached, bucket_of, date_of
@@ -84,7 +85,7 @@ def group_fields(group_by: Any) -> list[str]:
 
 def aggregate(
     items: list[dict[str, Any]],
-    group_by: str | list[str],
+    group_by: str | list[str] | tuple[str, ...],
     metric: str = "count",
     value_field: str | None = None,
     resolve: Callable[[Any], list[str]] | dict[str, Callable[[Any], list[str]]] | None = None,

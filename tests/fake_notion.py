@@ -15,7 +15,7 @@ import email.utils
 import json
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Self
@@ -67,7 +67,7 @@ def _matches(page: dict, flt: dict) -> bool:
         return _compare(op, page[stamp], want)
     if "property" in flt and "date" in flt:
         # A filter names a property by its name or by its id.
-        prop = next(
+        prop: dict[str, Any] = next(
             (p for name, p in page["properties"].items()
              if flt["property"] in (name, p.get("id"))),
             {},
@@ -674,6 +674,7 @@ class FakeNotion:
                     raise _invalid(f"{key} is not a property that exists.")
                 prop = {"id": spec["id"], "type": spec["type"]}
                 page["properties"][name] = prop
+            assert name is not None  # found with its property
             kind = prop["type"]
             if kind in _READ_ONLY:
                 raise _invalid(f"{name} is a read-only property")
@@ -721,7 +722,9 @@ class FakeNotion:
         if missing not in ("add", "omit"):
             raise _invalid("body.missing_properties should be `add` or `omit`")
         parent = body.get("parent")
-        kind = parent.get("type") if isinstance(parent, dict) else None
+        if not isinstance(parent, dict):
+            parent = {}
+        kind = parent.get("type")
         page = self._pages[page_id]
         if kind == "data_source_id":
             ds_id = parent.get("data_source_id")
@@ -871,7 +874,8 @@ class FakeNotion:
                 if props[name]["type"] == "title":
                     raise _invalid("the title property cannot be removed")
                 props.pop(name)
-                self._on_pages(ds_id, lambda p, n=name: p.pop(n, None))
+                for page_props in self._props_of_pages(ds_id):
+                    page_props.pop(name, None)
                 continue
             if not isinstance(spec, dict):
                 raise _invalid(f"properties.{key} should be an object or null")
@@ -887,7 +891,8 @@ class FakeNotion:
                 prop = {"id": f"np{self._made_props}", "name": new_name, "type": kind,
                         kind: self._config(kind, [], spec[kind])}
                 props[new_name] = prop
-                self._on_pages(ds_id, lambda p, n=new_name, s=prop: p.__setitem__(n, _empty(s)))
+                for page_props in self._props_of_pages(ds_id):
+                    page_props[new_name] = _empty(prop)
                 continue
             prop = dict(props[name])
             if kinds:
@@ -900,12 +905,14 @@ class FakeNotion:
                 if kind != prop["type"]:
                     prop.pop(prop["type"], None)
                     prop["type"] = kind
-                    self._on_pages(ds_id, lambda p, n=name, s=prop: p.__setitem__(n, _empty(s)))
+                    for page_props in self._props_of_pages(ds_id):
+                        page_props[name] = _empty(prop)
                 prop[kind] = self._config(kind, old, spec[kind], prop.get(kind))
             if "name" in spec:
                 del props[name]
                 prop["name"] = spec["name"]
-                self._on_pages(ds_id, lambda p, a=name, b=spec["name"]: p.__setitem__(b, p.pop(a)))
+                for page_props in self._props_of_pages(ds_id):
+                    page_props[spec["name"]] = page_props.pop(name)
                 name = spec["name"]
             props[name] = prop
         source["properties"] = props
@@ -934,10 +941,11 @@ class FakeNotion:
             return config
         return dict(asked)
 
-    def _on_pages(self, ds_id: str, change: Callable[[dict], object]) -> None:
+    def _props_of_pages(self, ds_id: str) -> Iterator[dict]:
+        """The properties of each page of a data source, to change in place."""
         for page in self._pages.values():
             if page["parent"].get("data_source_id") == ds_id:
-                change(page["properties"])
+                yield page["properties"]
 
     def _new_blocks(self, blocks: Any, *, depth: int) -> list[dict]:
         """Blocks of a request (at most 100 in an array, 2 levels of

@@ -244,7 +244,7 @@ def test_unusable_window_interrupted_right_after_its_end_is_recorded_once(
 
     monkeypatch.setattr(write, "write_run", write_run)
     with pytest.raises(KeyboardInterrupt):
-        passes.full_pass(interrupted, client_for(fake), SETTINGS, ENTRIES, NOW)
+        passes.full_pass(interrupted.connection, client_for(fake), SETTINGS, ENTRIES, NOW)
 
     st = state(conn, "checkins")
     assert (st["attempt_at"], st["attempt_error"]) == (NOW, None)

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fake_notion import FakeNotion, database_of
@@ -36,7 +37,7 @@ from trove.sync.writes_admin import LOST_PAGES_SHOWN
 
 BRIEF = {"name": "Brief.pdf", "url": "https://files.example.test/brief.pdf"}
 PLAN = {"name": "Plan.png", "url": "https://files.example.test/plan.png"}
-HOSTED = {"name": "kept.txt", "type": "file", "file": {
+HOSTED: dict[str, Any] = {"name": "kept.txt", "type": "file", "file": {
     "url": "https://hosted.example.test/kept.txt?signature=x",
     "expiry_time": "2026-12-03T10:00:00.000Z"}}
 
@@ -463,7 +464,7 @@ def test_the_files_are_read_of_the_property_the_change_deletes(
 
 # -- an icon or a cover Notion hosts -------------------------------------------
 
-HOSTED_IMAGE = {"type": "file", "file": {
+HOSTED_IMAGE: dict[str, Any] = {"type": "file", "file": {
     "url": "https://hosted.example.test/icon.png?signature=y",
     "expiry_time": "2026-12-03T10:00:00.000Z"}}
 SIGNED = HOSTED_IMAGE["file"]["url"]
@@ -657,7 +658,7 @@ def test_revert_of_set_icon_over_an_icon_notion_hosts_is_refused(
 
 # -- a file object is a link only as `external` --------------------------------
 
-LATER = {"name": "later.bin", "type": "notion_hosted_v2", "notion_hosted_v2": {
+LATER: dict[str, Any] = {"name": "later.bin", "type": "notion_hosted_v2", "notion_hosted_v2": {
     "url": "https://hosted.example.test/later.bin?signature=z"}}
 
 

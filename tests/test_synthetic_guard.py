@@ -59,7 +59,7 @@ def test_no_real_ids_in_tests() -> None:
 
 def test_guard_flags_ids_that_are_not_synthetic() -> None:
     # Assembled from pieces so this file does not trip the guard itself.
-    hyphenated = "-".join(["abcdef12", "3456", "4789", "8abc", "def012345678"])
+    hyphenated = "-".join(["abcdef12", "3456", "4789", "8abc", "def012345678"])  # noqa: FLY002
     plain = "a1b2c3d4" * 4
     synthetic = "00000000-0000-4000-8000-0000000000a1"
     text = f"ok = '{synthetic}'\nbad = '{hyphenated}'\nalso = '{plain}'\n"
@@ -272,9 +272,11 @@ def test_allowed_text_is_removed_before_words_are_matched() -> None:
 
 
 def test_without_the_guard_file_the_scans_are_skipped_with_a_reason(tmp_path: Path) -> None:
-    assert "is not set" in guard_from_environment({})
+    unset = guard_from_environment({})
+    assert isinstance(unset, str) and "is not set" in unset
     missing = tmp_path / "nowhere.toml"
-    assert "is not a file" in guard_from_environment({GUARD_ENV: str(missing)})
+    absent = guard_from_environment({GUARD_ENV: str(missing)})
+    assert isinstance(absent, str) and "is not a file" in absent
     missing.write_text('words = ["example-host"]\n')
     guard = guard_from_environment({GUARD_ENV: str(missing)})
     assert isinstance(guard, DeploymentGuard) and guard.words == ("example-host",)

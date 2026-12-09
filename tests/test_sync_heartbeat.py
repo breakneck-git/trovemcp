@@ -45,7 +45,7 @@ class Monitor:
         monitor = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 monitor.requests.append(self.path)
                 time.sleep(monitor.delay)
                 try:
@@ -435,7 +435,9 @@ def test_a_heartbeat_that_timed_out_goes_again_once_its_get_has_ended(
     r, clock = beating(conn, fake, monitor)
     r.tick()  # 0 s: up, no answer in time: not delivered
     monitor.delay = 0.0
-    heartbeat._pending.join()  # the slow answer ends
+    pending = heartbeat._pending
+    assert pending is not None
+    pending.join()  # the slow answer ends
     clock.advance(15)
     r.tick()  # 15 s: up again, within the interval, but the first was not delivered
     assert monitor.queries() == [{"status": ["up"]}] * 2

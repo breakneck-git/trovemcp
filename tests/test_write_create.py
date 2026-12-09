@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -34,8 +34,8 @@ from test_write_daemon import (  # noqa: F401 - fixtures
 )
 
 from trove import db
-from trove.sync import body_read, passes
 from trove.notion import NotionClient, WriteUncertain
+from trove.sync import body_read, passes
 
 PROFILES_3 = PROFILES + """
 [profiles.cleaner]
@@ -49,7 +49,7 @@ MAIN_PARENT = {"collection": "example_db"}
 
 
 @pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     d = Daemon(short_dir, fake)
     d.profiles_path.write_text(PROFILES_3)
     yield d
@@ -521,7 +521,7 @@ def test_an_open_write_older_than_the_page_found_leaves_it_to_its_own(
     a = create(daemon, properties={"Name": "A"}, idempotency_key="ka")
     (made,) = created_ids(fake)
     age(daemon, a["write_id"], 3600)
-    fake.page(made)["created_time"] = db.stamp(datetime.now(timezone.utc) - timedelta(hours=1))
+    fake.page(made)["created_time"] = db.stamp(datetime.now(UTC) - timedelta(hours=1))
     fake.fail("^/v1/pages$", 503, times=1, method="POST")
     fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
     later = create(daemon, properties={"Name": "B"}, idempotency_key="kb")
@@ -550,7 +550,7 @@ def test_a_page_made_a_minute_after_another_write_lost_its_answer_may_be_that_wr
 ) -> None:
     """The upper bound keeps `LOOK_BACK` after `finished_at`: Notion's clock and ours
     differ, so a page stamped a minute after B lost its answer may be B's."""
-    a, b = _a_landed_b_did_not(daemon, fake, "ka")
+    _, b = _a_landed_b_did_not(daemon, fake, "ka")
     (made,) = created_ids(fake)
     lost = daemon.conn.execute(
         "SELECT finished_at FROM writes WHERE id = ?", (b["write_id"],)).fetchone()[0]
@@ -1026,7 +1026,7 @@ def test_more_than_100_paragraphs_is_refused(daemon: Daemon, fake: FakeNotion) -
 
 
 def test_a_body_read_body_could_not_read_back_is_refused_before_the_post(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # One request carries it, but read_body would take the page, its top level
     # and one request per item with children: 1 + 1 + 99 past a call's 100.
@@ -1115,7 +1115,7 @@ def test_the_same_key_after_a_revert_returns_the_page_in_the_trash(
 
 
 @pytest.mark.parametrize("status", [500, 503, 529])
-def test_post_of_a_page_is_not_retried_on_5xx(fake: FakeNotion, status: int) -> None:  # noqa: F811
+def test_post_of_a_page_is_not_retried_on_5xx(fake: FakeNotion, status: int) -> None:
     fake.fail("^/v1/pages$", status, times=3, method="POST")
     client = NotionClient("synthetic-token-0000", version="2026-03-11",
                           base_url=fake.base_url, sleep=lambda s: None, rps=1000)
@@ -1302,7 +1302,7 @@ def _broken_create(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *, lands: bo
 
 
 def test_a_key_a_broken_create_left_without_a_page_moves_to_another_request(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _broken_create(daemon, monkeypatch, lands=False)
     (first,) = daemon.writes()
@@ -1318,7 +1318,7 @@ def test_a_key_a_broken_create_left_without_a_page_moves_to_another_request(
 
 
 def test_a_key_a_broken_create_left_with_a_page_answers_that_page(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _broken_create(daemon, monkeypatch, lands=True)
     (made,) = created_ids(fake)

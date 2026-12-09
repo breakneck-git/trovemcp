@@ -8,7 +8,13 @@ from __future__ import annotations
 import pytest
 from fake_notion import FakeNotion
 from test_write_create import MAIN_PARENT
-from test_write_daemon import P1, Daemon, daemon, fake, short_dir  # noqa: F401 - fixtures
+from test_write_daemon import (  # noqa: F401 - fixtures
+    P1,
+    Daemon,
+    daemon,
+    fake,
+    short_dir,
+)
 from test_write_icon import NOT_EMOJI, SAYS
 
 

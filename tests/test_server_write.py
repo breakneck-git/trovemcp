@@ -28,6 +28,7 @@ from fake_notion import FakeNotion, database_of
 from mcp import ClientSession, MCPError, StdioServerParameters, types
 from mcp.client import Client
 from mcp.client.stdio import stdio_client
+from pydantic import FileUrl
 from test_write_daemon import (  # noqa: F401 - fixtures
     MAIN,
     OTHER,
@@ -105,7 +106,7 @@ class Roots:
             return types.ErrorData(code=types.INTERNAL_ERROR, message="no roots here")
         # model_construct: a root of another scheme is sent as it is.
         return types.ListRootsResult(roots=[
-            types.Root(uri=u) if u.startswith("file:") else types.Root.model_construct(uri=u)
+            types.Root(uri=FileUrl(u)) if u.startswith("file:") else types.Root.model_construct(uri=u)
             for u in self.uris])
 
 
@@ -138,25 +139,34 @@ def _session(
             ) as client:
                 assert client.protocol_version == protocol
                 return await body(Session(client, changed))
-        async with stdio_client(params, errlog=errlog or sys.stderr) as (read, write_):
-            async with ClientSession(
+        async with (
+            stdio_client(params, errlog=errlog or sys.stderr) as (read, write_),
+            ClientSession(
                 read, write_, message_handler=on_message,
                 list_roots_callback=roots.answer if roots else None,
-            ) as client:
-                await client.initialize()
-                return await body(Session(client, changed))
+            ) as session,
+        ):
+            await session.initialize()
+            return await body(Session(session, changed))
 
     return asyncio.run(run())
 
 
+def _text(result: types.CallToolResult) -> str:
+    """The text of a tool's answer: Trove answers with one text block."""
+    (content,) = result.content
+    assert isinstance(content, types.TextContent), content
+    return content.text
+
+
 def _payload(result: types.CallToolResult) -> dict[str, Any]:
-    assert not result.is_error, result.content[0].text
-    return json.loads(result.content[0].text)
+    assert not result.is_error, _text(result)
+    return json.loads(_text(result))
 
 
 def _refusal(result: types.CallToolResult) -> str:
-    assert result.is_error, result.content[0].text
-    return result.content[0].text
+    assert result.is_error, _text(result)
+    return _text(result)
 
 
 @pytest.fixture
@@ -238,7 +248,7 @@ def test_the_server_says_it_announces_tool_changes(daemon: Daemon) -> None:
 def _start(config: Path, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "trove.server"], env=_env(config, **env),
-        input="", capture_output=True, text=True, timeout=30,
+        input="", check=False, capture_output=True, text=True, timeout=30,
     )
 
 
@@ -1329,11 +1339,11 @@ def test_the_launchers_profile_wins_over_the_roots(
     assert access == {"profile": "wide", "chosen_by": "env", "roots": None}
 
 
-def _write_as(daemon: Daemon, roots: Roots, **env: str) -> str:
+def _write_as(daemon: Daemon, roots: Roots, caller: str) -> str:
     async def body(s: Session) -> None:
         _payload(await _done(daemon, s))
 
-    _session(_config(daemon), body, roots=roots, **env)
+    _session(_config(daemon), body, roots=roots, TROVE_PROFILE="editor", TROVE_CALLER=caller)
     (row,) = daemon.writes()
     return row["caller"]
 
@@ -1343,7 +1353,7 @@ def test_the_launchers_caller_goes_as_it_is_with_roots(
 ) -> None:
     wt = _rooted(daemon, wt="proj/worktrees/wt")["wt"]
 
-    caller = _write_as(daemon, Roots(_uri(wt)), TROVE_PROFILE="editor", TROVE_CALLER=CALLER)
+    caller = _write_as(daemon, Roots(_uri(wt)), CALLER)
 
     assert caller == CALLER
 

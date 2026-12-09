@@ -495,8 +495,10 @@ the API is down is half the point.
 ## Development
 
 ```bash
-uv sync                                  # project + pytest and mypy, into .venv
+uv sync                                  # project + pytest, mypy and ruff, into .venv
 uv run python tools/full_test_run.py     # the full run, behind a local lock: one at a time
+uv run ruff check                        # lint, as CI runs it
+uv run mypy                              # types of src, tests, tools and examples, as CI runs it
 ```
 
 The wrapper runs `uv run pytest -q` and exits with pytest's exit code. If another

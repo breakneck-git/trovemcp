@@ -26,7 +26,7 @@ from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from test_body import block
-from test_server_write import Stub, _env
+from test_server_write import Stub, _env, _payload, _refusal
 from test_write_daemon import short_dir  # noqa: F401 - fixture
 
 from trove import db
@@ -137,16 +137,6 @@ def setup(short_dir: Path, fake: FakeNotion) -> Iterator[Setup]:  # noqa: F811
     s = Setup(short_dir, fake)
     yield s
     s.close()
-
-
-def _payload(result: types.CallToolResult) -> dict[str, Any]:
-    assert not result.is_error, result.content[0].text
-    return json.loads(result.content[0].text)
-
-
-def _refusal(result: types.CallToolResult) -> str:
-    assert result.is_error, result.content[0].text
-    return result.content[0].text
 
 
 def _kept_row(setup: Setup, page: str) -> sqlite3.Row:

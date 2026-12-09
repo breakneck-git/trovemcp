@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -42,7 +42,7 @@ DS_A = "00000000-0000-4000-8000-0000000000d1"
 DS_B = "00000000-0000-4000-8000-0000000000d2"
 TOKEN = "synthetic-token-0000"
 OLD_EDIT = "2026-10-16T10:00:00.000Z"
-T0 = datetime(2026, 10, 17, 7, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 10, 17, 7, 0, tzinfo=UTC)
 
 LOANS = Source(name="loans", data_source_id=DS_A)
 NOTES = Source(name="notices", data_source_id=DS_B)
@@ -1037,7 +1037,8 @@ def test_sync_version_from_git_else_unknown(monkeypatch) -> None:
     monkeypatch.delenv("TROVE_SYNC_VERSION", raising=False)
     package = Path(runner.__file__).parent
     head = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"], cwd=package, capture_output=True, text=True
+        ["git", "rev-parse", "--short", "HEAD"], cwd=package,
+        check=False, capture_output=True, text=True,
     )
     if head.returncode == 0:
         assert runner.sync_version() == head.stdout.strip()
@@ -1370,7 +1371,8 @@ def test_signals_landing_in_the_stop_wait_do_not_deadlock() -> None:
     # and launchd SIGKILLs the process 20 s later, close_writer never run.
     try:
         done = subprocess.run(
-            [sys.executable, "-c", SIGNAL_STORM], capture_output=True, text=True, timeout=20
+            [sys.executable, "-c", SIGNAL_STORM],
+            check=False, capture_output=True, text=True, timeout=20,
         )
     except subprocess.TimeoutExpired:
         pytest.fail("the process hangs in a signal handler")
@@ -1403,7 +1405,7 @@ def test_a_signal_right_after_the_handler_is_installed_still_stops() -> None:
     # fd is set would be swallowed, and only launchd's SIGKILL would end it.
     done = subprocess.run(
         [sys.executable, "-c", SIGNAL_RIGHT_AFTER_THE_HANDLER],
-        capture_output=True, text=True, timeout=20,
+        check=False, capture_output=True, text=True, timeout=20,
     )
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.split() == ["stop", "True"]
@@ -1412,7 +1414,7 @@ def test_a_signal_right_after_the_handler_is_installed_still_stops() -> None:
 def test_process_without_token_exits_2(tmp_path: Path, fake) -> None:
     env = process_env(tmp_path, fake.base_url)
     del env["TROVE_NOTION_TOKEN"]
-    done = subprocess.run([trove_sync()], env=env, capture_output=True, timeout=30)
+    done = subprocess.run([trove_sync()], env=env, check=False, capture_output=True, timeout=30)
     assert done.returncode == 2
     assert b"TROVE_NOTION_TOKEN" in done.stderr
     assert fake.requests == []
@@ -1420,7 +1422,7 @@ def test_process_without_token_exits_2(tmp_path: Path, fake) -> None:
 
 def test_process_refuses_a_notion_url_off_this_machine(tmp_path: Path, fake) -> None:
     env = process_env(tmp_path, "https://notion.example.invalid/v1")
-    done = subprocess.run([trove_sync()], env=env, capture_output=True, timeout=30)
+    done = subprocess.run([trove_sync()], env=env, check=False, capture_output=True, timeout=30)
     assert done.returncode == 2
     assert b"TROVE_NOTION_URL" in done.stderr
     assert TOKEN.encode() not in done.stderr

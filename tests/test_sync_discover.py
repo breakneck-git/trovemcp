@@ -23,8 +23,8 @@ from trove import db, sources
 from trove.catalog import Catalog
 from trove.errors import UnknownCollection
 from trove.notion import NotionClient
-from trove.settings import Host, Settings, Source, SyncSettings
 from trove.profiles import ProfileStore
+from trove.settings import Host, Settings, Source, SyncSettings
 from trove.sync import discover
 from trove.sync.export import Exporter
 from trove.sync.runner import Runner

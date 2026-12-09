@@ -15,7 +15,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from db_fixtures import SyncDb, build_for_readers, page_id, settings_for, with_member_branches
+from db_fixtures import (
+    SyncDb,
+    build_for_readers,
+    page_id,
+    settings_for,
+    with_member_branches,
+)
 
 from trove.catalog import Catalog
 from trove.config import Scenarios

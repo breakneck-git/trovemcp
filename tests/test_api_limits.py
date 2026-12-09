@@ -39,7 +39,7 @@ STATUS = {
 
 
 @pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     fake.add_source(DS_MAIN, {"title": [], "properties": {
         **main_schema(),
         "Stage": _p("estg", "Stage", "status", deepcopy(STATUS)),

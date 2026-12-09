@@ -35,7 +35,7 @@ READ_SPOT = {**SPOT, "name": None, "address": None,
 
 
 @pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     fake.add_source(DS_MAIN, {"title": [], "properties": {
         **main_schema(),
         "Check": _p("echk", "Check", "verification"),
@@ -172,7 +172,7 @@ def test_a_lost_answer_of_a_write_that_did_not_land_is_sent_again(
 
 
 def test_a_landed_verification_read_back_expired_is_not_sent_again(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """Written verified until an end already past: Notion reads it `expired`,
     which is the write that landed."""

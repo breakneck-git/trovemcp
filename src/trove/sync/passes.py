@@ -22,7 +22,7 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 
 from trove import db, sources
 from trove.errors import TroveError
@@ -55,7 +55,7 @@ def _before(moment: str | datetime, span: timedelta) -> str:
     """`span` before `moment`, in the database's time format."""
     if isinstance(moment, str):
         moment = datetime.fromisoformat(moment)
-    return db.stamp(moment.astimezone(timezone.utc) - span)
+    return db.stamp(moment.astimezone(UTC) - span)
 
 
 def window_start(now: datetime, tz: tzinfo, days: int) -> datetime:

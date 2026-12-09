@@ -17,12 +17,12 @@ import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from trove.errors import DatabaseNotFound
 
@@ -255,7 +255,7 @@ def pushes_full(conn: sqlite3.Connection) -> set[str]:
 
 def now_utc() -> datetime:
     """Now, an aware moment in UTC: the clock the server and the sync read."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def utc_now() -> str:
@@ -265,7 +265,7 @@ def utc_now() -> str:
 
 def stamp(moment: datetime) -> str:
     """An aware moment in the database's time format, which sorts as text."""
-    moment = moment.astimezone(timezone.utc)
+    moment = moment.astimezone(UTC)
     return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
@@ -280,25 +280,30 @@ class _WriterCursor(sqlite3.Cursor):
 
     _rows: Iterator[Any] = iter(())
 
-    def execute(self, *args, **kwargs):  # type: ignore[no-untyped-def,override]
-        with self.connection.lock:  # type: ignore[attr-defined]
+    def execute(self, sql: str, parameters: Any = (), /) -> Self:
+        with self._lock():
             self._rows = iter(())
-            super().execute(*args, **kwargs)
+            super().execute(sql, parameters)
             rows: list[Any] = []
             while (row := super().fetchone()) is not None:
                 rows.append(row)
             self._rows = iter(rows)
         return self
 
-    def executemany(self, *args, **kwargs):  # type: ignore[no-untyped-def,override]
-        with self.connection.lock:  # type: ignore[attr-defined]
+    def executemany(self, sql: str, seq_of_parameters: Iterable[Any], /) -> Self:
+        with self._lock():
             self._rows = iter(())
-            return super().executemany(*args, **kwargs)
+            return super().executemany(sql, seq_of_parameters)
 
-    def executescript(self, *args, **kwargs):  # type: ignore[no-untyped-def,override]
-        with self.connection.lock:  # type: ignore[attr-defined]
+    def executescript(self, sql_script: str, /) -> sqlite3.Cursor:
+        with self._lock():
             self._rows = iter(())
-            return super().executescript(*args, **kwargs)
+            return super().executescript(sql_script)
+
+    def _lock(self) -> threading.RLock:
+        connection = self.connection
+        assert isinstance(connection, WriterConnection)
+        return connection.lock
 
     def fetchone(self) -> Any:
         return next(self._rows, None)
@@ -320,21 +325,21 @@ class WriterConnection(sqlite3.Connection):
     and each statement takes it again (`_WriterCursor`), so one thread's statement
     waits for another thread's transaction to end instead of joining it."""
 
-    def __init__(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.lock = threading.RLock()
 
-    def cursor(self, factory=_WriterCursor):  # type: ignore[no-untyped-def,override]
+    def cursor(self, factory: Any = _WriterCursor) -> Any:
         return super().cursor(factory)
 
-    def execute(self, *args, **kwargs) -> sqlite3.Cursor:  # type: ignore[no-untyped-def,override]
-        return self.cursor().execute(*args, **kwargs)
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        return self.cursor().execute(sql, parameters)
 
-    def executemany(self, *args, **kwargs) -> sqlite3.Cursor:  # type: ignore[no-untyped-def,override]
-        return self.cursor().executemany(*args, **kwargs)
+    def executemany(self, sql: str, parameters: Iterable[Any], /) -> sqlite3.Cursor:
+        return self.cursor().executemany(sql, parameters)
 
-    def executescript(self, *args, **kwargs) -> sqlite3.Cursor:  # type: ignore[no-untyped-def,override]
-        return self.cursor().executescript(*args, **kwargs)
+    def executescript(self, sql_script: str, /) -> sqlite3.Cursor:
+        return self.cursor().executescript(sql_script)
 
 
 @contextmanager

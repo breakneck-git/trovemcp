@@ -247,7 +247,7 @@ class Worker:
             self._failed(page_id, queued_at, attempts, exc.message)
         except (sqlite3.Error, MemoryError):
             raise  # everyone's, not this body's: it ends the process
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - recorded and logged by _unexpected
             self._unexpected(page_id, queued_at, attempts, exc)
         else:
             self._store(reading, (rendered.markdown, rendered.version,

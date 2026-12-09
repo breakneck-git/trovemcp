@@ -290,7 +290,8 @@ def test_source_unavailable_isolated(cat: Catalog, sync: SyncDb) -> None:
         answer.titles("members", [page_id(1)])
     # The others work, and the status still sees the collection's own stamps.
     assert answer.load("loans").items
-    assert gone in answer.freshness(["members"]).attempt_error
+    error = answer.freshness(["members"]).attempt_error
+    assert error is not None and gone in error
     assert any(line.startswith("members: ") and "404" in line for line in cat.problems())
 
     # 403 is the same.
@@ -369,9 +370,9 @@ def test_unparseable_schema_isolated(cat: Catalog, sync: SyncDb) -> None:
     edit_schema(sync, "loans", lambda p: p.pop("Fee"))
     set_schema("loans", "not json", column="schema_prev_json")
     assert cat.answer().load("loans").items
-    with pytest.raises(BadCondition) as caught:
+    with pytest.raises(BadCondition) as unhinted:
         cat.check_condition("loans", {"Fee": 3})
-    assert "no such field in the schema" in str(caught.value)
+    assert "no such field in the schema" in str(unhinted.value)
 
 
 def test_role_without_field_at_start(sync: SyncDb) -> None:

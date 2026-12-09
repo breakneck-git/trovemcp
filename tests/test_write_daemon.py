@@ -698,7 +698,7 @@ def test_a_pass_that_read_before_the_write_does_not_overwrite_it(
         try:
             passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN,
                              "2026-10-17T07:05:00.000Z")
-        except BaseException as exc:  # handed to the test thread
+        except BaseException as exc:  # noqa: BLE001 - handed to the test thread
             errors.append(exc)
 
     sync = threading.Thread(target=full)
@@ -1206,7 +1206,7 @@ def test_a_key_a_write_does_not_take_is_refused_before_notion(
     daemon: Daemon, fake: FakeNotion, op: str
 ) -> None:
     """A key mistyped — `expected_versoin` — must not let a write go unchecked."""
-    request = {"op": op, "profile": "wide", "page_id": P1,
+    request: dict[str, Any] = {"op": op, "profile": "wide", "page_id": P1,
                "expected_versoin": daemon.version(P1)}
     if op == "update_page":
         request |= {"expected_version": daemon.version(P1), "properties": {"Done": True}}

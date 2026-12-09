@@ -688,7 +688,7 @@ def test_page_transaction_is_atomic(conn, monkeypatch) -> None:
 
 
 def test_interrupt_right_after_begin_leaves_no_transaction(conn) -> None:
-    with pytest.raises(KeyboardInterrupt), write.transaction(Interrupting(conn, "BEGIN IMMEDIATE")):
+    with pytest.raises(KeyboardInterrupt), write.transaction(Interrupting(conn, "BEGIN IMMEDIATE").connection):
         pytest.fail("the body runs after an interrupted BEGIN")
 
     assert not conn.in_transaction
@@ -697,7 +697,7 @@ def test_interrupt_right_after_begin_leaves_no_transaction(conn) -> None:
 
 
 def test_interrupt_right_after_commit_stays_the_interrupt(conn) -> None:
-    with pytest.raises(KeyboardInterrupt), write.transaction(Interrupting(conn, "COMMIT")):
+    with pytest.raises(KeyboardInterrupt), write.transaction(Interrupting(conn, "COMMIT").connection):
         db.set_meta(conn, "host", "kept", T0)
 
     assert not conn.in_transaction
@@ -712,7 +712,8 @@ def test_pass_interrupted_right_after_a_begin_records_the_interrupt(fake, conn) 
 
     # The third transaction of the pass is a page write.
     with pytest.raises(KeyboardInterrupt):
-        passes.full_pass(Interrupting(conn, "BEGIN IMMEDIATE", nth=3), client, SETTINGS, SOURCE, T1)
+        passes.full_pass(Interrupting(conn, "BEGIN IMMEDIATE", nth=3).connection,
+                         client, SETTINGS, SOURCE, T1)
 
     st = state(conn)
     assert (st["attempt_at"], st["attempt_error"]) == (T1, "KeyboardInterrupt")
@@ -768,7 +769,7 @@ def test_pass_interrupted_right_after_its_end_stays_as_written(fake, conn, monke
 
     monkeypatch.setattr(write, "write_run", write_run)
     with pytest.raises(KeyboardInterrupt):
-        passes.full_pass(interrupted, client, SETTINGS, SOURCE, T1)
+        passes.full_pass(interrupted.connection, client, SETTINGS, SOURCE, T1)
 
     # The end committed: the pass took place as written, and nothing is written twice.
     st = state(conn)

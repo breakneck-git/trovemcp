@@ -45,7 +45,7 @@ delete = ["example_db"]
 
 
 @pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     d = Daemon(short_dir, fake)
     d.profiles_path.write_text(PROFILES_2)
     yield d

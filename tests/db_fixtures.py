@@ -200,7 +200,7 @@ def _api_value(kind: str, value: Any) -> Any:
     return value
 
 
-_EMPTY = {"title": "", "status": None, "relation": [], "date": None, "number": None,
+_EMPTY: dict[str, Any] = {"title": "", "status": None, "relation": [], "date": None, "number": None,
           "checkbox": False, "rich_text": "", "select": None, "multi_select": [],
           "url": None, "rollup": []}
 

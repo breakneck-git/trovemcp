@@ -1,9 +1,11 @@
+from typing import Any
+
 import pytest
 
 from trove.config import Collection
 from trove.query import BadCondition, condition_fields, run_query
 
-ITEMS = [
+ITEMS: list[dict[str, Any]] = [
     {"id": "a", "Name": "Sharpen the saw", "Stage": "In progress", "Labels": ["tools"]},
     {"id": "b", "Name": "Count the widgets", "Stage": "Not started", "Labels": []},
     {"id": "c", "Name": "Fold the paper", "Stage": "Done", "Labels": ["paper", "tools"]},
@@ -67,7 +69,7 @@ def test_sorting_and_offset_walk_the_same_order() -> None:
     assert second.items[0]["Name"] == "Fold the paper"
 
 
-DATED = [
+DATED: list[dict[str, Any]] = [
     {"id": "a", "target": {"start": "2026-01-10"}},
     {"id": "b", "target": {"start": "2026-03-01"}},
     {"id": "c", "target": None},
@@ -111,7 +113,7 @@ def test_a_plain_value_on_a_date_field_is_refused_before_any_row() -> None:
 
 def test_equality_on_a_date_field_still_asks_for_no_date_and_for_a_plain_time() -> None:
     loans = Collection(name="loans", date_fields={"target": "start", "created": ""})
-    items = [{"id": "a", "target": None, "created": "2026-01-15T08:00:00.000Z"},
+    items: list[dict[str, Any]] = [{"id": "a", "target": None, "created": "2026-01-15T08:00:00.000Z"},
              {"id": "b", "target": {"start": "2026-01-15"}, "created": "2026-01-16T08:00:00.000Z"}]
 
     none = run_query(items, where={"target": None}, collection=loans)
@@ -249,7 +251,7 @@ def test_exists_string_false_refused(operand) -> None:
 
 
 def test_exists_false_matches_only_empty() -> None:
-    items = [
+    items: list[dict[str, Any]] = [
         {"id": "a", "v": None},
         {"id": "b", "v": ""},
         {"id": "c", "v": []},
@@ -529,7 +531,8 @@ def test_the_query_module_keeps_no_cache_of_operands() -> None:
 def test_an_operand_inside_any_of_is_folded_once_per_query_too() -> None:
     items = [{"id": str(n), "Name": f"Item {n} of the long list"} for n in range(500)]
     operand = _CountingText("OF THE LONG")
-    where = {"any_of": [{"Name": {"contains": operand}}, {"Name": {"contains": "nothing"}}]}
+    where: dict[str, Any] = {
+        "any_of": [{"Name": {"contains": operand}}, {"Name": {"contains": "nothing"}}]}
     _CountingText.folds = 0
 
     result = run_query(items, where=where)

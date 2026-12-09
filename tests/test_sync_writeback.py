@@ -15,7 +15,7 @@ import json
 import logging
 import sqlite3
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -32,7 +32,7 @@ from trove.sync.runner import Runner
 
 DS = "00000000-0000-4000-8000-0000000000c1"
 TOKEN = "synthetic-token-0000"
-T0 = datetime(2026, 10, 17, 7, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 10, 17, 7, 0, tzinfo=UTC)
 EDITED = "2026-10-16T10:00:00.000Z"
 SCHEMA = {"title": [], "properties": {
     "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
@@ -141,6 +141,13 @@ def closed_at(fake: FakeNotion, n: int) -> dict | None:
     return fake.page(page_id(n))["properties"]["Closed At"]["date"]
 
 
+def closed_start(fake: FakeNotion, n: int) -> str:
+    """The start of a date the write-back set: there is one."""
+    closed = closed_at(fake, n)
+    assert closed is not None, n
+    return closed["start"]
+
+
 # -- what is written -------------------------------------------------------------
 
 
@@ -156,7 +163,7 @@ def test_a_closed_page_without_its_date_gets_its_last_edit_as_the_date(
         f"/v1/pages/{page_id(1)}", f"/v1/pages/{page_id(2)}"]
     for _, body in patches(fake):
         assert body == {"properties": {"wcls": {"date": {"start": EDITED}}}}
-    assert closed_at(fake, 1)["start"] == EDITED
+    assert closed_start(fake, 1) == EDITED
     (row,) = runs(conn)
     assert row["collection"] == "example_db" and row["ok"] == 1 and row["error"] is None
     assert row["pages_read"] == 2 and row["pages_upserted"] == 2
@@ -249,7 +256,7 @@ def test_a_lost_answer_is_not_written_again(conn: sqlite3.Connection, fake: Fake
     assert r.tick() == "full"
 
     assert len(patches(fake)) == 1
-    assert closed_at(fake, 1)["start"] == EDITED
+    assert closed_start(fake, 1) == EDITED
     first, second = runs(conn)
     assert first["ok"] == 0 and "did not say whether the write landed" in first["error"]
     assert second["ok"] == 1 and second["pages_upserted"] == 0
@@ -375,7 +382,7 @@ def test_a_page_written_but_not_read_back_waits_for_the_next_pass(
 
     runner(conn, fake).tick()
 
-    assert closed_at(fake, 1)["start"] == EDITED
+    assert closed_start(fake, 1) == EDITED
     assert stored_date(conn, 1) is None
     (row,) = runs(conn)
     assert row["ok"] == 1 and row["pages_upserted"] == 1
@@ -391,7 +398,7 @@ def test_a_page_read_back_with_no_edit_time_counts_refused_and_keeps_its_row(
 
     runner(conn, fake).tick()
 
-    assert closed_at(fake, 1)["start"] == EDITED
+    assert closed_start(fake, 1) == EDITED
     assert stored_date(conn, 1) is None
     (row,) = runs(conn)
     assert (row["ok"], row["pages_upserted"], row["pages_refused"]) == (1, 1, 1)
@@ -411,7 +418,7 @@ def test_a_page_notion_refuses_is_passed_over_and_the_rest_are_written(
     runner(conn, fake).tick()
 
     assert closed_at(fake, 1) is None
-    assert closed_at(fake, 2)["start"] == closed_at(fake, 3)["start"] == EDITED
+    assert closed_start(fake, 2) == closed_start(fake, 3) == EDITED
     (row,) = runs(conn)
     assert row["ok"] == 0 and row["pages_upserted"] == 2 and row["gone_unchecked"] == 1
     assert page_id(1) in row["error"] and "HTTP 400 validation_error" in row["error"]
@@ -448,7 +455,7 @@ def test_a_page_refused_does_not_hold_back_another_source(
 
     runner(conn, fake, settings).tick()
 
-    assert closed_at(fake, 2)["start"] == EDITED
+    assert closed_start(fake, 2) == EDITED
 
 
 def test_a_page_moved_to_the_trash_since_the_pass_is_not_written(
@@ -507,7 +514,7 @@ def test_a_page_written_that_fails_on_its_way_into_the_database_counts_as_writte
 
     runner(conn, fake).tick()
 
-    assert closed_at(fake, 1)["start"] == closed_at(fake, 2)["start"] == EDITED
+    assert closed_start(fake, 1) == closed_start(fake, 2) == EDITED
     (row,) = runs(conn)
     assert row["ok"] == 1 and row["pages_upserted"] == 2 and row["gone_unchecked"] == 0
 
@@ -527,7 +534,12 @@ def test_a_failure_of_ours_in_the_writeback_shows_in_status_and_heartbeat(
 
     monkeypatch.setattr(writeback, "_closed_without_date", unexpected)
     beats: list[tuple[bool, str]] = []
-    monkeypatch.setattr(heartbeat, "send", lambda url, up, why: beats.append((up, why)) or True)
+
+    def send(url: str | None, up: bool, why: str = "") -> bool:
+        beats.append((up, why))
+        return True
+
+    monkeypatch.setattr(heartbeat, "send", send)
     spy = SpyExporter()
     clock = Clock()
     r = Runner(conn, client_for(fake), settings_for(), clock=clock, sleep=clock.sleep,

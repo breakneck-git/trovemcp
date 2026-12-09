@@ -28,7 +28,7 @@ from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from test_body import block
 from test_read_body_db import LOAN, Setup
-from test_server_write import _env
+from test_server_write import _env, _text
 from test_write_daemon import short_dir  # noqa: F401 - fixture
 
 from trove import body_search, db
@@ -413,9 +413,9 @@ def test_a_client_over_stdio_finds_a_page_by_its_body(short_dir, fake) -> None: 
     finally:
         setup.close()
 
-    assert [item["id"] for item in json.loads(found.content[0].text)["items"]] == [LOAN]
-    assert short.is_error and short.content[0].text.startswith("invalid_value")
-    assert "3 to" in short.content[0].text
+    assert [item["id"] for item in json.loads(_text(found))["items"]] == [LOAN]
+    assert short.is_error and _text(short).startswith("invalid_value")
+    assert "3 to" in _text(short)
 
 
 # -- a property named body ---------------------------------------------------------
