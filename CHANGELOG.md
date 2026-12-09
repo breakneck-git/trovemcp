@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never one in the working directory.
 - Config paths: a relative path in `trove.toml` (`db_path`, `export_dir`,
   `[write]`) starts at the config file's folder, not the working directory.
+- `[sync] overlap_s` must be at least 60 (the default stays 120): Notion dates
+  edits to the minute, and a shorter overlap could miss an edit made in the
+  minute of a pass. A config with a lower value no longer loads.
 
 ### Fixed
 
@@ -50,6 +53,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A write an earlier daemon was stopped in is reported as unknown, and its
   revert reads the page first.
 - Stopped writes are closed only once the write socket is this process's.
+- `update_view` and `delete_view` refuse a `view_id` that is not an id before
+  any request to Notion.
+- An edit Notion dates later than the stored row is written even after the
+  host's clock was set back; before, it waited for the next full pass.
+- A page on the other side of a relation that fails to be read again is logged
+  with its id and the error.
+- A writeback failure that is not Notion's is logged with its traceback, and
+  the export and the next tick still go.
 
 ## [0.1.0]
 
