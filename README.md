@@ -294,7 +294,7 @@ tools; the rest appear only when you allow them.
 | `project_dossier` | everything pointing at one project | always |
 | `status` | how far behind the database is and what the last sync passes did | always |
 | `writes` | the journal of writes made through Trove, refusals and dry runs included | always |
-| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers) | with `[write]` or `[bodies]` |
+| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down | with `[write]` or `[bodies]` |
 | `comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
 | `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts | profile: `write` |
@@ -352,13 +352,6 @@ Levels: `comment` comments and changes nothing; `write` changes pages and
 comments too; `delete` moves pages to the trash and back and nothing else;
 `admin` holds them all, and the schema, the database, the views and moves
 of pages besides.
-
-A level is checked on the page a call writes, not on the pages Notion changes
-because of it. Writing a two-way relation makes Notion change the pages on its
-other side too, and those may lie in a collection the profile holds no level
-on; Trove reads them into the database at once, and a revert of the write
-moves them back. A profile that may write a two-way relation may change its
-other side that way.
 
 and the profile a session writes by, in one of two ways:
 
@@ -436,6 +429,14 @@ permissions of the socket and of its directory — give the group, and the
 directory, only to the accounts that may write with every profile there.
 `roots` choose a profile and check no identity: any client that is started in
 such a directory, or names it, may write by the profile that has it.
+
+A level is checked on the page a call writes, not on the pages Notion changes
+because of it. Writing a two-way relation makes Notion change the pages on its
+other side too, and those may lie in a collection the profile holds no level
+on. Trove reads up to `[sync] reverse_reread_max` of those it holds into the
+database at once; the rest wait for a full pass, and one outside the synced
+collections or their windows is not read. A revert of the write moves them back. A profile that may write a two-way relation may
+change its other side that way.
 
 Every write tool takes `dry_run`: it checks everything and returns the request
 it would send, without sending it. The check is the daemon's, so a dry run needs

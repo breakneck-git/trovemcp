@@ -31,9 +31,12 @@ README = ROOT / "README.md"
 EXAMPLE = ROOT / "trove.example.toml"
 
 
-def _table(heading: str) -> list[list[str]]:
-    """The cells of each row of the table under `heading` in README."""
-    section = README.read_text(encoding="utf-8").split(f"\n{heading}\n")[1].split("\n## ")[0]
+def _table(heading: str, text: str | None = None) -> list[list[str]]:
+    """The cells of each row of the table under `heading` in README (or `text`),
+    up to the next heading of level 2 to 6: a line `# ` is a comment in a code
+    block too, and README's one level-1 heading is its title."""
+    whole = README.read_text(encoding="utf-8") if text is None else text
+    section = re.split(r"\n#{2,6} ", whole.split(f"\n{heading}\n")[1])[0]
     lines = [line for line in section.splitlines() if line.startswith("|")]
     # past the header and its rule
     return [[cell.strip() for cell in line.strip("|").split("|")] for line in lines[2:]]
@@ -95,6 +98,13 @@ def _assert_the_defaults(tmp_path: Path, assignments: list[str]) -> None:
     named = [line.split("=")[0].strip() for line in assignments]
     assert sorted(named) == sorted(f.name for f in fields(SyncSettings))
     assert _loaded(tmp_path, assignments) == SyncSettings()
+
+
+def test_a_table_is_read_up_to_the_next_heading_of_any_level() -> None:
+    text = ("# Doc\n\n### First\n\n| a | b |\n|---|---|\n| one | 1 |\n\n"
+            "### Second\n\n| a | b |\n|---|---|\n| two | 2 |\n\n## Next\n")
+
+    assert _table("### First", text) == [["one", "1"]]
 
 
 def test_the_table_of_sync_keys_names_every_key_with_its_default(tmp_path: Path) -> None:
