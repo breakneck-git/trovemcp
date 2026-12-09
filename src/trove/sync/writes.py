@@ -87,7 +87,7 @@ import threading
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from trove import body as body_blocks
@@ -128,13 +128,19 @@ from trove.sync import (
 )
 from trove.sync.pages import by_id, flagged_gone
 from trove.sync.write_journal import LANDED_THEN_FAILED as _LANDED_THEN_FAILED
+from trove.sync.write_journal import (
+    LIST_DELAY,
+    LOOK_BACK,
+    close_stopped,
+    key_checked,
+    listing_wait,
+)
 from trove.sync.write_journal import STOPPED as _STOPPED
 from trove.sync.write_journal import Ambiguous as _Ambiguous
 from trove.sync.write_journal import Failed as _Failed
 from trove.sync.write_journal import Journal as _Journal
 from trove.sync.write_journal import Unknown as _Unknown
 from trove.sync.write_journal import allow as _allow
-from trove.sync.write_journal import close_stopped
 from trove.sync.write_journal import failure as _failure
 from trove.sync.write_journal import read as _read
 from trove.sync.write_socket import refusal
@@ -177,7 +183,8 @@ KEYS: Mapping[str, frozenset[str]] = {
         _COMMON_KEYS | {"page_id", "block_id", "markdown", "expected_body_version"}
     ),
     "delete_blocks": frozenset(_COMMON_KEYS | {"page_id", "block_ids", "expected_body_version"}),
-    "add_comment": frozenset(_COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor"}),
+    "add_comment": frozenset(_COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor",
+                                             "idempotency_key"}),
     "apply_template": frozenset(_COMMON_KEYS | {"page_id", "template"}),
     "apply_template_destructive": frozenset(
         _COMMON_KEYS | {"page_id", "template", "expected_body_version"}
@@ -240,19 +247,10 @@ def _check_tables() -> None:
 
 
 _check_tables()
-# An idempotency key is at most this long.
-KEY_MAX = 200
-# The look for a page a lost POST may have made starts this long before its row:
-# the clocks of the daemon and of Notion may differ.
-LOOK_BACK = timedelta(minutes=2)
 # How long a write waits for the one under way before it is refused `busy`: well
 # inside the client's wait for an answer (`write_access.ANSWER_TIMEOUT_S`), so a
 # write kept waiting is told so and is never an answer lost.
 WRITE_WAIT_S = 60.0
-# A page just made may not be listed by a query yet: a retry with the key
-# that finds no page makes one only this long after the POST whose answer was
-# lost. A new page is listed from the first query, ~0.5 s: 60 s is margin.
-LIST_DELAY = timedelta(seconds=60)
 
 
 @dataclass(frozen=True)
@@ -286,12 +284,6 @@ def _template(value: Any) -> dict | None:
         "invalid_value",
         'template is "default" or the id of a template page of the collection',
     )
-
-
-def _listing_wait(earlier: sqlite3.Row) -> float:
-    """Seconds until Notion lists a page the row's lost POST may have made."""
-    lost_at = datetime.fromisoformat(earlier["finished_at"] or earlier["created_at"])
-    return (lost_at + LIST_DELAY - datetime.fromisoformat(db.utc_now())).total_seconds()
 
 
 def _block_id(value: Any) -> str:
@@ -496,7 +488,7 @@ class WriteService:
                                                 arrived=arrived)
             if op == "add_comment":
                 return comments.add_comment(self._conn, self._client, journal, page_id,
-                                            request)
+                                            request, self._bot)
             if op in ("apply_template", "apply_template_destructive"):
                 return self._apply_template(journal, request, page_id, source,
                                             erase=op == "apply_template_destructive")
@@ -521,9 +513,9 @@ class WriteService:
                        f"one it made, but another write {exc.other} left without an "
                        "outcome may have made it; nothing is made: look at the page")
             else:
-                why = (f"write {write_id} lost its answer, and more than one page made "
-                       f"since could be the one it made: {exc}; nothing is made: look "
-                       "at them and keep one")
+                why = (f"write {write_id} lost its answer, and more than one {exc.made} "
+                       f"made since could be the one it made: {exc}; nothing is made: "
+                       "look at them and keep one")
             return refusal("ambiguous_retry", why, write_id)
         except _Unknown as exc:
             write_id = journal.end("unknown", reason="outcome_unknown")
@@ -645,11 +637,7 @@ class WriteService:
     def _create(self, journal: _Journal, profile: Profile, request: dict) -> dict:
         """A new page in a collection, by one POST with its body; its
         idempotency key looked up first."""
-        key = request.get("idempotency_key")
-        if key is not None and (not isinstance(key, str) or not 0 < len(key) <= KEY_MAX):
-            raise Refused(
-                "invalid_value", f"idempotency_key must be a string of 1 to {KEY_MAX} characters"
-            )
+        key = key_checked(request.get("idempotency_key"))
         create = self._checked(journal, profile, request)
         request_hash = hashlib.sha256(canonical_json({
             "op": "create_page", **create.asked, "body": create.body,
@@ -894,7 +882,7 @@ class WriteService:
         found = self._look(journal, create, f"write {earlier['id']} was left without an outcome")
         if found is not None:
             return self._take_made(journal, create, *found, created=False)
-        wait = _listing_wait(earlier)
+        wait = listing_wait(earlier)
         if wait > 0:
             raise _Unknown(
                 f"write {earlier['id']} lost the answer to its POST, and no page made "
@@ -923,7 +911,7 @@ class WriteService:
         asked = (json.loads(earlier["after_json"] or "null") or {}).get("asked")
         if not isinstance(asked, dict):
             raise mismatch
-        wait = _listing_wait(earlier)
+        wait = listing_wait(earlier)
         if wait > 0:
             journal.take(earlier)
             raise _Unknown(

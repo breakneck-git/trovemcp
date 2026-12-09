@@ -417,6 +417,14 @@ go one at a time and reads beside them: a write kept waiting a minute for the
 one under way is refused `busy`, with nothing written. A read whose answer is
 lost is `sync_down` too: nothing was read.
 
+`create_page` (with a collection parent) and `add_comment` take an
+`idempotency_key`: a repeat of the same request with it returns what the first
+made (`created: false`) instead of a second one, even after a lost answer — the
+pages or comments the integration made since that no other write made are
+looked through, by their author, not their values. A comment resolved in the
+meantime is not listed by Notion, so it is not found. A key used for another
+request is refused `idempotency_mismatch`.
+
 **Who may write is who may open the socket.** The daemon makes the socket
 `0660`: its owner and group can connect, and so can anyone the socket's
 directory lets through to it. The profile is named by the client

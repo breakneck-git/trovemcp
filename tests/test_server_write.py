@@ -461,6 +461,15 @@ def test_a_page_made_without_a_key_whose_answer_is_lost_warns_of_a_second_page(
         "and in `writes` first" in text
 
 
+def test_add_comment_passes_its_idempotency_key_to_the_daemon(daemon: Daemon) -> None:
+    text, stub = _stubbed(daemon, b"", "add_comment", page_id=P1, text="a note",
+                          idempotency_key="note-k")
+
+    (sent,) = stub.requests
+    assert json.loads(sent)["idempotency_key"] == "note-k", sent
+    assert text.startswith("outcome_unknown: "), text
+
+
 def test_a_write_answered_without_a_code_is_outcome_unknown(daemon: Daemon) -> None:
     text, stub = _stubbed(daemon, b'{"ok": false}\n')
 

@@ -25,16 +25,21 @@ anchor too.
 
 A comment has no revert: Notion lets an integration delete only its own.
 The row keeps the text from the start (`after_json`), the ids once it is
-made. The POST is never sent twice: a second one is a second comment, so a
-lost answer is `outcome_unknown`.
+made. The POST is never sent twice on its own: a second one is a second
+comment, so a lost answer is `outcome_unknown`. With `idempotency_key` a retry
+of the same request answers the comment the key's write made, from the journal
+or, after a lost answer, looked for among the comments listed (`_look`).
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import math
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import datetime
 from functools import partial
 from typing import Any, NamedTuple
 
@@ -43,6 +48,7 @@ from trove.notion import (
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
+    NotionUnavailable,
     RateLimited,
     Stopped,
     WriteUncertain,
@@ -52,18 +58,25 @@ from trove.settings import bare, is_id
 from trove.sync import body_read
 from trove.sync.write_journal import (
     LANDED_THEN_FAILED,
+    LOOK_BACK,
+    Ambiguous,
+    Failed,
     Journal,
     Unknown,
     failure,
+    key_checked,
+    listing_wait,
 )
 from trove.version import canonical_json
 from trove.write_values import Refused
 
 
 def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
-                page_id: str, request: dict) -> dict:
+                page_id: str, request: dict, bot: Callable[[], str]) -> dict:
     """The comment made, on the page or on the block of `anchor`, or in its
-    discussion `discussion_id`: its id, its discussion's, and its block's."""
+    discussion `discussion_id`: its id, its discussion's, and its block's. With
+    `idempotency_key` a retry answers the comment its key made (`_again`); `bot`
+    is the id of the token's user, asked when a lost answer is looked into."""
     text = request.get("text")
     if not isinstance(text, str):
         raise Refused("invalid_value", "text must be the comment, a text")
@@ -72,6 +85,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
     if discussion is not None and (not isinstance(discussion, str) or not discussion):
         raise Refused("invalid_value", "discussion_id must be the id of a discussion of the "
                       "page, as comments gives it")
+    key = key_checked(request.get("idempotency_key"))
     anchor = request.get("anchor")
     block_id = None if anchor is None else _anchored(conn, client, page_id, anchor)
     on = page_id if block_id is None else block_id
@@ -83,26 +97,130 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
         payload = {"discussion_id": _discussion(client, on, named, discussion),
                    "rich_text": rich}
     where = {} if block_id is None else {"block_id": block_id, "anchor": anchor}
-    journal.open("pending", after_json=canonical_json({**where, "text": text}))
+    request_hash = hashlib.sha256(canonical_json({
+        "op": "add_comment", "page_id": page_id, "block_id": block_id,
+        "discussion_id": payload.get("discussion_id"), "text": text,
+    }).encode()).hexdigest()
+    journal.note(request_hash=request_hash)
+    post = _Post(client, journal, payload, where, text, keyed=key is not None)
     if request.get("dry_run"):
+        journal.open("pending", after_json=canonical_json({**where, "text": text}))
         write_id = journal.end("dry_run")
         return {"ok": True, "dry_run": True, "write_id": write_id,
                 "notion_request": {"method": "POST", "path": "/v1/comments", "body": payload}}
+    if key is not None:
+        earlier = conn.execute("SELECT * FROM writes WHERE idempotency_key = ?",
+                               (key,)).fetchone()
+        if earlier is not None:
+            return _again(conn, client, earlier, request_hash, on, bot, post)
+    journal.open("pending", after_json=canonical_json({**where, "text": text}),
+                 idempotency_key=key)
+    return post.send()
+
+
+class _Post(NamedTuple):
+    """The POST of one comment, and what its row keeps once it is made."""
+
+    client: NotionClient
+    journal: Journal
+    payload: dict
+    where: dict
+    text: str
+    keyed: bool
+
+    def send(self) -> dict:
+        """POST the comment into the open row, never twice on its own."""
+        self.journal.keeps_lost_at = False
+        try:
+            made = self.client.create_comment(self.payload)
+        except WriteUncertain as exc:
+            retry = ("a retry with the same idempotency_key looks for it before adding it"
+                     if self.keyed else "a retry without idempotency_key adds a second one")
+            raise Unknown(f"the answer to the comment was lost ({exc.reason}); {retry}") \
+                from None
+        except (NotionHTTPError, RateLimited, Stopped) as exc:
+            # Notion refused, or it was never sent: the key is free again.
+            if self.keyed:
+                self.journal.update(idempotency_key=None)
+            raise failure(exc) from None
+        return self.took(made, created=None)
+
+    def took(self, made: dict, *, created: bool | None) -> dict:
+        """The row of the comment `made` done, and the answer: `created` False
+        when a retry found it, none when this call made it."""
+        try:
+            done = {"comment_id": made["id"], "discussion_id": made.get("discussion_id")}
+            if self.where:
+                done["block_id"] = self.where["block_id"]
+            self.journal.end("done", after_json=canonical_json(
+                {**done, **self.where, "text": self.text}))
+        except BaseException as exc:
+            self.journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            raise
+        return {"ok": True, "write_id": self.journal.id, **done,
+                **({} if created is None else {"created": created})}
+
+
+def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
+           request_hash: str, on: str, bot: Callable[[], str], post: _Post) -> dict:
+    """A call with the key of an earlier write. The same request: done, its
+    comment from the journal, no request to Notion; left without an outcome, the
+    comment its lost POST may have made looked for (`_look`), and posted only
+    when none is there once Notion lists one that fresh. Another request, or the
+    key of a write of something else, is refused."""
+    if earlier["op"] != "add_comment" or earlier["request_hash"] != request_hash:
+        raise Refused("idempotency_mismatch",
+                      f"idempotency_key was used by write {earlier['id']} for another "
+                      "request; a new comment takes a new key")
+    if earlier["state"] == "done":
+        after = json.loads(earlier["after_json"])
+        done = {k: after[k] for k in ("comment_id", "discussion_id", "block_id") if k in after}
+        return {"ok": True, "write_id": earlier["id"], **done, "created": False}
+    post.journal.take(earlier)
+    found = _look(conn, client, post.journal, on, post.payload.get("discussion_id"), bot)
+    if found is not None:
+        return post.took(found, created=False)
+    wait = listing_wait(earlier)
+    if wait > 0:
+        raise Unknown(
+            f"write {earlier['id']} lost the answer to its POST, and no comment made since "
+            "is the one it made; Notion may not list a comment that fresh yet: retry not "
+            f"before {math.ceil(wait)} s from now with the same idempotency_key"
+        )
+    post.journal.update(state="pending", reason=None)
+    return post.send()
+
+
+def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: str,
+          discussion: str | None, bot: Callable[[], str]) -> dict | None:
+    """The comment a lost POST of the row may have made, by its creator, not its
+    text: on the page or block `on` (in `discussion` when it is a reply), made by
+    the token's user since the row (less `LOOK_BACK`), and no other add_comment
+    of the journal's. One is taken, none is None, more is `Ambiguous`. Notion
+    lists only unresolved comments: one resolved since is not found."""
+    assert journal.created_at is not None
+    since = datetime.fromisoformat(journal.created_at) - LOOK_BACK
     try:
-        made = client.create_comment(payload)
-    except WriteUncertain as exc:
-        raise Unknown(f"the answer to the comment was lost ({exc.reason})") from None
-    except (NotionHTTPError, RateLimited, Stopped) as exc:
-        raise failure(exc) from None
-    try:
-        done = {"comment_id": made["id"], "discussion_id": made.get("discussion_id")}
-        if block_id is not None:
-            done["block_id"] = block_id
-        journal.end("done", after_json=canonical_json({**done, **where, "text": text}))
-    except BaseException as exc:
-        journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
-        raise
-    return {"ok": True, "write_id": journal.id, **done}
+        me = bot()
+        listed = list(_listed(client, on, body_read.Reader(client)))
+    except (Failed, body_read.OutOfGets, NotionHTTPError, NotionUnavailable, RateLimited,
+            NotionIncomplete, Stopped) as exc:
+        raise Unknown(f"the answer to the comment was lost, and the comments of {on} could "
+                      f"not be read to see whether it was made ({type(exc).__name__}: "
+                      f"{exc})") from None
+    candidates = [
+        c for c in listed
+        if (c.get("created_by") or {}).get("id") == me
+        and datetime.fromisoformat(c["created_time"]) >= since
+        and (discussion is None or c.get("discussion_id") == discussion)
+        and not conn.execute(
+            "SELECT 1 FROM writes WHERE op = 'add_comment' AND id != ? "
+            "AND json_extract(after_json, '$.comment_id') = ?", (journal.id, c["id"]),
+        ).fetchone()
+    ]
+    if len(candidates) > 1:
+        raise Ambiguous(sorted(c["id"] for c in candidates), made="comment")
+    return candidates[0] if candidates else None
 
 
 def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,

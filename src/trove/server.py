@@ -1599,20 +1599,30 @@ def build_server(tools: Tools) -> MCPServer:
             "comment has no revert; the journal keeps its text. 'dry_run' checks "
             "everything and returns the request it would send. If the answer from "
             "Notion is lost, the comment may or may not be there "
-            "(outcome_unknown): look before adding it again. A refusal starts with "
-            "its code."
+            "(outcome_unknown). 'idempotency_key' (up to 200 characters, chosen "
+            "from what the comment means) makes a repeat of the same request "
+            "return the same comment with created: false instead of a second one, "
+            "even after a lost answer: the comments the integration made since "
+            "on that page or block (in that thread for a reply) that no other "
+            "write made are looked through, by their author, not their text; one "
+            "resolved in the meantime is not listed by Notion and so not found. "
+            "A key used for another request is idempotency_mismatch. Without it "
+            "look before adding it again. A refusal starts with its code."
         ),
         annotations=WRITES,
     )
     def add_comment(
         page_id: str, text: str, discussion_id: str | None = None,
-        anchor: str | None = None, dry_run: bool = False,
+        anchor: str | None = None, idempotency_key: str | None = None,
+        dry_run: bool = False,
     ) -> str:
         arguments: dict[str, Any] = {"page_id": page_id, "text": text, "dry_run": dry_run}
         if discussion_id is not None:
             arguments["discussion_id"] = discussion_id
         if anchor is not None:
             arguments["anchor"] = anchor
+        if idempotency_key is not None:
+            arguments["idempotency_key"] = idempotency_key
         return _json(tools.add_comment(**arguments))
 
     @tool(

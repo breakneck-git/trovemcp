@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 from trove import db
@@ -31,6 +32,15 @@ LANDED_THEN_FAILED = "after the write landed"
 STOPPED = "daemon_stopped"
 # The most of Notion's own words a refusal passes on.
 _WORDS_MAX = 500
+# An idempotency key (of a create_page, of an add_comment) is at most this long.
+KEY_MAX = 200
+# The look for what a lost POST may have made starts this long before its row:
+# the clocks of the daemon and of Notion may differ.
+LOOK_BACK = timedelta(minutes=2)
+# What a POST just made may not be listed yet: a retry with the key that finds
+# nothing posts only this long after the POST whose answer was lost. A new page
+# is listed from the first query, ~0.5 s: 60 s is margin.
+LIST_DELAY = timedelta(seconds=60)
 
 
 class Failed(Exception):
@@ -54,14 +64,30 @@ class Unknown(Exception):
 
 
 class Ambiguous(Exception):
-    """More than one page could be the one a lost POST made, or the one page
-    could be `other`'s, another write left without an outcome: nothing is made, the
-    row stays `unknown`."""
+    """More than one page (or comment: `made`) could be the one a lost POST made,
+    or the one page could be `other`'s, another write left without an outcome:
+    nothing is made, the row stays `unknown`."""
 
-    def __init__(self, ids: list[str], other: int | None = None) -> None:
+    def __init__(self, ids: list[str], other: int | None = None, made: str = "page") -> None:
         super().__init__(", ".join(ids))
         self.ids = ids
         self.other = other
+        self.made = made
+
+
+def key_checked(key: Any) -> str | None:
+    """An idempotency key as asked: None, or a text of 1 to `KEY_MAX` characters."""
+    if key is not None and (not isinstance(key, str) or not 0 < len(key) <= KEY_MAX):
+        raise Refused(
+            "invalid_value", f"idempotency_key must be a string of 1 to {KEY_MAX} characters"
+        )
+    return key
+
+
+def listing_wait(earlier: sqlite3.Row) -> float:
+    """Seconds until Notion lists what the row's lost POST may have made."""
+    lost_at = datetime.fromisoformat(earlier["finished_at"] or earlier["created_at"])
+    return (lost_at + LIST_DELAY - datetime.fromisoformat(db.utc_now())).total_seconds()
 
 
 # The sync_meta key of the last row of `writes` the scrub went through.

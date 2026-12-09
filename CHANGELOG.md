@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `add_comment` takes `idempotency_key`: a repeat of the same request returns the
+  comment the first made (`created: false`), from the journal or, after a lost
+  answer, by looking through the comments the integration made since; a key
+  used for another request is refused `idempotency_mismatch`.
 - `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and this changelog;
   licence, classifiers and project URLs in the package metadata.
 
