@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any
@@ -284,7 +284,7 @@ class Span:
     set) and its link."""
 
     text: str
-    marks: Mapping[str, Any] = MappingProxyType({})
+    marks: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     href: str | None = None
 
 
