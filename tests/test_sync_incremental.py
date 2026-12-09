@@ -11,6 +11,7 @@ database a fresh file per test. Every id and value is invented.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -461,6 +462,23 @@ def test_gone_page_listed_again_is_revived(fake, conn) -> None:
 
     assert conn.execute("SELECT gone_at FROM pages").fetchone()[0] is None
     assert state(conn)["pages_live"] == 1
+
+
+def test_an_edit_read_after_the_clock_was_set_back_is_written(fake, conn, monkeypatch) -> None:
+    # The full pass reads the page while the host's clock is an hour ahead;
+    # the clock is then put right and the page edited in Notion.
+    fake.put_page(DS, loan(1, points=1))
+    client = client_for(fake)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-10-17T08:00:00.000Z")
+    passes.full_pass(conn, client, SETTINGS, LOANS, T0)
+    monkeypatch.setattr(db, "utc_now", lambda: T2)
+    fake.put_page(DS, loan(1, edited="2026-10-17T07:01:00.000Z", points=7))
+
+    passes.incremental_pass(conn, client, SETTINGS, LOANS, T2)
+
+    row = conn.execute("SELECT last_edited_time, props_json FROM pages").fetchone()
+    assert row[0] == "2026-10-17T07:01:00.000Z"
+    assert json.loads(row[1])["pts"]["number"] == 7
 
 
 def test_page_moved_from_another_collection_moves_here(fake, conn) -> None:

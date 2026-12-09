@@ -552,10 +552,10 @@ def test_revert_puts_a_zoned_date_back_in_its_read_form_at_the_same_moment(
 # -- further cases -------------------------------------------------------------------
 
 
-def _sync_upsert_read_before(d: Daemon, pid: str, read_at: str) -> None:
-    """A pass of the sync that listed the page live before the write and writes
-    it after: its answer is older than the write's."""
-    page = fake_page_live(d, pid)
+def _sync_upsert_read_before(d: Daemon, page: dict, read_at: str) -> None:
+    """A pass of the sync that listed `page` live before the write and writes
+    it after: its answer is older than the write's, and so is its
+    `last_edited_time`."""
     from trove.flatten import strip_volatile
     from trove.sync import write
     from trove.sync.pages import by_id
@@ -577,10 +577,11 @@ def test_a_pass_that_read_before_a_trash_does_not_bring_the_page_back(
 ) -> None:
     time.sleep(0.01)
     read_at = db.utc_now()
+    listed = fake_page_live(daemon, P1)
     time.sleep(0.01)
     assert daemon.call(op="trash_page", profile="cleaner", page_id=P1)["ok"] is True
 
-    _sync_upsert_read_before(daemon, P1, read_at)
+    _sync_upsert_read_before(daemon, listed, read_at)
 
     assert gone_at(daemon, P1) is not None
 

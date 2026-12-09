@@ -220,7 +220,10 @@ def upsert_page(
     `fetched_at` is when the API answer the page comes from came, `now` if not
     given. A row already made from a later answer stays as it is: a pass that
     listed the page before a write through the daemon must not put the old
-    values back. An equal time writes: the same answer again.
+    values back. An equal time writes: the same answer again. A later
+    `last_edited_time` writes whatever the times: Notion's clock, not this
+    host's, says the answer is newer, and a host clock set back must not keep
+    an edit out until the next full pass.
     """
     fetched_at = fetched_at if fetched_at is not None else now
     props_json = canonical_json(props)
@@ -231,7 +234,8 @@ def upsert_page(
             "incomplete_json, fetched_at FROM pages WHERE id = ?",
             (page["id"],),
         ).fetchone()
-        if old is not None and old["fetched_at"] is not None and fetched_at < old["fetched_at"]:
+        if (old is not None and old["fetched_at"] is not None and fetched_at < old["fetched_at"]
+                and page["last_edited_time"] <= old["last_edited_time"]):
             return Upsert(changed=False, revived=False)
         new = (
             source.data_source_id,
