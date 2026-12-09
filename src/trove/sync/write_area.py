@@ -22,6 +22,18 @@ MAX_DEPTH = 16
 Reader = Callable[[str, str], dict | None]
 
 
+def nowhere(profile: Profile, level: str, page_id: str, *, every: str = db.PAGES) -> str | None:
+    """Why the profile holds `level` on no page outside databases at all — it names
+    neither `every`, `*` nor a page:<id> — known without a read; None when some
+    page may be in its area."""
+    scopes = profile.scopes(level)
+    if profile.covers(level, every) or any(s.startswith(PAGE_PREFIX) for s in scopes):
+        return None
+    wide = "'*'" if every == ALL else f"{every!r}, '*'"
+    return (f"profile {profile.name!r} has no {level} on page {page_id}: it names "
+            f"neither {wide} nor a page:<id> above it")
+
+
 def refusal(
     profile: Profile, level: str, page_id: str, read: Reader, *, every: str = db.PAGES
 ) -> str | None:
@@ -31,15 +43,15 @@ def refusal(
     outside databases (a new database)."""
     if profile.covers(level, every):
         return None
+    why = nowhere(profile, level, page_id, every=every)
+    if why is not None:
+        return why
     roots = {
         bare(scope[len(PAGE_PREFIX):])
         for scope in profile.scopes(level)
         if scope.startswith(PAGE_PREFIX)
     }
     head = f"profile {profile.name!r} has no {level} on page {page_id}"
-    if not roots:
-        wide = "'*'" if every == ALL else f"{every!r}, '*'"
-        return f"{head}: it names neither {wide} nor a page:<id> above it"
     named = ", ".join(sorted(s for s in profile.scopes(level) if s.startswith(PAGE_PREFIX)))
     kind, oid = "page", page_id
     for depth in range(MAX_DEPTH + 1):

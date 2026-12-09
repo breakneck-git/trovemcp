@@ -550,7 +550,7 @@ class WriteService:
 
     def _update_page(
         self, journal: _Journal, profile: Profile, request: dict, page_id: str,
-        source: Source, stored: sqlite3.Row, page: dict | None,
+        source: Source, stored: sqlite3.Row, page: dict,
     ) -> dict:
         expected = request.get("expected_version")
         if not isinstance(expected, str) or not expected:
@@ -813,12 +813,16 @@ class WriteService:
         return parent_id
 
     def _allow_page(
-        self, profile: Profile, level: str, page_id: str, *, every: str = db.PAGES
+        self, profile: Profile, level: str, page_id: str, *, every: str = db.PAGES,
+        page: dict | None = None,
     ) -> None:
         """Refused `forbidden` unless the profile's area holds the page outside
-        databases `page_id`: each link of its chain read once in the call.
+        databases `page_id`: each link of its chain read once in the call, the
+        page itself not again when it was read (`page`).
         `every` as in `write_area.refusal`."""
         cache: dict[tuple[str, str], dict | None] = {}
+        if page is not None:
+            cache["page", page_id] = page
 
         def read(kind: str, oid: str) -> dict | None:
             if (kind, oid) not in cache:
@@ -829,20 +833,23 @@ class WriteService:
         if why is not None:
             raise Refused("forbidden", why)
 
-    def _allow_held(
-        self, profile: Profile, level: str, source: Source, page_id: str
-    ) -> dict | None:
-        """Refused `forbidden` unless the profile holds `level` where the page is: for a
-        page outside databases its place, read up its chain in Notion; for a page of a
-        collection where Notion has it now, read once and returned for the write to
-        take, and `version_conflict` when that is not where Trove holds it — a move
-        the sync has not seen yet."""
+    def _allow_held(self, profile: Profile, level: str, source: Source, page_id: str) -> dict:
+        """The page read once, and returned for the write to take: refused
+        `forbidden` unless the profile holds `level` where Notion has it now — its
+        collection, or outside databases its place, read up its chain — and
+        `version_conflict` when that is not where Trove holds it: a move the sync
+        has not seen yet. A profile with no way to hold the place Trove holds it in
+        is refused before the read: the page is written only there."""
         if sources.is_pages(source):
-            self._allow_page(profile, level, page_id)
-            return None
+            why = write_area.nowhere(profile, level, page_id)
+            if why is not None:
+                raise Refused("forbidden", why)
+        else:
+            _allow(profile, level, source.name)
         page = self._get(page_id)
         parent = page.get("parent")
-        self._allow_live(profile, level, page_id, parent if isinstance(parent, dict) else {})
+        self._allow_live(profile, level, page_id, parent if isinstance(parent, dict) else {},
+                         page)
         self._not_moved(page, source, page_id)
         return page
 
@@ -1163,17 +1170,16 @@ class WriteService:
         page_id: str,
         source: Source,
         stored: sqlite3.Row,
-        read: dict | None,
+        page: dict,
         *,
         trash: bool,
         expected: str | None,
         dry_run: bool,
     ) -> dict:
-        """PATCH `in_trash` and take the page from the PATCH's answer. `read`: the
-        page as `_allow_held` read it, or None to read it here."""
+        """PATCH `in_trash` and take the page from the PATCH's answer. `page`: the
+        page as `_allow_held` read it."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
-        page = self._get(page_id) if read is None else read
         live = by_id(page["properties"])
         version = page_version(strip_volatile(live))
         if expected is not None and version != expected:
@@ -1266,9 +1272,7 @@ class WriteService:
             raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
                           f"{_place_text(self._place(was))}; read it again")
         if expected is not None:
-            self._allow_live(profile, level, page_id, was)
-        if expected is None:
-            self._not_moved(page, source, page_id)
+            self._allow_live(profile, level, page_id, was, page)
         if _same_parent(was, to):
             raise Refused("invalid_value", f"page {page_id} is already "
                           f"{_place_text(self._place(to))}")
@@ -1307,11 +1311,13 @@ class WriteService:
             journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
             raise
 
-    def _allow_live(self, profile: Profile, level: str, page_id: str, parent: dict) -> None:
+    def _allow_live(self, profile: Profile, level: str, page_id: str, parent: dict,
+                    page: dict) -> None:
         """Refused `forbidden` unless the profile holds `level` where Notion has the
-        page under `parent`: its collection, or for a page outside databases its place."""
+        page under `parent`: its collection, or for a page outside databases its
+        place. `page`: the page as read now, not read again up the chain."""
         if parent.get("type") != "data_source_id":
-            self._allow_page(profile, level, page_id)
+            self._allow_page(profile, level, page_id, page=page)
             return
         source = sources.of_data_source(self._conn, self._settings,
                                         str(parent.get("data_source_id")))
@@ -1379,8 +1385,7 @@ class WriteService:
         write_id, page_id = row["id"], row["target_id"]
         done = self._done_op(row)
         source, _stored = self._stored(page_id, gone_too=True)
-        held = self._allow_held(profile, LEVEL[REVERSE[done]], source, page_id)
-        page = self._get(page_id) if held is None else held
+        page = self._allow_held(profile, LEVEL[REVERSE[done]], source, page_id)
         if row["version_before"] is None or _holds_before(row, done, page):
             stopped = _Journal(self._conn)
             stopped.id = write_id
@@ -1709,7 +1714,7 @@ class WriteService:
         page_id: str,
         source: Source,
         stored: sqlite3.Row,
-        read: dict | None,
+        page: dict,
         expected: str,
         planner: Callable[[dict, dict, Any], list[Planned]],
         *,
@@ -1719,11 +1724,10 @@ class WriteService:
         """GET, the version, the planned values, PATCH and the write-through of a
         change of properties; `planner(schema, live, icon_now)` makes the values
         from the page's properties and icon as read now. `icon` is
-        the page's icon object to write (None clears it), or `_KEEP`. `read`: the
-        page as `_allow_held` read it, or None to read it here."""
+        the page's icon object to write (None clears it), or `_KEEP`. `page`: the
+        page as `_allow_held` read it."""
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
-        page = self._get(page_id) if read is None else read
         live = by_id(page["properties"])
         version = page_version(strip_volatile(live))
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
