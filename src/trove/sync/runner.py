@@ -571,8 +571,9 @@ def main() -> None:
         peer = (kernel_peer(settings.write.socket)
                 if settings.write is not None else None)
         # So does a [write.accounts] naming an account this system does not know.
-        writers = (accounts.resolve(settings.write.accounts, str(config))
-                   if settings.write is not None else None)
+        writers = accounts.resolve(
+            settings.write.accounts if settings.write is not None else None, str(config)
+        )
     except TroveError as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)

@@ -29,7 +29,7 @@ from trove import settings as trove_settings
 from trove.errors import ConfigInvalid
 from trove.profiles import ProfileStore
 from trove.settings import Host, Settings, SyncSettings, WriteSettings
-from trove.sync import runner
+from trove.sync import accounts, runner
 
 ME = pwd.getpwuid(os.getuid()).pw_name
 
@@ -48,9 +48,7 @@ def _stranger() -> int:
 STRANGER = _stranger()
 
 
-def _accounts(table: dict[str, tuple[str, ...]] | None):  # noqa: ANN202
-    from trove.sync import accounts
-
+def _accounts(table: dict[str, tuple[str, ...]] | None) -> accounts.Accounts:
     return accounts.resolve(table, "trove.toml")
 
 
@@ -257,6 +255,29 @@ def test_a_dry_run_by_another_account_is_forbidden(daemon: Daemon, fake: FakeNot
     assert daemon.since_mark() == []
 
 
+@pytest.mark.parametrize("request_", [
+    {"op": "add_comment", "profile": "editor", "page_id": P1, "text": "A note."},
+    {"op": "update_schema", "profile": "keeper", "collection": "example_db",
+     "changes": [{"set_title": {"title": "Renamed"}}], "expected_schema_hash": "0" * 64},
+    {"op": "create_database", "profile": "wide",
+     "parent": {"page_id": "00000000-0000-4000-8000-000000000099"}, "title": "New",
+     "properties": {"Name": {"title": {}}}},
+], ids=["add_comment", "update_schema", "create_database"])
+def test_a_comment_or_an_admin_call_by_another_account_is_forbidden(
+    daemon: Daemon, fake: FakeNotion, request_: dict
+) -> None:
+    daemon.profiles_path.write_text(PROFILES + '\n[profiles.keeper]\nadmin = ["example_db"]\n')
+    _with_peer(daemon, lambda _sock: STRANGER)
+    daemon.mark = len(fake.requests)
+
+    _forbidden(daemon.call(**request_))
+
+    assert daemon.since_mark() == []
+    row = _row(daemon)
+    assert (row["op"], row["reason"], row["peer_uid"]) == (
+        request_["op"], "forbidden", STRANGER)
+
+
 @pytest.mark.parametrize("uid", [STRANGER, None])
 def test_reads_through_the_socket_are_not_checked(
     daemon: Daemon, fake: FakeNotion, uid: int | None
@@ -318,16 +339,21 @@ def test_a_malformed_table_is_config_invalid(short_dir: Path, accounts: str, why
         _load(short_dir, accounts)
 
 
-def test_an_account_the_system_does_not_know_is_config_invalid() -> None:
-    from trove.sync import accounts
+def test_an_empty_table_gives_nobody_a_profile(short_dir: Path) -> None:
+    loaded = _load(short_dir, "")
+    assert loaded.write is not None and loaded.write.accounts == {}
 
+    given = accounts.resolve(loaded.write.accounts, "trove.toml")
+
+    assert given.refusal(os.getuid(), "example-editor", owner=os.getuid()) is not None
+
+
+def test_an_account_the_system_does_not_know_is_config_invalid() -> None:
     with pytest.raises(ConfigInvalid, match="names no account 'no-such-account-x'"):
         accounts.resolve({"no-such-account-x": ()}, "trove.toml")
 
 
 def test_two_names_of_one_uid_are_config_invalid() -> None:
-    from trove.sync import accounts
-
     def getpwnam(name: str) -> pwd.struct_passwd:
         return pwd.struct_passwd((name, "*", 5000, 5000, "", "/", "/bin/sh"))
 

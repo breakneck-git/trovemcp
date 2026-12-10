@@ -126,8 +126,8 @@ from trove.sync import (
     write_area,
     writes_admin,
 )
-from trove.sync.pages import by_id, flagged_gone
 from trove.sync.accounts import Accounts
+from trove.sync.pages import by_id, flagged_gone
 from trove.sync.write_journal import LANDED_THEN_FAILED as _LANDED_THEN_FAILED
 from trove.sync.write_journal import (
     LIST_DELAY,
@@ -467,7 +467,7 @@ class WriteService:
                 raise Refused("config_invalid", str(exc)) from None
             # Before anything else of the call: an earlier row taken up by its
             # key, a revert, a dry run all go to the account that connected now.
-            refused = self._accounts.refusal(peer_uid, profile_name, loaded.owner)
+            refused = self._accounts.refusal(peer_uid, profile.name, loaded.owner)
             if refused is not None:
                 raise Refused("forbidden", refused)
             only(op, request, KEYS[op])
