@@ -668,6 +668,32 @@ def test_a_revert_of_a_create_whose_body_was_edited_after_is_a_version_conflict(
     assert not _in_trash(fake, made)
 
 
+def test_a_revert_of_a_create_whose_field_changes_while_the_body_is_read_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The page is read before its body: a field changed in between is seen by
+    a read of the page after the body, and the page is not trashed."""
+    made = _created(daemon)
+    (create,) = [r for r in daemon.writes() if r["op"] == "create_page"]
+
+    def edit_while_the_body_is_read() -> None:
+        _method, path, *_ = fake.requests[-1]
+        if path.startswith(f"/v1/blocks/{made}/children"):
+            fake.page(made)["properties"]["Amount"]["number"] = 7
+
+    fake.slow("GET", edit_while_the_body_is_read)
+
+    (text,) = _revert_of(daemon, "create_page")
+
+    assert isinstance(text, str) and text.startswith("version_conflict: "), text
+    assert "Amount" in text, text
+    _way_out(text, made)
+    assert not _in_trash(fake, made)
+    assert fake.page(made)["properties"]["Amount"]["number"] == 7
+    assert [(r["op"], r["state"], r["reason"]) for r in daemon.writes()
+            if r["id"] != create["id"]] == [("revert", "refused", "version_conflict")]
+
+
 def test_a_revert_of_a_create_left_as_it_was_trashes_the_page(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

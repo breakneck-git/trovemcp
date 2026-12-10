@@ -1222,6 +1222,14 @@ class WriteService:
         moved = expected is not None and version != expected
         edited = body_since is not None and \
             body_write.version_after(self._conn, self._client, page_id) != body_since[1]
+        if body_since is not None and not (moved or edited):
+            # The page was read before its body: a field changed while the body
+            # was read is seen only by reading the page again.
+            page = self._get(page_id)
+            self._not_moved(page, source, page_id)
+            live = by_id(page["properties"])
+            version = page_version(strip_volatile(live))
+            moved = expected is not None and version != expected
         if moved or edited:
             changed = _changed(live, json.loads(stored["props_json"]), names) if moved else []
             if moved and reverts is not None:
