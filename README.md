@@ -502,7 +502,8 @@ does not read the database — the sync does not hold it open, it is busy, or it
 schema is one the server does not read — so then it starts, as it does without
 a profile, and every call is answered with that refusal. What is wrong in the
 file is said by the calls made once the database is read; a file that is not
-there stops the server all the same.
+there stops the server all the same. A database file that is no database stops a
+server with `TROVE_PROFILE` at start, while one without a profile starts.
 
 `TROVE_CALLER` names who asks; the journal records it as it is. Without it the
 journal records the profile's name, `@`, and the session's directory, so
