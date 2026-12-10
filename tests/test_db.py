@@ -50,7 +50,7 @@ SPEC_COLUMNS = {
         "id", "created_at", "finished_at", "profile", "profiles_sha", "caller", "op",
         "target_kind", "target_id", "collection", "idempotency_key", "request_hash",
         "state", "reason", "before_json", "after_json", "version_before", "version_after",
-        "notion_request_id", "reverted_by", "reverts",
+        "notion_request_id", "reverted_by", "reverts", "peer_uid",
     ],
     "bodies": [
         "page_id", "markdown", "body_version", "lossless", "render_rev", "page_edited_at",
@@ -83,8 +83,8 @@ def test_migrate_is_idempotent(db_path: Path) -> None:
     db.open_writer(db_path).close()
     conn = db.open_writer(db_path)
     row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
-    assert row[0] == "10"
-    assert db.migrate(conn) == db.SCHEMA_VERSION == 10
+    assert row[0] == "11"
+    assert db.migrate(conn) == db.SCHEMA_VERSION == 11
 
 
 def test_reader_cannot_write(db_path: Path) -> None:
