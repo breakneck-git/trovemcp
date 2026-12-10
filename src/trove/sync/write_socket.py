@@ -23,6 +23,7 @@ import socket
 import socketserver
 import stat
 import struct
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -49,8 +50,10 @@ _SOL_LOCAL = 0
 _XUCRED_VERSION = 0
 _XUCRED = struct.Struct("IIh16I")  # cr_version, cr_uid, cr_ngroups, cr_groups
 _XUCRED_HEAD = struct.Struct("II")  # cr_version, cr_uid
-# Linux: `struct ucred` at SOL_SOCKET.
+# Linux: `struct ucred` at SOL_SOCKET. Another system may name the option and
+# lay its answer out otherwise (OpenBSD: uid first), so only these are read.
 _UCRED = struct.Struct("=iII")  # pid, uid, gid
+_UCRED_PLATFORMS = ("linux", "android")
 
 
 def kernel_peer(socket_path: Path) -> Peer:
@@ -75,7 +78,7 @@ def kernel_peer(socket_path: Path) -> Peer:
             return uid
 
         return xucred
-    if hasattr(socket, "SO_PEERCRED"):
+    if sys.platform in _UCRED_PLATFORMS and hasattr(socket, "SO_PEERCRED"):
         option = socket.SO_PEERCRED
 
         def ucred(conn: socket.socket) -> int | None:
@@ -93,7 +96,8 @@ def kernel_peer(socket_path: Path) -> Peer:
     raise ConfigInvalid(
         str(socket_path),
         "the write socket is set, but this system cannot tell which account connected "
-        "to it (neither LOCAL_PEERCRED nor SO_PEERCRED): it takes no writes; "
+        "to it (neither LOCAL_PEERCRED, as on macOS, nor SO_PEERCRED as Linux "
+        "answers it): it takes no writes; "
         "without [write] the sync runs alone",
     )
 

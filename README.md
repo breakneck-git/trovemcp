@@ -558,9 +558,9 @@ profile, with `config_invalid`; without it, while the file cannot be used or
 names one directory in two profiles, with `forbidden`. `trove-sync` turns the
 names into uids when it starts and does not start with a name the system does
 not know, or two names of one account; a change to the table takes a restart
-of `trove-sync`, while the profile file is read again on its own. On a system
-whose kernel cannot tell that uid (neither `LOCAL_PEERCRED`, as on macOS, nor
-`SO_PEERCRED`, as on Linux) `trove-sync` with `[write]` does not start.
+of `trove-sync`, while the profile file is read again on its own. The uid is read
+by `LOCAL_PEERCRED`, as on macOS, or by `SO_PEERCRED` on Linux; on a system with
+neither, OpenBSD among them, `trove-sync` with `[write]` does not start.
 
 Reads through the socket (`read_body`, `comments`, `list_templates`) are not
 checked: who may open the socket may read. The daemon makes the socket `0660`:

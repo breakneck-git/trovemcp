@@ -18,6 +18,7 @@ import signal
 import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,11 +32,12 @@ from db_fixtures import write_toml
 from fake_notion import FakeNotion
 
 from trove import db, sources
+from trove.errors import ConfigInvalid
 from trove.notion import NotionClient, Stopped
 from trove.profiles import ProfileStore
 from trove.settings import Host, Settings, Source, SyncSettings, WriteSettings
 from trove.sync import accounts, discover, passes, relations, write
-from trove.sync.write_socket import CALL_THREAD, WriteServer
+from trove.sync.write_socket import CALL_THREAD, WriteServer, kernel_peer
 from trove.sync.writes import WriteService
 
 DS_MAIN = "00000000-0000-4000-8000-0000000000e1"
@@ -914,6 +916,43 @@ def test_a_write_kept_waiting_too_long_is_busy_and_nothing_is_sent(
         assert rows[P2]["state"] == "refused" and rows[P2]["reason"] == "busy"
     finally:
         daemon.close()
+
+
+# -- who connected, by system -----------------------------------------------------
+
+
+class _Answering:
+    """A connection whose kernel answers `getsockopt` with `raw`."""
+
+    def __init__(self, raw: bytes) -> None:
+        self._raw = raw
+
+    def getsockopt(self, level: int, option: int, size: int) -> bytes:
+        return self._raw
+
+
+def _a_system_with_so_peercred(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    monkeypatch.delattr(socket, "LOCAL_PEERCRED", raising=False)
+    monkeypatch.setattr(socket, "SO_PEERCRED", 17, raising=False)
+    monkeypatch.setattr(sys, "platform", platform)
+
+
+def test_so_peercred_gives_the_uid_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    _a_system_with_so_peercred(monkeypatch, "linux")
+
+    peer = kernel_peer(Path("w.sock"))
+
+    assert peer(_Answering(struct.pack("=iII", 4001, 1001, 2001))) == 1001  # type: ignore[arg-type]
+
+
+def test_writes_are_refused_where_so_peercred_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenBSD names the option too, and answers it with the fields in another order."""
+    _a_system_with_so_peercred(monkeypatch, "openbsd7")
+
+    with pytest.raises(ConfigInvalid, match="cannot tell which account connected"):
+        kernel_peer(Path("w.sock"))
 
 
 # -- the daemon process ----------------------------------------------------------
