@@ -175,3 +175,77 @@ def test_writes_shows_the_uid_that_connected(daemon: Daemon, fake: FakeNotion) -
 
     (row,) = Catalog(settings, now=lambda: datetime.now(UTC)).answer().writes(None, None, None, 10)
     assert row["peer_uid"] == os.getuid()
+
+
+# -- what the kernel answers, read ------------------------------------------------
+
+
+class _Conn:
+    """A connection whose kernel answers `getsockopt` with `answer` (bytes, or an
+    OSError to raise), and only at the level and option asked for."""
+
+    def __init__(self, level: int, option: int, answer: bytes | OSError) -> None:
+        self._asked = (level, option)
+        self._answer = answer
+
+    def getsockopt(self, level: int, option: int, size: int) -> bytes:
+        assert (level, option) == self._asked
+        if isinstance(self._answer, OSError):
+            raise self._answer
+        return self._answer[:size]
+
+
+def _xucred(version: int, uid: int) -> bytes:
+    return write_socket._XUCRED.pack(version, uid, 1, *([20] * 16))
+
+
+@pytest.fixture
+def xucred_only(monkeypatch: pytest.MonkeyPatch) -> int:
+    """A kernel that tells the peer by LOCAL_PEERCRED, as macOS does."""
+    monkeypatch.setattr(socket, "LOCAL_PEERCRED", 1, raising=False)
+    monkeypatch.delattr(socket, "SO_PEERCRED", raising=False)
+    return 1
+
+
+@pytest.fixture
+def ucred_only(monkeypatch: pytest.MonkeyPatch) -> int:
+    """A kernel that tells the peer by SO_PEERCRED, as Linux does."""
+    monkeypatch.delattr(socket, "LOCAL_PEERCRED", raising=False)
+    monkeypatch.setattr(socket, "SO_PEERCRED", 17, raising=False)
+    return 17
+
+
+def _peer_uid(conn: _Conn, short_dir: Path) -> int | None:
+    return write_socket.kernel_peer(short_dir / "w.sock")(conn)  # type: ignore[arg-type]
+
+
+def test_xucred_gives_the_uid_the_kernel_wrote(short_dir: Path, xucred_only: int) -> None:
+    conn = _Conn(write_socket._SOL_LOCAL, xucred_only,
+                 _xucred(write_socket._XUCRED_VERSION, 4242))
+    assert _peer_uid(conn, short_dir) == 4242
+
+
+@pytest.mark.parametrize("answer", [
+    _xucred(write_socket._XUCRED_VERSION + 1, 4242),  # a layout this code does not know
+    _xucred(write_socket._XUCRED_VERSION, 4242)[:6],  # cut short
+    OSError(22, "Invalid argument"),
+], ids=["other_version", "short", "oserror"])
+def test_xucred_that_does_not_say_gives_no_uid(
+    short_dir: Path, xucred_only: int, answer: bytes | OSError
+) -> None:
+    assert _peer_uid(_Conn(write_socket._SOL_LOCAL, xucred_only, answer), short_dir) is None
+
+
+def test_ucred_gives_the_uid_the_kernel_wrote(short_dir: Path, ucred_only: int) -> None:
+    conn = _Conn(socket.SOL_SOCKET, ucred_only, write_socket._UCRED.pack(31337, 4242, 20))
+    assert _peer_uid(conn, short_dir) == 4242
+
+
+@pytest.mark.parametrize("answer", [
+    write_socket._UCRED.pack(31337, 4242, 20)[:8],  # cut short
+    OSError(22, "Invalid argument"),
+], ids=["short", "oserror"])
+def test_ucred_that_does_not_say_gives_no_uid(
+    short_dir: Path, ucred_only: int, answer: bytes | OSError
+) -> None:
+    assert _peer_uid(_Conn(socket.SOL_SOCKET, ucred_only, answer), short_dir) is None
