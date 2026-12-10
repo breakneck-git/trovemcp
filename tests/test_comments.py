@@ -218,21 +218,26 @@ def test_two_comments_a_lost_answer_may_have_made_are_an_ambiguous_retry(
     assert len(fake.comments()) == 2 and _comment_posts(fake) == 2
 
 
+@pytest.mark.parametrize("where", [{}, {"anchor": "nested **line**"}],
+                         ids=["the page", "a block"])
 def test_a_comment_another_lost_write_may_have_made_is_an_ambiguous_retry(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, where: dict
 ) -> None:
+    inner = _nested(fake)
     # The keyless one landed and lost its answer; the keyed one did not land.
     fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
-    keyless = _comment(daemon, "keyless, landed")
+    keyless = _comment(daemon, "keyless, landed", **where)
     fake.fail("/v1/comments$", 502, 1, method="POST")
-    lost = _comment(daemon, idempotency_key="note-7")
+    lost = _comment(daemon, idempotency_key="note-7", **where)
     age(daemon, keyless["write_id"], 61)
     age(daemon, lost["write_id"], 61)
 
-    again = _comment(daemon, idempotency_key="note-7")
+    again = _comment(daemon, idempotency_key="note-7", **where)
 
     assert keyless["code"] == lost["code"] == "outcome_unknown", (keyless, lost)
     (made,) = fake.comments()
+    assert made["parent"] == ({"type": "block_id", "block_id": inner["id"]} if where
+                              else {"type": "page_id", "page_id": P1})
     assert again["code"] == "ambiguous_retry", again
     assert f"comment {made['id']} could be" in again["error"], again
     assert f"another write {keyless['write_id']}" in again["error"], again
