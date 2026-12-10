@@ -708,6 +708,90 @@ def test_a_revert_of_a_restore_whose_page_was_edited_after_is_a_version_conflict
     assert not _in_trash(fake, P1)
 
 
+def _updated(daemon: Daemon, page_id: str, version: str, properties: dict) -> dict:
+    """An update_page through the tool, which leaves Trove's copy of the page
+    as fresh as Notion: the answer."""
+    async def body(s: Session) -> dict:
+        return _payload(await s.call("update_page", page_id=page_id,
+                                     expected_version=version, properties=properties))
+
+    return _session(_config(daemon), body, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+
+
+def _refused_naming(text: dict | str, *names: str) -> str:
+    assert isinstance(text, str) and text.startswith("version_conflict: "), text
+    for name in names:
+        assert name in text, text
+    # The caller of revert passed no expected_version: only the way out names one.
+    assert "not at expected_version" not in text, text
+    return text
+
+
+def test_a_revert_of_a_create_names_a_field_updated_through_trove_after_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Trove's copy is as fresh as Notion after the update: the field is named
+    from what the create's row holds as the page after it."""
+    made = _created(daemon)
+    _updated(daemon, made, daemon.version(made), {"Amount": 7})
+
+    (text,) = _revert_of(daemon, "create_page")
+
+    _way_out(_refused_naming(text, "Amount"), made)
+    assert "Name" not in text, text
+    assert not _in_trash(fake, made)
+    assert fake.page(made)["properties"]["Amount"]["number"] == 7
+
+
+def test_a_revert_of_a_create_names_a_field_and_the_body_edited_after_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    made = _created(daemon)
+    _updated(daemon, made, daemon.version(made), {"Amount": 7})
+    fake.put_children(made, [block("paragraph", "Edited by hand.")])
+
+    (text,) = _revert_of(daemon, "create_page")
+
+    _way_out(_refused_naming(text, "Amount", "body"), made)
+    assert not _in_trash(fake, made)
+
+
+def test_a_revert_of_a_create_says_a_field_it_did_not_set_changed(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A field the create did not set: its row does not hold it, so the refusal
+    says so, by the write, rather than naming it."""
+    made = _created(daemon)
+    (create,) = [r for r in daemon.writes() if r["op"] == "create_page"]
+    _updated(daemon, made, daemon.version(made), {"Done": True})
+
+    (text,) = _revert_of(daemon, "create_page")
+
+    _way_out(_refused_naming(text, f"a field the row of write {create['id']} does not hold"),
+             made)
+    assert not _in_trash(fake, made)
+
+
+def test_a_revert_of_a_restore_says_its_fields_changed_after_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A restore's row holds no fields after it: the refusal says by the write
+    that the fields changed, with the way out."""
+    async def body(s: Session) -> dict:
+        _payload(await s.call("trash_page", page_id=P1))
+        return _payload(await s.call("restore_page", page_id=P1))
+
+    restored = _session(_config(daemon), body, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+    (restore,) = [r for r in daemon.writes() if r["op"] == "restore_page"]
+    _updated(daemon, P1, restored["version"], {"Amount": 99})
+
+    (text,) = _revert_of(daemon, "restore_page")
+
+    _way_out(_refused_naming(text, f"a field the row of write {restore['id']} does not hold"),
+             P1)
+    assert not _in_trash(fake, P1)
+
+
 def test_a_revert_of_a_trash_checks_the_fields_and_not_the_body(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

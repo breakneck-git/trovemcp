@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `version_conflict` if the page's fields or body changed after the write; the
   refusal names what changed and the way out, `trash_page` with the page's
   `page_id` and `expected_version`. Before, it trashed the page with the edits.
+  A field is named when Trove's copy of the page or the write's row in the
+  journal holds it as it was after the write (a `create_page` holds the fields
+  it set); a field changed that neither holds, as Trove's copy is already as
+  fresh as Notion, is told as `a field the row of write <id> does not hold`.
   A `create_page` and a `restore_page` keep the version of the body after them
   in the journal (`body_version`); a row written before that is always refused.
   So is the row of a page made from a template, which Notion fills after it

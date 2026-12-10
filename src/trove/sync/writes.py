@@ -210,6 +210,8 @@ LEVEL: Mapping[str, str] = OP_LEVEL
 TEMPLATE_FILL_S = 60
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
 _KEEP = object()
+# The way out of a version_conflict when no other is named.
+_READ_AGAIN = "read it again"
 # The writes that keep the page's version and what they change in their row before
 # their PATCH is sent (`_carry_out`, `_flip`): a page that still holds it shows the
 # write did not land.
@@ -1183,14 +1185,18 @@ class WriteService:
         expected: str | None,
         dry_run: bool,
         body_since: tuple[int, Any] | None = None,
-        then: str = "read it again",
+        then: str = _READ_AGAIN,
+        reverts: tuple[int, dict] | None = None,
     ) -> dict:
         """PATCH `in_trash` and take the page from the PATCH's answer. `page`: the
         page as `_allow_held` read it. `body_since`: a write and the version of
         the body it left, which the body must still be at (`unknown` or none:
         whether it is cannot be told). `then`: the way out a version_conflict
-        names. A page brought back keeps the version of its body in the row, for
-        a revert that trashes it to check."""
+        names. `reverts`: the write a revert undoes and the properties its row
+        holds as the page after it, by id; a field changed since that the row
+        does not hold is told by the write, not named. A page brought back keeps
+        the version of its body in the row, for a revert that trashes it to
+        check."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
         live = by_id(page["properties"])
@@ -1203,6 +1209,12 @@ class WriteService:
             body_write.version_after(self._conn, self._client, page_id) != body_since[1]
         if moved or edited:
             changed = _changed(live, json.loads(stored["props_json"]), names) if moved else []
+            if moved and reverts is not None:
+                since, held = reverts
+                changed = sorted(set(changed).union(
+                    _changed({pid: live.get(pid) for pid in held}, held, names)))
+                # Moved, yet no field it holds differs: one it does not hold did.
+                changed = changed or [f"a field the row of write {since} does not hold"]
             raise Refused("version_conflict", _conflict(changed + ["body"] * edited, then))
         was = flagged_gone(page)
         body = {"in_trash": trash}
@@ -1628,6 +1640,7 @@ class WriteService:
                 journal, page_id, source, stored, live, trash=trash,
                 expected=row["version_after"], dry_run=dry_run,
                 body_since=(write_id, progress.get("body_version")) if trash else None,
+                reverts=(write_id, progress.get("properties") or {}),
                 then=(f"to trash it all the same, trash_page page_id={page_id} with "
                       "expected_version from query") if trash
                 else "to bring it back all the same, restore_page it")
@@ -2104,7 +2117,7 @@ def _icon_landed(page: dict, body: dict) -> bool:
     return "icon" not in body or page.get("icon") == body["icon"]
 
 
-def _conflict(changed: list[str], then: str = "read it again") -> str:
+def _conflict(changed: list[str], then: str = _READ_AGAIN) -> str:
     if not changed:
         return f"the page is not at expected_version: {then}"
     return "the page changed after it was read: " + ", ".join(changed) + f"; {then}"
