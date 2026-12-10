@@ -17,8 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SO_PEERCRED` on Linux); no field of a request can set it. The database goes
   to schema 11, which only adds the column: rows written before have none, and
   a reader of schema 10 still reads the file.
-  `trove-sync` with `[write]` no longer starts on a system whose kernel cannot
-  tell that uid: it says so and exits 2.
+  **Breaking:** `trove-sync` with `[write]` no longer starts on a system whose
+  kernel cannot tell that uid: it says so and exits 2. Without `[write]` the
+  sync runs there as before.
 - `[write.accounts]` in `trove.toml`: which system account writes with which
   profiles (`["*"]` all of them, `[]` none). `trove-sync` turns the names into
   uids when it starts and exits 2 on a name the system does not know or two
@@ -43,8 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tools still offered included; before, wrong arguments of those were refused
   `invalid_value`. The server refuses it without calling `trove-sync`, so the
   journal (`writes`) gets no row for it.
-- A `revert` that trashes a page (of a `create_page` or a `restore_page`) is
-  `version_conflict` if the page's fields or body changed after the write; the
+- **Breaking:** a `revert` that trashes a page (of a `create_page` or a
+  `restore_page`) is `version_conflict` if the page's fields or body changed after the write; the
   refusal names what changed and the way out, `trash_page` with the page's
   `page_id` and `expected_version`. Before, it trashed the page with the edits.
   A field is named when Trove's copy of the page or the write's row in the
@@ -52,15 +53,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it set); a field changed that neither holds, as Trove's copy is already as
   fresh as Notion, is told as `a field the row of write <id> does not hold`.
   A `create_page` and a `restore_page` keep the version of the body after them
-  in the journal (`body_version`); a row written before that is always refused.
+  in the journal (`body_version`); **Breaking:** a row written before that is
+  always refused (use `trash_page`).
   So is the row of a page made from a template, which Notion fills after it
   answers, and of a write after which the body could not be read: the write is
   still done and answered so, its `body_version` `unknown`.
-  A `revert` that restores a page is `version_conflict` if its fields changed
-  in the trash.
+  **Breaking:** a `revert` that restores a page is `version_conflict` if its
+  fields changed in the trash (`restore_page` brings it back all the same).
 
 ### Fixed
 
+- `initialize` names the server's version as the package's; before, it said
+  `0.1.0` whatever was installed.
 - A condition on `id` (`query`, `aggregate`, a briefing section) takes a page id
   in the spellings `read_body` takes: with dashes or without, in either case, in
   braces or after `urn:uuid:`. Before, any spelling but the dashed lower-case one

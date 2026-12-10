@@ -17,6 +17,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import wraps
+from importlib import metadata
 from typing import Annotated, Any, NoReturn
 
 from mcp import MCPError
@@ -905,7 +906,7 @@ def build_server(tools: Tools) -> MCPServer:
     server = _Server(
         tools.access,
         name="trove",
-        version="0.1.0",
+        version=metadata.version("trovemcp"),
         instructions=(
             "Answers questions over the local database of a Notion sync. "
             "It holds page properties, and page bodies where the sync keeps them: "

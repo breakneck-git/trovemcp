@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta, timezone
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,20 @@ def test_the_test_config_reads_back_as_the_fixture_settings(
     server_config: Path, db_file: Path
 ) -> None:
     assert load_settings(server_config, "example-host") == settings_for(db_file)
+
+
+def test_initialize_names_the_version_of_the_installed_package(server_config: Path) -> None:
+    async def run() -> str:
+        params = StdioServerParameters(
+            command=sys.executable, args=["-m", "trove.server"], env=_env(server_config)
+        )
+        async with (
+            stdio_client(params) as (read, write_),
+            ClientSession(read, write_) as session,
+        ):
+            return (await session.initialize()).server_info.version
+
+    assert asyncio.run(run()) == metadata.version("trovemcp")
 
 
 def test_the_server_offers_its_tools_over_stdio(server_config: Path) -> None:

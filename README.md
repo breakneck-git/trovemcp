@@ -294,7 +294,17 @@ nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
      file writes. If another account writes through the socket, add the table
      (see *Writing, by profile*), but only once the new version is installed
      (step 3): with that table in `trove.toml` neither the `trove-sync` nor the
-     `trove` of 0.1.0 starts;
+     `trove` of 0.1.0 starts. With the table, only the accounts it names write,
+     including the owner of the profile file: name that one too if it writes;
+   - `trove-sync` with `[write]` does not start on a system whose kernel cannot
+     tell which account connected (neither `LOCAL_PEERCRED` nor
+     `SO_PEERCRED`);
+   - a `revert` that would trash a page is refused `version_conflict` if its
+     fields or body changed after the write, and always for a page made from a
+     template or a `create_page` or `restore_page` made before the upgrade: use
+     `trash_page`;
+   - a `revert` that would restore a page is refused `version_conflict` if its
+     fields changed in the trash: use `restore_page`;
    - a value on `id` (`eq`, `in`, `not`, `not_in`) that is no page id is
      refused, in a `[briefing]` section too.
 2. **Stop `trove-sync`** and copy the database, as the account that runs it:
@@ -356,6 +366,9 @@ nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
 4. Install the version you came from (`git checkout v0.1.0`, `uv sync`; or its
    tag in the `uvx` command) and start `trove-sync`. It reads from Notion what
    was edited since the copy.
+
+0.1.0 does not check which account connected: back on it, whoever can open the
+write socket writes again, with any profile of the file.
 
 The journal (`writes`) goes back with the database: what was written through
 Trove after the copy stays in Notion, but its rows are gone, so `revert` cannot
@@ -520,8 +533,11 @@ so nobody writes; with no such table, only
 the account that owns the profile file writes — it could give itself any
 profile by editing that file anyway — and the others only read. Anyone else
 is refused `forbidden`, with a row in the journal and nothing sent to Notion;
-so is a connection whose account the kernel did not tell. A broken profile
-file or an unknown profile is `config_invalid` first. `trove-sync` turns the
+so is a connection whose account the kernel did not tell. The account is
+checked before the profile: one that may not write is `forbidden` whatever the
+file holds, and a broken file or an unknown profile is `config_invalid` for
+one that may (and, with no table, for any account when there is no file to
+have an owner). `trove-sync` turns the
 names into uids when it starts and does not start with a name the system does
 not know, or two names of one account; a change to the table takes a restart
 of `trove-sync`, while the profile file is read again on its own. On a system
