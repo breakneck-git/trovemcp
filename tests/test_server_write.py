@@ -584,7 +584,8 @@ def test_an_unknown_outcome_reaches_the_agent_with_its_write_id(
 
     (row,) = daemon.writes()
     assert text.startswith("outcome_unknown: ")
-    assert f"write {row['id']}" in text
+    assert text.endswith(
+        f"; write {row['id']} may have landed: read the page before writing it again"), text
     assert row["state"] == "unknown"
 
 
