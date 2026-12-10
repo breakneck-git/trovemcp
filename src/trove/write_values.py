@@ -34,6 +34,8 @@ OPTION_KINDS = ("select", "multi_select", "status")
 MADE_BY_A_WRITE = ("select", "multi_select")
 # The options one property holds at most.
 OPTIONS_MAX = 100
+# The keys not taken that one refusal names at most.
+EXTRA_KEYS_SHOWN = 10
 
 # A text object holds at most 2000 characters, and a property or a
 # block at most 100 of them: 200 000 characters is the most one write
@@ -89,10 +91,14 @@ def emoji_icon(value: Any) -> dict[str, str]:
 
 
 def only(what: str, keys: Iterable[str], allowed: Collection[str]) -> None:
-    """Refused `invalid_value` naming every key of `keys` not in `allowed`."""
-    extra = set(keys) - set(allowed)
+    """Refused `invalid_value` naming the keys of `keys` not in `allowed`: the
+    first `EXTRA_KEYS_SHOWN` of them in order, and how many are left."""
+    extra = sorted(set(keys) - set(allowed))
     if extra:
-        raise Refused("invalid_value", f"{what} takes no {', '.join(sorted(extra))}")
+        more = len(extra) - EXTRA_KEYS_SHOWN
+        raise Refused("invalid_value",
+                      f"{what} takes no {', '.join(extra[:EXTRA_KEYS_SHOWN])}"
+                      + (f" and {more} more" if more > 0 else ""))
 
 
 @dataclass(frozen=True)

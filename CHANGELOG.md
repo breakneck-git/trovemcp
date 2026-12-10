@@ -26,7 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Incompatible:** an argument that is not in a tool's input schema is refused
   `invalid_value`, naming it; before, it was dropped without a word, so a `query`
   with a misspelt `where` answered every item. The schemas say so with
-  `additionalProperties: false`.
+  `additionalProperties: false`. This is about the top-level arguments; the keys
+  inside a nested object (`where` and the like) are checked by the tool itself.
+  A refusal of keys not taken names at most 10 and counts the rest.
 - **Incompatible:** a write the server sent to `trove-sync` whose answer was lost
   (the connection closed, no answer in time, an answer that is not one) is
   refused `outcome_unknown`, not `sync_down`: it may have landed. `sync_down` is

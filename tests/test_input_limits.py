@@ -198,3 +198,14 @@ def test_a_long_argument_name_is_cut_and_no_value_is_repeated(server_config: Pat
     assert "N" * (ECHO_MAX + 1) not in text
     assert "V" not in text.removeprefix("invalid_value: ")
     assert len(text) < SHORT
+
+
+def test_a_refusal_names_a_few_of_many_extra_arguments_and_counts_the_rest(
+    server_config: Path,
+) -> None:
+    names = {f"x{number:05}": 1 for number in range(10_000)}
+
+    _, result = _call(server_config, "query", {"collection": "loans", **names})
+
+    shown = ", ".join(sorted(names)[:10])
+    assert _refusal(result) == f"invalid_value: query takes no {shown} and 9990 more"
