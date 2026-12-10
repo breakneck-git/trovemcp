@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `status` says in `access.detail` why the profile file cannot be used, or that
   it lacks the profile `TROVE_PROFILE` names. Before, under `TROVE_PROFILE` it
   showed nothing wrong, and without it only `chosen_by: config_invalid`.
+- `read_body` no longer takes for a page id a text of 32 characters where `+`,
+  `_`, `0x` or white space at the ends stand in place of hex digits: such a text
+  could be read as the id of another page. Where only the sync's copy answers,
+  the refusal says it is `not a page id`.
 
 ## [0.1.0] - 2026-12-10
 
