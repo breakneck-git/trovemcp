@@ -1,5 +1,8 @@
 # TroveMCP
 
+[![CI](https://github.com/breakneck-git/trovemcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci.yml)
+[![CI (macOS)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci-macos.yml/badge.svg?branch=main)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci-macos.yml)
+
 An MCP server that answers questions over a **local SQLite database** that a
 sync keeps in step with a Notion workspace, instead of calling the Notion API for
 every question. It is read-only unless given a write profile.

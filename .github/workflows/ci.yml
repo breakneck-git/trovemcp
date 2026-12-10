@@ -27,20 +27,14 @@ jobs:
       - run: uv run --locked ruff check
       - run: uv run --locked mypy
 
+  # Linux only: the tests on macOS are in ci-macos.yml.
   test:
-    # A Linux job keeps the name it has without the system in it.
-    name: test (${{ matrix.python-version }}${{ matrix.os == 'macos-latest' && ', macOS' || '' }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
-        include:
-          # The kernel's word on who connected, and the file system, differ.
-          - os: macos-latest
-            python-version: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
