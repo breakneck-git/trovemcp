@@ -1646,22 +1646,50 @@ def test_a_broken_file_under_the_launchers_profile_is_config_invalid_before_the_
     assert fake.patches() == [] and daemon.writes() == []
 
 
-@pytest.mark.parametrize("profile", ["editor", ""])
-def test_a_database_that_cannot_be_read_tells_nothing_of_a_hidden_tool(
-    daemon: Daemon, profile: str
+def _rename_table(daemon: Daemon, old: str, new: str) -> None:
+    with closing(sqlite3.connect(daemon.root / "t.db")) as conn, conn:
+        conn.execute(f"ALTER TABLE {old} RENAME TO {new}")
+
+
+def _with_database_broken(
+    daemon: Daemon, profile: str, tool: str, tried: list[dict[str, Any]]
+) -> list[str]:
+    """What a session answers each call once the database cannot be read; the
+    database is mended after."""
+
+    async def body(s: Session) -> list[str]:
+        _rename_table(daemon, "data_sources", "moved_away")
+        return [_refusal(await s.call(tool, **a)) for a in tried]
+
+    refused: list[str] = _session(_config(daemon), body, TROVE_PROFILE=profile)
+    _rename_table(daemon, "moved_away", "data_sources")
+    return refused
+
+
+def test_under_the_launchers_profile_a_broken_database_tells_nothing_of_a_hidden_tool(
+    daemon: Daemon,
 ) -> None:
-    """The profile file is sound: that the database it is checked against cannot
-    be read now is no break of the file, and the tool stays no tool at all."""
+    """The offered tools stay as they were, and a hidden one stays no tool at all."""
     tried: list[dict[str, Any]] = [{"page_id": P1}, {"bogus": 1}]
 
-    async def body(s: Session) -> tuple[str, list[str], list[str]]:
-        with closing(sqlite3.connect(daemon.root / "t.db")) as conn, conn:
-            conn.execute("ALTER TABLE data_sources RENAME TO moved_away")
-        return (_refusal(await s.call("describe")),
-                [_refusal(await s.call("trash_page", **a)) for a in tried],
-                [_refusal(await s.call("no_such_tool", **a)) for a in tried])
+    hidden = _with_database_broken(daemon, "editor", "trash_page", tried)
+    absent = _with_database_broken(daemon, "editor", "no_such_tool", tried)
 
-    read, hidden, absent = _session(_config(daemon), body, TROVE_PROFILE=profile)
-
-    assert "cannot be read" in read, read
     assert hidden == [text.replace("no_such_tool", "trash_page") for text in absent]
+
+
+def test_without_a_profile_a_broken_database_is_said_as_an_offered_tool_says_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """No root can be matched, so nothing is offered for the moment: the call hears
+    what passes or needs mending, not that there is no such tool."""
+    right = {"page_id": P1, "expected_version": daemon.version(P1),
+             "properties": {"Done": True}}
+
+    (offered,) = _with_database_broken(daemon, "editor", "update_page", [right])
+    refused = _with_database_broken(
+        daemon, "", "update_page", [right, {**right, "bogus": 1}, {"page_id": 7}])
+
+    assert "cannot be read" in offered, offered
+    assert refused == [offered] * 3
+    assert fake.patches() == [] and daemon.writes() == []

@@ -35,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tools there are, the call is refused with the reason, also before the
   arguments: under `TROVE_PROFILE`, `config_invalid` with what is wrong with the
   file; without it, `forbidden` when the file cannot be used or names one
-  directory in two profiles.
+  directory in two profiles, and the database's own error while the database the
+  file is checked against cannot be read.
 - **Incompatible:** a write the server sent to `trove-sync` whose answer was lost
   (the connection closed, no answer in time, an answer that is not one) is
   refused `outcome_unknown`, not `sync_down`: it may have landed. `sync_down` is

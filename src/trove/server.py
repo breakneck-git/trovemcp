@@ -17,7 +17,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import wraps
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 from mcp import MCPError
 from mcp.server.context import ServerRequestContext
@@ -828,6 +828,27 @@ class _Server(MCPServer):
             if tool.name == name:
                 only(name, arguments, tool.input_schema.get("properties", {}))
 
+    async def _refuse_hidden(self, name: str) -> NoReturn:
+        """A call of a write tool not offered, refused before anything of its
+        arguments is looked at. The refusal is made by a manager of its own, so
+        that its words are the SDK's: with no tool, those for a name never
+        served; with a tool that only fails, those for a failed call."""
+        stand_in = ToolManager()
+        try:
+            self.access.check_decides()
+        except Refused:
+            raise
+        except TroveError as exc:
+            why = str(exc)
+
+            def failed() -> str:
+                raise ToolError(why)
+
+            stand_in.add_tool(failed, name=name)
+        await stand_in.call_tool(name, {}, Context(mcp_server=self))
+        # Closed should the SDK ever answer instead of refusing.
+        raise Refused("forbidden", f"{name} is not offered")
+
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
@@ -838,13 +859,7 @@ class _Server(MCPServer):
                 await context.request_context.session.send_tool_list_changed()
         try:
             if name in WRITE_TOOLS - offered:
-                # Before anything of the arguments is looked at.
-                self.access.check_decides()
-                # A manager with no tool: the SDK's own refusal of a name never
-                # served.
-                await ToolManager().call_tool(name, arguments, Context(mcp_server=self))
-                # Closed should the SDK ever answer instead of refusing.
-                raise Refused("forbidden", f"{name} is not offered")
+                await self._refuse_hidden(name)
             await self._check_arguments(name, arguments)
             return await super().call_tool(name, arguments, context)
         except Refused as exc:

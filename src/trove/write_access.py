@@ -304,9 +304,12 @@ class Access:
         as the load of the file says it, which is what the daemon refuses a write
         with. Otherwise `forbidden`: the file cannot be used, or names one
         directory in two profiles, so no root decides. When it can say, a tool not
-        offered is one the session does not have; so it stays when the database
-        the file is checked against cannot be read now, which is no fault of the
-        file."""
+        offered is one the session does not have.
+
+        The database the file is checked against may not be read now, which is no
+        fault of the file. Under the launcher's profile the tools offered stay as
+        they were, so this says nothing; without it none is offered for the
+        moment, and the database's own error is raised."""
         try:
             if self._env_profile is not None and self._store is not None:
                 self._store.load().profile(self._env_profile)
@@ -315,6 +318,8 @@ class Access:
         except ConfigInvalid as exc:
             raise Refused("config_invalid", str(exc)) from None
         except TroveError:
+            if self._env_profile is None:
+                raise
             return
         if choice.reason in ("config_invalid", "conflict"):
             raise Refused("forbidden", _why_no_profile(choice, None))
