@@ -533,11 +533,15 @@ so nobody writes; with no such table, only
 the account that owns the profile file writes — it could give itself any
 profile by editing that file anyway — and the others only read. Anyone else
 is refused `forbidden`, with a row in the journal and nothing sent to Notion;
-so is a connection whose account the kernel did not tell. The account is
-checked before the profile: one that may not write is `forbidden` whatever the
-file holds, and a broken file or an unknown profile is `config_invalid` for
-one that may (and, with no table, for any account when there is no file to
-have an owner). `trove-sync` turns the
+so is a connection whose account the kernel did not tell. `trove-sync` checks
+the account before the profile: one that may not write is `forbidden` whatever
+the file holds, and a broken file or an unknown profile is `config_invalid` for
+one that may (and, with no table, for any account when there is no file to have
+an owner). The server looks at the profile file before it calls `trove-sync` at
+all, and then refuses a write itself, whatever the account and with no row in
+the journal: under `TROVE_PROFILE`, while the file cannot be used or lacks that
+profile, with `config_invalid`; without it, while the file cannot be used or
+names one directory in two profiles, with `forbidden`. `trove-sync` turns the
 names into uids when it starts and does not start with a name the system does
 not know, or two names of one account; a change to the table takes a restart
 of `trove-sync`, while the profile file is read again on its own. On a system

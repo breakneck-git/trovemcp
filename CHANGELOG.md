@@ -45,9 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `invalid_value`. The server refuses it without calling `trove-sync`, so the
   journal (`writes`) gets no row for it.
 - **Breaking:** a `revert` that trashes a page (of a `create_page` or a
-  `restore_page`) is `version_conflict` if the page's fields or body changed after the write; the
-  refusal names what changed and the way out, `trash_page` with the page's
-  `page_id` and `expected_version`. Before, it trashed the page with the edits.
+  `restore_page`) is `version_conflict` if the page's fields or body changed
+  after the write; the refusal names what changed and the way out, `trash_page`
+  with the page's `page_id` and `expected_version`. Before, it trashed the page
+  with the edits.
   A field is named when Trove's copy of the page or the write's row in the
   journal holds it as it was after the write (a `create_page` holds the fields
   it set); a field changed that neither holds, as Trove's copy is already as
