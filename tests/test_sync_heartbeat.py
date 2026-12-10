@@ -34,6 +34,7 @@ from trove.settings import SyncSettings
 from trove.sync import export, heartbeat, passes
 
 SECRET = "your_token_here"
+OK = b"HTTP/1.1 200 OK\r\n\r\n"
 
 
 class Monitor:
@@ -73,15 +74,18 @@ class Monitor:
 
 
 class RawMonitor:
-    """A listener that answers with raw bytes (`reply`), one every `gap` seconds.
-    `held`: the answer waits for `release`; `arrived` says a request has come."""
+    """A listener that answers with raw bytes (`reply`). `held`: the answer waits
+    for `release`, `HELD_S` at most, so that a sync that waits it out ends with the
+    answer and not never; `arrived` says a request has come."""
 
-    def __init__(self, reply: bytes, gap: float = 0.0, held: bool = False) -> None:
+    HELD_S = 60.0
+
+    def __init__(self, reply: bytes, held: bool = False) -> None:
         self._listener = socket.socket()
         self._listener.bind(("127.0.0.1", 0))
         self._listener.listen(8)
         self.url = f"http://127.0.0.1:{self._listener.getsockname()[1]}/api/push/{SECRET}"
-        self._reply, self._gap = reply, gap
+        self._reply = reply
         self.connections = 0
         self.arrived, self.release = threading.Event(), threading.Event()
         if not held:
@@ -101,10 +105,8 @@ class RawMonitor:
         try:
             peer.recv(4096)
             self.arrived.set()
-            self.release.wait()
-            for i in range(len(self._reply)):
-                peer.sendall(self._reply[i : i + 1])
-                time.sleep(self._gap)
+            self.release.wait(self.HELD_S)
+            peer.sendall(self._reply)
         except OSError:
             pass
         finally:
@@ -243,16 +245,17 @@ def test_a_monitor_that_answers_500_is_a_warning_without_the_url(
 
 
 def test_a_monitor_that_does_not_answer_in_time_is_a_warning(
-    conn, fake, monitor, caplog, monkeypatch
+    conn, fake, caplog, monkeypatch
 ) -> None:
+    """A tick that waited for the held answer would get it, and warn of nothing."""
     monkeypatch.setattr(heartbeat, "TIMEOUT_S", 0.3)
-    monitor.delay = 1.5
-    r, _ = beating(conn, fake, monitor)
-    with caplog.at_level(logging.WARNING):
-        began = time.monotonic()
-        assert r.tick() == "full"
-    assert time.monotonic() - began < 1.4
-    assert SECRET not in caplog.text and "heartbeat" in caplog.text
+    raw = RawMonitor(OK, held=True)
+    try:
+        assert _tick_with(conn, fake, raw.url, caplog) == "full"
+    finally:
+        raw.release.set()
+        raw.close()
+    assert "heartbeat" in caplog.text and SECRET not in caplog.text
 
 
 def test_a_monitor_that_is_gone_is_a_warning(conn, fake, monitor, caplog) -> None:
@@ -292,18 +295,33 @@ def test_a_url_that_is_none_is_a_warning_without_the_token(conn, fake, caplog, u
     assert "heartbeat" in caplog.text and SECRET not in caplog.text
 
 
+def _patient_socket(monkeypatch) -> list[str]:
+    """The socket waits longer than a held answer takes, as it does for an answer
+    dripped with every wait under `TIMEOUT_S`: only the deadline of the whole
+    exchange ends the wait for it. Gives the URLs asked for."""
+    real = urllib.request.urlopen
+    asked: list[str] = []
+
+    def patient(url: str, timeout: float):
+        asked.append(url)
+        return real(url, timeout=2 * RawMonitor.HELD_S)
+
+    monkeypatch.setattr(urllib.request, "urlopen", patient)
+    return asked
+
+
 def test_a_monitor_that_drips_its_answer_is_cut_at_the_deadline(
     conn, fake, caplog, monkeypatch
 ) -> None:
-    monkeypatch.setattr(heartbeat, "TIMEOUT_S", 1.0)
-    raw = RawMonitor(b"HTTP/1.1 200 OK\r\n\r\n", gap=0.4)  # every read is under 1 s
+    monkeypatch.setattr(heartbeat, "TIMEOUT_S", 0.3)
+    _patient_socket(monkeypatch)
+    raw = RawMonitor(OK, held=True)
     try:
-        began = time.monotonic()
         assert _tick_with(conn, fake, raw.url, caplog) == "full"
-        took = time.monotonic() - began
     finally:
+        raw.release.set()
         raw.close()
-    assert took < 2.0 and "heartbeat" in caplog.text and SECRET not in caplog.text
+    assert "no answer in 0.3 s" in caplog.text and SECRET not in caplog.text
 
 
 def test_a_query_already_in_the_url_is_replaced(conn, fake, monitor) -> None:
@@ -362,18 +380,11 @@ def test_a_monitor_that_drips_gets_one_connection_not_one_per_tick(
     caplog, monkeypatch
 ) -> None:
     """The monitor holds its answer until the test lets it go, and the socket waits
-    that long, as it does for an answer dripped with every wait under `TIMEOUT_S`:
-    no clock decides when the GET ends, only how long a tick waits for it."""
+    that long: no clock decides when the GET ends, only how long a tick waits for
+    it."""
     monkeypatch.setattr(heartbeat, "TIMEOUT_S", 0.3)
-    real = urllib.request.urlopen
-    asked: list[str] = []
-
-    def patient(url: str, timeout: float):
-        asked.append(url)
-        return real(url, timeout=60)
-
-    monkeypatch.setattr(urllib.request, "urlopen", patient)
-    raw = RawMonitor(b"HTTP/1.1 200 OK\r\n\r\n", held=True)
+    asked = _patient_socket(monkeypatch)
+    raw = RawMonitor(OK, held=True)
     try:
         with caplog.at_level(logging.WARNING):
             for _ in range(3):
