@@ -293,7 +293,7 @@ tools; the rest appear only when you allow them.
 | `briefing` | the standing sections your config declares | always |
 | `project_dossier` | everything pointing at one project | always |
 | `status` | how far behind the database is and what the last sync passes did | always |
-| `writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | always |
+| `writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | always |
 | `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down | with `[write]` or `[bodies]` |
 | `comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
@@ -336,6 +336,11 @@ yourself:
 [write]
 socket   = "/path/to/write.sock"      # the sync daemon takes writes here; at most 103 bytes
 profiles = "/path/to/profiles.toml"
+
+[write.accounts]                      # optional: which account writes with which profiles
+alice = ["example-editor"]            # a system account = the profiles it writes with
+bob   = ["*"]                         # every profile of the file, those added later too
+carol = []                            # reads only
 ```
 
 ```toml
@@ -423,20 +428,35 @@ looked through, by their author, not their values. A comment resolved in the
 meantime is not listed by Notion, so it is not found. A key used for another
 request is refused `idempotency_mismatch`.
 
-**Who may write is who may open the socket.** The daemon makes the socket
-`0660`: its owner and group can connect, and so can anyone the socket's
-directory lets through to it. The profile is named by the client
-(`TROVE_PROFILE` in the server's environment, or the roots its client names).
-The daemon asks the kernel for the uid of the account on the other end of each
-connection and keeps it in the call's row of the journal (`peer_uid` in
-`writes`; no field of a request can set it), but it refuses no one by it: any
-process that can connect may name any profile in the profiles file. On a system
+**Who may write is decided by the account that connected.** The daemon asks
+the kernel for the uid of the account on the other end of each connection,
+before it reads the request, and keeps it in the call's row of the journal
+(`peer_uid` in `writes`; no field of a request can set it). An account writes
+only with the profiles `[write.accounts]` gives it; with no such table, only
+the account that owns the profile file writes — it could give itself any
+profile by editing that file anyway — and the others only read. Anyone else
+is refused `forbidden`, with a row in the journal and nothing sent to Notion;
+so is a connection whose account the kernel did not tell. A broken profile
+file or an unknown profile is `config_invalid` first. `trove-sync` turns the
+names into uids when it starts and does not start with a name the system does
+not know, or two names of one account; a change to the table takes a restart
+of `trove-sync`, while the profile file is read again on its own. On a system
 whose kernel cannot tell that uid (neither `LOCAL_PEERCRED`, as on macOS, nor
-`SO_PEERCRED`, as on Linux) `trove-sync` with `[write]` does not start. So the security boundary is the
-permissions of the socket and of its directory — give the group, and the
-directory, only to the accounts that may write with every profile there.
-`roots` choose a profile and check no identity: any client that is started in
-such a directory, or names it, may write by the profile that has it.
+`SO_PEERCRED`, as on Linux) `trove-sync` with `[write]` does not start.
+
+Reads through the socket (`read_body`, `comments`, `list_templates`) are not
+checked: who may open the socket may read. The daemon makes the socket `0660`:
+its owner and group can connect, and so can anyone the socket's directory lets
+through to it — give the group, and the directory, only to accounts that may
+read all that the integration sees. Within one account a profile is no
+boundary against code with a shell: it may name any profile the account is
+given. The profile is named by the client (`TROVE_PROFILE` in the server's
+environment, or the roots its client names); `roots` choose a profile and
+check no identity: any client of that account that is started in such a
+directory, or names it, may write by the profile that has it.
+
+An older `trove-sync` refuses a `[write]` table with `accounts` in it: install
+the new version first, then add the table before `trove-sync` restarts.
 
 A level is checked on the page a call writes, not on the pages Notion changes
 because of it. Writing a two-way relation makes Notion change the pages on its

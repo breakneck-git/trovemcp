@@ -12,14 +12,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The journal (`writes`) keeps, in each row `trove-sync` opens for a call
   through its socket, the uid of the account that connected (`peer_uid`), which
   the daemon asks the kernel for on each connection (`LOCAL_PEERCRED` on macOS,
-  `SO_PEERCRED` on Linux); no field of a request can set it. Nobody is refused
-  by it yet. The database goes to schema 11, which only adds the column: rows
-  written before have none, and a reader of schema 10 still reads the file.
+  `SO_PEERCRED` on Linux); no field of a request can set it. The database goes
+  to schema 11, which only adds the column: rows written before have none, and
+  a reader of schema 10 still reads the file.
   `trove-sync` with `[write]` no longer starts on a system whose kernel cannot
   tell that uid: it says so and exits 2.
+- `[write.accounts]` in `trove.toml`: which system account writes with which
+  profiles (`["*"]` all of them, `[]` none). `trove-sync` turns the names into
+  uids when it starts and exits 2 on a name the system does not know or two
+  names of one account; a change takes a restart. An older `trove-sync`
+  refuses the key: install first, then add the table.
 
 ### Changed
 
+- **Breaking:** `trove-sync` refuses `forbidden` a write by an account the
+  profile is not given to, decided by the uid the kernel tells for the
+  connection; a connection whose account the kernel did not tell is refused
+  too. The refusal has a row in the journal, and nothing goes to Notion.
+  Without `[write.accounts]` only the account that owns the profile file
+  writes: an account that reaches the socket by its group and does not own
+  the profile file now gets `forbidden` with "name this account in
+  [write.accounts]". Reads through the socket are not checked.
 - Under `TROVE_PROFILE`, while the profile file cannot be used, a call of any
   write tool is refused `config_invalid` before its arguments are looked at, the
   tools still offered included; before, wrong arguments of those were refused
