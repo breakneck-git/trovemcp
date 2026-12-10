@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-10
+
+First public release.
+
+- MCP server over stdio that answers questions over a local SQLite database kept
+  in step with a Notion workspace; read-only, no network calls, no key.
+- Tools to read: `describe`, `query`, `search`, `aggregate`, `briefing`,
+  `project_dossier`, `status`, `writes`; `read_body`, `comments` and
+  `list_templates` with a `[write]` table; `list_views` with the `admin` profile.
+- Writing by profile (`write`, `comment`, `delete`, `admin`): pages, bodies,
+  comments, templates, schemas, databases and views, with a journal and
+  `revert`; off unless the config gives a profile.
+- `trove-sync`: reads every data source shared with a Notion integration into
+  the database, keeps it current, optionally keeps page bodies with full-text
+  search, and publishes a JSON export folder checked by `trove-export-check`.
+- Every answer carries its freshness; truncated relations, rolling windows and
+  missing collections are marked, not passed off as complete.
+- A synthetic demo database generator in `examples/`.
+
+Changes since the first public commit:
+
 ### Added
 
 - A refusal code `partial_write`: a write of a body in more than one request
@@ -103,25 +124,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A writeback failure that is not Notion's is logged with its traceback, shows
   in `status` as a failed `writeback` run and makes the heartbeat down, as a
   failed pass does; the export and the next tick still go.
-
-## [0.1.0]
-
-First public release.
-
-- MCP server over stdio that answers questions over a local SQLite database kept
-  in step with a Notion workspace; read-only, no network calls, no key.
-- Tools to read: `describe`, `query`, `search`, `aggregate`, `briefing`,
-  `project_dossier`, `status`, `writes`; `read_body`, `comments` and
-  `list_templates` with a `[write]` table; `list_views` with the `admin` profile.
-- Writing by profile (`write`, `comment`, `delete`, `admin`): pages, bodies,
-  comments, templates, schemas, databases and views, with a journal and
-  `revert`; off unless the config gives a profile.
-- `trove-sync`: reads every data source shared with a Notion integration into
-  the database, keeps it current, optionally keeps page bodies with full-text
-  search, and publishes a JSON export folder checked by `trove-export-check`.
-- Every answer carries its freshness; truncated relations, rolling windows and
-  missing collections are marked, not passed off as complete.
-- A synthetic demo database generator in `examples/`.
 
 [Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.1.0
