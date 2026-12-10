@@ -12,7 +12,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Self
-from uuid import UUID
 
 from trove.config import Collection
 from trove.domain import (
@@ -26,6 +25,7 @@ from trove.domain import (
 )
 from trove.errors import BadCondition
 from trove.schema_map import BODY
+from trove.settings import canonical_id
 from trove.write_values import Refused
 
 __all__ = [
@@ -380,16 +380,9 @@ def _could_be(value: Any, operand: Any) -> bool:
         return False
     if isinstance(value, Reading):
         # The ids of a lone relation are all known; the title of a missing page is not.
-        return isinstance(operand, str) and not _is_page_id(operand)
+        return isinstance(operand, str) and canonical_id(operand) != operand
     # A path leaves empty values out, so `not` of one answers the same whatever is there.
     return operand not in (None, "")
-
-
-def _is_page_id(text: str) -> bool:
-    try:
-        return str(UUID(text)) == text
-    except ValueError:
-        return False
 
 
 def _named(field: str, collection: Collection | None) -> bool:

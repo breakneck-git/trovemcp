@@ -44,7 +44,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
 from trove import body, body_search, db
 from trove.config import Collection
@@ -75,7 +74,7 @@ from trove.schema_map import (
     resolve,
     window_line,
 )
-from trove.settings import Settings, Source, bare, offset_zone
+from trove.settings import Settings, Source, bare, canonical_id, offset_zone
 from trove.sources import merge
 from trove.version import schema_hash
 
@@ -663,10 +662,9 @@ class Answer:
         if not settings.bodies.enabled:
             raise NotKept("page bodies are not kept on this host "
                           "([bodies] enabled is false in trove.toml)")
-        try:
-            key = str(UUID(page_id))
-        except (TypeError, ValueError):
-            raise NotKept(f"{page_id!r} is not a page id") from None
+        key = canonical_id(page_id)
+        if key is None:
+            raise NotKept(f"{page_id!r} is not a page id")
         with self._catalog._lock, self._catalog._reading() as conn:
             rows = conn.execute(_KEPT, (*_BEHIND, key)).fetchall()
         source_id = rows[0][0] if rows else None

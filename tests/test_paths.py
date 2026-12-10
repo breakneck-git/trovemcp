@@ -730,6 +730,18 @@ def test_an_answer_that_does_not_hang_on_a_lost_link_has_no_undetermined(
     assert "undetermined" not in tools.query(collection, where=where)
 
 
+def test_an_id_not_spelled_as_the_api_spells_it_is_read_as_a_title(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """The stored ids are compared as text: another spelling of one names no
+    page, so it may be the title of the missing one."""
+    _lost_links(sync_db)
+
+    where = {"Member": {"not": page_id(2).replace("-", "")}}
+
+    assert "undetermined" in tools.query("loans", where=where)
+
+
 def test_a_link_lost_beside_a_held_one_leaves_a_negation_undetermined(
     tools: Tools, sync_db: SyncDb
 ) -> None:

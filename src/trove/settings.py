@@ -44,6 +44,18 @@ def is_id(value: object) -> TypeGuard[str]:
     return len(hexes) == 32 and all(c in "0123456789abcdef" for c in hexes)
 
 
+def canonical_id(value: str) -> str | None:
+    """The id as the API spells it, dashed and in lower case, or None when the
+    text is no id. Also takes one in braces or after `urn:uuid:`, which `is_id`
+    does not: this one is for looking a page up, never for a request's path."""
+    text = value.removeprefix("urn:").removeprefix("uuid:")
+    text = text.removeprefix("{").removesuffix("}")
+    if not is_id(text):
+        return None
+    h = bare(text)
+    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+
+
 @dataclass(frozen=True)
 class Source:
     name: str

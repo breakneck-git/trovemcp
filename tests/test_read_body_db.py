@@ -185,6 +185,15 @@ def test_an_id_without_dashes_finds_the_kept_body(setup: Setup) -> None:
     assert setup.requests() == []
 
 
+@pytest.mark.parametrize("spelled", ["{%s}", "urn:uuid:%s"])
+def test_a_wrapped_id_finds_the_kept_body(setup: Setup, spelled: str) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+
+    answer = _payload(setup.read(spelled % LOAN, write=False))
+
+    assert answer["markdown"] == "Kept text\n"
+
+
 def test_a_fresh_body_too_large_is_refused_from_the_database(setup: Setup) -> None:
     setup.keep((LOAN, [block("paragraph", "Kept text")]))
     setup.sync.conn.execute(
@@ -453,6 +462,9 @@ def test_without_write_a_copy_too_large_and_behind_is_refused_as_too_large(
     (LOAN, "not read the page's body yet"),
     (page_id(99), "not in Trove's database"),
     ("not-an-id", "not a page id"),
+    # 32 characters that are not 32 hex digits: no id, not that of another page.
+    ("+" + LOAN.replace("-", "")[1:], "not a page id"),
+    ("_".join((LOAN.replace("-", "")[:15], LOAN.replace("-", "")[16:])), "not a page id"),
 ])
 def test_without_write_a_page_whose_body_is_not_kept_is_refused(
     setup: Setup, page: str, why: str
