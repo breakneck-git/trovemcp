@@ -316,11 +316,16 @@ class ProfileStore:
                 log.error("profiles %s cannot be used: %s", self._path, self._loaded.error)
             return self._loaded
 
-    def _read(self, known: frozenset[str], owner: int) -> Loaded:
+    def _read(self, known: frozenset[str], seen_owner: int) -> Loaded:
+        """The bytes and their owner from one open file: another put at the path
+        since it was looked at cannot give one of them. `seen_owner` is told for a
+        file that cannot be read."""
         try:
-            data = self._path.read_bytes()
+            with self._path.open("rb") as file:
+                owner = os.fstat(file.fileno()).st_uid
+                data = file.read()
         except OSError as exc:
-            return Loaded(str(self._path), None, None, exc.strerror or str(exc), owner)
+            return Loaded(str(self._path), None, None, exc.strerror or str(exc), seen_owner)
         sha = hashlib.sha256(data).hexdigest()
         try:
             text = data.decode("utf-8")

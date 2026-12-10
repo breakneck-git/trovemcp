@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import os
 import pwd
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fake_notion import FakeNotion
@@ -392,6 +392,19 @@ def test_the_daemon_does_not_start_with_an_account_the_system_does_not_know(
 # -- the owner of the profile file ------------------------------------------------
 
 
+def _owned_by(monkeypatch: pytest.MonkeyPatch, owner: Callable[[os.stat_result], int]) -> None:
+    """Files owned as `owner` says, by path and by open file: a test cannot chown."""
+    def telling(look: Callable[..., os.stat_result]) -> Callable[..., os.stat_result]:
+        def looked(*args: Any, **kwargs: Any) -> os.stat_result:
+            st = look(*args, **kwargs)
+            return os.stat_result((*st[:4], owner(st), *st[5:10]),
+                                  {"st_mtime_ns": st.st_mtime_ns})
+        return looked
+
+    monkeypatch.setattr("trove.profiles.os.stat", telling(os.stat))
+    monkeypatch.setattr("trove.profiles.os.fstat", telling(os.fstat))
+
+
 def test_the_owner_of_the_profile_file_is_read_again_when_it_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -399,14 +412,33 @@ def test_the_owner_of_the_profile_file_is_read_again_when_it_changes(
     path.write_text('[profiles.example-editor]\nwrite = ["example_db"]\n')
     store = ProfileStore(path, lambda: {"example_db"})
     assert store.load().owner == os.getuid()
-    real_stat = os.stat
-
-    def chowned(target: object, *args: object, **kwargs: object) -> SimpleNamespace:
-        """The file after a chown to root: mtime, size and inode as they were."""
-        st = real_stat(target, *args, **kwargs)  # type: ignore[arg-type]
-        fields = {n: getattr(st, n) for n in dir(st) if n.startswith("st_")}
-        return SimpleNamespace(**{**fields, "st_uid": 0})
-
-    monkeypatch.setattr("trove.profiles.os.stat", chowned)
+    # The file after a chown to root: mtime, size and inode as they were.
+    _owned_by(monkeypatch, lambda st: 0)
 
     assert store.load().owner == 0
+
+
+def test_the_owner_given_is_of_the_file_whose_profiles_are_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file is replaced between the look at it and its read: the answer holds
+    the new file's profiles, so it names the new file's owner."""
+    path = tmp_path / "profiles.toml"
+    path.write_text('[profiles.example-before]\nwrite = ["example_db"]\n')
+    other = tmp_path / "other.toml"
+    other.write_text('[profiles.example-after]\nwrite = ["example_db"]\n')
+    # Two files of two accounts, told apart by their inodes: a test cannot chown.
+    uids = {path.stat().st_ino: 1001, other.stat().st_ino: 1002}
+
+    def known() -> set[str]:
+        """Asked for after the look at the file and before its read."""
+        if other.exists():
+            other.replace(path)
+        return {"example_db"}
+
+    _owned_by(monkeypatch, lambda st: uids.get(st.st_ino, st.st_uid))
+
+    loaded = ProfileStore(path, known).load()
+
+    assert list(loaded.usable()) == ["example-after"]
+    assert loaded.owner == 1002
