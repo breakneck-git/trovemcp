@@ -506,3 +506,28 @@ def test_the_owner_given_is_of_the_file_whose_profiles_are_given(
 
     assert list(loaded.usable()) == ["example-after"]
     assert loaded.owner == 1002
+
+
+def test_a_file_put_back_after_another_was_read_in_its_place_is_read_again(
+    tmp_path: Path,
+) -> None:
+    """The file is replaced between the look at it and its read, then put back:
+    what is given is the file at the path, not the one read in its place."""
+    path = tmp_path / "profiles.toml"
+    path.write_text('[profiles.example-before]\nwrite = ["example_db"]\n')
+    kept = tmp_path / "kept.toml"
+    other = tmp_path / "other.toml"
+    other.write_text('[profiles.example-after]\nwrite = ["example_db"]\n')
+
+    def known() -> set[str]:
+        """Asked for after the look at the file and before its read."""
+        if other.exists():
+            path.replace(kept)
+            other.replace(path)
+        return {"example_db"}
+
+    store = ProfileStore(path, known)
+    assert list(store.load().usable()) == ["example-after"]
+    kept.replace(path)
+
+    assert list(store.load().usable()) == ["example-before"]

@@ -295,8 +295,7 @@ class ProfileStore:
         self._loaded: Loaded | None = None
 
     def load(self) -> Loaded:
-        """The file as it is now: read again when its mtime, size, inode or owner
-        moved (a chown leaves the mtime as it was)."""
+        """The file as it is now: read again when its `_stamp` moved."""
         with self._lock:
             try:
                 st = os.stat(self._path)
@@ -305,33 +304,44 @@ class ProfileStore:
                 self._loaded = Loaded(str(self._path), None, None, exc.strerror or str(exc))
                 return self._loaded
             known = frozenset(self._known())
-            stamp = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_uid, known)
-            if self._loaded is not None and stamp == self._stamp:
+            if self._loaded is not None and _stamp(st, known) == self._stamp:
                 return self._loaded
-            self._stamp = stamp
-            self._loaded = self._read(known, st.st_uid)
+            # The stamp is of the file read: another put at the path since the
+            # look at it, then taken away, is not taken for the one read.
+            self._loaded, read = self._read(known, st)
+            self._stamp = _stamp(read, known)
             if self._loaded.error is not None:
                 # Read again only when the file or the collections moved: once each.
                 # A profile naming a collection renamed away or excluded lands here.
                 log.error("profiles %s cannot be used: %s", self._path, self._loaded.error)
             return self._loaded
 
-    def _read(self, known: frozenset[str], seen_owner: int) -> Loaded:
-        """The bytes and their owner from one open file: another put at the path
-        since it was looked at cannot give one of them. `seen_owner` is told for a
-        file that cannot be read."""
+    def _read(self, known: frozenset[str], seen: os.stat_result,
+              ) -> tuple[Loaded, os.stat_result]:
+        """The bytes, their owner and the stat they are stamped by, from one open
+        file: another put at the path since it was looked at cannot give one of
+        them. `seen` is told for a file that cannot be read."""
         try:
             with self._path.open("rb") as file:
-                owner = os.fstat(file.fileno()).st_uid
+                st = os.fstat(file.fileno())
                 data = file.read()
         except OSError as exc:
-            return Loaded(str(self._path), None, None, exc.strerror or str(exc), seen_owner)
+            return Loaded(str(self._path), None, None, exc.strerror or str(exc),
+                          seen.st_uid), seen
+        owner = st.st_uid
         sha = hashlib.sha256(data).hexdigest()
         try:
             text = data.decode("utf-8")
             profiles = parse(text, known, str(self._path))
         except UnicodeDecodeError:
-            return Loaded(str(self._path), None, sha, "not UTF-8", owner)
+            return Loaded(str(self._path), None, sha, "not UTF-8", owner), st
         except ConfigInvalid as exc:
-            return Loaded(str(self._path), None, sha, exc.reason, owner)
-        return Loaded(str(self._path), profiles, sha, None, owner)
+            return Loaded(str(self._path), None, sha, exc.reason, owner), st
+        return Loaded(str(self._path), profiles, sha, None, owner), st
+
+
+def _stamp(st: os.stat_result, known: frozenset[str],
+           ) -> tuple[int, int, int, int, frozenset[str]]:
+    """What, moved, has the file read again: mtime, size, inode, owner (a chown
+    leaves the mtime as it was), and the collections."""
+    return (st.st_mtime_ns, st.st_size, st.st_ino, st.st_uid, known)
