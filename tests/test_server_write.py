@@ -1646,6 +1646,42 @@ def test_a_broken_file_under_the_launchers_profile_is_config_invalid_before_the_
     assert fake.patches() == [] and daemon.writes() == []
 
 
+@pytest.mark.parametrize(("profile", "chosen_by"), [
+    ("editor", "env"),
+    ("", "config_invalid"),
+])
+def test_status_says_why_the_profile_file_cannot_be_used(
+    daemon: Daemon, profile: str, chosen_by: str
+) -> None:
+    """In the words a write is refused with under the launcher's profile; gone
+    once the file is mended."""
+
+    async def body(s: Session) -> tuple[dict[str, Any], dict[str, Any]]:
+        daemon.profiles_path.write_text("[profiles.editor\n")
+        broken = await _status(s)
+        daemon.profiles_path.write_text(PROFILES)
+        return broken, await _status(s)
+
+    broken, mended = _session(_config(daemon), body, TROVE_PROFILE=profile)
+
+    assert broken["chosen_by"] == chosen_by, broken
+    assert broken["detail"].startswith(
+        f"config {daemon.profiles_path} is not usable: "), broken
+    assert "line 1" in broken["detail"], broken
+    assert "detail" not in mended, mended
+
+
+def test_status_says_the_profile_file_lacks_the_launchers_profile(daemon: Daemon) -> None:
+    async def body(s: Session) -> dict[str, Any]:
+        daemon.profiles_path.write_text("[profiles.other]\n")
+        return await _status(s)
+
+    access = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert access["chosen_by"] == "env", access
+    assert "no profile 'editor'" in access["detail"], access
+
+
 def _rename_table(daemon: Daemon, old: str, new: str) -> None:
     with closing(sqlite3.connect(daemon.root / "t.db")) as conn, conn:
         conn.execute(f"ALTER TABLE {old} RENAME TO {new}")

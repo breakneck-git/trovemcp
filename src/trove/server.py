@@ -1145,8 +1145,10 @@ def build_server(tools: Tools) -> MCPServer:
             "the journal of `writes` shows which), config_invalid (the profile "
             "file cannot be used now), conflict (the file names one directory "
             "in two profiles: no write goes by roots) or no_match (no profile "
-            "has roots); 'roots' is null, for "
-            "roots come only with a write."
+            "has roots); 'detail', where there is one, says what is wrong with "
+            "the profile file (why it cannot be used, that it lacks the "
+            "launcher's profile, or which directory two profiles name); "
+            "'roots' is null, for roots come only with a write."
         ),
         annotations=READ_ONLY,
     )

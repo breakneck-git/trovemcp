@@ -295,8 +295,23 @@ class Access:
             state["conflict"] = list(choice.conflict)
         if choice.detail is not None:
             state["detail"] = choice.detail
+        try:
+            self._check_file()
+        except ConfigInvalid as exc:
+            state["detail"] = str(exc)
         state["roots"] = None
         return state
+
+    def _check_file(self) -> None:
+        """ConfigInvalid, as the load of the profile file says it, when the file
+        cannot be used now or lacks the launcher's profile."""
+        if self._store is None:
+            return
+        loaded = self._store.load()
+        if self._env_profile is None:
+            loaded.usable()
+        else:
+            loaded.profile(self._env_profile)
 
     def check_decides(self) -> None:
         """Refused, with the reason, when the profile file cannot say now which
@@ -312,7 +327,7 @@ class Access:
         moment, and the database's own error is raised."""
         try:
             if self._env_profile is not None and self._store is not None:
-                self._store.load().profile(self._env_profile)
+                self._check_file()
                 return
             choice = self._standing()
         except ConfigInvalid as exc:

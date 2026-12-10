@@ -387,7 +387,8 @@ and the profile a session writes by, in one of two ways:
   when set, wins over `roots`. `status` says whether the profile is the
   launcher's (`env`), chosen per call (`per_call`) or neither, with no profile
   that has `roots` (`no_match`); the journal (`writes`) says which a call
-  took.
+  took. When the profile file cannot be used, or lacks the launcher's
+  profile, `status` says why in `access.detail`.
 
 `TROVE_CALLER` names who asks; the journal records it as it is. Without it the
 journal records the profile's name, `@`, and the session's directory, so

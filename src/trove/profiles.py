@@ -262,15 +262,20 @@ class Loaded:
     sha: str | None
     error: str | None
 
-    def profile(self, name: str) -> Profile:
-        """The named profile; ConfigInvalid when the file is broken or lacks it."""
+    def usable(self) -> Mapping[str, Profile]:
+        """The profiles; ConfigInvalid when the file is broken."""
         if self.profiles is None:
             raise ConfigInvalid(self.path, self.error or "unreadable")
-        found = self.profiles.get(name)
+        return self.profiles
+
+    def profile(self, name: str) -> Profile:
+        """The named profile; ConfigInvalid when the file is broken or lacks it."""
+        profiles = self.usable()
+        found = profiles.get(name)
         if found is None:
             raise ConfigInvalid(
                 self.path,
-                f"no profile {name!r}; known: {', '.join(sorted(self.profiles)) or 'none'}",
+                f"no profile {name!r}; known: {', '.join(sorted(profiles)) or 'none'}",
             )
         return found
 
