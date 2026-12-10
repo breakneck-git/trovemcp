@@ -64,6 +64,7 @@ the read of the body after.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from collections.abc import Callable
@@ -94,6 +95,8 @@ from trove.version import canonical_json
 from trove.write_values import Refused
 
 _POSITIONS = ("start", "end")
+
+log = logging.getLogger("trove.sync.write")
 
 
 def append_body(
@@ -127,7 +130,7 @@ def update_block(
     expected = _expected(request)
     journal.open("pending")
     writer = _Writer(client, 1)
-    return _guarded(journal, writer, partial(
+    return _guarded(conn, journal, page_id, writer, partial(
         _update_open, conn, client, journal, page_id, block_id, markdown, expected, writer,
         dry_run=bool(request.get("dry_run")), arrived=arrived))
 
@@ -178,7 +181,7 @@ def delete_blocks(
     writer = _Writer(client, 0)
     writer.mode = "delete"
     writer.until = arrived + write_access.CALL_SECONDS_MAX
-    return _guarded(journal, writer, partial(
+    return _guarded(conn, journal, page_id, writer, partial(
         _delete_open, conn, client, journal, page_id, block_ids, expected, writer,
         dry_run=bool(request.get("dry_run")), arrived=arrived))
 
@@ -283,7 +286,7 @@ def undelete(
     writer = _Writer(client, 0)
     writer.mode = "restore"
     writer.until = arrived + write_access.CALL_SECONDS_MAX
-    return _guarded(journal, writer, partial(
+    return _guarded(conn, journal, page_id, writer, partial(
         _undelete_open, conn, client, journal, page_id, trashed, expected, reads or {},
         writer, dry_run=dry_run, arrived=arrived))
 
@@ -397,7 +400,7 @@ def _write(
     writer = _Writer(client, of)
     if not replace:
         writer.made = []
-    return _guarded(journal, writer, partial(
+    return _guarded(conn, journal, page_id, writer, partial(
         _after_open, conn, client, journal, page_id, request, blocks, position, expected,
         writer, replace=replace, arrived=arrived))
 
@@ -413,7 +416,7 @@ def unappend(
     writer = _Writer(client, 0)
     writer.rest = []
     writer.until = arrived + write_access.CALL_SECONDS_MAX
-    return _guarded(journal, writer, partial(
+    return _guarded(conn, journal, page_id, writer, partial(
         _unappend_open, conn, client, journal, page_id, left, expected, writer,
         dry_run=dry_run, arrived=arrived))
 
@@ -455,18 +458,44 @@ def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: 
     return 0
 
 
-def _guarded(journal: Journal, writer: _Writer, call: Callable[[], dict]) -> dict:
-    """`call`, the row opened: closed by any way out."""
+def _guarded(conn: sqlite3.Connection, journal: Journal, page_id: str, writer: _Writer,
+             call: Callable[[], dict]) -> dict:
+    """`call`, the row opened: closed by any way out. A bug of ours once a
+    request was sent is answered as a failure of Notion there would be
+    (`_closed`): `partial_write` once part of the write landed, else
+    `outcome_unknown`, the request maybe landed. Notion is not asked
+    anything after a bug: the body after is `unknown`. A bug before any
+    request was sent, and a stop of the process, are raised."""
     try:
         return call()
     except (Failed, Refused):
         raise  # `writes._call` ends the row by its code
+    except Exception as exc:
+        if not (writer.sent and journal.pending()):
+            _failed_row(journal, writer, exc)
+            raise
+        log.exception("body write %s failed in the daemon after a request was sent",
+                      journal.id)
+        then = "read the body before writing it again"
+        said = f"; {writer.said(True)}: {then}" if writer.landed \
+            else f"; a request was sent, whether it landed is not known: {then}"
+        answer = _closed(journal, reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}",
+                         message=f"internal error: {type(exc).__name__}{said}",
+                         landed=writer.landed, unknown=not writer.landed,
+                         after_json=canonical_json(writer.progress()),
+                         version_after="unknown")
+        queue_refresh(conn, page_id)
+        return answer
     except BaseException as exc:
-        # Nothing leaves the row pending: what was written is said.
-        if journal.pending():
-            journal.end("failed", reason=(f"{LANDED_THEN_FAILED}: " if writer.sent else "")
-                        + type(exc).__name__, after_json=canonical_json(writer.progress()))
+        _failed_row(journal, writer, exc)
         raise
+
+
+def _failed_row(journal: Journal, writer: _Writer, exc: BaseException) -> None:
+    """Nothing leaves the row pending: what was written is said."""
+    if journal.pending():
+        journal.end("failed", reason=(f"{LANDED_THEN_FAILED}: " if writer.sent else "")
+                    + type(exc).__name__, after_json=canonical_json(writer.progress()))
 
 
 def _after_open(
@@ -612,10 +641,23 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
     done = {"after_json": canonical_json(progress),
             "version_after": version or _version_after(conn, client, page_id)}
     if isinstance(exc, Unknown):
+        return _closed(journal, reason="outcome_unknown", message=f"{exc}{said}",
+                       landed=landed, unknown=True, **done)
+    return _closed(journal, reason=exc.code, message=f"{exc.message}{said}",
+                   landed=landed, unknown=False, **done)
+
+
+def _closed(journal: Journal, *, reason: str, message: str, landed: bool, unknown: bool,
+            **done: str) -> dict:
+    """The row and the refusal of a write that ended once under way, `reason`
+    its own: `outcome_unknown` when whether it landed is not known (`unknown`),
+    else `partial_write` once part of it `landed`, else `reason` itself. The
+    one rule for a failure of Notion (`_ended`) and a bug of ours (`_guarded`)."""
+    if unknown:
         write_id = journal.end("unknown", reason="outcome_unknown", **done)
-        return refusal("outcome_unknown", f"{exc}{said}", write_id)
-    write_id = journal.end("failed", reason=exc.code, **done)
-    return refusal("partial_write" if landed else exc.code, f"{exc.message}{said}", write_id)
+        return refusal("outcome_unknown", message, write_id)
+    write_id = journal.end("failed", reason=reason, **done)
+    return refusal("partial_write" if landed else reason, message, write_id)
 
 
 def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,

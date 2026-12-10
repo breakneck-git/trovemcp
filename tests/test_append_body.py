@@ -1105,13 +1105,12 @@ def test_nothing_after_the_write_leaves_the_row_pending(
     monkeypatch.setattr(daemon.client, "append_block_children", broken)
 
     version = _read(daemon)["body_version"]
-    # The daemon answers nothing then, as after any write (writes.py, the same guard).
-    with pytest.raises(ValueError):
-        _append(daemon, "new", expected_body_version=version)
+    # Sent, not counted: whether it landed is not known to the daemon.
+    answer = _append(daemon, "new", expected_body_version=version)
 
+    assert answer["code"] == "outcome_unknown", answer
     row = _row(daemon)
-    assert row["state"] == "failed", row
-    assert row["reason"] == "after the write landed: RuntimeError"
+    assert (row["state"], row["reason"]) == ("unknown", "outcome_unknown"), row
     assert _counts(row) == {"written": 0, "of": 1}
 
 

@@ -59,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A write of a body in more than one request that failed inside `trove-sync`
+  itself (a bug, not a refusal of Notion) once a request was sent no longer
+  ends the call with an internal error, which a client could retry whole and
+  write the blocks twice: it is `partial_write` (`internal error: <type>`, with
+  what landed) once part of it landed, else `outcome_unknown`. The journal's
+  `version_after` is `unknown`; Notion is not asked anything after the failure.
 - `contains` on a field folds its operand once, not for every item: a long
   operand over many items no longer takes seconds.
 - A page restored while the gone check runs is no longer marked gone: the full

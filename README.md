@@ -402,10 +402,12 @@ restart, and the server tells the client its tools changed. A refusal starts
 with its code: `forbidden`, `version_conflict`, `invalid_value`,
 `unknown_option`, `sync_down`, `config_invalid`, `busy`, `partial_write`, ….
 `partial_write`: the write stopped part-way: what landed is in the answer and in
-`writes`; read the body before writing the rest. `outcome_unknown`
+`writes`; read the body before writing the rest. It names the reason, an
+`internal error: <type>` when the daemon itself failed. `outcome_unknown`
 says an answer was lost after the write was sent — Notion's to the daemon, or
 the daemon's to the server (it closed the connection, the answer did not come
-in time or is not one) — and the write may have landed: look at `writes`
+in time or is not one) — or the daemon failed after a request of a body write
+was sent, before it counted it; the write may have landed: look at `writes`
 before calling again, as a retry without `idempotency_key` may do it twice.
 `sync_down` is a call that was never sent: the daemon cannot be reached. Writes
 go one at a time and reads beside them: a write kept waiting a minute for the
