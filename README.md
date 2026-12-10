@@ -432,7 +432,8 @@ request is refused `idempotency_mismatch`.
 the kernel for the uid of the account on the other end of each connection,
 before it reads the request, and keeps it in the call's row of the journal
 (`peer_uid` in `writes`; no field of a request can set it). An account writes
-only with the profiles `[write.accounts]` gives it; with no such table, only
+only with the profiles `[write.accounts]` gives it — an empty table gives none,
+so nobody writes; with no such table, only
 the account that owns the profile file writes — it could give itself any
 profile by editing that file anyway — and the others only read. Anyone else
 is refused `forbidden`, with a row in the journal and nothing sent to Notion;
