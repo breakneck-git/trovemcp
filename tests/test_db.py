@@ -584,6 +584,62 @@ def test_closing_writer_mid_transaction_raises_and_still_leaves_a_readable_file(
     assert reader.execute("SELECT collection FROM data_sources WHERE id != 'pages'").fetchone()[0] == "widgets"
 
 
+def _duplicate(writer: sqlite3.Connection, method: str) -> None:
+    """Insert the row of `_writer_with_a_row` again, through one of the three
+    statement methods: each fails on the primary key."""
+    insert = "INSERT INTO data_sources(id, collection) VALUES (?, 'widgets')"
+    if method == "execute":
+        writer.execute(insert, (SOURCE,))
+    elif method == "executemany":
+        writer.executemany(insert, [(SOURCE,)])
+    else:
+        writer.executescript(insert.replace("?", f"'{SOURCE}'"))
+
+
+STATEMENT_METHODS = ["execute", "executemany", "executescript"]
+
+
+@pytest.mark.parametrize("method", STATEMENT_METHODS)
+def test_closing_writer_while_a_failed_statement_unwinds_leaves_a_readable_file(
+    db_path: Path, read_only_dir: Callable[[], None], method: str
+) -> None:
+    # The writer is closed from a `finally` the error passes through, inside a
+    # transaction, so the switch to rollback fails and only the repair after
+    # close() leaves the file right.
+    writer = _writer_with_a_row(db_path)
+    writer.execute("BEGIN IMMEDIATE")
+
+    with pytest.raises(sqlite3.Error) as raised:
+        try:
+            _duplicate(writer, method)
+        finally:
+            db.close_writer(writer, db_path)
+
+    error = raised.value.__context__ or raised.value
+    assert isinstance(error, sqlite3.IntegrityError)
+    assert _db_files(db_path) == ["trove.db"]
+    assert _header_mode(db_path) == 1
+    read_only_dir()
+    reader = db.open_reader(db_path)
+    assert reader.execute("SELECT collection FROM data_sources WHERE id != 'pages'").fetchone()[0] == "widgets"
+
+
+@pytest.mark.parametrize("method", STATEMENT_METHODS)
+def test_a_cursor_that_fails_to_close_leaves_the_error_of_the_statement(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    writer = _writer_with_a_row(db_path)
+
+    def refuse(cursor: sqlite3.Cursor) -> None:
+        raise sqlite3.ProgrammingError("close refused")
+
+    monkeypatch.setattr(db._WriterCursor, "close", refuse)
+
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+        _duplicate(writer, method)
+    writer.close()
+
+
 def test_closing_writer_mid_transaction_that_wrote_still_leaves_a_readable_file(
     db_path: Path, read_only_dir: Callable[[], None], caplog: pytest.LogCaptureFixture
 ) -> None:

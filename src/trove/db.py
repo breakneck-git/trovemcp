@@ -18,7 +18,7 @@ import stat
 import threading
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
@@ -333,21 +333,34 @@ class WriterConnection(sqlite3.Connection):
         return super().cursor(factory)
 
     def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
-        with self.lock:  # the close below resets a statement threads share
-            cursor = self.cursor()
-            try:
-                return cursor.execute(sql, parameters)
-            except BaseException:
-                # The traceback holds the cursor, and on Python 3.11 close()
-                # does not close the file while its failed statement is alive.
-                cursor.close()
-                raise
+        with self._cursor_closed_on_error() as cursor:
+            return cursor.execute(sql, parameters)
 
     def executemany(self, sql: str, parameters: Iterable[Any], /) -> sqlite3.Cursor:
-        return self.cursor().executemany(sql, parameters)
+        with self._cursor_closed_on_error() as cursor:
+            return cursor.executemany(sql, parameters)
 
     def executescript(self, sql_script: str, /) -> sqlite3.Cursor:
-        return self.cursor().executescript(sql_script)
+        with self._cursor_closed_on_error() as cursor:
+            return cursor.executescript(sql_script)
+
+    @contextmanager
+    def _cursor_closed_on_error(self) -> Iterator[sqlite3.Cursor]:
+        """A new cursor under the lock, closed if its statement raises.
+
+        The traceback holds the cursor, and on Python 3.11 close() of the
+        connection does not close the file while a failed statement is alive.
+        The lock covers the close: it resets a statement the threads share.
+        """
+        with self.lock:
+            cursor = self.cursor()
+            try:
+                yield cursor
+            except BaseException:
+                # What leaves here is the statement's error, not the close's.
+                with suppress(sqlite3.Error):
+                    cursor.close()
+                raise
 
 
 @contextmanager
