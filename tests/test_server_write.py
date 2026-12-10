@@ -729,6 +729,41 @@ def test_a_revert_of_a_create_journaled_without_its_body_version_is_a_version_co
     assert not _in_trash(fake, made)
 
 
+def test_a_revert_of_a_create_from_a_template_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion fills a template's body after it answers, so no version of it was
+    kept: the revert is refused even of a page nothing has touched, and
+    trash_page with the version `query` gives is the way out."""
+    async def make(s: Session) -> str:
+        return _payload(await s.call(
+            "create_page", parent={"collection": "example_db"},
+            properties={"Name": "Made"}, template="default",
+        ))["id"]
+
+    made = _session(_config(daemon), make, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+    (create,) = daemon.writes()
+
+    answers = _revert_of(daemon, "create_page", calls=({"dry_run": True}, {}))
+
+    for text in answers:
+        assert isinstance(text, str) and text.startswith("version_conflict: "), text
+        assert f"cannot tell whether the body changed since write {create['id']}" in text
+        _way_out(text, made)
+    assert not _in_trash(fake, made)
+
+    async def trash(s: Session) -> dict:
+        (item,) = _payload(await s.call(
+            "query", collection="example_db", where={"id": made}))["items"]
+        return _payload(await s.call(
+            "trash_page", page_id=made, expected_version=item["version"]))
+
+    trashed = _session(_config(daemon), trash, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+
+    assert trashed["ok"] is True, trashed
+    assert _in_trash(fake, made)
+
+
 def test_a_revert_of_a_restore_whose_page_was_edited_after_is_a_version_conflict(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
