@@ -161,8 +161,9 @@ def with_page_ids(where: Any) -> Any:
     """The condition with every id it compares `id` with spelled as the database
     holds it (`canonical_id`: the forms `read_body` takes), `any_of` alternatives
     included; Refused `invalid_value` for a value that is no id, which would
-    match nothing or, negated, everything. A copy. A form `run_query` refuses is
-    left as it is: refusing it is its job."""
+    match nothing or, negated, everything: a list where one id is compared is such
+    a value. A copy. An unknown operator, and an `in` or `not_in` without a list,
+    are left as they are for `run_query` to refuse."""
     return _on_field(where, "id", _id_test)
 
 
@@ -216,20 +217,24 @@ def _on_field(where: Any, field: str, change: Callable[[Any], Any]) -> Any:
 
 def _id_test(test: Any) -> Any:
     if not isinstance(test, dict):
-        return _page_id(test)
+        return _page_id(test, several="in")
     out = dict(test)
     for operator, operand in test.items():
         if operator in ("eq", "not"):
-            out[operator] = _page_id(operand)
+            out[operator] = _page_id(operand, several="in" if operator == "eq" else "not_in")
         elif operator in ("in", "not_in") and isinstance(operand, (list, tuple, set)):
             out[operator] = type(operand)(_page_id(each) for each in operand)
     return out
 
 
-def _page_id(value: Any) -> str:
+def _page_id(value: Any, several: str | None = None) -> str:
+    """`value` as the database spells the id; `several` is the operator that
+    takes a list, named when a list was given for the one id."""
     found = canonical_id(value) if isinstance(value, str) else None
     if found is None:
-        raise Refused("invalid_value", f"{value!r} is not a page id")
+        hint = (f'; for several ids use {{"{several}": [...]}}'
+                if several and isinstance(value, list) else "")
+        raise Refused("invalid_value", f"{value!r} is not a page id{hint}")
     return found
 
 

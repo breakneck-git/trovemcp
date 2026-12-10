@@ -471,6 +471,22 @@ def test_a_value_that_is_no_page_id_is_refused(lettered: Tools, value: Any) -> N
                 lettered.aggregate("loans", "Name", where=where)
 
 
+@pytest.mark.parametrize(
+    ("test", "hint"), [([LETTERED], "in"), ({"eq": [LETTERED]}, "in"),
+                       ({"not": [LETTERED]}, "not_in")],
+)
+def test_a_list_as_the_one_id_is_refused_naming_the_operator_for_several(
+    lettered: Tools, test: Any, hint: str
+) -> None:
+    with pytest.raises(Refused) as refused:
+        lettered.query("loans", where={"id": test})
+
+    assert str(refused.value) == (
+        f"invalid_value: ['{LETTERED}'] is not a page id; for several ids use "
+        f'{{"{hint}": [...]}}'
+    )
+
+
 def test_a_briefing_section_reads_an_id_as_query_does(sync_db: SyncDb) -> None:
     sync_db.put("loans", 90, as_id=LETTERED, Name="Lathe")
     sections = ({"title": "one", "collection": "loans", "where": {"id": BARE}},
