@@ -465,6 +465,10 @@ def test_without_write_a_copy_too_large_and_behind_is_refused_as_too_large(
     # 32 characters that are not 32 hex digits: no id, not that of another page.
     ("+" + LOAN.replace("-", "")[1:], "not a page id"),
     ("_".join((LOAN.replace("-", "")[:15], LOAN.replace("-", "")[16:])), "not a page id"),
+    ("0x" + LOAN.replace("-", "")[2:], "not a page id"),
+    (" " + LOAN.replace("-", "")[2:] + " ", "not a page id"),
+    ("\t" + LOAN.replace("-", "")[2:] + "\t", "not a page id"),
+    ("\n" + LOAN.replace("-", "")[2:] + "\n", "not a page id"),
 ])
 def test_without_write_a_page_whose_body_is_not_kept_is_refused(
     setup: Setup, page: str, why: str
