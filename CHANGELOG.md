@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write the blocks twice: it is `partial_write` (`internal error: <type>`, with
   what landed) once part of it landed, else `outcome_unknown`. The journal's
   `version_after` is `unknown`; Notion is not asked anything after the failure.
+  Its text names the next step a refusal of Notion there would: the revert
+  that takes up what a `delete_blocks` or a revert left, else to read the body.
 - `contains` on a field folds its operand once, not for every item: a long
   operand over many items no longer takes seconds.
 - A page restored while the gone check runs is no longer marked gone: the full

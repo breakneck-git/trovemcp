@@ -7,6 +7,8 @@ invented.
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 import threading
 from typing import Any
 
@@ -15,6 +17,7 @@ from fake_notion import FakeNotion
 from test_append_body import _append, _read, _row
 from test_body import block
 from test_read_body import _put
+from test_replace_body import _kept, _queued
 from test_write_daemon import P1, Daemon
 
 from trove.sync import body_write
@@ -216,3 +219,94 @@ def test_an_interrupt_after_part_of_an_append_landed_closes_the_row_and_goes_on(
     row = _row(daemon)
     assert (row["state"], row["reason"]) == \
         ("failed", "after the write landed: KeyboardInterrupt"), row
+
+
+def _broken(d: Daemon, name: str, *, on: int) -> None:
+    """Request `on` (from 1) of the client's `name` raises, as a bug of ours
+    would, before it is sent; the ones before it go to Notion."""
+    real = getattr(d.client, name)
+    calls: list[int] = []
+
+    def broken(*args: Any, **kwargs: Any) -> dict:
+        calls.append(1)
+        if len(calls) < on:
+            return real(*args, **kwargs)
+        raise RuntimeError("a bug of ours")
+
+    setattr(d.client, name, broken)
+
+
+def _three(daemon: Daemon, fake: FakeNotion) -> list[str]:
+    blocks = [block("paragraph", f"p{n}") for n in range(3)]
+    _put(fake, P1, blocks)
+    return [b["id"] for b in blocks]
+
+
+@pytest.mark.parametrize("write", ["unappend", "delete_blocks", "undelete"])
+def test_a_bug_in_the_middle_of_a_write_that_a_revert_takes_up_says_which_revert(
+    daemon: Daemon, fake: FakeNotion, write: str
+) -> None:
+    """The same next step as a failure of Notion there would say (`_ended`)."""
+    ids = _three(daemon, fake)
+    if write == "unappend":
+        done = _append(daemon, "a\n\nb\n\nc")
+        _broken(daemon, "delete_block", on=2)
+        answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+        then = f"revert write {done['write_id']} again to trash them"
+    elif write == "delete_blocks":
+        _broken(daemon, "delete_block", on=2)
+        answer = daemon.call(op="delete_blocks", profile="editor", page_id=P1, block_ids=ids,
+                             expected_body_version=_read(daemon)["body_version"])
+        then = f"revert write {answer['write_id']} to take them out of the trash"
+    else:
+        done = daemon.call(op="delete_blocks", profile="editor", page_id=P1, block_ids=ids,
+                           expected_body_version=_read(daemon)["body_version"])
+        assert done["ok"] is True, done
+        _broken(daemon, "update_block", on=2)
+        answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+        then = f"revert write {done['write_id']} again to take them out of the trash"
+
+    assert answer["code"] == "partial_write", answer
+    assert answer["error"].startswith("partial_write: internal error: RuntimeError; at least 1 of"), answer
+    assert answer["error"].endswith(f": {then}"), answer
+
+
+def test_a_bug_after_part_of_an_append_landed_queues_the_kept_copy_and_logs_it(
+    daemon: Daemon, fake: FakeNotion, caplog: pytest.LogCaptureFixture
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    _kept(daemon)
+    _broken_append(daemon, on=2, landed=False)
+
+    with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
+        answer = _append(daemon, MARKDOWN)
+
+    assert answer["code"] == "partial_write", answer
+    assert _queued(daemon)[P1]["reason"] == "refresh"
+    (record,) = [r for r in caplog.records if r.name == "trove.sync.write"]
+    assert record.getMessage() == \
+        f"body write {answer['write_id']} failed in the daemon after a request was sent"
+    assert record.exc_info is not None and record.exc_info[0] is RuntimeError
+
+
+def test_a_queue_that_fails_after_a_bug_leaves_the_row_closed_with_what_landed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is closed before the body is queued: a queue that fails then
+    raises, and the row still says part of the write landed, not `pending`."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    before = _read(daemon)["body_version"]
+    _broken_append(daemon, on=2, landed=False)
+
+    def locked(*_args: object, **_kwargs: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(body_write, "queue_refresh", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        daemon.service.handle({"op": "append_body", "profile": "editor", "caller": "t",
+                               "page_id": P1, "markdown": MARKDOWN,
+                               "expected_body_version": before})
+
+    row = _row(daemon)
+    assert (row["state"], row["reason"], row["version_after"]) == \
+        ("failed", "after the write landed: RuntimeError", "unknown"), row

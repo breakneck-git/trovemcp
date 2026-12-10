@@ -236,7 +236,7 @@ def _delete_open(
     except (Failed, Unknown) as exc:
         said = f"; {writer.said(isinstance(exc, Unknown))}"
         return _ended(conn, client, journal, page_id, exc, writer.progress(),
-                      f"{said}: revert write {journal.id} to take them out of the trash"
+                      f"{said}: {writer.then(journal)}"
                       if writer.sent or isinstance(exc, Unknown) else "",
                       landed=writer.landed, version=_reckoned(kept, writer, exc))
     version = _finished(conn, client, journal, page_id, writer.progress(),
@@ -316,8 +316,7 @@ def _undelete_open(
             writer.trashed += 1
     except (Failed, Unknown) as exc:
         return _ended(conn, client, journal, page_id, exc, writer.progress(),
-                      f"; {writer.said(isinstance(exc, Unknown))}: revert write "
-                      f"{journal.reverts} again to take them out of the trash",
+                      f"; {writer.said(isinstance(exc, Unknown))}: {writer.then(journal)}",
                       landed=writer.landed)
     version = _finished(conn, client, journal, page_id, writer.progress())
     return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
@@ -476,7 +475,7 @@ def _guarded(conn: sqlite3.Connection, journal: Journal, page_id: str, writer: _
             raise
         log.exception("body write %s failed in the daemon after a request was sent",
                       journal.id)
-        then = "read the body before writing it again"
+        then = writer.then(journal)
         said = f"; {writer.said(True)}: {then}" if writer.landed \
             else f"; a request was sent, whether it landed is not known: {then}"
         answer = _closed(journal, reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}",
@@ -615,9 +614,7 @@ def _carried_out(
         writer.append(page_id, blocks, anchor)
         writer.trash_old()
     except (Failed, Unknown) as exc:
-        then = f"revert write {journal.reverts} again to trash them" \
-            if writer.rest is not None else "read the body before writing it again"
-        said = f"; {writer.said(isinstance(exc, Unknown))}: {then}"
+        said = f"; {writer.said(isinstance(exc, Unknown))}: {writer.then(journal)}"
         return _ended(conn, client, journal, page_id, exc, writer.progress(),
                       said if writer.sent or isinstance(exc, Unknown) else "",
                       landed=writer.landed, version=_reckoned(kept, writer, exc))
@@ -826,6 +823,17 @@ class _Writer:
         if self.old and self.written == self.of:
             out += f", {least}{self.trashed} of {len(self.old)} old ones trashed"
         return out
+
+    def then(self, journal: Journal) -> str:
+        """What to do next once part of the call may have landed: the revert
+        that takes up what it left, else read the body before writing again."""
+        if self.mode == "delete":
+            return f"revert write {journal.id} to take them out of the trash"
+        if self.mode == "restore":
+            return f"revert write {journal.reverts} again to take them out of the trash"
+        if self.rest is not None:
+            return f"revert write {journal.reverts} again to trash them"
+        return "read the body before writing it again"
 
     def in_time(self, cost: float) -> bool:
         """Whether a request of price `cost` sent now ends by `until`."""
