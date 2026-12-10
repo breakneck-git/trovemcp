@@ -31,6 +31,8 @@ from fake_notion import FakeNotion, database_of
 from mcp import ClientSession, MCPError, StdioServerParameters, types
 from mcp.client import Client
 from mcp.client.stdio import stdio_client
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.tools import ToolManager
 from pydantic import FileUrl
 from test_body import block
 from test_write_daemon import (
@@ -2163,4 +2165,45 @@ def test_without_a_profile_a_database_that_breaks_inside_a_call_is_said_the_same
 
     assert "cannot be read" in inside, inside
     assert inside == after
+    assert fake.patches() == [] and daemon.writes() == []
+
+
+def test_a_database_that_breaks_inside_a_call_is_refused_should_the_sdk_answer_its_stand_in(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The database's error is said through a tool manager of its own, which the
+    SDK refuses with; should it answer instead, the call stops all the same,
+    before its arguments are looked at."""
+    _rooted(daemon, editor="proj")
+    catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
+    access = Access.from_env(load_settings(_config(daemon), "example-host"), {},
+                             lambda: catalog.names)
+    server = build_server(Tools(catalog, Scenarios(), access))
+    offer, broken = access.tools, False
+
+    def then_broken() -> frozenset[str]:
+        nonlocal broken
+        offered = offer()
+        if not broken:
+            _rename_table(daemon, "data_sources", "moved_away")
+            broken = True
+        return offered
+
+    class Answering(ToolManager):
+        async def call_tool(self, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return await super().call_tool(*args, **kwargs)
+            except ToolError:
+                return None
+
+    monkeypatch.setattr(access, "tools", then_broken)
+    monkeypatch.setattr("trove.server.ToolManager", Answering)
+
+    async def run() -> str:
+        async with Client(server) as client:
+            return _refusal(await client.call_tool("update_page", {"no_such_argument": 1}))
+
+    refused = asyncio.run(run())
+
+    assert "cannot be read" in refused, refused
     assert fake.patches() == [] and daemon.writes() == []

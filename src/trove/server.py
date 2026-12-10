@@ -848,6 +848,8 @@ class _Server(MCPServer):
             stand_in = ToolManager()
             stand_in.add_tool(failed, name=name)
             await stand_in.call_tool(name, {}, Context(mcp_server=self))
+            # Closed should the SDK ever answer instead of refusing.
+            raise Refused("forbidden", why) from None
 
     async def _refuse_hidden(self, name: str) -> NoReturn:
         """A call of a write tool not offered, refused before anything of its
