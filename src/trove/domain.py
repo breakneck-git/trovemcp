@@ -45,13 +45,16 @@ class Reached(list):
     """The values a path reached from one item. `lost` says that a link on the way led to
     a page the database does not hold: a reference that leads nowhere, which is not "no
     value" (the same distinction `unresolved` makes for a lone relation). `texts` are
-    the values `contains` reads by a part: titles, and a field holding one text."""
+    the values `contains` reads by a part: titles, and a field holding one text.
+    `stored` is what a list operand is compared with, the values themselves unless
+    other spellings of ids stand beside them."""
 
     def __init__(
         self, values: list[Any] | None = None, lost: bool = False,
-        texts: list[str] | None = None,
+        texts: list[str] | None = None, stored: list[Any] | None = None,
     ) -> None:
         super().__init__(values or [])
+        self.stored = list(self) if stored is None else stored
         self.lost = lost
         self.texts = texts or []
 

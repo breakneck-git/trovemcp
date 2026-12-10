@@ -484,6 +484,106 @@ def test_a_briefing_section_reads_an_id_as_query_does(sync_db: SyncDb) -> None:
     assert refused["broken"] == "invalid_value: 'Lathe' is not a page id"
 
 
+# --- a page id as the value of a relation or at the end of a path --------------------
+
+MEMBER = "00000000-0000-4000-8000-00000000beef"
+HEX_TITLE = "0000000000004000800000000000FACE"
+
+
+@pytest.fixture
+def linked(sync_db: SyncDb) -> Iterator[Tools]:
+    """Loan 90 points at the member MEMBER, who points back at it."""
+    sync_db.put("members", 90, as_id=MEMBER, Name="Ines", Loans=[page_id(90)])
+    sync_db.put("loans", 90, Name="Lathe", Member=[MEMBER])
+    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
+    yield Tools(cat, Scenarios())
+    cat.close()
+
+
+def _spellings(page: str) -> list[str]:
+    plain = page.replace("-", "")
+    return [plain, page.upper(), plain.upper(), f"{{{page}}}", f"urn:uuid:{page}"]
+
+
+def _answers(tools: Tools, field: str, value: str) -> list[Any]:
+    """What every way to compare `field` with one id answers."""
+    tests = [value, {"eq": value}, {"in": [value]}, {"contains": value}, {"not": value},
+             {"not_in": [value]}, [value], {"in": [[value]]}]
+    out: list[Any] = []
+    for test in tests:
+        try:
+            answer = tools.query("loans", where={field: test})
+        except BadCondition as exc:
+            out.append(str(exc).split(" ")[0])
+            continue
+        out.append((sorted(_ids(answer)), answer.get("undetermined")))
+    return out
+
+
+@pytest.mark.parametrize("spelled", _spellings(MEMBER))
+@pytest.mark.parametrize("field", ["Member", "Member.id"])
+def test_a_relation_or_a_path_reads_an_id_in_any_spelling(
+    linked: Tools, field: str, spelled: str
+) -> None:
+    dashed = _answers(linked, field, MEMBER)
+
+    assert dashed[0][0] == [page_id(90)]
+    assert _answers(linked, field, spelled) == dashed
+    where = {"any_of": [{field: spelled}]}
+    assert linked.aggregate("loans", "Name", where=where)["item_count"] == 1
+
+
+def test_a_relation_the_sync_does_not_follow_reads_an_id_the_same_way(
+    linked: Tools, sync_db: SyncDb
+) -> None:
+    settings = settings_for(sync_db.path)
+    srcs = tuple(replace(s, relations={}) if s.name == "loans" else s for s in settings.sources)
+    cat = Catalog(replace(settings, sources=srcs), now=lambda: NOW_DT)
+    tools = Tools(cat, Scenarios())
+
+    plain = MEMBER.replace("-", "")
+
+    assert _answers(tools, "Member", plain) == _answers(tools, "Member", MEMBER)
+    assert _ids(tools.query("loans", where={"Member": {"contains": plain}})) == [page_id(90)]
+    cat.close()
+
+
+def test_a_path_ending_in_a_relation_reads_the_id_of_a_missing_page_in_any_spelling(
+    linked: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("members", 90, as_id=MEMBER, Name="Ines", Loans=[LETTERED])
+    for spelled in (LETTERED, LETTERED.replace("-", "").upper()):
+        where = {"Member.Loans": {"contains": spelled}}
+        assert _ids(linked.query("loans", where=where)) == [page_id(90)]
+
+
+@pytest.mark.parametrize("operator", ["not", "not_in"])
+def test_a_negated_id_beside_a_missing_page_is_as_certain_in_any_spelling(
+    linked: Tools, sync_db: SyncDb, operator: str
+) -> None:
+    sync_db.put("loans", 91, Name="Vice", Member=[ELSEWHERE])
+    wrap = (lambda v: v) if operator == "not" else (lambda v: [v])
+
+    for spelled in (MEMBER, MEMBER.upper()):
+        answer = linked.query("loans", where={"Member": {operator: wrap(spelled)}})
+        assert page_id(91) in _ids(answer)
+        assert "undetermined" not in answer
+
+
+def test_a_title_that_reads_as_an_id_is_still_found_by_title(
+    linked: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("members", 92, Name=HEX_TITLE)
+    sync_db.put("loans", 94, Name="Plane", Member=[page_id(92)])
+    sync_db.put("members", 93, Name=f"Import {HEX_TITLE}")
+    sync_db.put("loans", 95, Name="Rasp", Member=[page_id(93)])
+
+    assert _ids(linked.query("loans", where={"Member": HEX_TITLE})) == [page_id(94)]
+    assert _ids(linked.query("loans", where={"Member.Name": HEX_TITLE})) == [page_id(94)]
+    found = linked.query("loans", where={"Member": {"contains": HEX_TITLE}})
+    assert sorted(_ids(found)) == [page_id(94), page_id(95)]
+
+
 # --- aggregate by a bucket of a date field ----------------------------------------
 
 

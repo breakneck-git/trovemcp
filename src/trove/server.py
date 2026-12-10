@@ -989,6 +989,8 @@ def build_server(tools: Tools) -> MCPServer:
             "A relation field is compared with the title of the page it points at "
             "as well as with its id: {\"Author\": \"Ada Corran\"}, {\"Author\": "
             "{\"in\": [\"Ada Corran\", \"Hal Brierley\"]}}, with every operator here. "
+            "There and at the end of a path the id may be spelled in any way 'id' takes; "
+            "a text that is no id is compared as it is. "
             "A path through relations, field names joined by dots, reads a value of "
             "another collection: on reviews {\"Manuscript.Author\": \"Ada Corran\"} "
             "is the author of the reviewed manuscript, {\"Manuscript.Author.Imprint\": "

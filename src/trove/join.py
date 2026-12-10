@@ -28,7 +28,13 @@ from trove.config import Collection
 from trove.domain import Calendar, Reached, Reading, date_of, outside_entry
 from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
-from trove.query import condition_fields, run_query, undetermined_fields, with_page_ids
+from trove.query import (
+    condition_fields,
+    run_query,
+    undetermined_fields,
+    with_linked_ids,
+    with_page_ids,
+)
 
 if TYPE_CHECKING:
     from trove.catalog import Answer
@@ -177,9 +183,21 @@ def narrow(
                 "a path is grouped with group_by and a bucket, and cannot be selected "
                 "in where",
             )
-    if not paths and not names:
+    # Other spellings of an id the condition names, by field; `id` itself is
+    # spelled as stored already.
+    spelled: dict[str, dict[str, list[str]]] = {}
+    for each in fields:
+        path = paths.get(each)
+        holder, last = (path.collection, path.last) if path else (name, each)
+        if each != "id" and answer.holds_page_ids(holder, last):
+            where, spelled[each] = with_linked_ids(where, each)
+    if not paths and not names and not any(spelled.values()):
         return Narrowed(run_query(items, where=where, collection=spec, calendar=calendar).items)
 
+    # Relations not followed have no titles to read; they are copied only to
+    # stand a spelling beside the id.
+    unfollowed = [each for each, others in spelled.items()
+                  if others and each not in names and each not in paths]
     index = _Index(answer)
     copies = []
     for item in items:
@@ -188,9 +206,15 @@ def narrow(
             target = spec.relations[each]
             ids = _ids(item.get(each))
             lost = any(page_id not in index.pages(target) for page_id in ids)
-            copy[each] = Reading(ids, index.titles_of(target, ids), item.get(each), lost)
+            beside = _beside(ids, spelled.get(each))
+            copy[each] = Reading(
+                [*ids, *beside], index.titles_of(target, ids), item.get(each), lost
+            )
+        for each in unfollowed:
+            ids = _ids(item.get(each))
+            copy[each] = Reading([*ids, *_beside(ids, spelled[each])], [], item.get(each))
         for text, path in paths.items():
-            copy[text] = _as_condition_reads(*index.reach(path, item))
+            copy[text] = _as_condition_reads(*index.reach(path, item), spelled.get(text))
         copies.append(copy)
     view = replace(spec, joined=(*spec.joined, *paths))
     matched = run_query(copies, where=where, collection=view, calendar=calendar).items
@@ -362,10 +386,22 @@ class _Index:
             self.read.append(name)
 
 
-def _as_condition_reads(values: list[Any], lost: list[str], texts: list[str]) -> Reached:
+def _as_condition_reads(
+    values: list[Any], lost: list[str], texts: list[str], spelled: dict[str, list[str]] | None
+) -> Reached:
     """A path's value in `where`: a lost link stays as the id it held, so the item is not
     empty and is nothing it names — as a lone relation whose page is missing reads."""
-    return Reached([*values, *lost], lost=bool(lost), texts=texts)
+    reached = [*values, *lost]
+    return Reached(
+        [*reached, *_beside(reached, spelled)], lost=bool(lost), texts=texts, stored=reached
+    )
+
+
+def _beside(ids: list[Any], spelled: dict[str, list[str]] | None) -> list[str]:
+    """The spellings a condition names any of `ids` by, to be read beside them."""
+    if not spelled:
+        return []
+    return [other for each in ids if isinstance(each, str) for other in spelled.get(each, ())]
 
 
 def _as_group(values: list[Any], lost: list[str], texts: list[str]) -> Reached:

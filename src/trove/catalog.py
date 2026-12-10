@@ -518,6 +518,12 @@ class Answer:
         """Whether the schema of the collection (or the page itself) has the field."""
         return field_name in PAGE_KEYS or self._current(name).schema.id_of(field_name) is not None
 
+    def holds_page_ids(self, name: str, field_name: str) -> bool:
+        """Whether the field is ids of pages: a relation, followed or not, or `id`."""
+        schema = self._current(name).schema
+        pid = schema.id_of(field_name)
+        return field_name == "id" or (pid is not None and schema.type_of(pid) == "relation")
+
     def field_problem(self, name: str, field_name: str) -> str | None:
         """Why the collection cannot answer for this field, or None when it can: a
         type the flattener has no rule for, or no such field (renamed, with the new

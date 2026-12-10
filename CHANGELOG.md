@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a value of `eq`, `in`, `not` or `not_in` on `id` that is no page
   id (`null` among them) is refused with `invalid_value`; before, it was answered
   as if no page had it.
+- A page id compared with a relation, or at the end of a path (`Author.id`), is
+  found in the same spellings. A text that is no id is compared with titles as
+  before, and so is one that reads as an id.
 
 ### Added
 

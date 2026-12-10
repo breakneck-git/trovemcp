@@ -30,7 +30,7 @@ from trove.write_values import Refused
 
 __all__ = [
     "ANY_OF", "BadCondition", "QueryResult", "body_texts", "condition_fields", "run_query",
-    "undetermined_fields", "with_bodies", "with_page_ids",
+    "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
@@ -163,15 +163,54 @@ def with_page_ids(where: Any) -> Any:
     included; Refused `invalid_value` for a value that is no id, which would
     match nothing or, negated, everything. A copy. A form `run_query` refuses is
     left as it is: refusing it is its job."""
+    return _on_field(where, "id", _id_test)
+
+
+def with_linked_ids(where: Any, field: str) -> tuple[Any, dict[str, list[str]]]:
+    """For a field that holds ids of pages, a relation or a path ending in one:
+    the condition, and `{id as the database holds it: the other spellings of it
+    the condition compares the field with}`. Such a spelling stays in the
+    condition, as the text may be the title of a page as well: the caller puts it
+    beside the id it names. A list compared whole holds ids only, so there it is
+    spelled as the database holds it."""
+    others: dict[str, dict[str, None]] = {}
+
+    def noted(value: Any) -> Any:
+        if isinstance(value, list):
+            return [canonical_id(each) or each if isinstance(each, str) else each
+                    for each in value]
+        found = canonical_id(value) if isinstance(value, str) else None
+        if found is not None and found != value:
+            others.setdefault(found, {})[value] = None
+        return value
+
+    def test_of(test: Any) -> Any:
+        if not isinstance(test, dict):
+            return noted(test)
+        out = dict(test)
+        for operator, operand in test.items():
+            if operator in ("eq", "not", "contains"):
+                out[operator] = noted(operand)
+            elif operator in ("in", "not_in") and isinstance(operand, list):
+                out[operator] = [noted(each) for each in operand]
+        return out
+
+    where = _on_field(where, field, test_of)
+    return where, {found: list(spelled) for found, spelled in others.items()}
+
+
+def _on_field(where: Any, field: str, change: Callable[[Any], Any]) -> Any:
+    """A copy of the condition with `change` made to every test of `field`,
+    `any_of` alternatives included."""
     if isinstance(where, list):
-        return [with_page_ids(alternative) for alternative in where]
+        return [_on_field(alternative, field, change) for alternative in where]
     if not isinstance(where, dict):
         return where
     out = dict(where)
     if ANY_OF in out:
-        out[ANY_OF] = with_page_ids(out[ANY_OF])
-    if "id" in out:
-        out["id"] = _id_test(out["id"])
+        out[ANY_OF] = _on_field(out[ANY_OF], field, change)
+    if field in out:
+        out[field] = change(out[field])
     return out
 
 
@@ -417,7 +456,7 @@ def _could_be(value: Any, operand: Any) -> bool:
         return False
     if isinstance(value, Reading):
         # The ids of a lone relation are all known; the title of a missing page is not.
-        return isinstance(operand, str) and canonical_id(operand) != operand
+        return isinstance(operand, str) and canonical_id(operand) is None
     # A path leaves empty values out, so `not` of one answers the same whatever is there.
     return operand not in (None, "")
 
@@ -437,7 +476,7 @@ def _same(value: Any, operand: Any, named: bool) -> bool:
 
 def _stored(value: Any) -> Any:
     """The value as the database holds it, for a comparison with a whole list."""
-    return value.stored if isinstance(value, Reading) else value
+    return value.stored if isinstance(value, (Reading, Reached)) else value
 
 
 _DATE_OPERATORS = ("before", "after", "on_or_before", "on_or_after")
