@@ -12,6 +12,7 @@ database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1320,7 +1321,7 @@ def _broken_create(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *, lands: bo
     with pytest.raises(RuntimeError):
         daemon.service.handle({"op": "create_page", "profile": "editor", "caller": "t",
                                "parent": MAIN_PARENT, "properties": {"Name": "Draft one"},
-                               "idempotency_key": "k-bug"}, None)
+                               "idempotency_key": "k-bug"}, os.getuid())
     monkeypatch.setattr(daemon.client, "create_page", real)
 
 

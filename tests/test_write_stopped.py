@@ -19,6 +19,7 @@ from test_write_daemon import P1, Daemon
 
 from trove import sources
 from trove.profiles import ProfileStore
+from trove.sync import accounts
 from trove.sync.write_socket import WriteServer
 from trove.sync.writes import WriteService
 
@@ -85,7 +86,8 @@ def test_a_second_daemon_on_a_live_socket_leaves_the_rows_of_the_live_one_pendin
     store = ProfileStore(d.profiles_path, lambda: sources.names(d.conn, d.settings))
 
     with pytest.raises(FileExistsError):
-        WriteServer(d.socket_path, WriteService(d.conn, d.client, d.settings, store))
+        WriteServer(d.socket_path, WriteService(d.conn, d.client, d.settings, store,
+                                                accounts=accounts.Accounts(None)))
 
     assert _row(d, write_id)["state"] == "pending"
 

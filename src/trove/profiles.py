@@ -255,12 +255,14 @@ def _roots(value: Any, label: str, where: str) -> tuple[str, ...]:
 @dataclass(frozen=True)
 class Loaded:
     """The file at `path` as last read: its profiles, or why it cannot be used;
-    and the sha256 of the bytes read (None when nothing could be read)."""
+    and the sha256 of the bytes read (None when nothing could be read); `owner`,
+    the uid that owns the file (None when it could not be looked at)."""
 
     path: str
     profiles: Mapping[str, Profile] | None
     sha: str | None
     error: str | None
+    owner: int | None = None
 
     def usable(self) -> Mapping[str, Profile]:
         """The profiles; ConfigInvalid when the file is broken."""
@@ -289,11 +291,12 @@ class ProfileStore:
         self._path = Path(path)
         self._known = known
         self._lock = threading.Lock()
-        self._stamp: tuple[int, int, int, frozenset[str]] | None = None
+        self._stamp: tuple[int, int, int, int, frozenset[str]] | None = None
         self._loaded: Loaded | None = None
 
     def load(self) -> Loaded:
-        """The file as it is now: read again when its mtime, size or inode moved."""
+        """The file as it is now: read again when its mtime, size, inode or owner
+        moved (a chown leaves the mtime as it was)."""
         with self._lock:
             try:
                 st = os.stat(self._path)
@@ -302,28 +305,28 @@ class ProfileStore:
                 self._loaded = Loaded(str(self._path), None, None, exc.strerror or str(exc))
                 return self._loaded
             known = frozenset(self._known())
-            stamp = (st.st_mtime_ns, st.st_size, st.st_ino, known)
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_uid, known)
             if self._loaded is not None and stamp == self._stamp:
                 return self._loaded
             self._stamp = stamp
-            self._loaded = self._read(known)
+            self._loaded = self._read(known, st.st_uid)
             if self._loaded.error is not None:
                 # Read again only when the file or the collections moved: once each.
                 # A profile naming a collection renamed away or excluded lands here.
                 log.error("profiles %s cannot be used: %s", self._path, self._loaded.error)
             return self._loaded
 
-    def _read(self, known: frozenset[str]) -> Loaded:
+    def _read(self, known: frozenset[str], owner: int) -> Loaded:
         try:
             data = self._path.read_bytes()
         except OSError as exc:
-            return Loaded(str(self._path), None, None, exc.strerror or str(exc))
+            return Loaded(str(self._path), None, None, exc.strerror or str(exc), owner)
         sha = hashlib.sha256(data).hexdigest()
         try:
             text = data.decode("utf-8")
             profiles = parse(text, known, str(self._path))
         except UnicodeDecodeError:
-            return Loaded(str(self._path), None, sha, "not UTF-8")
+            return Loaded(str(self._path), None, sha, "not UTF-8", owner)
         except ConfigInvalid as exc:
-            return Loaded(str(self._path), None, sha, exc.reason)
-        return Loaded(str(self._path), profiles, sha, None)
+            return Loaded(str(self._path), None, sha, exc.reason, owner)
+        return Loaded(str(self._path), profiles, sha, None, owner)

@@ -127,6 +127,7 @@ from trove.sync import (
     writes_admin,
 )
 from trove.sync.pages import by_id, flagged_gone
+from trove.sync.accounts import Accounts
 from trove.sync.write_journal import LANDED_THEN_FAILED as _LANDED_THEN_FAILED
 from trove.sync.write_journal import (
     LIST_DELAY,
@@ -342,12 +343,16 @@ class WriteService:
         settings: Settings,
         profiles: ProfileStore,
         *,
+        accounts: Accounts,
         write_wait_s: float = WRITE_WAIT_S,
     ) -> None:
         self._conn = conn
         self._client = client
         self._settings = settings
         self._profiles = profiles
+        # Which account writes with which profile: decided on the uid of each
+        # connection, never on what an earlier call's row says.
+        self._accounts = accounts
         self._admin = writes_admin.AdminWrites(conn, client, settings)
         # The id of the token's bot, asked at the first look and kept: the
         # daemon starts while Notion cannot be reached too.
@@ -460,6 +465,11 @@ class WriteService:
                 profile = loaded.profile(profile_name if isinstance(profile_name, str) else "")
             except ConfigInvalid as exc:
                 raise Refused("config_invalid", str(exc)) from None
+            # Before anything else of the call: an earlier row taken up by its
+            # key, a revert, a dry run all go to the account that connected now.
+            refused = self._accounts.refusal(peer_uid, profile_name, loaded.owner)
+            if refused is not None:
+                raise Refused("forbidden", refused)
             only(op, request, KEYS[op])
             for flag in ("dry_run", "allow_flatten"):
                 if not isinstance(request.get(flag, False), bool):

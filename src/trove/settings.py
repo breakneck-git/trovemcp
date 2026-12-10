@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 from trove.db import PAGES
 from trove.errors import ConfigInvalid, UnknownCollection
+from trove.profiles import ALL
 
 # Notion gives `last_edited_time` to the minute: an edit is dated up to this
 # long before it was made.
@@ -144,11 +145,15 @@ class BodySettings:
 
 @dataclass(frozen=True)
 class WriteSettings:
-    """The daemon's write side: where its socket is and where
-    the profile file is."""
+    """The daemon's write side: where its socket is, where the profile file is,
+    and which account writes with which profiles (`[write.accounts]`: an account
+    name to profile names, `("*",)` all of them; None with no table, when only
+    the owner of the profile file writes). The names are the daemon's to turn
+    into uids (`trove.sync.accounts`); the MCP server only takes the table."""
 
     socket: Path
     profiles: Path
+    accounts: Mapping[str, tuple[str, ...]] | None = None
 
 
 # The types a key of the export may have: JSON's, a bool apart from a
@@ -290,7 +295,7 @@ _SOCKET_PATH_MAX = 103
 
 def _write(raw: Any, where: str, config: Path) -> WriteSettings:
     table = _table(raw, "[write]", where)
-    _reject_unknown(table, {"socket", "profiles"}, "[write]", where)
+    _reject_unknown(table, {"socket", "profiles", "accounts"}, "[write]", where)
     socket = _file_path(_text(table, "socket", "[write]", where), config)
     if len(str(socket).encode()) > _SOCKET_PATH_MAX:
         raise ConfigInvalid(
@@ -299,7 +304,26 @@ def _write(raw: Any, where: str, config: Path) -> WriteSettings:
     return WriteSettings(
         socket=socket,
         profiles=_file_path(_text(table, "profiles", "[write]", where), config),
+        accounts=_accounts(table["accounts"], where) if "accounts" in table else None,
     )
+
+
+def _accounts(raw: Any, where: str) -> Mapping[str, tuple[str, ...]]:
+    """`[write.accounts]`: account name = list of profile names, `["*"]` or `[]`."""
+    table = _table(raw, "[write.accounts]", where)
+    accounts: dict[str, tuple[str, ...]] = {}
+    for name in table:
+        if not name:
+            raise ConfigInvalid(where, "[write.accounts] names an empty account")
+        given = _strings(table, name, "[write.accounts]", where)
+        if "" in given:
+            raise ConfigInvalid(where, f"[write.accounts] {name} names an empty profile")
+        if ALL in given and len(given) > 1:
+            raise ConfigInvalid(
+                where, f'[write.accounts] {name}: "{ALL}" stands alone, as all profiles'
+            )
+        accounts[name] = given
+    return MappingProxyType(accounts)
 
 
 def token(host: Host) -> str:

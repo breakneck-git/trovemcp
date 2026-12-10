@@ -33,7 +33,7 @@ from trove import db, sources
 from trove.notion import NotionClient, Stopped
 from trove.profiles import ProfileStore
 from trove.settings import Host, Settings, Source, SyncSettings, WriteSettings
-from trove.sync import discover, passes, relations, write
+from trove.sync import accounts, discover, passes, relations, write
 from trove.sync.write_socket import CALL_THREAD, WriteServer
 from trove.sync.writes import WriteService
 
@@ -191,6 +191,9 @@ class Daemon:
         for source in self.settings.sources:
             passes.full_pass(self.conn, self.client, self.settings, source, NOW)
         store = ProfileStore(self.profiles_path, lambda: sources.names(self.conn, self.settings))
+        # No [write.accounts] unless a test gives one: the owner of the profile
+        # file, the account running the tests, writes.
+        service.setdefault("accounts", accounts.Accounts(None))
         self.service = WriteService(self.conn, self.client, self.settings, store, **service)
         self.server = WriteServer(self.socket_path, self.service)
         self.server.start()
@@ -1000,7 +1003,7 @@ def test_a_failure_after_the_patch_leaves_the_before_in_the_journal(
     with pytest.raises(Stopped):
         daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
                                "page_id": P1, "expected_version": version,
-                               "properties": {"Amount": 42}}, None)
+                               "properties": {"Amount": 42}}, os.getuid())
     assert fake.page(P1)["properties"]["Amount"]["number"] == 42
     (row,) = daemon.writes()
     assert row["state"] == "failed" and "Stopped" in row["reason"]
@@ -1159,7 +1162,7 @@ def test_the_row_turns_done_only_after_the_answer_is_built(
     with pytest.raises(RuntimeError):
         daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
                                "page_id": P1, "expected_version": daemon.version(P1),
-                               "properties": {"Amount": 42}}, None)
+                               "properties": {"Amount": 42}}, os.getuid())
     assert states == ["pending"]
     (row,) = daemon.writes()
     assert row["state"] == "failed" and row["reason"] == "after the write landed: RuntimeError"

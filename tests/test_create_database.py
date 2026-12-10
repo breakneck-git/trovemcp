@@ -8,6 +8,7 @@ answer is `outcome_unknown`. Its revert is `trash_database`, with that op's righ
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -247,7 +248,7 @@ def test_a_failure_after_the_database_is_made_ends_the_row_failed(
     with pytest.raises(RuntimeError):
         d.service.handle({"op": "create_database", "profile": "star_admin", "caller": "t",
                           "parent": {"page_id": ROOT}, "title": "Reading list",
-                          "properties": PROPERTIES}, None)
+                          "properties": PROPERTIES}, os.getuid())
 
     assert len(posted(d)) == 1
     (row,) = d.writes()

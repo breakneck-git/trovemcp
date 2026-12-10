@@ -74,8 +74,9 @@ def test_the_uid_comes_from_the_peer_the_server_was_given(
         return 4242 if len(told) == 1 else None
 
     _with_peer(daemon, peer)
-    assert _update(daemon)["ok"] is True
-    assert _update(daemon)["ok"] is True
+    # Neither owns the profile file: both are refused, each row with its uid.
+    assert _update(daemon)["code"] == "forbidden"
+    assert _update(daemon)["code"] == "forbidden"
 
     assert [r["peer_uid"] for r in daemon.writes()] == [4242, None]
     assert all(s.family == socket.AF_UNIX for s in told)

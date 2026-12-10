@@ -59,6 +59,7 @@ from trove.notion import API_URL, LOOPBACK, NotionClient
 from trove.profiles import ProfileStore
 from trove.settings import Settings, Source, load_settings, token
 from trove.sync import (
+    accounts,
     bodies,
     discover,
     export,
@@ -561,13 +562,17 @@ def main() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     try:
-        settings = load_settings(find_config())
+        config = find_config()
+        settings = load_settings(config)
         secret = token(settings.host)
         url = _notion_url()
         # A system that cannot tell who connected takes no writes: said before
         # anything starts, not after the sync has run a while.
         peer = (kernel_peer(settings.write.socket)
                 if settings.write is not None else None)
+        # So does a [write.accounts] naming an account this system does not know.
+        writers = (accounts.resolve(settings.write.accounts, str(config))
+                   if settings.write is not None else None)
     except TroveError as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -602,7 +607,8 @@ def main() -> None:
                 settings.write.profiles, lambda: sources.names(conn, settings)
             )
             server = WriteServer(
-                settings.write.socket, WriteService(conn, client, settings, profiles),
+                settings.write.socket,
+                WriteService(conn, client, settings, profiles, accounts=writers),
                 peer=peer,
             )
             server.start()

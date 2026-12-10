@@ -8,6 +8,7 @@ database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -650,7 +651,7 @@ def test_revert_of_a_write_that_landed_and_failed_after_says_it_landed(
         with pytest.raises(RuntimeError):
             daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
                                    "page_id": P1, "expected_version": daemon.version(P1),
-                                   "properties": {"Amount": 42}}, None)
+                                   "properties": {"Amount": 42}}, os.getuid())
     (r,) = daemon.writes()
     answer = daemon.call(op="revert", profile="editor", write_id=r["id"])
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
