@@ -249,6 +249,32 @@ def test_the_owner_is_told_the_profile_is_unknown(daemon: Daemon) -> None:
     assert answer["code"] == "config_invalid" and "known: " in answer["error"], answer
 
 
+def _told_the_file_is_broken(answer: dict, daemon: Daemon) -> None:
+    assert answer["code"] == "config_invalid", answer
+    assert "profiles.toml" in answer["error"], answer
+    row = _row(daemon)
+    assert (row["state"], row["reason"], row["peer_uid"]) == (
+        "refused", "config_invalid", os.getuid())
+
+
+def test_the_owner_is_told_the_profile_file_is_broken(daemon: Daemon) -> None:
+    daemon.profiles_path.write_text("[profiles.editor\n")
+
+    _told_the_file_is_broken(_update(daemon), daemon)
+
+
+def test_an_account_given_every_profile_is_told_the_profile_file_is_broken(
+    short_dir: Path, fake: FakeNotion
+) -> None:
+    d = Daemon(short_dir, fake, accounts=_accounts({ME: ("*",)}))
+    try:
+        d.profiles_path.write_text("[profiles.editor\n")
+
+        _told_the_file_is_broken(_update(d), d)
+    finally:
+        d.close()
+
+
 def test_with_no_table_and_no_profile_file_any_account_is_told_config_invalid(
     daemon: Daemon,
 ) -> None:
