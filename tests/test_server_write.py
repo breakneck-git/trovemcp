@@ -33,7 +33,17 @@ from mcp.client import Client
 from mcp.client.stdio import stdio_client
 from pydantic import FileUrl
 from test_body import block
-from test_write_daemon import MAIN, OTHER, P1, P2, PEOPLE, PROFILES, Daemon
+from test_write_daemon import (
+    MAIN,
+    OTHER,
+    P1,
+    P2,
+    PEOPLE,
+    PROFILES,
+    T11,
+    Daemon,
+    page_id,
+)
 
 from trove.catalog import Catalog
 from trove.notion import Stopped
@@ -578,12 +588,13 @@ def test_an_unknown_outcome_reaches_the_agent_with_its_write_id(
     assert row["state"] == "unknown"
 
 
-def _created(daemon: Daemon) -> str:
-    """A page made through the tool by a profile that may trash it; its id."""
+def _created(daemon: Daemon, **properties: Any) -> str:
+    """A page made through the tool by a profile that may trash it, with
+    `properties` beside its name and amount; its id."""
     async def body(s: Session) -> dict:
         return _payload(await s.call(
             "create_page", parent={"collection": "example_db"},
-            properties={"Name": "Made", "Amount": 1}, body="One.",
+            properties={"Name": "Made", "Amount": 1, **properties}, body="One.",
         ))
 
     return _session(_config(daemon), body, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)["id"]
@@ -769,6 +780,25 @@ def test_a_revert_of_a_create_says_a_field_it_did_not_set_changed(
 
     _way_out(_refused_naming(text, f"a field the row of write {create['id']} does not hold"),
              made)
+    assert not _in_trash(fake, made)
+
+
+def test_a_revert_of_a_create_says_a_field_it_set_is_cut_in_the_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A field the create set, now of more entries than a page gives: its value
+    cannot be compared with the row's, and the refusal says that of it rather
+    than that the row does not hold it."""
+    made = _created(daemon, Owner=[T11])
+    (create,) = [r for r in daemon.writes() if r["op"] == "create_page"]
+    fake.page(made)["properties"]["Owner"].update(
+        relation=[{"id": page_id(i)} for i in range(100, 125)], has_more=True)
+
+    (text,) = _revert_of(daemon, "create_page")
+
+    _way_out(_refused_naming(
+        text, "Owner (cut in the page, so not compared)",
+        f"or a field the row of write {create['id']} does not hold"), made)
     assert not _in_trash(fake, made)
 
 

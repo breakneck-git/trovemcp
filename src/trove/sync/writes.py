@@ -1223,8 +1223,14 @@ class WriteService:
                 since, held = reverts
                 changed = sorted(set(changed).union(
                     _changed({pid: live.get(pid) for pid in held}, held, names)))
-                # Moved, yet no field it holds differs: one it does not hold did.
-                changed = changed or [f"a field the row of write {since} does not hold"]
+                # Moved, yet no field it holds was seen to differ: one it does not
+                # hold did, or one `_changed` left out as cut in the page.
+                if not changed:
+                    cut = sorted(names.get(pid, pid) for pid in held
+                                 if capped(live.get(pid) or {}))
+                    other = f"a field the row of write {since} does not hold"
+                    changed = [f"{', '.join(cut)} (cut in the page, so not compared) or {other}"
+                               if cut else other]
             raise Refused("version_conflict", _conflict(changed + ["body"] * edited, then))
         was = flagged_gone(page)
         body = {"in_trash": trash}
