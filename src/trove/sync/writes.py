@@ -462,11 +462,12 @@ class WriteService:
                 raise Refused("busy", f"another write held the daemon for "
                               f"{self._write_wait_s:g} s; nothing was written: call again")
             name = profile_name if isinstance(profile_name, str) else ""
-            # Before anything else of the call, the profile file included: an
-            # account that may not write learns neither the names of the profiles
-            # nor whether the file is there or broken. An earlier row taken up by
-            # its key, a revert, a dry run all go to the account that connected now.
-            # With no table and no file there is no owner to tell it by.
+            # The account is checked first, before the profile file is asked for
+            # the name: one that may not write is `forbidden` whatever the file
+            # holds. An earlier row taken up by its key, a revert, a dry run all
+            # go to the account that connected now. With no table and no file
+            # there is no owner to tell it by: the call goes on, to
+            # `config_invalid`.
             if self._accounts.table is not None or loaded.owner is not None:
                 refused = self._accounts.refusal(peer_uid, name, loaded.owner)
                 if refused is not None:
