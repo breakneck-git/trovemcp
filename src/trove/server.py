@@ -1162,7 +1162,11 @@ def build_server(tools: Tools) -> MCPServer:
         name="writes",
         description=(
             "The journal of writes made through Trove, newest first: one row a "
-            "call, refusals and dry runs included, with who asked (profile, "
+            "call that reached trove-sync, refusals and dry runs included. A call "
+            "the server refuses before that has no row: arguments the tool's "
+            "schema does not take, a tool not offered, a profile or roots that do "
+            "not decide (forbidden, config_invalid), a daemon that cannot be "
+            "reached (sync_down). A row says who asked (profile, "
             "caller), what it touched, its state (pending, done, refused, failed, "
             "unknown, dry_run) and the reason of a refusal, the write that "
             "reverted it, and the raw property objects before and after. A caller "

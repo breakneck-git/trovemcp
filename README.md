@@ -293,7 +293,7 @@ tools; the rest appear only when you allow them.
 | `briefing` | the standing sections your config declares | always |
 | `project_dossier` | everything pointing at one project | always |
 | `status` | how far behind the database is and what the last sync passes did | always |
-| `writes` | the journal of writes made through Trove, refusals and dry runs included | always |
+| `writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, a profile or roots that do not decide (`forbidden`, `config_invalid`), a daemon that cannot be reached (`sync_down`) | always |
 | `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down | with `[write]` or `[bodies]` |
 | `comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
