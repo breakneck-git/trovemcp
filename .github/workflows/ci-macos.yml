@@ -1,8 +1,11 @@
 name: CI (macOS)
 
 # A workflow of its own, with a status badge of its own: a hosted macOS runner
-# is not always given to a job, and a run that never starts must not make the
+# is not always given to a job, and a job that never starts must not make the
 # status of the CI workflow red.
+# Red here: a job cancelled with no steps run and the annotation "The job was not
+# acquired by Runner of type hosted..." got no runner, so run it again; otherwise
+# a step failed: the tests, or the setup before them.
 
 on:
   push:
