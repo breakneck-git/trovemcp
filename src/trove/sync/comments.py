@@ -57,7 +57,6 @@ from trove.notion import (
 from trove.settings import bare, is_id
 from trove.sync import body_read
 from trove.sync.write_journal import (
-    LANDED_THEN_FAILED,
     LOOK_BACK,
     Ambiguous,
     Failed,
@@ -65,6 +64,7 @@ from trove.sync.write_journal import (
     Unknown,
     failure,
     key_checked,
+    landed_then_failed,
     listing_wait,
     open_before,
 )
@@ -156,7 +156,7 @@ class _Post(NamedTuple):
             self.journal.end("done", after_json=canonical_json(
                 {**done, **self.where, "text": self.text}))
         except BaseException as exc:
-            self.journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            self.journal.end("failed", reason=landed_then_failed(exc))
             raise
         return {"ok": True, "write_id": self.journal.id, **done,
                 **({} if created is None else {"created": created})}

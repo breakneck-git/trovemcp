@@ -133,6 +133,7 @@ from trove.sync.write_journal import (
     LOOK_BACK,
     close_stopped,
     key_checked,
+    landed_then_failed,
     listing_wait,
 )
 from trove.sync.write_journal import STOPPED as _STOPPED
@@ -1148,7 +1149,7 @@ class WriteService:
                         reason="input_differed" if differed else None)
             return answer
         except BaseException as exc:
-            journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
+            journal.end("failed", reason=landed_then_failed(exc))
             raise
 
     # -- trash_page / restore_page -----------------------------------------
@@ -1205,7 +1206,7 @@ class WriteService:
                         version_after=version_after)
             return answer
         except BaseException as exc:
-            journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
+            journal.end("failed", reason=landed_then_failed(exc))
             raise
 
     def _take_flipped(
@@ -1297,7 +1298,7 @@ class WriteService:
             journal.end("done", after_json=canonical_json({"parent": to}), version_after=version_after)
             return answer
         except BaseException as exc:
-            journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
+            journal.end("failed", reason=landed_then_failed(exc))
             raise
 
     def _allow_live(self, profile: Profile, level: str, page_id: str, parent: dict,
@@ -1765,7 +1766,7 @@ class WriteService:
             )
         except BaseException as exc:
             # The write is in Notion; whatever broke after it is recorded and goes on.
-            journal.end("failed", reason=f"{_LANDED_THEN_FAILED}: {type(exc).__name__}")
+            journal.end("failed", reason=landed_then_failed(exc))
             raise
 
     def _after_patch(

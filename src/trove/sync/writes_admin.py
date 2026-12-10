@@ -52,12 +52,12 @@ from trove.schema_map import with_name
 from trove.settings import Settings, Source, bare, is_id
 from trove.sync import discover, passes, write
 from trove.sync.write_journal import (
-    LANDED_THEN_FAILED,
     Failed,
     Journal,
     Unknown,
     allow,
     failure,
+    landed_then_failed,
 )
 from trove.sync.write_journal import read as _read
 from trove.version import canonical_json, schema_hash
@@ -320,7 +320,7 @@ class AdminWrites:
             journal.end("done", after_json=canonical_json(after), version_after=after_hash)
             return answer
         except BaseException as exc:
-            journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            journal.end("failed", reason=landed_then_failed(exc))
             raise
 
     def _refresh(self, source: Source) -> bool:
@@ -473,7 +473,7 @@ class AdminWrites:
                 {"in_trash": False, "data_source_id": ds_id}))
             return answer
         except BaseException as exc:
-            journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            journal.end("failed", reason=landed_then_failed(exc))
             raise
 
     def _database(self, journal: Journal, profile: Profile, op: str,
@@ -552,7 +552,7 @@ class AdminWrites:
             journal.end("done", after_json=canonical_json(after))
             return answer
         except BaseException as exc:
-            journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            journal.end("failed", reason=landed_then_failed(exc))
             raise
 
     # -- views ----------------------------------------------------------------
@@ -600,7 +600,7 @@ class AdminWrites:
             journal.end("done", target_id=made["id"], after_json=canonical_json(made))
             return answer
         except BaseException as exc:
-            journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            journal.end("failed", reason=landed_then_failed(exc))
             raise
 
     def _view(self, journal: Journal, profile: Profile, op: str, view_id: Any) -> dict:
@@ -659,7 +659,7 @@ class AdminWrites:
             journal.end("done", after_json=canonical_json(after))
             return answer
         except BaseException as exc:
-            journal.end("failed", reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}")
+            journal.end("failed", reason=landed_then_failed(exc))
             raise
 
     def _delete_view(self, journal: Journal, view: dict, *, dry_run: bool) -> dict:

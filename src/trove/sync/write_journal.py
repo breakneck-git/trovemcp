@@ -75,6 +75,12 @@ class Ambiguous(Exception):
         self.made = made
 
 
+def landed_then_failed(exc: BaseException) -> str:
+    """The reason of a row whose write was sent, and whose daemon then broke
+    on `exc`: `LANDED_THEN_FAILED` and the type of `exc`."""
+    return f"{LANDED_THEN_FAILED}: {type(exc).__name__}"
+
+
 def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
     """The first of `rows` (other writes left without an outcome, each with its
     `id`, `created_at` and `finished_at`) that may have made what Notion made at

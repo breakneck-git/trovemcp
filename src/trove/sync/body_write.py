@@ -83,11 +83,11 @@ from trove.notion import (
 from trove.settings import bare
 from trove.sync import body_queue, body_read
 from trove.sync.write_journal import (
-    LANDED_THEN_FAILED,
     Failed,
     Journal,
     Unknown,
     failure,
+    landed_then_failed,
     read,
 )
 from trove.sync.write_socket import refusal
@@ -478,7 +478,7 @@ def _guarded(conn: sqlite3.Connection, journal: Journal, page_id: str, writer: _
         then = writer.then(journal)
         said = f"; {writer.said(True)}: {then}" if writer.landed \
             else f"; a request was sent, whether it landed is not known: {then}"
-        answer = _closed(journal, reason=f"{LANDED_THEN_FAILED}: {type(exc).__name__}",
+        answer = _closed(journal, reason=landed_then_failed(exc),
                          message=f"internal error: {type(exc).__name__}{said}",
                          landed=writer.landed, unknown=not writer.landed,
                          after_json=canonical_json(writer.progress()),
@@ -493,8 +493,8 @@ def _guarded(conn: sqlite3.Connection, journal: Journal, page_id: str, writer: _
 def _failed_row(journal: Journal, writer: _Writer, exc: BaseException) -> None:
     """Nothing leaves the row pending: what was written is said."""
     if journal.pending():
-        journal.end("failed", reason=(f"{LANDED_THEN_FAILED}: " if writer.sent else "")
-                    + type(exc).__name__, after_json=canonical_json(writer.progress()))
+        journal.end("failed", reason=landed_then_failed(exc) if writer.sent
+                    else type(exc).__name__, after_json=canonical_json(writer.progress()))
 
 
 def _after_open(
