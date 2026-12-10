@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
-from trove.errors import ConfigInvalid, TroveError
+from trove.errors import ConfigInvalid, DatabaseSchema, TroveError
 from trove.profiles import (
     LEVELS,
     OP_LEVEL,
@@ -218,7 +218,8 @@ class Access:
         self._caller = caller
         self._store = store
         self._socket = socket_path
-        self._last: frozenset[str] = frozenset()
+        # The tools offered last; None until the file was once read for them.
+        self._last: frozenset[str] | None = None
 
     @classmethod
     def from_env(
@@ -226,7 +227,8 @@ class Access:
     ) -> Access:
         """The access the launcher's environment names; ConfigInvalid when it
         names a profile that cannot be read, so the server does not start.
-        `known` gives the collections synced now (`trove.sources`)."""
+        `known` gives the collections synced now (`trove.sources`); a database
+        of a schema not read leaves the profile to be looked at by each call."""
         name = environ.get(PROFILE_ENV) or None
         caller = environ.get(CALLER_ENV) or None
         if settings.write is None:
@@ -240,7 +242,12 @@ class Access:
         store = ProfileStore(settings.write.profiles, known)
         access = cls(name, caller, store, settings.write.socket)
         if name is not None:
-            store.load().profile(name)
+            try:
+                store.load().profile(name)
+            except DatabaseSchema:
+                # The file is checked against the database's collections: a schema
+                # this server does not read is each call's refusal, not the start's.
+                pass
         access.tools()
         return access
 
@@ -324,8 +331,9 @@ class Access:
 
         The database the file is checked against may not be read now, which is no
         fault of the file. Under the launcher's profile the tools offered stay as
-        they were, so this says nothing; without it none is offered for the
-        moment, and the database's own error is raised."""
+        they were, so this says nothing. Without it none is offered for the
+        moment, and neither is one under the launcher's profile when the file was
+        never read for them: the database's own error is raised."""
         try:
             if self._env_profile is not None and self._store is not None:
                 self._check_file()
@@ -334,7 +342,7 @@ class Access:
         except ConfigInvalid as exc:
             raise Refused("config_invalid", str(exc)) from None
         except TroveError:
-            if self._env_profile is None:
+            if self._env_profile is None or self._last is None:
                 raise
             return
         if choice.reason in ("config_invalid", "conflict"):
@@ -362,7 +370,7 @@ class Access:
                 profiles = []
         except TroveError:
             if self._env_profile is not None:
-                return self._last
+                return self._last or frozenset()
             profiles = []
         self._last = frozenset(
             name for level, names in LEVEL_TOOLS.items()

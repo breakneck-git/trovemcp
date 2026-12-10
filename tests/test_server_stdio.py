@@ -18,6 +18,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+import pytest
 from db_fixtures import NOW, SyncDb, page_id, schema, settings_for, settings_toml
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -387,6 +388,80 @@ def test_a_database_of_an_older_schema_is_refused_in_words(tmp_path: Path) -> No
         # Not the SDK's bare "Error executing tool <name>": the refusal in words.
         assert "schema 1" in text
         assert f"reads schemas {db.MIN_READ_SCHEMA} to {db.SCHEMA_VERSION}" in text
+
+
+def _writing_config(db_file: Path, root: Path) -> Path:
+    """trove.toml with `[write]`: the profile file names `editor`, which writes loans."""
+    profiles = root / "profiles.toml"
+    profiles.write_text('[profiles.editor]\nwrite = ["loans"]\n')
+    config = root / "writing.toml"
+    config.write_text(
+        settings_toml(db_file)
+        + f"\n[write]\nsocket = {json.dumps(str(root / 'absent.sock'))}\n"
+        f"profiles = {json.dumps(str(profiles))}\n"
+    )
+    return config
+
+
+def _set_schema(sync_db: SyncDb, found: int) -> None:
+    for key in ("db_schema", "db_read_schema"):
+        db.set_meta(sync_db.conn, key, str(found), NOW)
+
+
+@pytest.mark.parametrize("profile", [{}, {"TROVE_PROFILE": "editor"}], ids=["none", "named"])
+@pytest.mark.parametrize(
+    "found", [db.MIN_READ_SCHEMA - 1, db.SCHEMA_VERSION + 1], ids=["older", "newer"]
+)
+def test_a_schema_out_of_range_is_every_calls_refusal_with_or_without_a_profile(
+    sync_db: SyncDb, short_dir: Path, found: int, profile: dict[str, str]
+) -> None:
+    config = _writing_config(sync_db.path, short_dir)
+    _set_schema(sync_db, found)
+
+    names, results = _calls(
+        config,
+        [
+            ("query", {"collection": "loans"}),
+            ("status", {}),
+            ("read_body", {"page_id": page_id(11)}),
+            ("update_page", {"page_id": page_id(11), "expected_version": "v"}),
+        ],
+        profile,
+    )
+
+    assert "update_page" not in names
+    for result in results:
+        text = result.content[0].text
+        assert result.is_error
+        assert f"has schema {found}," in text, text
+        assert f"reads schemas {db.MIN_READ_SCHEMA} to {db.SCHEMA_VERSION}" in text
+
+
+def test_a_named_profile_gets_its_tools_once_the_schema_is_read(
+    sync_db: SyncDb, short_dir: Path
+) -> None:
+    config = _writing_config(sync_db.path, short_dir)
+    _set_schema(sync_db, db.SCHEMA_VERSION + 1)
+
+    async def run() -> tuple[set[str], set[str]]:
+        params = StdioServerParameters(
+            command=sys.executable, args=["-m", "trove.server"],
+            env=_env(config, {"TROVE_PROFILE": "editor"}),
+        )
+        async with (
+            stdio_client(params) as (read, write_),
+            ClientSession(read, write_) as session,
+        ):
+            await session.initialize()
+            before = {t.name for t in (await session.list_tools()).tools}
+            _set_schema(sync_db, db.SCHEMA_VERSION)
+            after = {t.name for t in (await session.list_tools()).tools}
+            return before, after
+
+    before, after = asyncio.run(run())
+
+    assert "update_page" not in before
+    assert "update_page" in after
 
 
 def test_no_database_stops_the_server_at_start(tmp_path: Path) -> None:

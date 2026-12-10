@@ -342,8 +342,8 @@ nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
   not migrated yet.
 - Otherwise it refuses: `sync database … has schema N, this server reads schemas
   A to B`, then what to do (start the sync of this version, or update the
-  server). Every call is answered so; with `TROVE_PROFILE` set the server does
-  not start, and prints the same.
+  server). The server starts, and every call is answered so, with
+  `TROVE_PROFILE` set too.
 - An older `trove-sync` does not start on a database a newer one has migrated:
   `database schema 11 is newer than this code (10)`.
 
