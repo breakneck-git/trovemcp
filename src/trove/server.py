@@ -1417,7 +1417,10 @@ def build_server(tools: Tools) -> MCPServer:
             "'dry_run' checks "
             "everything and returns the request it would send. The answer carries "
             "the page's id, url, the page as query would show it and its version; "
-            "revert moves it to the trash. A refusal starts with its code."
+            "revert moves it to the trash while its fields and body are as made; it "
+            "is version_conflict if they changed, and always for a page made from a "
+            "template or whose body could not be read after: then trash_page with "
+            "expected_version. A refusal starts with its code."
         ),
         annotations=WRITES,
     )
