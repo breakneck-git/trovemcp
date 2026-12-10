@@ -335,3 +335,37 @@ def test_a_queue_that_fails_after_a_bug_leaves_the_row_closed_with_what_landed(
     row = _row(daemon)
     assert (row["state"], row["reason"], row["version_after"]) == \
         ("failed", "after the write landed: RuntimeError", "unknown"), row
+
+
+# The blocks deleted, and each request of the delete that fails.
+_TREE = [(names, on) for names in ("c2,C", "B,C", "c1,c2", "c2,B,C", "c1,c2,C", "A,B,C")
+         for on in range(1, names.count(",") + 2)]
+
+
+@pytest.mark.parametrize("by", ["a refusal", "a lost answer"])
+@pytest.mark.parametrize(("names", "on"), _TREE)
+def test_a_delete_in_more_than_one_parent_that_failed_part_way_names_a_revert_that_goes(
+    daemon: Daemon, fake: FakeNotion, names: str, by: str, on: int
+) -> None:
+    """A body A[c1, c2], B, C: request `on` of a delete_blocks fails by
+    Notion. The revert its refusal names goes through; where it says to read
+    the body instead, a revert is refused."""
+    targets = names.split(",")
+    c1, c2 = block("paragraph", "c1"), block("paragraph", "c2")
+    tree = {"A": block("bulleted_list_item", "A", children=[c1, c2]), "c1": c1, "c2": c2,
+            "B": block("paragraph", "B"), "C": block("paragraph", "C")}
+    _put(fake, P1, [tree["A"], tree["B"], tree["C"]])
+    ids = [tree[name]["id"] for name in targets]
+    status, times = (400, 1) if by == "a refusal" else (502, 2)
+    fake.fail(rf"^/v1/blocks/{ids[on - 1]}$", status, times, method="DELETE",
+              code="validation_error")
+
+    answer = _delete_three(daemon, ids)
+
+    assert answer["ok"] is False, answer
+    then = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
+    if f"revert write {answer['write_id']} to take them out of the trash" in answer["error"]:
+        assert then["ok"] is True, (answer["error"], then)
+    else:
+        assert answer["error"].endswith(": read the body before writing it again"), answer
+        assert then["ok"] is False, (answer["error"], then)
