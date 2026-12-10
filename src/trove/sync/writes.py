@@ -1304,7 +1304,7 @@ class WriteService:
         was: dict = parent_now if isinstance(parent_now, dict) else {}
         if expected is not None and not _same_parent(was, expected):
             raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
-                          f"{_place_text(self._place(was))}; read it again")
+                          f"{_place_text(self._place(was))}; {_READ_AGAIN}")
         if expected is not None:
             self._allow_live(profile, level, page_id, was, page)
         if _same_parent(was, to):
@@ -1393,7 +1393,7 @@ class WriteService:
             raise _Failed("notion_error", f"the answer to the move was lost ({lost}) and the "
                           "page is where it was: the move did not land; call again")
         raise _Failed("version_conflict", f"the answer to the move was lost ({lost}) and "
-                      f"the page is now {_place_text(self._place(now))}: read it again")
+                      f"the page is now {_place_text(self._place(now))}: {_READ_AGAIN}")
 
     def _place(self, parent: dict) -> dict:
         """A Notion parent as the answers name it: a collection by its name."""
@@ -1999,7 +1999,7 @@ class WriteService:
                 raise _Failed(
                     "version_conflict",
                     f"the answer to the write was lost ({lost}) and the page has changed "
-                    "since: read it again",
+                    f"since: {_READ_AGAIN}",
                 )
             if attempt == 2:
                 raise _Failed(
