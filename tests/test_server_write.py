@@ -1532,3 +1532,35 @@ def test_a_client_without_roots_is_rooted_in_the_servers_directory(
     assert done["ok"] is True
     (row,) = daemon.writes()
     assert row["caller"] == f"editor@{os.path.realpath(dirs['editor'])}"
+
+
+def test_every_tool_says_it_takes_no_argument_outside_its_schema(daemon: Daemon) -> None:
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="owner")
+
+    assert set(tools) == READ_TOOLS | WRITE_TOOLS | DELETE_TOOLS | ADMIN_TOOLS
+    assert not [n for n, t in tools.items()
+                if t.input_schema.get("additionalProperties") is not False]
+
+
+@pytest.mark.parametrize("protocol", [MODERN, None])
+def test_a_caller_cannot_send_the_roots_of_its_call(
+    daemon: Daemon, fake: FakeNotion, protocol: str | None
+) -> None:
+    """The roots that pick the profile are the client's answer, not an argument."""
+    dirs = _rooted(daemon, editor="proj", bystander="other")
+
+    async def body(s: Session) -> str:
+        return _refusal(await s.call(
+            "update_page", page_id=P1, expected_version=daemon.version(P1),
+            properties={"Done": True}, call_roots=[str(dirs["editor"])]))
+
+    refused = _session(_config(daemon), body, roots=Roots(_uri(dirs["bystander"])),
+                       protocol=protocol)
+
+    assert refused == "invalid_value: update_page takes no call_roots"
+    assert fake.patches() == [] and daemon.writes() == []

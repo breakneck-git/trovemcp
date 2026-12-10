@@ -179,3 +179,22 @@ def test_contains_folds_its_text_once_for_all_the_items() -> None:
 
     assert result.count == 111  # name 1, name 10..19, name 100..199
     assert _Counted.folds == 1
+
+
+def test_an_argument_the_tool_does_not_take_is_refused_by_name(server_config: Path) -> None:
+    # A misspelt `where` would otherwise answer every item, unfiltered.
+    _, result = _call(server_config, "query", {
+        "collection": "loans", "wher": {"Status": "returned-by-nobody"}, "Limit": 1})
+
+    assert _refusal(result) == "invalid_value: query takes no Limit, wher"
+
+
+def test_a_long_argument_name_is_cut_and_no_value_is_repeated(server_config: Path) -> None:
+    _, result = _call(server_config, "query", {
+        "collection": "loans", "N" * HUGE: "V" * HUGE})
+
+    text = _refusal(result)
+    assert text.startswith("invalid_value: query takes no " + "N" * ECHO_MAX)
+    assert "N" * (ECHO_MAX + 1) not in text
+    assert "V" not in text.removeprefix("invalid_value: ")
+    assert len(text) < SHORT

@@ -73,7 +73,7 @@ from trove.write_access import (
     root_paths,
     trashes_max,
 )
-from trove.write_values import Refused
+from trove.write_values import Refused, only
 
 log = logging.getLogger("trove.server")
 
@@ -792,6 +792,9 @@ class _Server(MCPServer):
     The file is read again on `tools/list` and before every call; a call that
     finds the write tools offered changed sends `notifications/tools/list_changed`
     first, and the client lists the tools again.
+
+    A tool takes the arguments of its input schema and no other: the SDK would
+    drop the rest unsaid, and a misspelt condition would answer unfiltered.
     """
 
     def __init__(self, access: Access, **kwargs: Any) -> None:
@@ -809,7 +812,18 @@ class _Server(MCPServer):
     async def list_tools(self) -> list[MCPTool]:
         self._offered = self.access.tools()
         hidden = WRITE_TOOLS - self._offered
-        return [t for t in await super().list_tools() if t.name not in hidden]
+        return [
+            t.model_copy(update={
+                "input_schema": {**t.input_schema, "additionalProperties": False}})
+            for t in await super().list_tools() if t.name not in hidden
+        ]
+
+    async def _check_arguments(self, name: str, arguments: dict[str, Any]) -> None:
+        """Refused `invalid_value` for an argument not in the tool's schema. A
+        name that is no tool's is left to the SDK to refuse."""
+        for tool in await super().list_tools():
+            if tool.name == name:
+                only(name, arguments, tool.input_schema.get("properties", {}))
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
@@ -820,7 +834,10 @@ class _Server(MCPServer):
             if context is not None:
                 await context.request_context.session.send_tool_list_changed()
         try:
+            await self._check_arguments(name, arguments)
             return await super().call_tool(name, arguments, context)
+        except Refused as exc:
+            raise _Coded(_echo_cut(str(exc), [name, arguments])) from None
         except UnexpectedToolError:
             raise
         except ToolError as exc:
