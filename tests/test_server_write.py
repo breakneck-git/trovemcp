@@ -1595,14 +1595,12 @@ def test_a_write_tool_not_offered_is_refused_as_no_tool_at_all(
     assert fake.patches() == [] and daemon.writes() == []
 
 
-@pytest.mark.parametrize(("broken", "profile", "tool", "why"), [
-    ("syntax", "", "update_page", "profile file cannot be used"),
-    ("twice", "", "update_page", "names as"),
-    # editor's profile does not offer trash_page before the file breaks either
-    ("syntax", "editor", "trash_page", "profile file cannot be used"),
+@pytest.mark.parametrize(("broken", "why"), [
+    ("syntax", "profile file cannot be used"),
+    ("twice", "names as"),
 ])
 def test_a_profile_file_that_cannot_decide_refuses_forbidden_before_the_arguments(
-    daemon: Daemon, fake: FakeNotion, broken: str, profile: str, tool: str, why: str
+    daemon: Daemon, fake: FakeNotion, broken: str, why: str
 ) -> None:
     proj = daemon.root / "proj"
     proj.mkdir()
@@ -1617,11 +1615,30 @@ def test_a_profile_file_that_cannot_decide_refuses_forbidden_before_the_argument
 
     async def body(s: Session) -> list[str]:
         daemon.profiles_path.write_text(spoiled)
-        return [_refusal(await s.call(tool, **a)) for a in tried]
+        return [_refusal(await s.call("update_page", **a)) for a in tried]
 
-    refused = _session(_config(daemon), body, TROVE_PROFILE=profile)
+    refused = _session(_config(daemon), body)
 
     assert len(set(refused)) == 1, refused
     assert refused[0].startswith("forbidden: "), refused[0]
     assert why in refused[0] and "`status`" in refused[0], refused[0]
+    assert fake.patches() == [] and daemon.writes() == []
+
+
+def test_a_broken_file_under_the_launchers_profile_is_config_invalid_before_the_arguments(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The launcher named the profile: what is wrong is the file, said as its
+    load says it. editor is not offered trash_page before the file breaks."""
+    tried: list[dict[str, Any]] = [{"page_id": P1}, {"page_id": 7}, {"bogus": 1}, {}]
+
+    async def body(s: Session) -> list[str]:
+        daemon.profiles_path.write_text("[profiles.editor\n")
+        return [_refusal(await s.call("trash_page", **a)) for a in tried]
+
+    refused = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert len(set(refused)) == 1, refused
+    assert refused[0].startswith(
+        f"config_invalid: config {daemon.profiles_path} is not usable: "), refused[0]
     assert fake.patches() == [] and daemon.writes() == []

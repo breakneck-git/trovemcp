@@ -299,14 +299,19 @@ class Access:
         return state
 
     def check_decides(self) -> None:
-        """Refused `forbidden`, with the reason, when the profile file cannot say
-        now which write tools the session has: it cannot be used, or names one
-        directory in two profiles with no launcher's profile to settle it. When
-        it can, a tool not offered is one the session does not have."""
-        try:
-            if self._env_profile is not None and self._store is not None:
+        """Refused, with the reason, when the profile file cannot say now which
+        write tools the session has. Under the launcher's profile: `config_invalid`
+        as the load of the file says it, which is what the daemon refuses a write
+        with. Otherwise `forbidden`: the file cannot be used, or names one
+        directory in two profiles, so no root decides. When it can say, a tool not
+        offered is one the session does not have."""
+        if self._env_profile is not None and self._store is not None:
+            try:
                 self._store.load().profile(self._env_profile)
-                return
+            except TroveError as exc:
+                raise Refused("config_invalid", str(exc)) from None
+            return
+        try:
             choice = self._standing()
         except TroveError:
             choice = Choice(None, "config_invalid")

@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from test_server_stdio import _call, _env
@@ -209,3 +210,15 @@ def test_a_refusal_names_a_few_of_many_extra_arguments_and_counts_the_rest(
 
     shown = ", ".join(sorted(names)[:10])
     assert _refusal(result) == f"invalid_value: query takes no {shown} and 9990 more"
+
+
+@pytest.mark.parametrize(("extra", "tail"), [(10, ""), (11, " and 1 more")])
+def test_the_count_of_the_rest_starts_past_the_names_shown(
+    server_config: Path, extra: int, tail: str
+) -> None:
+    names = {f"x{number:02}": 1 for number in range(extra)}
+
+    _, result = _call(server_config, "query", {"collection": "loans", **names})
+
+    shown = ", ".join(sorted(names)[:10])
+    assert _refusal(result) == f"invalid_value: query takes no {shown}{tail}"

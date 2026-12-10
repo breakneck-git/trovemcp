@@ -794,7 +794,7 @@ class _Server(MCPServer):
     finds the write tools offered changed sends `notifications/tools/list_changed`
     first, and the client lists the tools again. A write tool not offered is, to
     a call, no tool at all; while the file cannot say which are
-    (`Access.check_decides`), it is refused `forbidden` instead.
+    (`Access.check_decides`), the refusal says why instead.
 
     A tool takes the arguments of its input schema and no other: the SDK would
     drop the rest unsaid, and a misspelt condition would answer unfiltered.
@@ -843,6 +843,8 @@ class _Server(MCPServer):
                 # A manager with no tool: the SDK's own refusal of a name never
                 # served.
                 await ToolManager().call_tool(name, arguments, Context(mcp_server=self))
+                # Closed should the SDK ever answer instead of refusing.
+                raise Refused("forbidden", f"{name} is not offered")
             await self._check_arguments(name, arguments)
             return await super().call_tool(name, arguments, context)
         except Refused as exc:
