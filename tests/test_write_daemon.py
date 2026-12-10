@@ -800,7 +800,7 @@ def test_the_socket_is_never_open_to_others_even_before_its_chmod(
     folder = Path(tempfile.mkdtemp(prefix="tw", dir="/tmp"))
     old = os.umask(0o022)
     try:
-        server = WriteServer(folder / "w.sock", type("S", (), {"handle": lambda self, r: r})())
+        server = WriteServer(folder / "w.sock", type("S", (), {"handle": lambda self, r, uid: r})())
         after = os.umask(0o022)  # the process umask is given back
         server.close()
     finally:
@@ -1000,7 +1000,7 @@ def test_a_failure_after_the_patch_leaves_the_before_in_the_journal(
     with pytest.raises(Stopped):
         daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
                                "page_id": P1, "expected_version": version,
-                               "properties": {"Amount": 42}})
+                               "properties": {"Amount": 42}}, None)
     assert fake.page(P1)["properties"]["Amount"]["number"] == 42
     (row,) = daemon.writes()
     assert row["state"] == "failed" and "Stopped" in row["reason"]
@@ -1159,7 +1159,7 @@ def test_the_row_turns_done_only_after_the_answer_is_built(
     with pytest.raises(RuntimeError):
         daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
                                "page_id": P1, "expected_version": daemon.version(P1),
-                               "properties": {"Amount": 42}})
+                               "properties": {"Amount": 42}}, None)
     assert states == ["pending"]
     (row,) = daemon.writes()
     assert row["state"] == "failed" and row["reason"] == "after the write landed: RuntimeError"

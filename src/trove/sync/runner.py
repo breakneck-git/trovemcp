@@ -69,7 +69,7 @@ from trove.sync import (
     write_journal,
     writeback,
 )
-from trove.sync.write_socket import WriteServer
+from trove.sync.write_socket import WriteServer, kernel_peer
 from trove.sync.writes import WriteService
 
 log = logging.getLogger("trove.sync")
@@ -564,6 +564,10 @@ def main() -> None:
         settings = load_settings(find_config())
         secret = token(settings.host)
         url = _notion_url()
+        # A system that cannot tell who connected takes no writes: said before
+        # anything starts, not after the sync has run a while.
+        peer = (kernel_peer(settings.write.socket)
+                if settings.write is not None else None)
     except TroveError as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -598,7 +602,8 @@ def main() -> None:
                 settings.write.profiles, lambda: sources.names(conn, settings)
             )
             server = WriteServer(
-                settings.write.socket, WriteService(conn, client, settings, profiles)
+                settings.write.socket, WriteService(conn, client, settings, profiles),
+                peer=peer,
             )
             server.start()
         runner.run(stop)

@@ -173,7 +173,8 @@ CREATE TABLE writes(id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, finished_a
     CHECK (state IN ('pending', 'done', 'refused', 'failed', 'unknown', 'dry_run')),
   reason TEXT, before_json TEXT, after_json TEXT,
   version_before TEXT, version_after TEXT,
-  notion_request_id TEXT, reverted_by INTEGER REFERENCES writes(id), reverts INTEGER REFERENCES writes(id));
+  notion_request_id TEXT, reverted_by INTEGER REFERENCES writes(id), reverts INTEGER REFERENCES writes(id),
+  peer_uid INTEGER);
 CREATE INDEX writes_by_target ON writes(target_id);
 CREATE INDEX writes_by_created ON writes(created_at);
 CREATE TABLE bodies(page_id TEXT PRIMARY KEY, markdown TEXT, body_version TEXT,
@@ -236,12 +237,12 @@ def test_v5_database_gets_the_row_a_revert_reverts_keeping_its_writes(
 
     conn = db.open_writer(db_path)
 
-    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "10"
+    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "11"
     assert [tuple(r) for r in conn.execute("SELECT id, reverted_by, reverts FROM writes")] == [
         (1, 2, None), (2, None, None)]
     # Opened again: nothing more to do, no error.
     conn.close()
-    assert db.migrate(db.open_writer(db_path)) == 10
+    assert db.migrate(db.open_writer(db_path)) == 11
 
 
 def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: Path) -> None:
@@ -709,12 +710,13 @@ def test_the_writer_says_the_oldest_schema_a_reader_reads_the_file_with(
 ) -> None:
     # V6 only adds a column a reader of 5 does not ask for, V7 tables it does not
     # read, V8 a column of sync_state only the sync reads, V9 columns of it a
-    # reader of 5 does not ask for, V10 a column of sync_runs read by `SELECT *`.
+    # reader of 5 does not ask for, V10 a column of sync_runs read by `SELECT *`,
+    # V11 a column of writes read by `SELECT *`.
     conn = db.open_writer(db_path)
     meta = dict(conn.execute("SELECT key, value FROM sync_meta").fetchall())
-    assert (meta["db_schema"], meta["db_read_schema"]) == ("10", "5")
+    assert (meta["db_schema"], meta["db_read_schema"]) == ("11", "5")
     assert db.reader_needs(10) == 5 and db.reader_needs(9) == 5 and db.reader_needs(8) == 5 and db.reader_needs(7) == 5
-    assert db.reader_needs(6) == 5 and db.reader_needs(5) == 5
+    assert db.reader_needs(11) == 5 and db.reader_needs(6) == 5 and db.reader_needs(5) == 5
 
 
 def test_a_file_at_the_current_schema_without_the_word_gets_it_when_opened(

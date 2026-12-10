@@ -293,7 +293,7 @@ tools; the rest appear only when you allow them.
 | `briefing` | the standing sections your config declares | always |
 | `project_dossier` | everything pointing at one project | always |
 | `status` | how far behind the database is and what the last sync passes did | always |
-| `writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write included | always |
+| `writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | always |
 | `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down | with `[write]` or `[bodies]` |
 | `comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
@@ -426,10 +426,13 @@ request is refused `idempotency_mismatch`.
 **Who may write is who may open the socket.** The daemon makes the socket
 `0660`: its owner and group can connect, and so can anyone the socket's
 directory lets through to it. The profile is named by the client
-(`TROVE_PROFILE` in the server's environment, or the roots its client names)
-and the daemon does not check
-who is on the other end of the connection: any process that can connect may
-name any profile in the profiles file. So the security boundary is the
+(`TROVE_PROFILE` in the server's environment, or the roots its client names).
+The daemon asks the kernel for the uid of the account on the other end of each
+connection and keeps it in the call's row of the journal (`peer_uid` in
+`writes`; no field of a request can set it), but it refuses no one by it: any
+process that can connect may name any profile in the profiles file. On a system
+whose kernel cannot tell that uid (neither `LOCAL_PEERCRED`, as on macOS, nor
+`SO_PEERCRED`, as on Linux) `trove-sync` with `[write]` does not start. So the security boundary is the
 permissions of the socket and of its directory — give the group, and the
 directory, only to the accounts that may write with every profile there.
 `roots` choose a profile and check no identity: any client that is started in

@@ -1320,7 +1320,7 @@ def _broken_create(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *, lands: bo
     with pytest.raises(RuntimeError):
         daemon.service.handle({"op": "create_page", "profile": "editor", "caller": "t",
                                "parent": MAIN_PARENT, "properties": {"Name": "Draft one"},
-                               "idempotency_key": "k-bug"})
+                               "idempotency_key": "k-bug"}, None)
     monkeypatch.setattr(daemon.client, "create_page", real)
 
 

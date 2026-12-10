@@ -650,7 +650,7 @@ def test_revert_of_a_write_that_landed_and_failed_after_says_it_landed(
         with pytest.raises(RuntimeError):
             daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
                                    "page_id": P1, "expected_version": daemon.version(P1),
-                                   "properties": {"Amount": 42}})
+                                   "properties": {"Amount": 42}}, None)
     (r,) = daemon.writes()
     answer = daemon.call(op="revert", profile="editor", write_id=r["id"])
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer

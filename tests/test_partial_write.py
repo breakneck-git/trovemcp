@@ -197,7 +197,7 @@ def test_a_bug_before_any_request_was_sent_stays_an_internal_error(
     with pytest.raises(RuntimeError):
         daemon.service.handle({"op": "append_body", "profile": "editor", "caller": "t",
                                "page_id": P1, "markdown": MARKDOWN,
-                               "expected_body_version": before})
+                               "expected_body_version": before}, None)
 
     assert _sizes(fake) == []
     row = _row(daemon)
@@ -214,7 +214,7 @@ def test_an_interrupt_after_part_of_an_append_landed_closes_the_row_and_goes_on(
     with pytest.raises(KeyboardInterrupt):
         daemon.service.handle({"op": "append_body", "profile": "editor", "caller": "t",
                                "page_id": P1, "markdown": MARKDOWN,
-                               "expected_body_version": before})
+                               "expected_body_version": before}, None)
 
     assert _sizes(fake) == [100]
     row = _row(daemon)

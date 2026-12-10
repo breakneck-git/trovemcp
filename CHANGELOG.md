@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The journal (`writes`) keeps, in each row `trove-sync` opens for a call
+  through its socket, the uid of the account that connected (`peer_uid`), which
+  the daemon asks the kernel for on each connection (`LOCAL_PEERCRED` on macOS,
+  `SO_PEERCRED` on Linux); no field of a request can set it. Nobody is refused
+  by it yet. The database goes to schema 11, which only adds the column: rows
+  written before have none, and a reader of schema 10 still reads the file.
+  `trove-sync` with `[write]` no longer starts on a system whose kernel cannot
+  tell that uid: it says so and exits 2.
+
 ### Changed
 
 - Under `TROVE_PROFILE`, while the profile file cannot be used, a call of any

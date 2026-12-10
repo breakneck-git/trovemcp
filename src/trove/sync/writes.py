@@ -366,7 +366,9 @@ class WriteService:
             log.warning("journal: %d writes an earlier daemon stopped in are unknown",
                         stopped)
 
-    def handle(self, request: dict) -> dict:
+    def handle(self, request: dict, peer_uid: int | None) -> dict:
+        """One call; `peer_uid` is the uid the kernel gave for the connection
+        (None when it did not say), journaled in the call's own row."""
         op = request.get("op")
         if op not in OPS:
             return refusal(
@@ -375,7 +377,7 @@ class WriteService:
         with self._client.priority():
             if op in READS:
                 return self._level_read(op, request)
-            return self._call(op, request)
+            return self._call(op, request, peer_uid)
 
     def _level_read(self, op: str, request: dict) -> dict:
         """A read of level read: no profile, no journal."""
@@ -423,19 +425,20 @@ class WriteService:
         return {"ok": True, "collection": name, "templates": templates,
                 **({"next": cursor} if cursor is not None else {})}
 
-    def _call(self, op: str, request: dict) -> dict:
+    def _call(self, op: str, request: dict, peer_uid: int | None) -> dict:
         """One write, in its turn: the profile is read once the turn is taken."""
         # The client waits from here: what goes before the write's first request
         # comes off what the call has for them (`write_access.over_budget`).
         arrived = time.monotonic()
         held = self._one_write.acquire(timeout=self._write_wait_s)
         try:
-            return self._journaled(op, request, held=held, arrived=arrived)
+            return self._journaled(op, request, peer_uid, held=held, arrived=arrived)
         finally:
             if held:
                 self._one_write.release()
 
-    def _journaled(self, op: str, request: dict, *, held: bool, arrived: float) -> dict:
+    def _journaled(self, op: str, request: dict, peer_uid: int | None, *, held: bool,
+                   arrived: float) -> dict:
         """One call, from the profile to its row's last state; `busy` without its turn."""
         profile_name = request.get("profile")
         caller = request.get("caller") or "interactive"
@@ -443,7 +446,8 @@ class WriteService:
         page_id = request.get("page_id")
         journal = _Journal(
             self._conn, op=op, profile=profile_name, profiles_sha=loaded.sha,
-            caller=caller if isinstance(caller, str) else str(caller), target_kind="page",
+            caller=caller if isinstance(caller, str) else str(caller), peer_uid=peer_uid,
+            target_kind="page",
             target_id=_hyphenated(page_id) if isinstance(page_id, str) else None,
         )
         try:

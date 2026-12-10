@@ -7,6 +7,11 @@ beside the sync loop, at once: a read of Notion live takes seconds, and a call
 left in the listen queue while it ran would be turned away once the queue is
 full. The service behind the socket decides and writes, and keeps its writes
 one at a time itself.
+
+Who connected is the kernel's word, asked of each connection before its line
+is read (`kernel_peer`): the uid goes to the service beside the request, and
+no field of the request can stand for it. A system that cannot tell takes no
+writes: the server refuses to start.
 """
 
 from __future__ import annotations
@@ -17,11 +22,13 @@ import os
 import socket
 import socketserver
 import stat
+import struct
 import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from trove.errors import ConfigInvalid
 from trove.write_access import json_line
 
 log = logging.getLogger("trove.sync.write")
@@ -32,6 +39,63 @@ MAX_REQUEST = 1 << 20
 READ_TIMEOUT_S = 10.0
 # The name of the thread a call is carried out in.
 CALL_THREAD = "trove-sync-call"
+
+# The uid of the account on the other end of a connection; None when the
+# kernel did not say.
+Peer = Callable[[socket.socket], int | None]
+
+# macOS: `struct xucred` at level 0 (SOL_LOCAL, which `socket` does not name).
+_SOL_LOCAL = 0
+_XUCRED_VERSION = 0
+_XUCRED = struct.Struct("IIh16I")  # cr_version, cr_uid, cr_ngroups, cr_groups
+_XUCRED_HEAD = struct.Struct("II")  # cr_version, cr_uid
+# Linux: `struct ucred` at SOL_SOCKET.
+_UCRED = struct.Struct("=iII")  # pid, uid, gid
+
+
+def kernel_peer(socket_path: Path) -> Peer:
+    """How this system tells who connected to a unix socket; ConfigInvalid
+    where it cannot, since writes nobody can be named for are none to take."""
+    if hasattr(socket, "LOCAL_PEERCRED"):
+        option = socket.LOCAL_PEERCRED
+
+        def xucred(conn: socket.socket) -> int | None:
+            try:
+                raw = conn.getsockopt(_SOL_LOCAL, option, _XUCRED.size)
+            except OSError as exc:
+                log.warning("the kernel did not say who connected: %s", exc)
+                return None
+            if len(raw) < _XUCRED_HEAD.size:
+                log.warning("the kernel told who connected in %d bytes", len(raw))
+                return None
+            version, uid = _XUCRED_HEAD.unpack_from(raw)
+            if version != _XUCRED_VERSION:
+                log.warning("the kernel told who connected in xucred version %d", version)
+                return None
+            return uid
+
+        return xucred
+    if hasattr(socket, "SO_PEERCRED"):
+        option = socket.SO_PEERCRED
+
+        def ucred(conn: socket.socket) -> int | None:
+            try:
+                raw = conn.getsockopt(socket.SOL_SOCKET, option, _UCRED.size)
+            except OSError as exc:
+                log.warning("the kernel did not say who connected: %s", exc)
+                return None
+            if len(raw) < _UCRED.size:
+                log.warning("the kernel told who connected in %d bytes", len(raw))
+                return None
+            return _UCRED.unpack(raw)[1]
+
+        return ucred
+    raise ConfigInvalid(
+        str(socket_path),
+        "the write socket is set, but this system cannot tell which account connected "
+        "to it (neither LOCAL_PEERCRED nor SO_PEERCRED): it takes no writes; "
+        "without [write] the sync runs alone",
+    )
 
 
 def refusal(code: str, message: str, write_id: int | None = None) -> dict[str, Any]:
@@ -44,7 +108,9 @@ class _Handler(socketserver.StreamRequestHandler):
 
     def handle(self) -> None:
         server: _Server = self.server  # type: ignore[assignment]
-        answer = server.answer(self.rfile.readline(MAX_REQUEST + 1))
+        # Asked before the line is read: nothing the caller sends comes first.
+        peer_uid = server.peer(self.request)
+        answer = server.answer(self.rfile.readline(MAX_REQUEST + 1), peer_uid)
         try:
             self.wfile.write(json_line(answer))
         except OSError:
@@ -59,15 +125,17 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = False
     block_on_close = True
 
-    def __init__(self, path: str, handle: Callable[[dict], dict]) -> None:
+    def __init__(self, path: str, handle: Callable[[dict, int | None], dict],
+                 peer: Peer) -> None:
         self._handle = handle
+        self.peer = peer
         super().__init__(path, _Handler)
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         threading.current_thread().name = CALL_THREAD
         super().process_request_thread(request, client_address)
 
-    def answer(self, line: bytes) -> dict[str, Any]:
+    def answer(self, line: bytes, peer_uid: int | None) -> dict[str, Any]:
         if len(line) > MAX_REQUEST:
             return refusal("invalid_value", "the request is longer than one line of 1 MiB")
         try:
@@ -76,21 +144,25 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             return refusal("invalid_value", "the request is not one line of JSON")
         if not isinstance(request, dict):
             return refusal("invalid_value", "the request must be a JSON object")
-        return self._handle(request)
+        return self._handle(request, peer_uid)
 
 
 class WriteServer:
-    """The socket at `path`, served by `service.handle` until `close`."""
+    """The socket at `path`, served by `service.handle(request, peer_uid)` until
+    `close`; `peer` tells the uid of each connection (`kernel_peer` unless given)."""
 
-    def __init__(self, path: Path, service: Any) -> None:
+    def __init__(self, path: Path, service: Any, peer: Peer | None = None) -> None:
         self._path = Path(path)
+        # Before anything at the path is touched: a system that cannot tell
+        # who connected gets no socket.
+        peer = peer if peer is not None else kernel_peer(self._path)
         self._service = service
         _clear_stale(self._path)
         # Bound under a umask that leaves others out: no moment when anyone may
         # connect before the chmod. The umask is the process's, so it is put back.
         old = os.umask(0o117)
         try:
-            self._server = _Server(str(self._path), service.handle)
+            self._server = _Server(str(self._path), service.handle, peer)
         finally:
             os.umask(old)
         os.chmod(self._path, 0o660)

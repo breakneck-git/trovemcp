@@ -247,7 +247,7 @@ def test_a_failure_after_the_database_is_made_ends_the_row_failed(
     with pytest.raises(RuntimeError):
         d.service.handle({"op": "create_database", "profile": "star_admin", "caller": "t",
                           "parent": {"page_id": ROOT}, "title": "Reading list",
-                          "properties": PROPERTIES})
+                          "properties": PROPERTIES}, None)
 
     assert len(posted(d)) == 1
     (row,) = d.writes()
