@@ -273,6 +273,16 @@ class _Create:
     asked: dict
 
 
+def _unknown(journal: _Journal, exc: _Unknown) -> dict:
+    """The row of a write whose outcome is not known closed, and its refusal."""
+    write_id = journal.end("unknown", reason="outcome_unknown")
+    return refusal(
+        "outcome_unknown",
+        f"{exc}; write {write_id} may have landed: read the page before writing it again",
+        write_id,
+    )
+
+
 def _template(value: Any) -> dict | None:
     """The `template` of a POST: the data source's default, or a template
     page by its id; None when none is asked."""
@@ -520,13 +530,7 @@ class WriteService:
                        "look at them and keep one")
             return refusal("ambiguous_retry", why, write_id)
         except _Unknown as exc:
-            write_id = journal.end("unknown", reason="outcome_unknown")
-            return refusal(
-                "outcome_unknown",
-                f"{exc}; write {write_id} may have landed: read the page before writing "
-                "it again",
-                write_id,
-            )
+            return _unknown(journal, exc)
         except BaseException as exc:
             # A bug of ours, or a stop: no row is left pending, which would hold
             # the page's body back from the sync (`bodies.Worker._written`).
@@ -605,15 +609,21 @@ class WriteService:
             self._client.patch_page(page_id, api)
         except WriteUncertain as exc:
             # Never sent again: a second template is a second copy of its content.
-            body_write.queue_refresh(self._conn, page_id, after_s=TEMPLATE_FILL_S)
-            raise _Unknown(f"the answer to the template was lost ({exc.reason})") from None
+            lost = _Unknown(f"the answer to the template was lost ({exc.reason})")
+            return body_write.then_queued(self._conn, journal, page_id,
+                                          lambda: _unknown(journal, lost),
+                                          after_s=TEMPLATE_FILL_S)
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
             raise _failure(exc) from None
-        body_write.queue_refresh(self._conn, page_id, after_s=TEMPLATE_FILL_S)
         done = {**template, "erase_content": erase}
-        journal.end("done", after_json=canonical_json({"template": done}))
-        return {"ok": True, "write_id": journal.id, "page_id": page_id,
-                "template": {**done, "body": "filled by Notion after this answer"}}
+
+        def applied() -> dict:
+            journal.end("done", after_json=canonical_json({"template": done}))
+            return {"ok": True, "write_id": journal.id, "page_id": page_id,
+                    "template": {**done, "body": "filled by Notion after this answer"}}
+
+        return body_write.then_queued(self._conn, journal, page_id, applied,
+                                      after_s=TEMPLATE_FILL_S)
 
     def _stored(self, page_id: str, *, gone_too: bool = False) -> tuple[Source, sqlite3.Row]:
         """The page's collection and row as Trove holds them; unknown_collection when it

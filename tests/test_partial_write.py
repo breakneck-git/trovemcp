@@ -7,6 +7,7 @@ invented.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
@@ -392,6 +393,64 @@ def test_a_queue_that_fails_after_a_write_done_still_answers_ok(
     assert (row["state"], row["version_after"]) == ("done", answer["body_version"]), row
     _queue_failure_logged(caplog, answer["write_id"])
     _again(daemon, before, [row])
+
+
+def _template(daemon: Daemon) -> dict:
+    return daemon.call(op="apply_template", profile="editor", page_id=P1, template="default")
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["applied", "answer lost"])
+def test_a_queue_that_fails_after_a_template_still_answers_as_the_patch_ended(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, lost: bool
+) -> None:
+    """The row is closed, then the body queued, as for a body written: a queue
+    that fails is logged, and the client is told how the PATCH ended."""
+    _kept(daemon)
+    if lost:
+        fake.fail(f"/v1/pages/{P1}$", 502, 1, method="PATCH", applied=True)
+    asked = _locked(monkeypatch)
+
+    with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
+        answer = _template(daemon)
+
+    state = "unknown" if lost else "done"
+    if lost:
+        assert answer["ok"] is False and answer["code"] == "outcome_unknown", answer
+    else:
+        assert answer["ok"] is True, answer
+    assert asked == [(P1, state)]
+    (row,) = daemon.writes()
+    assert (row["op"], row["state"]) == ("apply_template", state), row
+    _queue_failure_logged(caplog, answer["write_id"])
+
+    assert _template(daemon)["ok"] is True  # a second template is a write of its own
+    first, second = daemon.writes()
+    assert first == row
+    assert (second["op"], second["state"]) == ("apply_template", "done"), second
+
+
+def test_a_queue_that_fails_by_a_bug_of_ours_is_not_taken_for_a_busy_database(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only a database busy or locked is logged and let be; a misuse of it is
+    raised, not hidden behind the answer of the write: the caller is left with
+    no answer, as by any bug of ours, and the row says the write was done."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    before = _read(daemon)["body_version"]
+
+    def refresh(*_args: object) -> None:
+        raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+
+    monkeypatch.setattr(body_write.body_queue, "refresh", refresh)
+
+    with caplog.at_level(logging.ERROR, logger="trove.sync.write"), \
+            pytest.raises(json.JSONDecodeError):  # the socket closed with no answer
+        _append(daemon, "p0\n\np1", expected_body_version=before)
+
+    assert _row(daemon)["state"] == "done"
+    assert not [r for r in caplog.records if "could not be queued" in r.getMessage()]
 
 
 # The blocks deleted, and each request of the delete that fails.

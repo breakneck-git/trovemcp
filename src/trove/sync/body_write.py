@@ -478,7 +478,7 @@ def _guarded(conn: sqlite3.Connection, journal: Journal, page_id: str, writer: _
         said = writer.told(journal, lost=True, known=False) if writer.landed else (
             "; a request was sent, whether it landed is not known: "
             f"{writer.then(journal, known=False)}")
-        return _then_queued(conn, journal, page_id, partial(
+        return then_queued(conn, journal, page_id, partial(
             _closed, journal, reason=landed_then_failed(exc),
             message=f"internal error: {type(exc).__name__}{said}",
             landed=writer.landed, unknown=not writer.landed,
@@ -637,10 +637,10 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
     said = writer.told(journal, lost=isinstance(exc, Unknown),
                        known=after != "unknown") if told else ""
     if isinstance(exc, Unknown):
-        return _then_queued(conn, journal, page_id, partial(
+        return then_queued(conn, journal, page_id, partial(
             _closed, journal, reason="outcome_unknown", message=f"{exc}{said}",
             landed=writer.landed, unknown=True, **done))
-    return _then_queued(conn, journal, page_id, partial(
+    return then_queued(conn, journal, page_id, partial(
         _closed, journal, reason=exc.code, message=f"{exc.message}{said}",
         landed=writer.landed, unknown=False, **done))
 
@@ -663,21 +663,22 @@ def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, 
     """The row of a write done, with the version of the body after (read when
     `version` is None); that version."""
     version = version or _version_after(conn, client, page_id)
-    _then_queued(conn, journal, page_id, partial(
+    then_queued(conn, journal, page_id, partial(
         journal.end, "done", after_json=canonical_json(progress), version_after=version))
     return version
 
 
-def _then_queued(conn: sqlite3.Connection, journal: Journal, page_id: str,
-                 close: Callable[[], T]) -> T:
+def then_queued(conn: sqlite3.Connection, journal: Journal, page_id: str,
+                close: Callable[[], T], *, after_s: float = 0) -> T:
     """The row closed by `close`, then the body queued to be read anew
-    (`queue_refresh`): the one order of every write of a body that got under
-    way, however it ended. A queue that fails is logged, not raised: the row
-    already says what was written, and so does the answer, `close`'s own."""
+    (`queue_refresh`, `after_s`): the one order of every write of a body that
+    got under way, however it ended, a template's too. A database busy or
+    locked is logged, not raised: the row already says what was written, and
+    so does the answer, `close`'s own. Any other error of it is a bug, raised."""
     answer = close()
     try:
-        queue_refresh(conn, page_id)
-    except sqlite3.Error:
+        queue_refresh(conn, page_id, after_s=after_s)
+    except sqlite3.OperationalError:
         log.exception("body write %s: the page could not be queued to be read anew",
                       journal.id)
     return answer
