@@ -606,6 +606,15 @@ def _in_trash(fake: FakeNotion, page_id: str) -> bool:
     return bool(page.get("in_trash") or page.get("archived"))
 
 
+def _way_out(text: str, page_id: str, *, trash: bool = True) -> None:
+    """A revert refused at a version conflict names the call that does it all
+    the same, with the page's id; it does not ask to read the page again."""
+    way = (f"to trash it all the same, trash_page page_id={page_id} with expected_version "
+           "from query") if trash else "to bring it back all the same, restore_page it"
+    assert text.endswith(f"; {way}"), text
+    assert "read it again" not in text, text
+
+
 def test_a_revert_of_a_create_whose_page_was_edited_after_is_a_version_conflict(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -620,7 +629,8 @@ def test_a_revert_of_a_create_whose_page_was_edited_after_is_a_version_conflict(
 
     for text in answers:
         assert isinstance(text, str) and text.startswith("version_conflict: "), text
-        assert "Amount" in text and "trash_page" in text and "expected_version" in text, text
+        assert "Amount" in text, text
+        _way_out(text, made)
     assert not _in_trash(fake, made)
     assert fake.page(made)["properties"]["Amount"]["number"] == 7
     assert [r for r in daemon.writes() if r["id"] == create["id"]] == [create]
@@ -637,7 +647,8 @@ def test_a_revert_of_a_create_whose_body_was_edited_after_is_a_version_conflict(
     (text,) = _revert_of(daemon, "create_page")
 
     assert isinstance(text, str) and text.startswith("version_conflict: "), text
-    assert "body" in text and "trash_page" in text, text
+    assert "body" in text, text
+    _way_out(text, made)
     assert not _in_trash(fake, made)
 
 
@@ -670,7 +681,7 @@ def test_a_revert_of_a_create_journaled_without_its_body_version_is_a_version_co
     for text in answers:
         assert isinstance(text, str) and text.startswith("version_conflict: "), text
         assert f"cannot tell whether the body changed since write {create['id']}" in text
-        assert "trash_page" in text, text
+        _way_out(text, made)
     assert not _in_trash(fake, made)
 
 
@@ -689,7 +700,8 @@ def test_a_revert_of_a_restore_whose_page_was_edited_after_is_a_version_conflict
     (text,) = _revert_of(daemon, "restore_page")
 
     assert isinstance(text, str) and text.startswith("version_conflict: "), text
-    assert "Amount" in text and "trash_page" in text and "expected_version" in text, text
+    assert "Amount" in text, text
+    _way_out(text, P1)
     assert not _in_trash(fake, P1)
 
 
@@ -712,6 +724,7 @@ def test_a_revert_of_a_trash_checks_the_fields_and_not_the_body(
     (text,) = _revert_of(daemon, "trash_page")
     assert isinstance(text, str) and text.startswith("version_conflict: "), text
     assert "Amount" in text, text
+    _way_out(text, P1, trash=False)
     assert _in_trash(fake, P1)
 
 

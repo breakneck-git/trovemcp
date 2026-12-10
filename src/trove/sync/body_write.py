@@ -632,7 +632,7 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
     next step after the reason when `told` (`_Writer.told`). A failure once
     part of the write landed is `partial_write`, its reason in the text and in
     the row; with nothing landed, the reason's own code."""
-    after = version or _version_after(conn, client, page_id)
+    after = version or version_after(conn, client, page_id)
     done = {"after_json": canonical_json(progress), "version_after": after}
     said = writer.told(journal, lost=isinstance(exc, Unknown),
                        known=after != "unknown") if told else ""
@@ -662,7 +662,7 @@ def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, 
               progress: dict[str, Any], version: str | None = None) -> str:
     """The row of a write done, with the version of the body after (read when
     `version` is None); that version."""
-    version = version or _version_after(conn, client, page_id)
+    version = version or version_after(conn, client, page_id)
     then_queued(conn, journal, page_id, partial(
         journal.end, "done", after_json=canonical_json(progress), version_after=version))
     return version
@@ -759,7 +759,7 @@ def unmoved(conn: sqlite3.Connection, client: NotionClient, page_id: str, blocks
         and all((_found(live, block_id, None) is not None) == in_body for block_id in blocks)
 
 
-def _version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> str:
+def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> str:
     try:
         return body.render(body_read.tree(conn, client, page_id)).version
     except (Failed, Refused):

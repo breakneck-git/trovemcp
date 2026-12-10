@@ -1140,7 +1140,7 @@ class WriteService:
                 after["template"] = create.template
             # Notion fills a template's body after it answers: no version to keep.
             after["body_version"] = "unknown" if create.template is not None else \
-                body_write._version_after(self._conn, self._client, page_id)
+                body_write.version_after(self._conn, self._client, page_id)
             made = _to_make(create.planned)
             if made:
                 after["options_created"] = made
@@ -1179,25 +1179,27 @@ class WriteService:
         expected: str | None,
         dry_run: bool,
         body_since: tuple[int, Any] | None = None,
+        then: str = "read it again",
     ) -> dict:
         """PATCH `in_trash` and take the page from the PATCH's answer. `page`: the
         page as `_allow_held` read it. `body_since`: a write and the version of
         the body it left, which the body must still be at (`unknown` or none:
-        whether it is cannot be told). A page brought back keeps the version of
-        its body in the row, for a revert that trashes it to check."""
+        whether it is cannot be told). `then`: the way out a version_conflict
+        names. A page brought back keeps the version of its body in the row, for
+        a revert that trashes it to check."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
         live = by_id(page["properties"])
         version = page_version(strip_volatile(live))
         if body_since is not None and body_since[1] in (None, "unknown"):
             raise Refused("version_conflict", "cannot tell whether the body changed since "
-                          f"write {body_since[0]}")
+                          f"write {body_since[0]}; {then}")
         moved = expected is not None and version != expected
         edited = body_since is not None and \
-            body_write._version_after(self._conn, self._client, page_id) != body_since[1]
+            body_write.version_after(self._conn, self._client, page_id) != body_since[1]
         if moved or edited:
             changed = _changed(live, json.loads(stored["props_json"]), names) if moved else []
-            raise Refused("version_conflict", _conflict(changed + ["body"] * edited))
+            raise Refused("version_conflict", _conflict(changed + ["body"] * edited, then))
         was = flagged_gone(page)
         body = {"in_trash": trash}
         journal.update(before_json=canonical_json({"in_trash": was}), version_before=version)
@@ -1227,7 +1229,7 @@ class WriteService:
             }
             after: dict[str, Any] = {"in_trash": flagged_gone(patched)}
             if not trash:
-                after["body_version"] = body_write._version_after(self._conn, self._client,
+                after["body_version"] = body_write.version_after(self._conn, self._client,
                                                                   page_id)
             journal.end("done", after_json=canonical_json(after), version_after=version_after)
             return answer
@@ -1618,17 +1620,13 @@ class WriteService:
             # A page goes to the trash only as the write left it, fields and body;
             # one comes back from it as the write left its fields.
             trash = reverse == "trash_page"
-            try:
-                return self._flip(
-                    journal, page_id, source, stored, live, trash=trash,
-                    expected=row["version_after"], dry_run=dry_run,
-                    body_since=(write_id, progress.get("body_version")) if trash else None)
-            except Refused as exc:
-                if exc.code != "version_conflict":
-                    raise
-                way = ("to trash it all the same, trash_page it with expected_version "
-                       "from query") if trash else "to bring it back all the same, restore_page it"
-                raise Refused(exc.code, f"{exc.message}; {way}") from None
+            return self._flip(
+                journal, page_id, source, stored, live, trash=trash,
+                expected=row["version_after"], dry_run=dry_run,
+                body_since=(write_id, progress.get("body_version")) if trash else None,
+                then=(f"to trash it all the same, trash_page page_id={page_id} with "
+                      "expected_version from query") if trash
+                else "to bring it back all the same, restore_page it")
         if stored["gone_at"] is not None:
             raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
         record = _read_record(row["before_json"])
@@ -2102,10 +2100,10 @@ def _icon_landed(page: dict, body: dict) -> bool:
     return "icon" not in body or page.get("icon") == body["icon"]
 
 
-def _conflict(changed: list[str]) -> str:
+def _conflict(changed: list[str], then: str = "read it again") -> str:
     if not changed:
-        return "the page is not at expected_version: read it again"
-    return "the page changed after it was read: " + ", ".join(changed) + "; read it again"
+        return f"the page is not at expected_version: {then}"
+    return "the page changed after it was read: " + ", ".join(changed) + f"; {then}"
 
 
 def _planned_before(before: Mapping[str, Any], schema: dict) -> list[Planned]:
