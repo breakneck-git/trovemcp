@@ -304,17 +304,18 @@ class Access:
         as the load of the file says it, which is what the daemon refuses a write
         with. Otherwise `forbidden`: the file cannot be used, or names one
         directory in two profiles, so no root decides. When it can say, a tool not
-        offered is one the session does not have."""
-        if self._env_profile is not None and self._store is not None:
-            try:
-                self._store.load().profile(self._env_profile)
-            except TroveError as exc:
-                raise Refused("config_invalid", str(exc)) from None
-            return
+        offered is one the session does not have; so it stays when the database
+        the file is checked against cannot be read now, which is no fault of the
+        file."""
         try:
+            if self._env_profile is not None and self._store is not None:
+                self._store.load().profile(self._env_profile)
+                return
             choice = self._standing()
+        except ConfigInvalid as exc:
+            raise Refused("config_invalid", str(exc)) from None
         except TroveError:
-            choice = Choice(None, "config_invalid")
+            return
         if choice.reason in ("config_invalid", "conflict"):
             raise Refused("forbidden", _why_no_profile(choice, None))
 

@@ -14,10 +14,12 @@ import asyncio
 import json
 import os
 import socketserver
+import sqlite3
 import subprocess
 import sys
 import threading
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
@@ -1642,3 +1644,24 @@ def test_a_broken_file_under_the_launchers_profile_is_config_invalid_before_the_
     assert refused[0].startswith(
         f"config_invalid: config {daemon.profiles_path} is not usable: "), refused[0]
     assert fake.patches() == [] and daemon.writes() == []
+
+
+@pytest.mark.parametrize("profile", ["editor", ""])
+def test_a_database_that_cannot_be_read_tells_nothing_of_a_hidden_tool(
+    daemon: Daemon, profile: str
+) -> None:
+    """The profile file is sound: that the database it is checked against cannot
+    be read now is no break of the file, and the tool stays no tool at all."""
+    tried: list[dict[str, Any]] = [{"page_id": P1}, {"bogus": 1}]
+
+    async def body(s: Session) -> tuple[str, list[str], list[str]]:
+        with closing(sqlite3.connect(daemon.root / "t.db")) as conn, conn:
+            conn.execute("ALTER TABLE data_sources RENAME TO moved_away")
+        return (_refusal(await s.call("describe")),
+                [_refusal(await s.call("trash_page", **a)) for a in tried],
+                [_refusal(await s.call("no_such_tool", **a)) for a in tried])
+
+    read, hidden, absent = _session(_config(daemon), body, TROVE_PROFILE=profile)
+
+    assert "cannot be read" in read, read
+    assert hidden == [text.replace("no_such_tool", "trash_page") for text in absent]
