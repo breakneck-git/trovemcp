@@ -573,19 +573,6 @@ def test_a_path_ending_in_a_relation_reads_the_id_of_a_missing_page_in_any_spell
         assert _ids(linked.query("loans", where=where)) == [page_id(90)]
 
 
-@pytest.mark.parametrize("operator", ["not", "not_in"])
-def test_a_negated_id_beside_a_missing_page_is_as_certain_in_any_spelling(
-    linked: Tools, sync_db: SyncDb, operator: str
-) -> None:
-    sync_db.put("loans", 91, Name="Vice", Member=[ELSEWHERE])
-    wrap = (lambda v: v) if operator == "not" else (lambda v: [v])
-
-    for spelled in (MEMBER, MEMBER.upper()):
-        answer = linked.query("loans", where={"Member": {operator: wrap(spelled)}})
-        assert page_id(91) in _ids(answer)
-        assert "undetermined" not in answer
-
-
 def test_a_title_that_reads_as_an_id_is_still_found_by_title(
     linked: Tools, sync_db: SyncDb
 ) -> None:

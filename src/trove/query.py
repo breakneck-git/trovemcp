@@ -461,7 +461,7 @@ def _could_be(value: Any, operand: Any) -> bool:
         return False
     if isinstance(value, Reading):
         # The ids of a lone relation are all known; the title of a missing page is not.
-        return isinstance(operand, str) and canonical_id(operand) is None
+        return isinstance(operand, str) and canonical_id(operand) != operand
     # A path leaves empty values out, so `not` of one answers the same whatever is there.
     return operand not in (None, "")
 
