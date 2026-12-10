@@ -30,7 +30,7 @@ from trove.write_values import Refused
 
 __all__ = [
     "ANY_OF", "BadCondition", "QueryResult", "body_texts", "condition_fields", "run_query",
-    "undetermined_fields", "with_bodies",
+    "undetermined_fields", "with_bodies", "with_page_ids",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
@@ -155,6 +155,43 @@ def with_bodies(where: dict[str, Any], found: dict[str, frozenset[str]]) -> dict
     if ANY_OF in out:
         on_id[ANY_OF] = out.pop(ANY_OF)
     return {**out, ANY_OF: [on_id]}
+
+
+def with_page_ids(where: Any) -> Any:
+    """The condition with every id it compares `id` with spelled as the database
+    holds it (`canonical_id`: the forms `read_body` takes), `any_of` alternatives
+    included; Refused `invalid_value` for a value that is no id, which would
+    match nothing or, negated, everything. A copy. A form `run_query` refuses is
+    left as it is: refusing it is its job."""
+    if isinstance(where, list):
+        return [with_page_ids(alternative) for alternative in where]
+    if not isinstance(where, dict):
+        return where
+    out = dict(where)
+    if ANY_OF in out:
+        out[ANY_OF] = with_page_ids(out[ANY_OF])
+    if "id" in out:
+        out["id"] = _id_test(out["id"])
+    return out
+
+
+def _id_test(test: Any) -> Any:
+    if not isinstance(test, dict):
+        return _page_id(test)
+    out = dict(test)
+    for operator, operand in test.items():
+        if operator in ("eq", "not"):
+            out[operator] = _page_id(operand)
+        elif operator in ("in", "not_in") and isinstance(operand, (list, tuple, set)):
+            out[operator] = type(operand)(_page_id(each) for each in operand)
+    return out
+
+
+def _page_id(value: Any) -> str:
+    found = canonical_id(value) if isinstance(value, str) else None
+    if found is None:
+        raise Refused("invalid_value", f"{value!r} is not a page id")
+    return found
 
 
 def condition_fields(where: dict[str, Any]) -> list[str]:

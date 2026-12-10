@@ -28,7 +28,7 @@ from trove.config import Collection
 from trove.domain import Calendar, Reached, Reading, date_of, outside_entry
 from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
-from trove.query import condition_fields, run_query, undetermined_fields
+from trove.query import condition_fields, run_query, undetermined_fields, with_page_ids
 
 if TYPE_CHECKING:
     from trove.catalog import Answer
@@ -165,6 +165,7 @@ def narrow(
     spec = answer.collection(name)
     if not where:
         return Narrowed(items)
+    where = with_page_ids(where)
     fields = condition_fields(where)
     paths = {text: path for text in fields if (path := answer.path(name, text)) is not None}
     names = [each for each in fields if each in spec.relations]

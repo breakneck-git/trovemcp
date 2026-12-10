@@ -385,3 +385,18 @@ def test_no_database_stops_the_server_at_start(tmp_path: Path) -> None:
 
     assert done.returncode != 0
     assert "absent.db does not exist" in done.stderr
+
+
+def test_a_query_by_id_takes_it_without_dashes_and_refuses_what_is_no_id(
+    server_config: Path,
+) -> None:
+    spelled = page_id(11).replace("-", "")
+
+    _, (found, refused) = _calls(server_config, [
+        ("query", {"collection": "loans", "where": {"id": spelled}}),
+        ("query", {"collection": "loans", "where": {"id": f"+{spelled[1:]}"}}),
+    ])
+
+    assert [item["id"] for item in _payload(found)["items"]] == [page_id(11)]
+    assert refused.is_error
+    assert refused.content[0].text == f"invalid_value: '+{spelled[1:]}' is not a page id"

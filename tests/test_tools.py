@@ -19,6 +19,7 @@ from trove.config import Scenarios
 from trove.errors import BadCondition
 from trove.server import Tools
 from trove.sync import write
+from trove.write_values import Refused
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 LATER = "2026-10-18T08:05:00.000Z"
@@ -410,6 +411,77 @@ def test_a_value_of_another_type_inside_any_of_is_passed_by(tools: Tools, sync_d
     where = {"any_of": [{"Fee": 3}, {"Fee": {"not": 3}}]}
 
     assert tools.query("loans", where=where)["count"] == 0
+
+
+# --- a condition on the id of a page ------------------------------------------------
+
+LETTERED = "00000000-0000-4000-8000-00000000cafe"
+BARE = LETTERED.replace("-", "")
+SPELLINGS = [LETTERED, BARE, LETTERED.upper(), BARE.upper(), f"{{{LETTERED}}}",
+             f"urn:uuid:{LETTERED}"]
+NOT_IDS = [f"+{BARE[1:]}", f"{BARE[:8]}_{BARE[9:]}", f" {LETTERED}", f"{LETTERED} ",
+           BARE[:-1], "Drill", "", None, 7, [LETTERED]]
+
+
+@pytest.fixture
+def lettered(tools: Tools, sync_db: SyncDb) -> Tools:
+    sync_db.put("loans", 90, as_id=LETTERED, Name="Lathe")
+    return tools
+
+
+def _ids(answer: dict[str, Any]) -> list[str]:
+    return [item["id"] for item in answer["items"]]
+
+
+@pytest.mark.parametrize("spelled", SPELLINGS)
+def test_an_id_in_any_spelling_finds_the_page(lettered: Tools, spelled: str) -> None:
+    for test in (spelled, {"eq": spelled}, {"in": [spelled]}):
+        assert _ids(lettered.query("loans", where={"id": test})) == [LETTERED]
+    assert lettered.aggregate("loans", "Name", where={"id": spelled})["item_count"] == 1
+
+
+def test_in_takes_ids_of_mixed_spellings_inside_any_of_too(lettered: Tools) -> None:
+    where = {"any_of": [{"id": {"in": [BARE.upper(), page_id(11).replace("-", "")]}}]}
+
+    assert sorted(_ids(lettered.query("loans", where=where))) == [page_id(11), LETTERED]
+
+
+@pytest.mark.parametrize("operator", ["not", "not_in"])
+def test_a_negation_reads_an_id_in_any_spelling(lettered: Tools, operator: str) -> None:
+    operand = BARE if operator == "not" else [BARE]
+    total = lettered.query("loans")["count"]
+
+    answer = lettered.query("loans", where={"id": {operator: operand}})
+
+    assert answer["count"] == total - 1
+    assert LETTERED not in _ids(answer)
+
+
+@pytest.mark.parametrize("value", NOT_IDS)
+def test_a_value_that_is_no_page_id_is_refused(lettered: Tools, value: Any) -> None:
+    tests = [{"eq": value}, {"not": value}, {"in": [LETTERED, value]},
+             {"not_in": [LETTERED, value]}]
+    if not isinstance(value, list):
+        tests.append(value)
+    for test in tests:
+        for where in ({"id": test}, {"any_of": [{"Name": "Lathe"}, {"id": test}]}):
+            with pytest.raises(Refused, match="^invalid_value: .*is not a page id"):
+                lettered.query("loans", where=where)
+            with pytest.raises(Refused, match="^invalid_value: .*is not a page id"):
+                lettered.aggregate("loans", "Name", where=where)
+
+
+def test_a_briefing_section_reads_an_id_as_query_does(sync_db: SyncDb) -> None:
+    sync_db.put("loans", 90, as_id=LETTERED, Name="Lathe")
+    sections = ({"title": "one", "collection": "loans", "where": {"id": BARE}},
+                {"title": "none", "collection": "loans", "where": {"id": "Lathe"}})
+    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
+
+    found, refused = Tools(cat, Scenarios(briefing_sections=sections)).briefing()["sections"]
+    cat.close()
+
+    assert found["count"] == 1
+    assert refused["broken"] == "invalid_value: 'Lathe' is not a page id"
 
 
 # --- aggregate by a bucket of a date field ----------------------------------------

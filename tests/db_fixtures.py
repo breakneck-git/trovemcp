@@ -235,9 +235,11 @@ class SyncDb:
         incomplete: dict[str, dict[str, int]] | None = None,
         edited: str = "2026-10-17T10:00:00.000Z",
         now: str = NOW,
+        as_id: str | None = None,
         **values: Any,
     ) -> str:
-        """Upsert page `n` with the named values; fields not given are empty."""
+        """Upsert page `n` (or the page `as_id`) with the named values; fields not
+        given are empty."""
         props = {}
         for name, (pid, kind) in {**SCHEMAS[collection], **self.extra.get(collection, {})}.items():
             value = values.pop(name, _EMPTY[kind])
@@ -246,7 +248,7 @@ class SyncDb:
             props[pid] = raw
         assert not values, f"no such field in {collection}: {sorted(values)}"
         page = {
-            "id": page_id(n),
+            "id": as_id or page_id(n),
             "created_time": "2026-10-01T09:00:00.000Z",
             "last_edited_time": edited,
         }

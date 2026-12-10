@@ -23,6 +23,7 @@ from trove.errors import (
 )
 from trove.join import annotate, cut_fields, group_view, narrow
 from trove.query import condition_fields, run_query
+from trove.write_values import Refused
 
 
 def briefing(answer: Answer, scenarios: Scenarios, today: str) -> dict[str, Any]:
@@ -44,7 +45,7 @@ def _section(
     ) or {}
     try:
         return _answered(answer, declared, name, where, calendar)
-    except (BadCondition, CollectionUnavailable) as exc:
+    except (BadCondition, CollectionUnavailable, Refused) as exc:
         return {"title": declared["title"], "collection": name, "broken": str(exc)}
 
 

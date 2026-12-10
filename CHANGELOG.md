@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A condition on `id` (`query`, `aggregate`, a briefing section) takes a page id
+  in the spellings `read_body` takes: with dashes or without, in either case, in
+  braces or after `urn:uuid:`. Before, any spelling but the dashed lower-case one
+  matched nothing.
+- **Breaking:** a value of `eq`, `in`, `not` or `not_in` on `id` that is no page
+  id (`null` among them) is refused with `invalid_value`; before, it was answered
+  as if no page had it.
+
 ### Added
 
 - The journal (`writes`) keeps, in each row `trove-sync` opens for a call
