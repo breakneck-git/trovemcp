@@ -48,7 +48,8 @@ from test_write_daemon import (
 from trove.catalog import Catalog
 from trove.notion import Stopped
 from trove.scenarios import Scenarios
-from trove.server import Tools
+from trove.server import Tools, build_server
+from trove.settings import load_settings
 from trove.sync import body_write
 from trove.write_access import Access
 from trove.write_values import Refused
@@ -2102,4 +2103,38 @@ def test_without_a_profile_a_broken_database_is_said_as_an_offered_tool_says_it(
 
     assert "cannot be read" in offered, offered
     assert refused == [offered] * 3
+    assert fake.patches() == [] and daemon.writes() == []
+
+
+def test_without_a_profile_a_database_that_breaks_inside_a_call_is_said_the_same_way(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The database is read for the list of the call's tool and is gone when the
+    call asks whether the file still decides: no moment a process outside can
+    hit, so the server runs here, over the same protocol."""
+    _rooted(daemon, editor="proj")
+    catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
+    access = Access.from_env(load_settings(_config(daemon), "example-host"), {}, lambda: catalog.names)
+    server = build_server(Tools(catalog, Scenarios(), access))
+    offer, broken = access.tools, False
+
+    def then_broken() -> frozenset[str]:
+        nonlocal broken
+        offered = offer()
+        if not broken:
+            _rename_table(daemon, "data_sources", "moved_away")
+            broken = True
+        return offered
+
+    monkeypatch.setattr(access, "tools", then_broken)
+
+    async def run() -> list[str]:
+        async with Client(server) as client:
+            return [_refusal(await client.call_tool("update_page", {"page_id": P1}))
+                    for _ in range(2)]
+
+    inside, after = asyncio.run(run())
+
+    assert "cannot be read" in inside, inside
+    assert inside == after
     assert fake.patches() == [] and daemon.writes() == []

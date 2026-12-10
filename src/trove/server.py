@@ -831,12 +831,10 @@ class _Server(MCPServer):
             if tool.name == name:
                 only(name, arguments, tool.input_schema.get("properties", {}))
 
-    async def _refuse_hidden(self, name: str) -> NoReturn:
-        """A call of a write tool not offered, refused before anything of its
-        arguments is looked at. The refusal is made by a manager of its own, so
-        that its words are the SDK's: with no tool, those for a name never
-        served; with a tool that only fails, those for a failed call."""
-        stand_in = ToolManager()
+    async def _check_decides(self, name: str) -> None:
+        """`Access.check_decides` for a call of `name`: what is no refusal of its
+        own, the database that cannot be read, is said as a failed call of the
+        tool says it, by a manager of its own so that the words are the SDK's."""
         try:
             self.access.check_decides()
         except Refused:
@@ -847,8 +845,16 @@ class _Server(MCPServer):
             def failed() -> str:
                 raise ToolError(why)
 
+            stand_in = ToolManager()
             stand_in.add_tool(failed, name=name)
-        await stand_in.call_tool(name, {}, Context(mcp_server=self))
+            await stand_in.call_tool(name, {}, Context(mcp_server=self))
+
+    async def _refuse_hidden(self, name: str) -> NoReturn:
+        """A call of a write tool not offered, refused before anything of its
+        arguments is looked at: by what `_check_decides` says, or else in the
+        SDK's words for a name never served, from a manager with no tool."""
+        await self._check_decides(name)
+        await ToolManager().call_tool(name, {}, Context(mcp_server=self))
         # Closed should the SDK ever answer instead of refusing.
         raise Refused("forbidden", f"{name} is not offered")
 
@@ -864,7 +870,7 @@ class _Server(MCPServer):
             if name in WRITE_TOOLS - offered:
                 await self._refuse_hidden(name)
             if name in WRITE_TOOLS:
-                self.access.check_decides()
+                await self._check_decides(name)
             await self._check_arguments(name, arguments)
             return await super().call_tool(name, arguments, context)
         except Refused as exc:
