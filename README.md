@@ -437,8 +437,9 @@ because of it. Writing a two-way relation makes Notion change the pages on its
 other side too, and those may lie in a collection the profile holds no level
 on. Trove reads up to `[sync] reverse_reread_max` of those it holds into the
 database at once; the rest wait for a full pass, and one outside the synced
-collections or their windows is not read. A revert of the write moves them back. A profile that may write a two-way relation may
-change its other side that way.
+collections or their windows is not read. A revert of the write moves them
+back. A profile that may write a two-way relation may change its other side
+that way.
 
 Every write tool takes `dry_run`: it checks everything and returns the request
 it would send, without sending it. The check is the daemon's, so a dry run needs
