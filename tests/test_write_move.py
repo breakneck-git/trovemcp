@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fake_notion import FakeNotion
 from test_server_write import CALLER, _config, _session
-from test_write_daemon import (  # noqa: F401 - fixtures
+from test_write_daemon import (
     DS_MAIN,
     DS_OTHER,
     MAIN,
@@ -24,9 +24,7 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     PROFILES,
     T11,
     Daemon,
-    fake,
     page_id,
-    short_dir,
     text,
 )
 
@@ -62,8 +60,8 @@ write = ["pages"]
 """
 
 
-@pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+@pytest.fixture(name="daemon")
+def move_daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     fake.put_loose_page(
         {"id": FOLDER, "last_edited_time": NOW, "properties": {"title": {
             "id": "title", "type": "title", "title": text("Folder")}}},
@@ -85,7 +83,7 @@ def held(d: Daemon, pid: str) -> tuple[str, str | None]:
     return row[0], row[1]
 
 
-def moves(fake: FakeNotion) -> list[tuple[str, dict]]:  # noqa: F811
+def moves(fake: FakeNotion) -> list[tuple[str, dict]]:
     return [(p, b) for m, p, b, _h in fake.requests if m == "POST" and p.endswith("/move")]
 
 
@@ -98,7 +96,7 @@ def to_other(d: Daemon, profile: str = "mover", **extra: object) -> dict:
 
 
 def test_a_move_to_a_collection_posts_its_parent_and_writes_through(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = to_other(daemon)
 
@@ -115,7 +113,7 @@ def test_a_move_to_a_collection_posts_its_parent_and_writes_through(
     assert json.loads(row["after_json"])["parent"]["data_source_id"] == DS_OTHER
 
 
-def test_missing_properties_omit_is_passed_on(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_missing_properties_omit_is_passed_on(daemon: Daemon, fake: FakeNotion) -> None:
     assert to_other(daemon, missing_properties="omit")["ok"] is True
     assert moves(fake)[0][1]["missing_properties"] == "omit"
     # "add" (Notion's default) put the page's unmatched properties into the schema;
@@ -123,7 +121,7 @@ def test_missing_properties_omit_is_passed_on(daemon: Daemon, fake: FakeNotion) 
     assert set(fake.source(DS_OTHER)["properties"]) == {"Name"}
 
 
-def test_a_move_under_a_page_goes_to_pages(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_move_under_a_page_goes_to_pages(daemon: Daemon, fake: FakeNotion) -> None:
     answer = daemon.call(op="move_page", profile="mover", page_id=P2,
                          parent={"page_id": FOLDER})
 
@@ -133,7 +131,7 @@ def test_a_move_under_a_page_goes_to_pages(daemon: Daemon, fake: FakeNotion) -> 
     assert held(daemon, P2) == (db.PAGES, None)
 
 
-def test_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     answer = to_other(daemon, dry_run=True)
 
     assert answer["ok"] is True and answer["dry_run"] is True
@@ -153,7 +151,7 @@ def test_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:  # noq
     ({"parent": {"collection": "pages"}}, "page_id"),
 ])
 def test_a_request_that_cannot_be_a_move_is_refused(
-    daemon: Daemon, fake: FakeNotion, extra: dict, says: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, extra: dict, says: str
 ) -> None:
     answer = daemon.call(op="move_page", profile="mover", page_id=P2, **extra)
 
@@ -173,7 +171,7 @@ def test_a_request_that_cannot_be_a_move_is_refused(
     ("writes_pages", {"page_id": FOLDER}),
 ])
 def test_a_move_needs_admin_where_the_page_is_and_where_it_goes(
-    daemon: Daemon, fake: FakeNotion, profile: str, parent: dict  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, profile: str, parent: dict
 ) -> None:
     answer = daemon.call(op="move_page", profile=profile, page_id=P2, parent=parent)
 
@@ -183,7 +181,7 @@ def test_a_move_needs_admin_where_the_page_is_and_where_it_goes(
 
 
 def test_a_page_moved_outside_trove_is_not_moved_from_where_trove_holds_it(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.set_parent(P2, {"type": "data_source_id", "data_source_id": DS_OTHER})
 
@@ -194,7 +192,7 @@ def test_a_page_moved_outside_trove_is_not_moved_from_where_trove_holds_it(
     assert moves(fake) == []
 
 
-def test_a_collection_not_synced_is_unknown(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_collection_not_synced_is_unknown(daemon: Daemon, fake: FakeNotion) -> None:
     answer = daemon.call(op="move_page", profile="mover", page_id=P2,
                          parent={"collection": "example_nowhere"})
     assert answer["code"] == "unknown_collection", answer
@@ -205,7 +203,7 @@ def test_a_collection_not_synced_is_unknown(daemon: Daemon, fake: FakeNotion) ->
 
 
 def test_a_lost_answer_after_the_move_landed_is_done_without_a_second_post(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.fail(f"{MOVE}$", 503, times=1, method="POST", applied=True)
 
@@ -218,7 +216,7 @@ def test_a_lost_answer_after_the_move_landed_is_done_without_a_second_post(
 
 
 def test_a_lost_answer_that_did_not_land_is_not_sent_again(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.fail(f"{MOVE}$", 503, times=1, method="POST")
 
@@ -232,7 +230,7 @@ def test_a_lost_answer_that_did_not_land_is_not_sent_again(
 
 
 def test_a_lost_answer_and_a_failed_look_are_unknown(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.fail(f"{MOVE}$", 503, times=1, method="POST", applied=True)
     fake.fail(f"/v1/pages/{P2}$", 404, times=5, method="GET", after=1)
@@ -247,7 +245,7 @@ def test_a_lost_answer_and_a_failed_look_are_unknown(
 # -- revert ------------------------------------------------------------------------
 
 
-def test_revert_moves_the_page_back(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_revert_moves_the_page_back(daemon: Daemon, fake: FakeNotion) -> None:
     moved = to_other(daemon)
 
     back = daemon.call(op="revert", profile="mover", write_id=moved["write_id"])
@@ -265,7 +263,7 @@ def test_revert_moves_the_page_back(daemon: Daemon, fake: FakeNotion) -> None:  
     assert again["ok"] is True and held(daemon, P2) == (DS_OTHER, None)
 
 
-def test_revert_needs_admin_on_both_places_too(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_revert_needs_admin_on_both_places_too(daemon: Daemon, fake: FakeNotion) -> None:
     moved = to_other(daemon)
 
     answer = daemon.call(op="revert", profile="new_only", write_id=moved["write_id"])
@@ -277,7 +275,7 @@ def test_revert_needs_admin_on_both_places_too(daemon: Daemon, fake: FakeNotion)
 # old_and_pages holds every page outside databases, none of other_db.
 @pytest.mark.parametrize("profile", ["old_only", "old_and_pages"])
 def test_revert_needs_admin_where_the_page_is_though_trove_holds_it_elsewhere(
-    daemon: Daemon, fake: FakeNotion, profile: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, profile: str
 ) -> None:
     # The read after the move fails: Trove still holds the page in example_db,
     # though Notion has it in other_db.
@@ -295,7 +293,7 @@ def test_revert_needs_admin_where_the_page_is_though_trove_holds_it_elsewhere(
     assert fake.page(P2)["parent"]["data_source_id"] == DS_MAIN
 
 
-def test_revert_of_a_page_moved_since_is_refused(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_revert_of_a_page_moved_since_is_refused(daemon: Daemon, fake: FakeNotion) -> None:
     moved = to_other(daemon)
     fake.set_parent(P2, {"type": "page_id", "page_id": FOLDER})  # by someone else
 
@@ -306,7 +304,7 @@ def test_revert_of_a_page_moved_since_is_refused(daemon: Daemon, fake: FakeNotio
 
 
 def test_revert_of_a_page_from_the_workspace_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     moved = daemon.call(op="move_page", profile="mover", page_id=FOLDER,
                         parent={"collection": "other_db"})
@@ -323,7 +321,7 @@ def test_revert_of_a_page_from_the_workspace_is_refused(
 
 
 def test_a_move_rereads_the_other_side_of_a_relation_of_the_collection_it_left(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """Item 1 points at Person 11 by a dual relation of example_db that other_db
     lacks: the move drops it, and Notion takes Item 1 off Person 11 with it. The
@@ -345,7 +343,7 @@ def test_a_move_rereads_the_other_side_of_a_relation_of_the_collection_it_left(
 
 @pytest.mark.parametrize("first", ["left", "joined"])
 def test_the_sync_keeps_a_moved_page_where_it_went(
-    daemon: Daemon, fake: FakeNotion, first: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, first: str
 ) -> None:
     # The fake's move leaves `last_edited_time` alone: the edit time is no help
     # to an incremental pass.
@@ -367,7 +365,7 @@ def test_the_sync_keeps_a_moved_page_where_it_went(
 
 
 def test_a_move_made_outside_trove_reaches_both_collections_at_their_full_passes(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.set_parent(P2, {"type": "data_source_id", "data_source_id": DS_OTHER})
     later = "2026-10-17T08:00:00.000Z"

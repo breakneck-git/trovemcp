@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from fake_notion import FakeNotion
 from test_append_body import stopped_revert
-from test_write_daemon import P1, Daemon, fake, short_dir  # noqa: F401 - fixtures
+from test_write_daemon import P1, Daemon
 
 from trove import sources
 from trove.profiles import ProfileStore
@@ -24,14 +24,14 @@ from trove.sync.writes import WriteService
 
 
 @pytest.fixture
-def started(short_dir: Path, fake: FakeNotion) -> Iterator[list[Daemon]]:  # noqa: F811
+def started(short_dir: Path, fake: FakeNotion) -> Iterator[list[Daemon]]:
     """The daemons started on one database, the last one live; all closed after."""
     daemons: list[Daemon] = [Daemon(short_dir, fake)]
     yield daemons
     daemons[-1].close()
 
 
-def _restart(daemons: list[Daemon], root: Path, fake: FakeNotion) -> Daemon:  # noqa: F811
+def _restart(daemons: list[Daemon], root: Path, fake: FakeNotion) -> Daemon:
     daemons[-1].close()
     daemons.append(Daemon(root, fake))
     return daemons[-1]
@@ -60,7 +60,7 @@ def _row(d: Daemon, write_id: int) -> dict:
 
 
 def test_a_row_left_pending_by_a_stopped_daemon_is_unknown_once_the_next_starts(
-    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
     write_id = _stopped_after_patch(started[-1], 42)
 
@@ -76,7 +76,7 @@ def test_a_row_left_pending_by_a_stopped_daemon_is_unknown_once_the_next_starts(
 
 
 def test_a_second_daemon_on_a_live_socket_leaves_the_rows_of_the_live_one_pending(
-    started: list[Daemon], fake: FakeNotion  # noqa: F811
+    started: list[Daemon], fake: FakeNotion
 ) -> None:
     """A second process on the same database is refused the socket: it closes no
     row, for the pending one may be a write the live daemon has under way."""
@@ -91,7 +91,7 @@ def test_a_second_daemon_on_a_live_socket_leaves_the_rows_of_the_live_one_pendin
 
 
 def test_a_revert_of_a_stopped_write_that_landed_says_it_may_have(
-    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
     write_id = _stopped_after_patch(started[-1], 42)
     d = _restart(started, short_dir, fake)
@@ -108,7 +108,7 @@ def test_a_revert_of_a_stopped_write_that_landed_says_it_may_have(
 
 
 def test_a_revert_of_a_stopped_write_that_did_not_land_says_so_and_closes_it_failed(
-    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
     write_id = _stopped_after_patch(started[-1], 42)
     fake.page(P1)["properties"]["Amount"]["number"] = 1  # as before the write
@@ -125,7 +125,7 @@ def test_a_revert_of_a_stopped_write_that_did_not_land_says_so_and_closes_it_fai
 
 
 def test_a_revert_of_an_append_stopped_before_its_first_request_holds_back_no_revert(
-    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
     """Closed `unknown` at the start, the stopped revert is still read against the
     body: it moved nothing, so it ends failed and the next revert trashes the append."""
@@ -164,7 +164,7 @@ def _may_have_landed(d: Daemon, write_id: int, answer: dict) -> None:
 
 
 def test_a_stopped_trash_that_landed_is_told_by_the_trash_flag(
-    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
     """The trash leaves the properties as they were: only the flag tells it landed."""
     write_id = _stopped(started[-1], started[-1].call(op="trash_page", profile="wide",
@@ -175,7 +175,7 @@ def test_a_stopped_trash_that_landed_is_told_by_the_trash_flag(
 
 
 def test_a_stopped_trash_that_did_not_land_says_so(
-    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
     write_id = _stopped(started[-1], started[-1].call(op="trash_page", profile="wide",
                                                       page_id=P1))
@@ -186,7 +186,7 @@ def test_a_stopped_trash_that_did_not_land_says_so(
 
 
 def test_a_stopped_icon_that_landed_is_told_by_the_icon(
-    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
     """An icon leaves the properties as they were: only the icon tells it landed."""
     d = started[-1]
@@ -198,7 +198,7 @@ def test_a_stopped_icon_that_landed_is_told_by_the_icon(
 
 
 def test_a_write_stopped_before_it_kept_its_version_did_not_land(
-    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
     """The version and values before go into the row before the PATCH: a row
     without them was stopped before it sent anything."""
@@ -214,7 +214,7 @@ def test_a_write_stopped_before_it_kept_its_version_did_not_land(
 
 
 def test_a_stopped_write_is_read_only_within_the_level_of_its_revert(
-    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
     write_id = _stopped_after_patch(started[-1], 42)
     d = _restart(started, short_dir, fake)

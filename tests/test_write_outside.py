@@ -12,15 +12,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
-from test_write_daemon import (  # noqa: F401 - fixtures
-    DS_MAIN,
-    NOW,
-    P1,
-    PROFILES,
-    Daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import DS_MAIN, NOW, P1, PROFILES, Daemon
 
 from trove import db, sources
 from trove.sync import outside
@@ -71,8 +63,8 @@ def _title(text: str) -> dict:
         {"type": "text", "plain_text": text, "text": {"content": text}}]}}
 
 
-@pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+@pytest.fixture(name="daemon")
+def outside_daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     def loose(pid: str, text: str, parent: dict) -> None:
         fake.put_loose_page({"id": pid, "last_edited_time": NOW, "properties": _title(text)},
                             parent)
@@ -171,7 +163,7 @@ def test_a_chain_longer_than_16_parents_is_not_covered(daemon: Daemon) -> None:
 
 
 def test_a_parent_the_integration_cannot_read_ends_the_chain(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.fail(f"^/v1/blocks/{BLOCK}$", 404, times=1, method="GET", code="object_not_found")
 
@@ -183,7 +175,7 @@ def test_a_parent_the_integration_cannot_read_ends_the_chain(
 
 
 def test_a_parent_rate_limited_is_no_refusal_of_the_area(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """A 429 past the retries on a link says nothing of the area: notion_error,
     not forbidden, and nothing written."""
@@ -258,7 +250,7 @@ def test_an_idempotency_key_under_a_page_is_refused(daemon: Daemon) -> None:
 
 
 def test_a_lost_answer_under_a_page_is_outcome_unknown_without_a_look(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """No key, no look; the outcome stays unknown."""
     fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)

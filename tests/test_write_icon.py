@@ -8,12 +8,12 @@ from __future__ import annotations
 import pytest
 from fake_notion import FakeNotion
 from test_write_admin import (  # noqa: F401 - fixtures
-    daemon,
+    admin_daemon,
     db_patches,
     schema_call,
     source_patches,
 )
-from test_write_daemon import Daemon, fake, short_dir  # noqa: F401 - fixtures
+from test_write_daemon import Daemon
 
 NOT_EMOJI = [
     "",
@@ -61,7 +61,7 @@ def update_database(d: Daemon, icon: object, **request: object) -> dict:
 @pytest.mark.parametrize("call", [set_icon, update_database])
 @pytest.mark.parametrize("icon", NOT_EMOJI)
 def test_a_database_or_collection_icon_that_is_no_emoji_is_refused(
-    daemon: Daemon, fake: FakeNotion, call, icon: object, dry_run: bool  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, call, icon: object, dry_run: bool
 ) -> None:
     answer = call(daemon, icon, dry_run=dry_run)
 
@@ -72,7 +72,7 @@ def test_a_database_or_collection_icon_that_is_no_emoji_is_refused(
 
 @pytest.mark.parametrize("icon", EMOJI)
 def test_a_collection_icon_of_one_emoji_is_sent_as_it_is(
-    daemon: Daemon, fake: FakeNotion, icon: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, icon: str
 ) -> None:
     answer = set_icon(daemon, icon)
 
@@ -81,7 +81,7 @@ def test_a_collection_icon_of_one_emoji_is_sent_as_it_is(
 
 
 def test_a_database_icon_of_one_emoji_is_sent_as_it_is(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = update_database(daemon, "1️⃣")
 

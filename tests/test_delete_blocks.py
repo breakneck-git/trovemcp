@@ -14,42 +14,35 @@ from fake_notion import FakeNotion
 from test_append_body import gets_after_the_last_delete, priced, stopped_revert
 from test_body import block
 from test_read_body import _put
-from test_write_daemon import (  # noqa: F401 - fixtures
-    P1,
-    P2,
-    Daemon,
-    daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import P1, P2, Daemon
 
 from trove.sync import body_read
 
 
-def _read(daemon: Daemon) -> dict:  # noqa: F811
+def _read(daemon: Daemon) -> dict:
     answer = daemon.call(op="read_body", page_id=P1)
     assert answer["ok"] is True, answer
     return answer
 
 
-def _delete(daemon: Daemon, block_ids: object, **extra: object) -> dict:  # noqa: F811
+def _delete(daemon: Daemon, block_ids: object, **extra: object) -> dict:
     if "expected_body_version" not in extra:
         extra["expected_body_version"] = _read(daemon)["body_version"]
     extra.setdefault("profile", "editor")
     return daemon.call(op="delete_blocks", page_id=P1, block_ids=block_ids, **extra)
 
 
-def _row(daemon: Daemon, op: str = "delete_blocks") -> dict:  # noqa: F811
+def _row(daemon: Daemon, op: str = "delete_blocks") -> dict:
     rows = [r for r in daemon.writes() if r["op"] == op]
     assert len(rows) == 1, rows
     return rows[0]
 
 
-def _restores(fake: FakeNotion) -> list[str]:  # noqa: F811
+def _restores(fake: FakeNotion) -> list[str]:
     return [block_id for block_id, sent in fake.block_updates() if sent == {"in_trash": False}]
 
 
-def _body(fake: FakeNotion) -> tuple[dict, list[dict]]:  # noqa: F811
+def _body(fake: FakeNotion) -> tuple[dict, list[dict]]:
     """A body of five blocks at the top level, the second with children."""
     inner = block("bulleted_list_item", "inner")
     blocks = [block("paragraph", "p0"),
@@ -63,7 +56,7 @@ def _body(fake: FakeNotion) -> tuple[dict, list[dict]]:  # noqa: F811
 
 
 def test_the_blocks_go_to_the_trash_and_the_revert_brings_them_back(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     before = _read(daemon)
@@ -95,7 +88,7 @@ def test_the_blocks_go_to_the_trash_and_the_revert_brings_them_back(
 
 
 def test_a_block_below_the_top_level_goes_alone(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     inner, _blocks = _body(fake)
 
@@ -105,7 +98,7 @@ def test_a_block_below_the_top_level_goes_alone(
     assert _read(daemon)["markdown"] == "p0\n\n- item\n\np2\n\np3\n\np4\n"
 
 
-def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     _inner, blocks = _body(fake)
 
     answer = _delete(daemon, [blocks[0]["id"]], dry_run=True)
@@ -116,7 +109,7 @@ def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:  # n
 
 
 def test_a_lost_answer_to_a_trash_that_landed_is_not_sent_again(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     fake.fail(rf"^/v1/blocks/{blocks[0]['id']}$", 502, 1, method="DELETE", applied=True)
@@ -128,7 +121,7 @@ def test_a_lost_answer_to_a_trash_that_landed_is_not_sent_again(
 
 
 def test_a_lost_answer_to_a_restore_that_landed_is_done(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     before = _read(daemon)["markdown"]
@@ -143,7 +136,7 @@ def test_a_lost_answer_to_a_restore_that_landed_is_done(
 
 
 def test_a_lost_answer_to_a_restore_that_did_not_land_is_sent_once_more(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     before = _read(daemon)["markdown"]
@@ -159,7 +152,7 @@ def test_a_lost_answer_to_a_restore_that_did_not_land_is_sent_once_more(
 
 
 def test_a_restore_whose_answer_is_lost_twice_is_unknown(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     done = _delete(daemon, [blocks[4]["id"]])
@@ -173,7 +166,7 @@ def test_a_restore_whose_answer_is_lost_twice_is_unknown(
 
 
 def test_a_lost_restore_of_a_block_that_cannot_be_read_says_it_was_a_restore(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     done = _delete(daemon, [blocks[4]["id"]])
@@ -190,7 +183,7 @@ def test_a_lost_restore_of_a_block_that_cannot_be_read_says_it_was_a_restore(
 
 
 def test_a_delete_reverted_whole_says_to_delete_the_blocks_again_not_to_revert(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     done = _delete(daemon, [blocks[4]["id"]])
@@ -217,7 +210,7 @@ def test_a_delete_reverted_whole_says_to_delete_the_blocks_again_not_to_revert(
     ("theirs", "not a block of the body"),
 ])
 def test_what_delete_blocks_does_not_take_is_refused(
-    daemon: Daemon, fake: FakeNotion, ids: object, says: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, ids: object, says: str
 ) -> None:
     inner, blocks = _body(fake)
     theirs = block("paragraph", "theirs")
@@ -233,7 +226,7 @@ def test_what_delete_blocks_does_not_take_is_refused(
 
 
 def test_a_body_changed_since_it_was_read_is_a_version_conflict(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     version = _read(daemon)["body_version"]
@@ -249,7 +242,7 @@ def test_a_body_changed_since_it_was_read_is_a_version_conflict(
 
 
 def test_a_failure_in_the_middle_keeps_what_is_left_and_the_revert_restores_what_went(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     before = _read(daemon)
@@ -279,7 +272,7 @@ def test_a_failure_in_the_middle_keeps_what_is_left_and_the_revert_restores_what
 
 
 def test_a_failure_in_the_middle_whose_body_after_is_not_known_is_not_reverted(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     ids = [blocks[0]["id"], blocks[2]["id"]]
@@ -301,7 +294,7 @@ def test_a_failure_in_the_middle_whose_body_after_is_not_known_is_not_reverted(
 @pytest.mark.parametrize("lost", [False, True])
 @pytest.mark.parametrize("by", ["the delete again", "the failed revert"])
 def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
-    daemon: Daemon, fake: FakeNotion, lost: bool, by: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, lost: bool, by: str
 ) -> None:
     _inner, blocks = _body(fake)
     before = _read(daemon)["markdown"]
@@ -344,7 +337,7 @@ def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
 
 
 def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_back_no_revert(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """Nothing of the delete came out of the trash under the stopped revert:
     its row ends failed, and the next revert brings every block back."""
@@ -365,7 +358,7 @@ def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_
 
 
 def test_a_dry_run_revert_closes_a_revert_an_earlier_daemon_left_pending_and_sends_nothing(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The stopped revert is closed as a real call would close it: what the
     journal says of a process gone holds for a dry run too; nothing is sent."""
@@ -388,7 +381,7 @@ def test_a_dry_run_revert_closes_a_revert_an_earlier_daemon_left_pending_and_sen
 
 
 def test_a_revert_an_earlier_daemon_left_pending_after_a_restore_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """A block of the delete is in the body again under the stopped revert:
     the body may have moved, and the revert is refused as before."""
@@ -416,7 +409,7 @@ def test_a_revert_an_earlier_daemon_left_pending_after_a_restore_is_refused(
 
 
 def test_the_revert_of_a_restore_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
     done = _delete(daemon, [blocks[4]["id"]])
@@ -436,14 +429,14 @@ def test_the_revert_of_a_restore_is_refused(
 # brings back only blocks that stood at the end of their parent.
 
 
-def _abcd(fake: FakeNotion) -> list[dict]:  # noqa: F811
+def _abcd(fake: FakeNotion) -> list[dict]:
     blocks = [block("paragraph", name) for name in "ABCD"]
     _put(fake, P1, blocks)
     return blocks
 
 
 def test_notion_brings_a_block_out_of_the_trash_to_the_end_of_its_parent(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The fake as Notion did live: what a revert of a delete in the middle
     would make of the body."""
@@ -457,7 +450,7 @@ def test_notion_brings_a_block_out_of_the_trash_to_the_end_of_its_parent(
 
 
 def test_a_delete_in_the_middle_is_not_revertible_and_its_revert_leaves_the_blocks_trashed(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     blocks = _abcd(fake)
     gone = [blocks[1]["id"], blocks[2]["id"]]
@@ -479,7 +472,7 @@ def test_a_delete_in_the_middle_is_not_revertible_and_its_revert_leaves_the_bloc
 
 
 def test_a_delete_of_blocks_apart_under_one_parent_is_not_revertible(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """B and D of A B C D: D stood last, but C, kept, stood between them;
     brought back to the end, B would stand after C."""
@@ -499,7 +492,7 @@ def test_a_delete_of_blocks_apart_under_one_parent_is_not_revertible(
 
 @pytest.mark.parametrize("order", ["as they stood", "the last first"])
 def test_a_delete_of_the_last_blocks_comes_back_in_the_order_they_stood(
-    daemon: Daemon, fake: FakeNotion, order: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, order: str
 ) -> None:
     blocks = _abcd(fake)
     gone = [blocks[2]["id"], blocks[3]["id"]]
@@ -514,7 +507,7 @@ def test_a_delete_of_the_last_blocks_comes_back_in_the_order_they_stood(
 
 
 def test_a_block_added_to_the_parent_after_the_delete_holds_back_every_restore(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """Brought to the end of the parent, the blocks would stand after the new
     one: the revert meets a body changed since the delete and sends nothing."""
@@ -531,7 +524,7 @@ def test_a_block_added_to_the_parent_after_the_delete_holds_back_every_restore(
 
 
 def test_blocks_at_the_end_of_each_of_two_parents_come_back(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     kept, gone = block("bulleted_list_item", "kept"), block("bulleted_list_item", "gone")
     blocks = [block("bulleted_list_item", "item", children=[kept, gone]),
@@ -550,7 +543,7 @@ def test_blocks_at_the_end_of_each_of_two_parents_come_back(
 
 
 def test_a_delete_at_the_end_of_one_parent_and_in_the_middle_of_another_is_not_revertible(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     gone, kept = block("bulleted_list_item", "gone"), block("bulleted_list_item", "kept")
     blocks = [block("bulleted_list_item", "item", children=[gone, kept]),
@@ -566,7 +559,7 @@ def test_a_delete_at_the_end_of_one_parent_and_in_the_middle_of_another_is_not_r
 
 
 def test_a_failure_that_leaves_a_block_after_those_trashed_is_not_reverted(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """C went, D did not: C would come back after D."""
     blocks = _abcd(fake)
@@ -582,7 +575,7 @@ def test_a_failure_that_leaves_a_block_after_those_trashed_is_not_reverted(
 
 
 def test_the_revert_of_a_delete_journaled_without_the_siblings_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     blocks = _abcd(fake)
     done = _delete(daemon, [blocks[3]["id"]])
@@ -602,7 +595,7 @@ def test_the_revert_of_a_delete_journaled_without_the_siblings_is_refused(
 
 
 def test_more_trashes_than_one_call_holds_is_refused_before_the_first(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     blocks = [block("paragraph", f"p{n}") for n in range(12)]
     _put(fake, P1, blocks)
@@ -619,7 +612,7 @@ def test_more_trashes_than_one_call_holds_is_refused_before_the_first(
 
 
 def test_a_delete_on_a_body_two_reads_of_which_pass_one_call_reads_none_after(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Twenty items, each with a child: 22 requests to read. Read before and
     after, a DELETE does not fit 30 s; read only before, it does, and the
@@ -640,7 +633,7 @@ def test_a_delete_on_a_body_two_reads_of_which_pass_one_call_reads_none_after(
 
 
 def test_a_delete_below_the_top_level_keeps_the_version_read_body_gives(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     kept, gone = block("bulleted_list_item", "kept"), block("bulleted_list_item", "gone")
     blocks = [block("paragraph", "p0"),
@@ -656,7 +649,7 @@ def test_a_delete_below_the_top_level_keeps_the_version_read_body_gives(
 
 
 def test_a_delete_of_the_last_child_of_a_block_reads_the_body_after(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """Whether Notion says the block has children once the last one is in the
     trash is not known here: the body after is read, not reckoned."""
@@ -670,7 +663,7 @@ def test_a_delete_of_the_last_child_of_a_block_reads_the_body_after(
     assert _row(daemon)["version_after"] == _read(daemon)["body_version"]
 
 
-def _deep(fake: FakeNotion) -> dict:  # noqa: F811
+def _deep(fake: FakeNotion) -> dict:
     """A body of two paragraphs and an item after them with three children,
     each with one of its own: reading the item's children takes 4 requests."""
     item = block("bulleted_list_item", "item", children=[
@@ -681,7 +674,7 @@ def _deep(fake: FakeNotion) -> dict:  # noqa: F811
 
 
 def test_a_delete_keeps_the_reads_of_the_children_of_each_block_it_trashes(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     item = _deep(fake)
     plain = fake.block_ids(P1)[0]
@@ -693,7 +686,7 @@ def test_a_delete_keeps_the_reads_of_the_children_of_each_block_it_trashes(
 
 
 def test_the_revert_of_a_delete_counts_the_reads_of_the_children_it_brings_back(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     item = _deep(fake)
     done = _delete(daemon, [item["id"]])
@@ -713,7 +706,7 @@ def test_the_revert_of_a_delete_counts_the_reads_of_the_children_it_brings_back(
 
 
 def test_the_revert_of_a_delete_whose_body_after_takes_more_reads_than_a_call_is_refused(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     item = _deep(fake)
     done = _delete(daemon, [item["id"]])
@@ -728,7 +721,7 @@ def test_the_revert_of_a_delete_whose_body_after_takes_more_reads_than_a_call_is
 
 
 def test_the_revert_of_a_delete_journaled_without_its_reads_is_priced_as_before(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     item = _deep(fake)
     done = _delete(daemon, [item["id"]])
@@ -747,7 +740,7 @@ def test_the_revert_of_a_delete_journaled_without_its_reads_is_priced_as_before(
 
 
 def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_trashes_the_rest(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each DELETE takes longer than its price: the call sends none that would
     end past the seconds of one call, names those it left, and a call again
@@ -790,7 +783,7 @@ def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_tras
 
 
 def test_a_delete_that_ends_right_at_the_seconds_of_one_call_is_sent(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each request takes just its price: the last DELETE ends right at the
     seconds of one call, not past them, and is sent."""
@@ -819,7 +812,7 @@ def test_a_delete_that_ends_right_at_the_seconds_of_one_call_is_sent(
 
 
 def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_restores_the_rest(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each PATCH out of the trash takes longer than its price: the revert sends
     none that would end past the seconds of one call, names those it left, and
@@ -862,7 +855,7 @@ def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_r
 
 
 def test_a_profile_without_write_on_the_collection_is_forbidden(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
 

@@ -22,9 +22,9 @@ from test_sync_runner import (  # noqa: F401 - fixtures
     DS_A,
     FakeClock,
     SpyExporter,
-    conn,
-    fake,
     make_runner,
+    runner_conn,
+    runner_fake,
     settings_for,
 )
 

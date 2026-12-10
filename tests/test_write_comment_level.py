@@ -14,15 +14,7 @@ import pytest
 from fake_notion import FakeNotion
 from mcp import types
 from test_server_write import READ_TOOLS, Session, _config, _session
-from test_write_daemon import (  # noqa: F401 - fixtures
-    O21,
-    P1,
-    PROFILES,
-    Daemon,
-    daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import O21, P1, PROFILES, Daemon
 
 from trove.errors import ConfigInvalid
 from trove.profiles import LEVELS, Profile, parse
@@ -46,7 +38,7 @@ delete = ["example_db"]
 
 
 @pytest.fixture
-def levelled(daemon: Daemon) -> Daemon:  # noqa: F811
+def levelled(daemon: Daemon) -> Daemon:
     daemon.profiles_path.write_text(LEVELLED)
     return daemon
 
@@ -58,7 +50,7 @@ def _comment(d: Daemon, profile: str, page_id: str = P1, **extra: object) -> dic
 # -- a. comment without write ------------------------------------------------------
 
 
-def test_a_comment_profile_comments(levelled: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_comment_profile_comments(levelled: Daemon, fake: FakeNotion) -> None:
     answer = _comment(levelled, "commenter")
 
     assert answer["ok"] is True, answer
@@ -66,7 +58,7 @@ def test_a_comment_profile_comments(levelled: Daemon, fake: FakeNotion) -> None:
 
 
 def test_a_comment_profile_is_refused_update_page_by_the_daemon(
-    levelled: Daemon, fake: FakeNotion  # noqa: F811
+    levelled: Daemon, fake: FakeNotion
 ) -> None:
     before = levelled.props(P1)
 
@@ -80,7 +72,7 @@ def test_a_comment_profile_is_refused_update_page_by_the_daemon(
 
 
 def test_a_comment_profile_is_refused_create_page_by_the_daemon(
-    levelled: Daemon, fake: FakeNotion  # noqa: F811
+    levelled: Daemon, fake: FakeNotion
 ) -> None:
     answer = levelled.call(op="create_page", profile="commenter",
                            parent={"collection": "example_db"},
@@ -90,7 +82,7 @@ def test_a_comment_profile_is_refused_create_page_by_the_daemon(
     assert fake.posts() == []
 
 
-def test_a_comment_profile_is_refused_the_trash(levelled: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_comment_profile_is_refused_the_trash(levelled: Daemon, fake: FakeNotion) -> None:
     answer = levelled.call(op="trash_page", profile="commenter", page_id=P1)
 
     assert answer["code"] == "forbidden", answer
@@ -101,14 +93,14 @@ def test_a_comment_profile_is_refused_the_trash(levelled: Daemon, fake: FakeNoti
 
 @pytest.mark.parametrize("profile", ["writer", "owner"])
 def test_write_and_admin_comment_where_they_hold(
-    levelled: Daemon, fake: FakeNotion, profile: str  # noqa: F811
+    levelled: Daemon, fake: FakeNotion, profile: str
 ) -> None:
     answer = _comment(levelled, profile)
 
     assert answer["ok"] is True, answer
 
 
-def test_delete_does_not_comment(levelled: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_delete_does_not_comment(levelled: Daemon, fake: FakeNotion) -> None:
     answer = _comment(levelled, "cleaner")
 
     assert answer["code"] == "forbidden", answer
@@ -117,7 +109,7 @@ def test_delete_does_not_comment(levelled: Daemon, fake: FakeNotion) -> None:  #
 
 
 def test_comment_on_a_collection_is_not_comment_elsewhere(
-    levelled: Daemon, fake: FakeNotion  # noqa: F811
+    levelled: Daemon, fake: FakeNotion
 ) -> None:
     answer = _comment(levelled, "narrow", O21)
 
@@ -129,7 +121,7 @@ def test_comment_on_a_collection_is_not_comment_elsewhere(
 
 
 def test_a_reply_at_level_comment_goes_into_the_discussion(
-    levelled: Daemon, fake: FakeNotion  # noqa: F811
+    levelled: Daemon, fake: FakeNotion
 ) -> None:
     first = _comment(levelled, "narrow")
 
@@ -140,7 +132,7 @@ def test_a_reply_at_level_comment_goes_into_the_discussion(
 
 
 def test_a_reply_on_a_page_outside_the_profile_is_refused(
-    levelled: Daemon, fake: FakeNotion  # noqa: F811
+    levelled: Daemon, fake: FakeNotion
 ) -> None:
     there = _comment(levelled, "commenter", O21)
     assert there["ok"] is True, there

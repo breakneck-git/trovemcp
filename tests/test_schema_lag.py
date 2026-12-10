@@ -19,12 +19,7 @@ import pytest
 from fake_notion import FakeNotion
 from test_sync_runner import FakeClock
 from test_write_admin import PROFILES_4, schema_call
-from test_write_daemon import (  # noqa: F401 - fixtures
-    TOKEN,
-    Daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import TOKEN, Daemon
 
 from trove import db
 from trove.catalog import Catalog
@@ -38,7 +33,7 @@ ADDED = [{"op": "add_property", "name": "Size", "type": "number", "config": {}}]
 
 
 @pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     d = Daemon(short_dir, fake)
     d.profiles_path.write_text(PROFILES_4)
     yield d
@@ -114,7 +109,7 @@ def test_a_restart_between_the_change_and_the_tick_still_reads_in_full(daemon: D
 
 
 def test_a_full_pass_that_noticed_the_change_itself_leaves_the_collection_current(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     settled(daemon)
     source = daemon.settings.sources[0]
@@ -148,7 +143,7 @@ def full_error(d: Daemon) -> str | None:
 
 
 def test_a_full_pass_that_failed_after_the_change_pushes_no_full_tick_again(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     sync, clock = settled(daemon)
     assert schema_call(daemon, ADDED)["ok"] is True
@@ -166,7 +161,7 @@ def test_a_full_pass_that_failed_after_the_change_pushes_no_full_tick_again(
 
 
 def test_a_full_pass_stopped_after_the_change_leaves_the_next_tick_full(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _, clock = settled(daemon)
     assert schema_call(daemon, ADDED)["ok"] is True
@@ -188,7 +183,7 @@ def test_a_full_pass_stopped_after_the_change_leaves_the_next_tick_full(
 
 
 def test_a_new_change_after_a_failed_full_pass_reads_in_full_again(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     sync, clock = settled(daemon)
     assert schema_call(daemon, ADDED)["ok"] is True
@@ -212,7 +207,7 @@ def test_a_new_change_after_a_failed_full_pass_reads_in_full_again(
 
 
 def test_a_failed_full_pass_does_not_hold_back_the_planned_one(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     sync, clock = settled(daemon)
     assert schema_call(daemon, ADDED)["ok"] is True

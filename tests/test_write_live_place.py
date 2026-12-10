@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 from fake_notion import FakeNotion
-from test_write_daemon import DS_OTHER, P2, Daemon, fake  # noqa: F401 - fixtures
-from test_write_move import FOLDER, daemon, short_dir  # noqa: F401 - fixtures
+from test_write_daemon import DS_OTHER, P2, Daemon
+from test_write_move import FOLDER, move_daemon  # noqa: F401 - fixtures
 
 MOVED = {"type": "data_source_id", "data_source_id": DS_OTHER}
 
@@ -38,14 +38,14 @@ def _asked(d: Daemon, op: str, pid: str = P2) -> dict[str, Any]:
     raise AssertionError(op)
 
 
-def _sent(d: Daemon, fake: FakeNotion) -> list[tuple[str, str]]:  # noqa: F811
+def _sent(d: Daemon, fake: FakeNotion) -> list[tuple[str, str]]:
     return [(m, p) for m, p, _b, _h in fake.requests[d.mark:] if m != "GET"]
 
 
 @pytest.mark.parametrize("op", ["trash_page", "update_page", "append_body", "replace_body",
                                 "add_comment", "apply_template"])
 def test_a_page_moved_to_a_collection_the_profile_does_not_hold_is_not_written(
-    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, op: str
 ) -> None:
     asked = _asked(daemon, op)
     fake.set_parent(P2, MOVED)
@@ -59,7 +59,7 @@ def test_a_page_moved_to_a_collection_the_profile_does_not_hold_is_not_written(
 
 
 def test_a_revert_of_a_page_moved_since_to_a_collection_not_held_is_not_written(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     done = daemon.call(op="append_body", profile="old_only", page_id=P2, markdown="new",
                        expected_body_version=_body_version(daemon))
@@ -76,7 +76,7 @@ def test_a_revert_of_a_page_moved_since_to_a_collection_not_held_is_not_written(
 @pytest.mark.parametrize("op", ["trash_page", "update_page", "append_body", "replace_body",
                                 "add_comment", "apply_template"])
 def test_a_page_moved_to_a_collection_the_profile_holds_waits_for_the_sync(
-    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, op: str
 ) -> None:
     asked = _asked(daemon, op)
     fake.set_parent(P2, MOVED)
@@ -90,7 +90,7 @@ def test_a_page_moved_to_a_collection_the_profile_holds_waits_for_the_sync(
 
 
 def test_a_page_where_trove_holds_it_takes_one_read_of_the_page(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = daemon.call(op="trash_page", profile="old_only", page_id=P2)
 
@@ -105,7 +105,7 @@ LOOSE_OPS = ["trash_page", "append_body", "replace_body", "add_comment"]
 
 @pytest.mark.parametrize("op", LOOSE_OPS)
 def test_a_page_outside_databases_moved_to_a_collection_not_held_is_not_written(
-    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, op: str
 ) -> None:
     """A profile that holds `pages` whole reads no chain of parents: the page is
     read all the same, to see that it is still outside databases."""
@@ -121,7 +121,7 @@ def test_a_page_outside_databases_moved_to_a_collection_not_held_is_not_written(
 
 @pytest.mark.parametrize("op", LOOSE_OPS)
 def test_a_page_outside_databases_moved_to_a_collection_held_waits_for_the_sync(
-    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, op: str
 ) -> None:
     asked = _asked(daemon, op, FOLDER)
     fake.set_parent(FOLDER, MOVED)
@@ -136,7 +136,7 @@ def test_a_page_outside_databases_moved_to_a_collection_held_waits_for_the_sync(
 
 @pytest.mark.parametrize("profile", ["old_and_pages", "folder_only"])
 def test_a_page_outside_databases_takes_one_read_of_the_page(
-    daemon: Daemon, fake: FakeNotion, profile: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, profile: str
 ) -> None:
     """Whether the profile holds `pages` whole or the page by its id, the page is
     read once: the read of its place is the one the trash takes."""
@@ -153,7 +153,7 @@ admin = ["page:{FOLDER}"]
 
 
 def test_a_profile_without_the_collection_trove_holds_is_refused_before_any_read(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The page is written only where Trove holds it: a profile that holds nothing
     there is refused without asking Notion where the page is."""

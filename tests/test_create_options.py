@@ -17,16 +17,7 @@ from pathlib import Path
 import pytest
 from fake_notion import FakeNotion
 from test_server_write import CALLER, _config, _session
-from test_write_daemon import (  # noqa: F401 - fixtures
-    DS_MAIN,
-    MAIN,
-    NOW,
-    P1,
-    PROFILES,
-    Daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import DS_MAIN, MAIN, NOW, P1, PROFILES, Daemon
 
 from trove.errors import ConfigInvalid
 from trove.profiles import parse
@@ -45,7 +36,7 @@ create_options = ["example_db.Labels"]
 
 
 @pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     d = Daemon(short_dir, fake)
     d.profiles_path.write_text(PROFILES_OPTIONS)
     yield d
@@ -77,7 +68,7 @@ def after(d: Daemon, write_id: int) -> dict:
     ("labels_only", {"Status": "Gamma"}),
 ])
 def test_a_new_option_without_the_right_on_its_field_is_unknown_option(
-    daemon: Daemon, fake: FakeNotion, profile: str, properties: dict  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, profile: str, properties: dict
 ) -> None:
     answer = update(daemon, profile, properties)
     assert answer["ok"] is False and answer["code"] == "unknown_option", answer
@@ -90,7 +81,7 @@ def test_a_new_option_without_the_right_on_its_field_is_unknown_option(
 
 
 def test_a_new_select_option_goes_to_notion_as_given_and_joins_the_schema(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = update(daemon, "maker", {"Status": "  Gamma ray "})
     assert answer["ok"] is True, answer
@@ -110,7 +101,7 @@ def test_a_new_select_option_goes_to_notion_as_given_and_joins_the_schema(
 
 
 def test_a_known_option_is_written_as_the_schema_spells_it_and_makes_nothing(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = update(daemon, "maker", {"Status": " beta"})
     assert answer["ok"] is True, answer
@@ -120,7 +111,7 @@ def test_a_known_option_is_written_as_the_schema_spells_it_and_makes_nothing(
 
 
 def test_new_multi_select_options_are_made_once_each(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = update(daemon, "maker", {"Labels": ["x", "Fresh", "fresh", "Other"]})
     assert answer["ok"] is True, answer
@@ -141,7 +132,7 @@ def test_a_create_makes_the_option_too(daemon: Daemon) -> None:
 
 
 def test_the_option_joins_the_schema_as_held_after_the_write_not_before(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The sync reads the schema anew while the PATCH is under way: the option
     is added to that schema, not to the one the write read before it."""
@@ -185,7 +176,7 @@ def test_a_create_without_the_right_is_refused(daemon: Daemon) -> None:
 
 
 def test_a_revert_puts_the_value_back_and_leaves_the_option(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     written = update(daemon, "maker", {"Status": "Gamma"})
     assert written["ok"] is True, written
@@ -216,7 +207,7 @@ def test_the_descriptions_say_an_option_is_made_and_stays(daemon: Daemon) -> Non
     ({"Status": "   "}, "empty"),
 ])
 def test_a_name_notion_does_not_take_is_refused(
-    daemon: Daemon, fake: FakeNotion, properties: dict, said: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, properties: dict, said: str
 ) -> None:
     answer = update(daemon, "maker", properties)
     assert answer["code"] == "invalid_value", answer

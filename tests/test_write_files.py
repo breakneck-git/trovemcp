@@ -19,17 +19,15 @@ import pytest
 from fake_notion import FakeNotion, database_of
 from test_server_write import CALLER, CONFIRM, _config, _payload, _refusal, _session
 from test_write_admin import PROFILES_4, stored_hash
-from test_write_daemon import (  # noqa: F401 - fixtures
+from test_write_daemon import (
     DS_MAIN,
     P1,
     T11,
     Daemon,
     _p,
-    fake,
     main_page,
     main_schema,
     page_id,
-    short_dir,
 )
 
 from trove.sync import write_journal
@@ -47,7 +45,7 @@ def external(link: dict) -> dict:
 
 
 @pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     fake.add_source(DS_MAIN, {"title": [], "properties": main_schema()})
     fake.put_page(DS_MAIN, main_page(1, link=[T11]))
     d = Daemon(short_dir, fake)
@@ -61,7 +59,7 @@ def update(d: Daemon, files: object) -> dict:
 
 
 def test_update_page_tool_writes_links_and_the_database_reads_them_back(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     version = daemon.version(P1)
 
@@ -81,7 +79,7 @@ def test_update_page_tool_writes_links_and_the_database_reads_them_back(
     assert daemon.props(P1)["efil"]["files"] == [external(BRIEF), external(PLAN)]
 
 
-def test_create_page_tool_writes_links(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_create_page_tool_writes_links(daemon: Daemon, fake: FakeNotion) -> None:
     async def body(s):
         return _payload(await s.call(
             "create_page", parent={"collection": "example_db"},
@@ -95,7 +93,7 @@ def test_create_page_tool_writes_links(daemon: Daemon, fake: FakeNotion) -> None
     assert done["ok"] is True and done["page"]["Files"] == [BRIEF], done
 
 
-def test_an_empty_list_clears_the_files(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_an_empty_list_clears_the_files(daemon: Daemon, fake: FakeNotion) -> None:
     assert update(daemon, [BRIEF])["ok"] is True
     answer = update(daemon, [])
     assert answer["ok"] is True and answer["page"]["Files"] == [], answer
@@ -117,7 +115,7 @@ def test_an_empty_list_clears_the_files(daemon: Daemon, fake: FakeNotion) -> Non
     ([BRIEF] * 101, "100"),
 ])
 def test_a_wrong_value_is_refused_before_notion(
-    daemon: Daemon, fake: FakeNotion, value: object, said: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, value: object, said: str
 ) -> None:
     answer = update(daemon, value)
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
@@ -126,7 +124,7 @@ def test_a_wrong_value_is_refused_before_notion(
 
 
 def test_a_file_notion_hosts_is_not_written_by_its_link(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """query shows a file Notion hosts without a link (the link it gives lives an
     hour); sent back as it reads, it asks for what only a file upload does."""
@@ -148,7 +146,7 @@ def test_a_file_notion_hosts_is_not_written_by_its_link(
     assert fake.patches() == []
 
 
-def test_revert_puts_back_the_links(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_revert_puts_back_the_links(daemon: Daemon, fake: FakeNotion) -> None:
     assert update(daemon, [BRIEF, PLAN])["ok"] is True
     second = update(daemon, [PLAN])
     assert second["ok"] is True, second
@@ -162,7 +160,7 @@ def test_revert_puts_back_the_links(daemon: Daemon, fake: FakeNotion) -> None:  
 
 
 def test_revert_of_a_row_holding_a_file_notion_hosts_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """A row written before update_page kept such files holds one from before:
     its revert would need a file upload, so it is refused and sends nothing."""
@@ -185,7 +183,7 @@ def test_revert_of_a_row_holding_a_file_notion_hosts_is_refused(
 
 
 @pytest.fixture
-def hosted(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+def hosted(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     """The daemon over a page whose Files holds a file Notion hosts."""
     fake.add_source(DS_MAIN, {"title": [], "properties": main_schema()})
     page = main_page(1, link=[T11])
@@ -197,7 +195,7 @@ def hosted(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
 
 
 def test_update_page_does_not_drop_a_file_notion_hosts(
-    hosted: Daemon, fake: FakeNotion  # noqa: F811
+    hosted: Daemon, fake: FakeNotion
 ) -> None:
     """A write replaces the whole list, and a file Notion hosts cannot be put
     back by a link: update_page refuses to lose it and names it."""
@@ -213,7 +211,7 @@ def test_update_page_does_not_drop_a_file_notion_hosts(
 
 
 def test_update_page_destructive_drops_it_once_a_person_confirms(
-    hosted: Daemon, fake: FakeNotion  # noqa: F811
+    hosted: Daemon, fake: FakeNotion
 ) -> None:
     version = hosted.version(P1)
 
@@ -239,7 +237,7 @@ def test_update_page_destructive_drops_it_once_a_person_confirms(
 
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_the_link_of_a_file_notion_hosts_is_in_no_answer_and_no_journal(
-    hosted: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
+    hosted: Daemon, fake: FakeNotion, dry_run: bool
 ) -> None:
     """The link Notion gives a file it hosts carries a signature: the diff shows
     the file as query does, without a link, and the journal keeps it the same."""
@@ -259,7 +257,7 @@ def test_the_link_of_a_file_notion_hosts_is_in_no_answer_and_no_journal(
 
 
 def test_update_page_destructive_that_loses_nothing_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = daemon.call(op="update_page_destructive", profile="editor", page_id=P1,
                          expected_version=daemon.version(P1), properties={"Files": [BRIEF]})
@@ -286,7 +284,7 @@ LOSING = [
 
 @pytest.mark.parametrize("change", LOSING)
 def test_update_schema_names_the_files_notion_hosts_it_would_lose(
-    hosted: Daemon, fake: FakeNotion, change: dict  # noqa: F811
+    hosted: Daemon, fake: FakeNotion, change: dict
 ) -> None:
     answer = schema(hosted, change, op="update_schema")
 
@@ -298,7 +296,7 @@ def test_update_schema_names_the_files_notion_hosts_it_would_lose(
 
 @pytest.mark.parametrize("change", LOSING)
 def test_update_schema_destructive_names_what_it_lost_and_has_no_revert(
-    hosted: Daemon, fake: FakeNotion, change: dict  # noqa: F811
+    hosted: Daemon, fake: FakeNotion, change: dict
 ) -> None:
     dry = schema(hosted, change, dry_run=True)
     assert dry["ok"] is True and dry["dry_run"] is True, dry
@@ -317,7 +315,7 @@ def test_update_schema_destructive_names_what_it_lost_and_has_no_revert(
 
 @pytest.mark.parametrize("change", LOSING)
 def test_a_files_property_named_by_its_id_loses_its_files_too(
-    hosted: Daemon, fake: FakeNotion, change: dict  # noqa: F811
+    hosted: Daemon, fake: FakeNotion, change: dict
 ) -> None:
     by_id = {**change, "property": "efil"}
 
@@ -331,7 +329,7 @@ def test_a_files_property_named_by_its_id_loses_its_files_too(
 
 
 def test_a_file_notion_hosts_the_database_has_not_read_yet_is_named(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The sync's database may be behind Notion: the files are read live."""
     assert daemon.props(P1)["efil"]["files"] == []
@@ -343,7 +341,7 @@ def test_a_file_notion_hosts_the_database_has_not_read_yet_is_named(
 
 
 def test_a_schema_change_that_loses_only_links_names_nothing(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.page(P1)["properties"]["Files"]["files"] = [external(BRIEF)]
 
@@ -355,7 +353,7 @@ def test_a_schema_change_that_loses_only_links_names_nothing(
 
 @pytest.mark.parametrize("breaks", ["server_error", "incomplete"])
 def test_a_schema_change_whose_files_are_not_read_writes_nothing(
-    hosted: Daemon, fake: FakeNotion, breaks: str  # noqa: F811
+    hosted: Daemon, fake: FakeNotion, breaks: str
 ) -> None:
     """Fail closed: unless every page holding files is read, nothing is lost unnamed."""
     if breaks == "server_error":
@@ -373,7 +371,7 @@ MANY = LOST_PAGES_SHOWN + 3
 
 
 @pytest.fixture
-def crowded(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+def crowded(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     """The daemon over more pages holding a file Notion hosts than an answer names."""
     fake.add_source(DS_MAIN, {"title": [], "properties": main_schema()})
     for n in range(1, MANY + 1):
@@ -417,7 +415,7 @@ def test_the_refusals_name_the_first_pages_and_count_all(crowded: Daemon) -> Non
         assert f"{MANY - LOST_PAGES_SHOWN} more" in answer["error"], answer
 
 
-def queries(fake: FakeNotion) -> list[str]:  # noqa: F811
+def queries(fake: FakeNotion) -> list[str]:
     return [path for method, path, _, _ in fake.requests
             if method == "POST" and "/query" in path]
 
@@ -429,7 +427,7 @@ def queries(fake: FakeNotion) -> list[str]:  # noqa: F811
     ([LOSING[0], {"op": "delete_property", "property": "Nowhere"}], "Nowhere"),
 ])
 def test_a_wrong_change_is_refused_before_the_files_are_read(
-    hosted: Daemon, fake: FakeNotion, op: str, changes: list, said: str  # noqa: F811
+    hosted: Daemon, fake: FakeNotion, op: str, changes: list, said: str
 ) -> None:
     hosted.profiles_path.write_text(PROFILES_4)
     before = len(queries(fake))
@@ -443,7 +441,7 @@ def test_a_wrong_change_is_refused_before_the_files_are_read(
 
 
 def test_the_files_are_read_of_the_property_the_change_deletes(
-    short_dir: Path, fake: FakeNotion  # noqa: F811
+    short_dir: Path, fake: FakeNotion
 ) -> None:
     """A property named as another one's id: the name is what a change means."""
     properties = {**main_schema(), "efil": _p("zzzz", "efil", "rich_text")}
@@ -477,7 +475,7 @@ def journal(d: Daemon, write_id: int) -> str:
 
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_an_icon_notion_hosts_is_kept_without_its_link(
-    daemon: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, dry_run: bool
 ) -> None:
     fake.page(P1)["icon"] = HOSTED_IMAGE
     answer = daemon.call(op="update_page_destructive", profile="editor", page_id=P1,
@@ -491,7 +489,7 @@ def test_an_icon_notion_hosts_is_kept_without_its_link(
 
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_update_page_does_not_replace_an_icon_notion_hosts(
-    daemon: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, dry_run: bool
 ) -> None:
     """No link puts an icon Notion hosts back: update_page refuses to replace it
     and names update_page_destructive."""
@@ -506,7 +504,7 @@ def test_update_page_does_not_replace_an_icon_notion_hosts(
 
 
 def test_update_page_names_the_icon_with_the_files_it_would_lose(
-    hosted: Daemon, fake: FakeNotion  # noqa: F811
+    hosted: Daemon, fake: FakeNotion
 ) -> None:
     fake.page(P1)["icon"] = HOSTED_IMAGE
     answer = hosted.call(profile="editor", page_id=P1, expected_version=hosted.version(P1),
@@ -523,7 +521,7 @@ def test_update_page_names_the_icon_with_the_files_it_would_lose(
     None,
 ])
 def test_update_page_replaces_an_icon_that_no_file_of_notion_holds(
-    daemon: Daemon, fake: FakeNotion, icon: dict | None  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, icon: dict | None
 ) -> None:
     fake.page(P1)["icon"] = icon
     answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
@@ -538,7 +536,7 @@ def test_update_page_replaces_an_icon_that_no_file_of_notion_holds(
     {"type": "external", "external": {"url": "https://example.test/icon.png"}},
 ])
 def test_update_page_destructive_over_an_icon_that_is_no_hosted_file_is_refused(
-    daemon: Daemon, fake: FakeNotion, icon: dict  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, icon: dict
 ) -> None:
     fake.page(P1)["icon"] = icon
     answer = daemon.call(op="update_page_destructive", profile="editor", page_id=P1,
@@ -550,7 +548,7 @@ def test_update_page_destructive_over_an_icon_that_is_no_hosted_file_is_refused(
 
 
 def test_update_page_keeps_an_icon_notion_hosts_when_it_writes_no_icon(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.page(P1)["icon"] = HOSTED_IMAGE
     answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
@@ -561,7 +559,7 @@ def test_update_page_keeps_an_icon_notion_hosts_when_it_writes_no_icon(
 
 
 def test_revert_of_a_write_that_replaced_an_icon_notion_hosts_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.page(P1)["icon"] = HOSTED_IMAGE
     done = daemon.call(op="update_page_destructive", profile="editor", page_id=P1,
@@ -584,7 +582,7 @@ def owner(daemon: Daemon) -> Daemon:
 
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_a_database_icon_and_cover_notion_hosts_are_shown_without_their_link(
-    owner: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
+    owner: Daemon, fake: FakeNotion, dry_run: bool
 ) -> None:
     database = fake.database(database_of(DS_MAIN))
     database["icon"], database["cover"] = HOSTED_IMAGE, HOSTED_IMAGE
@@ -600,7 +598,7 @@ def test_a_database_icon_and_cover_notion_hosts_are_shown_without_their_link(
 
 
 def test_a_database_read_with_a_cover_notion_hosts_shows_no_link(
-    owner: Daemon, fake: FakeNotion  # noqa: F811
+    owner: Daemon, fake: FakeNotion
 ) -> None:
     fake.database(database_of(DS_MAIN))["cover"] = HOSTED_IMAGE
     answer = owner.call(op="update_database", profile="owner", collection="example_db",
@@ -612,7 +610,7 @@ def test_a_database_read_with_a_cover_notion_hosts_shows_no_link(
 
 
 def test_revert_of_a_database_write_that_replaced_an_image_notion_hosts_is_refused(
-    owner: Daemon, fake: FakeNotion  # noqa: F811
+    owner: Daemon, fake: FakeNotion
 ) -> None:
     fake.database(database_of(DS_MAIN))["cover"] = HOSTED_IMAGE
     done = owner.call(op="update_database", profile="owner", collection="example_db",
@@ -629,7 +627,7 @@ def test_revert_of_a_database_write_that_replaced_an_image_notion_hosts_is_refus
 
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_set_icon_keeps_an_icon_notion_hosts_without_its_link(
-    owner: Daemon, fake: FakeNotion, dry_run: bool  # noqa: F811
+    owner: Daemon, fake: FakeNotion, dry_run: bool
 ) -> None:
     fake.source(DS_MAIN)["icon"] = HOSTED_IMAGE
     answer = schema(owner, {"op": "set_icon", "icon": "🧪"}, op="update_schema",
@@ -642,7 +640,7 @@ def test_set_icon_keeps_an_icon_notion_hosts_without_its_link(
 
 
 def test_revert_of_set_icon_over_an_icon_notion_hosts_is_refused(
-    owner: Daemon, fake: FakeNotion  # noqa: F811
+    owner: Daemon, fake: FakeNotion
 ) -> None:
     fake.source(DS_MAIN)["icon"] = HOSTED_IMAGE
     done = schema(owner, {"op": "set_icon", "icon": "🧪"}, op="update_schema")
@@ -667,7 +665,7 @@ LATER: dict[str, Any] = {"name": "later.bin", "type": "notion_hosted_v2", "notio
     {"type": "notion_hosted_v2", "notion_hosted_v2": {"url": SIGNED}},
 ])
 def test_revert_over_an_icon_of_any_type_but_a_link_is_refused(
-    daemon: Daemon, fake: FakeNotion, icon: dict  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, icon: dict
 ) -> None:
     fake.page(P1)["icon"] = icon
     done = daemon.call(op="update_page_destructive", profile="editor", page_id=P1,
@@ -689,7 +687,7 @@ def test_revert_over_an_icon_of_any_type_but_a_link_is_refused(
         "url": "https://example.test/badge.png"}},
 ])
 def test_revert_puts_back_an_icon_that_is_no_file(
-    daemon: Daemon, fake: FakeNotion, icon: dict  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, icon: dict
 ) -> None:
     fake.page(P1)["icon"] = icon
     done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
@@ -703,7 +701,7 @@ def test_revert_puts_back_an_icon_that_is_no_file(
 
 
 def test_a_file_of_a_type_notion_adds_later_is_one_notion_hosts(
-    short_dir: Path, fake: FakeNotion  # noqa: F811
+    short_dir: Path, fake: FakeNotion
 ) -> None:
     fake.add_source(DS_MAIN, {"title": [], "properties": main_schema()})
     page = main_page(1, link=[T11])
@@ -724,7 +722,7 @@ def test_a_file_of_a_type_notion_adds_later_is_one_notion_hosts(
 
 
 def test_a_page_a_template_fills_with_a_file_notion_hosts_shows_no_link(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     made = fake._create_page
 
@@ -764,7 +762,7 @@ def _rows(d: Daemon) -> list[tuple]:
 
 
 def test_old_rows_lose_the_signed_link_once_and_keep_the_rest(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """A row an older daemon wrote keeps the signed link of a file Notion hosts
     in its before and after; the scrub leaves it as a write keeps it now: the
@@ -808,7 +806,7 @@ def test_old_rows_lose_the_signed_link_once_and_keep_the_rest(
 
 
 def test_an_old_database_row_loses_the_signed_link_of_its_image(
-    owner: Daemon, fake: FakeNotion  # noqa: F811
+    owner: Daemon, fake: FakeNotion
 ) -> None:
     fake.database(database_of(DS_MAIN))["cover"] = HOSTED_IMAGE
     done = owner.call(op="update_database", profile="owner", collection="example_db",
@@ -828,7 +826,7 @@ def test_an_old_database_row_loses_the_signed_link_of_its_image(
 
 
 def test_a_scrub_reads_only_the_rows_written_since_the_last(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The scrub marks the last row it went through: the rows before it are
     not read again at the next start, a row written after it is (one an older
@@ -856,7 +854,7 @@ def test_a_scrub_reads_only_the_rows_written_since_the_last(
 
 
 def test_after_a_scrub_a_revert_of_links_and_of_an_emoji_goes_as_before(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     assert update(daemon, [BRIEF, PLAN])["ok"] is True
     links = update(daemon, [PLAN])
@@ -879,7 +877,7 @@ def test_after_a_scrub_a_revert_of_links_and_of_an_emoji_goes_as_before(
 
 
 def test_a_scrub_stopped_half_way_goes_on_after_the_last_row_it_scrubbed(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first, second = update(daemon, [BRIEF]), update(daemon, [PLAN])
     assert first["ok"] is True and second["ok"] is True, (first, second)
@@ -911,7 +909,7 @@ def test_a_scrub_stopped_half_way_goes_on_after_the_last_row_it_scrubbed(
 
 
 def test_a_scrub_that_changes_nothing_still_marks_the_last_row(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """A row with only a link written as external is read and left as it is;
     the mark still moves to it, so the next start does not read it again."""

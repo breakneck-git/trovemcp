@@ -14,15 +14,7 @@ from pathlib import Path
 import pytest
 from fake_notion import FakeNotion
 from test_server_write import CALLER, _config, _payload, _refusal, _session
-from test_write_daemon import (  # noqa: F401 - fixtures
-    DS_MAIN,
-    PROFILES,
-    Daemon,
-    _p,
-    fake,
-    main_schema,
-    short_dir,
-)
+from test_write_daemon import DS_MAIN, PROFILES, Daemon, _p, main_schema
 from test_write_outside import ROOT
 
 from trove.version import schema_hash
@@ -38,8 +30,8 @@ STATUS = {
 }
 
 
-@pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
+@pytest.fixture(name="daemon")
+def limits_daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     fake.add_source(DS_MAIN, {"title": [], "properties": {
         **main_schema(),
         "Stage": _p("estg", "Stage", "status", deepcopy(STATUS)),

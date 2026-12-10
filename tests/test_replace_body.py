@@ -19,13 +19,7 @@ from fake_notion import FakeNotion
 from test_append_body import priced
 from test_body import block, other
 from test_read_body import _put
-from test_write_daemon import (  # noqa: F401 - fixtures
-    P1,
-    Daemon,
-    daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import P1, Daemon
 
 from trove import body_search, db
 from trove.settings import BodySettings
@@ -35,7 +29,7 @@ from trove.sync.writes import WriteService
 OLD = "old\n\n- item\n\n  - under\n"
 
 
-def _old(fake: FakeNotion) -> list[dict]:  # noqa: F811
+def _old(fake: FakeNotion) -> list[dict]:
     blocks = [block("paragraph", "old"),
               block("bulleted_list_item", "item",
                     children=[block("bulleted_list_item", "under")])]
@@ -43,25 +37,25 @@ def _old(fake: FakeNotion) -> list[dict]:  # noqa: F811
     return blocks
 
 
-def _read(daemon: Daemon) -> dict:  # noqa: F811
+def _read(daemon: Daemon) -> dict:
     answer = daemon.call(op="read_body", page_id=P1)
     assert answer["ok"] is True, answer
     return answer
 
 
-def _replace(daemon: Daemon, markdown: str, **extra: object) -> dict:  # noqa: F811
+def _replace(daemon: Daemon, markdown: str, **extra: object) -> dict:
     if "expected_body_version" not in extra:
         extra["expected_body_version"] = _read(daemon)["body_version"]
     return daemon.call(op="replace_body", profile="editor", page_id=P1, markdown=markdown,
                        **extra)
 
 
-def _rows(daemon: Daemon) -> list[dict]:  # noqa: F811
+def _rows(daemon: Daemon) -> list[dict]:
     return [r for r in daemon.writes() if r["op"] in ("replace_body", "append_body", "revert")]
 
 
 def test_the_new_body_is_written_and_the_old_blocks_go_to_the_trash(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
     assert _read(daemon)["markdown"] == OLD
@@ -82,7 +76,7 @@ def test_the_new_body_is_written_and_the_old_blocks_go_to_the_trash(
     assert row["version_after"] == after["body_version"]
 
 
-def test_an_empty_markdown_empties_the_body(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_an_empty_markdown_empties_the_body(daemon: Daemon, fake: FakeNotion) -> None:
     _old(fake)
 
     answer = _replace(daemon, "")
@@ -93,7 +87,7 @@ def test_an_empty_markdown_empties_the_body(daemon: Daemon, fake: FakeNotion) ->
 
 
 def test_a_body_markdown_does_not_carry_all_of_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept"), other("child_page", {"title": "Sub"})])
 
@@ -105,7 +99,7 @@ def test_a_body_markdown_does_not_carry_all_of_is_refused(
 
 @pytest.mark.parametrize("kind", ["toggle", "callout"])
 def test_a_body_read_body_renders_only_for_reading_is_refused(
-    daemon: Daemon, fake: FakeNotion, kind: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, kind: str
 ) -> None:
     _put(fake, P1, [block(kind, "shown", children=[block("paragraph", "inside")])])
     read = _read(daemon)
@@ -119,7 +113,7 @@ def test_a_body_read_body_renders_only_for_reading_is_refused(
 
 
 def test_a_body_changed_since_it_was_read_is_a_version_conflict(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     version = _read(daemon)["body_version"]
     _old(fake)
@@ -130,13 +124,13 @@ def test_a_body_changed_since_it_was_read_is_a_version_conflict(
     assert fake.appends() == [] and fake.deletes() == []
 
 
-def test_replace_body_takes_no_position(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_replace_body_takes_no_position(daemon: Daemon, fake: FakeNotion) -> None:
     answer = _replace(daemon, "new", position="start")
 
     assert answer["code"] == "invalid_value" and "position" in answer["error"], answer
 
 
-def test_a_page_in_the_trash_is_not_written(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_page_in_the_trash_is_not_written(daemon: Daemon, fake: FakeNotion) -> None:
     version = _read(daemon)["body_version"]
     assert daemon.call(op="trash_page", profile="wide", page_id=P1)["ok"] is True
 
@@ -146,7 +140,7 @@ def test_a_page_in_the_trash_is_not_written(daemon: Daemon, fake: FakeNotion) ->
     assert fake.appends() == [] and fake.deletes() == []
 
 
-def test_a_dry_run_says_what_it_would_trash(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_dry_run_says_what_it_would_trash(daemon: Daemon, fake: FakeNotion) -> None:
     _old(fake)
 
     answer = _replace(daemon, "new", dry_run=True)
@@ -159,7 +153,7 @@ def test_a_dry_run_says_what_it_would_trash(daemon: Daemon, fake: FakeNotion) ->
 
 
 def test_the_revert_of_a_replace_writes_the_body_back_and_its_revert_again(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     done = _replace(daemon, "new")
@@ -177,7 +171,7 @@ def test_the_revert_of_a_replace_writes_the_body_back_and_its_revert_again(
 
 
 def test_a_revert_after_the_body_changed_is_a_version_conflict(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     done = _replace(daemon, "new")
@@ -192,7 +186,7 @@ def test_a_revert_after_the_body_changed_is_a_version_conflict(
 
 
 def test_a_body_write_that_failed_part_way_is_reverted_by_its_version_after(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
     fake.fail(f"/v1/blocks/{old[1]['id']}$", 400, 1, method="DELETE")
@@ -206,7 +200,7 @@ def test_a_body_write_that_failed_part_way_is_reverted_by_its_version_after(
 
 
 def test_a_revert_that_failed_part_way_is_reverted_to_the_body_before_it(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     # The revert of a replace appends the old body, then fails to trash the new
     # one; its own revert finds what it carried out by `reverts`.
@@ -227,7 +221,7 @@ def test_a_revert_that_failed_part_way_is_reverted_to_the_body_before_it(
 
 
 def test_a_revert_done_before_reverts_was_kept_is_found_by_reverted_by(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     done = _replace(daemon, "new")
@@ -243,7 +237,7 @@ def test_a_revert_done_before_reverts_was_kept_is_found_by_reverted_by(
 
 
 def test_a_body_write_that_failed_part_way_and_left_no_version_says_how_to_undo_it(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
     fake.fail(f"/v1/blocks/{old[1]['id']}$", 400, 1, method="DELETE")
@@ -260,7 +254,7 @@ def test_a_body_write_that_failed_part_way_and_left_no_version_says_how_to_undo_
 
 
 def test_a_body_write_that_failed_before_it_wrote_has_nothing_to_revert(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     fake.fail(f"/v1/blocks/{P1}/children", 400, 1, method="PATCH")
@@ -273,7 +267,7 @@ def test_a_body_write_that_failed_before_it_wrote_has_nothing_to_revert(
 
 
 def test_a_revert_needs_write_on_the_collection(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     done = _replace(daemon, "new")
@@ -287,7 +281,7 @@ def test_a_revert_needs_write_on_the_collection(
 
 
 def test_a_lost_answer_to_a_trash_that_landed_is_done_and_not_sent_again(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
     fake.fail(f"/v1/blocks/{old[0]['id']}$", 502, 1, method="DELETE", applied=True)
@@ -300,7 +294,7 @@ def test_a_lost_answer_to_a_trash_that_landed_is_done_and_not_sent_again(
 
 
 def test_a_lost_answer_to_a_trash_that_did_not_land_is_sent_once_more(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
     fake.fail(f"/v1/blocks/{old[0]['id']}$", 502, 1, method="DELETE")
@@ -313,7 +307,7 @@ def test_a_lost_answer_to_a_trash_that_did_not_land_is_sent_once_more(
 
 
 def test_a_refused_trash_again_of_a_block_now_in_the_trash_is_done(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     # The read after the lost answer lagged; the DELETE once more meets the
     # block in the trash and is refused.
@@ -328,7 +322,7 @@ def test_a_refused_trash_again_of_a_block_now_in_the_trash_is_done(
 
 
 def test_a_refused_trash_again_of_a_block_not_in_the_trash_fails(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
     fake.fail(f"/v1/blocks/{old[0]['id']}$", 502, 1, method="DELETE")
@@ -341,7 +335,7 @@ def test_a_refused_trash_again_of_a_block_not_in_the_trash_fails(
 
 
 def test_a_lost_answer_and_a_failed_read_is_unknown(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
     fake.fail(f"/v1/blocks/{old[0]['id']}$", 502, 1, method="DELETE", applied=True)
@@ -355,7 +349,7 @@ def test_a_lost_answer_and_a_failed_read_is_unknown(
 
 
 def test_a_failure_while_trashing_says_how_far_it_went(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
     fake.fail(f"/v1/blocks/{old[1]['id']}$", 400, 1, method="DELETE")
@@ -373,7 +367,7 @@ def test_a_failure_while_trashing_says_how_far_it_went(
 
 
 def test_a_refusal_with_no_code_or_words_says_its_status_alone(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
     fake.fail(f"/v1/blocks/{old[1]['id']}$", 400, 1, method="DELETE", raw=b"<html>no</html>")
@@ -385,7 +379,7 @@ def test_a_refusal_with_no_code_or_words_says_its_status_alone(
 
 @pytest.mark.parametrize(("budget", "lands"), [(7, False), (8, True)])
 def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     budget: int, lands: bool,
 ) -> None:
     # The read before: the page, its top level, the item's children (3); one
@@ -403,7 +397,7 @@ def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
 
 
 def test_a_replace_counts_only_the_new_body_against_what_read_body_reads(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The old blocks go to the trash: three of them and two new ones fit in 3.
     _old(fake)
@@ -418,7 +412,7 @@ def test_a_replace_counts_only_the_new_body_against_what_read_body_reads(
 
 @pytest.mark.parametrize(("seconds", "lands"), [(15, False), (16, True)])
 def test_a_replace_weighs_each_request_at_its_price(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     seconds: int, lands: bool,
 ) -> None:
     # The read before (3 GETs), one PATCH, two DELETEs, the read after (2 GETs):
@@ -437,7 +431,7 @@ def test_a_replace_weighs_each_request_at_its_price(
 
 
 def test_a_replace_of_140_blocks_by_one_passes_what_one_call_holds(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     # At the real prices: a DELETE costs about 0.7 s live, and 140 of them
     # do not fit in one call.
@@ -452,7 +446,7 @@ def test_a_replace_of_140_blocks_by_one_passes_what_one_call_holds(
 # -- a write that touches the body queues the sync's copy to be read anew -------------
 
 
-def _kept(daemon: Daemon) -> None:  # noqa: F811
+def _kept(daemon: Daemon) -> None:
     """The sync keeps a body of P1, read and taken off its queue."""
     daemon.conn.execute(
         "INSERT INTO bodies(page_id, markdown, body_version, lossless, render_rev, "
@@ -460,13 +454,13 @@ def _kept(daemon: Daemon) -> None:  # noqa: F811
         "'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')", (P1,))
 
 
-def _queued(daemon: Daemon) -> dict[str, dict]:  # noqa: F811
+def _queued(daemon: Daemon) -> dict[str, dict]:
     return {r["page_id"]: dict(r) for r in daemon.conn.execute("SELECT * FROM body_queue")}
 
 
 @pytest.mark.parametrize("op", ["replace_body", "append_body"])
 def test_a_body_written_queues_the_kept_copy_to_be_read_first(
-    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, op: str
 ) -> None:
     _old(fake)
     _kept(daemon)
@@ -480,7 +474,7 @@ def test_a_body_written_queues_the_kept_copy_to_be_read_first(
 
 
 def test_a_revert_of_a_body_queues_the_kept_copy_too(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     write_id = _replace(daemon, "new\n")["write_id"]
@@ -493,7 +487,7 @@ def test_a_revert_of_a_body_queues_the_kept_copy_too(
 
 
 def test_a_template_applied_queues_the_kept_copy_too(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _kept(daemon)
 
@@ -504,7 +498,7 @@ def test_a_template_applied_queues_the_kept_copy_too(
 
 
 def test_a_body_the_sync_does_not_keep_is_not_queued(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
 
@@ -514,7 +508,7 @@ def test_a_body_the_sync_does_not_keep_is_not_queued(
 
 
 def test_a_dry_run_or_a_conflict_queues_nothing(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     _kept(daemon)
@@ -526,7 +520,7 @@ def test_a_dry_run_or_a_conflict_queues_nothing(
 
 
 def test_a_body_queued_but_not_yet_read_is_queued_anew_at_once(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     daemon.conn.execute(
@@ -542,7 +536,7 @@ def test_a_body_queued_but_not_yet_read_is_queued_anew_at_once(
 
 
 def test_a_write_that_fails_part_way_queues_the_kept_copy_too(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     _kept(daemon)
@@ -555,7 +549,7 @@ def test_a_write_that_fails_part_way_queues_the_kept_copy_too(
 
 
 def test_a_template_whose_answer_was_lost_queues_the_kept_copy_too(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _kept(daemon)
     fake.fail(f"/v1/pages/{P1}$", 502, 1, method="PATCH", applied=True)
@@ -569,7 +563,7 @@ def test_a_template_whose_answer_was_lost_queues_the_kept_copy_too(
 # -- a read of the sync that meets a body write is no copy of the body --------------
 
 
-def _worker(daemon: Daemon) -> bodies.Worker:  # noqa: F811
+def _worker(daemon: Daemon) -> bodies.Worker:
     """The sync's reader of bodies beside the daemon's writes, as `trove-sync` has
     it: the same connection and client, the host's clock."""
     settings = replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=6000))
@@ -578,13 +572,13 @@ def _worker(daemon: Daemon) -> bodies.Worker:  # noqa: F811
     return worker
 
 
-def _copy(daemon: Daemon) -> str | None:  # noqa: F811
+def _copy(daemon: Daemon) -> str | None:
     row = daemon.conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (P1,)).fetchone()
     return None if row is None else row[0]
 
 
 def test_a_body_read_by_the_sync_half_way_through_a_replace_is_not_kept(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _old(fake)
     _kept(daemon)
@@ -610,7 +604,7 @@ def test_a_body_read_by_the_sync_half_way_through_a_replace_is_not_kept(
 
 
 def test_a_body_read_by_the_sync_across_the_end_of_a_write_is_not_kept(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _old(fake)
     _kept(daemon)
@@ -649,7 +643,7 @@ def test_a_body_read_by_the_sync_across_the_end_of_a_write_is_not_kept(
 
 
 def test_a_write_left_pending_by_an_earlier_process_holds_no_body_back(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     _kept(daemon)
@@ -667,7 +661,7 @@ def test_a_write_left_pending_by_an_earlier_process_holds_no_body_back(
 
 
 def test_a_write_that_breaks_on_a_bug_ends_failed_and_holds_no_body_back(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _old(fake)
     _kept(daemon)
@@ -690,7 +684,7 @@ def test_a_write_that_breaks_on_a_bug_ends_failed_and_holds_no_body_back(
 
 
 def test_a_template_applied_has_the_body_read_only_once_notion_had_time_to_fill_it(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     _kept(daemon)

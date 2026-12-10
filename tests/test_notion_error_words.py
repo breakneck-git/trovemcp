@@ -9,16 +9,10 @@ from __future__ import annotations
 import json
 
 from fake_notion import FakeNotion
-from test_write_daemon import (  # noqa: F401 - fixtures
-    P1,
-    Daemon,
-    daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import P1, Daemon
 
 
-def refused_with(d: Daemon, fake: FakeNotion, words: str) -> dict:  # noqa: F811
+def refused_with(d: Daemon, fake: FakeNotion, words: str) -> dict:
     body = {"object": "error", "status": 400, "code": "validation_error", "message": words}
     fake.fail(f"/v1/pages/{P1}$", 400, times=1, method="PATCH", raw=json.dumps(body).encode())
     return d.call(profile="editor", page_id=P1, expected_version=d.version(P1),
@@ -26,7 +20,7 @@ def refused_with(d: Daemon, fake: FakeNotion, words: str) -> dict:  # noqa: F811
 
 
 def test_the_long_words_of_a_refusal_are_cut(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     words = "body failed validation: expected one of " + "abcdefgh, " * 5000
 
@@ -39,7 +33,7 @@ def test_the_long_words_of_a_refusal_are_cut(
 
 
 def test_words_of_500_characters_are_whole(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     words = "x" * 500
 

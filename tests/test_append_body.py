@@ -16,16 +16,7 @@ import pytest
 from fake_notion import FakeNotion
 from test_body import block, other
 from test_read_body import _put
-from test_write_daemon import (  # noqa: F401 - fixtures
-    P1,
-    P2,
-    Daemon,
-    _update_in_thread,
-    _wait_for_request,
-    daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import P1, P2, Daemon, _update_in_thread, _wait_for_request
 
 from trove import body, write_access
 from trove.sync import body_read, body_write, writes
@@ -60,20 +51,20 @@ def priced(monkeypatch: pytest.MonkeyPatch, seconds: float, *, get: float = 1.0,
     return clock
 
 
-def _read(daemon: Daemon) -> dict:  # noqa: F811
+def _read(daemon: Daemon) -> dict:
     answer = daemon.call(op="read_body", page_id=P1)
     assert answer["ok"] is True, answer
     return answer
 
 
-def _append(daemon: Daemon, markdown: str, **extra: object) -> dict:  # noqa: F811
+def _append(daemon: Daemon, markdown: str, **extra: object) -> dict:
     if "expected_body_version" not in extra:
         extra["expected_body_version"] = _read(daemon)["body_version"]
     return daemon.call(op="append_body", profile="editor", page_id=P1, markdown=markdown,
                        **extra)
 
 
-def _row(daemon: Daemon) -> dict:  # noqa: F811
+def _row(daemon: Daemon) -> dict:
     rows = [r for r in daemon.writes() if r["op"] == "append_body"]
     assert len(rows) == 1, rows
     return rows[0]
@@ -90,7 +81,7 @@ def _counts(row: dict) -> dict:
 
 
 def test_markdown_is_appended_at_the_end_and_read_back(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "old")])
     before = _read(daemon)
@@ -112,12 +103,12 @@ def test_markdown_is_appended_at_the_end_and_read_back(
         before["body_version"], after["body_version"])
 
 
-def _made(daemon: Daemon, write_id: int) -> list[str]:  # noqa: F811
+def _made(daemon: Daemon, write_id: int) -> list[str]:
     row = next(r for r in daemon.writes() if r["id"] == write_id)
     return json.loads(row["after_json"])["made"]
 
 
-def test_start_and_after_a_block(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_start_and_after_a_block(daemon: Daemon, fake: FakeNotion) -> None:
     first, last = block("paragraph", "first"), block("paragraph", "last")
     _put(fake, P1, [first, last])
 
@@ -134,7 +125,7 @@ def test_start_and_after_a_block(daemon: Daemon, fake: FakeNotion) -> None:  # n
 
 
 def test_the_revert_of_an_append_in_the_middle_trashes_only_what_it_wrote(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     first, last = block("paragraph", "first"), block("paragraph", "last")
     _put(fake, P1, [first, last])
@@ -149,7 +140,7 @@ def test_the_revert_of_an_append_in_the_middle_trashes_only_what_it_wrote(
 
 
 def test_a_long_append_in_the_middle_keeps_only_its_own_blocks(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = block("paragraph", "first")
     _put(fake, P1, [first, *(block("paragraph", f"tail{n}") for n in range(3))])
@@ -171,7 +162,7 @@ def test_a_long_append_in_the_middle_keeps_only_its_own_blocks(
 
 
 def test_each_request_of_an_append_in_the_middle_goes_after_the_last_block_it_made(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # With 100 side by side a request before the last fills the answer's hundred
     # with new blocks; two to a request, its answer lists the blocks after too.
@@ -193,7 +184,7 @@ def test_each_request_of_an_append_in_the_middle_goes_after_the_last_block_it_ma
 
 
 def test_the_revert_of_a_done_append_journaled_before_made_whole_trashes_its_blocks(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     first, last = block("paragraph", "first"), block("paragraph", "last")
     _put(fake, P1, [first, last])
@@ -212,7 +203,7 @@ def test_the_revert_of_a_done_append_journaled_before_made_whole_trashes_its_blo
 
 
 def test_the_answer_to_an_append_before_a_long_tail_comes_in_pages(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     first = block("paragraph", "first")
     _put(fake, P1, [first, *(block("paragraph", f"t{n}") for n in range(150))])
@@ -225,7 +216,7 @@ def test_the_answer_to_an_append_before_a_long_tail_comes_in_pages(
 
 
 def test_a_failed_append_whose_journal_may_name_blocks_after_it_is_not_reverted(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """A daemon before this one kept in `made` every id of the answer, the blocks
     after the new ones too, then failed the row: trashing them would take away
@@ -250,7 +241,7 @@ def test_a_failed_append_whose_journal_may_name_blocks_after_it_is_not_reverted(
     assert _read(daemon)["markdown"] == "first\n\nmiddle\n\nlast\n"
 
 
-def test_after_a_block_named_in_capitals(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_after_a_block_named_in_capitals(daemon: Daemon, fake: FakeNotion) -> None:
     first, last = block("paragraph", "first"), block("paragraph", "last")
     first["id"] = "00000000-0000-4000-8000-0000000abcde"
     _put(fake, P1, [first, last])
@@ -264,7 +255,7 @@ def test_after_a_block_named_in_capitals(daemon: Daemon, fake: FakeNotion) -> No
 
 
 def test_after_a_block_that_is_not_on_the_top_level_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     inner = block("bulleted_list_item", "inner")
     _put(fake, P1, [block("bulleted_list_item", "outer", children=[inner])])
@@ -276,7 +267,7 @@ def test_after_a_block_that_is_not_on_the_top_level_is_refused(
 
 
 def test_a_long_text_goes_in_requests_in_order(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept last")])
     markdown = "\n\n".join(f"p{n}" for n in range(250))
@@ -300,7 +291,7 @@ def test_a_long_text_goes_in_requests_in_order(
 
 
 def test_nesting_deeper_than_one_request_carries_goes_under_the_ids(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     markdown = "- a\n\n  - b\n\n    - c\n\n      - d\n\n        - e\n"
 
@@ -315,7 +306,7 @@ def test_nesting_deeper_than_one_request_carries_goes_under_the_ids(
 
 
 def test_children_left_out_go_under_the_right_sibling(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     markdown = ("- a\n\n  - b1\n\n    - c1\n\n      - d1\n\n  - b2\n\n    - c2\n\n"
                 "      - d2\n")
@@ -325,7 +316,7 @@ def test_children_left_out_go_under_the_right_sibling(
 
 
 def test_more_than_a_hundred_children_go_in_a_second_request(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     markdown = "- list\n\n" + "\n\n".join(f"  - i{n}" for n in range(150)) + "\n"
 
@@ -337,7 +328,7 @@ def test_more_than_a_hundred_children_go_in_a_second_request(
 
 
 def test_children_past_a_hundred_under_several_items_follow_each_one(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     markdown = "\n\n".join(f"- item{k}\n\n" + "\n\n".join(f"  - c{n}" for n in range(120))
                            for k in range(8)) + "\n"
@@ -354,7 +345,7 @@ def test_children_past_a_hundred_under_several_items_follow_each_one(
 
 
 def test_a_body_changed_since_it_was_read_is_a_version_conflict(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     version = _read(daemon)["body_version"]
     _put(fake, P1, [block("paragraph", "someone wrote")])
@@ -367,7 +358,7 @@ def test_a_body_changed_since_it_was_read_is_a_version_conflict(
 
 
 def test_more_than_a_thousand_blocks_is_body_too_large(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = _append(daemon, "\n\n".join(f"p{n}" for n in range(1001)))
 
@@ -384,7 +375,7 @@ def test_more_than_a_thousand_blocks_is_body_too_large(
     ({"body": "x"}, "body"),
 ])
 def test_what_append_body_does_not_take_is_invalid_value(
-    daemon: Daemon, fake: FakeNotion, extra: dict, says: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, extra: dict, says: str
 ) -> None:
     request = {"markdown": "x", "expected_body_version": _read(daemon)["body_version"], **extra}
     request = {k: v for k, v in request.items() if v is not None}
@@ -395,7 +386,7 @@ def test_what_append_body_does_not_take_is_invalid_value(
     assert fake.appends() == []
 
 
-def test_a_page_in_the_trash_is_not_written(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_page_in_the_trash_is_not_written(daemon: Daemon, fake: FakeNotion) -> None:
     version = _read(daemon)["body_version"]
     trashed = daemon.call(op="trash_page", profile="wide", page_id=P1)
     assert trashed["ok"] is True, trashed
@@ -407,7 +398,7 @@ def test_a_page_in_the_trash_is_not_written(daemon: Daemon, fake: FakeNotion) ->
 
 
 def test_a_profile_without_write_on_the_collection_is_forbidden(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = daemon.call(op="append_body", profile="bystander", page_id=P1, markdown="x",
                          expected_body_version=_read(daemon)["body_version"])
@@ -416,7 +407,7 @@ def test_a_profile_without_write_on_the_collection_is_forbidden(
     assert fake.appends() == []
 
 
-def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     answer = _append(daemon, "new", dry_run=True)
 
     assert answer["ok"] is True and answer["dry_run"] is True, answer
@@ -427,7 +418,7 @@ def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:  # n
 
 
 def test_the_revert_of_an_append_puts_the_body_back(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "old")])
     done = _append(daemon, "new")
@@ -454,7 +445,7 @@ def _text(content: str) -> dict:
 
 
 def test_the_revert_of_an_append_trashes_only_its_blocks(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     table = _table()
     _put(fake, P1, [block("paragraph", "old"), table])
@@ -470,7 +461,7 @@ def test_the_revert_of_an_append_trashes_only_its_blocks(
 
 
 def test_the_revert_of_an_append_after_the_body_changed_is_a_version_conflict(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "old"), _table()])
     done = _append(daemon, "new")
@@ -483,7 +474,7 @@ def test_the_revert_of_an_append_after_the_body_changed_is_a_version_conflict(
 
 
 def test_the_revert_of_an_append_journaled_without_its_blocks_is_refused_on_a_lossy_body(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "old"), _table()])
     before = _read(daemon)["markdown"]
@@ -502,7 +493,7 @@ def test_the_revert_of_an_append_journaled_without_its_blocks_is_refused_on_a_lo
 
 
 def test_the_revert_of_an_append_trashes_its_top_level_not_the_children_written_after(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "old")])
     # Two levels below the top go in one request; the third in one of its own.
@@ -518,7 +509,7 @@ def test_the_revert_of_an_append_trashes_its_top_level_not_the_children_written_
 
 
 def test_the_revert_of_a_revert_of_an_append_on_a_lossy_body_is_refused_as_any_replace(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "old"), _table()])
     done = _append(daemon, "new")
@@ -536,7 +527,7 @@ def test_the_revert_of_a_revert_of_an_append_on_a_lossy_body_is_refused_as_any_r
 # -- a revert over several calls: what is left of it -----------------------------
 
 
-def _five(daemon: Daemon, fake: FakeNotion,  # noqa: F811
+def _five(daemon: Daemon, fake: FakeNotion,
           monkeypatch: pytest.MonkeyPatch) -> tuple[int, list[str]]:
     """An append of five blocks after one kept, and a call priced so that a
     revert trashes three of them: the read before (2) and three DELETEs make 5;
@@ -550,12 +541,12 @@ def _five(daemon: Daemon, fake: FakeNotion,  # noqa: F811
     return done["write_id"], made
 
 
-def _revert_rows(daemon: Daemon, write_id: int) -> list[dict]:  # noqa: F811
+def _revert_rows(daemon: Daemon, write_id: int) -> list[dict]:
     return [r for r in daemon.writes() if r["op"] == "revert" and r["reverts"] == write_id]
 
 
 def test_a_revert_of_an_append_past_one_call_trashes_what_fits_and_the_next_the_rest(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, made = _five(daemon, fake, monkeypatch)
 
@@ -576,7 +567,7 @@ def test_a_revert_of_an_append_past_one_call_trashes_what_fits_and_the_next_the_
 
 
 def test_trashes_of_a_revert_of_an_append_slower_than_their_price_stop_by_the_clock(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each DELETE takes twice its price: the revert sends none that would end
     past the seconds of one call, names those it left, and a revert again
@@ -614,7 +605,7 @@ def test_trashes_of_a_revert_of_an_append_slower_than_their_price_stop_by_the_cl
 
 
 def test_an_append_is_reverted_only_once_nothing_of_it_is_left(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, _made = _five(daemon, fake, monkeypatch)
 
@@ -630,7 +621,7 @@ def test_an_append_is_reverted_only_once_nothing_of_it_is_left(
 
 
 def test_the_rest_of_a_revert_after_the_body_changed_is_a_version_conflict(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, made = _five(daemon, fake, monkeypatch)
     first = daemon.call(op="revert", profile="editor", write_id=write_id)
@@ -650,7 +641,7 @@ def test_the_rest_of_a_revert_after_the_body_changed_is_a_version_conflict(
 
 
 def test_a_revert_whose_trash_landed_with_its_answer_lost_goes_on_past_that_block(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "x\n\ny\n\nz\n")
@@ -672,7 +663,7 @@ def test_a_revert_whose_trash_landed_with_its_answer_lost_goes_on_past_that_bloc
 
 
 def test_a_revert_whose_first_trash_landed_with_its_answer_lost_goes_on_past_it(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "x\n\ny\n\nz\n")
@@ -696,7 +687,7 @@ def test_a_revert_whose_first_trash_landed_with_its_answer_lost_goes_on_past_it(
 
 
 def test_the_rest_of_a_revert_that_trashed_some_and_left_no_body_after_is_refused(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, made = _five(daemon, fake, monkeypatch)
     first = daemon.call(op="revert", profile="editor", write_id=write_id)
@@ -714,7 +705,7 @@ def test_the_rest_of_a_revert_that_trashed_some_and_left_no_body_after_is_refuse
 
 
 def test_the_rest_of_a_revert_the_daemon_failed_in_after_a_trash_was_sent_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "x\n\ny\n\nz\n")
@@ -740,7 +731,7 @@ def test_the_rest_of_a_revert_the_daemon_failed_in_after_a_trash_was_sent_is_ref
 
 
 def test_a_revert_failed_in_the_middle_names_the_blocks_left_and_the_next_trashes_them(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "x\n\ny\n\nz\n")
@@ -764,7 +755,7 @@ def test_a_revert_failed_in_the_middle_names_the_blocks_left_and_the_next_trashe
 
 
 def test_a_revert_failed_before_the_rest_was_journaled_goes_on_from_what_it_trashed(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "x\n\ny\n\nz\n")
@@ -783,7 +774,7 @@ def test_a_revert_failed_before_the_rest_was_journaled_goes_on_from_what_it_tras
 
 
 def test_the_rest_of_a_revert_whose_body_after_is_unknown_is_refused_with_its_blocks(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, made = _five(daemon, fake, monkeypatch)
     first = daemon.call(op="revert", profile="editor", write_id=write_id)
@@ -801,7 +792,7 @@ def test_the_rest_of_a_revert_whose_body_after_is_unknown_is_refused_with_its_bl
 
 
 def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its_blocks(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A revert whose daemon stopped under way leaves its row pending, the body
     maybe moved: the next revert names the blocks left instead of a
@@ -830,7 +821,7 @@ def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its
     assert fake.deletes() == made  # the second of the stopped revert's, refused
 
 
-def stopped_revert(daemon: Daemon, write_id: int) -> int:  # noqa: F811
+def stopped_revert(daemon: Daemon, write_id: int) -> int:
     """The row of a revert of write `write_id` whose daemon was stopped before
     its first request to Notion, as it stands: pending, journaled by an earlier
     process."""
@@ -844,7 +835,7 @@ def stopped_revert(daemon: Daemon, write_id: int) -> int:  # noqa: F811
     return cursor.lastrowid
 
 
-def gets_after_the_last_delete(daemon: Daemon) -> list[str]:  # noqa: F811
+def gets_after_the_last_delete(daemon: Daemon) -> list[str]:
     """The paths read since the mark after the last DELETE sent."""
     sent = daemon.since_mark()
     last = max(n for n, (method, _path) in enumerate(sent) if method == "DELETE")
@@ -852,7 +843,7 @@ def gets_after_the_last_delete(daemon: Daemon) -> list[str]:  # noqa: F811
 
 
 def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_back_no_revert(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A revert whose daemon stopped before it sent anything left the body as
     the reverts before it did: its row ends failed, and the next revert trashes
@@ -872,7 +863,7 @@ def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_
 
 
 def test_a_revert_of_an_append_that_cannot_trash_one_block_in_a_call_is_refused(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, _made = _five(daemon, fake, monkeypatch)
     # The read before (2) fits, a DELETE besides it does not.
@@ -885,7 +876,7 @@ def test_a_revert_of_an_append_that_cannot_trash_one_block_in_a_call_is_refused(
 
 
 def test_a_revert_of_a_large_append_prices_no_more_counts_than_a_call_could_trash(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "\n\n".join(f"p{n}" for n in range(60)))
@@ -908,7 +899,7 @@ def test_a_revert_of_a_large_append_prices_no_more_counts_than_a_call_could_tras
 
 
 def test_a_dry_run_of_a_revert_past_one_call_says_what_it_would_trash_and_leave(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, _made = _five(daemon, fake, monkeypatch)
 
@@ -920,7 +911,7 @@ def test_a_dry_run_of_a_revert_past_one_call_says_what_it_would_trash_and_leave(
 
 
 def test_a_revert_of_an_append_reads_no_body_after_and_keeps_the_version_read_body_gives(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An append of many blocks with children onto a small body: the body
     after takes 22 requests to read. Read before and after, no count of
@@ -948,7 +939,7 @@ def test_a_revert_of_an_append_reads_no_body_after_and_keeps_the_version_read_bo
 
 
 def test_a_revert_failed_part_way_keeps_the_version_of_what_it_trashed(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "- x\n\n  - under x\n\ny\n\nz\n")
@@ -967,7 +958,7 @@ def test_a_revert_failed_part_way_keeps_the_version_of_what_it_trashed(
 
 
 def test_a_failure_in_the_middle_says_what_was_written(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     version = _read(daemon)["body_version"]
     fake.fail(f"/v1/blocks/{P1}/children$", 400, 1, method="PATCH", after=1)
@@ -992,7 +983,7 @@ def test_a_failure_in_the_middle_says_what_was_written(
 
 
 def test_a_lost_answer_is_unknown_and_not_sent_again(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.fail(f"/v1/blocks/{P1}/children$", 502, 1, method="PATCH", applied=True)
 
@@ -1006,7 +997,7 @@ def test_a_lost_answer_is_unknown_and_not_sent_again(
 
 
 def test_a_body_not_read_after_leaves_its_version_unknown(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     version = _read(daemon)["body_version"]
     # The read before the write goes through, the read after it does not.
@@ -1022,7 +1013,7 @@ def test_a_body_not_read_after_leaves_its_version_unknown(
 
 
 def test_create_page_carries_two_levels_under_the_top_one(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = daemon.call(op="create_page", profile="editor", parent={"collection": "example_db"},
                          properties={"Name": "Deep"}, body="- a\n\n  - b\n\n    - c\n")
@@ -1033,7 +1024,7 @@ def test_create_page_carries_two_levels_under_the_top_one(
 
 
 def test_an_unchanged_placeholder_page_is_left_alone(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """A block outside the subset stays as it is: the append adds beside it."""
     _put(fake, P1, [other("child_page", {"title": "Sub"})])
@@ -1043,7 +1034,7 @@ def test_an_unchanged_placeholder_page_is_left_alone(
 
 
 def test_an_answer_that_lists_fewer_blocks_is_a_failure_that_says_what_was_written(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     version = _read(daemon)["body_version"]
     real = daemon.client.append_block_children
@@ -1075,7 +1066,7 @@ def test_an_answer_that_lists_fewer_blocks_is_a_failure_that_says_what_was_writt
 
 
 def test_a_written_block_its_parent_does_not_list_leaves_its_children_unwritten(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     version = _read(daemon)["body_version"]
     real = daemon.client.block_children
@@ -1094,7 +1085,7 @@ def test_a_written_block_its_parent_does_not_list_leaves_its_children_unwritten(
 
 
 def test_nothing_after_the_write_leaves_the_row_pending(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = daemon.client.append_block_children
 
@@ -1115,7 +1106,7 @@ def test_nothing_after_the_write_leaves_the_row_pending(
 
 
 def test_nothing_before_the_write_leaves_the_row_pending(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     version = _read(daemon)["body_version"]
 
@@ -1135,7 +1126,7 @@ def test_nothing_before_the_write_leaves_the_row_pending(
 
 
 def test_an_append_after_which_the_body_takes_more_requests_to_read_is_refused_first(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The read before (2), one append, the read after: the page, its children,
     # the children of each new item (4): 7 > 6.
@@ -1150,7 +1141,7 @@ def test_an_append_after_which_the_body_takes_more_requests_to_read_is_refused_f
 
 
 def test_an_append_after_which_the_body_reads_in_as_many_requests_is_written(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The read before (2), one append, the read after: the page, its children,
     # the children of the item (3): 6 in the call.
@@ -1165,7 +1156,7 @@ def test_an_append_after_which_the_body_reads_in_as_many_requests_is_written(
 
 
 def test_an_append_after_which_the_body_holds_more_blocks_than_read_body_reads_is_refused(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept"), block("paragraph", "too")])
     version = _read(daemon)["body_version"]
@@ -1178,7 +1169,7 @@ def test_an_append_after_which_the_body_holds_more_blocks_than_read_body_reads_i
 
 
 def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The read before (2), the appends and the read after: the page and its
     # children in pages of 100 — 101 take two appends and two pages: 7; 100, 5.
@@ -1198,7 +1189,7 @@ def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
 
 
 def test_an_append_after_which_the_body_holds_as_many_blocks_as_read_body_reads_is_written(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept"), block("paragraph", "too")])
     version = _read(daemon)["body_version"]
@@ -1211,7 +1202,7 @@ def test_an_append_after_which_the_body_holds_as_many_blocks_as_read_body_reads_
 
 
 def test_a_block_notion_says_has_children_is_counted_as_its_read_even_with_none(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # read_body asks for the children of each block with has_children, listed
     # or not: 1 + 1 + 2 before, one append, and after the new item with its
@@ -1230,7 +1221,7 @@ def test_a_block_notion_says_has_children_is_counted_as_its_read_even_with_none(
 
 
 def test_a_sub_page_with_children_is_not_counted_as_a_read(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # read_body does not read into a sub-page, has_children or not: the page and
     # its top level are 2 before and 2 after the append, 5 with it: at CALL_GETS_MAX.
@@ -1247,7 +1238,7 @@ def test_a_sub_page_with_children_is_not_counted_as_a_read(
 
 @pytest.mark.parametrize(("budget", "lands"), [(4, False), (5, True)])
 def test_an_append_whose_requests_pass_one_call_is_refused_before_any_write(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     budget: int, lands: bool,
 ) -> None:
     # The read before: the page, its top level (2); one append; the read after:
@@ -1267,7 +1258,7 @@ def test_an_append_whose_requests_pass_one_call_is_refused_before_any_write(
 
 @pytest.mark.parametrize(("budget", "lands"), [(6, False), (7, True)])
 def test_the_read_after_an_append_counts_the_body_already_there(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     budget: int, lands: bool,
 ) -> None:
     # The read before: the page, its top level, the item's children (3); one
@@ -1288,7 +1279,7 @@ def test_the_read_after_an_append_counts_the_body_already_there(
 
 @pytest.mark.parametrize(("seconds", "lands"), [(6, False), (7, True)])
 def test_an_append_weighs_each_request_at_its_price(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     seconds: int, lands: bool,
 ) -> None:
     # The read before (2 GETs), one PATCH, the read after (2 GETs): 5 requests,
@@ -1309,7 +1300,7 @@ def test_an_append_weighs_each_request_at_its_price(
 
 @pytest.mark.parametrize(("seconds", "lands"), [(1, False), (5, True)])
 def test_the_wait_for_the_write_under_way_comes_off_the_call(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     seconds: int, lands: bool,
 ) -> None:
     # 5 requests at 0.2 s fit in a call of 1 s alone, not after 0.6 s of waiting

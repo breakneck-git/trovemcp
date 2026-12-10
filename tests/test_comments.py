@@ -15,14 +15,7 @@ import pytest
 from fake_notion import PERSON_ID, FakeNotion
 from test_body import block, other, text
 from test_write_create import age
-from test_write_daemon import (  # noqa: F401 - fixtures
-    P1,
-    P2,
-    Daemon,
-    daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import P1, P2, Daemon
 
 from trove.sync import body_read
 

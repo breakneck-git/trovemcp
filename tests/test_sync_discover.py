@@ -66,8 +66,8 @@ def settings_for(*overrides: Source, exclude: tuple[str, ...] = (), db_path: Pat
     )
 
 
-@pytest.fixture
-def fake():
+@pytest.fixture(name="fake")
+def discover_fake():
     with FakeNotion() as fake:
         fake.add_source(DS_A, schema("Сад и огород"))
         fake.add_source(DS_B, schema("Notices"))
@@ -76,13 +76,13 @@ def fake():
         yield fake
 
 
-@pytest.fixture
-def path(tmp_path: Path) -> Path:
+@pytest.fixture(name="path")
+def discover_path(tmp_path: Path) -> Path:
     return tmp_path / "trove.db"
 
 
-@pytest.fixture
-def conn(path: Path):
+@pytest.fixture(name="conn")
+def discover_conn(path: Path):
     conn = db.open_writer(path)
     yield conn
     conn.close()

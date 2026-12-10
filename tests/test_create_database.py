@@ -15,18 +15,8 @@ from typing import Any
 
 import pytest
 from fake_notion import FakeNotion
-from test_write_daemon import (  # noqa: F401 - fixtures
-    Daemon,
-    fake,
-    short_dir,
-)
-from test_write_outside import (  # noqa: F401 - fixtures
-    CHILD,
-    ROOT,
-    STRAY,
-    _id,
-    daemon,
-)
+from test_write_daemon import Daemon
+from test_write_outside import CHILD, ROOT, STRAY, _id, outside_daemon  # noqa: F401 - fixtures
 
 from trove import sources
 from trove.sync import discover
@@ -53,7 +43,7 @@ PROPERTIES = {
 
 
 @pytest.fixture
-def d(daemon: Daemon) -> Daemon:  # noqa: F811
+def d(daemon: Daemon) -> Daemon:
     daemon.profiles_path.write_text(daemon.profiles_path.read_text() + ADMIN)
     return daemon
 
@@ -167,7 +157,7 @@ def test_a_dry_run_returns_the_request_and_makes_nothing(d: Daemon) -> None:
 
 
 def test_a_lost_answer_is_outcome_unknown_and_not_sent_again(
-    d: Daemon, fake: FakeNotion  # noqa: F811
+    d: Daemon, fake: FakeNotion
 ) -> None:
     fake.fail("^/v1/databases$", 503, times=1, method="POST", applied=True)
 
@@ -204,7 +194,7 @@ def test_the_revert_takes_admin_on_the_new_collection(d: Daemon) -> None:
     assert d.fake.patches() == []
 
 
-def test_the_profile_file_may_name_the_new_collection(d: Daemon, short_dir: Path) -> None:  # noqa: F811
+def test_the_profile_file_may_name_the_new_collection(d: Daemon, short_dir: Path) -> None:
     """The name the answer gives is a collection the profile file may name now."""
     made = make(d, "star_admin")
     d.profiles_path.write_text(d.profiles_path.read_text() + (
@@ -220,7 +210,7 @@ def test_the_profile_file_may_name_the_new_collection(d: Daemon, short_dir: Path
 # -- a partial answer -----------------------------------------------------------
 
 
-def test_a_partial_answer_is_read_again(d: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_partial_answer_is_read_again(d: Daemon, fake: FakeNotion) -> None:
     """The answer may be {object, id} alone; the database is read for its
     data source."""
     fake.partial_database_answer = True

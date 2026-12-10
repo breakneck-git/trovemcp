@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import BOT_ID, FakeNotion
-from test_write_daemon import (  # noqa: F401 - fixtures
+from test_write_daemon import (
     DS_MAIN,
     DS_OTHER,
     MAIN,
@@ -28,9 +28,7 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     PROFILES,
     T11,
     Daemon,
-    fake,
     page_id,
-    short_dir,
 )
 
 from trove import db

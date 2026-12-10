@@ -25,12 +25,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from db_fixtures import SyncDb, page_id
-from test_body_search import (  # noqa: F401 - fixture
-    Bodies,
-    fake,
-    kept_settings,
-    tools_for,
-)
+from test_body_search import Bodies, empty_fake, kept_settings, tools_for  # noqa: F401 - fixtures
 
 from trove import db
 from trove.errors import BadCondition
@@ -73,7 +68,7 @@ def two_kept(sync_db: SyncDb, *, enabled: bool = True) -> Settings:
 
 
 @pytest.fixture
-def two(sync_db: SyncDb, fake) -> Bodies:  # noqa: F811
+def two(sync_db: SyncDb, fake) -> Bodies:
     sync_db.put("loans", 11, Name="Drill", Status="Open")
     sync_db.put("loans", 12, Name="Saw", Status="Open")
     sync_db.put("members", 21, Name="Alice")

@@ -12,9 +12,9 @@ import json
 
 import pytest
 from fake_notion import FakeNotion
-from test_api_limits import DESTRUCTIVE, SAFE, _hash, daemon  # noqa: F401 - fixture
+from test_api_limits import DESTRUCTIVE, SAFE, _hash, limits_daemon  # noqa: F401 - fixtures
 from test_server_write import CALLER, _config, _payload, _session
-from test_write_daemon import DS_MAIN, Daemon, fake, short_dir  # noqa: F401 - fixtures
+from test_write_daemon import DS_MAIN, Daemon
 
 CONFIRM = "anthropic/requiresUserInteraction"
 
@@ -37,7 +37,7 @@ def group_of(config: dict, option_id: str) -> str | None:
 
 
 def test_update_options_sends_the_complete_list_with_the_changes_by_id(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     assert call(daemon, fake, SAFE, {"op": "add_options", "property": "Stage",
                                      "options": [{"name": "Shut"}]})["ok"] is True
@@ -66,7 +66,7 @@ def test_update_options_sends_the_complete_list_with_the_changes_by_id(
 
 
 def test_a_revert_of_update_options_puts_colour_description_and_group_back(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     first = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage", "options": [
         {"id": "st-a", "color": "red", "description": "Not begun", "group": "Later"}]})
@@ -93,7 +93,7 @@ def lose_the_answer(notion: FakeNotion, *, applied: bool) -> None:
 ])
 @pytest.mark.parametrize("applied", [True, False])
 def test_a_lost_answer_of_update_options_is_ok_only_where_the_change_landed(
-    daemon: Daemon, fake: FakeNotion, asked: dict, applied: bool  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, asked: dict, applied: bool
 ) -> None:
     lose_the_answer(fake, applied=applied)
 
@@ -109,7 +109,7 @@ def test_a_lost_answer_of_update_options_is_ok_only_where_the_change_landed(
 
 @pytest.mark.parametrize("applied", [True, False])
 def test_a_lost_answer_of_a_revert_of_update_options_is_ok_only_where_it_landed(
-    daemon: Daemon, fake: FakeNotion, applied: bool  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, applied: bool
 ) -> None:
     first = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage", "options": [
         {"id": "st-a", "color": "red", "group": "Later"}]})
@@ -130,7 +130,7 @@ def test_a_lost_answer_of_a_revert_of_update_options_is_ok_only_where_it_landed(
     (("Later", "Parked"), "Later"),
 ])
 def test_a_new_status_option_without_a_group_goes_to_to_do_else_to_the_first(
-    daemon: Daemon, fake: FakeNotion, names: tuple[str, str], lands_in: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, names: tuple[str, str], lands_in: str
 ) -> None:
     first, second = names
     stage(fake)["groups"] = [
@@ -146,7 +146,7 @@ def test_a_new_status_option_without_a_group_goes_to_to_do_else_to_the_first(
 
 
 def test_remove_options_is_destructive_and_has_no_revert(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     removal = {"op": "remove_options", "property": "Status", "options": ["BETA"]}
     unconfirmed = call(daemon, fake, SAFE, removal)
@@ -198,7 +198,7 @@ def test_remove_options_is_destructive_and_has_no_revert(
                    "options": [{"name": "Open", "color": "red"}]}, "invalid_value", "loses nothing"),
 ])
 def test_option_changes_refused_without_asking_notion(
-    daemon: Daemon, fake: FakeNotion, op: str, change: dict, code: str, says: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, op: str, change: dict, code: str, says: str
 ) -> None:
     answer = call(daemon, fake, op, change)
     assert answer["code"] == code, answer
@@ -206,7 +206,7 @@ def test_option_changes_refused_without_asking_notion(
     assert patches(fake) == []
 
 
-def test_the_tools_say_what_they_do_with_options(daemon: Daemon) -> None:  # noqa: F811
+def test_the_tools_say_what_they_do_with_options(daemon: Daemon) -> None:
     async def body(s):
         return await s.tools(), _payload(await s.call("describe"))
 
@@ -223,7 +223,7 @@ def test_the_tools_say_what_they_do_with_options(daemon: Daemon) -> None:  # noq
 
 
 def test_update_schema_destructive_says_a_removed_option_may_come_back_with_its_values(
-    daemon: Daemon,  # noqa: F811
+    daemon: Daemon,
 ) -> None:
     """Notion clears a removed option from the pages that hold it; add_options of
     the same name has brought the values back under a new id. The description

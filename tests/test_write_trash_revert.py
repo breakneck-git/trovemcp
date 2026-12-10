@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
-from test_write_daemon import (  # noqa: F401 - fixtures
+from test_write_daemon import (
     DS_MAIN,
     MAIN,
     NOW,
@@ -25,10 +25,8 @@ from test_write_daemon import (  # noqa: F401 - fixtures
     T11,
     T12,
     Daemon,
-    fake,
     main_page,
     page_id,
-    short_dir,
 )
 
 from trove import db

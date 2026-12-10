@@ -23,7 +23,6 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -168,34 +167,6 @@ def person_page(n: int, back: list[str]) -> dict:
     }
 
 
-@pytest.fixture
-def short_dir() -> Iterator[Path]:
-    """A directory with a short path: a unix socket path is at most 104 bytes on
-    macOS, and pytest's tmp_path there is longer than that."""
-    path = Path(tempfile.mkdtemp(prefix="tw", dir="/tmp"))
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeNotion]:
-    with FakeNotion() as fake:
-        fake.add_source(DS_MAIN, {"title": [], "properties": main_schema()})
-        fake.add_source(DS_PEOPLE, {"title": [], "properties": people_schema()})
-        fake.add_source(DS_OTHER, {"title": [], "properties": {
-            "Name": _p("onam", "Name", "title")}})
-        fake.link_dual(DS_MAIN, "eown", DS_PEOPLE, "xbck")
-        fake.put_page(DS_MAIN, main_page(1, link=[T11]))
-        fake.put_page(DS_MAIN, main_page(2, notes=text("loud", bold=True)))
-        fake.put_page(DS_PEOPLE, person_page(11, [P1]))
-        fake.put_page(DS_PEOPLE, person_page(12, []))
-        fake.put_page(DS_OTHER, {
-            "id": O21, "last_edited_time": EDITED,
-            "properties": {"Name": {"id": "onam", "type": "title", "title": text("Other")}},
-        })
-        yield fake
-
-
 class Daemon:
     """The daemon's write side over a real socket, beside its sync: one writer
     connection and one client for both, as `trove-sync` has them."""
@@ -261,13 +232,6 @@ def ask(path: Path, request: dict) -> dict:
                 break
             data += chunk
     return json.loads(data)
-
-
-@pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
-    d = Daemon(short_dir, fake)
-    yield d
-    d.close()
 
 
 def sha(path: Path) -> str:

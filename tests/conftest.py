@@ -1,16 +1,40 @@
-"""Synthetic fixtures: the sync database the server reads.
+"""Synthetic fixtures: the sync database the server reads, and the write daemon over
+a fake Notion.
 
 Every id, name and tag here is invented. Nothing in this directory comes from a
 real Notion workspace, and nothing should ever be copied into it from one.
+
+A module that needs another `fake` or `daemon` defines its own. One that lends its
+version to a second module names the function apart from the fixture
+(`@pytest.fixture(name=...)`), so the import is never shadowed by a parameter.
 """
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from db_fixtures import SyncDb, build, settings_toml
+from fake_notion import FakeNotion
+from test_write_daemon import (
+    DS_MAIN,
+    DS_OTHER,
+    DS_PEOPLE,
+    EDITED,
+    O21,
+    P1,
+    T11,
+    Daemon,
+    _p,
+    main_page,
+    main_schema,
+    people_schema,
+    person_page,
+    text,
+)
 
 # What the server answers with beyond [[sources]]: field names are those of
 # `db_fixtures.SCHEMAS`.
@@ -47,6 +71,41 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if item.get_closest_marker("host"):
             item.add_marker(skip)
+
+
+@pytest.fixture
+def short_dir() -> Iterator[Path]:
+    """A directory with a short path: a unix socket path is at most 104 bytes on
+    macOS, and pytest's tmp_path there is longer than that."""
+    path = Path(tempfile.mkdtemp(prefix="tw", dir="/tmp"))
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture
+def fake() -> Iterator[FakeNotion]:
+    with FakeNotion() as fake:
+        fake.add_source(DS_MAIN, {"title": [], "properties": main_schema()})
+        fake.add_source(DS_PEOPLE, {"title": [], "properties": people_schema()})
+        fake.add_source(DS_OTHER, {"title": [], "properties": {
+            "Name": _p("onam", "Name", "title")}})
+        fake.link_dual(DS_MAIN, "eown", DS_PEOPLE, "xbck")
+        fake.put_page(DS_MAIN, main_page(1, link=[T11]))
+        fake.put_page(DS_MAIN, main_page(2, notes=text("loud", bold=True)))
+        fake.put_page(DS_PEOPLE, person_page(11, [P1]))
+        fake.put_page(DS_PEOPLE, person_page(12, []))
+        fake.put_page(DS_OTHER, {
+            "id": O21, "last_edited_time": EDITED,
+            "properties": {"Name": {"id": "onam", "type": "title", "title": text("Other")}},
+        })
+        yield fake
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
+    d = Daemon(short_dir, fake)
+    yield d
+    d.close()
 
 
 @pytest.fixture

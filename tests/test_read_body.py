@@ -16,15 +16,7 @@ from pathlib import Path
 import pytest
 from fake_notion import FakeNotion, database_of
 from test_body import block, other
-from test_write_daemon import (  # noqa: F401 - fixtures
-    DS_MAIN,
-    EDITED,
-    P1,
-    Daemon,
-    fake,
-    page_id,
-    short_dir,
-)
+from test_write_daemon import DS_MAIN, EDITED, P1, Daemon, page_id
 
 from trove.body import render
 from trove.notion import Stopped

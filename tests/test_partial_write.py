@@ -15,7 +15,7 @@ from fake_notion import FakeNotion
 from test_append_body import _append, _read, _row
 from test_body import block
 from test_read_body import _put
-from test_write_daemon import P1, Daemon, daemon, fake, short_dir  # noqa: F401
+from test_write_daemon import P1, Daemon
 
 from trove.sync import body_write
 
@@ -37,12 +37,12 @@ def _stop_after_first_append(d: Daemon) -> None:
     d.client.append_block_children = append  # type: ignore[method-assign]
 
 
-def _sizes(fake: FakeNotion) -> list[int]:  # noqa: F811
+def _sizes(fake: FakeNotion) -> list[int]:
     return [len(b["children"]) for _p, b in fake.appends()]
 
 
 def test_a_stop_after_the_first_request_of_an_append_is_a_partial_write(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     before = _read(daemon)["body_version"]
@@ -59,7 +59,7 @@ def test_a_stop_after_the_first_request_of_an_append_is_a_partial_write(
 
 
 def test_a_refusal_of_notion_on_the_second_request_of_an_append_is_a_partial_write(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     fake.fail("/v1/blocks/[^/]+/children$", 400, 1, after=1, method="PATCH")
@@ -72,7 +72,7 @@ def test_a_refusal_of_notion_on_the_second_request_of_an_append_is_a_partial_wri
     assert (row["state"], row["reason"]) == ("failed", "notion_error"), row
 
 
-def test_a_stop_before_the_first_request_is_sync_down(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_stop_before_the_first_request_is_sync_down(daemon: Daemon, fake: FakeNotion) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     before = _read(daemon)["body_version"]
     stop = threading.Event()
@@ -86,7 +86,7 @@ def test_a_stop_before_the_first_request_is_sync_down(daemon: Daemon, fake: Fake
 
 
 def test_a_stop_on_the_first_request_of_an_append_is_sync_down(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The write is under way, but its first request is the one stopped: nothing
     landed, so it is the stop's own code."""
@@ -109,7 +109,7 @@ def test_a_stop_on_the_first_request_of_an_append_is_sync_down(
 
 
 def test_a_refusal_of_the_first_request_of_a_replace_is_notion_error(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     fake.fail(f"/v1/blocks/{P1}/children", 400, 1, method="PATCH")

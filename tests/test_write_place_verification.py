@@ -15,17 +15,7 @@ from pathlib import Path
 import pytest
 from fake_notion import BOT_ID, FakeNotion
 from test_server_write import CALLER, _config, _payload, _refusal, _session
-from test_write_daemon import (  # noqa: F401 - fixtures
-    DS_MAIN,
-    P1,
-    T11,
-    Daemon,
-    _p,
-    fake,
-    main_page,
-    main_schema,
-    short_dir,
-)
+from test_write_daemon import DS_MAIN, P1, T11, Daemon, _p, main_page, main_schema
 
 START = "2026-11-01T09:00:00+00:00"
 END = "2026-12-01T09:00:00+00:00"

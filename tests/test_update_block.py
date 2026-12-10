@@ -13,23 +13,16 @@ import pytest
 from fake_notion import FakeNotion
 from test_body import _SIGNED, block, hosted, other, text
 from test_read_body import _put
-from test_write_daemon import (  # noqa: F401 - fixtures
-    P1,
-    P2,
-    Daemon,
-    daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import P1, P2, Daemon
 
 
-def _read(daemon: Daemon, **extra: object) -> dict:  # noqa: F811
+def _read(daemon: Daemon, **extra: object) -> dict:
     answer = daemon.call(op="read_body", page_id=P1, **extra)
     assert answer["ok"] is True, answer
     return answer
 
 
-def _update(daemon: Daemon, block_id: str, markdown: str,  # noqa: F811
+def _update(daemon: Daemon, block_id: str, markdown: str,
             **extra: object) -> dict:
     if "expected_body_version" not in extra:
         extra["expected_body_version"] = _read(daemon)["body_version"]
@@ -38,7 +31,7 @@ def _update(daemon: Daemon, block_id: str, markdown: str,  # noqa: F811
                        **extra)
 
 
-def _rows(daemon: Daemon, op: str) -> list[dict]:  # noqa: F811
+def _rows(daemon: Daemon, op: str) -> list[dict]:
     return [r for r in daemon.writes() if r["op"] == op]
 
 
@@ -55,7 +48,7 @@ def _table(*rows: list[str], header: bool = True) -> dict[str, Any]:
 
 
 def test_with_ids_puts_the_id_of_every_block_before_it_at_any_depth(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     child = block("paragraph", "inner")
     item = block("bulleted_list_item", "item", children=[child])
@@ -81,7 +74,7 @@ def test_with_ids_puts_the_id_of_every_block_before_it_at_any_depth(
 
 
 def test_with_ids_puts_the_id_of_a_table_row_after_its_line(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     table = _table(["h1", "h2"], ["x", ""])
     _put(fake, P1, [table])
@@ -96,7 +89,7 @@ def test_with_ids_puts_the_id_of_a_table_row_after_its_line(
     assert answer["body_version"] == _read(daemon)["body_version"]
 
 
-def test_with_ids_is_true_or_false(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_with_ids_is_true_or_false(daemon: Daemon, fake: FakeNotion) -> None:
     _put(fake, P1, [block("paragraph", "p")])
 
     answer = daemon.call(op="read_body", page_id=P1, with_ids="yes")
@@ -115,7 +108,7 @@ def test_with_ids_is_true_or_false(daemon: Daemon, fake: FakeNotion) -> None:  #
      "```go\ny := 2\n```"),
 ])
 def test_a_block_is_made_the_markdown(
-    daemon: Daemon, fake: FakeNotion,  # noqa: F811
+    daemon: Daemon, fake: FakeNotion,
     before: dict, markdown: str, after: str,
 ) -> None:
     keep = block("paragraph", "kept")
@@ -143,7 +136,7 @@ def body_of(one: dict) -> str:
     return body.render([one]).markdown.removesuffix("\n")
 
 
-def test_a_list_item_keeps_its_children(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_list_item_keeps_its_children(daemon: Daemon, fake: FakeNotion) -> None:
     item = block("bulleted_list_item", "a", children=[block("bulleted_list_item", "b")])
     _put(fake, P1, [item])
 
@@ -156,7 +149,7 @@ def test_a_list_item_keeps_its_children(daemon: Daemon, fake: FakeNotion) -> Non
 
 
 def test_a_block_below_the_top_level_is_written(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     inner = block("bulleted_list_item", "b")
     _put(fake, P1, [block("bulleted_list_item", "a", children=[inner])])
@@ -167,7 +160,7 @@ def test_a_block_below_the_top_level_is_written(
     assert _read(daemon)["markdown"] == "- a\n\n  - B\n"
 
 
-def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])
 
@@ -203,7 +196,7 @@ def _mention() -> dict:
     (other("toggle", {"rich_text": [text("t")], "color": "default"}), "t", "toggle"),
 ])
 def test_what_update_block_does_not_write_is_refused(
-    daemon: Daemon, fake: FakeNotion,  # noqa: F811
+    daemon: Daemon, fake: FakeNotion,
     target: dict, markdown: str, says: str,
 ) -> None:
     _put(fake, P1, [target])
@@ -216,7 +209,7 @@ def test_what_update_block_does_not_write_is_refused(
 
 
 def test_a_block_of_another_page_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "mine")])
     theirs = block("paragraph", "theirs")
@@ -229,7 +222,7 @@ def test_a_block_of_another_page_is_refused(
 
 
 def test_a_body_changed_since_it_was_read_is_a_version_conflict(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])
@@ -243,7 +236,7 @@ def test_a_body_changed_since_it_was_read_is_a_version_conflict(
 
 
 def test_a_profile_without_write_on_the_collection_is_forbidden(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])
@@ -261,7 +254,7 @@ def test_a_profile_without_write_on_the_collection_is_forbidden(
     {"position": "end"},
 ])
 def test_a_malformed_request_is_refused(
-    daemon: Daemon, fake: FakeNotion, request_: dict  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, request_: dict
 ) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])
@@ -278,7 +271,7 @@ def test_a_malformed_request_is_refused(
 
 
 def test_a_table_row_is_written_by_its_cells(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     table = _table(["h1", "h2"], ["x", "y"])
     _put(fake, P1, [table])
@@ -293,7 +286,7 @@ def test_a_table_row_is_written_by_its_cells(
     assert json.loads(_rows(daemon, "update_block")[0]["before_json"]) == "| x | y |"
 
 
-def test_an_empty_cell_is_written_empty(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_an_empty_cell_is_written_empty(daemon: Daemon, fake: FakeNotion) -> None:
     table = _table(["a", "b"], header=False)
     _put(fake, P1, [table])
 
@@ -311,7 +304,7 @@ def test_an_empty_cell_is_written_empty(daemon: Daemon, fake: FakeNotion) -> Non
     ("| # p | - q |", None),
 ])
 def test_a_row_of_another_width_or_shape_is_refused(
-    daemon: Daemon, fake: FakeNotion, markdown: str, says: str | None  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, markdown: str, says: str | None
 ) -> None:
     table = _table(["h1", "h2"], ["x", "y"])
     _put(fake, P1, [table])
@@ -327,7 +320,7 @@ def test_a_row_of_another_width_or_shape_is_refused(
 
 
 def test_a_row_whose_cell_markdown_does_not_carry_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     table = _table(["h1", "h2"])
     table["children"].append(other("table_row", {"cells": [[text("c", color="red")],
@@ -344,7 +337,7 @@ def test_a_row_whose_cell_markdown_does_not_carry_is_refused(
 
 
 def test_the_revert_of_an_update_puts_the_text_back(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     item = block("bulleted_list_item", "old *text*", children=[block("paragraph", "under")])
     _put(fake, P1, [block("paragraph", "first"), item])
@@ -367,7 +360,7 @@ def test_the_revert_of_an_update_puts_the_text_back(
 
 
 def test_the_revert_of_an_update_on_a_body_changed_since_is_a_version_conflict(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])
@@ -386,7 +379,7 @@ def test_the_revert_of_an_update_on_a_body_changed_since_is_a_version_conflict(
 
 
 def test_a_lost_answer_whose_update_landed_is_done(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])
@@ -402,7 +395,7 @@ def test_a_lost_answer_whose_update_landed_is_done(
 
 @pytest.mark.parametrize("readable", [True, False])
 def test_a_lost_answer_not_seen_landed_is_unknown(
-    daemon: Daemon, fake: FakeNotion, readable: bool  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, readable: bool
 ) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])
@@ -421,7 +414,7 @@ def test_a_lost_answer_not_seen_landed_is_unknown(
 
 
 def test_a_refused_update_is_failed_and_not_sent_again(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])
@@ -437,7 +430,7 @@ def test_a_refused_update_is_failed_and_not_sent_again(
 # -- (i) the version holds what any block holds -----------------------------------
 
 
-def _edited(fake: FakeNotion, parent: str, blocks: list[dict], at: int,  # noqa: F811
+def _edited(fake: FakeNotion, parent: str, blocks: list[dict], at: int,
             **payload: Any) -> None:
     """The blocks under `parent` again, block `at` with the fields of its own
     content `payload` changed, as an edit in Notion leaves them."""
@@ -448,7 +441,7 @@ def _edited(fake: FakeNotion, parent: str, blocks: list[dict], at: int,  # noqa:
 
 
 def test_two_updates_of_a_table_row_at_one_version_are_a_version_conflict(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The second update read at the version before the first is refused, and
     the revert of the first does not write over the second."""
@@ -472,7 +465,7 @@ def test_two_updates_of_a_table_row_at_one_version_are_a_version_conflict(
 
 
 def test_two_updates_of_a_paragraph_with_children_at_one_version_are_a_version_conflict(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     para = block("paragraph", "old", children=[block("paragraph", "under")])
     _put(fake, P1, [para])
@@ -498,7 +491,7 @@ def test_two_updates_of_a_paragraph_with_children_at_one_version_are_a_version_c
     lambda: block("heading_2", "t", is_toggleable=True),
 ], ids=["toggle", "callout", "paragraph", "toggle heading"])
 def test_an_edit_of_the_text_of_a_block_with_children_moves_the_version(
-    daemon: Daemon, fake: FakeNotion, make: Any  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, make: Any
 ) -> None:
     parent = make()
     parent["has_children"] = True
@@ -513,7 +506,7 @@ def test_an_edit_of_the_text_of_a_block_with_children_moves_the_version(
 
 
 def test_an_edit_of_the_icon_or_colour_of_a_callout_moves_the_version(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     blocks = [other("callout", {"rich_text": [text("t")], "color": "default",
                                 "icon": {"type": "emoji", "emoji": "💡"}})]
@@ -529,7 +522,7 @@ def test_an_edit_of_the_icon_or_colour_of_a_callout_moves_the_version(
 
 
 def test_a_file_signed_anew_is_the_same_version_and_its_caption_is_not(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     blocks = [hosted("image", "aaa"), other("image", {
         "type": "external", "external": {"url": "https://example.com/1.png"}, "caption": []})]
@@ -553,7 +546,7 @@ def test_a_file_signed_anew_is_the_same_version_and_its_caption_is_not(
      {"type": "equation", "equation": {"expression": "y^2"}}),
 ], ids=["mention", "equation"])
 def test_another_target_of_a_mention_or_equation_of_the_same_text_moves_the_version(
-    daemon: Daemon, fake: FakeNotion, old: dict, new: dict  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, old: dict, new: dict
 ) -> None:
     """A run read as the same text: the mention or equation behind it moves
     the version all the same."""

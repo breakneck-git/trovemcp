@@ -8,13 +8,7 @@ from __future__ import annotations
 import pytest
 from fake_notion import FakeNotion
 from test_write_create import MAIN_PARENT
-from test_write_daemon import (  # noqa: F401 - fixtures
-    P1,
-    Daemon,
-    daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import P1, Daemon
 from test_write_icon import NOT_EMOJI, SAYS
 
 
@@ -32,7 +26,7 @@ def create_page(d: Daemon, icon: object, **request: object) -> dict:
 @pytest.mark.parametrize("call", [update_page, create_page])
 @pytest.mark.parametrize("icon", NOT_EMOJI)
 def test_a_page_icon_that_is_no_emoji_is_refused(
-    daemon: Daemon, fake: FakeNotion, call, icon: object, dry_run: bool  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, call, icon: object, dry_run: bool
 ) -> None:
     answer = call(daemon, icon, dry_run=dry_run)
 
@@ -44,7 +38,7 @@ def test_a_page_icon_that_is_no_emoji_is_refused(
 
 @pytest.mark.parametrize("call", [update_page, create_page])
 def test_a_page_icon_of_a_keycap_is_taken(
-    daemon: Daemon, fake: FakeNotion, call  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, call
 ) -> None:
     answer = call(daemon, "1️⃣")
 

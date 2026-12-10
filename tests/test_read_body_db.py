@@ -27,7 +27,6 @@ from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from test_body import block
 from test_server_write import Stub, _env, _payload, _refusal
-from test_write_daemon import short_dir  # noqa: F401 - fixture
 
 from trove import db
 from trove.body import render
@@ -133,7 +132,7 @@ class Setup:
 
 
 @pytest.fixture
-def setup(short_dir: Path, fake: FakeNotion) -> Iterator[Setup]:  # noqa: F811
+def setup(short_dir: Path, fake: FakeNotion) -> Iterator[Setup]:
     s = Setup(short_dir, fake)
     yield s
     s.close()

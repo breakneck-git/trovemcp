@@ -13,16 +13,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion, database_of
-from test_write_daemon import (  # noqa: F401 - fixtures
-    DS_MAIN,
-    DS_OTHER,
-    DS_PEOPLE,
-    P1,
-    PROFILES,
-    Daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, P1, PROFILES, Daemon
 
 from trove.version import schema_hash
 
@@ -36,8 +27,8 @@ delete = ["example_db"]
 """
 
 
-@pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
+@pytest.fixture(name="daemon")
+def admin_daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     d = Daemon(short_dir, fake)
     d.profiles_path.write_text(PROFILES_4)
     yield d

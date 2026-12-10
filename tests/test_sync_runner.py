@@ -111,8 +111,8 @@ class FakeClock:
         self.now += timedelta(seconds=seconds)
 
 
-@pytest.fixture
-def fake():
+@pytest.fixture(name="fake")
+def runner_fake():
     with FakeNotion() as fake:
         fake.add_source(DS_A, {"title": [], "properties": {}})
         fake.add_source(DS_B, {"title": [], "properties": {}})
@@ -121,8 +121,8 @@ def fake():
         yield fake
 
 
-@pytest.fixture
-def conn(tmp_path: Path):
+@pytest.fixture(name="conn")
+def runner_conn(tmp_path: Path):
     conn = db.open_writer(tmp_path / "trove.db")
     yield conn
     conn.close()

@@ -29,7 +29,6 @@ from mcp.client.stdio import stdio_client
 from test_body import block
 from test_read_body_db import LOAN, Setup
 from test_server_write import _env, _text
-from test_write_daemon import short_dir  # noqa: F401 - fixture
 
 from trove import body_search, db
 from trove.catalog import Catalog
@@ -54,8 +53,8 @@ def kept_settings(sync_db: SyncDb, *, enabled: bool = True) -> Settings:
                                bodies=BodySettings(enabled=enabled, rpm=600))
 
 
-@pytest.fixture
-def fake() -> Iterator[FakeNotion]:
+@pytest.fixture(name="fake")
+def empty_fake() -> Iterator[FakeNotion]:
     with FakeNotion() as fake:
         yield fake
 
@@ -391,7 +390,7 @@ def test_a_body_condition_before_the_sync_built_the_index_is_refused(
 # -- over stdio --------------------------------------------------------------------
 
 
-def test_a_client_over_stdio_finds_a_page_by_its_body(short_dir, fake) -> None:  # noqa: F811
+def test_a_client_over_stdio_finds_a_page_by_its_body(short_dir, fake) -> None:
     setup = Setup(short_dir, fake)
     try:
         setup.keep((LOAN, [block("paragraph", "Задачи на неделю")]))

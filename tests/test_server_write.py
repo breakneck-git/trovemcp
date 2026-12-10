@@ -29,17 +29,7 @@ from mcp import ClientSession, MCPError, StdioServerParameters, types
 from mcp.client import Client
 from mcp.client.stdio import stdio_client
 from pydantic import FileUrl
-from test_write_daemon import (  # noqa: F401 - fixtures
-    MAIN,
-    OTHER,
-    P1,
-    P2,
-    PEOPLE,
-    PROFILES,
-    Daemon,
-    fake,
-    short_dir,
-)
+from test_write_daemon import MAIN, OTHER, P1, P2, PEOPLE, PROFILES, Daemon
 
 from trove.catalog import Catalog
 from trove.scenarios import Scenarios
@@ -170,7 +160,7 @@ def _refusal(result: types.CallToolResult) -> str:
 
 
 @pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:  # noqa: F811
+def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     d = Daemon(short_dir, fake)
     yield d
     d.close()
@@ -279,7 +269,7 @@ def test_a_broken_profile_file_stops_the_server_at_start(daemon: Daemon) -> None
 
 
 def test_update_page_goes_through_the_daemon_and_the_journal_reads_it(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     version = daemon.version(P1)
     # A row of another page, which the journal of P1 leaves out.
@@ -325,7 +315,7 @@ def test_update_page_goes_through_the_daemon_and_the_journal_reads_it(
 
 
 def test_a_refusal_of_the_daemon_is_a_tool_error_led_by_its_code(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     version = daemon.version(P1)
 
@@ -341,7 +331,7 @@ def test_a_refusal_of_the_daemon_is_a_tool_error_led_by_its_code(
     assert [r["state"] for r in daemon.writes()] == ["refused"]
 
 
-def test_a_daemon_that_is_down_is_sync_down(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+def test_a_daemon_that_is_down_is_sync_down(daemon: Daemon, fake: FakeNotion) -> None:
     version = daemon.version(P1)
     config = _config(daemon)
     daemon.server.close()
@@ -377,7 +367,7 @@ def test_the_profile_file_is_read_again_before_a_call(daemon: Daemon) -> None:
 
 
 def test_without_a_profile_update_page_called_by_name_writes_nothing(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     version = daemon.version(P1)
 
@@ -538,7 +528,7 @@ def test_a_profile_that_deletes_is_offered_the_trash_and_revert(daemon: Daemon) 
 
 
 def test_trash_and_its_revert_go_through_the_daemon(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     daemon.profiles_path.write_text(PROFILES + CLEANER)
 
@@ -563,7 +553,7 @@ def test_trash_and_its_revert_go_through_the_daemon(
 
 
 def test_an_unknown_outcome_reaches_the_agent_with_its_write_id(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     version = daemon.version(P1)
     fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
@@ -601,7 +591,7 @@ def test_update_block_says_how_an_empty_paragraph_is_written(daemon: Daemon) -> 
 
 
 def test_create_page_is_offered_with_its_key_and_goes_through_the_daemon(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     async def body(s: Session) -> tuple[dict, dict, dict]:
         tools = await s.tools()
@@ -641,7 +631,7 @@ def test_create_page_is_offered_with_its_key_and_goes_through_the_daemon(
 
 
 def test_create_page_takes_a_template_and_says_notion_fills_the_body_later(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     async def body(s: Session) -> tuple[dict, dict]:
         tools = await s.tools()
@@ -680,7 +670,7 @@ def _paragraph(block_id: str, text: str) -> dict:
 
 
 def test_list_templates_without_a_profile_goes_a_hundred_at_a_time(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.put_templates(MAIN.data_source_id, [
         {"id": f"00000000-0000-4000-8000-0000000{i:05d}", "name": f"Template {i}",
@@ -705,7 +695,7 @@ def test_list_templates_without_a_profile_goes_a_hundred_at_a_time(
 
 
 def test_apply_template_adds_to_the_body_and_has_no_confirmation(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     async def body(s: Session) -> tuple[dict, dict]:
         tools = await s.tools()
@@ -722,7 +712,7 @@ def test_apply_template_adds_to_the_body_and_has_no_confirmation(
 
 
 def test_apply_template_destructive_erases_the_body_read_and_has_no_revert(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.put_children(P1, [_paragraph("00000000-0000-4000-8000-000000000611", "old text")])
 
@@ -754,7 +744,7 @@ def test_apply_template_destructive_erases_the_body_read_and_has_no_revert(
 
 
 def test_apply_template_destructive_on_a_body_changed_since_erases_nothing(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     async def body(s: Session) -> str:
         return _refusal(await s.call(
@@ -768,7 +758,7 @@ def test_apply_template_destructive_on_a_body_changed_since_erases_nothing(
 
 
 def test_apply_template_outside_the_profile_is_forbidden(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     async def body(s: Session) -> tuple[str, str]:
         plain = _refusal(await s.call("apply_template", page_id=P1, template="default"))
@@ -791,7 +781,7 @@ def _body_version(d: Daemon) -> str:
 
 
 def test_list_templates_that_says_more_without_a_cursor_is_refused(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """has_more without next_cursor is an answer cut short, not the end of the list."""
     fake.fail(f"/v1/data_sources/{MAIN.data_source_id}/templates", 200, 1, method="GET",
@@ -807,7 +797,7 @@ def test_list_templates_that_says_more_without_a_cursor_is_refused(
 
 @pytest.mark.parametrize("op", ["apply_template", "apply_template_destructive"])
 def test_a_lost_answer_of_a_template_is_never_sent_again(
-    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, op: str
 ) -> None:
     """A second template is a second copy of its content: the outcome is unknown."""
     version = ({"expected_body_version": _body_version(daemon)}
@@ -821,7 +811,7 @@ def test_a_lost_answer_of_a_template_is_never_sent_again(
 
 
 def test_apply_template_destructive_refuses_a_body_markdown_does_not_carry(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """As replace_body: the journal could not keep what the erase takes away."""
     underlined = _paragraph("00000000-0000-4000-8000-000000000612", "marked")
@@ -837,7 +827,7 @@ def test_apply_template_destructive_refuses_a_body_markdown_does_not_carry(
 
 
 def test_apply_template_destructive_needs_the_body_version(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = daemon.call(op="apply_template_destructive", profile="editor", page_id=P1,
                          template="default")
@@ -890,7 +880,7 @@ def test_admin_is_offered_its_tools_and_those_of_write_and_delete(daemon: Daemon
 
 
 def test_move_page_and_its_revert_go_through_the_daemon(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     daemon.profiles_path.write_text(PROFILES + '\n[profiles.mover]\nadmin = ["*"]\n')
 
@@ -930,7 +920,7 @@ def test_a_writer_is_offered_no_admin_tool(daemon: Daemon) -> None:
 
 
 def test_update_schema_takes_the_hash_describe_gives_and_goes_through_the_daemon(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     daemon.profiles_path.write_text(PROFILES + OWNER)
 
@@ -955,7 +945,7 @@ def test_update_schema_takes_the_hash_describe_gives_and_goes_through_the_daemon
 
 
 def test_update_database_clears_the_icon_through_the_server(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """A null argument never reaches the daemon: `clear` does."""
     daemon.profiles_path.write_text(PROFILES + OWNER)
@@ -996,7 +986,7 @@ def test_read_body_says_it_reads_notion_through_the_daemon(daemon: Daemon) -> No
 
 
 def test_read_body_without_a_profile_goes_through_the_daemon(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.put_children(P1, [{
         "object": "block", "id": "00000000-0000-4000-8000-000000000601", "type": "paragraph",
@@ -1096,7 +1086,7 @@ def test_a_comment_and_a_reply_are_added_and_read_back_through_the_tools(
 
 
 def test_a_comment_on_a_block_is_added_and_read_back_by_its_anchor_through_the_tools(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.put_children(P1, [
         {"object": "block", "id": "00000000-0000-4000-b000-000000000a01", "type": "paragraph",
@@ -1166,7 +1156,7 @@ def _done(daemon: Daemon, s: Session) -> Awaitable[types.CallToolResult]:
 
 @pytest.mark.parametrize("protocol", [MODERN, None])
 def test_a_write_in_a_profiles_root_goes_by_it_as_its_directory(
-    daemon: Daemon, fake: FakeNotion, protocol: str | None  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, protocol: str | None
 ) -> None:
     dirs = _rooted(daemon, editor="proj", wt="proj/worktrees/wt")
     roots = Roots(_uri(dirs["wt"]))
@@ -1242,7 +1232,7 @@ def test_a_read_asks_for_no_roots(daemon: Daemon, protocol: str | None) -> None:
 
 @pytest.mark.parametrize("protocol", [MODERN, None])
 def test_a_write_from_under_no_profiles_root_is_forbidden(
-    daemon: Daemon, fake: FakeNotion, protocol: str | None  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, protocol: str | None
 ) -> None:
     dirs = _rooted(daemon, editor="proj", clone="proj-w1")
 
@@ -1258,7 +1248,7 @@ def test_a_write_from_under_no_profiles_root_is_forbidden(
 
 
 def test_a_client_on_2026_07_28_without_roots_is_rooted_in_the_servers_directory(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     dirs = _rooted(daemon, editor="proj", elsewhere="elsewhere")
 
@@ -1305,7 +1295,7 @@ def test_the_list_offers_the_most_the_profiles_with_roots_allow(daemon: Daemon) 
 
 
 def test_roots_under_two_profiles_are_forbidden_a_write(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     dirs = _rooted(daemon, editor="one", bystander="two")
 
@@ -1322,7 +1312,7 @@ def test_roots_under_two_profiles_are_forbidden_a_write(
 # The client's model holds file URIs only; the https root is sent past it on purpose.
 @pytest.mark.filterwarnings("ignore:Pydantic serializer warnings:UserWarning")
 def test_a_root_of_another_scheme_is_left_out(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """Up to 2025-11-25, where the server asks for the roots itself."""
     dirs = _rooted(daemon, editor="proj")
@@ -1339,7 +1329,7 @@ def test_a_root_of_another_scheme_is_left_out(
 
 @pytest.mark.filterwarnings("ignore:Pydantic serializer warnings:UserWarning")
 def test_on_2026_07_28_a_root_of_another_scheme_refuses_the_whole_call(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The SDK rejects the round that carries it, before trove sees any root."""
     dirs = _rooted(daemon, editor="proj")
@@ -1357,7 +1347,7 @@ def test_on_2026_07_28_a_root_of_another_scheme_refuses_the_whole_call(
 
 
 def test_the_launchers_profile_wins_over_the_roots(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     dirs = _rooted(daemon, editor="proj")
 
@@ -1383,7 +1373,7 @@ def _write_as(daemon: Daemon, roots: Roots, caller: str) -> str:
 
 
 def test_the_launchers_caller_goes_as_it_is_with_roots(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     wt = _rooted(daemon, wt="proj/worktrees/wt")["wt"]
 
@@ -1394,7 +1384,7 @@ def test_the_launchers_caller_goes_as_it_is_with_roots(
 
 @pytest.mark.parametrize("protocol", [MODERN, None])
 def test_without_the_launchers_caller_the_profile_is_told_by_the_root(
-    daemon: Daemon, fake: FakeNotion, protocol: str | None  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, protocol: str | None
 ) -> None:
     wt = _rooted(daemon, wt="proj/worktrees/wt")["wt"]
 
@@ -1410,7 +1400,7 @@ def test_without_the_launchers_caller_the_profile_is_told_by_the_root(
 
 @pytest.mark.parametrize("protocol", [MODERN, None])
 def test_each_write_reads_the_roots_as_they_are_now(
-    daemon: Daemon, fake: FakeNotion, protocol: str | None  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, protocol: str | None
 ) -> None:
     dirs = _rooted(daemon, editor="proj", other="other")
     roots = Roots(_uri(dirs["other"]))
@@ -1471,7 +1461,7 @@ def test_on_2026_07_28_roots_the_client_cannot_give_fail_in_the_client_unseen_by
 
 
 def test_a_profile_file_broken_after_the_start_lets_no_root_decide(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The roots of the file as it was may be the ones its edit took away: with
     the file broken a session by roots writes nothing, before the socket."""
@@ -1514,7 +1504,7 @@ def test_a_directory_two_profiles_name_leaves_a_session_by_roots_reading(
 
 
 def test_a_write_waits_for_late_roots_no_longer_than_its_bound(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     dirs = _rooted(daemon, editor="proj")
 
@@ -1528,7 +1518,7 @@ def test_a_write_waits_for_late_roots_no_longer_than_its_bound(
 
 
 def test_a_client_without_roots_is_rooted_in_the_servers_directory(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     dirs = _rooted(daemon, editor="proj")
 
