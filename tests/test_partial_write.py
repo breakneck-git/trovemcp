@@ -314,27 +314,82 @@ def test_a_bug_after_part_of_an_append_landed_queues_the_kept_copy_and_logs_it(
     assert record.exc_info is not None and record.exc_info[0] is RuntimeError
 
 
-def test_a_queue_that_fails_after_a_bug_leaves_the_row_closed_with_what_landed(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The row is closed before the body is queued: a queue that fails then
-    raises, and the row still says part of the write landed, not `pending`."""
-    _put(fake, P1, [block("paragraph", "kept")])
-    before = _read(daemon)["body_version"]
-    _broken_append(daemon, on=2, landed=False)
+def _locked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """`body_queue.refresh` fails as a database locked by another writer does;
+    the pages it was asked for."""
+    asked: list[str] = []
 
-    def locked(*_args: object, **_kwargs: object) -> None:
+    def refresh(_conn: object, page_id: str, *_args: object) -> None:
+        asked.append(page_id)
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(body_write, "queue_refresh", locked)
-    with pytest.raises(sqlite3.OperationalError):
-        daemon.service.handle({"op": "append_body", "profile": "editor", "caller": "t",
-                               "page_id": P1, "markdown": MARKDOWN,
-                               "expected_body_version": before})
+    monkeypatch.setattr(body_write.body_queue, "refresh", refresh)
+    return asked
 
+
+def _queue_failure_logged(caplog: pytest.LogCaptureFixture, write_id: int) -> None:
+    (record,) = [r for r in caplog.records
+                 if r.name == "trove.sync.write" and "could not be queued" in r.getMessage()]
+    assert record.getMessage() == \
+        f"body write {write_id}: the page could not be queued to be read anew"
+    assert record.exc_info is not None and record.exc_info[0] is sqlite3.OperationalError
+
+
+def _again(daemon: Daemon, before: str, rows: list[dict]) -> None:
+    """The same call made again, with the version it was made with: refused,
+    and the rows already there stay as they were."""
+    answer = _append(daemon, MARKDOWN, expected_body_version=before)
+    assert answer["ok"] is False, answer
+    assert [r for r in daemon.writes() if r["id"] in {x["id"] for x in rows}] == rows
+
+
+@pytest.mark.parametrize("by", ["a bug", "a refusal of notion"])
+def test_a_queue_that_fails_after_part_of_an_append_landed_still_answers_partial_write(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, by: str
+) -> None:
+    """The row is closed, then the body queued: a queue that fails is logged,
+    and the client is told what landed, as it is with a queue that works."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    before = _read(daemon)["body_version"]
+    if by == "a bug":
+        _broken_append(daemon, on=2, landed=False)
+        reason = "after the write landed: RuntimeError"
+    else:
+        fake.fail("/v1/blocks/[^/]+/children$", 400, 1, after=1, method="PATCH")
+        reason = "notion_error"
+    asked = _locked(monkeypatch)
+
+    with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
+        answer = _append(daemon, MARKDOWN, expected_body_version=before)
+
+    assert answer["code"] == "partial_write", answer
+    assert "100 of 250 blocks were written" in answer["error"], answer
+    assert asked == [P1]
     row = _row(daemon)
-    assert (row["state"], row["reason"], row["version_after"]) == \
-        ("failed", "after the write landed: RuntimeError", "unknown"), row
+    assert (row["state"], row["reason"]) == ("failed", reason), row
+    _queue_failure_logged(caplog, answer["write_id"])
+    _again(daemon, before, [row])
+
+
+def test_a_queue_that_fails_after_a_write_done_still_answers_ok(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    before = _read(daemon)["body_version"]
+    asked = _locked(monkeypatch)
+
+    with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
+        answer = _append(daemon, "p0\n\np1", expected_body_version=before)
+
+    assert answer["ok"] is True, answer
+    assert answer["written"] == 2, answer
+    assert asked == [P1]
+    row = _row(daemon)
+    assert (row["state"], row["version_after"]) == ("done", answer["body_version"]), row
+    _queue_failure_logged(caplog, answer["write_id"])
+    _again(daemon, before, [row])
 
 
 # The blocks deleted, and each request of the delete that fails.
