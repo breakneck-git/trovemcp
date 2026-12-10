@@ -760,9 +760,17 @@ def unmoved(conn: sqlite3.Connection, client: NotionClient, page_id: str, blocks
 
 
 def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> str:
+    """The version of the page's body read after a write, for its row; `unknown`
+    when it cannot be read. A bug of ours in the read is logged, not raised: the
+    write already landed, and its answer is still the client's. A stop is raised."""
     try:
         return body.render(body_read.tree(conn, client, page_id)).version
     except (Failed, Refused):
+        return "unknown"
+    except Stopped:
+        raise
+    except Exception:
+        log.exception("the body of %s could not be read after the write", page_id)
         return "unknown"
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import socketserver
 import sqlite3
@@ -35,8 +36,10 @@ from test_body import block
 from test_write_daemon import MAIN, OTHER, P1, P2, PEOPLE, PROFILES, Daemon
 
 from trove.catalog import Catalog
+from trove.notion import Stopped
 from trove.scenarios import Scenarios
 from trove.server import Tools
+from trove.sync import body_write
 from trove.write_access import Access
 from trove.write_values import Refused
 
@@ -726,6 +729,94 @@ def test_a_revert_of_a_trash_checks_the_fields_and_not_the_body(
     assert "Amount" in text, text
     _way_out(text, P1, trash=False)
     assert _in_trash(fake, P1)
+
+
+def _unreadable_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The body read after a write fails by a bug of ours, not by Notion."""
+    def render(*_args: object) -> None:
+        raise RuntimeError("render broke")
+
+    monkeypatch.setattr(body_write.body, "render", render)
+
+
+def _logged_unreadable(caplog: pytest.LogCaptureFixture, page_id: str) -> None:
+    (record,) = [r for r in caplog.records if "could not be read after" in r.getMessage()]
+    assert record.getMessage() == f"the body of {page_id} could not be read after the write"
+    assert record.exc_info is not None and record.exc_info[0] is RuntimeError
+
+
+def test_a_create_whose_body_cannot_be_read_after_is_done_with_its_version_unknown(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture
+) -> None:
+    """The page was made: the client is told so, the row is done, and a revert
+    of it cannot tell whether the body changed since."""
+    _unreadable_after(monkeypatch)
+
+    with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
+        made = _created(daemon)
+
+    (create,) = [r for r in daemon.writes() if r["op"] == "create_page"]
+    assert (create["target_id"], create["state"], create["reason"]) == (made, "done", None)
+    assert json.loads(create["after_json"])["body_version"] == "unknown"
+    _logged_unreadable(caplog, made)
+    assert len(fake.posts()) == 1
+
+    monkeypatch.undo()
+    (text,) = _revert_of(daemon, "create_page")
+    assert isinstance(text, str) and text.startswith("version_conflict: "), text
+    assert f"cannot tell whether the body changed since write {create['id']}" in text
+    assert not _in_trash(fake, made)
+
+
+def test_a_stop_while_the_body_is_read_after_a_create_is_not_taken_for_a_bug(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop of the daemon goes the way it went: the row is not done."""
+    def tree(*_args: object) -> None:
+        raise Stopped()
+
+    monkeypatch.setattr(body_write.body_read, "tree", tree)
+
+    async def body(s: Session) -> str:
+        return _refusal(await s.call(
+            "create_page", parent={"collection": "example_db"},
+            properties={"Name": "Made", "Amount": 1}, body="One.",
+        ))
+
+    _session(_config(daemon), body, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+
+    (create,) = [r for r in daemon.writes() if r["op"] == "create_page"]
+    assert create["state"] == "failed", create
+
+
+def test_a_restore_whose_body_cannot_be_read_after_is_done_with_its_version_unknown(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture
+) -> None:
+    async def trash(s: Session) -> None:
+        _payload(await s.call("trash_page", page_id=P1))
+
+    async def restore(s: Session) -> dict:
+        return _payload(await s.call("restore_page", page_id=P1))
+
+    _session(_config(daemon), trash, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+    _unreadable_after(monkeypatch)
+    with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
+        answer = _session(_config(daemon), restore, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+
+    assert answer["ok"] is True and answer["diff"] == {"in_trash": [True, False]}, answer
+    assert not _in_trash(fake, P1)
+    (row,) = [r for r in daemon.writes() if r["op"] == "restore_page"]
+    assert (row["state"], row["reason"]) == ("done", None), row
+    assert json.loads(row["after_json"])["body_version"] == "unknown"
+    _logged_unreadable(caplog, P1)
+
+    monkeypatch.undo()
+    (text,) = _revert_of(daemon, "restore_page")
+    assert isinstance(text, str) and text.startswith("version_conflict: "), text
+    assert f"cannot tell whether the body changed since write {row['id']}" in text
+    assert not _in_trash(fake, P1)
 
 
 def test_the_revert_tool_says_a_trash_by_revert_checks_the_version(daemon: Daemon) -> None:
