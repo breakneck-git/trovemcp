@@ -314,13 +314,15 @@ def test_a_bug_after_part_of_an_append_landed_queues_the_kept_copy_and_logs_it(
     assert record.exc_info is not None and record.exc_info[0] is RuntimeError
 
 
-def _locked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def _locked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """`body_queue.refresh` fails as a database locked by another writer does;
-    the pages it was asked for."""
-    asked: list[str] = []
+    the pages it was asked for, each with the state of the last row of the
+    journal as it stood then: the row is closed before the body is queued."""
+    asked: list[tuple[str, str]] = []
 
-    def refresh(_conn: object, page_id: str, *_args: object) -> None:
-        asked.append(page_id)
+    def refresh(conn: sqlite3.Connection, page_id: str, *_args: object) -> None:
+        (state,) = conn.execute("SELECT state FROM writes ORDER BY id DESC LIMIT 1").fetchone()
+        asked.append((page_id, state))
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(body_write.body_queue, "refresh", refresh)
@@ -365,7 +367,7 @@ def test_a_queue_that_fails_after_part_of_an_append_landed_still_answers_partial
 
     assert answer["code"] == "partial_write", answer
     assert "100 of 250 blocks were written" in answer["error"], answer
-    assert asked == [P1]
+    assert asked == [(P1, "failed")]
     row = _row(daemon)
     assert (row["state"], row["reason"]) == ("failed", reason), row
     _queue_failure_logged(caplog, answer["write_id"])
@@ -385,7 +387,7 @@ def test_a_queue_that_fails_after_a_write_done_still_answers_ok(
 
     assert answer["ok"] is True, answer
     assert answer["written"] == 2, answer
-    assert asked == [P1]
+    assert asked == [(P1, "done")]
     row = _row(daemon)
     assert (row["state"], row["version_after"]) == ("done", answer["body_version"]), row
     _queue_failure_logged(caplog, answer["write_id"])
