@@ -1,0 +1,386 @@
+"""Which account may write with which profile: the daemon decides by the uid the
+kernel gives for each connection, never by a field of the request.
+
+`[write.accounts]` in `trove.toml` names, for each account of the system, the
+profiles it writes with (`["*"]` all of them, `[]` none). Without the table only
+the owner of the profile file writes. Anyone else is refused `forbidden`, with
+a row in the journal and no request to Notion. Reads through the socket are
+not checked.
+
+The accounts here are the one running the tests and `root`, which every unix
+system has; a uid no account holds stands for a stranger.
+"""
+
+from __future__ import annotations
+
+import os
+import pwd
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fake_notion import FakeNotion
+from test_write_create import age, create
+from test_write_daemon import P1, PROFILES, Daemon
+from test_write_peer import _update, _with_peer
+
+from trove import settings as trove_settings
+from trove.errors import ConfigInvalid
+from trove.profiles import ProfileStore
+from trove.settings import Host, Settings, SyncSettings, WriteSettings
+from trove.sync import runner
+
+ME = pwd.getpwuid(os.getuid()).pw_name
+
+
+def _stranger() -> int:
+    """A uid no account of this system holds."""
+    uid = 4242
+    while True:
+        try:
+            pwd.getpwuid(uid)
+        except KeyError:
+            return uid
+        uid += 1
+
+
+STRANGER = _stranger()
+
+
+def _accounts(table: dict[str, tuple[str, ...]] | None):  # noqa: ANN202
+    from trove.sync import accounts
+
+    return accounts.resolve(table, "trove.toml")
+
+
+@pytest.fixture
+def with_table(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
+    """A daemon whose `[write.accounts]` gives this account `editor` and root none."""
+    d = Daemon(short_dir, fake, accounts=_accounts({ME: ("editor",), "root": ()}))
+    yield d
+    d.close()
+
+
+def _row(daemon: Daemon) -> dict:
+    return daemon.writes()[-1]
+
+
+def _forbidden(answer: dict) -> str:
+    assert answer["ok"] is False and answer["code"] == "forbidden", answer
+    return answer["error"]
+
+
+# -- without [write.accounts]: the owner of the profile file -----------------------
+
+
+def test_without_accounts_another_account_is_forbidden_and_nothing_is_asked_of_notion(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _with_peer(daemon, lambda _sock: STRANGER)
+    version = daemon.version(P1)
+    daemon.mark = len(fake.requests)
+
+    error = _forbidden(daemon.call(profile="editor", page_id=P1, expected_version=version,
+                                   properties={"Done": True}))
+
+    assert f"uid {STRANGER}" in error and "'editor'" in error
+    assert f"only the owner of the profile file (uid {os.getuid()}) writes" in error
+    assert "name this account in [write.accounts]" in error
+    assert daemon.since_mark() == []
+    row = _row(daemon)
+    assert (row["state"], row["reason"], row["peer_uid"], row["profile"]) == (
+        "refused", "forbidden", STRANGER, "editor")
+
+
+def test_without_accounts_the_owner_of_the_profile_file_writes(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    assert os.stat(daemon.profiles_path).st_uid == os.getuid()
+
+    assert _update(daemon)["ok"] is True
+
+
+def test_an_account_the_kernel_did_not_name_is_forbidden(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _with_peer(daemon, lambda _sock: None)
+    daemon.mark = len(fake.requests)
+
+    error = _forbidden(_update(daemon))
+
+    assert "could not tell which account connected" in error
+    assert daemon.since_mark() == []
+    row = _row(daemon)
+    assert (row["state"], row["reason"], row["peer_uid"]) == ("refused", "forbidden", None)
+
+
+def test_the_refusal_names_the_account_when_the_system_knows_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _with_peer(daemon, lambda _sock: 0)
+
+    error = _forbidden(_update(daemon))
+
+    assert "account root (uid 0)" in error
+
+
+# -- with [write.accounts] -----------------------------------------------------------
+
+
+def test_the_table_gives_an_account_its_profiles(with_table: Daemon) -> None:
+    assert _update(with_table, profile="editor")["ok"] is True
+
+    error = _forbidden(_update(with_table, profile="wide"))
+
+    assert f"uid {os.getuid()}" in error and "'wide'" in error
+    assert "[write.accounts] gives it: 'editor'" in error
+    assert _row(with_table)["peer_uid"] == os.getuid()
+
+
+def test_an_account_given_no_profile_only_reads(with_table: Daemon) -> None:
+    _with_peer(with_table, lambda _sock: 0)
+
+    error = _forbidden(_update(with_table))
+
+    assert "[write.accounts] gives it no profile: it only reads" in error
+
+
+def test_an_account_the_table_does_not_name_only_reads(with_table: Daemon) -> None:
+    _with_peer(with_table, lambda _sock: STRANGER)
+
+    error = _forbidden(_update(with_table))
+
+    assert "is not named in [write.accounts]: it only reads" in error
+
+
+def test_the_table_replaces_the_owner_of_the_file(short_dir: Path, fake: FakeNotion) -> None:
+    d = Daemon(short_dir, fake, accounts=_accounts({"root": ("*",)}))
+    try:
+        error = _forbidden(_update(d))
+    finally:
+        d.close()
+
+    assert "is not named in [write.accounts]" in error
+
+
+def test_a_star_gives_every_profile_of_the_file_even_one_added_after_the_start(
+    short_dir: Path, fake: FakeNotion
+) -> None:
+    d = Daemon(short_dir, fake, accounts=_accounts({ME: ("*",)}))
+    try:
+        assert _update(d, profile="wide")["ok"] is True
+        d.profiles_path.write_text(PROFILES + '\n[profiles.late]\nwrite = ["example_db"]\n')
+
+        assert _update(d, profile="late")["ok"] is True
+    finally:
+        d.close()
+
+
+# -- what is checked before the account, and what after -----------------------------
+
+
+def test_a_broken_profile_file_is_config_invalid_before_the_account_is_looked_at(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _with_peer(daemon, lambda _sock: STRANGER)
+    daemon.profiles_path.write_text("[profiles.editor\n")
+
+    answer = _update(daemon)
+
+    assert answer["code"] == "config_invalid", answer
+
+
+def test_an_unknown_profile_is_config_invalid_before_the_account_is_looked_at(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _with_peer(daemon, lambda _sock: STRANGER)
+
+    assert _update(daemon, profile="ghost")["code"] == "config_invalid"
+
+
+def test_a_key_another_account_made_is_not_answered_to_an_account_without_the_profile(
+    with_table: Daemon, fake: FakeNotion
+) -> None:
+    first = create(with_table, properties={"Name": "Report"}, idempotency_key="rep:1")
+    assert first["ok"] is True, first
+    _with_peer(with_table, lambda _sock: 0)
+    with_table.mark = len(fake.requests)
+
+    _forbidden(create(with_table, properties={"Name": "Report"}, idempotency_key="rep:1"))
+
+    assert with_table.since_mark() == []
+    made, refused = with_table.writes()
+    assert (made["state"], made["idempotency_key"], made["target_id"]) == (
+        "done", "rep:1", first["id"])
+    assert (refused["reason"], refused["peer_uid"], refused["idempotency_key"]) == (
+        "forbidden", 0, None)
+
+
+def test_a_key_left_without_an_outcome_is_not_looked_for_by_an_account_without_the_profile(
+    with_table: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(with_table, properties={"Name": "Draft"}, idempotency_key="k-lost")
+    assert first["code"] == "outcome_unknown", first
+    age(with_table, first["write_id"], 3600)
+    _with_peer(with_table, lambda _sock: 0)
+    with_table.mark = len(fake.requests)
+
+    _forbidden(create(with_table, properties={"Name": "Draft"}, idempotency_key="k-lost"))
+
+    assert with_table.since_mark() == []
+    lost = with_table.writes()[0]
+    assert (lost["state"], lost["idempotency_key"]) == ("unknown", "k-lost")
+
+
+def test_a_revert_by_another_account_is_forbidden(daemon: Daemon, fake: FakeNotion) -> None:
+    done = _update(daemon)
+    assert done["ok"] is True, done
+    _with_peer(daemon, lambda _sock: STRANGER)
+    daemon.mark = len(fake.requests)
+
+    _forbidden(daemon.call(op="revert", profile="editor", write_id=done["write_id"]))
+
+    assert daemon.since_mark() == []
+    assert daemon.writes()[0]["reverted_by"] is None
+
+
+def test_a_dry_run_by_another_account_is_forbidden(daemon: Daemon, fake: FakeNotion) -> None:
+    _with_peer(daemon, lambda _sock: STRANGER)
+    version = daemon.version(P1)
+    daemon.mark = len(fake.requests)
+
+    _forbidden(daemon.call(profile="editor", page_id=P1, expected_version=version,
+                           properties={"Done": True}, dry_run=True))
+
+    assert daemon.since_mark() == []
+
+
+@pytest.mark.parametrize("uid", [STRANGER, None])
+def test_reads_through_the_socket_are_not_checked(
+    daemon: Daemon, fake: FakeNotion, uid: int | None
+) -> None:
+    _with_peer(daemon, lambda _sock: uid)
+
+    answer = daemon.call(op="read_body", page_id=P1)
+
+    assert answer["ok"] is True, answer
+
+
+# -- the table in trove.toml, and the names in it ------------------------------------
+
+HOST = """
+[hosts.example-host]
+role = "primary"
+db_path = "t.db"
+incremental_interval_s = 30
+integration = "test-sync"
+
+[write]
+socket = "w.sock"
+profiles = "profiles.toml"
+"""
+
+
+def _load(folder: Path, accounts: str) -> Settings:
+    config = folder / "trove.toml"
+    config.write_text(HOST + "\n[write.accounts]\n" + accounts, encoding="utf-8")
+    return trove_settings.load_settings(config, host="example-host")
+
+
+def test_the_table_is_read_as_names_and_their_profiles(short_dir: Path) -> None:
+    loaded = _load(short_dir, 'alice = ["example-editor"]\nbob = ["*"]\ncarol = []\n')
+
+    assert loaded.write is not None
+    assert loaded.write.accounts == {
+        "alice": ("example-editor",), "bob": ("*",), "carol": (),
+    }
+
+
+def test_without_the_table_there_are_no_accounts(short_dir: Path) -> None:
+    config = short_dir / "trove.toml"
+    config.write_text(HOST, encoding="utf-8")
+
+    loaded = trove_settings.load_settings(config, host="example-host")
+
+    assert loaded.write is not None and loaded.write.accounts is None
+
+
+@pytest.mark.parametrize(("accounts", "why"), [
+    ('alice = ["*", "example-editor"]\n', '"*" stands alone'),
+    ('alice = "example-editor"\n', "must be a list of strings"),
+    ('alice = [""]\n', "names an empty profile"),
+    ('alice = [7]\n', "must be a list of strings"),
+])
+def test_a_malformed_table_is_config_invalid(short_dir: Path, accounts: str, why: str) -> None:
+    with pytest.raises(ConfigInvalid, match=why):
+        _load(short_dir, accounts)
+
+
+def test_an_account_the_system_does_not_know_is_config_invalid() -> None:
+    from trove.sync import accounts
+
+    with pytest.raises(ConfigInvalid, match="names no account 'no-such-account-x'"):
+        accounts.resolve({"no-such-account-x": ()}, "trove.toml")
+
+
+def test_two_names_of_one_uid_are_config_invalid() -> None:
+    from trove.sync import accounts
+
+    def getpwnam(name: str) -> pwd.struct_passwd:
+        return pwd.struct_passwd((name, "*", 5000, 5000, "", "/", "/bin/sh"))
+
+    with pytest.raises(ConfigInvalid, match="alice and bob are both uid 5000"):
+        accounts.resolve({"alice": (), "bob": ("*",)}, "trove.toml", getpwnam=getpwnam)
+
+
+def test_the_daemon_does_not_start_with_an_account_the_system_does_not_know(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = Settings(
+        sync=SyncSettings(),
+        host=Host(name="example-host", role="replica", db_path=short_dir / "t.db",
+                  incremental_interval_s=30, integration="Trove test"),
+        sources=(),
+        write=WriteSettings(socket=short_dir / "w.sock", profiles=short_dir / "p.toml",
+                            accounts={"no-such-account-x": ()}),
+    )
+    monkeypatch.setattr(runner, "find_config", lambda: short_dir / "trove.toml")
+    monkeypatch.setattr(runner, "load_settings", lambda _path: settings)
+    monkeypatch.setattr(runner, "token", lambda _host: "not-a-real-token")
+
+    def went_on(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the daemon went on past its settings")
+
+    monkeypatch.setattr(runner, "NotionClient", went_on)
+
+    with pytest.raises(SystemExit) as stopped:
+        runner.main()
+
+    assert stopped.value.code == 2
+    assert "no-such-account-x" in capsys.readouterr().err
+    assert not (short_dir / "t.db").exists()
+
+
+# -- the owner of the profile file ------------------------------------------------
+
+
+def test_the_owner_of_the_profile_file_is_read_again_when_it_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "profiles.toml"
+    path.write_text('[profiles.example-editor]\nwrite = ["example_db"]\n')
+    store = ProfileStore(path, lambda: {"example_db"})
+    assert store.load().owner == os.getuid()
+    real_stat = os.stat
+
+    def chowned(target: object, *args: object, **kwargs: object) -> SimpleNamespace:
+        """The file after a chown to root: mtime, size and inode as they were."""
+        st = real_stat(target, *args, **kwargs)  # type: ignore[arg-type]
+        fields = {n: getattr(st, n) for n in dir(st) if n.startswith("st_")}
+        return SimpleNamespace(**{**fields, "st_uid": 0})
+
+    monkeypatch.setattr("trove.profiles.os.stat", chowned)
+
+    assert store.load().owner == 0
