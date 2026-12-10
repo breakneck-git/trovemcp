@@ -133,6 +133,12 @@ def settings_toml(path: Path, srcs: Iterable[Source] | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def write_toml(socket: Path | str, profiles: Path) -> str:
+    """The `[write]` table of a trove.toml, to append to `settings_toml`."""
+    return (f"\n[write]\nsocket = {json.dumps(str(socket))}\n"
+            f"profiles = {json.dumps(str(profiles))}\n")
+
+
 # Properties the five schemas above lack, of several types: the export of a database
 # built with them is what a readers' contract ([export.contract]) is checked against.
 READER_FIELDS: dict[str, dict[str, tuple[str, str]]] = {

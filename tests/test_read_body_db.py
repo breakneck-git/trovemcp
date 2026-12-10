@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import NOW, SyncDb, page_id, settings_for, settings_toml
+from db_fixtures import NOW, SyncDb, page_id, settings_for, settings_toml, write_toml
 from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
@@ -87,8 +87,7 @@ class Setup:
             text = text.replace('name = "loans"\n', 'name = "loans"\nbodies = false\n')
         text += f"\n[bodies]\nenabled = {'true' if enabled else 'false'}\n"
         if write:
-            text += (f"\n[write]\nsocket = {json.dumps(str(self.socket))}\n"
-                     f"profiles = {json.dumps(str(self.root / 'profiles.toml'))}\n")
+            text += write_toml(self.socket, self.root / "profiles.toml")
         path = self.root / "trove.toml"
         path.write_text(text)
         return path

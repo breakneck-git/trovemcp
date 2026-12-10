@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import pytest
-from db_fixtures import settings_toml
+from db_fixtures import settings_toml, write_toml
 from fake_notion import FakeNotion, database_of
 from mcp import ClientSession, MCPError, StdioServerParameters, types
 from mcp.client import Client
@@ -69,9 +69,7 @@ CALLER = "nightly-job"
 def _config(daemon: Daemon, *, write: bool = True, socket_path: Path | None = None) -> Path:
     text = settings_toml(daemon.root / "t.db", (MAIN, PEOPLE, OTHER))
     if write:
-        sock = socket_path or daemon.socket_path
-        text += (f"\n[write]\nsocket = {json.dumps(str(sock))}\n"
-                 f"profiles = {json.dumps(str(daemon.profiles_path))}\n")
+        text += write_toml(socket_path or daemon.socket_path, daemon.profiles_path)
     path = daemon.root / "trove.toml"
     path.write_text(text)
     return path

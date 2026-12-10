@@ -19,7 +19,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import NOW, SyncDb, page_id, schema, settings_for, settings_toml
+from db_fixtures import (
+    NOW,
+    SyncDb,
+    page_id,
+    schema,
+    settings_for,
+    settings_toml,
+    write_toml,
+)
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -395,11 +403,7 @@ def _writing_config(db_file: Path, root: Path) -> Path:
     profiles = root / "profiles.toml"
     profiles.write_text('[profiles.editor]\nwrite = ["loans"]\n')
     config = root / "writing.toml"
-    config.write_text(
-        settings_toml(db_file)
-        + f"\n[write]\nsocket = {json.dumps(str(root / 'absent.sock'))}\n"
-        f"profiles = {json.dumps(str(profiles))}\n"
-    )
+    config.write_text(settings_toml(db_file) + write_toml(root / "absent.sock", profiles))
     return config
 
 

@@ -10,13 +10,12 @@ must give the settings of a file that sets nothing.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import tomllib
 from dataclasses import fields
 from pathlib import Path
 
-from db_fixtures import build, settings_toml
+from db_fixtures import build, settings_toml, write_toml
 from mcp.client import Client
 
 from trove.catalog import Catalog
@@ -61,8 +60,7 @@ def _listed(tmp_path: Path, *, everything: bool) -> set[str]:
         profiles = tmp_path / "profiles.toml"
         profiles.write_text('[profiles.example-admin]\nadmin = ["*"]\n')
         # A listing opens no socket; the path only has to fit one.
-        text += (f"\n[write]\nsocket = \"/nonexistent/w.sock\"\n"
-                 f"profiles = {json.dumps(str(profiles))}\n[bodies]\nenabled = true\n")
+        text += write_toml("/nonexistent/w.sock", profiles) + "[bodies]\nenabled = true\n"
         environ["TROVE_PROFILE"] = "example-admin"
     config = tmp_path / "trove.toml"
     config.write_text(text)
