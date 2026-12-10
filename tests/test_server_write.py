@@ -1564,3 +1564,64 @@ def test_a_caller_cannot_send_the_roots_of_its_call(
 
     assert refused == "invalid_value: update_page takes no call_roots"
     assert fake.patches() == [] and daemon.writes() == []
+
+
+def test_a_write_tool_not_offered_is_refused_as_no_tool_at_all(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Right, wrong or extra arguments: nothing tells it from a name never served,
+    and the answer follows the profile file as it is at the call."""
+    narrowed = PROFILES.replace('[profiles.editor]\nwrite = ["example_db"]',
+                                "[profiles.editor]")
+    right = {"page_id": P1, "expected_version": daemon.version(P1),
+             "properties": {"Done": True}}
+    tried: list[dict[str, Any]] = [right, {"page_id": 7}, {**right, "bogus": 1}, {}]
+
+    async def body(s: Session) -> tuple[list[str], list[str], str, str]:
+        daemon.profiles_path.write_text(narrowed)
+        hidden = [_refusal(await s.call("update_page", **a)) for a in tried]
+        absent = [_refusal(await s.call("no_such_tool", **a)) for a in tried]
+        daemon.profiles_path.write_text(PROFILES)
+        offered = _refusal(await s.call("update_page", **right, bogus=1))
+        daemon.profiles_path.write_text(narrowed)
+        again = _refusal(await s.call("update_page", **right))
+        return hidden, absent, offered, again
+
+    hidden, absent, offered, again = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert hidden == [text.replace("no_such_tool", "update_page") for text in absent]
+    assert offered == "invalid_value: update_page takes no bogus"
+    assert again == hidden[0]
+    assert fake.patches() == [] and daemon.writes() == []
+
+
+@pytest.mark.parametrize(("broken", "profile", "tool", "why"), [
+    ("syntax", "", "update_page", "profile file cannot be used"),
+    ("twice", "", "update_page", "names as"),
+    # editor's profile does not offer trash_page before the file breaks either
+    ("syntax", "editor", "trash_page", "profile file cannot be used"),
+])
+def test_a_profile_file_that_cannot_decide_refuses_forbidden_before_the_arguments(
+    daemon: Daemon, fake: FakeNotion, broken: str, profile: str, tool: str, why: str
+) -> None:
+    proj = daemon.root / "proj"
+    proj.mkdir()
+    spoiled = {
+        "syntax": "[profiles.editor\n",
+        "twice": PROFILES.replace(
+            "[profiles.editor]\n", f"[profiles.editor]\nroots = [\"{proj}\"]\n"
+        ).replace(
+            "[profiles.bystander]\n", f"[profiles.bystander]\nroots = [\"{proj}/\"]\n"),
+    }[broken]
+    tried: list[dict[str, Any]] = [{"page_id": P1}, {"page_id": 7}, {"bogus": 1}, {}]
+
+    async def body(s: Session) -> list[str]:
+        daemon.profiles_path.write_text(spoiled)
+        return [_refusal(await s.call(tool, **a)) for a in tried]
+
+    refused = _session(_config(daemon), body, TROVE_PROFILE=profile)
+
+    assert len(set(refused)) == 1, refused
+    assert refused[0].startswith("forbidden: "), refused[0]
+    assert why in refused[0] and "`status`" in refused[0], refused[0]
+    assert fake.patches() == [] and daemon.writes() == []

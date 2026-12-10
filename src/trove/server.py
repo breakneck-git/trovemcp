@@ -25,6 +25,7 @@ from mcp.server.lowlevel.server import NotificationOptions
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.server.mcpserver.resolve import ListRoots, Resolve
+from mcp.server.mcpserver.tools import ToolManager
 from mcp.server.stdio import stdio_server
 from mcp.shared.message import ServerMessageMetadata
 from mcp.types import (
@@ -791,7 +792,9 @@ class _Server(MCPServer):
 
     The file is read again on `tools/list` and before every call; a call that
     finds the write tools offered changed sends `notifications/tools/list_changed`
-    first, and the client lists the tools again.
+    first, and the client lists the tools again. A write tool not offered is, to
+    a call, no tool at all; while the file cannot say which are
+    (`Access.check_decides`), it is refused `forbidden` instead.
 
     A tool takes the arguments of its input schema and no other: the SDK would
     drop the rest unsaid, and a misspelt condition would answer unfiltered.
@@ -834,6 +837,12 @@ class _Server(MCPServer):
             if context is not None:
                 await context.request_context.session.send_tool_list_changed()
         try:
+            if name in WRITE_TOOLS - offered:
+                # Before anything of the arguments is looked at.
+                self.access.check_decides()
+                # A manager with no tool: the SDK's own refusal of a name never
+                # served.
+                await ToolManager().call_tool(name, arguments, Context(mcp_server=self))
             await self._check_arguments(name, arguments)
             return await super().call_tool(name, arguments, context)
         except Refused as exc:

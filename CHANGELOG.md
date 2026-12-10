@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `additionalProperties: false`. This is about the top-level arguments; the keys
   inside a nested object (`where` and the like) are checked by the tool itself.
   A refusal of keys not taken names at most 10 and counts the rest.
+- A call of a write tool the profile does not offer is refused as a name never
+  served (`Unknown tool`), whatever its arguments; before, they were checked and
+  the refusal told that the tool exists. While the profile file cannot be used,
+  or names one directory in two profiles, it is refused `forbidden` with the
+  reason, also before the arguments.
 - **Incompatible:** a write the server sent to `trove-sync` whose answer was lost
   (the connection closed, no answer in time, an answer that is not one) is
   refused `outcome_unknown`, not `sync_down`: it may have landed. `sync_down` is

@@ -298,6 +298,21 @@ class Access:
         state["roots"] = None
         return state
 
+    def check_decides(self) -> None:
+        """Refused `forbidden`, with the reason, when the profile file cannot say
+        now which write tools the session has: it cannot be used, or names one
+        directory in two profiles with no launcher's profile to settle it. When
+        it can, a tool not offered is one the session does not have."""
+        try:
+            if self._env_profile is not None and self._store is not None:
+                self._store.load().profile(self._env_profile)
+                return
+            choice = self._standing()
+        except TroveError:
+            choice = Choice(None, "config_invalid")
+        if choice.reason in ("config_invalid", "conflict"):
+            raise Refused("forbidden", _why_no_profile(choice, None))
+
     def tools(self) -> frozenset[str]:
         """The write tools offered as the file is now: those of the launcher's
         profile, or else the most the profiles with roots allow, for a call's roots
@@ -364,13 +379,13 @@ def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
                 f"call, and the launcher named no {PROFILE_ENV}; it only reads")
     if choice.reason == "conflict" and choice.detail is not None:
         return (f"this session has no profile: the profile file names one directory "
-                f"twice ({choice.detail}); it only reads")
+                f"twice ({choice.detail}); it only reads; see `status`")
     if choice.reason == "conflict":
         return (f"this session has no profile: its roots {roots} lie under the roots of "
                 f"profiles {', '.join(choice.conflict)}; it only reads")
     if choice.reason == "config_invalid":
-        return ("this session has no profile: the profile file cannot be used now, so "
-                "no root decides one; it only reads")
+        return ("this session has no profile: the profile file cannot be used now; "
+                "it only reads; see `status`")
     if choice.reason == "no_match":
         return (f"this session has no profile: none of its roots {roots} lies under a "
                 f"profile's roots, and the launcher named no {PROFILE_ENV}; it only reads")
