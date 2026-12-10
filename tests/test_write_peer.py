@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import socket
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -212,7 +213,7 @@ def _so_peercred_only(monkeypatch: pytest.MonkeyPatch, platform: str) -> int:
     """A system of that `sys.platform` whose sockets name SO_PEERCRED alone."""
     monkeypatch.delattr(socket, "LOCAL_PEERCRED", raising=False)
     monkeypatch.setattr(socket, "SO_PEERCRED", 17, raising=False)
-    monkeypatch.setattr(write_socket.sys, "platform", platform)
+    monkeypatch.setattr(sys, "platform", platform)
     return 17
 
 
@@ -243,8 +244,12 @@ def test_xucred_that_does_not_say_gives_no_uid(
     assert _peer_uid(_Conn(write_socket._SOL_LOCAL, xucred_only, answer), short_dir) is None
 
 
-def test_ucred_gives_the_uid_the_kernel_wrote(short_dir: Path, ucred_only: int) -> None:
-    conn = _Conn(socket.SOL_SOCKET, ucred_only, write_socket._UCRED.pack(31337, 4242, 20))
+@pytest.mark.parametrize("platform", ["linux", "android"])
+def test_ucred_gives_the_uid_the_kernel_wrote(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    option = _so_peercred_only(monkeypatch, platform)
+    conn = _Conn(socket.SOL_SOCKET, option, write_socket._UCRED.pack(31337, 4242, 20))
     assert _peer_uid(conn, short_dir) == 4242
 
 
