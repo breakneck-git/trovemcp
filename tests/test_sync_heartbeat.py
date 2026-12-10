@@ -14,6 +14,7 @@ import logging
 import socket
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -72,15 +73,19 @@ class Monitor:
 
 
 class RawMonitor:
-    """A listener that answers with raw bytes (`reply`), one every `gap` seconds."""
+    """A listener that answers with raw bytes (`reply`), one every `gap` seconds.
+    `held`: the answer waits for `release`; `arrived` says a request has come."""
 
-    def __init__(self, reply: bytes, gap: float = 0.0) -> None:
+    def __init__(self, reply: bytes, gap: float = 0.0, held: bool = False) -> None:
         self._listener = socket.socket()
         self._listener.bind(("127.0.0.1", 0))
         self._listener.listen(8)
         self.url = f"http://127.0.0.1:{self._listener.getsockname()[1]}/api/push/{SECRET}"
         self._reply, self._gap = reply, gap
         self.connections = 0
+        self.arrived, self.release = threading.Event(), threading.Event()
+        if not held:
+            self.release.set()
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self) -> None:
@@ -95,6 +100,8 @@ class RawMonitor:
     def _answer(self, peer: socket.socket) -> None:
         try:
             peer.recv(4096)
+            self.arrived.set()
+            self.release.wait()
             for i in range(len(self._reply)):
                 peer.sendall(self._reply[i : i + 1])
                 time.sleep(self._gap)
@@ -354,15 +361,27 @@ def test_the_export_error_key_is_the_one_the_exporter_writes(conn, fake, monitor
 def test_a_monitor_that_drips_gets_one_connection_not_one_per_tick(
     caplog, monkeypatch
 ) -> None:
+    """The monitor holds its answer until the test lets it go, and the socket waits
+    that long, as it does for an answer dripped with every wait under `TIMEOUT_S`:
+    no clock decides when the GET ends, only how long a tick waits for it."""
     monkeypatch.setattr(heartbeat, "TIMEOUT_S", 0.3)
-    raw = RawMonitor(b"HTTP/1.1 200 OK\r\n" + b"X-Pad: y\r\n" * 20, gap=0.2)
+    real = urllib.request.urlopen
+    asked: list[str] = []
+
+    def patient(url: str, timeout: float):
+        asked.append(url)
+        return real(url, timeout=60)
+
+    monkeypatch.setattr(urllib.request, "urlopen", patient)
+    raw = RawMonitor(b"HTTP/1.1 200 OK\r\n\r\n", held=True)
     try:
         with caplog.at_level(logging.WARNING):
             for _ in range(3):
-                heartbeat.send(raw.url, True)
-        time.sleep(0.2)
-        assert raw.connections == 1
+                assert heartbeat.send(raw.url, True) is False
+        assert raw.arrived.wait(30)
+        assert len(asked) == 1 and raw.connections == 1
     finally:
+        raw.release.set()
         raw.close()
     assert "previous heartbeat still pending" in caplog.text and SECRET not in caplog.text
 
