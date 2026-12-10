@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tools still offered included; before, wrong arguments of those were refused
   `invalid_value`. The server refuses it without calling `trove-sync`, so the
   journal (`writes`) gets no row for it.
+- A `revert` that trashes a page (of a `create_page` or a `restore_page`) is
+  `version_conflict` if the page's fields or body changed after the write; the
+  refusal names what changed and the way out, `trash_page` with
+  `expected_version`. Before, it trashed the page with the edits. A
+  `create_page` and a `restore_page` keep the version of the body after them in
+  the journal (`body_version`); a row written before that is always refused.
+  A `revert` that restores a page is `version_conflict` if its fields changed
+  in the trash.
 
 ### Fixed
 

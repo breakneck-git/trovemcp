@@ -31,6 +31,7 @@ from mcp import ClientSession, MCPError, StdioServerParameters, types
 from mcp.client import Client
 from mcp.client.stdio import stdio_client
 from pydantic import FileUrl
+from test_body import block
 from test_write_daemon import MAIN, OTHER, P1, P2, PEOPLE, PROFILES, Daemon
 
 from trove.catalog import Catalog
@@ -574,14 +575,153 @@ def test_an_unknown_outcome_reaches_the_agent_with_its_write_id(
     assert row["state"] == "unknown"
 
 
-def test_the_revert_tool_warns_that_undoing_a_restore_checks_no_version(
-    daemon: Daemon,
+def _created(daemon: Daemon) -> str:
+    """A page made through the tool by a profile that may trash it; its id."""
+    async def body(s: Session) -> dict:
+        return _payload(await s.call(
+            "create_page", parent={"collection": "example_db"},
+            properties={"Name": "Made", "Amount": 1}, body="One.",
+        ))
+
+    return _session(_config(daemon), body, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)["id"]
+
+
+def _revert_of(daemon: Daemon, op: str, calls: tuple[dict, ...] = ({},)) -> list[dict | str]:
+    """Calls of revert of the last `op` row, each with its own arguments: each
+    one's answer, or its refusal's text."""
+    (write_id,) = [r["id"] for r in daemon.writes() if r["op"] == op][-1:]
+
+    async def body(s: Session) -> list[dict | str]:
+        answers: list[dict | str] = []
+        for extra in calls:
+            result = await s.call("revert", write_id=write_id, **extra)
+            answers.append(_text(result) if result.is_error else json.loads(_text(result)))
+        return answers
+
+    return _session(_config(daemon), body, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+
+
+def _in_trash(fake: FakeNotion, page_id: str) -> bool:
+    page = fake.page(page_id)
+    return bool(page.get("in_trash") or page.get("archived"))
+
+
+def test_a_revert_of_a_create_whose_page_was_edited_after_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
+    """A field edited in Notion after the create: the revert, its dry_run and
+    the revert again are refused, naming the field and the way out; the page,
+    with the edit, stays out of the trash."""
+    made = _created(daemon)
+    fake.page(made)["properties"]["Amount"]["number"] = 7
+    (create,) = [r for r in daemon.writes() if r["op"] == "create_page"]
+
+    answers = _revert_of(daemon, "create_page", calls=({"dry_run": True}, {}, {}))
+
+    for text in answers:
+        assert isinstance(text, str) and text.startswith("version_conflict: "), text
+        assert "Amount" in text and "trash_page" in text and "expected_version" in text, text
+    assert not _in_trash(fake, made)
+    assert fake.page(made)["properties"]["Amount"]["number"] == 7
+    assert [r for r in daemon.writes() if r["id"] == create["id"]] == [create]
+    assert [(r["op"], r["state"], r["reason"]) for r in daemon.writes()][1:] == [
+        ("revert", "refused", "version_conflict")] * 3
+
+
+def test_a_revert_of_a_create_whose_body_was_edited_after_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    made = _created(daemon)
+    fake.put_children(made, [block("paragraph", "Edited by hand.")])
+
+    (text,) = _revert_of(daemon, "create_page")
+
+    assert isinstance(text, str) and text.startswith("version_conflict: "), text
+    assert "body" in text and "trash_page" in text, text
+    assert not _in_trash(fake, made)
+
+
+def test_a_revert_of_a_create_left_as_it_was_trashes_the_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    made = _created(daemon)
+
+    (answer,) = _revert_of(daemon, "create_page")
+
+    assert isinstance(answer, dict) and answer["ok"] is True, answer
+    assert answer["diff"] == {"in_trash": [False, True]}
+    assert _in_trash(fake, made)
+
+
+def test_a_revert_of_a_create_journaled_without_its_body_version_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A row written before the version of the body was kept: whether the body
+    changed cannot be told, and the page is not trashed."""
+    made = _created(daemon)
+    (create,) = [r for r in daemon.writes() if r["op"] == "create_page"]
+    after = json.loads(create["after_json"])
+    assert after.pop("body_version")
+    daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                        (json.dumps(after), create["id"]))
+
+    answers = _revert_of(daemon, "create_page", calls=({"dry_run": True}, {}))
+
+    for text in answers:
+        assert isinstance(text, str) and text.startswith("version_conflict: "), text
+        assert f"cannot tell whether the body changed since write {create['id']}" in text
+        assert "trash_page" in text, text
+    assert not _in_trash(fake, made)
+
+
+def test_a_revert_of_a_restore_whose_page_was_edited_after_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    async def body(s: Session) -> None:
+        _payload(await s.call("trash_page", page_id=P1))
+        _payload(await s.call("restore_page", page_id=P1))
+
+    _session(_config(daemon), body, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+    (restore,) = [r for r in daemon.writes() if r["op"] == "restore_page"]
+    assert json.loads(restore["after_json"])["body_version"]
+    fake.page(P1)["properties"]["Amount"]["number"] = 99
+
+    (text,) = _revert_of(daemon, "restore_page")
+
+    assert isinstance(text, str) and text.startswith("version_conflict: "), text
+    assert "Amount" in text and "trash_page" in text and "expected_version" in text, text
+    assert not _in_trash(fake, P1)
+
+
+def test_a_revert_of_a_trash_checks_the_fields_and_not_the_body(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Bringing a page back loses nothing of its body: only its fields are
+    checked against the trash's version."""
+    async def trash(s: Session) -> None:
+        _payload(await s.call("trash_page", page_id=P1))
+
+    _session(_config(daemon), trash, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+    fake.put_children(P1, [block("paragraph", "Edited in the trash.")])
+    (answer,) = _revert_of(daemon, "trash_page")
+    assert isinstance(answer, dict) and answer["ok"] is True, answer
+    assert not _in_trash(fake, P1)
+
+    _session(_config(daemon), trash, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+    fake.page(P1)["properties"]["Amount"]["number"] = 99
+    (text,) = _revert_of(daemon, "trash_page")
+    assert isinstance(text, str) and text.startswith("version_conflict: "), text
+    assert "Amount" in text, text
+    assert _in_trash(fake, P1)
+
+
+def test_the_revert_tool_says_a_trash_by_revert_checks_the_version(daemon: Daemon) -> None:
     async def body(s: Session) -> dict[str, types.Tool]:
         return await s.tools()
 
     text = _session(_config(daemon), body, TROVE_PROFILE="editor")["revert"].description or ""
-    assert "checks no version" in text and "30 days" in text
+    assert "checks no version" not in text
+    assert "version_conflict" in text and "trash_page" in text and "expected_version" in text
 
 
 def test_update_block_says_how_an_empty_paragraph_is_written(daemon: Daemon) -> None:

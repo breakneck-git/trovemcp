@@ -452,7 +452,9 @@ must fit a unix socket — at most 103 bytes — or the config is refused.
 Nothing deletes a page for good: `trash_page` moves it to Notion's trash,
 which keeps it 30 days. `revert` takes a `write_id` from `writes` and does the
 reverse — the values before an update, formatting included, if the page has
-not changed since; a restore for a trash, a trash for a restore.
+not changed since; a restore for a trash, if its fields have not changed in
+the trash; a trash for a create or a restore, if neither the page's fields nor
+its body have changed since.
 
 ## Four things it refuses to fake
 
