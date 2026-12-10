@@ -146,7 +146,7 @@ def _broken_append(d: Daemon, *, on: int, landed: bool,
 
 
 def test_a_bug_after_part_of_an_append_landed_is_a_partial_write(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     seen = _broken_append(daemon, on=2, landed=False)
@@ -164,7 +164,7 @@ def test_a_bug_after_part_of_an_append_landed_is_a_partial_write(
 
 
 def test_a_bug_after_a_request_was_sent_but_before_it_counted_is_outcome_unknown(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     seen = _broken_append(daemon, on=1, landed=True)
@@ -181,7 +181,7 @@ def test_a_bug_after_a_request_was_sent_but_before_it_counted_is_outcome_unknown
 
 
 def test_a_bug_before_any_request_was_sent_stays_an_internal_error(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     before = _read(daemon)["body_version"]
@@ -201,7 +201,7 @@ def test_a_bug_before_any_request_was_sent_stays_an_internal_error(
 
 
 def test_an_interrupt_after_part_of_an_append_landed_closes_the_row_and_goes_on(
-    daemon: Daemon, fake: FakeNotion  # noqa: F811
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     before = _read(daemon)["body_version"]
