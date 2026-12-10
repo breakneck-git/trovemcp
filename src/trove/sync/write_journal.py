@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -73,6 +73,23 @@ class Ambiguous(Exception):
         self.ids = ids
         self.other = other
         self.made = made
+
+
+def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
+    """The first of `rows` (other writes left without an outcome, each with its
+    `id`, `created_at` and `finished_at`) that may have made what Notion made at
+    `made`, or None: one opened before it and, unless it is still pending, whose
+    POST was lost after it (each less or plus `LOOK_BACK`) — a row lost long
+    before cannot have made it now. Which rows could have made it at all is the
+    caller's: a create of the same collection, a comment on the same page or block."""
+    for row in rows:
+        if datetime.fromisoformat(row["created_at"]) - LOOK_BACK > made:
+            continue
+        lost = row["finished_at"]
+        if lost is not None and datetime.fromisoformat(lost) + LOOK_BACK < made:
+            continue
+        return int(row["id"])
+    return None
 
 
 def key_checked(key: Any) -> str | None:

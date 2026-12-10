@@ -12,7 +12,7 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from fake_notion import FakeNotion
+from fake_notion import PERSON_ID, FakeNotion
 from test_body import block, other, text
 from test_write_create import age
 from test_write_daemon import (  # noqa: F401 - fixtures
@@ -197,8 +197,11 @@ def test_the_look_passes_over_a_comment_another_write_made_and_one_of_another_au
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _comment(daemon, "an earlier note")
-    _comment(daemon, "a person's note")
-    fake.comments()[-1]["created_by"] = {"object": "user", "id": "00000000-0000-4000-8000-00000000000e"}
+    # Made in Notion by a person, not through the daemon: no row of the journal
+    # passes over it, only its author does.
+    fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
+        {"type": "text", "text": {"content": "a person's note"}}]})["created_by"] = {
+        "object": "user", "id": PERSON_ID}
     fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
     lost = _comment(daemon, idempotency_key="note-4")
 
@@ -220,6 +223,47 @@ def test_two_comments_a_lost_answer_may_have_made_are_an_ambiguous_retry(
     assert lost["code"] == "outcome_unknown", lost
     assert again["code"] == "ambiguous_retry", again
     assert len(fake.comments()) == 2 and _comment_posts(fake) == 2
+
+
+def test_a_comment_another_lost_write_may_have_made_is_an_ambiguous_retry(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    # The keyless one landed and lost its answer; the keyed one did not land.
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    keyless = _comment(daemon, "keyless, landed")
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, idempotency_key="note-7")
+    age(daemon, keyless["write_id"], 61)
+    age(daemon, lost["write_id"], 61)
+
+    again = _comment(daemon, idempotency_key="note-7")
+
+    assert keyless["code"] == lost["code"] == "outcome_unknown", (keyless, lost)
+    (made,) = fake.comments()
+    assert again["code"] == "ambiguous_retry", again
+    assert f"comment {made['id']} could be" in again["error"], again
+    assert f"another write {keyless['write_id']}" in again["error"], again
+    assert _comment_posts(fake) == 2
+    row = next(r for r in _rows(daemon) if r["id"] == lost["write_id"])
+    assert row["state"] == "unknown" and "comment_id" not in json.loads(row["after_json"])
+
+
+def test_a_lost_write_on_another_page_or_lost_long_before_does_not_hold_the_retry(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    long_before = _comment(daemon, "lost long before")
+    age(daemon, long_before["write_id"], 600)
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    elsewhere = daemon.call(op="add_comment", profile="editor", page_id=P2,
+                            text="on another page")
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    lost = _comment(daemon, idempotency_key="note-8")
+
+    again = _comment(daemon, idempotency_key="note-8")
+
+    assert long_before["code"] == elsewhere["code"] == lost["code"] == "outcome_unknown"
+    assert again["ok"] is True and again["comment_id"] == fake.comments()[-1]["id"], again
 
 
 def test_the_key_of_another_request_is_an_idempotency_mismatch(

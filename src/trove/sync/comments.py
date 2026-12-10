@@ -66,6 +66,7 @@ from trove.sync.write_journal import (
     failure,
     key_checked,
     listing_wait,
+    open_before,
 )
 from trove.version import canonical_json
 from trove.write_values import Refused
@@ -196,8 +197,11 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     """The comment a lost POST of the row may have made, by its creator, not its
     text: on the page or block `on` (in `discussion` when it is a reply), made by
     the token's user since the row (less `LOOK_BACK`), and no other add_comment
-    of the journal's. One is taken, none is None, more is `Ambiguous`. Notion
-    lists only unresolved comments: one resolved since is not found."""
+    of the journal's. One is taken, none is None, more is `Ambiguous`. So is one
+    that another add_comment on `on` left without an outcome may have made
+    (`open_before`), else a comment is answered as another's and the text asked
+    is never sent. Notion lists only unresolved comments: one resolved since is
+    not found."""
     assert journal.created_at is not None
     since = datetime.fromisoformat(journal.created_at) - LOOK_BACK
     try:
@@ -220,7 +224,18 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     ]
     if len(candidates) > 1:
         raise Ambiguous(sorted(c["id"] for c in candidates), made="comment")
-    return candidates[0] if candidates else None
+    if not candidates:
+        return None
+    other = open_before(conn.execute(
+        "SELECT id, created_at, finished_at FROM writes WHERE op = 'add_comment' "
+        "AND id != ? AND state IN ('pending', 'unknown') "
+        "AND COALESCE(json_extract(after_json, '$.block_id'), target_id) = ? "
+        "AND json_extract(after_json, '$.comment_id') IS NULL ORDER BY id",
+        (journal.id, on),
+    ), datetime.fromisoformat(candidates[0]["created_time"]))
+    if other is not None:
+        raise Ambiguous([candidates[0]["id"]], other, made="comment")
+    return candidates[0]
 
 
 def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,

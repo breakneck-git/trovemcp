@@ -142,6 +142,7 @@ from trove.sync.write_journal import Journal as _Journal
 from trove.sync.write_journal import Unknown as _Unknown
 from trove.sync.write_journal import allow as _allow
 from trove.sync.write_journal import failure as _failure
+from trove.sync.write_journal import open_before as _open_before
 from trove.sync.write_journal import read as _read
 from trove.sync.write_socket import refusal
 from trove.version import canonical_json, normalize_writable, page_version
@@ -509,9 +510,9 @@ class WriteService:
         except _Ambiguous as exc:
             write_id = journal.end("unknown", reason="ambiguous_retry")
             if exc.other is not None:
-                why = (f"write {write_id} lost its answer, and page {exc} could be the "
-                       f"one it made, but another write {exc.other} left without an "
-                       "outcome may have made it; nothing is made: look at the page")
+                why = (f"write {write_id} lost its answer, and {exc.made} {exc} could be "
+                       f"the one it made, but another write {exc.other} left without an "
+                       f"outcome may have made it; nothing is made: look at the {exc.made}")
             else:
                 why = (f"write {write_id} lost its answer, and more than one {exc.made} "
                        f"made since could be the one it made: {exc}; nothing is made: "
@@ -1058,23 +1059,13 @@ class WriteService:
 
     def _open_before(self, journal: _Journal, create: _Create, page: dict) -> int | None:
         """Another create of the collection without an outcome that may have made
-        `page`, or None: one opened before the page was made and, unless it is still
-        pending, whose POST was lost after it (each less or plus `LOOK_BACK`) — a
-        row lost long before cannot have made a page now."""
-        made = datetime.fromisoformat(page["created_time"])
-        for row in self._conn.execute(
+        `page`, or None (`open_before`)."""
+        return _open_before(self._conn.execute(
             "SELECT id, created_at, finished_at FROM writes WHERE op = 'create_page' "
             "AND id != ? AND collection = ? AND state IN ('pending', 'unknown') "
             "AND target_id IS NULL ORDER BY id",
             (journal.id, create.source.name),
-        ):
-            if datetime.fromisoformat(row["created_at"]) - LOOK_BACK > made:
-                continue
-            lost = row["finished_at"]
-            if lost is not None and datetime.fromisoformat(lost) + LOOK_BACK < made:
-                continue
-            return int(row["id"])
-        return None
+        ), datetime.fromisoformat(page["created_time"]))
 
     def _whole(self, page: dict, create: _Create, lost: str) -> dict:
         """The page found with the lists it was asked to hold whole: one of 25 or
