@@ -62,7 +62,7 @@ from trove.query import (
 from trove.scenarios import briefing as build_briefing
 from trove.scenarios import project_dossier as build_dossier
 from trove.schema_map import BODY
-from trove.settings import load_settings
+from trove.settings import canonical_id, load_settings
 from trove.write_access import (
     CALL_GETS_MAX,
     CALL_SECONDS_MAX,
@@ -360,7 +360,9 @@ class Tools:
         has not fallen behind on the page's collection, else read live by the
         daemon; with the daemon down or the body past one live read, a copy
         behind is answered as stale. With no daemon at all (no [write]) only
-        the copy answers, never Notion."""
+        the copy answers, never Notion. An id in braces or after `urn:uuid:`
+        is read as the page id it names, from the copy and live alike."""
+        page_id = canonical_id(page_id) or page_id
         answer = self._catalog.answer()
         if not self.access.reads_live:
             return _copy_only(answer, page_id)

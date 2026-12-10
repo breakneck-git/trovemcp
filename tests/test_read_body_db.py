@@ -194,6 +194,31 @@ def test_a_wrapped_id_finds_the_kept_body(setup: Setup, spelled: str) -> None:
     assert answer["markdown"] == "Kept text\n"
 
 
+@pytest.mark.parametrize("spelled", ["{%s}", "urn:uuid:%s"])
+def test_a_wrapped_id_with_the_daemon_up_finds_the_kept_body(setup: Setup, spelled: str) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.daemon_up()
+
+    answer = _payload(setup.read(spelled % LOAN))
+
+    assert (answer["source"], answer["markdown"]) == ("db", "Kept text\n")
+    assert setup.requests() == []
+
+
+@pytest.mark.parametrize("spelled", ["{%s}", "urn:uuid:%s"])
+def test_a_wrapped_id_read_live_reaches_the_daemon_as_a_page_id(
+        setup: Setup, spelled: str) -> None:
+    # The daemon takes only an id it may put in a request's path (`is_id`).
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.put("loans", 11, Name="Drill", edited="2026-10-18T07:59:00.000Z")
+    setup.daemon_up()
+
+    answer = _payload(setup.read(spelled % LOAN))
+
+    assert (answer["source"], answer["markdown"]) == ("live", "live text\n")
+    assert setup.requests() == [{"op": "read_body", "page_id": LOAN}]
+
+
 def test_a_fresh_body_too_large_is_refused_from_the_database(setup: Setup) -> None:
     setup.keep((LOAN, [block("paragraph", "Kept text")]))
     setup.sync.conn.execute(

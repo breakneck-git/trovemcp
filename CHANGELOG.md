@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `read_body` of a page id in braces or after `urn:uuid:` reads the body live
+  when the sync's copy is behind, as it reads the copy. Before, the live read
+  was refused `invalid_value`, while the same id answered from the copy.
 - `status` says in `access.detail` why the profile file cannot be used, or that
   it lacks the profile `TROVE_PROFILE` names. Before, under `TROVE_PROFILE` it
   showed nothing wrong, and without it only `chosen_by: config_invalid`.
