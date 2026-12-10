@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from db_fixtures import write_toml
 from fake_notion import FakeNotion
 
 from trove import db, sources
@@ -927,11 +928,7 @@ role = "replica"
 db_path = "unused.db"
 incremental_interval_s = 1
 integration = "Trove test"
-
-[write]
-socket = "{root / 'w.sock'}"
-profiles = "{root / 'profiles.toml'}"
-
+{write_toml(root / 'w.sock', root / 'profiles.toml')}
 [[sources]]
 name = "example_db"
 data_source_id = "{DS_MAIN}"
