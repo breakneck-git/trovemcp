@@ -279,6 +279,88 @@ is sent. A heartbeat that fails (an error, a 4xx / 5xx,
 no answer in 5 s) is a warning in the log, without the URL, and goes again on
 the next tick; it changes nothing else.
 
+## Upgrading
+
+A newer `trove-sync` moves the database to its schema when it starts, and
+nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
+(schema 10) to `v0.2.0` (schema 11); `/path/to/trove.db` is your database, the
+`db_path` of your host (`TROVE_DB`, if you set it). The copy takes the
+`sqlite3` command line tool.
+
+1. **Read the [changelog](CHANGELOG.md) first**: every entry marked
+   **Breaking** between your version and the new one. In 0.2.0:
+   - without a `[write.accounts]` table only the account that owns the profile
+     file writes. If another account writes through the socket, add the table
+     (see *Writing, by profile*), but only once the new version is installed
+     (step 3): with that table in `trove.toml` neither the `trove-sync` nor the
+     `trove` of 0.1.0 starts;
+   - a value on `id` (`eq`, `in`, `not`, `not_in`) that is no page id is
+     refused, in a `[briefing]` section too.
+2. **Stop `trove-sync`** and copy the database, as the account that runs it:
+
+   ```bash
+   (umask 077 && sqlite3 /path/to/trove.db ".backup '/path/to/trove-before-upgrade.db'")
+   ```
+
+   ```bash
+   sqlite3 /path/to/trove-before-upgrade.db "PRAGMA integrity_check; SELECT value FROM sync_meta WHERE key = 'db_schema';"
+   ```
+
+   It prints `ok` and the schema, `10` for 0.1.0. `no such table: sync_meta`
+   means the first command was given a wrong path: `sqlite3` takes a missing
+   file for an empty database. The copy holds all the database holds; keep it
+   as private.
+3. **Install the new version for the server and the sync alike.** In a clone:
+
+   ```bash
+   git fetch --tags
+   git checkout v0.2.0
+   uv sync
+   ```
+
+   Where a client or a service starts it with `uvx` straight from git, put the
+   tag in its command: `git+https://github.com/breakneck-git/trovemcp@v0.2.0`.
+4. **Start `trove-sync`**, and restart the clients so that they start the new
+   server.
+
+### When the versions differ
+
+- A server reads a database of schema 9 or later, as long as the sync that
+  wrote it says a reader of the server's own schema is enough. So the server of
+  0.1.0 reads a database that 0.2.0 has migrated, and the server of 0.2.0 one
+  not migrated yet.
+- Otherwise it refuses: `sync database … has schema N, this server reads schemas
+  A to B`, then what to do (start the sync of this version, or update the
+  server). Every call is answered so; with `TROVE_PROFILE` set the server does
+  not start, and prints the same.
+- An older `trove-sync` does not start on a database a newer one has migrated:
+  `database schema 11 is newer than this code (10)`.
+
+### Going back
+
+1. Stop `trove-sync` and the clients that run the server.
+2. Take `[write.accounts]` out of `trove.toml`, if you added it.
+3. Put the copy back, as the account that runs `trove-sync`:
+
+   ```bash
+   sqlite3 /path/to/trove.db ".restore '/path/to/trove-before-upgrade.db'"
+   ```
+
+   ```bash
+   sqlite3 /path/to/trove.db "PRAGMA integrity_check; SELECT value FROM sync_meta WHERE key = 'db_schema';"
+   ```
+
+   Use `.restore`, not `cp`: `trove.db-wal` may still lie beside the database,
+   and a file copied over it would be read together with it.
+4. Install the version you came from (`git checkout v0.1.0`, `uv sync`; or its
+   tag in the `uvx` command) and start `trove-sync`. It reads from Notion what
+   was edited since the copy.
+
+The journal (`writes`) goes back with the database: what was written through
+Trove after the copy stays in Notion, but its rows are gone, so `revert` cannot
+undo it, and a repeat with its `idempotency_key` is not recognised and may make
+a second page or comment.
+
 ## Tools
 
 Which tools a client sees depends on the config: by default only the read
@@ -456,8 +538,9 @@ environment, or the roots its client names); `roots` choose a profile and
 check no identity: any client of that account that is started in such a
 directory, or names it, may write by the profile that has it.
 
-An older `trove-sync` refuses a `[write]` table with `accounts` in it: install
-the new version first, then add the table before `trove-sync` restarts.
+An older version, the server and the sync alike, refuses a `[write]` table with
+`accounts` in it and does not start: install the new version first, then add the
+table before `trove-sync` restarts.
 
 A level is checked on the page a call writes, not on the pages Notion changes
 because of it. Writing a two-way relation makes Notion change the pages on its

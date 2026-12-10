@@ -34,8 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `[write.accounts]` in `trove.toml`: which system account writes with which
   profiles (`["*"]` all of them, `[]` none). `trove-sync` turns the names into
   uids when it starts and exits 2 on a name the system does not know or two
-  names of one account; a change takes a restart. An older `trove-sync`
-  refuses the key: install first, then add the table.
+  names of one account; a change takes a restart. An older version, the server
+  and the sync alike, refuses the key and does not start: install first, then
+  add the table.
+- README: how to upgrade, what a server and a sync of different versions do,
+  and how to go back.
 
 ### Changed
 
