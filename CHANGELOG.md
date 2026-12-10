@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `TROVE_PROFILE` set, the server no longer exits at start on a database of
   a schema it does not read, one the sync does not hold open, or a busy one: it
   starts and answers every call with that refusal, as it does without a profile.
+  On a busy database it waits for it only once at start.
+- **Breaking:** `trove-sync` with `[write]` no longer starts on a system that
+  answers `SO_PEERCRED` otherwise than Linux does (OpenBSD among them): it says
+  it cannot tell which account connected and exits 2. Before, it started there
+  and read the answer as Linux lays it out, which gives the wrong uid. Without
+  `[write]` the sync runs there as before.
 
 ## [0.2.0] - 2026-12-11
 
