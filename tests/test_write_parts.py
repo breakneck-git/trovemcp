@@ -283,7 +283,7 @@ def test_migration_adds_writes_and_fetched_at_and_repeats_harmlessly(tmp_path: P
         "id", "created_at", "finished_at", "profile", "profiles_sha", "caller", "op",
         "target_kind", "target_id", "collection", "idempotency_key", "request_hash",
         "state", "reason", "before_json", "after_json", "version_before", "version_after",
-        "notion_request_id", "reverted_by", "reverts",
+        "notion_request_id", "reverted_by", "reverts", "peer_uid",
     }
     assert "fetched_at" in {row[1] for row in conn.execute("PRAGMA table_info(pages)")}
     assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == str(
