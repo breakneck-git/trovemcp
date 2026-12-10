@@ -807,7 +807,7 @@ class _Server(MCPServer):
     def __init__(self, access: Access, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.access = access
-        self._offered = access.tools()
+        self._offered = access.offered_at_start()
         lowlevel = self._lowlevel_server
         lowlevel.add_request_handler("tools/list", PaginatedRequestParams, self._on_list_tools)
 

@@ -530,6 +530,50 @@ def test_a_database_not_read_now_is_every_calls_refusal_with_or_without_a_profil
         assert said in text, text
 
 
+# The server itself, noting in a file each question it puts to the database.
+_COUNTING_SERVER = """
+import sys
+from trove import catalog, server
+
+ask = catalog.Catalog.answer
+
+def counted(self):
+    with open(sys.argv[1], "a") as asked:
+        asked.write("asked\\n")
+    return ask(self)
+
+catalog.Catalog.answer = counted
+server.main()
+"""
+
+
+@pytest.mark.parametrize("profile", [{}, {"TROVE_PROFILE": "editor"}], ids=["none", "named"])
+def test_the_start_asks_a_busy_database_once(
+    sync_db: SyncDb, short_dir: Path, profile: dict[str, str]
+) -> None:
+    """Each question to a busy file waits out the reader's timeout, and the client
+    waits for `initialize` all that time."""
+    config = _writing_config(sync_db.path, short_dir)
+    asked = short_dir / "asked"
+
+    async def run() -> int:
+        params = StdioServerParameters(
+            command=sys.executable, args=["-c", _COUNTING_SERVER, str(asked)],
+            env=_env(config, profile),
+        )
+        async with (
+            stdio_client(params) as (read, write_),
+            ClientSession(read, write_) as session,
+        ):
+            await session.initialize()
+            return len(asked.read_text().splitlines())
+
+    with _busy(sync_db):
+        at_start = asyncio.run(run())
+
+    assert at_start == 1
+
+
 def test_a_misspelt_profile_is_refused_once_the_schema_is_read(
     sync_db: SyncDb, short_dir: Path
 ) -> None:

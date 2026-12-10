@@ -230,6 +230,8 @@ class Access:
         self._socket = socket_path
         # The tools offered last; None until the file was once read for them.
         self._last: frozenset[str] | None = None
+        # The tools `from_env` found offered; None for an access made otherwise.
+        self._at_start: frozenset[str] | None = None
 
     @classmethod
     def from_env(
@@ -257,10 +259,18 @@ class Access:
                 store.load().profile(name)
             except _NOT_READ_NOW:
                 # The file is checked against the database's collections: a database
-                # not read now is each call's refusal, not the start's.
-                pass
-        access.tools()
+                # not read now is each call's refusal, not the start's. Nothing is
+                # offered under a profile never read, so the database is not asked
+                # again: a busy one keeps each question waiting.
+                access._at_start = frozenset()
+                return access
+        access._at_start = access.tools()
         return access
+
+    def offered_at_start(self) -> frozenset[str]:
+        """The write tools offered when the server starts: what `from_env` found,
+        with no second look."""
+        return self.tools() if self._at_start is None else self._at_start
 
     @property
     def writes(self) -> bool:
