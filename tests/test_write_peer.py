@@ -208,12 +208,18 @@ def xucred_only(monkeypatch: pytest.MonkeyPatch) -> int:
     return 1
 
 
+def _so_peercred_only(monkeypatch: pytest.MonkeyPatch, platform: str) -> int:
+    """A system of that `sys.platform` whose sockets name SO_PEERCRED alone."""
+    monkeypatch.delattr(socket, "LOCAL_PEERCRED", raising=False)
+    monkeypatch.setattr(socket, "SO_PEERCRED", 17, raising=False)
+    monkeypatch.setattr(write_socket.sys, "platform", platform)
+    return 17
+
+
 @pytest.fixture
 def ucred_only(monkeypatch: pytest.MonkeyPatch) -> int:
     """A kernel that tells the peer by SO_PEERCRED, as Linux does."""
-    monkeypatch.delattr(socket, "LOCAL_PEERCRED", raising=False)
-    monkeypatch.setattr(socket, "SO_PEERCRED", 17, raising=False)
-    return 17
+    return _so_peercred_only(monkeypatch, "linux")
 
 
 def _peer_uid(conn: _Conn, short_dir: Path) -> int | None:
@@ -250,3 +256,13 @@ def test_ucred_that_does_not_say_gives_no_uid(
     short_dir: Path, ucred_only: int, answer: bytes | OSError
 ) -> None:
     assert _peer_uid(_Conn(socket.SOL_SOCKET, ucred_only, answer), short_dir) is None
+
+
+def test_writes_are_refused_where_so_peercred_is_not_read(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenBSD names the option too, and answers it with the fields in another order."""
+    _so_peercred_only(monkeypatch, "openbsd7")
+
+    with pytest.raises(ConfigInvalid, match="cannot tell which account connected"):
+        write_socket.kernel_peer(short_dir / "w.sock")
