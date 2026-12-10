@@ -454,7 +454,9 @@ which keeps it 30 days. `revert` takes a `write_id` from `writes` and does the
 reverse — the values before an update, formatting included, if the page has
 not changed since; a restore for a trash, if its fields have not changed in
 the trash; a trash for a create or a restore, if neither the page's fields nor
-its body have changed since.
+its body have changed since. Where the journal has no version of that body (a
+page made from a template, or a body that could not be read after the write),
+such a revert is refused: use `trash_page`.
 
 ## Four things it refuses to fake
 

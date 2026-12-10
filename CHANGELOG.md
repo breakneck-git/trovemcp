@@ -16,10 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   journal (`writes`) gets no row for it.
 - A `revert` that trashes a page (of a `create_page` or a `restore_page`) is
   `version_conflict` if the page's fields or body changed after the write; the
-  refusal names what changed and the way out, `trash_page` with
-  `expected_version`. Before, it trashed the page with the edits. A
-  `create_page` and a `restore_page` keep the version of the body after them in
-  the journal (`body_version`); a row written before that is always refused.
+  refusal names what changed and the way out, `trash_page` with the page's
+  `page_id` and `expected_version`. Before, it trashed the page with the edits.
+  A `create_page` and a `restore_page` keep the version of the body after them
+  in the journal (`body_version`); a row written before that is always refused.
+  So is the row of a page made from a template, which Notion fills after it
+  answers, and of a write after which the body could not be read: the write is
+  still done and answered so, its `body_version` `unknown`.
   A `revert` that restores a page is `version_conflict` if its fields changed
   in the trash.
 
@@ -32,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `_`, `0x` or white space at the ends stand in place of hex digits: such a text
   could be read as the id of another page. Where only the sync's copy answers,
   the refusal says it is `not a page id`.
+- A write of a body (`append_body`, `replace_body`, `update_block`,
+  `delete_blocks`) or of a template (`apply_template`,
+  `apply_template_destructive`) answers as the write ended, `partial_write` and
+  `outcome_unknown` included, when the database is busy or locked as the page is
+  queued to have its body read anew; the failure is logged. Before, the call
+  could be left with no answer, or answered with an error though the write was
+  done, and the journal could say it failed.
 
 ## [0.1.0] - 2026-12-10
 
