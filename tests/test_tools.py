@@ -549,6 +549,14 @@ def test_a_relation_or_a_path_reads_an_id_in_any_spelling(
     assert linked.aggregate("loans", "Name", where=where)["item_count"] == 1
 
 
+def test_a_path_compares_a_whole_list_with_what_it_reached_beside_another_spelling(
+    linked: Tools,
+) -> None:
+    where = {"Member.id": {"eq": MEMBER.replace("-", ""), "in": [[MEMBER]]}}
+
+    assert _ids(linked.query("loans", where=where)) == [page_id(90)]
+
+
 def test_a_relation_the_sync_does_not_follow_reads_an_id_the_same_way(
     linked: Tools, sync_db: SyncDb
 ) -> None:
