@@ -461,15 +461,20 @@ class WriteService:
             if not held:
                 raise Refused("busy", f"another write held the daemon for "
                               f"{self._write_wait_s:g} s; nothing was written: call again")
+            name = profile_name if isinstance(profile_name, str) else ""
+            # Before anything else of the call, the profile file included: an
+            # account that may not write learns neither the names of the profiles
+            # nor whether the file is there or broken. An earlier row taken up by
+            # its key, a revert, a dry run all go to the account that connected now.
+            # With no table and no file there is no owner to tell it by.
+            if self._accounts.table is not None or loaded.owner is not None:
+                refused = self._accounts.refusal(peer_uid, name, loaded.owner)
+                if refused is not None:
+                    raise Refused("forbidden", refused)
             try:
-                profile = loaded.profile(profile_name if isinstance(profile_name, str) else "")
+                profile = loaded.profile(name)
             except ConfigInvalid as exc:
                 raise Refused("config_invalid", str(exc)) from None
-            # Before anything else of the call: an earlier row taken up by its
-            # key, a revert, a dry run all go to the account that connected now.
-            refused = self._accounts.refusal(peer_uid, profile.name, loaded.owner)
-            if refused is not None:
-                raise Refused("forbidden", refused)
             only(op, request, KEYS[op])
             for flag in ("dry_run", "allow_flatten"):
                 if not isinstance(request.get(flag, False), bool):

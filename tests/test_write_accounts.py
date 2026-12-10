@@ -178,23 +178,87 @@ def test_a_star_gives_every_profile_of_the_file_even_one_added_after_the_start(
 # -- what is checked before the account, and what after -----------------------------
 
 
-def test_a_broken_profile_file_is_config_invalid_before_the_account_is_looked_at(
+def _tells_nothing_of_the_file(error: str) -> None:
+    for word in ("editor", "wide", "known", "profiles.toml", "usable"):
+        assert word not in error, error
+
+
+def test_a_broken_profile_file_is_forbidden_to_an_account_that_may_not_write(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _with_peer(daemon, lambda _sock: STRANGER)
-    daemon.profiles_path.write_text("[profiles.editor\n")
+    daemon.profiles_path.write_text("[profiles.ghost\n")
+
+    error = _forbidden(_update(daemon, profile="ghost"))
+
+    _tells_nothing_of_the_file(error)
+    row = _row(daemon)
+    assert (row["state"], row["reason"], row["peer_uid"]) == ("refused", "forbidden", STRANGER)
+
+
+def test_an_unknown_profile_is_forbidden_to_an_account_that_may_not_write(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _with_peer(daemon, lambda _sock: STRANGER)
+
+    error = _forbidden(_update(daemon, profile="ghost"))
+
+    _tells_nothing_of_the_file(error)
+    row = _row(daemon)
+    assert (row["state"], row["reason"], row["peer_uid"]) == ("refused", "forbidden", STRANGER)
+
+
+def test_an_unknown_and_a_known_profile_are_refused_alike_to_an_account_not_in_the_table(
+    with_table: Daemon,
+) -> None:
+    _with_peer(with_table, lambda _sock: STRANGER)
+
+    unknown = _forbidden(_update(with_table, profile="ghost"))
+    known = _forbidden(_update(with_table, profile="wide"))
+
+    assert unknown.replace("'ghost'", "'wide'") == known
+    _tells_nothing_of_the_file(unknown)
+
+
+def test_a_missing_profile_file_is_forbidden_to_an_account_not_in_the_table(
+    with_table: Daemon,
+) -> None:
+    _with_peer(with_table, lambda _sock: STRANGER)
+    with_table.profiles_path.unlink()
+
+    error = _forbidden(_update(with_table, profile="ghost"))
+
+    _tells_nothing_of_the_file(error)
+
+
+def test_an_account_that_may_write_is_told_the_profile_is_unknown(
+    short_dir: Path, fake: FakeNotion
+) -> None:
+    d = Daemon(short_dir, fake, accounts=_accounts({ME: ("*",)}))
+    try:
+        answer = _update(d, profile="ghost")
+    finally:
+        d.close()
+
+    assert answer["code"] == "config_invalid" and "known: " in answer["error"], answer
+
+
+def test_the_owner_is_told_the_profile_is_unknown(daemon: Daemon) -> None:
+    answer = _update(daemon, profile="ghost")
+
+    assert answer["code"] == "config_invalid" and "known: " in answer["error"], answer
+
+
+def test_with_no_table_and_no_profile_file_any_account_is_told_config_invalid(
+    daemon: Daemon,
+) -> None:
+    _with_peer(daemon, lambda _sock: STRANGER)
+    daemon.profiles_path.unlink()
 
     answer = _update(daemon)
 
     assert answer["code"] == "config_invalid", answer
-
-
-def test_an_unknown_profile_is_config_invalid_before_the_account_is_looked_at(
-    daemon: Daemon, fake: FakeNotion
-) -> None:
-    _with_peer(daemon, lambda _sock: STRANGER)
-
-    assert _update(daemon, profile="ghost")["code"] == "config_invalid"
+    assert _row(daemon)["peer_uid"] == STRANGER
 
 
 def test_a_key_another_account_made_is_not_answered_to_an_account_without_the_profile(
