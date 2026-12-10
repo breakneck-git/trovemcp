@@ -794,7 +794,8 @@ class _Server(MCPServer):
     finds the write tools offered changed sends `notifications/tools/list_changed`
     first, and the client lists the tools again. A write tool not offered is, to
     a call, no tool at all; while the file cannot say which are
-    (`Access.check_decides`), the refusal says why instead.
+    (`Access.check_decides`), the refusal says why instead. So it is for a write
+    tool still offered then, before its arguments are looked at.
 
     A tool takes the arguments of its input schema and no other: the SDK would
     drop the rest unsaid, and a misspelt condition would answer unfiltered.
@@ -860,6 +861,8 @@ class _Server(MCPServer):
         try:
             if name in WRITE_TOOLS - offered:
                 await self._refuse_hidden(name)
+            if name in WRITE_TOOLS:
+                self.access.check_decides()
             await self._check_arguments(name, arguments)
             return await super().call_tool(name, arguments, context)
         except Refused as exc:

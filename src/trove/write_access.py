@@ -315,11 +315,12 @@ class Access:
 
     def check_decides(self) -> None:
         """Refused, with the reason, when the profile file cannot say now which
-        write tools the session has. Under the launcher's profile: `config_invalid`
-        as the load of the file says it, which is what the daemon refuses a write
-        with. Otherwise `forbidden`: the file cannot be used, or names one
-        directory in two profiles, so no root decides. When it can say, a tool not
-        offered is one the session does not have.
+        write tools the session has; asked before the arguments of a write call are
+        looked at. Under the launcher's profile: `config_invalid` as the load of
+        the file says it, which is what the daemon refuses a write with. Otherwise
+        `forbidden`: the file cannot be used, or names one directory in two
+        profiles, so no root decides. When it can say, a tool not offered is one
+        the session does not have.
 
         The database the file is checked against may not be read now, which is no
         fault of the file. Under the launcher's profile the tools offered stay as

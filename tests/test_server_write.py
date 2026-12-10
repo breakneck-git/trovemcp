@@ -1627,16 +1627,19 @@ def test_a_profile_file_that_cannot_decide_refuses_forbidden_before_the_argument
     assert fake.patches() == [] and daemon.writes() == []
 
 
+@pytest.mark.parametrize("tool", ["trash_page", "update_page"])
 def test_a_broken_file_under_the_launchers_profile_is_config_invalid_before_the_arguments(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, tool: str
 ) -> None:
     """The launcher named the profile: what is wrong is the file, said as its
-    load says it. editor is not offered trash_page before the file breaks."""
+    load says it. Before the file breaks editor is offered update_page and not
+    trash_page."""
     tried: list[dict[str, Any]] = [{"page_id": P1}, {"page_id": 7}, {"bogus": 1}, {}]
 
     async def body(s: Session) -> list[str]:
+        await s.tools()
         daemon.profiles_path.write_text("[profiles.editor\n")
-        return [_refusal(await s.call("trash_page", **a)) for a in tried]
+        return [_refusal(await s.call(tool, **a)) for a in tried]
 
     refused = _session(_config(daemon), body, TROVE_PROFILE="editor")
 
@@ -1644,6 +1647,18 @@ def test_a_broken_file_under_the_launchers_profile_is_config_invalid_before_the_
     assert refused[0].startswith(
         f"config_invalid: config {daemon.profiles_path} is not usable: "), refused[0]
     assert fake.patches() == [] and daemon.writes() == []
+
+
+def test_a_broken_profile_file_does_not_touch_a_reading_tool(daemon: Daemon) -> None:
+    async def body(s: Session) -> tuple[str, dict[str, Any]]:
+        daemon.profiles_path.write_text("[profiles.editor\n")
+        refused = _refusal(await s.call("describe", bogus=1))
+        return refused, _payload(await s.call("describe"))
+
+    refused, answer = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert refused == "invalid_value: describe takes no bogus"
+    assert answer
 
 
 @pytest.mark.parametrize(("profile", "chosen_by"), [

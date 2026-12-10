@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Under `TROVE_PROFILE`, while the profile file cannot be used, a call of any
+  write tool is refused `config_invalid` before its arguments are looked at, the
+  tools still offered included; before, wrong arguments of those were refused
+  `invalid_value`. The server refuses it without calling `trove-sync`, so the
+  journal (`writes`) gets no row for it.
+
 ### Fixed
 
 - `status` says in `access.detail` why the profile file cannot be used, or that
