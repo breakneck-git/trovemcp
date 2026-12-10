@@ -242,33 +242,58 @@ def _three(daemon: Daemon, fake: FakeNotion) -> list[str]:
     return [b["id"] for b in blocks]
 
 
+def _delete_three(daemon: Daemon, ids: list[str]) -> dict:
+    return daemon.call(op="delete_blocks", profile="editor", page_id=P1, block_ids=ids,
+                       expected_body_version=_read(daemon)["body_version"])
+
+
+@pytest.mark.parametrize("on", [1, 2])
+@pytest.mark.parametrize("by", ["a bug", "a refusal", "a lost answer"])
 @pytest.mark.parametrize("write", ["unappend", "delete_blocks", "undelete"])
-def test_a_bug_in_the_middle_of_a_write_that_a_revert_takes_up_says_which_revert(
-    daemon: Daemon, fake: FakeNotion, write: str
+def test_the_next_step_a_write_that_failed_part_way_names_can_be_taken(
+    daemon: Daemon, fake: FakeNotion, write: str, by: str, on: int
 ) -> None:
-    """The same next step as a failure of Notion there would say (`_ended`)."""
+    """Request `on` of a write that a revert takes up fails, by a bug of ours
+    or by Notion: the revert its refusal names goes through, and where it says
+    to read the body instead, that revert would be refused."""
     ids = _three(daemon, fake)
     if write == "unappend":
-        done = _append(daemon, "a\n\nb\n\nc")
-        _broken(daemon, "delete_block", on=2)
-        answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
-        then = f"revert write {done['write_id']} again to trash them"
+        appended = _append(daemon, "a\n\nb\n\nc")
+        targets = fake.block_ids(P1)[-3:]
+        name, method = "delete_block", "DELETE"
     elif write == "delete_blocks":
-        _broken(daemon, "delete_block", on=2)
-        answer = daemon.call(op="delete_blocks", profile="editor", page_id=P1, block_ids=ids,
-                             expected_body_version=_read(daemon)["body_version"])
-        then = f"revert write {answer['write_id']} to take them out of the trash"
+        targets = ids
+        name, method = "delete_block", "DELETE"
     else:
-        done = daemon.call(op="delete_blocks", profile="editor", page_id=P1, block_ids=ids,
-                           expected_body_version=_read(daemon)["body_version"])
-        assert done["ok"] is True, done
-        _broken(daemon, "update_block", on=2)
-        answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
-        then = f"revert write {done['write_id']} again to take them out of the trash"
+        deleted = _delete_three(daemon, ids)
+        assert deleted["ok"] is True, deleted
+        targets = ids
+        name, method = "update_block", "PATCH"
+    if by == "a bug":
+        _broken(daemon, name, on=on)
+    else:
+        status, times = (400, 1) if by == "a refusal" else (502, 2)
+        fake.fail(rf"^/v1/blocks/{targets[on - 1]}$", status, times, method=method,
+                  code="validation_error")
 
-    assert answer["code"] == "partial_write", answer
-    assert answer["error"].startswith("partial_write: internal error: RuntimeError; at least 1 of"), answer
-    assert answer["error"].endswith(f": {then}"), answer
+    if write == "unappend":
+        answer = daemon.call(op="revert", profile="editor", write_id=appended["write_id"])
+        revert = appended["write_id"]
+    elif write == "delete_blocks":
+        answer = _delete_three(daemon, ids)
+        revert = answer["write_id"]
+    else:
+        answer = daemon.call(op="revert", profile="editor", write_id=deleted["write_id"])
+        revert = deleted["write_id"]
+
+    assert answer["ok"] is False, answer
+    error = answer["error"]
+    then = daemon.call(op="revert", profile="editor", write_id=revert)
+    if f"revert write {revert}" in error:
+        assert then["ok"] is True, (error, then)
+    else:
+        assert error.endswith(": read the body before writing it again"), error
+        assert then["ok"] is False, (error, then)
 
 
 def test_a_bug_after_part_of_an_append_landed_queues_the_kept_copy_and_logs_it(
