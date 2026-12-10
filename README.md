@@ -278,10 +278,12 @@ contract gate (`export.last_error` empty), else `?status=down&msg=<the error,
 up to 200 characters>`. This is the push format of Uptime Kuma, for example
 `https://kuma.example/api/push/your_token_here`; any monitor that takes it
 works. A status, msg or ping in the URL (the monitor's UI hands them out) is not needed: the
-sync sets its own. The whole GET has 5 s, not each wait. Unset or empty: nothing
-is sent. A heartbeat that fails (an error, a 4xx / 5xx,
-no answer in 5 s) is a warning in the log, without the URL, and goes again on
-the next tick; it changes nothing else.
+sync sets its own. The sync waits 5 s for the whole answer, not for each part of
+it. Unset or empty: nothing is sent. A heartbeat that fails (an error, a 4xx /
+5xx, no answer in 5 s) is a warning in the log, without the URL, and is tried
+again on the next tick; it changes nothing else. A GET the monitor still holds
+open (an answer that comes bit by bit, never 5 s apart) is left to run: until it
+ends, a tick sends nothing and logs `previous heartbeat still pending`.
 
 ## Upgrading
 
