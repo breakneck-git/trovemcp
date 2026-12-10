@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - With `TROVE_PROFILE` set, the server no longer exits at start on a database of
-  a schema it does not read: it starts and answers every call with the refusal
-  that names the schema, as it does without a profile.
+  a schema it does not read, one the sync does not hold open, or a busy one: it
+  starts and answers every call with that refusal, as it does without a profile.
 
 ## [0.2.0] - 2026-12-11
 

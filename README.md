@@ -491,6 +491,14 @@ and the profile a session writes by, in one of two ways:
   took. When the profile file cannot be used, or lacks the launcher's
   profile, `status` says why in `access.detail`.
 
+A server with `TROVE_PROFILE` set exits at start when the profile file cannot
+be used or lacks that profile. It cannot check the file's collections while it
+does not read the database — the sync does not hold it open, it is busy, or its
+schema is one the server does not read — so then it starts, as it does without
+a profile, and every call is answered with that refusal. What is wrong in the
+file is said by the calls made once the database is read; a file that is not
+there stops the server all the same.
+
 `TROVE_CALLER` names who asks; the journal records it as it is. Without it the
 journal records the profile's name, `@`, and the session's directory, so
 sessions under one profile stay apart.

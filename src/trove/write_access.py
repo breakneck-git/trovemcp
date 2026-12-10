@@ -31,7 +31,13 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
-from trove.errors import ConfigInvalid, DatabaseSchema, TroveError
+from trove.errors import (
+    ConfigInvalid,
+    DatabaseBusy,
+    DatabaseNotHeld,
+    DatabaseSchema,
+    TroveError,
+)
 from trove.profiles import (
     LEVELS,
     OP_LEVEL,
@@ -58,6 +64,10 @@ LEVEL_TOOLS: Mapping[str, tuple[str, ...]] = {
 WRITE_TOOLS = frozenset(name for names in LEVEL_TOOLS.values() for name in names)
 # What the daemon reads for any client of a server with a socket.
 READS = frozenset({"read_body", "comments", "list_templates"})
+# A database the server starts on and answers each call with: its schema is not
+# one read here, the sync does not hold the file, or it is busy. No file, and a
+# file that cannot be read, stop a server with a profile at start.
+_NOT_READ_NOW = (DatabaseSchema, DatabaseNotHeld, DatabaseBusy)
 
 # How long a write may take the daemon: a PATCH waits its turn behind the
 # throttle and the retries of a 429.
@@ -228,7 +238,8 @@ class Access:
         """The access the launcher's environment names; ConfigInvalid when it
         names a profile that cannot be read, so the server does not start.
         `known` gives the collections synced now (`trove.sources`); a database
-        of a schema not read leaves the profile to be looked at by each call."""
+        not read now (`_NOT_READ_NOW`) leaves the profile to be looked at by each
+        call."""
         name = environ.get(PROFILE_ENV) or None
         caller = environ.get(CALLER_ENV) or None
         if settings.write is None:
@@ -244,9 +255,9 @@ class Access:
         if name is not None:
             try:
                 store.load().profile(name)
-            except DatabaseSchema:
-                # The file is checked against the database's collections: a schema
-                # this server does not read is each call's refusal, not the start's.
+            except _NOT_READ_NOW:
+                # The file is checked against the database's collections: a database
+                # not read now is each call's refusal, not the start's.
                 pass
         access.tools()
         return access

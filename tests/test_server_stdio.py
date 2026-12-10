@@ -13,6 +13,8 @@ import os
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from importlib import metadata
 from pathlib import Path
@@ -468,14 +470,132 @@ def test_a_named_profile_gets_its_tools_once_the_schema_is_read(
     assert "update_page" in after
 
 
+@contextmanager
+def _not_held(sync_db: SyncDb) -> Iterator[None]:
+    """No writer, and a directory the reader may not make -wal / -shm in."""
+    if os.geteuid() == 0:
+        pytest.skip("root writes into a read-only directory")
+    sync_db.close()
+    sync_db.path.parent.chmod(0o555)
+    try:
+        yield
+    finally:
+        sync_db.path.parent.chmod(0o755)
+
+
+@contextmanager
+def _busy(sync_db: SyncDb) -> Iterator[None]:
+    """Another connection keeps the file locked past the reader's wait."""
+    sync_db.close()
+    holder = sqlite3.connect(sync_db.path, isolation_level=None)
+    holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+    holder.execute("BEGIN IMMEDIATE")
+    holder.execute("COMMIT")
+    try:
+        yield
+    finally:
+        holder.close()
+
+
+@pytest.mark.parametrize("profile", [{}, {"TROVE_PROFILE": "editor"}], ids=["none", "named"])
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [(_not_held, "does not hold it open"), (_busy, "is busy (SQLITE_")],
+    ids=["not_held", "busy"],
+)
+def test_a_database_not_read_now_is_every_calls_refusal_with_or_without_a_profile(
+    sync_db: SyncDb,
+    short_dir: Path,
+    state: Callable[[SyncDb], AbstractContextManager[None]],
+    said: str,
+    profile: dict[str, str],
+) -> None:
+    config = _writing_config(sync_db.path, short_dir)
+
+    with state(sync_db):
+        # A read and a write: a busy file keeps each of them waiting.
+        names, results = _calls(
+            config,
+            [
+                ("query", {"collection": "loans"}),
+                ("update_page", {"page_id": page_id(11), "expected_version": "v"}),
+            ],
+            profile,
+        )
+
+    assert "update_page" not in names
+    for result in results:
+        text = result.content[0].text
+        assert result.is_error
+        assert said in text, text
+
+
+def test_a_misspelt_profile_is_refused_once_the_schema_is_read(
+    sync_db: SyncDb, short_dir: Path
+) -> None:
+    config = _writing_config(sync_db.path, short_dir)
+    _set_schema(sync_db, db.SCHEMA_VERSION + 1)
+
+    async def run() -> tuple[set[str], Any]:
+        params = StdioServerParameters(
+            command=sys.executable, args=["-m", "trove.server"],
+            env=_env(config, {"TROVE_PROFILE": "editr"}),
+        )
+        async with (
+            stdio_client(params) as (read, write_),
+            ClientSession(read, write_) as session,
+        ):
+            await session.initialize()
+            _set_schema(sync_db, db.SCHEMA_VERSION)
+            names = {t.name for t in (await session.list_tools()).tools}
+            refused = await session.call_tool(
+                "update_page", {"page_id": page_id(11), "expected_version": "v"}
+            )
+            return names, refused
+
+    names, refused = asyncio.run(run())
+
+    assert "update_page" not in names
+    text = refused.content[0].text
+    assert refused.is_error
+    assert "config_invalid: " in text and "no profile 'editr'" in text, text
+
+
+def _start(config: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """The server started with nothing to read on stdin: how it ends."""
+    return subprocess.run(
+        [sys.executable, "-m", "trove.server"], env=_env(config, env), input="",
+        check=False, capture_output=True, text=True, timeout=60,
+    )
+
+
+def test_a_missing_profile_file_stops_a_server_with_a_profile(
+    sync_db: SyncDb, short_dir: Path
+) -> None:
+    config = _writing_config(sync_db.path, short_dir)
+    (short_dir / "profiles.toml").unlink()
+
+    done = _start(config, {"TROVE_PROFILE": "editor"})
+
+    assert done.returncode != 0
+    assert "profiles.toml is not usable" in done.stderr
+
+
+def test_a_file_that_is_no_database_stops_a_server_with_a_profile(short_dir: Path) -> None:
+    other = short_dir / "other.db"
+    other.write_bytes(b"not a database " * 100)
+
+    done = _start(_writing_config(other, short_dir), {"TROVE_PROFILE": "editor"})
+
+    assert done.returncode != 0
+    assert "cannot be read" in done.stderr
+
+
 def test_no_database_stops_the_server_at_start(tmp_path: Path) -> None:
     config = tmp_path / "server.toml"
     config.write_text(settings_toml(tmp_path / "absent.db"))
 
-    done = subprocess.run(
-        [sys.executable, "-m", "trove.server"], env=_env(config), input="",
-        check=False, capture_output=True, text=True, timeout=60,
-    )
+    done = _start(config)
 
     assert done.returncode != 0
     assert "absent.db does not exist" in done.stderr
