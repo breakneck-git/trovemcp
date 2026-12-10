@@ -7,19 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- A condition on `id` (`query`, `aggregate`, a briefing section) takes a page id
-  in the spellings `read_body` takes: with dashes or without, in either case, in
-  braces or after `urn:uuid:`. Before, any spelling but the dashed lower-case one
-  matched nothing.
-- **Breaking:** a value of `eq`, `in`, `not` or `not_in` on `id` that is no page
-  id (`null` among them) is refused with `invalid_value`; before, it was answered
-  as if no page had it. A briefing section with such a value answers `broken`
-  instead of an empty selection.
-- A page id compared with a relation, or at the end of a path (`Author.id`), is
-  found in the same spellings. A text that is no id is compared with titles as
-  before, and so is one that reads as an id.
+## [0.2.0] - 2026-12-11
 
 ### Added
 
@@ -73,6 +61,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A condition on `id` (`query`, `aggregate`, a briefing section) takes a page id
+  in the spellings `read_body` takes: with dashes or without, in either case, in
+  braces or after `urn:uuid:`. Before, any spelling but the dashed lower-case one
+  matched nothing.
+- **Breaking:** a value of `eq`, `in`, `not` or `not_in` on `id` that is no page
+  id (`null` among them) is refused with `invalid_value`; before, it was answered
+  as if no page had it. A briefing section with such a value answers `broken`
+  instead of an empty selection.
+- A page id compared with a relation, or at the end of a path (`Author.id`), is
+  found in the same spellings. A text that is no id is compared with titles as
+  before, and so is one that reads as an id.
 - `read_body` of a page id in braces or after `urn:uuid:` reads the body live
   when the sync's copy is behind, as it reads the copy. Before, the live read
   was refused `invalid_value`, while the same id answered from the copy.
@@ -209,5 +208,6 @@ Changes since the first public commit:
   in `status` as a failed `writeback` run and makes the heartbeat down, as a
   failed pass does; the export and the next tick still go.
 
-[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.0
 [0.1.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.1.0

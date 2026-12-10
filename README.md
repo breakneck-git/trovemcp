@@ -39,18 +39,19 @@ That is the demo below, asked in its own words.
 
 ## Install
 
-Either clone the repository:
+Either clone the repository, at the latest release:
 
 ```bash
 git clone https://github.com/breakneck-git/trovemcp.git
 cd trovemcp
+git checkout v0.2.0
 uv sync
 ```
 
 or let a client start it straight from git, with nothing installed by hand:
 
 ```bash
-uvx --from git+https://github.com/breakneck-git/trovemcp trove
+uvx --from git+https://github.com/breakneck-git/trovemcp@v0.2.0 trove
 ```
 
 Three commands come with it:
