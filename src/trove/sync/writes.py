@@ -62,8 +62,9 @@ a broken connection or an answer that is not JSON the page is read; if it holds
 what was asked the write is done; if it is still at the version read, the PATCH
 goes once more; otherwise it is a version conflict. When that read fails too,
 nobody can tell whether the write landed: the row is `unknown` and the answer
-`outcome_unknown`. After a 429, which says the write did not land, a PATCH that
-was asked a version looks at the page too, and goes again only to one still at it.
+`outcome_unknown`. So too when a list of 25 or more it writes cannot be read
+whole then. After a 429, which says the write did not land, a PATCH that was
+asked a version looks at the page too, and goes again only to one still at it.
 
 After the write the page is read again and written into the database with the
 time of that answer (`fetched_at`), so the next read is fresh without a pass of
@@ -275,6 +276,11 @@ class _Create:
     # The request as asked, but its body: what its request_hash and a retry
     # with its key and another request look for.
     asked: dict
+
+
+class _Unread(Exception):
+    """A list could not be read whole before the PATCH goes again: whether it was
+    edited, or holds what was written, cannot be told."""
 
 
 def _unknown(journal: _Journal, exc: _Unknown) -> dict:
@@ -594,6 +600,7 @@ class WriteService:
                 option_fields=profile.option_fields(source.name)),
             icon=_KEEP if icon_object is None else icon_object,
             dry_run=bool(request.get("dry_run")),
+            spare_hosted=request.get("op") != "update_page_destructive",
         )
 
     # -- apply_template ---------------------------------------------------
@@ -1820,12 +1827,14 @@ class WriteService:
         *,
         icon: Any,
         dry_run: bool,
+        spare_hosted: bool = False,
     ) -> dict:
         """GET, the version, the planned values, PATCH and the write-through of a
         change of properties; `planner(schema, live, icon_now)` makes the values
         from the page's properties and icon as read now. `icon` is
         the page's icon object to write (None clears it), or `_KEEP`. `page`: the
-        page as `_allow_held` read it."""
+        page as `_allow_held` read it. `spare_hosted`: an icon Notion hosts, put
+        there before the PATCH goes again, is not written over."""
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
         live = by_id(page["properties"])
@@ -1868,15 +1877,28 @@ class WriteService:
                 seen, body
             )
 
+        lost = False
+
         def still(seen: dict | None) -> None:
-            """The first look again, before the PATCH goes again: the version, and
-            the lists of 25 or more it does not cover."""
+            """Before the PATCH goes again: the version and the place of the page,
+            the lists of 25 or more the version does not cover, and the icon where
+            one Notion hosts is not to be lost. `seen`: the page as just read, after
+            a lost answer."""
+            nonlocal lost
+            lost = lost or seen is not None  # a 429 to the second send too
             try:
                 seen = self._still_at(
                     page_id, source, expected, seen,
                     lambda fields: _conflict(_changed(fields, stored_props, names)))
+                if spare_hosted:
+                    _refuse_lost(_icon_lost(body.get("icon"), seen.get("icon")))
                 self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
                                 again=True)
+            except _Unread as exc:
+                if not lost:
+                    raise _Failed("notion_error", f"{exc}; the write did not land") from None
+                raise _Unknown(f"the answer to the write was lost and {exc} to see whether "
+                               "it landed") from None
             except Refused as exc:
                 # A request has gone: the row is `failed`, not `refused`.
                 raise _Failed(exc.code, exc.message) from None
@@ -1973,16 +1995,10 @@ class WriteService:
                     "wipe; pass allow_flatten: true to write it as plain text",
                 )
             planned.append(one)
-        if request.get("icon") is not None and hosted(icon_now):
-            replaced.append("the icon")
+        replaced += _icon_lost(request.get("icon"), icon_now)
         destructive = request.get("op") == "update_page_destructive"
-        if replaced and not destructive:
-            raise Refused(
-                "invalid_value",
-                f"the write replaces files Notion hosts ({'; '.join(replaced)}), which no "
-                "link puts back: they are lost, with no revert. It is a write of "
-                "update_page_destructive, which a person confirms",
-            )
+        if not destructive:
+            _refuse_lost(replaced)
         if destructive and not replaced:
             raise Refused(
                 "invalid_value",
@@ -2002,22 +2018,30 @@ class WriteService:
     ) -> dict[str, Any]:
         """A relation or people list of 25 or more comes cut in the page and its
         version is CAPPED: read it whole and compare it with what Trove holds,
-        which is what the caller saw. `again`: the PATCH was sent before, and a list
-        that holds what it writes is no edit: it may have landed. The whole values,
-        by property id."""
+        which is what the caller saw. `again`: the PATCH was sent before. A list that
+        holds what it writes is then no edit: it may have landed; nor is one that
+        could not be read: `_Unread`. The whole values, by property id."""
         cut_now = {
             p.pid for p in planned
             if p.kind in ("relation", "people") and capped(by_id(page["properties"]).get(p.pid) or {})
         }
         if not cut_now:
             return {}
-        whole, incomplete = relations.complete(
-            self._client, page, self._settings.sync.relation_page_limit
-        )
+        try:
+            whole, incomplete = relations.complete(
+                self._client, page, self._settings.sync.relation_page_limit
+            )
+        except Stopped as exc:
+            raise _failure(exc) from None
         held_cut = set(json.loads(stored_cut)) if stored_cut else set()
-        moved = []
+        # The reading of these failed; a list past the limit says `limit`.
+        failed = {pid for pid, cut in (incomplete or {}).items() if "limit" not in cut}
+        moved, unread = [], []
         for p in planned:
             if p.pid not in cut_now:
+                continue
+            if again and p.pid in failed:
+                unread.append(p.name)
                 continue
             if p.pid in (incomplete or {}) or p.pid in held_cut:
                 moved.append(p.name)
@@ -2032,6 +2056,9 @@ class WriteService:
                 _conflict(sorted(moved))
                 + " (a list of 25 or more, read whole; or Trove holds it cut)",
             )
+        if unread:
+            raise _Unread(f"a list of 25 or more could not be read whole "
+                          f"({', '.join(sorted(unread))})")
         return {pid: whole[pid] for pid in cut_now}
 
     # -- Notion --------------------------------------------------------------
@@ -2218,6 +2245,23 @@ def _readable(props: dict) -> dict:
 
 def _flat(prop: Any) -> Any:
     return flatten_value(prop) if isinstance(prop, dict) else None
+
+
+def _icon_lost(icon: Any, icon_now: Any) -> list[str]:
+    """What writing `icon` (None: no icon is written) over `icon_now` loses: an
+    icon Notion hosts, which no link puts back."""
+    return ["the icon"] if icon is not None and hosted(icon_now) else []
+
+
+def _refuse_lost(replaced: list[str]) -> None:
+    """Refused if the write replaces files Notion hosts, named in `replaced`."""
+    if replaced:
+        raise Refused(
+            "invalid_value",
+            f"the write replaces files Notion hosts ({'; '.join(replaced)}), which no "
+            "link puts back: they are lost, with no revert. It is a write of "
+            "update_page_destructive, which a person confirms",
+        )
 
 
 def _icon_landed(page: dict, body: dict) -> bool:

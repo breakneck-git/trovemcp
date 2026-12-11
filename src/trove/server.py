@@ -1357,8 +1357,8 @@ def build_server(tools: Tools) -> MCPServer:
             "Formulas, rollups and other computed properties are refused. "
             "'expected_version' is the version query gave for the page; if the "
             "page changed since, nothing is written (version_conflict). The version "
-            "is of the properties: the body, the icon, the cover and comments are "
-            "not compared. Notion takes no condition on a write, so an edit made in "
+            "is of the properties: the body, the cover and comments are not "
+            "compared, nor the icon but for one Notion hosts. Notion takes no condition on a write, so an edit made in "
             "Notion at the same moment, after the daemon's last look, to a field "
             "this call writes is written over. 'icon' is "
             "one emoji (over an icon Notion hosts, which no link puts back, it is "
@@ -1391,7 +1391,8 @@ def build_server(tools: Tools) -> MCPServer:
             "files Notion hosts — in a files property, whose write replaces the whole "
             "list, or the page's icon: Notion takes such a file back only by a file "
             "upload, so they are lost. A "
-            "person confirms each call. There is no revert. A write that loses no "
+            "person confirms each call. There is no revert. An edit made in Notion at "
+            "the same moment is written over, as by update_page. A write that loses no "
             "such file is refused here (invalid_value): it is update_page."
         ),
         annotations=WRITES,
