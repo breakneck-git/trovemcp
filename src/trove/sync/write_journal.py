@@ -9,7 +9,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 from trove import db
 from trove.flatten import strip_record
@@ -26,6 +26,8 @@ from trove.profiles import PAGE_PREFIX, Profile
 from trove.sync import write
 from trove.version import canonical_json
 from trove.write_values import Refused
+
+T = TypeVar("T")
 
 # The reason of a row whose write landed and whose daemon broke after it.
 LANDED_THEN_FAILED = "after the write landed"
@@ -335,6 +337,27 @@ def look_failed(exc: Failed, lost: str | None) -> Failed | Unknown:
         return exc
     return Unknown(f"the answer to the write was lost ({lost}) and the page could not be "
                    f"read to see whether it landed ({exc.message})")
+
+
+def landed_after(stop: Failed | Unknown, lost: str | None,
+                 look: Callable[[str], T | None]) -> T:
+    """What a write ends as whose last request ended in `stop` (a 429 waited out to
+    the last, a refusal, a look before the repeat that stops it), `lost` the reason
+    the answer to an earlier request of it was lost (None: none was). With none
+    lost, `stop`. Else that request may have landed late, and the last one too:
+    `look(lost)` reads once more whether the write is there, and gives what it
+    read where it is, the write done, or None, `stop`. A look that cannot be taken
+    leaves the outcome unknown (`look_failed`); a `stop` unknown stays so."""
+    if lost is None or isinstance(stop, Unknown):
+        raise stop
+    try:
+        with once_sent():
+            found = look(lost)
+    except Failed as exc:
+        raise look_failed(exc, lost) from None
+    if found is None:
+        raise stop
+    return found
 
 
 def notion_error(exc: NotionHTTPError) -> str:

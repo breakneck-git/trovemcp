@@ -150,6 +150,7 @@ from trove.sync.write_journal import (
     before_repeat,
     close_stopped,
     key_checked,
+    landed_after,
     landed_then_failed,
     listing_wait,
     look_failed,
@@ -2194,8 +2195,17 @@ class WriteService:
         the look of `_held`), and raises to stop it; it is given the page where it was
         just read. A request has gone by then: what stops it is `failed`, not
         `refused`. Once an answer was lost, a look that fails or is stopped leaves
-        the outcome unknown (`look_failed`)."""
+        the outcome unknown (`look_failed`), and a send again that ends otherwise
+        than answered is read once more: a page that `holds` what was sent is done
+        (`landed_after`)."""
         lost: str | None = None
+
+        def held(_lost: str) -> dict | None:
+            page = self._get(page_id)
+            if not holds(page):
+                return None
+            log.info("%s: the write landed though its answer was lost (%s)", page_id, _lost)
+            return page
 
         @contextmanager
         def looking() -> Iterator[None]:
@@ -2219,7 +2229,9 @@ class WriteService:
                 # Before the look, or before any PATCH.
                 raise look_failed(_failure(exc), lost) from None
             except (NotionHTTPError, RateLimited) as exc:
-                raise _failure(exc) from None
+                return landed_after(_failure(exc), lost, held)
+            except _Failed as exc:  # the look before a send again after a 429
+                return landed_after(exc, lost, held)
             with looking():
                 page = self._get(page_id)
                 landed_there = holds(page)

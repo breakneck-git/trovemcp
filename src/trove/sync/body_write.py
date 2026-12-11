@@ -87,6 +87,7 @@ from trove.sync.write_journal import (
     Journal,
     Unknown,
     failure,
+    landed_after,
     landed_then_failed,
     look_failed,
     read,
@@ -791,6 +792,9 @@ class _Writer:
         self.written = 0
         self.trashed = 0
         self.sent = False
+        # What ended a request that landed all the same (`_twice`): the next is
+        # not sent.
+        self.stopped: Failed | Unknown | None = None
         # delete_blocks ("delete") and its revert ("restore"): `old` are the
         # blocks to trash or to take out of the trash, `trashed` how many are.
         self.mode: str | None = None
@@ -898,17 +902,26 @@ class _Writer:
 
     def _twice(self, send: Callable[[], object], landed: Callable[[str], bool]) -> str | None:
         """A request that is the same sent again: after an answer lost, `landed`
-        reads whether it did; not, it is sent once more. A refusal of that once
-        more may be the first landing late, past the read: `landed` is read
-        again. None once it landed; the reason of the last answer lost when
-        neither did.
+        reads whether it did; not, it is sent once more. That once more ended
+        otherwise than answered, the first may have landed late, past the read,
+        or the once more before its error: `landed` is read again
+        (`landed_after`). None once it landed; the reason of the last answer lost
+        when neither did.
 
         Before it is sent once more the place of the page is looked at
         (`look_before_repeat`), after a 429 too. A place that does not pass ends it
         `failed`, by its code; a look that fails or is stopped once an answer was
         lost leaves the outcome unknown: the first request may land late, past the
-        read of the block."""
+        read of the block. A request that landed though what ended it stops the
+        call (a place that does not pass, 429s to the last) stops the request
+        after it (`stopped`); a refusal, the request already there, does not."""
+        if self.stopped is not None:
+            raise self.stopped
         lost: str | None = None
+
+        def there(why: str) -> bool | None:
+            return landed(why) or None
+
         for attempt in (1, 2):
             self.sent = True
             try:
@@ -917,15 +930,15 @@ class _Writer:
             except WriteUncertain as exc:
                 lost = exc.reason
             except NotionHTTPError as exc:
-                if lost is None or not landed(lost):
-                    raise failure(exc) from None
+                landed_after(failure(exc), lost, there)
                 return None
-            except RateLimited as exc:
-                raise failure(exc) from None
+            except (RateLimited, Failed) as exc:  # Failed: the look after a 429
+                stop = failure(exc) if isinstance(exc, RateLimited) else look_failed(exc, lost)
+                landed_after(stop, lost, there)
+                self.stopped = stop
+                return None
             except Stopped as exc:
                 raise look_failed(failure(exc), lost) from None
-            except Failed as exc:  # the look after a 429
-                raise look_failed(exc, lost) from None
             if landed(lost):
                 return None
             if attempt == 1:

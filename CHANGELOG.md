@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An `update_page`, an `update_page_destructive`, a `revert` of an update, a
+  `trash_page`, a `restore_page` and a `revert` that trashes or restores a page, a
+  `delete_blocks` and its `revert` (and the blocks a `replace_body` or the
+  `revert` of an `append_body` trashes), whose answer was lost and whose request sent
+  again then ended otherwise than answered (its 429s waited out to the last, a
+  refusal, a look before the repeat that stops it, a page moved), read once more
+  whether the write landed: before, the call was `failed` though the first
+  request, or the second, could have landed. Now it answers `ok` and the row is
+  `done` where the write is there; `failed`, for what stopped it, where it is
+  not; `outcome_unknown`, the row `unknown`, where that read cannot be taken.
+  A `delete_blocks` or its `revert` of several blocks sends no block after one
+  that landed so: the answer is `partial_write`.
 - A `trash_page` with `expected_version`, and a `revert` that trashes a page,
   look at the page again before the request is sent again (after a 429, or a
   lost answer), the body too where the `revert` compares it: before, an edit
