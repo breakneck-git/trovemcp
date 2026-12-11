@@ -24,39 +24,51 @@ class Calendar:
     today: date
 
 
+# Stands in a value for what lies behind a missing page on the way of a path: it equals
+# no operand, so such a value is neither empty nor anything a condition names.
+UNSEEN = object()
+
+
 class Reading(list):
-    """A relation's value as a condition reads it: the ids and the titles of the pages,
-    flat. `stored` is the list as the database holds it, which a list operand is
-    compared with: `{"Author": [id]}` means that very list of ids. `texts` are the
-    titles among them, which `contains` reads by a part; an id only whole. `lost` says
-    that one of the ids leads to a page the database does not hold, whose title is
-    therefore unknown."""
+    """A relation's value as a condition reads it, of a field or at the end of a path: the
+    ids and the titles of the pages, flat. `stored` is the list of ids, which a list
+    operand is compared with: `{"Author": [id]}` means that very list of ids. `texts` are
+    the titles among them, which `contains` reads by a part; an id only whole. `lost`
+    says that a page it needs is not held. `ids_known` says that its ids are all known
+    all the same, so only the title of that page is not; `unseen` (a missing page on the
+    way of a path) takes that away."""
 
     def __init__(
-        self, ids: list[str], titles: list[str], stored: Any, lost: bool = False
+        self, ids: list[str], titles: list[str], stored: Any, lost: bool = False,
+        unseen: bool = False,
     ) -> None:
-        super().__init__([*ids, *titles])
-        self.stored = stored
+        hidden = [UNSEEN] if unseen else []
+        super().__init__([*ids, *titles, *hidden])
+        self.stored = [*stored, *hidden] if unseen else stored
         self.texts = titles
-        self.lost = lost
+        self.lost = lost or unseen
+        self.ids_known = not unseen
 
 
 class Reached(list):
-    """The values a path reached from one item. `lost` says that a link on the way led to
-    a page the database does not hold: a reference that leads nowhere, which is not "no
-    value" (the same distinction `unresolved` makes for a lone relation). `texts` are
-    the values `contains` reads by a part: titles, and a field holding one text.
-    `stored` is what a list operand is compared with, the values themselves unless
-    other spellings of ids stand beside them."""
+    """The values a path that does not end in a relation reached from one item. `lost`
+    says that a link on the way led to a page the database does not hold: a reference
+    that leads nowhere, which is not "no value" (the same distinction `unresolved` makes
+    for a lone relation). `texts` are the values `contains` reads by a part: a field
+    holding one text. `stored` is what a list operand is compared with, the values
+    themselves unless other spellings of ids stand beside them. `ids_known` is as of
+    `Reading`: a path ending in `id` knows the id of a missing page it ends at."""
 
     def __init__(
         self, values: list[Any] | None = None, lost: bool = False,
         texts: list[str] | None = None, stored: list[Any] | None = None,
+        ids_known: bool = False,
     ) -> None:
         super().__init__(values or [])
         self.stored = list(self) if stored is None else stored
         self.lost = lost
         self.texts = texts or []
+        self.ids_known = ids_known
 
 
 # How many of the ids outside the window an answer lists; the rest are counted. A

@@ -6,7 +6,8 @@ schema stays as the sync wrote it.
 
 - `{"Author": "Ada Corran"}` on a relation compares with the title of the related
   page as well as with its id, with every operator `query` has; `contains` takes a
-  part of the title, or the whole id.
+  part of the title, or the whole id. A path that ends in a relation is compared in
+  the same way.
 - `Manuscript.Author` on a review is the author of the reviewed manuscript,
   `Manuscript.Author.Imprint` that author's imprint: field names joined by dots, every
   name but the last a relation. A path reaches a set of values (a manuscript has
@@ -25,7 +26,14 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from trove.config import Collection
-from trove.domain import Calendar, Reached, Reading, date_of, outside_entry
+from trove.domain import (
+    UNSEEN,
+    Calendar,
+    Reached,
+    Reading,
+    date_of,
+    outside_entry,
+)
 from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
 from trove.query import (
@@ -206,15 +214,14 @@ def narrow(
             target = spec.relations[each]
             ids = _ids(item.get(each))
             lost = any(page_id not in index.pages(target) for page_id in ids)
-            beside = _beside(ids, spelled.get(each))
-            copy[each] = Reading(
-                [*ids, *beside], index.titles_of(target, ids), item.get(each), lost
+            copy[each] = _as_relation(
+                ids, index.titles_of(target, ids), item.get(each), spelled.get(each), lost
             )
         for each in unfollowed:
             ids = _ids(item.get(each))
-            copy[each] = Reading([*ids, *_beside(ids, spelled[each])], [], item.get(each))
+            copy[each] = _as_relation(ids, [], item.get(each), spelled[each])
         for text, path in paths.items():
-            copy[text] = _as_condition_reads(*index.reach(path, item), spelled.get(text))
+            copy[text] = _as_condition_reads(index.reach(path, item), spelled.get(text))
         copies.append(copy)
     view = replace(spec, joined=(*spec.joined, *paths))
     matched = run_query(copies, where=where, collection=view, calendar=calendar).items
@@ -259,10 +266,32 @@ def group_view(
         spec, joined=(*spec.joined, *paths), date_fields={**spec.date_fields, **dates}
     )
     copies = [
-        {**item, **{text: _as_group(*index.reach(path, item)) for text, path in paths.items()}}
+        {**item, **{text: _as_group(index.reach(path, item)) for text, path in paths.items()}}
         for item in items
     ]
     return Grouped(copies, view, index.read, index.notes())
+
+
+@dataclass(frozen=True)
+class _Found:
+    """What one path reaches from one item."""
+
+    # The values at the end: for a relation there, the titles of the pages it points at.
+    values: list[Any]
+    # Those of them that `contains` reads by a part.
+    texts: list[str]
+    # Ids that `where` compares beside the values and `group_by` leaves out: all a
+    # relation at the end holds, or, for `id`, those of the missing pages ended at.
+    ids: list[str]
+    # A page on the way is missing, so what the path ends in is partly unknown.
+    unseen: bool
+    # A page is missing at the end: its id is known, nothing else of it.
+    untitled: bool
+    relation: bool = False
+
+    @property
+    def lost(self) -> bool:
+        return self.unseen or self.untitled
 
 
 class _Index:
@@ -295,16 +324,16 @@ class _Index:
         known = self.titles(target)
         return list(dict.fromkeys(known[each] for each in ids if each in known))
 
-    def reach(self, path: Path, item: dict[str, Any]) -> tuple[list[Any], list[str], list[str]]:
-        """What the path reaches from `item`, each value once in the order met, the ids of
-        the pages on the way the database does not hold (lost links), and the values that
-        are texts of their own rather than elements of a list."""
+    def reach(self, path: Path, item: dict[str, Any]) -> _Found:
+        """What the path reaches from `item`, each value once in the order met."""
         trail = self._trails.setdefault(path, [{} for _ in path.steps])
         pages = [item]
-        lost: dict[str, None] = {}
+        # For each step, the ids of the pages on it that the database does not hold.
+        missing: list[dict[str, None]] = []
         for depth, step in enumerate(path.steps):
             by_id = self.pages(step.target)
             reached: dict[str, dict[str, Any]] = {}
+            lost: dict[str, None] = {}
             for page in pages:
                 for page_id in _ids(page.get(step.field)):
                     if page_id in by_id:
@@ -313,27 +342,35 @@ class _Index:
                         lost[page_id] = None
             pages = list(reached.values())
             trail[depth].update(reached)
+            missing.append(lost)
         values: list[Any] = []
         texts: dict[str, None] = {}
         for page in pages:
-            found, whole = self._values(path, page, lost)
+            found, whole = self._values(path, page)
             for value in found:
                 if value not in values:
                     values.append(value)
             texts.update((each, None) for each in whole)
-        return values, list(lost), list(texts)
-
-    def _values(
-        self, path: Path, page: dict[str, Any], lost: dict[str, None]
-    ) -> tuple[list[Any], list[str]]:
-        """The values of the end field on `page`, and those of them that are texts."""
         spec = self._answer.collection(path.collection)
         if path.last in spec.relations:
             target = spec.relations[path.last]
-            ids = _ids(page.get(path.last))
-            held = self.pages(target)
-            lost.update((each, None) for each in ids if each not in held)
-            titles = self.titles_of(target, ids)
+            ids = list(dict.fromkeys(
+                each for page in pages for each in _ids(page.get(path.last))
+            ))
+            untitled = any(each not in self.pages(target) for each in ids)
+            return _Found(values, list(texts), ids, any(missing), untitled, relation=True)
+        if path.last == "id":
+            # The last relation holds the id of a page whether the database has it or not.
+            ids = list(missing[-1])
+            return _Found(values, list(texts), ids, any(missing[:-1]), bool(ids))
+        return _Found(values, list(texts), [], any(missing), False)
+
+    def _values(self, path: Path, page: dict[str, Any]) -> tuple[list[Any], list[str]]:
+        """The values of the end field on `page` (the titles, of a relation), and those of
+        them that are texts."""
+        spec = self._answer.collection(path.collection)
+        if path.last in spec.relations:
+            titles = self.titles_of(spec.relations[path.last], _ids(page.get(path.last)))
             return titles, titles
         if path.last in spec.date_fields:
             stored = date_of(page, path.last, spec)
@@ -386,14 +423,26 @@ class _Index:
             self.read.append(name)
 
 
-def _as_condition_reads(
-    values: list[Any], lost: list[str], texts: list[str], spelled: dict[str, list[str]] | None
-) -> Reached:
-    """A path's value in `where`: a lost link stays as the id it held, so the item is not
-    empty and is nothing it names — as a lone relation whose page is missing reads."""
-    reached = [*values, *lost]
+def _as_relation(
+    ids: list[str], titles: list[str], stored: Any, spelled: dict[str, list[str]] | None,
+    lost: bool = False, unseen: bool = False,
+) -> Reading:
+    """What `where` compares a relation with, of a field or at the end of a path."""
+    return Reading([*ids, *_beside(ids, spelled)], titles, stored, lost, unseen)
+
+
+def _as_condition_reads(found: _Found, spelled: dict[str, list[str]] | None) -> list[Any]:
+    """A path's value in `where`. A missing page on the way hides what lies behind it: the
+    item is not empty and is nothing the condition names."""
+    if found.relation:
+        return _as_relation(
+            found.ids, found.values, found.ids, spelled, found.untitled, found.unseen
+        )
+    reached = [*found.values, *found.ids]
+    hidden = [UNSEEN] if found.unseen else []
     return Reached(
-        [*reached, *_beside(reached, spelled)], lost=bool(lost), texts=texts, stored=reached
+        [*reached, *_beside(reached, spelled), *hidden], lost=found.lost, texts=found.texts,
+        stored=[*reached, *hidden], ids_known=not found.unseen,
     )
 
 
@@ -404,9 +453,10 @@ def _beside(ids: list[Any], spelled: dict[str, list[str]] | None) -> list[str]:
     return [other for each in ids if isinstance(each, str) for other in spelled.get(each, ())]
 
 
-def _as_group(values: list[Any], lost: list[str], texts: list[str]) -> Reached:
-    """A path's value in `group_by`: what it reached; a lost link is `unresolved`."""
-    return Reached(values, lost=bool(lost))
+def _as_group(found: _Found) -> Reached:
+    """A path's value in `group_by`: what it reached, never the ids beside the titles; a
+    lost link is `unresolved`."""
+    return Reached(found.values, lost=found.lost)
 
 
 def _ids(value: Any) -> list[str]:

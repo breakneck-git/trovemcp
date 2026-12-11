@@ -132,7 +132,7 @@ def test_a_name_filter_is_as_old_as_the_collection_it_read(tools: Tools, sync_db
         ("checkins", {"Loan.Name": {"contains": "ril"}}, 1),
         ("checkins", {"Loan.Status": {"contains": "pe"}}, 1),
         ("checkins", {"Loan.Member": {"contains": page_id(1)[:-1]}}, 0),
-        ("checkins", {"Loan.Member": {"contains": page_id(1)}}, 0),
+        ("checkins", {"Loan.Member": {"contains": page_id(1)}}, 1),
     ],
 )
 def test_contains_through_a_relation_reads_a_part_of_a_title(
@@ -805,3 +805,144 @@ def test_a_negation_returns_and_names_the_lost_link_and_still_drops_the_known_on
 
     assert sorted(item["id"] for item in answer["items"]) == [page_id(n) for n in kept]
     assert sorted(answer["undetermined"]["ids"]) == [page_id(n) for n in lost]
+
+
+# --- a path that ends in a relation, compared with ids -----------------------------
+#
+# With `_lost_links`: checkin 41 reaches Greta (member 1), checkin 42 stops at loan 99,
+# which the database lacks, and checkin 43 reaches member 98, which it lacks too.
+
+
+def _rows(tools: Tools, where: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """The checkins `where` selects, and those of them it names as undetermined."""
+    answer = tools.query("checkins", where=where, sort="id")
+    doubted = answer.get("undetermined", {}).get("ids", [])
+    return [item["id"] for item in answer["items"]], sorted(doubted)
+
+
+def _pages(*numbers: int) -> list[str]:
+    return [page_id(n) for n in numbers]
+
+
+@pytest.mark.parametrize("path", ["Loan.Member", "Loan.Member.id"])
+@pytest.mark.parametrize(
+    "test, kept, doubted",
+    [
+        (page_id(1), (41,), ()),
+        ({"eq": page_id(1)}, (41,), ()),
+        ({"in": [page_id(1), page_id(2)]}, (41,), ()),
+        ({"not": page_id(1)}, (42, 43), (42,)),
+        ({"not_in": [page_id(1)]}, (42, 43), (42,)),
+        (page_id(98), (43,), ()),
+        ({"not": page_id(98)}, (41, 42), (42,)),
+        ({"not_in": [page_id(1), page_id(98)]}, (42,), (42,)),
+        ({"exists": True}, (41, 42, 43), ()),
+    ],
+)
+def test_a_path_ending_in_a_relation_is_compared_with_ids_as_its_id_path_is(
+    tools: Tools, sync_db: SyncDb, path: str, test: Any, kept: tuple[int, ...],
+    doubted: tuple[int, ...],
+) -> None:
+    _lost_links(sync_db)
+
+    assert _rows(tools, {path: test}) == (_pages(*kept), _pages(*doubted))
+    assert _rows(tools, {"any_of": [{path: test}, {"Visit": "none"}]}) == (
+        _pages(*kept), _pages(*doubted)
+    )
+
+
+@pytest.mark.parametrize(
+    "path, held", [("Loan.Member", page_id(1)), ("Loan.Member.Branch", page_id(31))]
+)
+def test_a_path_ending_in_a_relation_takes_an_id_in_any_spelling_and_whole(
+    tools: Tools, path: str, held: str
+) -> None:
+    bare = held.replace("-", "")
+    for spelled in (held, bare, bare.upper(), "{" + held + "}", "urn:uuid:" + held):
+        assert _count(tools, "checkins", {path: spelled}) == 1
+        assert _count(tools, "checkins", {path: {"contains": spelled}}) == 1
+        assert _count(tools, "checkins", {path: {"not": spelled}}) == 0
+        assert _count(tools, "checkins", {path: [spelled]}) == 1
+    for part in (held[:-1], held[-4:], bare[:-1]):
+        assert _count(tools, "checkins", {path: {"contains": part}}) == 0
+
+
+def test_a_whole_list_on_a_path_ending_in_a_relation_is_the_list_of_ids(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    _lost_links(sync_db)
+
+    assert _rows(tools, {"Loan.Member": ["Greta"]}) == ([], [])
+    assert _rows(tools, {"Loan.Member": [page_id(1)]}) == (_pages(41), [])
+    assert _rows(tools, {"Loan.Member": {"in": [[page_id(98)]]}}) == (_pages(43), [])
+    assert _rows(tools, {"Loan.Member": {"not": [page_id(1)]}}) == (_pages(42, 43), _pages(42))
+    # What lies behind the missing loan is not known to be nothing.
+    assert _rows(tools, {"Loan.Member": []}) == ([], [])
+
+
+def test_a_title_or_an_unread_spelling_leaves_a_missing_end_page_undetermined(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    _lost_links(sync_db)
+
+    for other in ("Greta", page_id(2).replace("-", "")):
+        assert _rows(tools, {"Loan.Member": {"not": other}})[1] == _pages(42, 43)
+    assert _rows(tools, {"Loan.Member": {"not": page_id(2)}}) == (
+        _pages(41, 42, 43), _pages(42)
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["Loan.Member", "Loan.Member.id", "Loan.Member.Branch", "Loan.Member.Branch.id",
+     "Loan.Status", "Loan.Name"],
+)
+def test_the_id_of_a_missing_page_on_the_way_is_not_a_value_of_the_path(
+    tools: Tools, sync_db: SyncDb, path: str
+) -> None:
+    _lost_links(sync_db)
+    missing = page_id(99)
+
+    for matching in (missing, {"in": [missing]}, {"contains": missing}, [missing]):
+        assert _rows(tools, {path: matching}) == ([], [])
+    for negation in ({"not": missing}, {"not_in": [missing]}, {"not": [missing]}):
+        kept, doubted = _rows(tools, {path: negation})
+        assert page_id(42) in kept and page_id(42) in doubted
+    assert page_id(42) in _rows(tools, {path: {"exists": True}})[0]
+    assert page_id(42) not in _rows(tools, {path: {"exists": False}})[0]
+
+
+def test_the_id_path_of_a_missing_page_still_holds_that_pages_own_id(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """As the relation itself does: loan 99 is what checkin 42 names."""
+    _lost_links(sync_db)
+
+    for path in ("Loan", "Loan.id"):
+        assert _rows(tools, {path: page_id(99)}) == (_pages(42), [])
+        assert _rows(tools, {path: {"not": page_id(99)}}) == (_pages(41, 43), [])
+        # Its id is known, so a negation of another id needs nothing from the page.
+        assert _rows(tools, {path: {"not": page_id(11)}}) == (_pages(42, 43), [])
+
+
+def test_grouping_by_a_path_keeps_titles_as_keys_when_where_names_an_id(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    _half_lost(sync_db)
+
+    answer = tools.aggregate("checkins", "Loan.Member", where={"Loan.Member": page_id(1)})
+
+    assert answer["groups"] == [{"key": "Greta", "value": 2}]
+    assert (answer["item_count"], answer["partly_unresolved"]) == (2, 1)
+
+
+def test_a_text_that_is_one_pages_title_and_anothers_id_finds_both_through_a_path(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("members", 3, Name=page_id(1), Status="Active")
+    sync_db.put("loans", 15, Name="Ladder", Member=[page_id(3)])
+    sync_db.put("checkins", 45, Visit="Named", Start="2026-10-17T13:00:00+02:00",
+                Loan=[page_id(15)])
+
+    assert _rows(tools, {"Loan.Member": page_id(1)})[0] == _pages(41, 45)
+    assert _rows(tools, {"Loan.Member": {"not": page_id(1)}})[0] == []
