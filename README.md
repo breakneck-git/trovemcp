@@ -47,14 +47,14 @@ Either clone the repository, at the latest release:
 ```bash
 git clone https://github.com/breakneck-git/trovemcp.git
 cd trovemcp
-git checkout v0.2.0
+git checkout v0.2.1
 uv sync
 ```
 
 or let a client start it straight from git, with nothing installed by hand:
 
 ```bash
-uvx --from git+https://github.com/breakneck-git/trovemcp@v0.2.0 trove
+uvx --from git+https://github.com/breakneck-git/trovemcp@v0.2.1 trove
 ```
 
 Three commands come with it:
@@ -289,9 +289,9 @@ ends, a tick sends nothing and logs `previous heartbeat still pending`.
 
 A newer `trove-sync` moves the database to its schema when it starts, and
 nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
-(schema 10) to `v0.2.0` (schema 11); `/path/to/trove.db` is your database, the
-`db_path` of your host (`TROVE_DB`, if you set it). The copy takes the
-`sqlite3` command line tool.
+(schema 10) to `v0.2.1` (schema 11, as in 0.2.0); `/path/to/trove.db` is your
+database, the `db_path` of your host (`TROVE_DB`, if you set it). The copy takes
+the `sqlite3` command line tool.
 
 1. **Read the [changelog](CHANGELOG.md) first**: every entry marked
    **Breaking** between your version and the new one. In 0.2.0:
@@ -312,6 +312,14 @@ nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
      fields changed in the trash: use `restore_page`;
    - a value on `id` (`eq`, `in`, `not`, `not_in`) that is no page id is
      refused, in a `[briefing]` section too.
+
+   In 0.2.1:
+   - `trove-sync` with `[write]` does not start on a system other than Linux and
+     Android whose only way to ask who connected is `SO_PEERCRED` (OpenBSD among
+     them). To keep the sync running there, take `[write]` (and
+     `[write.accounts]`) out of `trove.toml`: without it the sync runs as before.
+     A client that sets `TROVE_PROFILE` has to stop setting it then, or its
+     server does not start.
 2. **Stop `trove-sync`** and copy the database, as the account that runs it:
 
    ```bash
@@ -330,12 +338,12 @@ nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
 
    ```bash
    git fetch --tags
-   git checkout v0.2.0
+   git checkout v0.2.1
    uv sync
    ```
 
    Where a client or a service starts it with `uvx` straight from git, put the
-   tag in its command: `git+https://github.com/breakneck-git/trovemcp@v0.2.0`.
+   tag in its command: `git+https://github.com/breakneck-git/trovemcp@v0.2.1`.
 4. **Start `trove-sync`**, and restart the clients so that they start the new
    server.
 

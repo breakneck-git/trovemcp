@@ -7,17 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
 ### Fixed
 
 - With `TROVE_PROFILE` set, the server no longer exits at start on a database of
   a schema it does not read, one the sync does not hold open, or a busy one: it
   starts and answers every call with that refusal, as it does without a profile.
-  On a busy database it waits for it only once at start.
-- **Breaking:** `trove-sync` with `[write]` no longer starts on a system that
-  answers `SO_PEERCRED` otherwise than Linux does (OpenBSD among them): it says
-  it cannot tell which account connected and exits 2. Before, it started there
-  and read the answer as Linux lays it out, which gives the wrong uid. Without
-  `[write]` the sync runs there as before.
+- With `[write]`, the server waits for a busy database only once when it starts;
+  before, it asked it more than once and the client waited that much longer.
+
+### Security
+
+- **Breaking:** `trove-sync` with `[write]` no longer starts on a system other
+  than Linux and Android whose only way to ask who connected is `SO_PEERCRED`
+  (OpenBSD among them): it says it cannot tell which account connected and exits
+  2. Before, it started there and read the answer as Linux lays it out; OpenBSD
+  puts the uid first, so the group id was taken for the uid. Without `[write]`
+  the sync runs there as before.
 
 ## [0.2.0] - 2026-12-11
 
@@ -225,6 +232,7 @@ Changes since the first public commit:
   in `status` as a failed `writeback` run and makes the heartbeat down, as a
   failed pass does; the export and the next tick still go.
 
-[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.1
 [0.2.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.0
 [0.1.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.1.0
