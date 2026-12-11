@@ -46,6 +46,17 @@ touch a real workspace.
   A prefix such as `Test:` or `Config:` names the area when it helps.
 - The body says why, and what was wrong before.
 
+## Releasing
+
+1. Set the new version in `pyproject.toml` and in both places of `server.json`
+   (`tests/test_packaging.py` keeps them together), run `uv lock`, move
+   `[Unreleased]` of `CHANGELOG.md` under the version.
+2. Push the tag `v<version>`: `.github/workflows/release.yml` tests, builds and
+   publishes to PyPI.
+3. Once PyPI has it, publish `server.json` to the MCP Registry with
+   [`mcp-publisher`](https://github.com/modelcontextprotocol/registry):
+   `mcp-publisher login github`, then `mcp-publisher publish`.
+
 ## Pull requests
 
 Keep them small and say what the change does and how you checked it. Update

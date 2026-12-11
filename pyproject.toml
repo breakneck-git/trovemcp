@@ -10,6 +10,9 @@ keywords = ["mcp", "model-context-protocol", "notion", "sqlite", "sync"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
+    "Environment :: Console",
+    "Topic :: Database",
+    "Topic :: Software Development :: Libraries",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -25,10 +28,13 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/breakneck-git/trovemcp"
+Repository = "https://github.com/breakneck-git/trovemcp"
 Issues = "https://github.com/breakneck-git/trovemcp/issues"
 Changelog = "https://github.com/breakneck-git/trovemcp/blob/main/CHANGELOG.md"
 
 [project.scripts]
+# The one named like the package is what `uvx trovemcp` runs.
+trovemcp = "trove.server:main"
 trove = "trove.server:main"
 trove-sync = "trove.sync.runner:main"
 trove-export-check = "trove.sync.contract:main"
@@ -43,6 +49,17 @@ dev = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# By name, not "all that git does not ignore": a working clone holds files of its
+# own, and a release must carry none of them.
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src/trove",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "trove.example.toml",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/trove"]

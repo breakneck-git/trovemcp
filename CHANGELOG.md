@@ -7,10 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The package is made to be published on PyPI as `trovemcp`: a command of that
+  name starts the server, so `uvx trovemcp` runs it, and a tag publishes the
+  release. `server.json` describes it for the MCP Registry.
+
 ### Changed
 
 - 0.1.x is no longer a supported version (`SECURITY.md`): fixes, security ones
   included, are released for 0.2.x only.
+- The source distribution holds the package, its README, licence, changelog and
+  example config, and no longer the tests, the examples or whatever else lies
+  in the directory it is built from.
 
 ### Fixed
 

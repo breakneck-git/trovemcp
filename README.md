@@ -1,5 +1,7 @@
 # TroveMCP
 
+<!-- mcp-name: io.github.breakneck-git/trovemcp -->
+
 [![CI](https://github.com/breakneck-git/trovemcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci.yml)
 [![CI (macOS)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci-macos.yml/badge.svg?branch=main)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci-macos.yml)
 
@@ -42,7 +44,23 @@ That is the demo below, asked in its own words.
 
 ## Install
 
-Either clone the repository, at the latest release:
+From PyPI, with nothing installed by hand — the command a client starts:
+
+```bash
+uvx trovemcp
+```
+
+and the sync, from the same package:
+
+```bash
+uvx --from trovemcp trove-sync
+```
+
+`uvx trovemcp@<version>` pins a release; give the server and the sync the same
+one. Do not shorten the command to `uvx trove`: the package of that name on
+PyPI is another project.
+
+Or clone the repository, at the latest release:
 
 ```bash
 git clone https://github.com/breakneck-git/trovemcp.git
@@ -57,11 +75,11 @@ or let a client start it straight from git, with nothing installed by hand:
 uvx --from git+https://github.com/breakneck-git/trovemcp@v0.2.1 trove
 ```
 
-Three commands come with it:
+These commands come with it:
 
 | command | does |
 |---|---|
-| `trove` | the MCP server over stdio; opens the database read-only, makes no network calls |
+| `trove`, `trovemcp` | the MCP server over stdio; opens the database read-only, makes no network calls |
 | `trove-sync` | the sync: reads Notion into the database, runs until SIGTERM or SIGINT |
 | `trove-export-check` | checks an export folder against `[export.contract]` |
 
@@ -112,7 +130,8 @@ left for a few hours it is stale, and the answers will say so.
 
 1. **Make an integration.** In Notion, *Settings → Connections → Develop or
    manage integrations → New integration*, internal. To only read, it needs
-   *Read content*. Copy its secret.
+   *Read content*. Copy its secret. Give each installation an integration of its
+   own: to Notion two programs on one token are one and the same.
 2. **Share your databases with it.** On each database (or a page above them):
    *⋯ → Connections → your integration*. The sync reads every data source the
    integration can see.
@@ -126,7 +145,7 @@ left for a few hours it is stale, and the answers will say so.
    integration = "my-integration"   # a label for your integration, kept in the database
    ```
 
-   [`trove.example.toml`](trove.example.toml) shows every key with comments;
+   [`trove.example.toml`](https://github.com/breakneck-git/trovemcp/blob/main/trove.example.toml) shows every key with comments;
    copy it to `trove.toml` (git ignores that name) and replace its example
    `[[sources]]`, `[dossier]` and `[briefing]` entries with your own, or delete
    them.
@@ -138,10 +157,13 @@ left for a few hours it is stale, and the answers will say so.
    TROVE_CONFIG=/path/to/trove.toml TROVE_HOST=laptop uv run trove-sync
    ```
 
-   It keeps running and keeps the database in step; run it under your service
+   Installed from PyPI, the last word of that command is replaced:
+   `uvx --from trovemcp trove-sync` instead of `uv run trove-sync`. It keeps
+   running and keeps the database in step; run it under your service
    manager (launchd, systemd) to keep it going.
 5. **Add the server** as in the demo, with your `TROVE_CONFIG` and
-   `TROVE_HOST` and without `TROVE_DB`. The server needs no token.
+   `TROVE_HOST` and without `TROVE_DB`. From PyPI the `command` is `uvx` and the
+   `args` are `["trovemcp"]`. The server needs no token.
 
 ### The config
 
@@ -228,7 +250,7 @@ closed_status = ["Printed", "Withdrawn"]
 "<property id>" = "start"            # the date lives inside an object
 ```
 
-[`examples/demo.toml`](examples/demo.toml) is the same shape over the demo.
+[`examples/demo.toml`](https://github.com/breakneck-git/trovemcp/blob/main/examples/demo.toml) is the same shape over the demo.
 
 The config is found via `TROVE_CONFIG`, else
 `~/.config/trove/trove.toml`; the working directory is never read. Relative
@@ -293,7 +315,7 @@ nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
 database, the `db_path` of your host (`TROVE_DB`, if you set it). The copy takes
 the `sqlite3` command line tool.
 
-1. **Read the [changelog](CHANGELOG.md) first**: every entry marked
+1. **Read the [changelog](https://github.com/breakneck-git/trovemcp/blob/main/CHANGELOG.md) first**: every entry marked
    **Breaking** between your version and the new one. In 0.2.0:
    - without a `[write.accounts]` table only the account that owns the profile
      file writes. If another account writes through the socket, add the table
