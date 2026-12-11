@@ -142,7 +142,9 @@ def test_patch_is_not_retried_on_an_answer_that_is_not_json(fake: FakeNotion) ->
 def test_patch_is_retried_on_429(fake: FakeNotion) -> None:
     fake.fail(f"/v1/pages/{PAGE}$", 429, times=1, method="PATCH", retry_after="1",
               code="rate_limited")
-    page = client(fake).patch_page(PAGE, BODY)
+    c = client(fake)
+    with c.before_repeat(lambda: None):
+        page = c.patch_page(PAGE, BODY)
     assert page["properties"]["Amount"]["number"] == 2
     assert len(fake.patches()) == 2
 
@@ -150,8 +152,9 @@ def test_patch_is_retried_on_429(fake: FakeNotion) -> None:
 def test_patch_429_past_the_retries_is_rate_limited(fake: FakeNotion) -> None:
     fake.fail(f"/v1/pages/{PAGE}$", 429, times=5, method="PATCH", retry_after="1",
               code="rate_limited")
-    with pytest.raises(RateLimited):
-        client(fake).patch_page(PAGE, BODY)
+    c = client(fake)
+    with pytest.raises(RateLimited), c.before_repeat(lambda: None):
+        c.patch_page(PAGE, BODY)
     assert len(fake.patches()) == 3
 
 

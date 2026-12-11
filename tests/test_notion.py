@@ -6,6 +6,7 @@ No test here touches the network beyond loopback. Time is a fake clock that only
 
 from __future__ import annotations
 
+import ast
 import inspect
 import threading
 import time
@@ -420,6 +421,88 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
     }
 
 
+# The arguments each write of the client is called with, any that make a request.
+WRITE_CALLS: dict[str, tuple[Any, ...]] = {
+    "patch_page": ("x", {}),
+    "move_page": ("x", {}),
+    "append_block_children": ("x", {}),
+    "update_block": ("x", {}),
+    "delete_block": ("x",),
+    "create_comment": ({},),
+    "create_page": ({},),
+    "patch_data_source": ("x", {}),
+    "patch_database": ("x", {}),
+    "create_database": ({},),
+    "create_view": ({},),
+    "patch_view": ("x", {}),
+    "delete_view": ("x",),
+}
+# What Notion reads by POST.
+READS_BY_POST = {"query_data_source", "_search"}
+
+
+def _requests_of_the_client() -> tuple[set[str], set[str]]:
+    """The methods of the client whose source sends anything but a GET, and those
+    that send a request as a write."""
+    (client,) = ast.parse(inspect.getsource(NotionClient)).body
+    assert isinstance(client, ast.ClassDef)
+    not_get, writes = set(), set()
+    for method in client.body:
+        if not isinstance(method, ast.FunctionDef):
+            continue
+        for call in ast.walk(method):
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "_call"):
+                if ast.unparse(call.args[0]) != "'GET'":
+                    not_get.add(method.name)
+                if any(keyword.arg == "write" for keyword in call.keywords):
+                    writes.add(method.name)
+    return not_get, writes
+
+
+WRITE_METHODS = sorted(_requests_of_the_client()[1])
+
+
+def test_every_write_of_the_client_is_sent_as_one_and_is_listed_here() -> None:
+    """A new method that writes takes a line in `WRITE_CALLS`, and the tests below."""
+    not_get, writes = _requests_of_the_client()
+    assert not_get - READS_BY_POST == writes
+    assert writes == set(WRITE_CALLS)
+
+
+@pytest.mark.parametrize("name", WRITE_METHODS)
+def test_a_write_with_no_look_declared_is_not_sent_again_after_a_429(
+    fake: FakeNotion, time_: FakeTime, name: str
+) -> None:
+    client = client_for(fake, time_)
+    fake.fail("^/v1/", 429, times=1, retry_after="7")
+
+    with pytest.raises(RateLimited) as info:
+        getattr(client, name)(*WRITE_CALLS[name])
+
+    assert info.value.retry_after_s == 7
+    assert len(fake.requests) == 1
+    assert time_.sleeps == []
+
+
+@pytest.mark.parametrize("name", WRITE_METHODS)
+def test_a_write_with_a_look_declared_is_sent_again_after_it(
+    fake: FakeNotion, time_: FakeTime, name: str
+) -> None:
+    client = client_for(fake, time_)
+    fake.fail("^/v1/", 429, times=1, retry_after="7")
+    fake.fail("^/v1/", 200, times=1, raw=b"{}")
+    sent_by_the_look: list[int] = []
+
+    with client.before_repeat(lambda: sent_by_the_look.append(len(fake.requests))):
+        getattr(client, name)(*WRITE_CALLS[name])
+
+    assert sent_by_the_look == [1]
+    first, second = fake.requests
+    assert first[:3] == second[:3]
+    assert 7 in time_.sleeps
+
+
 def test_a_write_is_sent_again_only_after_the_look_declared_last(
     fake: FakeNotion, time_: FakeTime
 ) -> None:
@@ -443,7 +526,8 @@ def test_a_write_is_sent_again_only_after_the_look_declared_last(
         with client.before_repeat(lambda: looks.append("inner")):
             patch()
         patch()
-    patch()
+    with pytest.raises(RateLimited):
+        patch()
 
     assert looks == ["outer", "inner", "outer"]
 
@@ -476,8 +560,9 @@ def test_a_look_that_raises_stops_the_write_and_is_forgotten_after(
         client.patch_page(page_id(1), {"in_trash": False})
     assert len(fake.patches()) == 1
 
-    client.patch_page(page_id(1), {"in_trash": False})
-    assert len(fake.patches()) == 3
+    with pytest.raises(RateLimited):
+        client.patch_page(page_id(1), {"in_trash": False})
+    assert len(fake.patches()) == 2
 
 
 def test_reads_page_data_source_and_property_item(

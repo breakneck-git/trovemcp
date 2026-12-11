@@ -3,7 +3,9 @@
 It reads, and it writes a page by PATCH and makes one by POST for the daemon's
 write side. A read is retried on 5xx, a network error and an answer that is
 not JSON; a write never is, for it may have landed: it raises
-WriteUncertain and the caller reads the page to see. 429 is retried for both.
+WriteUncertain and the caller reads the page to see. After a 429 a read is
+retried, and a write only where the caller declared what to look at before it
+goes again (`before_repeat`).
 A request asked for under `priority()` takes the next free slot before any
 request without it. The token goes into one header and nowhere else — not into
 an exception, a repr or a log line.
@@ -70,7 +72,8 @@ class WriteUncertain(TroveError):
 
 
 class RateLimited(TroveError):
-    """Notion answered 429 on every attempt."""
+    """Notion answered 429 on every attempt: the only one, for a write with no look
+    declared (`NotionClient.before_repeat`)."""
 
     def __init__(self, retry_after_s: float) -> None:
         super().__init__(
@@ -317,8 +320,9 @@ class NotionClient:
         """PATCH a page (patch-page): its answer is the page as it now is.
 
         Never sent twice on its own: 5xx, 529, a network error or an answer that
-        is not JSON raise WriteUncertain at once. A 429 waits and goes again
-        (`before_repeat`)."""
+        is not JSON raise WriteUncertain at once. After a 429 it waits and goes
+        again under a look declared (`before_repeat`); with none it raises
+        RateLimited at once."""
         return self._call("PATCH", f"/pages/{quote(page_id, safe='')}", body, write=True)
 
     def move_page(self, page_id: str, body: dict) -> dict:
@@ -416,7 +420,8 @@ class NotionClient:
     @contextmanager
     def before_repeat(self, look: Callable[[], object]) -> Iterator[None]:
         """`look` is called before each time a write this thread sends inside is sent
-        again after a 429, the pause waited out: what it raises stops the write. An
+        again after a 429, the pause waited out: what it raises stops the write. Outside
+        any such context a write is not sent again: RateLimited at its first 429. An
         inner context's look takes the place of the outer's. A read takes none, so
         `look` may read."""
         before = getattr(self._mine, "look", None)
@@ -524,16 +529,22 @@ class NotionClient:
     def _call(
         self, method: str, path: str, body: dict | None = None, *, write: bool = False
     ) -> dict:
-        for attempt in range(self._attempts):
+        """The answer to a request, sent again as the module says: a write only after
+        a 429, and only with a look declared (`before_repeat`), taken before each
+        repeat, so no write goes again without a look at what it writes to."""
+        attempts = self._attempts
+        if write and getattr(self._mine, "look", None) is None:
+            attempts = min(attempts, 1)
+        for attempt in range(attempts):
             try:
                 return self._send(method, path, body, attempt, write)
             except _Retry as retry:
-                if attempt + 1 == self._attempts:
+                if attempt + 1 == attempts:
                     if retry.status == 429:
                         raise RateLimited(retry.pause_s) from None
                     raise NotionUnavailable(retry.reason) from None
                 self._sleep(retry.pause_s)
-                if write and getattr(self._mine, "look", None) is not None:
+                if write:
                     self.look_before_repeat()
         raise NotionUnavailable("no attempts were made")  # max_retries < 1
 
