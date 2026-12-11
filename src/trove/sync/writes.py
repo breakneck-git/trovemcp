@@ -67,13 +67,15 @@ the write landed: the row is `unknown` and the answer `outcome_unknown`, a stop
 while the PATCH waits to go once more included.
 
 After a 429, which says the write did not land, any write to a page Trove holds
-but `move_page` — of the page, its body, a template or a comment — looks at the
-place of the page before it is sent again, by the rules of the first look: it goes
-again only where the profile holds the page and Trove has it (`_at_place`); a PATCH
-that was asked a version, only to a page still at it. What stops it is `failed`, a
-request having gone: `forbidden`, `unknown_collection`, `version_conflict`, or
-`notion_error` or `sync_down` for a look that fails or is stopped, unless an answer
-was lost before.
+— of the page, its body, a template or a comment — looks at the place of the page
+before it is sent again, by the rules of the first look: it goes again only where
+the profile holds the page and Trove has it (`_at_place`); a PATCH that was asked a
+version, only to a page still at it. A move goes again only while the page is under
+the parent it was found under, and the profile holds that place and the one it goes
+to; a new page, while the profile holds the page or the collection it is made in
+(`_allow_parent`). What stops it is `failed`, a request having gone: `forbidden`,
+`unknown_collection`, `version_conflict`, or `notion_error` or `sync_down` for a look
+that fails or is stopped, unless an answer was lost before.
 
 After the write the page is read again and written into the database with the
 time of that answer (`fetched_at`), so the next read is fresh without a pass of
@@ -710,7 +712,7 @@ class WriteService:
             if earlier is not None:
                 return self._create_again(journal, profile, earlier, create, request_hash)
         self._open_create(journal, create, key)
-        return self._post(journal, create)
+        return self._post(journal, profile, create)
 
     def _open_create(self, journal: _Journal, create: _Create, key: str | None) -> None:
         """The pending row of a create; with a key it keeps what was asked, for a
@@ -816,6 +818,17 @@ class WriteService:
         _allow(profile, level, name)
         return source
 
+    def _allow_parent(self, profile: Profile, create: _Create) -> None:
+        """Refused `forbidden` unless the profile still holds the place the page is
+        made in, by the check `_checked` made of it: the page it goes under, read up
+        its chain; a collection asks Notion nothing."""
+        level = LEVEL["create_page"]
+        under = create.api["parent"].get("page_id")
+        if under is None:
+            _allow(profile, level, create.source.name)
+        else:
+            self._allow_page(profile, level, under)
+
     def _under_page(
         self, journal: _Journal | None, profile: Profile, request: Mapping[str, Any],
         parent_id: Any, *, level: str = LEVEL["create_page"],
@@ -900,23 +913,28 @@ class WriteService:
             yield live
 
     def _at_place(self, profile: Profile, level: str, page_id: str, source: Source,
-                  seen: dict | None = None) -> dict:
+                  seen: dict | None = None, *, under: dict | None = None) -> dict:
         """The page, where the profile holds `level` (`forbidden`) and where Trove
         holds it (`version_conflict`), in that order: the one check of its place,
         before the first request and before each repeat. `seen`: the page as just
-        read, if it was."""
+        read, if it was. `under`: the Notion parent it must be under, in place of
+        where Trove holds it: a move names the parent the page leaves, and pages
+        outside databases are one collection to Trove."""
         page = self._get(page_id) if seen is None else seen
         self._allow_live(profile, level, page_id, page)
-        self._not_moved(page, source, page_id)
+        if under is None:
+            self._not_moved(page, source, page_id)
+        elif not _same_parent(_parent_of(page), under):
+            raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
+                          f"{_place_text(self._place(_parent_of(page)))}; {_READ_AGAIN}")
         return page
 
     def _not_moved(self, page: dict, source: Source, page_id: str) -> None:
         """`version_conflict` unless Notion has the page where Trove holds it."""
         if passes.left_source(page, source) is not False:
-            parent = page.get("parent")
-            was = parent if isinstance(parent, dict) else {}
             raise Refused("version_conflict", f"page {page_id} is not where Trove holds it: "
-                          f"it is now {_place_text(self._place(was))}; wait for the sync")
+                          f"it is now {_place_text(self._place(_parent_of(page)))}; "
+                          "wait for the sync")
 
     def _read_link(self, kind: str, oid: str) -> dict | None:
         """One link of a chain of parents; None when the integration cannot read it
@@ -961,7 +979,7 @@ class WriteService:
                 "idempotency_key"
             )
         journal.update(state="pending", reason=None)
-        return self._post(journal, create)
+        return self._post(journal, profile, create)
 
     def _create_instead(
         self, journal: _Journal, profile: Profile, earlier: sqlite3.Row, create: _Create
@@ -1017,7 +1035,7 @@ class WriteService:
         journal.id = None
         journal.keeps_lost_at = False
         self._open_create(journal, create, earlier["idempotency_key"])
-        return self._post(journal, create)
+        return self._post(journal, profile, create)
 
     def _made_before(self, earlier: sqlite3.Row, create: _Create) -> dict:
         """The answer to a key whose write is done: the page as Trove holds it, no
@@ -1040,14 +1058,16 @@ class WriteService:
                 "created": False, "page": shown, "version": version, "diff": {},
                 "db_fresh": row is not None}
 
-    def _post(self, journal: _Journal, create: _Create) -> dict:
-        """POST the page, never twice on its own: after a lost answer the
+    def _post(self, journal: _Journal, profile: Profile, create: _Create) -> dict:
+        """POST the page, its place looked at again before it is sent again after a
+        429 (`_allow_parent`), and never twice on its own: after a lost answer the
         collection is looked through; no page there leaves the outcome unknown,
         for a page just made may not be listed yet — a retry with the key looks
         again before it makes one."""
         journal.keeps_lost_at = False
         try:
-            page = self._client.create_page(create.api)
+            with before_repeat(self._client, lambda: self._allow_parent(profile, create)):
+                page = self._client.create_page(create.api)
             fetched_at = self._client.received_at()
         except WriteUncertain as exc:
             lost = f"the answer to the write was lost ({exc.reason})"
@@ -1075,10 +1095,11 @@ class WriteService:
                     f"makes one only {LIST_DELAY.seconds} s after this"
                 ) from None
             page, fetched_at = found
-        except (NotionHTTPError, RateLimited, Stopped) as exc:
-            # Notion refused, or it was never sent: the key is free again.
+        except (NotionHTTPError, RateLimited, Stopped, _Failed) as exc:
+            # Notion refused, it was never sent, or the look before it was sent
+            # again after a 429 stopped it (_Failed): the key is free again.
             journal.update(idempotency_key=None)
-            raise _failure(exc) from None
+            raise (exc if isinstance(exc, _Failed) else _failure(exc)) from None
         return self._take_made(journal, create, page, fetched_at, created=True)
 
     def _look(
@@ -1382,7 +1403,9 @@ class WriteService:
         admin where Trove holds it and where it goes; the parent it leaves is in
         the row before the POST. `expected` is the Notion parent a revert finds it
         under; otherwise it must be where Trove holds it. A revert takes the level
-        where Notion has the page: Trove may hold it where it was before."""
+        where Notion has the page: Trove may hold it where it was before. Both
+        places are looked at again before the POST is sent again after a 429, the
+        page under the very parent it was found under."""
         level = LEVEL["move_page"]
         source, stored = self._stored(page_id)
         journal.note(collection=source.name)
@@ -1391,14 +1414,9 @@ class WriteService:
         target, to = self._move_target(profile, parent, missing, level)
         journal.note(collection=target.name)
         journal.open("pending")
-        page = self._get(page_id) if held is None else held
-        parent_now = page.get("parent")
-        was: dict = parent_now if isinstance(parent_now, dict) else {}
-        if expected is not None and not _same_parent(was, expected):
-            raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
-                          f"{_place_text(self._place(was))}; {_READ_AGAIN}")
-        if expected is not None:
-            self._allow_live(profile, level, page_id, page)
+        page = held if held is not None else self._at_place(profile, level, page_id, source,
+                                                            under=expected)
+        was = _parent_of(page)
         if _same_parent(was, to):
             raise Refused("invalid_value", f"page {page_id} is already "
                           f"{_place_text(self._place(to))}")
@@ -1413,8 +1431,14 @@ class WriteService:
             return {"ok": True, "dry_run": True, "write_id": write_id, "moved": moved,
                     "notion_request": {"method": "POST", "path": f"/v1/pages/{page_id}/move",
                                        "body": body}}
+
+        def look() -> None:
+            self._at_place(profile, level, page_id, source, under=was)
+            self._move_target(profile, parent, missing, level)
+
         try:
-            self._client.move_page(page_id, body)
+            with before_repeat(self._client, look):
+                self._client.move_page(page_id, body)
         except WriteUncertain as exc:
             self._move_landed(page_id, was, to, exc.reason)
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
@@ -1441,8 +1465,7 @@ class WriteService:
         """Refused `forbidden` unless the profile holds `level` where Notion has the
         page: its collection, or for a page outside databases its place. `page`: the
         page as read now, not read again up the chain."""
-        held = page.get("parent")
-        parent = held if isinstance(held, dict) else {}
+        parent = _parent_of(page)
         if parent.get("type") != "data_source_id":
             self._allow_page(profile, level, page_id, page=page)
             return
@@ -1475,7 +1498,7 @@ class WriteService:
         """After a lost answer: the page read to see where it is. Where it went,
         the move is done; anywhere else it is not sent again."""
         try:
-            now = self._get(page_id).get("parent") or {}
+            now = _parent_of(self._get(page_id))
         except _Failed as exc:
             raise _Unknown(f"the answer to the move was lost ({lost}) and the page could "
                            f"not be read to see where it is ({exc.message})") from None
@@ -2252,6 +2275,12 @@ class WriteService:
 
         write.change_schema(self._conn, source, add, db.utc_now())
         return learnt[0] if learnt else schema
+
+
+def _parent_of(page: dict) -> dict:
+    """The Notion parent of the page as read; {} when it names none."""
+    parent = page.get("parent")
+    return parent if isinstance(parent, dict) else {}
 
 
 def _same_parent(a: dict, b: dict) -> bool:

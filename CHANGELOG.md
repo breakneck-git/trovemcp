@@ -61,14 +61,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to a collection the profile does not name: before, it was `version_conflict`.
 - The place of a page is looked at again before a write is sent again after a 429,
   whatever the write: `trash_page` and `restore_page` with no version asked, the
-  writes of a body, the templates, `add_comment` and the reverts of these; not
-  `move_page`. A page moved during the wait is answered as before the first
-  request, `forbidden`, `unknown_collection` or `version_conflict`, or
-  `partial_write` where part of the write had landed, and the row is `failed`. A
-  look that fails is `notion_error`, and `sync_down` when the daemon stops. Such a
-  wait costs one read of the page more, and those of the pages above it where the
-  profile names a page. `trash_page` and `restore_page` of a row of a database,
-  with no version asked, look at its place after a lost answer too.
+  writes of a body, the templates, `add_comment` and the reverts of these;
+  `move_page` and `create_page` have rules of their own, below. A page moved
+  during the wait is answered as before the first request, `forbidden`,
+  `unknown_collection` or `version_conflict`, or `partial_write` where part of the
+  write had landed, and the row is `failed`. A look that fails is `notion_error`,
+  and `sync_down` when the daemon stops. Such a wait costs one read of the page
+  more, and those of the pages above it where the profile names a page.
+  `trash_page` and `restore_page` of a row of a database, with no version asked,
+  look at its place after a lost answer too.
+- A `move_page`, and the `revert` of one, looks again at the page and at the place
+  it goes to before the request is sent again after a 429. A page moved during the
+  wait is `forbidden` or `unknown_collection` where the profile or Trove does not
+  hold its new place, and `version_conflict` anywhere else, outside databases too;
+  a page to move it under that has left the profile's area is `forbidden`, and one
+  the sync has marked as gone meanwhile is `unknown_collection`. A look that fails
+  is `notion_error`, and `sync_down` when the daemon stops. In all of these the row
+  is `failed`. Such a wait costs one read of the page more, and, where the profile
+  names a page, those of the pages above it and of the place it goes to.
+- A `create_page` under a page looks at that page's place again before the request
+  is sent again after a 429, and is `forbidden`, `notion_error` or `sync_down` in
+  the same way; one in a collection reads nothing more.
+- A `revert` of a `move_page` whose page is now where the profile holds nothing is
+  `forbidden`, and one in a collection Trove does not sync `unknown_collection`, as
+  at any other write: before, both were `version_conflict`.
 - The place of a page is looked at whole, as before the first read, once a `revert`
   that trashes the page has read its body: a page moved during that read is
   `forbidden` where the profile does not name its new place (for a collection, it
