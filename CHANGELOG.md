@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   condition on a write, so an edit at the very moment of the request still goes
   with the page; the descriptions of both tools now say so, and that the icon,
   the cover and comments are not compared.
+- A `revert` that takes a page out of the trash looks at its fields again before
+  the request is sent again too: before, it answered `ok` though they had changed
+  in the trash during the wait, and is now `version_conflict`.
 
 ## [0.2.2] - 2026-12-11
 

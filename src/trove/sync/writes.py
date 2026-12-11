@@ -1270,12 +1270,11 @@ class WriteService:
 
         def still(seen: dict | None) -> None:
             """The page still as asked, before the PATCH goes again. `seen`: the
-            page as just read, if it was."""
+            page as just read, if it was. A look that cannot be taken fails as
+            that (`notion_error`, `sync_down`), not as an edit."""
             if body_since is not None:
-                now = body_write.version_after(self._conn, self._client, page_id)
-                if now == "unknown":
-                    raise _Failed("version_conflict", "cannot tell whether the body changed "
-                                  f"since write {body_since[0]}; {then}")
+                # Not `version_after`, which answers `unknown` for any failure.
+                now = body_read.read_body(self._conn, self._client, page_id)["body_version"]
                 if now != body_since[1]:
                     raise _Failed("version_conflict", conflict(live, False, True))
                 seen = None  # reading the body took time: look at the page after it

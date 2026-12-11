@@ -7,6 +7,7 @@ out, and after a lost answer.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 
 import pytest
@@ -126,6 +127,83 @@ def test_the_page_is_read_once_before_it_is_sent_again(
     assert trash(daemon, page, expected_version=page["version"])["ok"]
 
     assert sent(fake, page["id"], mark) == ["GET", "PATCH", "GET", "PATCH"]
+
+
+def assert_failed(d: Daemon, fake: FakeNotion, page: dict, answer: dict, code: str) -> None:
+    """The look could not be taken: said as that, not as an edit, and with no way
+    round it offered."""
+    assert answer.get("code") == code, answer
+    assert "trash_page" not in answer["error"]
+    assert not fake.page(page["id"]).get("in_trash")
+    last = d.writes()[-1]
+    assert (last["state"], last["reason"]) == ("failed", code)
+
+
+def test_a_stop_while_the_revert_waits_is_sync_down(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    page = made(daemon)
+    stop = threading.Event()
+    daemon.client._stop = stop
+    fail_the_patch(fake, page["id"], "429", stop.set)
+
+    answer = revert_create(daemon, page)
+    stop.clear()
+
+    assert_failed(daemon, fake, page, answer, "sync_down")
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_body_that_cannot_be_read_again_is_notion_error(
+        daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
+    page = made(daemon)
+    fail_the_patch(fake, page["id"], how, lambda: fake.fail(
+        f"^/v1/blocks/{page['id']}", status=500, times=99, method="GET"))
+
+    answer = revert_create(daemon, page)
+    fake.clear_failures()
+
+    assert_failed(daemon, fake, page, answer, "notion_error")
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_field_edited_while_the_body_is_read_again(
+        daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
+    """The page is looked at after its body: reading the body takes time."""
+    page = made(daemon)
+    fail_the_patch(fake, page["id"], how, lambda: fake.fail(
+        f"^/v1/blocks/{page['id']}/children", status=500, times=1, method="GET",
+        then=lambda: rename(fake, page["id"])))
+
+    answer = revert_create(daemon, page)
+
+    assert_kept(daemon, fake, page, answer, "Name")
+
+
+def test_a_page_moved_before_trash_page_is_sent_again(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    page = made(daemon)
+    elsewhere = {"type": "workspace", "workspace": True}
+    fail_the_patch(fake, page["id"], "429",
+                   lambda: fake.page(page["id"]).update(parent=elsewhere))
+
+    answer = trash(daemon, page, expected_version=page["version"])
+
+    assert answer.get("code") == "version_conflict", answer
+    assert "not where Trove holds it" in answer["error"]
+    assert not fake.page(page["id"]).get("in_trash")
+
+
+def test_a_field_edited_in_the_trash_before_the_restore_is_sent_again(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    page = made(daemon)
+    gone = trash(daemon, page)
+    fail_the_patch(fake, page["id"], "429", lambda: rename(fake, page["id"]))
+
+    answer = daemon.call(op="revert", profile="keeper", write_id=gone["write_id"])
+
+    assert answer.get("code") == "version_conflict", answer
+    assert "Name" in answer["error"]
+    assert fake.page(page["id"])["in_trash"]
 
 
 def test_trash_page_with_no_version_asked_looks_at_nothing_more(
