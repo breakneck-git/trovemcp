@@ -165,6 +165,32 @@ def test_a_body_that_cannot_be_read_again_is_notion_error(
     assert_failed(daemon, fake, page, answer, "notion_error")
 
 
+def test_a_body_that_cannot_be_read_before_the_revert_is_notion_error(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    page = made(daemon)
+    fake.fail(f"^/v1/blocks/{page['id']}", status=500, times=99, method="GET")
+
+    answer = revert_create(daemon, page)
+    fake.clear_failures()
+
+    assert_failed(daemon, fake, page, answer, "notion_error")
+    assert fake.patches() == []
+
+
+def test_a_stop_while_the_body_is_read_before_the_revert_is_sync_down(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    page = made(daemon)
+    stop = threading.Event()
+    daemon.client._stop = stop
+    fake.fail(f"^/v1/blocks/{page['id']}", status=500, times=1, method="GET", then=stop.set)
+
+    answer = revert_create(daemon, page)
+    stop.clear()
+
+    assert_failed(daemon, fake, page, answer, "sync_down")
+    assert fake.patches() == []
+
+
 @pytest.mark.parametrize("how", FAILURES)
 def test_a_field_edited_while_the_body_is_read_again(
         daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811

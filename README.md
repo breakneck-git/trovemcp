@@ -630,10 +630,17 @@ its body have changed since. Where the journal has no version of that body (a
 page made from a template, or a body that could not be read after the write),
 such a revert is refused: use `trash_page`.
 
-The way to the trash is not a lock. The icon, the cover and comments are not
-compared (`trash_page` with `expected_version` does not compare the body
-either), and Notion takes no condition on a write: an edit made in Notion at the
-same moment, after the daemon's last look, goes to the trash with the page.
+`expected_version` is not a lock. `update_page`, and the `revert` of one, look at
+the page before each time the request is sent, and write nothing if its
+properties have changed; but Notion takes no condition on a write: an edit made
+in Notion at the same moment, after the daemon's last look, to a field the call
+writes is written over. The body, the icon, the cover and comments are not
+compared.
+
+The way to the trash is not a lock either. The icon, the cover and comments are
+not compared (nor is the body, by `trash_page` with `expected_version`), and an
+edit made in Notion at the same moment, after the daemon's last look, goes to
+the trash with the page.
 `restore_page` brings it back.
 
 ## Four things it refuses to fake

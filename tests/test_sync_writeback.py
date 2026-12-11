@@ -243,6 +243,46 @@ def test_a_page_whose_date_was_set_since_the_pass_is_not_written(
     assert closed_at(fake, 1) == {"start": "2026-10-15"}
 
 
+@pytest.mark.parametrize("edit", ["its date is set", "it is open again"])
+def test_a_page_edited_while_a_429_is_waited_out_is_left_as_it_is(
+    conn: sqlite3.Connection, fake: FakeNotion, edit: str
+) -> None:
+    """The client sends the PATCH again after the pause: only a page still closed
+    and still without its date is written then too."""
+    fake.put_page(DS, page(1, "Done"))
+    ours = {"start": "2026-01-01"} if edit == "its date is set" else None
+
+    def someone() -> None:
+        props = fake.page(page_id(1))["properties"]
+        props["Closed At"]["date"] = ours
+        if ours is None:
+            props["Status"]["status"] = {"name": "In progress"}
+
+    fake.fail(f"^/v1/pages/{page_id(1)}$", 429, times=1, method="PATCH",
+              code="rate_limited", retry_after="30", then=someone)
+
+    runner(conn, fake).tick()
+
+    assert closed_at(fake, 1) == ours
+    assert len(patches(fake)) == 1
+    (row,) = runs(conn)
+    assert row["ok"] == 1 and row["pages_read"] == 1 and row["pages_upserted"] == 0
+
+
+def test_a_page_untouched_while_a_429_is_waited_out_gets_its_date(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    fake.fail(f"^/v1/pages/{page_id(1)}$", 429, times=1, method="PATCH",
+              code="rate_limited", retry_after="30")
+
+    runner(conn, fake).tick()
+
+    assert closed_start(fake, 1) == EDITED
+    (row,) = runs(conn)
+    assert row["ok"] == 1 and row["pages_upserted"] == 1
+
+
 def test_a_lost_answer_is_not_written_again(conn: sqlite3.Connection, fake: FakeNotion) -> None:
     """The PATCH landed and its answer was lost: the next full pass reads the date
     and the page is no candidate; even were it one, the GET would show the date."""

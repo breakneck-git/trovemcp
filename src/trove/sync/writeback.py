@@ -9,7 +9,8 @@ and with no revert.
 
 Every candidate is read by GET first, and only one still closed and still
 without the date is written; so a PATCH whose answer was lost, or a date someone
-set meanwhile, is never written over. At most `writeback_max_per_pass` pages are
+set meanwhile, is never written over. A PATCH Notion put off with a 429 goes again
+only after the same look. At most `writeback_max_per_pass` pages are
 read a pass; the rest wait for the next. A refusal of one page (400, 404 and
 the other 4xx Notion answers about the page itself) passes that page over and
 the rest are written; any other failure ends the writeback of the pass, of every
@@ -125,6 +126,10 @@ def _closed_without_date(props: dict[str, Any], source: Source) -> bool:
     return name in source.closed_status and not date
 
 
+class _NotACandidate(Exception):
+    """The page as read now is open, dated or in the trash: left as it is."""
+
+
 def _fill(
     conn: sqlite3.Connection, client: NotionClient, settings: Settings, source: Source,
     page_id: str, counters: write.RunCounters,
@@ -134,13 +139,22 @@ def _fill(
     or whose way into the database fails, keeps its old row until the next full
     pass: the date is written all the same; one read back with no edit time is
     counted refused in `counters`."""
-    page = client.get_page(page_id)
-    props = {p.get("id"): p for p in (page.get("properties") or {}).values()}
-    if page.get("in_trash") or not _closed_without_date(props, source):
+
+    def candidate() -> dict:
+        page = client.get_page(page_id)
+        props = {p.get("id"): p for p in (page.get("properties") or {}).values()}
+        if page.get("in_trash") or not _closed_without_date(props, source):
+            raise _NotACandidate
+        return page
+
+    try:
+        page = candidate()
+        pages.edited_at(page)  # the date written is this text: EditTimeRefused before any PATCH
+        client.patch_page(page_id, {"properties": {
+            source.writeback_field: {"date": {"start": page["last_edited_time"]}}}},
+            before_retry=candidate)
+    except _NotACandidate:
         return 0
-    pages.edited_at(page)  # the date written is this text: EditTimeRefused before any PATCH
-    client.patch_page(page_id, {"properties": {
-        source.writeback_field: {"date": {"start": page["last_edited_time"]}}}})
     try:
         fresh = client.get_page(page_id)
         stored = conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()

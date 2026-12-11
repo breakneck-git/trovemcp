@@ -314,7 +314,7 @@ class NotionClient:
     # -- writes -------------------------------------------------------------
 
     def patch_page(
-        self, page_id: str, body: dict, *, before_retry: Callable[[], None] | None = None
+        self, page_id: str, body: dict, *, before_retry: Callable[[], object] | None = None
     ) -> dict:
         """PATCH a page (patch-page): its answer is the page as it now is.
 
@@ -504,7 +504,7 @@ class NotionClient:
 
     def _call(
         self, method: str, path: str, body: dict | None = None, *, write: bool = False,
-        before_retry: Callable[[], None] | None = None,
+        before_retry: Callable[[], object] | None = None,
     ) -> dict:
         for attempt in range(self._attempts):
             try:

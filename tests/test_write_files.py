@@ -256,6 +256,24 @@ def test_the_link_of_a_file_notion_hosts_is_in_no_answer_and_no_journal(
     assert len(fake.patches()) == (0 if dry_run else 1)
 
 
+def test_a_file_notion_hosts_put_there_before_the_write_is_sent_again_is_kept(
+    hosted: Daemon, fake: FakeNotion
+) -> None:
+    """The person confirmed the loss of the files they saw, not of one added
+    while a 429 was waited out."""
+    added = {**HOSTED, "name": "added.txt"}
+    fake.fail(f"^/v1/pages/{P1}$", 429, times=1, method="PATCH", code="rate_limited",
+              retry_after="30", then=lambda: fake.page(P1)["properties"]["Files"].update(
+                  files=[HOSTED, added]))
+
+    answer = hosted.call(op="update_page_destructive", profile="editor", page_id=P1,
+                         expected_version=hosted.version(P1), properties={"Files": [BRIEF]})
+
+    assert answer.get("code") == "version_conflict", answer
+    assert "Files" in answer["error"]
+    assert fake.page(P1)["properties"]["Files"]["files"] == [HOSTED, added]
+
+
 def test_update_page_destructive_that_loses_nothing_is_refused(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

@@ -20,6 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `revert` that takes a page out of the trash looks at its fields again before
   the request is sent again too: before, it answered `ok` though they had changed
   in the trash during the wait, and is now `version_conflict`.
+- An `update_page`, an `update_page_destructive`, and a `revert` of an update look
+  at the page again before the request is sent again after a 429: before, an edit made in Notion during the
+  wait to a field the call writes was written over and the call answered `ok`.
+  Such a repeat is now `version_conflict`, and the edit stays. A list of 25 or
+  more that the call writes is read whole again too, after a lost answer as well.
+  Notion takes no condition on a write, so an edit at the very moment of the
+  request is still written over; the description of the tool now says so, and
+  that the body, the icon, the cover and comments are not compared.
+- The date `[sources.writeback]` fills is no longer written over one set in Notion,
+  nor on a page opened again, while the sync waited out a 429.
+- A `revert` that trashes a page and cannot read its body first is
+  `notion_error`, or `sync_down` when the daemon is stopping: before, it was
+  `version_conflict`, said that the body had changed, and offered to trash the
+  page all the same.
 
 ## [0.2.2] - 2026-12-11
 

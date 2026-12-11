@@ -62,7 +62,8 @@ a broken connection or an answer that is not JSON the page is read; if it holds
 what was asked the write is done; if it is still at the version read, the PATCH
 goes once more; otherwise it is a version conflict. When that read fails too,
 nobody can tell whether the write landed: the row is `unknown` and the answer
-`outcome_unknown`.
+`outcome_unknown`. After a 429, which says the write did not land, a PATCH that
+was asked a version looks at the page too, and goes again only to one still at it.
 
 After the write the page is read again and written into the database with the
 time of that answer (`fetched_at`), so the next read is fresh without a pass of
@@ -1226,8 +1227,14 @@ class WriteService:
             raise Refused("version_conflict", "cannot tell whether the body changed since "
                           f"write {body_since[0]}; {then}")
         moved = expected is not None and version != expected
-        edited = body_since is not None and \
-            body_write.version_after(self._conn, self._client, page_id) != body_since[1]
+
+        def body_edited(since: tuple[int, Any]) -> bool:
+            # Not `version_after`, which answers `unknown` for any failure: a body
+            # that cannot be read fails as that, not as an edit.
+            now = body_read.read_body(self._conn, self._client, page_id)["body_version"]
+            return bool(now != since[1])
+
+        edited = body_since is not None and body_edited(body_since)
         if body_since is not None and not (moved or edited):
             # The page was read before its body: a field changed while the body
             # was read is seen only by reading the page again.
@@ -1270,20 +1277,13 @@ class WriteService:
 
         def still(seen: dict | None) -> None:
             """The page still as asked, before the PATCH goes again. `seen`: the
-            page as just read, if it was. A look that cannot be taken fails as
-            that (`notion_error`, `sync_down`), not as an edit."""
+            page as just read, if it was."""
             if body_since is not None:
-                # Not `version_after`, which answers `unknown` for any failure.
-                now = body_read.read_body(self._conn, self._client, page_id)["body_version"]
-                if now != body_since[1]:
+                if body_edited(body_since):
                     raise _Failed("version_conflict", conflict(live, False, True))
                 seen = None  # reading the body took time: look at the page after it
-            if seen is None:
-                seen = self._get(page_id)
-            self._not_moved(seen, source, page_id)
-            fields = by_id(seen["properties"])
-            if page_version(strip_volatile(fields)) != expected:
-                raise _Failed("version_conflict", conflict(fields, True, False))
+            self._still_at(page_id, source, expected, seen,
+                           lambda fields: conflict(fields, True, False))
 
         patched = self._send(page_id, body, holds, expected,
                              still=None if expected is None else still)
@@ -1868,7 +1868,20 @@ class WriteService:
                 seen, body
             )
 
-        patched = self._send(page_id, body, holds, expected)
+        def still(seen: dict | None) -> None:
+            """The first look again, before the PATCH goes again: the version, and
+            the lists of 25 or more it does not cover."""
+            try:
+                seen = self._still_at(
+                    page_id, source, expected, seen,
+                    lambda fields: _conflict(_changed(fields, stored_props, names)))
+                self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
+                                again=True)
+            except Refused as exc:
+                # A request has gone: the row is `failed`, not `refused`.
+                raise _Failed(exc.code, exc.message) from None
+
+        patched = self._send(page_id, body, holds, expected, still=still)
         try:
             return self._after_patch(
                 journal, page_id, source, schema, stored, names, planned, diff, patched,
@@ -1984,10 +1997,14 @@ class WriteService:
         planned: list[Planned],
         stored_props: dict,
         stored_cut: str | None,
+        *,
+        again: bool = False,
     ) -> dict[str, Any]:
         """A relation or people list of 25 or more comes cut in the page and its
         version is CAPPED: read it whole and compare it with what Trove holds,
-        which is what the caller saw. The whole values, by property id."""
+        which is what the caller saw. `again`: the PATCH was sent before, and a list
+        that holds what it writes is no edit: it may have landed. The whole values,
+        by property id."""
         cut_now = {
             p.pid for p in planned
             if p.kind in ("relation", "people") and capped(by_id(page["properties"]).get(p.pid) or {})
@@ -2007,7 +2024,7 @@ class WriteService:
                 continue
             now = flatten_value(whole[p.pid])
             held = flatten_value(stored_props[p.pid]) if p.pid in stored_props else None
-            if now != held:
+            if now != held and not (again and landed(p, whole[p.pid])):
                 moved.append(p.name)
         if moved:
             raise Refused(
@@ -2022,6 +2039,26 @@ class WriteService:
     def _get(self, page_id: str) -> dict:
         page: dict = _read(self._client.get_page, page_id)
         return page
+
+    def _still_at(
+        self,
+        page_id: str,
+        source: Source,
+        expected: str | None,
+        seen: dict | None,
+        conflict: Callable[[dict], str],
+    ) -> dict:
+        """The page, where Trove holds it and at `expected`, before its PATCH goes
+        again; else `version_conflict`, in the words `conflict` has for its fields
+        as they are now. `seen`: the page as just read, if it was. A look that
+        cannot be taken fails as that (`notion_error`, `sync_down`), not as an edit."""
+        if seen is None:
+            seen = self._get(page_id)
+        self._not_moved(seen, source, page_id)
+        fields = by_id(seen["properties"])
+        if page_version(strip_volatile(fields)) != expected:
+            raise _Failed("version_conflict", conflict(fields))
+        return seen
 
     def _send(
         self,
