@@ -426,6 +426,15 @@ class NotionClient:
         finally:
             self._mine.look = before
 
+    def look_before_repeat(self) -> None:
+        """Take the look this thread declared (`before_repeat`), for a caller that
+        sends a write again itself: what it raises is the caller's. RuntimeError
+        with none declared."""
+        look = getattr(self._mine, "look", None)
+        if look is None:
+            raise RuntimeError("a write is sent again with no look declared before it")
+        look()
+
     def waiting_priority(self) -> int:
         """How many priority requests wait for a slot now."""
         with self._slot:
@@ -524,9 +533,8 @@ class NotionClient:
                         raise RateLimited(retry.pause_s) from None
                     raise NotionUnavailable(retry.reason) from None
                 self._sleep(retry.pause_s)
-                look = getattr(self._mine, "look", None) if write else None
-                if look is not None:
-                    look()
+                if write and getattr(self._mine, "look", None) is not None:
+                    self.look_before_repeat()
         raise NotionUnavailable("no attempts were made")  # max_retries < 1
 
     def _check_stop(self) -> None:

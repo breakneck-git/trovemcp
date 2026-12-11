@@ -1,8 +1,9 @@
-"""A page moved while a write to it waits out a 429.
+"""A page moved while a write to it waits to be sent again.
 
-The client sends the request again after the pause Notion asks for; the daemon looks
-at the place of the page before that, as it did before the first request, whatever
-the write is: of the page, of its body, or a comment.
+The client sends the request again after the pause a 429 asks for, and the daemon
+sends the trash of a block, or its way out of it, once more after an answer lost. It
+looks at the place of the page before that, as it did before the first request,
+whatever the write is: of the page, of its body, or a comment.
 
 The daemon and the profiles are those of `test_write_move`. Every id, name and value
 is invented.
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -141,10 +143,12 @@ def _ready(daemon: Daemon, fake: FakeNotion, what: str, profile: str = "old_only
 
 
 def _wait_out(fake: FakeNotion, method: str, then: Callable[[], object] | None = None,
-              *, after: int = 0) -> None:
-    """The next request of `method` is rate limited once, and `then` runs meanwhile."""
-    fake.fail("^/v1/", 429, times=1, method=method, code="rate_limited", retry_after="30",
-              then=then, after=after)
+              *, after: int = 0, status: int = 429, applied: bool = False) -> None:
+    """The next request of `method` is rate limited once, or its answer is lost
+    (`status` 502), the request carried out (`applied`) or not, and `then` runs
+    meanwhile."""
+    fake.fail("^/v1/", status, times=1, method=method, code="rate_limited", retry_after="30",
+              then=then, after=after, applied=applied)
 
 
 def _holds(fake: FakeNotion, page_id: str) -> Any:
@@ -162,10 +166,24 @@ def _reads(d: Daemon, fake: FakeNotion, page_id: str) -> int:
                for m, p, _b, _h in fake.requests[d.mark:])
 
 
-def _assert_failed(d: Daemon, answer: dict, code: str) -> None:
-    assert answer.get("code") == code, answer
+def _assert_failed(d: Daemon, answer: dict, code: str, *, partial: bool = False) -> None:
+    """`partial`: part of the write had landed, `code` is the reason in its row."""
+    assert answer.get("code") == ("partial_write" if partial else code), answer
     last = d.writes()[-1]
     assert (last["state"], last["reason"]) == ("failed", code), last
+
+
+def _assert_unknown(d: Daemon, answer: dict) -> None:
+    assert answer.get("code") == "outcome_unknown", answer
+    last = d.writes()[-1]
+    assert (last["state"], last["reason"]) == ("unknown", "outcome_unknown"), last
+
+
+def _going_on(d: Daemon, fake: FakeNotion) -> None:
+    """The daemon runs and Notion answers again, after `break_reads`."""
+    if d.client._stop is not None:
+        d.client._stop.clear()
+    fake.clear_failures()
 
 
 @pytest.mark.parametrize("what", WRITES)
@@ -226,21 +244,20 @@ def test_a_look_that_cannot_be_taken_before_the_repeat_ends_the_write_failed(
     _wait_out(fake, method, lambda: break_reads(daemon, fake, f"^/v1/pages/{P2}$", why))
 
     answer = send(case)
-    if daemon.client._stop is not None:
-        daemon.client._stop.clear()
-    fake.clear_failures()
+    _going_on(daemon, fake)
 
     _assert_failed(daemon, answer, code)
     assert len(_sent(daemon, fake)) == 1
     assert _holds(fake, P2) == before
 
 
+@pytest.mark.parametrize("status", [429, 502])
 def test_a_page_moved_before_the_second_block_is_trashed_is_a_partial_write(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, status: int
 ) -> None:
     case = _ready(daemon, fake, "delete_blocks")
     ids = [b["id"] for b in case.blocks]
-    _wait_out(fake, "DELETE", lambda: fake.set_parent(P2, AWAY), after=1)
+    _wait_out(fake, "DELETE", lambda: fake.set_parent(P2, AWAY), after=1, status=status)
 
     answer = case.body("delete_blocks", block_ids=ids)
 
@@ -301,3 +318,183 @@ def test_each_wait_of_one_request_takes_a_look_of_its_own(
     _assert_failed(daemon, answer, "forbidden")
     assert len(_sent(daemon, fake)) == 2
     assert fake.block_ids(P2) == [b["id"] for b in case.blocks]
+
+
+# -- an answer lost: the request sent once more ------------------------------------
+
+# The writes that send a request once more after its answer was lost: its method, and
+# whether the write had put blocks in the body by then.
+TWICE: dict[str, tuple[str, bool]] = {
+    "replace_body": ("DELETE", True),
+    "revert of a replace_body": ("DELETE", True),
+    "revert of an append_body": ("DELETE", False),
+    "delete_blocks": ("DELETE", False),
+    "revert of a delete_blocks": ("PATCH", False),
+}
+WHY = [("fails", "notion_error"), ("stops", "sync_down")]
+
+
+def _times(d: Daemon, fake: FakeNotion, method: str) -> int:
+    return sum(m == method for m, _p in _sent(d, fake))
+
+
+@pytest.mark.parametrize("what", TWICE)
+def test_a_page_moved_after_a_lost_answer_is_not_written_again(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    case = _ready(daemon, fake, what)
+    method, partial = TWICE[what]
+    _wait_out(fake, method, lambda: fake.set_parent(P2, AWAY), status=502)
+
+    answer = WRITES[what][1](case)
+
+    _assert_failed(daemon, answer, "forbidden", partial=partial)
+    assert "other_db" in answer["error"]
+    assert _times(daemon, fake, method) == 1
+
+
+@pytest.mark.parametrize("why, _code", WHY)
+@pytest.mark.parametrize("what", TWICE)
+def test_a_look_that_cannot_be_taken_after_a_lost_answer_is_unknown(
+    daemon: Daemon, fake: FakeNotion, what: str, why: str, _code: str
+) -> None:
+    case = _ready(daemon, fake, what)
+    method, _partial = TWICE[what]
+    _wait_out(fake, method, lambda: break_reads(daemon, fake, f"^/v1/pages/{P2}$", why),
+              status=502)
+
+    answer = WRITES[what][1](case)
+    _going_on(daemon, fake)
+
+    _assert_unknown(daemon, answer)
+    assert _times(daemon, fake, method) == 1
+
+
+@pytest.mark.parametrize("why, _code", WHY)
+@pytest.mark.parametrize("what", TWICE)
+def test_a_look_that_cannot_be_taken_after_a_lost_answer_and_a_429_is_unknown(
+    daemon: Daemon, fake: FakeNotion, what: str, why: str, _code: str
+) -> None:
+    case = _ready(daemon, fake, what)
+    method, _partial = TWICE[what]
+    _wait_out(fake, method, status=502)
+    _wait_out(fake, method, lambda: break_reads(daemon, fake, f"^/v1/pages/{P2}$", why))
+
+    answer = WRITES[what][1](case)
+    _going_on(daemon, fake)
+
+    _assert_unknown(daemon, answer)
+    assert _times(daemon, fake, method) == 2
+
+
+@pytest.mark.parametrize("lost", [True, False], ids=["a lost answer", "no lost answer"])
+@pytest.mark.parametrize("what", TWICE)
+def test_a_stop_in_the_wait_of_a_429_is_unknown_once_an_answer_was_lost(
+    daemon: Daemon, fake: FakeNotion, what: str, lost: bool
+) -> None:
+    case = _ready(daemon, fake, what)
+    method, partial = TWICE[what]
+    daemon.client._stop = stop = threading.Event()
+    if lost:
+        _wait_out(fake, method, status=502)
+    _wait_out(fake, method, stop.set)
+
+    answer = WRITES[what][1](case)
+    _going_on(daemon, fake)
+
+    if lost:
+        _assert_unknown(daemon, answer)
+    else:
+        _assert_failed(daemon, answer, "sync_down", partial=partial)
+    assert _times(daemon, fake, method) == 1 + lost
+
+
+@pytest.mark.parametrize("why, code", WHY)
+@pytest.mark.parametrize("what", TWICE)
+def test_a_look_that_cannot_be_taken_after_a_429_alone_is_failed(
+    daemon: Daemon, fake: FakeNotion, what: str, why: str, code: str
+) -> None:
+    case = _ready(daemon, fake, what)
+    method, partial = TWICE[what]
+    _wait_out(fake, method, lambda: break_reads(daemon, fake, f"^/v1/pages/{P2}$", why))
+
+    answer = WRITES[what][1](case)
+    _going_on(daemon, fake)
+
+    _assert_failed(daemon, answer, code, partial=partial)
+    assert _times(daemon, fake, method) == 1
+
+
+@pytest.mark.parametrize("what", TWICE)
+def test_a_page_not_moved_after_a_lost_answer_is_written_after_one_more_read_of_it(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    case = _ready(daemon, fake, what)
+    _first, send, _method, reads = WRITES[what]
+    _wait_out(fake, TWICE[what][0], status=502)
+
+    answer = send(case)
+
+    assert answer["ok"] is True, answer
+    assert daemon.writes()[-1]["state"] == "done"
+    assert _reads(daemon, fake, P2) == reads + 1
+
+
+@pytest.mark.parametrize("what", TWICE)
+def test_a_page_is_not_looked_at_again_once_the_second_answer_is_lost(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    case = _ready(daemon, fake, what)
+    _first, send, _method, reads = WRITES[what]
+    method = TWICE[what][0]
+    _wait_out(fake, method, status=502)
+    _wait_out(fake, method, status=502)
+
+    answer = send(case)
+
+    assert answer["ok"] is False and "twice" in answer["error"], answer
+    assert _times(daemon, fake, method) == 2
+    assert _reads(daemon, fake, P2) == reads + 1
+
+
+def test_a_page_moved_before_the_second_block_is_restored_is_a_partial_write(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    case = Case(daemon, fake)
+    ids = [b["id"] for b in case.blocks]
+    case.first = case.body("delete_blocks", block_ids=ids)
+    daemon.mark = len(fake.requests)
+    _wait_out(fake, "PATCH", lambda: fake.set_parent(P2, AWAY), after=1, status=502)
+
+    answer = case.revert()
+
+    _assert_failed(daemon, answer, "forbidden", partial=True)
+    progress = json.loads(daemon.writes()[-1]["after_json"])
+    assert len(progress["restored_ids"]) == len(progress["left"]) == 1, progress
+    assert _times(daemon, fake, "PATCH") == 2  # one for each block
+
+
+@pytest.mark.parametrize("what, applied, landed", [
+    ("append_body", False, False),
+    ("append_body", True, False),  # nothing says which blocks are its own
+    ("update_block", False, False),
+    ("update_block", True, True),
+    ("revert of an update_block", False, False),
+    ("revert of an update_block", True, True),
+])
+def test_a_write_of_content_is_not_sent_again_after_a_lost_answer(
+    daemon: Daemon, fake: FakeNotion, what: str, applied: bool, landed: bool
+) -> None:
+    case = _ready(daemon, fake, what)
+    _first, send, method, reads = WRITES[what]
+    _wait_out(fake, method, status=502, applied=applied)
+
+    answer = send(case)
+
+    if landed:
+        assert answer["ok"] is True, answer
+        assert daemon.writes()[-1]["state"] == "done"
+    else:
+        _assert_unknown(daemon, answer)
+    assert len(_sent(daemon, fake)) == 1
+    assert _reads(daemon, fake, P2) == reads

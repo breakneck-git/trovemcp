@@ -415,6 +415,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "delete_view",
         "priority",
         "before_repeat",
+        "look_before_repeat",
         "waiting_priority",
     }
 
@@ -445,6 +446,20 @@ def test_a_write_is_sent_again_only_after_the_look_declared_last(
     patch()
 
     assert looks == ["outer", "inner", "outer"]
+
+
+def test_the_look_declared_is_taken_on_demand_and_there_must_be_one(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    client = client_for(fake, time_)
+
+    def look() -> None:
+        raise LookupError
+
+    with pytest.raises(LookupError), client.before_repeat(look):
+        client.look_before_repeat()
+    with pytest.raises(RuntimeError):
+        client.look_before_repeat()
 
 
 def test_a_look_that_raises_stops_the_write_and_is_forgotten_after(

@@ -88,6 +88,7 @@ from trove.sync.write_journal import (
     Unknown,
     failure,
     landed_then_failed,
+    look_failed,
     read,
 )
 from trove.sync.write_socket import refusal
@@ -900,9 +901,15 @@ class _Writer:
         reads whether it did; not, it is sent once more. A refusal of that once
         more may be the first landing late, past the read: `landed` is read
         again. None once it landed; the reason of the last answer lost when
-        neither did."""
-        lost = ""
-        for _attempt in (1, 2):
+        neither did.
+
+        Before it is sent once more the place of the page is looked at
+        (`look_before_repeat`), after a 429 too. A place that does not pass ends it
+        `failed`, by its code; a look that fails or is stopped once an answer was
+        lost leaves the outcome unknown: the first request may land late, past the
+        read of the block."""
+        lost: str | None = None
+        for attempt in (1, 2):
             self.sent = True
             try:
                 send()
@@ -910,13 +917,22 @@ class _Writer:
             except WriteUncertain as exc:
                 lost = exc.reason
             except NotionHTTPError as exc:
-                if not lost or not landed(lost):
+                if lost is None or not landed(lost):
                     raise failure(exc) from None
                 return None
-            except (RateLimited, Stopped) as exc:
+            except RateLimited as exc:
                 raise failure(exc) from None
+            except Stopped as exc:
+                raise look_failed(failure(exc), lost) from None
+            except Failed as exc:  # the look after a 429
+                raise look_failed(exc, lost) from None
             if landed(lost):
                 return None
+            if attempt == 1:
+                try:
+                    self._client.look_before_repeat()
+                except Failed as exc:
+                    raise look_failed(exc, lost) from None
         return lost
 
     def update(self, target: dict[str, Any], sent: dict[str, Any]) -> None:

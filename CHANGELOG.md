@@ -68,6 +68,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   look that fails is `notion_error`, and `sync_down` when the daemon stops. Such a
   wait costs one read of the page more, and those of the pages above it where the
   profile names a page.
+- The place of a page is looked at again before the request that sends a block to
+  the trash, or takes it out, is sent once more after a lost answer, as after a
+  429: in `replace_body`, `delete_blocks`, their reverts and the `revert` of an
+  `append_body`. Before, a page moved meanwhile was still written. It is now
+  answered as after a 429; a look that fails, or a stop of the daemon before the
+  request goes once more, is `outcome_unknown`, for the first request may have
+  landed. Such a repeat costs one read of the page more, and those of the pages
+  above it where the profile names a page.
 - Once the answer to an `update_page`, a `trash_page`, a `restore_page` or a
   `revert` of one was lost, a look at the page that fails, or a stop of the daemon
   before the request goes once more, is always `outcome_unknown`: before, some
