@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- 0.1.x is no longer a supported version (`SECURITY.md`): fixes, security ones
+  included, are released for 0.2.x only.
+
 ## [0.2.1] - 2026-12-11
 
 ### Fixed
