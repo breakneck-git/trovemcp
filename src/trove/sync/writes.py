@@ -73,9 +73,10 @@ the profile holds the page and Trove has it (`_at_place`); a PATCH that was aske
 version, only to a page still at it. A move goes again only while the page is under
 the parent it was found under, and the profile holds that place and the one it goes
 to; a new page, while the profile holds the page or the collection it is made in
-(`_allow_parent`). What stops it is `failed`, a request having gone: `forbidden`,
-`unknown_collection`, `version_conflict`, or `notion_error` or `sync_down` for a look
-that fails or is stopped, unless an answer was lost before.
+(`_allow_parent`); a write of level `admin`, while the check made before its first
+request passes anew (`writes_admin`). What stops it is `failed`, a request having
+gone: `forbidden`, `unknown_collection`, `version_conflict`, or `notion_error` or
+`sync_down` for a look that fails or is stopped, unless an answer was lost before.
 
 After the write the page is read again and written into the database with the
 time of that answer (`fetched_at`), so the next read is fresh without a pass of

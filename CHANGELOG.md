@@ -82,6 +82,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `create_page` under a page looks at that page's place again before the request
   is sent again after a 429, and is `forbidden`, `notion_error` or `sync_down` in
   the same way; one in a collection reads nothing more.
+- The writes of level `admin` and their reverts make the check of the first request
+  again before the request is sent again after a 429: `create_database` of the page
+  it goes under, `update_schema` and `update_schema_destructive` of the schema,
+  `update_database`, `trash_database` and `restore_database` of the database of the
+  collection and every data source in it, `create_view` of that database,
+  `update_view` and `delete_view` of the collection the view shows. A schema changed
+  in Notion during the wait is `version_conflict`, and an option added there stays;
+  so is a collection moved to another database, a view that shows another
+  collection, and, for a `revert` of an `update_database` or an `update_view`, a
+  field it puts back that was changed since, and the change stays. What the profile
+  or Trove does not hold is `forbidden` or `unknown_collection`; a collection no
+  longer in a database, and a view made a dashboard, are `invalid_value`. A look
+  that fails is `notion_error`, and `sync_down` when the daemon stops. In all of
+  these the row is `failed`. Such a wait costs one read more, two for the writes of a database, and
+  for `create_database` those of the pages above the one it goes under.
 - A `revert` of a `move_page` whose page is now where the profile holds nothing is
   `forbidden`, and one in a collection Trove does not sync `unknown_collection`, as
   at any other write: before, both were `version_conflict`.

@@ -18,6 +18,12 @@ The answer to an admin write that was lost is never followed by the same write
 on its own: the data source is read; holding what was asked, the write is done;
 not holding it, it failed; not read, its outcome is unknown.
 
+After a 429, which says the write did not land, the client sends it again, and the
+check made before the first request is made anew first: of the page a database is
+made under, of the hash of the schema, of the database of the collection and every
+data source in it, of the collection a view shows, and for a revert of the fields
+the write it reverts left. What stops the repeat is `failed`, a request having gone.
+
 A revert of a schema change writes back what the row holds from before: a
 rename, a configuration, the title, the icon. An added property or option is
 not taken away by a revert — that loses data, and the values in Trove are no
@@ -56,6 +62,7 @@ from trove.sync.write_journal import (
     Journal,
     Unknown,
     allow,
+    before_repeat,
     failure,
     landed_then_failed,
 )
@@ -176,6 +183,15 @@ class _Plan:
         return self.body.setdefault("properties", {})
 
 
+@dataclass(frozen=True)
+class _Look:
+    """What a write found at its target before the first request (`first`), and the
+    same check made anew before a repeat (`again`): the target as it is then."""
+
+    first: dict
+    again: Callable[[], dict]
+
+
 class AdminWrites:
     """The admin writes of the daemon's write service, on its connection and client."""
 
@@ -190,23 +206,22 @@ class AdminWrites:
             return self._update_schema(journal, profile, op, request)
         if op == "update_database":
             body = _database_body(request)
-            db_id, database = self._database(journal, profile, op, request.get("collection"))
-            return self._write_database(journal, db_id, database, body, None,
+            look = self._database(journal, profile, op, request.get("collection"))
+            return self._write_database(journal, look, body, None,
                                         dry_run=bool(request.get("dry_run")))
         if op in ("trash_database", "restore_database"):
-            db_id, database = self._database(journal, profile, op, request.get("collection"))
-            return self._write_database(journal, db_id, database,
-                                        {"in_trash": op == "trash_database"}, None,
+            look = self._database(journal, profile, op, request.get("collection"))
+            return self._write_database(journal, look, {"in_trash": op == "trash_database"}, None,
                                         dry_run=bool(request.get("dry_run")))
         if op == "list_views":
             return self._list_views(journal, profile, request)
         if op == "create_view":
             return self._create_view(journal, profile, request)
         if op in ("update_view", "delete_view"):
-            view = self._view(journal, profile, op, request.get("view_id"))
+            look = self._view(journal, profile, op, request.get("view_id"))
             if op == "delete_view":
-                return self._delete_view(journal, view, dry_run=bool(request.get("dry_run")))
-            return self._write_view(journal, view, _view_body(request), None,
+                return self._delete_view(journal, look, dry_run=bool(request.get("dry_run")))
+            return self._write_view(journal, look, _view_body(request), None,
                                     dry_run=bool(request.get("dry_run")))
         raise Refused("invalid_value", f"no admin operation {op!r}")
 
@@ -280,31 +295,35 @@ class AdminWrites:
         planner: Callable[[dict], _Plan], *, dry_run: bool,
     ) -> dict:
         """GET, the hash, the plan, PATCH, the write-through of a change of a
-        data source's schema."""
+        data source's schema. The PATCH holds the complete list of a select's
+        options: the hash is looked at again before each repeat."""
         ds_id = source.data_source_id
+
+        def look() -> dict:
+            live = _read(self._client.get_data_source, ds_id)
+            held = live.get("properties") or {}
+            if schema_hash(held) != expected:
+                stored = write.stored_schema(self._conn, source).get("properties") or {}
+                raise Refused("version_conflict", _schema_conflict(stored, held))
+            return live
+
         journal.open("pending")
-        live = _read(self._client.get_data_source, ds_id)
-        held = live.get("properties") or {}
-        now_hash = schema_hash(held)
-        if now_hash != expected:
-            stored = write.stored_schema(self._conn, source).get("properties") or {}
-            raise Refused("version_conflict", _schema_conflict(stored, held))
-        plan = planner(live)
-        journal.update(before_json=canonical_json(plan.before), version_before=now_hash)
+        plan = planner(look())
+        journal.update(before_json=canonical_json(plan.before), version_before=expected)
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
                               "body": plan.body}
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id,
-                    "schema_hash": now_hash, "notion_request": notion_request,
+                    "schema_hash": expected, "notion_request": notion_request,
                     **_lost_shown(plan)}
 
         def landed() -> dict | None:
             seen = _read(self._client.get_data_source, ds_id)
             return seen if all(check(seen) for check in plan.checks) else None
 
-        patched = _send(lambda: self._client.patch_data_source(ds_id, plan.body), landed,
-                        "the data source")
+        patched = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
+                        look, landed, "the data source")
         try:
             fresh = self._refresh(source)
             result = write.stored_schema(self._conn, source) if fresh else patched
@@ -366,29 +385,29 @@ class AdminWrites:
             raise Refused("invalid_value", f"write {row['id']} ({row['op']}) has no revert")
         dry = dry_run
         if reverse == "delete_view":
-            view = self._view(journal, profile, reverse, row["target_id"])
+            look = self._view(journal, profile, reverse, row["target_id"])
             journal.reverts = row["id"]
-            return self._delete_view(journal, view, dry_run=dry)
+            return self._delete_view(journal, look, dry_run=dry)
         before = json.loads(row["before_json"] or "null")
         after = json.loads(row["after_json"] or "null")
         if not isinstance(before, dict) or not isinstance(after, dict):
             raise Refused("invalid_value", f"write {row['id']} holds no state to put back")
         if reverse in ("trash_database", "restore_database"):
-            db_id, database = self._database(journal, profile, reverse, row["collection"])
+            look = self._database(journal, profile, reverse, row["collection"])
             journal.reverts = row["id"]
-            return self._write_database(journal, db_id, database,
+            return self._write_database(journal, look,
                                         {"in_trash": reverse == "trash_database"}, None,
                                         dry_run=dry)
         if reverse == "update_view":
-            view = self._view(journal, profile, reverse, row["target_id"])
+            look = self._view(journal, profile, reverse, row["target_id"])
             journal.reverts = row["id"]
-            return self._write_view(journal, view, before, after, dry_run=dry)
+            return self._write_view(journal, look, before, after, dry_run=dry)
         if reverse == "update_database":
             _no_hosted(row["id"], before)
-            db_id, database = self._database(journal, profile, reverse, row["collection"])
+            look = self._database(journal, profile, reverse, row["collection"])
             body = {key: _database_back(key, value) for key, value in before.items()}
             journal.reverts = row["id"]
-            return self._write_database(journal, db_id, database, body, after, dry_run=dry)
+            return self._write_database(journal, look, body, after, dry_run=dry)
         _no_hosted(row["id"], before)
         source = self._collection(journal, profile, reverse, row["collection"])
         for change in after.get("changes") or []:
@@ -419,8 +438,9 @@ class AdminWrites:
         """A database under a page, with its first data source of the schema given
         as the API takes it, by one POST; its collection taken into Trove at
         once under the name discovery would give it.
-        `parent_of` checks the parent page and the profile's area over it. No
-        idempotency: a lost answer is not looked for."""
+        `parent_of` checks the parent page and the profile's area over it, before the
+        POST and before it is sent again after a 429. No idempotency: a lost answer
+        is not looked for."""
         parent, title = request.get("parent"), request.get("title")
         properties = request.get("properties")
         if not isinstance(parent, dict) or set(parent) != {"page_id"}:
@@ -455,7 +475,8 @@ class AdminWrites:
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id,
                     "notion_request": notion_request}
-        made = _send(lambda: self._client.create_database(body), None, f"page {parent_id}")
+        made = _send(self._client, lambda: self._client.create_database(body),
+                     lambda: parent_of(parent_id), None, f"page {parent_id}")
         try:
             db_id = made["id"]
             journal.update(target_id=db_id)
@@ -476,15 +497,23 @@ class AdminWrites:
             journal.end("failed", reason=landed_then_failed(exc))
             raise
 
-    def _database(self, journal: Journal, profile: Profile, op: str,
-                  name: Any) -> tuple[str, dict]:
-        """The database that holds the collection, read now; the level of `op` on
-        every data source in it, for a write to the database is a write to all of them."""
+    def _database(self, journal: Journal, profile: Profile, op: str, name: Any) -> _Look:
+        """The look at the database that holds the collection, its first one taken."""
         source = self._collection(journal, profile, op, name)
         journal.open("pending")
         db_id = self._database_id(source)
         journal.note(target_kind="database", target_id=db_id)
         journal.update(target_kind="database", target_id=db_id)
+
+        def again() -> dict:
+            self._database_id(source, db_id)
+            return self._database_held(profile, op, db_id)
+
+        return _Look(self._database_held(profile, op, db_id), again)
+
+    def _database_held(self, profile: Profile, op: str, db_id: str) -> dict:
+        """The database read now; the level of `op` on every data source in it, for a
+        write to the database is a write to all of them."""
         database = _read(self._client.get_database, db_id)
         synced = {bare(s.data_source_id): s for s in sources.known(self._conn, self._settings)}
         for held in database.get("data_sources") or []:
@@ -496,10 +525,11 @@ class AdminWrites:
                     "not sync: a write to the database is a write to it too",
                 )
             allow(profile, OP_LEVEL[op], other.name)
-        return db_id, database
+        return database
 
-    def _database_id(self, source: Source) -> str:
-        """The id of the database that holds the collection, read now."""
+    def _database_id(self, source: Source, was: str | None = None) -> str:
+        """The id of the database that holds the collection, read now;
+        `version_conflict` where it is not the one found before (`was`)."""
         ds = _read(self._client.get_data_source, source.data_source_id)
         parent = ds.get("parent") or {}
         if parent.get("type") != "database_id" or not parent.get("database_id"):
@@ -508,24 +538,25 @@ class AdminWrites:
                 f"collection {source.name!r} is not in a database (its parent is "
                 f"{parent.get('type')!r}): there is no database to write",
             )
+        if was is not None and bare(parent["database_id"]) != bare(was):
+            raise Refused(
+                "version_conflict",
+                f"collection {source.name!r} was moved since: it is now in database "
+                f"{parent['database_id']}, not in {was}",
+            )
         return parent["database_id"]
 
-    def _write_database(
-        self, journal: Journal, db_id: str, database: dict, body: dict,
-        expect: dict | None, *, dry_run: bool,
-    ) -> dict:
+    def _write_database(self, journal: Journal, look: _Look, body: dict,
+                        expect: dict | None, *, dry_run: bool) -> dict:
         """PATCH the database; with `expect` (a revert), only while it still holds
         what the write being reverted left."""
-        if expect is not None:
-            moved = sorted(
-                key for key, value in expect.items()
-                if _database_flat(key, database.get(key)) != _database_flat(key, value)
-            )
-            if moved:
-                raise Refused(
-                    "version_conflict",
-                    f"the database changed after the write: {', '.join(moved)}; undo by hand",
-                )
+        def unchanged(database: dict) -> None:
+            _unchanged("database", expect, lambda key, value: (
+                _database_flat(key, database.get(key)) == _database_flat(key, value)))
+
+        database = look.first
+        db_id = database["id"]
+        unchanged(database)
         before = {key: strip_file(database.get(key)) for key in body}
         journal.update(before_json=canonical_json(before))
         if dry_run:
@@ -540,8 +571,8 @@ class AdminWrites:
                 _database_flat(k, seen.get(k)) == _database_flat(k, v) for k, v in body.items()
             ) else None
 
-        patched = _send(lambda: self._client.patch_database(db_id, body), landed,
-                        "the database")
+        patched = _send(self._client, lambda: self._client.patch_database(db_id, body),
+                        lambda: unchanged(look.again()), landed, "the database")
         try:
             after = {key: strip_file(patched.get(key)) for key in body}
             answer = {
@@ -593,7 +624,8 @@ class AdminWrites:
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id,
                     "notion_request": {"method": "POST", "path": "/v1/views", "body": body}}
-        made = _send(lambda: self._client.create_view(body), None,
+        made = _send(self._client, lambda: self._client.create_view(body),
+                     lambda: self._database_id(source, db_id), None,
                      "the views; see list_views for whether the view was made")
         try:
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(made)}
@@ -603,13 +635,31 @@ class AdminWrites:
             journal.end("failed", reason=landed_then_failed(exc))
             raise
 
-    def _view(self, journal: Journal, profile: Profile, op: str, view_id: Any) -> dict:
-        """The view read now; the level of `op` on the collection it shows."""
+    def _view(self, journal: Journal, profile: Profile, op: str, view_id: Any) -> _Look:
+        """The look at the view, its first one taken: the level of `op` on the
+        collection it shows, and then that it is the one it showed before."""
         if not is_id(view_id):
             raise Refused("invalid_value", "view_id must be the id of a view, as list_views "
                           "gives it")
         journal.note(target_kind="view", target_id=view_id)
         journal.open("pending")
+        view, source = self._view_shows(view_id)
+        journal.note(collection=source.name)
+        journal.update(collection=source.name)
+        allow(profile, OP_LEVEL[op], source.name)
+
+        def again() -> dict:
+            seen, now = self._view_shows(view_id)
+            allow(profile, OP_LEVEL[op], now.name)
+            if now.name != source.name:
+                raise Refused("version_conflict", f"view {view_id} was changed since: it now "
+                              f"shows {now.name!r}, not {source.name!r}")
+            return seen
+
+        return _Look(view, again)
+
+    def _view_shows(self, view_id: str) -> tuple[dict, Source]:
+        """The view read now and the collection it shows, one Trove syncs."""
         view = _read(self._client.get_view, view_id)
         ds_id = view.get("data_source_id")
         if not isinstance(ds_id, str):
@@ -623,23 +673,18 @@ class AdminWrites:
                 "unknown_collection",
                 f"view {view_id} shows data source {ds_id}, which Trove does not sync",
             )
-        journal.note(collection=source.name)
-        journal.update(collection=source.name)
-        allow(profile, OP_LEVEL[op], source.name)
-        return view
+        return view, source
 
-    def _write_view(self, journal: Journal, view: dict, body: dict, expect: dict | None,
+    def _write_view(self, journal: Journal, look: _Look, body: dict, expect: dict | None,
                     *, dry_run: bool) -> dict:
         """PATCH a view; with `expect` (a revert), only while it still holds
         what the write being reverted left."""
+        def unchanged(view: dict) -> None:
+            _unchanged("view", expect, lambda key, value: view.get(key) == value)
+
+        view = look.first
         view_id = view["id"]
-        if expect is not None:
-            moved = sorted(k for k, v in expect.items() if view.get(k) != v)
-            if moved:
-                raise Refused(
-                    "version_conflict",
-                    f"the view changed after the write: {', '.join(moved)}; undo by hand",
-                )
+        unchanged(view)
         before = {key: view.get(key) for key in body}
         journal.update(before_json=canonical_json(before))
         if dry_run:
@@ -651,7 +696,8 @@ class AdminWrites:
             seen = _read(self._client.get_view, view_id)
             return seen if all(seen.get(k) == v for k, v in body.items()) else None
 
-        patched = _send(lambda: self._client.patch_view(view_id, body), landed, "the view")
+        patched = _send(self._client, lambda: self._client.patch_view(view_id, body),
+                        lambda: unchanged(look.again()), landed, "the view")
         try:
             after = {key: patched.get(key) for key in body}
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(patched),
@@ -662,8 +708,9 @@ class AdminWrites:
             journal.end("failed", reason=landed_then_failed(exc))
             raise
 
-    def _delete_view(self, journal: Journal, view: dict, *, dry_run: bool) -> dict:
+    def _delete_view(self, journal: Journal, look: _Look, *, dry_run: bool) -> dict:
         """DELETE a view; the row keeps the whole view from before it."""
+        view = look.first
         view_id = view["id"]
         journal.update(before_json=canonical_json(view))
         if dry_run:
@@ -682,7 +729,8 @@ class AdminWrites:
                 raise failure(exc) from None
             return None
 
-        _send(lambda: self._client.delete_view(view_id), landed, "the view")
+        _send(self._client, lambda: self._client.delete_view(view_id), look.again, landed,
+              "the view")
         journal.end("done")
         return {"ok": True, "write_id": journal.id, "deleted": _view_shown(view)}
 
@@ -1207,6 +1255,18 @@ def _view_shown(view: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _unchanged(what: str, expect: Mapping[str, Any] | None,
+               holds: Callable[[str, Any], bool]) -> None:
+    """`version_conflict` where `what` no longer holds each field the write being
+    reverted left (`expect`); nothing to compare for another write."""
+    moved = sorted(key for key, value in (expect or {}).items() if not holds(key, value))
+    if moved:
+        raise Refused(
+            "version_conflict",
+            f"the {what} changed after the write: {', '.join(moved)}; undo by hand",
+        )
+
+
 def _database_back(key: str, raw: Any) -> Any:
     """A field of a database as a read gave it, in the form a PATCH takes."""
     if key in ("title", "description"):
@@ -1355,13 +1415,16 @@ def _schema_conflict(stored: Mapping[str, Any], live: Mapping[str, Any]) -> str:
 # -- Notion ----------------------------------------------------------------------
 
 
-def _send(write_call: Callable[[], dict], landed: Callable[[], dict | None] | None,
-          what: str) -> dict:
-    """An admin write, never sent twice on its own: after a lost answer `landed`
-    reads the target — what it gives is the write done; None, the write did not
-    land; a read that fails, or no way to read, leaves the outcome unknown."""
+def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[], object],
+          landed: Callable[[], dict | None] | None, what: str) -> dict:
+    """An admin write. After a 429 the client sends it again once `look`, the check
+    made before the first request, passes anew (`before_repeat`). After a lost answer
+    it is not sent again: `landed` reads the target — what it gives is the write done;
+    None, the write did not land; a read that fails, or no way to read, leaves the
+    outcome unknown."""
     try:
-        return write_call()
+        with before_repeat(client, look):
+            return write_call()
     except WriteUncertain as exc:
         lost = f"the answer to the write was lost ({exc.reason})"
     except (NotionHTTPError, RateLimited, Stopped) as exc:
