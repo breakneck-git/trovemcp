@@ -51,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The place of a page outside databases is compared with the profile again before
   the request of an `update_page`, a `trash_page`, a `restore_page` or a `revert`
   of one is sent again, as it is before the first: a page moved elsewhere meanwhile
-  is `forbidden` where the profile does not name its new place.
+  is `forbidden` where the profile does not name its new place. So is a page moved
+  to a collection the profile does not name: before, it was `version_conflict`.
 - Once the answer to an `update_page`, a `trash_page`, a `restore_page` or a
   `revert` of one was lost, a look at the page that fails, or a stop of the daemon
   before the request goes once more, is always `outcome_unknown`: before, some

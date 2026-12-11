@@ -2084,14 +2084,14 @@ class WriteService:
         """The page, where Trove holds it and at `expected` (None: at any version),
         before its PATCH goes again; else `version_conflict`, in the words `conflict`
         has for its fields as they are now. Where the profile does not hold `level`
-        on it there, `forbidden`, as at the first look: a page outside databases may
-        have moved to another place outside them. `seen`: the page as just read, if it
+        where Notion has it now, `forbidden`: the place is told as at the first look
+        (`_allow_held`), in that order. `seen`: the page as just read, if it
         was. A look that cannot be taken fails as that (`notion_error`, `sync_down`),
         not as an edit."""
         if seen is None:
             seen = self._get(page_id)
-        self._not_moved(seen, source, page_id)
         self._allow_live(profile, level, page_id, seen)
+        self._not_moved(seen, source, page_id)
         fields = by_id(seen["properties"])
         if expected is not None and page_version(strip_volatile(fields)) != expected:
             raise _Failed("version_conflict", conflict(fields))

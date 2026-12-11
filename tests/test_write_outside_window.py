@@ -17,6 +17,7 @@ from test_write_outside import (
     CHILD,
     DEEP,
     ROOT,
+    STRAY,
     WORKSPACE,
     outside_daemon,  # noqa: F401
     retitle,
@@ -82,6 +83,32 @@ def test_a_page_moved_out_of_the_area_before_the_repeat_is_not_written(
     assert len(fake.patches()) == patches + 1
     last = daemon.writes()[-1]
     assert (last["state"], last["reason"]) == ("failed", "forbidden")
+
+
+@pytest.mark.parametrize("first", [None, "trash_page"], ids=["trash_page", "revert of a trash"])
+def test_the_new_place_is_held_at_the_level_of_what_is_sent(
+        daemon: Daemon, fake: FakeNotion, first: str | None) -> None:
+    """The profile writes at the new place, and trashes or restores only at the old."""
+    daemon.profiles_path.write_text(f"""
+[profiles.uneven]
+write = ["page:{ROOT}", "page:{STRAY}"]
+delete = ["page:{ROOT}"]
+""")
+    asked: dict = {"op": "trash_page", "page_id": CHILD}
+    if first is not None:
+        done = daemon.call(op=first, profile="uneven", page_id=CHILD)
+        assert done["ok"], done
+        asked = {"op": "revert", "write_id": done["write_id"]}
+    before = held(fake, CHILD)
+    fail_the_patch(fake, CHILD, "429", lambda: fake.set_parent(
+        CHILD, {"type": "page_id", "page_id": STRAY}))
+
+    answer = daemon.call(profile="uneven", **asked)
+
+    assert answer.get("code") == "forbidden", answer
+    assert "has no delete on" in answer["error"]
+    assert held(fake, CHILD) == before
+    assert daemon.writes()[-1]["state"] == "failed"
 
 
 @pytest.mark.parametrize("send", [update, trash])

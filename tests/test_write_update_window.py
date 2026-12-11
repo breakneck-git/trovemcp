@@ -15,6 +15,7 @@ from fake_notion import PROPERTY_PAGE_SIZE, FakeNotion
 from test_write_create import daemon  # noqa: F401
 from test_write_daemon import (
     DS_MAIN,
+    DS_OTHER,
     MAIN,
     NOW,
     P1,
@@ -431,15 +432,29 @@ def test_update_page_destructive_still_replaces_the_icon_at_the_second_send(
     assert fake.page(P1)["icon"] == {"type": "emoji", "emoji": "🌱"}
 
 
+@pytest.mark.parametrize("elsewhere", [
+    {"type": "data_source_id", "data_source_id": DS_OTHER},
+    {"type": "workspace", "workspace": True},
+], ids=["another collection", "outside databases"])
+@pytest.mark.parametrize(("profile", "code", "says"), [
+    ("editor", "forbidden", "has no write on"),
+    ("wide", "version_conflict", "not where Trove holds it"),
+], ids=["not held", "held"])
 def test_a_page_moved_before_the_update_is_sent_again(
-        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
-    elsewhere = {"type": "workspace", "workspace": True}
-    fail_the_patch(fake, P1, "429", lambda: fake.page(P1).update(parent=elsewhere))
+        daemon: Daemon, fake: FakeNotion, profile: str, code: str, says: str,  # noqa: F811
+        elsewhere: dict) -> None:
+    """Told as at the first look: whether the profile holds the new place first."""
+    fail_the_patch(fake, P1, "429", lambda: fake.set_parent(P1, elsewhere))
 
-    answer = update(daemon)
+    at_the_repeat = daemon.call(profile=profile, page_id=P1, expected_version=daemon.version(P1),
+                                properties={"Name": "Ours"})
+    assert_stopped(daemon, fake, at_the_repeat, code)
+    at_the_first_look = daemon.call(profile=profile, page_id=P1,
+                                    expected_version=daemon.version(P1),
+                                    properties={"Name": "Ours"})
 
-    assert_stopped(daemon, fake, answer, "version_conflict")
-    assert "not where Trove holds it" in answer["error"]
+    assert says in at_the_repeat["error"]
+    assert at_the_repeat["error"] == at_the_first_look["error"]
 
 
 def test_a_stop_while_the_update_waits_is_sync_down(

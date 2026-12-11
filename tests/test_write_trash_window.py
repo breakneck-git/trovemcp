@@ -13,7 +13,7 @@ from collections.abc import Callable
 import pytest
 from fake_notion import FakeNotion
 from test_write_create import create, daemon  # noqa: F401
-from test_write_daemon import Daemon
+from test_write_daemon import DS_OTHER, Daemon
 
 # How the first PATCH fails: rate limited, or its answer lost without the write.
 FAILURES = {
@@ -267,20 +267,27 @@ def test_a_field_edited_while_the_body_is_read_again(
 
 
 @pytest.mark.parametrize("how", FAILURES)
+@pytest.mark.parametrize("held", [True, False])
 @pytest.mark.parametrize("send", [revert_create, trash], ids=["revert", "trash_page"])
 def test_a_page_moved_before_its_way_to_the_trash_is_sent_again(
-        daemon: Daemon, fake: FakeNotion, how: str,  # noqa: F811
+        daemon: Daemon, fake: FakeNotion, how: str, held: bool,  # noqa: F811
         send: Callable[[Daemon, dict], dict]) -> None:
-    """The row is `failed`, not `refused`: a request had gone."""
+    """`forbidden` in a collection the profile does not hold, else the sync is to see
+    the move first. The row is `failed`, not `refused`: a request had gone."""
     page = made(daemon)
-    elsewhere = {"type": "workspace", "workspace": True}
-    fail_the_patch(fake, page["id"], how,
-                   lambda: fake.page(page["id"]).update(parent=elsewhere))
+    if held:
+        daemon.profiles_path.write_text(
+            '[profiles.keeper]\ndelete = ["example_db", "other_db"]\n')
+    fail_the_patch(fake, page["id"], how, lambda: fake.set_parent(
+        page["id"], {"type": "data_source_id", "data_source_id": DS_OTHER}))
 
     answer = send(daemon, page) if send is revert_create else \
         trash(daemon, page, expected_version=page["version"])
 
-    assert_kept(daemon, fake, page, answer, "not where Trove holds it")
+    if held:
+        assert_kept(daemon, fake, page, answer, "not where Trove holds it")
+    else:
+        assert_failed(daemon, fake, page, answer, "forbidden")
 
 
 def test_a_field_edited_in_the_trash_before_the_restore_is_sent_again(
