@@ -58,7 +58,8 @@ covers pages outside databases only. The writes of level `admin` — the
 schema, the database, the views — are `writes_admin`'s.
 
 A PATCH is never sent again blindly: after a 5xx, a 409 `conflict_error`,
-a broken connection or an answer that is not JSON the page is read; if it holds
+a broken connection or an answer that is not JSON the page is read, a list of 25
+or more that was written whole; if it holds
 what was asked the write is done; if it is still at the version read, the PATCH
 goes once more; otherwise it is a version conflict. When that look — at the page,
 its body or a list of 25 or more — fails or is stopped, nobody can tell whether
@@ -89,7 +90,8 @@ import math
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -1869,10 +1871,17 @@ class WriteService:
                     **_made_key(_to_make(planned))}
 
         def holds(seen: dict) -> bool:
+            """Whether the page holds what was sent. A list of 25 or more is judged
+            whole, never by its cut in the page, and read only where the rest
+            landed; one neither as sent nor as it was is a `version_conflict`."""
             properties = by_id(seen["properties"])
-            return all(landed(p, properties.get(p.pid)) for p in planned) and _icon_landed(
-                seen, body
-            )
+            cut = _cut(properties, planned)
+            if not (all(landed(p, properties.get(p.pid)) for p in planned if p.pid not in cut)
+                    and _icon_landed(seen, body)):
+                return False
+            lists = self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
+                                    again=True)
+            return all(landed(p, lists[p.pid]) for p in planned if p.pid in cut)
 
         def still(seen: dict | None) -> None:
             """Before the PATCH goes again: the version and the place of the page,
@@ -2006,10 +2015,7 @@ class WriteService:
         `notion_error`. `again`: the PATCH was sent before; a list that holds what it
         writes is then no edit either: it may have landed. The whole values, by
         property id."""
-        cut_now = {
-            p.pid for p in planned
-            if p.kind in ("relation", "people") and capped(by_id(page["properties"]).get(p.pid) or {})
-        }
+        cut_now = _cut(by_id(page["properties"]), planned)
         if not cut_now:
             return {}
         try:
@@ -2084,6 +2090,7 @@ class WriteService:
         """PATCH, and after an answer that leaves it open, look before going again:
         a page that `holds` what was sent is done; one still at `expected` (or, with
         no version asked, one that does not hold it) gets the PATCH once more.
+        `holds` may read more of the page, and raise as `still` does.
         `still` is called before the PATCH goes again, after a 429 too, and raises
         to stop it; it is given the page where it was just read. A request has gone
         by then: what stops it is `failed`, not `refused`. Once an answer was
@@ -2100,14 +2107,19 @@ class WriteService:
                 f"read to see whether it landed ({exc.message})"
             )
 
-        def look_again(seen: dict | None = None) -> None:
-            assert still is not None
+        @contextmanager
+        def looking() -> Iterator[None]:
             try:
-                still(seen)
+                yield
             except Refused as exc:
                 raise _Failed(exc.code, exc.message) from None
             except _Failed as exc:
                 raise ended(exc) from None
+
+        def look_again(seen: dict | None = None) -> None:
+            assert still is not None
+            with looking():
+                still(seen)
 
         for attempt in (1, 2):
             try:
@@ -2120,11 +2132,10 @@ class WriteService:
                 raise ended(_failure(exc)) from None  # before the look, or before any PATCH
             except (NotionHTTPError, RateLimited) as exc:
                 raise _failure(exc) from None
-            try:
+            with looking():
                 page = self._get(page_id)
-            except _Failed as exc:
-                raise ended(exc) from None
-            if holds(page):
+                landed_there = holds(page)
+            if landed_there:
                 log.info("%s: the write landed though its answer was lost (%s)", page_id, lost)
                 return page
             version = page_version(strip_volatile(by_id(page["properties"])))
@@ -2242,6 +2253,13 @@ def _readable(props: dict) -> dict:
             continue
         readable[pid] = prop
     return readable
+
+
+def _cut(properties: Mapping[str, Any], planned: list[Planned]) -> set[str]:
+    """The ids of the relation and people lists of a write that come cut in the
+    page (`properties` by id): 25 or more."""
+    return {p.pid for p in planned
+            if p.kind in ("relation", "people") and capped(properties.get(p.pid) or {})}
 
 
 def _flat(prop: Any) -> Any:

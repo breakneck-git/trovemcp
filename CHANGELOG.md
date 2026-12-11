@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `trash_page`, or a `revert` that moves a page to the trash or out of it, that
   finds the page moved before its request is sent again is `failed` in `writes`:
   before, its row said `refused`, as if no request had been sent.
+- An `update_page`, or the `revert` of one, that writes a list of 25 or more and
+  loses the answer reads the list whole to see whether it landed: before, it went
+  by the first 25 the page shows. A list that had landed was `version_conflict`,
+  or sent again, or said not to have landed; one shortened to just those 25 was
+  said to be written though it was not.
 - Once the answer to an `update_page`, a `trash_page`, a `restore_page` or a
   `revert` of one was lost, a look at the page that fails, or a stop of the daemon
   before the request goes once more, is always `outcome_unknown`: before, some

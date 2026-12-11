@@ -8,9 +8,10 @@ icon the call writes: after a 429, which the client waits out, and after a lost 
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 
 import pytest
-from fake_notion import FakeNotion
+from fake_notion import PROPERTY_PAGE_SIZE, FakeNotion
 from test_write_create import daemon  # noqa: F401
 from test_write_daemon import (
     DS_MAIN,
@@ -116,11 +117,136 @@ def test_a_cut_list_that_landed_though_its_answer_was_lost_is_not_an_edit(
     assert answer["ok"], answer
 
 
-def crowd(d: Daemon, fake: FakeNotion) -> None:
-    """P4 with an Owner of 30, which its page shows cut to 25."""
+def crowd(d: Daemon, fake: FakeNotion, ids: list[str] = MANY) -> None:
+    """P4 with an Owner of 30, or of `ids`, which its page shows cut to 25."""
     fake.cut_long_lists()
-    fake.put_page(DS_MAIN, main_page(4, link=MANY))
+    fake.put_page(DS_MAIN, main_page(4, link=ids))
     passes.full_pass(d.conn, d.client, d.settings, MAIN, NOW)
+
+
+def owner(fake: FakeNotion) -> list[str]:
+    return [x["id"] for x in fake.page(P4)["properties"]["Owner"]["relation"]]
+
+
+def set_owner(fake: FakeNotion, ids: list[str]) -> None:
+    fake.page(P4)["properties"]["Owner"]["relation"] = [{"id": i} for i in ids]
+
+
+def lose(fake: FakeNotion, *, landed: bool, then: Callable[[], object] | None = None) -> None:
+    """The answer to the next PATCH of P4 is lost, the write in Notion or not."""
+    fake.fail(f"^/v1/pages/{P4}$", status=502, times=1, method="PATCH", applied=landed,
+              then=then)
+
+
+OURS = [*MANY, page_id(201)]
+
+
+@pytest.mark.parametrize("more", [{}, {"Amount": 7}], ids=["alone", "with a number"])
+@pytest.mark.parametrize("held", [3, 30])
+def test_a_long_list_that_landed_though_its_answer_was_lost_is_done(
+        daemon: Daemon, fake: FakeNotion, held: int, more: dict) -> None:  # noqa: F811
+    crowd(daemon, fake, MANY[:held])
+    lose(fake, landed=True)
+
+    answer = update(daemon, P4, Owner=OURS, **more)
+
+    assert answer["ok"], answer
+    assert len(fake.patches()) == 1
+    assert daemon.writes()[-1]["state"] == "done"
+
+
+def test_a_long_list_that_landed_is_done_though_notion_then_answers_429(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """It is not sent again, so nothing is left for the 429 to refuse."""
+    crowd(daemon, fake)
+    lose(fake, landed=True)
+    fake.fail(f"^/v1/pages/{P4}$", times=99, method="PATCH",
+              **FAILURES["429"])  # type: ignore[arg-type]
+
+    answer = update(daemon, P4, Owner=OURS)
+
+    assert answer["ok"], answer
+    assert owner(fake) == OURS
+
+
+def test_a_long_list_that_landed_at_the_second_send_is_done(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    crowd(daemon, fake)
+    lose(fake, landed=False)
+    lose(fake, landed=True)
+
+    answer = update(daemon, P4, Owner=OURS)
+
+    assert answer["ok"], answer
+    assert len(fake.patches()) == 2
+
+
+def test_a_long_list_whose_answer_was_lost_twice_did_not_land(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    crowd(daemon, fake)
+    lose(fake, landed=False)
+    lose(fake, landed=False)
+
+    answer = update(daemon, P4, Owner=OURS)
+
+    assert answer.get("code") == "notion_error", answer
+    assert "did not land" in answer["error"]
+    assert owner(fake) == MANY
+
+
+def test_a_long_list_edited_while_the_second_answer_was_lost(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """Not ours and not as it was: the page is not said to be as it was."""
+    theirs = [*MANY[:29], page_id(200)]
+    crowd(daemon, fake)
+    lose(fake, landed=False)
+    lose(fake, landed=False, then=lambda: set_owner(fake, theirs))
+
+    answer = update(daemon, P4, Owner=OURS)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert "Owner" in answer["error"]
+    assert owner(fake) == theirs
+
+
+def test_a_long_list_cut_to_its_first_25_is_not_taken_for_landed(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """The page shows the first 25 of 30 as it would show the 25 asked."""
+    crowd(daemon, fake)
+    lose(fake, landed=False)
+
+    answer = update(daemon, P4, Owner=MANY[:25])
+
+    assert answer["ok"], answer
+    assert owner(fake) == MANY[:25]
+
+
+def test_a_list_made_long_that_cannot_be_read_after_a_lost_answer_is_unknown(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    crowd(daemon, fake, MANY[:3])
+    lose(fake, landed=True, then=lambda: fake.fail(
+        f"^/v1/pages/{P4}/properties/", status=500, times=99, method="GET"))
+
+    answer = update(daemon, P4, Owner=OURS)
+    fake.clear_failures()
+
+    assert_unknown(daemon, answer)
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_list_grown_past_what_is_read_before_the_update_is_sent_again(
+        daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
+    """Longer than the sync's limit is an edit, not a list that could not be read."""
+    long = daemon.settings.sync.relation_page_limit * PROPERTY_PAGE_SIZE + 1
+    crowd(daemon, fake)
+    fail_the_patch(fake, P4, how, lambda: set_owner(
+        fake, [*MANY, *(page_id(1000 + i) for i in range(long - len(MANY)))]))
+
+    answer = update(daemon, P4, Owner=OURS)
+
+    assert_stopped(daemon, fake, answer, "version_conflict")
+    assert "Owner" in answer["error"]
+    assert len(owner(fake)) == long
 
 
 # The code and the row of a list that could not be read before the repeat: after a
@@ -168,10 +294,9 @@ def test_a_list_that_cannot_be_read_at_the_first_look_is_not_an_edit(
 
 def test_a_list_that_cannot_be_read_after_a_lost_answer_and_a_429_is_unknown(
         daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
-    """The 429 is to the second send: the first may have landed all the same."""
+    """The 429 is to the second send: the first may have landed after the look at it."""
     crowd(daemon, fake)
-    fake.fail(f"^/v1/pages/{P4}$", times=1, method="PATCH", applied=True,
-              **FAILURES["502"])  # type: ignore[arg-type]
+    lose(fake, landed=False)
     fail_the_patch(fake, P4, "429", lambda: fake.fail(
         f"^/v1/pages/{P4}/properties/", status=500, times=99, method="GET"))
 
