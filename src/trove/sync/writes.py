@@ -1879,17 +1879,13 @@ class WriteService:
             the lists of 25 or more the version does not cover, and the icon where
             one Notion hosts is not to be lost. `seen`: the page as just read, if it
             was."""
-            try:
-                seen = self._still_at(
-                    page_id, source, expected, seen,
-                    lambda fields: _conflict(_changed(fields, stored_props, names)))
-                if spare_hosted:
-                    _refuse_lost(_icon_lost(body.get("icon"), seen.get("icon")))
-                self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
-                                again=True)
-            except Refused as exc:
-                # A request has gone: the row is `failed`, not `refused`.
-                raise _Failed(exc.code, exc.message) from None
+            seen = self._still_at(
+                page_id, source, expected, seen,
+                lambda fields: _conflict(_changed(fields, stored_props, names)))
+            if spare_hosted:
+                _refuse_lost(_icon_lost(body.get("icon"), seen.get("icon")))
+            self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
+                            again=True)
 
         patched = self._send(page_id, body, holds, expected, still=still)
         try:
@@ -2089,7 +2085,8 @@ class WriteService:
         a page that `holds` what was sent is done; one still at `expected` (or, with
         no version asked, one that does not hold it) gets the PATCH once more.
         `still` is called before the PATCH goes again, after a 429 too, and raises
-        to stop it; it is given the page where it was just read. Once an answer was
+        to stop it; it is given the page where it was just read. A request has gone
+        by then: what stops it is `failed`, not `refused`. Once an answer was
         lost, a look that fails or is stopped leaves the outcome unknown."""
         lost: str | None = None
 
@@ -2103,10 +2100,12 @@ class WriteService:
                 f"read to see whether it landed ({exc.message})"
             )
 
-        def before_retry() -> None:
+        def look_again(seen: dict | None = None) -> None:
             assert still is not None
             try:
-                still(None)
+                still(seen)
+            except Refused as exc:
+                raise _Failed(exc.code, exc.message) from None
             except _Failed as exc:
                 raise ended(exc) from None
 
@@ -2114,7 +2113,7 @@ class WriteService:
             try:
                 return self._client.patch_page(
                     page_id, body,
-                    before_retry=None if still is None else before_retry)
+                    before_retry=None if still is None else look_again)
             except WriteUncertain as exc:
                 lost = exc.reason
             except Stopped as exc:
@@ -2141,10 +2140,7 @@ class WriteService:
                     f"{lost}, twice; the page is as it was, the write did not land",
                 )
             if still is not None:
-                try:
-                    still(page)
-                except _Failed as exc:
-                    raise ended(exc) from None
+                look_again(page)
             log.info("%s: the write did not land (%s); once more", page_id, lost)
         raise AssertionError("unreachable")
 

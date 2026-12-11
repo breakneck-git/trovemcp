@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A write of a list of 25 or more that cannot be read whole before the first
   request is `notion_error`: before, it was `version_conflict` and said that the
   list had changed, though nobody had touched it.
+- A `trash_page`, or a `revert` that moves a page to the trash or out of it, that
+  finds the page moved before its request is sent again is `failed` in `writes`:
+  before, its row said `refused`, as if no request had been sent.
 - Once the answer to an `update_page`, a `trash_page`, a `restore_page` or a
   `revert` of one was lost, a look at the page that fails, or a stop of the daemon
   before the request goes once more, is always `outcome_unknown`: before, some

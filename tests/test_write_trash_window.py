@@ -266,18 +266,21 @@ def test_a_field_edited_while_the_body_is_read_again(
     assert_kept(daemon, fake, page, answer, "Name")
 
 
-def test_a_page_moved_before_trash_page_is_sent_again(
-        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+@pytest.mark.parametrize("how", FAILURES)
+@pytest.mark.parametrize("send", [revert_create, trash], ids=["revert", "trash_page"])
+def test_a_page_moved_before_its_way_to_the_trash_is_sent_again(
+        daemon: Daemon, fake: FakeNotion, how: str,  # noqa: F811
+        send: Callable[[Daemon, dict], dict]) -> None:
+    """The row is `failed`, not `refused`: a request had gone."""
     page = made(daemon)
     elsewhere = {"type": "workspace", "workspace": True}
-    fail_the_patch(fake, page["id"], "429",
+    fail_the_patch(fake, page["id"], how,
                    lambda: fake.page(page["id"]).update(parent=elsewhere))
 
-    answer = trash(daemon, page, expected_version=page["version"])
+    answer = send(daemon, page) if send is revert_create else \
+        trash(daemon, page, expected_version=page["version"])
 
-    assert answer.get("code") == "version_conflict", answer
-    assert "not where Trove holds it" in answer["error"]
-    assert not fake.page(page["id"]).get("in_trash")
+    assert_kept(daemon, fake, page, answer, "not where Trove holds it")
 
 
 def test_a_field_edited_in_the_trash_before_the_restore_is_sent_again(
