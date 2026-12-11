@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `revert` of an `append_body` or a `delete_blocks` again, after a `revert` of it
+  whose outcome is unknown and whose body after could not be read (an answer
+  lost, then the daemon stopped): before, it was refused, to be finished by hand,
+  though nothing was lost. Now it reads the body and goes on from it where that
+  revert can have left it: for an `append_body`, the body with or without the
+  block of the lost answer (the row of that revert keeps both versions,
+  `versions` in `after_json`); for a `delete_blocks`, the body the delete left
+  with the blocks back the first of those to restore, at the end of their parent
+  in that order. A body otherwise is `version_conflict` naming the blocks still to
+  carry back; a body that cannot be read, `notion_error` or `sync_down`; nothing
+  is sent either way. A row of such a revert journaled without `versions` is
+  refused as before.
 - An `update_page`, an `update_page_destructive`, a `revert` of an update, a
   `trash_page`, a `restore_page` and a `revert` that trashes or restores a page, a
   `delete_blocks` and its `revert` (and the blocks a `replace_body` or the

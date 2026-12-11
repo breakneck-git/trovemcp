@@ -380,12 +380,15 @@ def test_a_dry_run_revert_closes_a_revert_an_earlier_daemon_left_pending_and_sen
     assert mine["state"] == "dry_run"
 
 
-def test_a_revert_an_earlier_daemon_left_pending_after_a_restore_is_refused(
+def test_a_revert_an_earlier_daemon_left_pending_after_a_restore_goes_on(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     """A block of the delete is in the body again under the stopped revert:
-    the body may have moved, and the revert is refused as before."""
+    its row is closed unknown, and the next revert reads the body: the rest of
+    it as the delete left it, the block back the first to restore, at the end
+    of its parent, the revert brings back the others."""
     _inner, blocks = _body(fake)
+    before = _read(daemon)["markdown"]
     gone = [blocks[2]["id"], blocks[3]["id"], blocks[4]["id"]]
     done = _delete(daemon, gone)
     assert done["ok"] is True, done
@@ -400,10 +403,10 @@ def test_a_revert_an_earlier_daemon_left_pending_after_a_restore_is_refused(
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
-    assert answer["code"] == "invalid_value", answer
-    assert f"by write {failed['write_id']}" in answer["error"], answer
-    # The first restored, the second's refused by Notion; none sent since.
-    assert _restores(fake) == gone[:2]
+    assert answer["ok"] is True and answer["restored"] == 2, answer
+    # The first restored, the second's refused by Notion; then the two left.
+    assert _restores(fake) == [*gone[:2], *gone[1:]]
+    assert _read(daemon)["markdown"] == before
     row = next(r for r in daemon.writes() if r["id"] == failed["write_id"])
     assert (row["state"], row["version_after"]) == ("unknown", "unknown")
 

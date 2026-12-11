@@ -42,7 +42,12 @@ same append again takes them up from the last of its reverts that may have
 moved the body (it trashed some, or read the body after), at the version
 that one left; the append counts as reverted
 (`reverted_by`) once nothing is left. A block of `left` gone from the body
-(its trash landed, the answer lost) is not sent again.
+(its trash landed, the answer lost) is not sent again. A revert whose last
+trash has no outcome known and whose body after cannot be read keeps the
+versions of that body with the block in it and without (`"versions"`): the
+next revert goes on from a body at either (`unappended_at`); that of a
+delete_blocks, from the body the delete left with the blocks back the first
+of those to restore (`undeleted_at`).
 
 A write that only sends blocks to the trash (the revert of an append,
 `delete_blocks`) reads no body after: its `version_after` is the version of
@@ -616,7 +621,8 @@ def _carried_out(
     except (Failed, Unknown) as exc:
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
-                      version=_reckoned(kept, writer, exc))
+                      version=_reckoned(kept, writer, exc),
+                      versions=_either(kept, writer) if isinstance(exc, Unknown) else None)
     version = _finished(conn, client, journal, page_id, writer.progress(),
                         _reckoned(kept, writer))
     return {"ok": True, "write_id": journal.id, "written": writer.written,
@@ -627,14 +633,17 @@ def _carried_out(
 
 def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
            exc: Failed | Unknown, writer: _Writer, progress: dict[str, Any], *, told: bool,
-           version: str | None = None) -> dict:
+           version: str | None = None, versions: list[str] | None = None) -> dict:
     """The row of a write that failed, or whose outcome is not known, once it
     was under way: what landed in `after_json`, the version of the body after
     (read when `version` is None), and the refusal, with what landed and the
     next step after the reason when `told` (`_Writer.told`). A failure once
     part of the write landed is `partial_write`, its reason in the text and in
-    the row; with nothing landed, the reason's own code."""
+    the row; with nothing landed, the reason's own code. `versions`: those the
+    body after can be at (`_either`), kept in `after_json` when it is not read."""
     after = version or version_after(conn, client, page_id)
+    if after == "unknown" and versions:
+        progress = {**progress, "versions": versions}
     done = {"after_json": canonical_json(progress), "version_after": after}
     said = writer.told(journal, lost=isinstance(exc, Unknown),
                        known=after != "unknown") if told else ""
@@ -738,13 +747,63 @@ def _body(payload: list[dict[str, Any]], anchor: dict | None) -> dict:
 
 
 def _reckoned(kept: list[dict[str, Any]] | None, writer: _Writer,
-              exc: Failed | Unknown | None = None) -> str | None:
+              exc: Failed | Unknown | None = None, *, more: int = 0) -> str | None:
     """The version of the body after a write that only trashes: `kept`, the
-    body read before, without the blocks it trashed. None, to read the body,
-    with none kept or the outcome of a trash not known."""
+    body read before, without the blocks it trashed (and the `more` after
+    them). None, to read the body, with none kept or the outcome of a trash
+    not known."""
     if kept is None or isinstance(exc, Unknown):
         return None
-    return body.render(_pruned(kept, set(map(bare, writer.old[:writer.trashed])))).version
+    trashed = writer.old[:writer.trashed + more]
+    return body.render(_pruned(kept, set(map(bare, trashed)))).version
+
+
+def _either(kept: list[dict[str, Any]] | None, writer: _Writer) -> list[str] | None:
+    """The revert of an append whose last trash has no outcome known: the
+    version of the body after it as that trash did not land, and as it did
+    (`versions` in its row, read by `unappended_at`). None with no body kept."""
+    if kept is None or writer.rest is None:
+        return None
+    return [v for v in (_reckoned(kept, writer), _reckoned(kept, writer, more=1)) if v]
+
+
+def unappended_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+                  versions: list[str]) -> str | None:
+    """The version of the body as read now, where it is one of `versions`, those a
+    revert of an append whose outcome is not known can have left (`_either`);
+    else None. A read Notion fails is `Failed`, raised."""
+    now = body.render(body_read.tree(conn, client, page_id)).version
+    return now if now in versions else None
+
+
+def undeleted_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+                 trashed: list[str], siblings: dict[str, list[str]],
+                 version: str) -> tuple[list[str], str] | None:
+    """The blocks of a delete still in the trash, in the order its revert takes
+    them out (`as_they_stood`), and the version of the body as read now, where
+    reverts of it whose outcome is not known can have left that body: without
+    the blocks `trashed`, the one the delete left (`version`), and those of
+    them back the first of that order, at the end of their parent in it (Notion
+    brings a block out of the trash there). Else None. A read Notion fails is
+    `Failed`, raised."""
+    live = body_read.tree(conn, client, page_id)
+    if body.render(_pruned(live, set(map(bare, trashed)))).version != version:
+        return None
+    order = as_they_stood(trashed, siblings)
+    back = [block_id for block_id in order if _found(live, block_id, None) is not None]
+    if back != order[:len(back)]:
+        return None
+    for parent_id, children in siblings.items():
+        mine = {bare(c) for c in children}
+        ours = [bare(block_id) for block_id in back if bare(block_id) in mine]
+        if not ours:
+            continue
+        held = _found(live, parent_id, None)
+        under = live if bare(parent_id) == bare(page_id) else (
+            held[0].get("children") or [] if held is not None else [])
+        if [bare(c["id"]) for c in under[len(under) - len(ours):]] != ours:
+            return None
+    return order[len(back):], body.render(live).version
 
 
 def unmoved(conn: sqlite3.Connection, client: NotionClient, page_id: str, blocks: list[str],

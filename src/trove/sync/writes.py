@@ -1730,15 +1730,15 @@ class WriteService:
                     raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
                                   "that a delete_blocks trashed; to trash them again, "
                                   "delete_blocks them")
+                siblings = progress.get("siblings")
                 # The blocks it trashed and no revert of it restored yet, at the
                 # version the last write to restore some of them left.
                 left, version = self._left_by_reverts(
                     write_id, page_id, progress.get("trashed_ids") or [], row["version_after"],
                     "bring back from the page history in Notion what is left of the delete",
-                    in_body=False)
+                    in_body=False, siblings=siblings)
                 # Notion brings a block out of the trash to the end of its parent:
                 # only blocks that stood there come back where they were.
-                siblings = progress.get("siblings")
                 if siblings is None:
                     raise Refused(
                         "invalid_value",
@@ -1817,8 +1817,48 @@ class WriteService:
                 refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
             )
 
+    def _taken_up(self, write_id: int, by: int, page_id: str, made: list[str], version: str,
+                  left: list[str], siblings: dict[str, list[str]] | None, *,
+                  in_body: bool) -> tuple[list[str], str] | None:
+        """Where revert `by` of write `write_id` left its body unread
+        (`unknown`), the body as read now, if that revert can have left it: what
+        of the write is still to carry back and its version. The revert of an
+        append, by the versions its row keeps (`versions`); of a delete_blocks
+        (`siblings`, where its blocks stood), by the body the delete left,
+        `version`. A row with neither: None, the caller refuses as before. A body
+        neither can have left is `version_conflict`; one Notion does not read,
+        `Failed`; nothing is sent either way."""
+        if in_body:
+            row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
+                                     (by,)).fetchone()
+            progress = json.loads(row["after_json"] or "{}")
+            versions = progress.get("versions") if isinstance(progress, dict) else None
+            if not versions:
+                return None
+            now = body_write.unappended_at(self._conn, self._client, page_id, versions)
+            if now is not None:
+                return left, now
+            still = left
+            what = "the append's blocks"
+        elif siblings is None:
+            return None  # journaled before where its blocks stood was kept
+        else:
+            taken = body_write.undeleted_at(self._conn, self._client, page_id, made,
+                                            siblings, version)
+            if taken is not None:
+                return taken
+            still = [block_id for block_id in made if block_id in left]
+            what = "the delete's blocks"
+        raise _Failed(
+            "version_conflict",
+            f"the body has changed since write {by}, a revert of write {write_id} whose "
+            "outcome is not known: read it again with read_body; nothing was written; "
+            f"{what} to carry back (the first may have landed already): {', '.join(still)}")
+
     def _left_by_reverts(self, write_id: int, page_id: str, made: list[str], version: str,
-                         by_hand: str, *, in_body: bool) -> tuple[list[str], str]:
+                         by_hand: str, *, in_body: bool,
+                         siblings: dict[str, list[str]] | None = None,
+                         ) -> tuple[list[str], str]:
         """What of write `write_id` (an append, its blocks to trash, or a
         delete_blocks, its blocks to restore) is still to carry back, and the
         version of the body to find it at: those the last revert of it that may
@@ -1827,7 +1867,9 @@ class WriteService:
         when it trashed or restored blocks, read the body after them (a request
         whose answer was lost may have landed), or failed after one was sent; one
         that did none of these stopped before any, and is passed over. Its body
-        after not known, refused: the caller is told to `by_hand`.
+        after `unknown`, the body is read now and taken up from where that
+        revert can have left it (`_taken_up`); else, or its body after not
+        known otherwise, refused: the caller is told to `by_hand`.
 
         A revert left `pending`, or closed `unknown` as its daemon stopped
         (`close_stopped`), was under way when its daemon stopped (a write
@@ -1855,6 +1897,11 @@ class WriteService:
         left, after, by = self._last_revert(write_id, made, version)
         if by is None:
             return made, version
+        if after == "unknown":
+            taken = self._taken_up(write_id, by, page_id, made, version, left, siblings,
+                                   in_body=in_body)
+            if taken is not None:
+                return taken
         if after is None or after == "unknown":
             raise Refused(
                 "invalid_value",
