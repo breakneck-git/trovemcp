@@ -867,17 +867,111 @@ def test_a_path_ending_in_a_relation_takes_an_id_in_any_spelling_and_whole(
         assert _count(tools, "checkins", {path: {"contains": part}}) == 0
 
 
-def test_a_whole_list_on_a_path_ending_in_a_relation_is_the_list_of_ids(
+def test_a_whole_list_of_titles_on_a_path_finds_what_it_found_before(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """A regression guard: as before ids were compared. The list is the titles at the
+    end, and the id of a page there that the database lacks."""
+    _lost_links(sync_db)
+
+    assert _rows(tools, {"Loan.Member": ["Greta"]}) == (_pages(41), [])
+    assert _rows(tools, {"Loan.Member": {"eq": ["Greta"]}}) == (_pages(41), [])
+    assert _rows(tools, {"Loan.Member": {"in": [["Greta"]]}}) == (_pages(41), [])
+    assert _rows(tools, {"Loan.Member": [page_id(98)]}) == (_pages(43), [])
+    sync_db.put("loans", 14, Name="Half", Status="Open", Member=[page_id(1), page_id(98)])
+    assert _rows(tools, {"Loan.Member": ["Greta", page_id(98)]}) == (_pages(43), [])
+
+
+def test_a_whole_list_of_ids_on_a_path_finds_it_too(tools: Tools, sync_db: SyncDb) -> None:
+    _lost_links(sync_db)
+
+    assert _rows(tools, {"Loan.Member": [page_id(1)]}) == (_pages(41), [])
+    assert _rows(tools, {"Loan.Member": {"in": [[page_id(1)]]}}) == (_pages(41), [])
+    # `not` with a list drops what either list equals.
+    for named in (["Greta"], [page_id(1)]):
+        assert _rows(tools, {"Loan.Member": {"not": named}})[0] == _pages(42, 43)
+    # What lies behind the missing loan is not known to be nothing.
+    assert _rows(tools, {"Loan.Member": []}) == ([], [])
+
+
+def test_a_whole_list_is_in_the_order_of_the_relation(tools: Tools, sync_db: SyncDb) -> None:
+    """As the database holds a relation: by id, not in the order it was set."""
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(2), page_id(1)])
+
+    for collection, path in (("loans", "Member"), ("checkins", "Loan.Member")):
+        assert _count(tools, collection, {path: [page_id(1), page_id(2)]}) == 1
+        assert _count(tools, collection, {path: [page_id(2), page_id(1)]}) == 0
+    assert _count(tools, "checkins", {"Loan.Member": ["Greta", "Amos"]}) == 1
+    assert _count(tools, "checkins", {"Loan.Member": ["Amos", "Greta"]}) == 0
+
+
+def test_a_list_negated_on_a_path_is_in_doubt_only_over_a_title(
     tools: Tools, sync_db: SyncDb
 ) -> None:
     _lost_links(sync_db)
 
-    assert _rows(tools, {"Loan.Member": ["Greta"]}) == ([], [])
-    assert _rows(tools, {"Loan.Member": [page_id(1)]}) == (_pages(41), [])
-    assert _rows(tools, {"Loan.Member": {"in": [[page_id(98)]]}}) == (_pages(43), [])
-    assert _rows(tools, {"Loan.Member": {"not": [page_id(1)]}}) == (_pages(42, 43), _pages(42))
-    # What lies behind the missing loan is not known to be nothing.
-    assert _rows(tools, {"Loan.Member": []}) == ([], [])
+    assert _rows(tools, {"Loan.Member": {"not": ["Nobody"]}})[1] == _pages(42, 43)
+    assert _rows(tools, {"Loan.Member": {"not": [page_id(2)]}})[1] == _pages(42)
+
+
+def test_a_missing_end_page_keeps_the_one_mixed_list_that_found_it(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """The titles, then the ids of the missing pages, whatever the ids' own order."""
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(0), page_id(2)])
+    bare = page_id(0).replace("-", "")
+
+    assert _rows(tools, {"Loan.Member": ["Amos", page_id(0)]}) == (_pages(41), [])
+    assert _rows(tools, {"Loan.Member": ["Amos", bare]}) == (_pages(41), [])
+    assert _rows(tools, {"Loan.Member": [page_id(0), page_id(2)]}) == (_pages(41), [])
+    for other in (["Amos"], [page_id(0), "Amos"], [page_id(2), page_id(0)]):
+        assert _rows(tools, {"Loan.Member": other}) == ([], [])
+    assert _rows(tools, {"Loan.Member": {"not": [page_id(1)]}}) == (_pages(41), [])
+    assert _rows(tools, {"Loan.Member": {"not": ["Greta"]}}) == (_pages(41), _pages(41))
+    assert _rows(tools, {"Loan.Member": {"not": [bare]}}) == (_pages(41), _pages(41))
+
+
+def test_a_list_names_nothing_behind_a_missing_page_on_the_way(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    _lost_links(sync_db)
+
+    for named in ([page_id(99)], ["Greta", page_id(99)]):
+        assert _rows(tools, {"Loan.Member": named}) == ([], [])
+        kept, doubted = _rows(tools, {"Loan.Member": {"not": named}})
+        assert page_id(42) in kept and page_id(42) in doubted
+
+
+def test_a_title_that_looks_like_an_id_is_found_by_a_list_as_written(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    title = "ab" * 16
+    sync_db.put("members", 3, Name=title, Status="Active")
+    sync_db.put("loans", 15, Name="Ladder", Member=[page_id(3)])
+    sync_db.put("checkins", 45, Visit="Hex", Start="2026-10-17T13:00:00+02:00",
+                Loan=[page_id(15)])
+
+    for named in (title, [title], [page_id(3).replace("-", "")]):
+        assert _rows(tools, {"Loan.Member": named}) == (_pages(45), [])
+    assert _rows(tools, {"Loan.Member": {"not": [title]}}) == (_pages(41), [])
+
+
+def test_two_pages_of_one_title_are_one_title_and_two_ids_in_a_list(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("members", 3, Name="Greta", Status="Active")
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(1), page_id(3)])
+
+    assert _count(tools, "checkins", {"Loan.Member": ["Greta"]}) == 1
+    assert _count(tools, "checkins", {"Loan.Member": [page_id(1), page_id(3)]}) == 1
+    for other in (["Greta", "Greta"], [page_id(1)], ["Greta", page_id(3)]):
+        assert _count(tools, "checkins", {"Loan.Member": other}) == 0
+
+
+def test_a_whole_list_of_titles_on_a_relation_field_still_finds_nothing(tools: Tools) -> None:
+    """A regression guard: the field's list is its ids."""
+    assert _count(tools, "loans", {"Member": ["Greta"]}) == 0
+    assert _count(tools, "loans", {"Member": [page_id(1)]}) == 2
 
 
 def test_a_title_or_an_unread_spelling_leaves_a_missing_end_page_undetermined(

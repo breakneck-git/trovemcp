@@ -167,19 +167,21 @@ def with_page_ids(where: Any) -> Any:
     return _on_field(where, "id", _id_test)
 
 
-def with_linked_ids(where: Any, field: str) -> tuple[Any, dict[str, list[str]]]:
+def with_linked_ids(
+    where: Any, field: str, lists_as_written: bool = False
+) -> tuple[Any, dict[str, list[str]]]:
     """For a field that holds ids of pages, a relation or a path ending in one:
     the condition, and `{id as the database holds it: the other spellings of it
     the condition compares the field with}`. Such a spelling stays in the
     condition, as the text may be the title of a page as well: the caller puts it
     beside the id it names. A list compared whole holds ids only, so there it is
-    spelled as the database holds it."""
+    spelled as the database holds it; `lists_as_written` leaves it for a field whose
+    list may be of titles (`_whole` spells it where it reads ids)."""
     others: dict[str, dict[str, None]] = {}
 
     def noted(value: Any) -> Any:
         if isinstance(value, list):
-            return [canonical_id(each) or each if isinstance(each, str) else each
-                    for each in value]
+            return value if lists_as_written else _as_ids(value)
         found = canonical_id(value) if isinstance(value, str) else None
         if found is not None and found != value:
             others.setdefault(found, {})[value] = None
@@ -198,6 +200,11 @@ def with_linked_ids(where: Any, field: str) -> tuple[Any, dict[str, list[str]]]:
 
     where = _on_field(where, field, test_of)
     return where, {found: list(spelled) for found, spelled in others.items()}
+
+
+def _as_ids(values: list[Any]) -> list[Any]:
+    """Every id among `values` spelled as the database holds it."""
+    return [canonical_id(each) or each if isinstance(each, str) else each for each in values]
 
 
 def _on_field(where: Any, field: str, change: Callable[[Any], Any]) -> Any:
@@ -460,10 +467,18 @@ def _could_be(value: Any, operand: Any) -> bool:
     if not isinstance(value, (Reading, Reached)) or not value.lost:
         return False
     if value.ids_known:
-        # The ids are all known; the title of a missing page is not.
-        return isinstance(operand, str) and canonical_id(operand) != operand
+        # The ids are all known; the title of a missing page is not. A list at the end of
+        # a path may be of titles, so there anything but ids in it is in doubt.
+        if isinstance(operand, list) and getattr(value, "untitled", None) is not None:
+            return any(_may_be_title(each) for each in operand)
+        return _may_be_title(operand)
     # A path leaves empty values out, so `not` of one answers the same whatever is there.
     return operand not in (None, "")
+
+
+def _may_be_title(operand: Any) -> bool:
+    """Whether `operand` is anything but an id spelled as the database holds it."""
+    return isinstance(operand, str) and canonical_id(operand) != operand
 
 
 def _named(field: str, collection: Collection | None) -> bool:
@@ -476,12 +491,18 @@ def _named(field: str, collection: Collection | None) -> bool:
 def _same(value: Any, operand: Any, named: bool) -> bool:
     if named and isinstance(value, list) and not isinstance(operand, (list, dict)):
         return _is_empty(value) if operand is None else operand in _leaves(value)
-    return _stored(value) == operand
+    return _whole(value, operand)
 
 
-def _stored(value: Any) -> Any:
-    """The value as the database holds it, for a comparison with a whole list."""
-    return value.stored if isinstance(value, (Reading, Reached)) else value
+def _whole(value: Any, operand: Any) -> bool:
+    """The value compared whole, in order: as the database holds it, or, a list at the
+    end of a path through relations, also by the titles there (`Reading.untitled`)."""
+    stored = value.stored if isinstance(value, (Reading, Reached)) else value
+    untitled = getattr(value, "untitled", None)
+    if untitled is None or not isinstance(operand, list):
+        return stored == operand
+    ids, titles = _as_ids(operand), len(value.texts)
+    return stored == ids or (operand[:titles] == value.texts and ids[titles:] == untitled)
 
 
 _DATE_OPERATORS = ("before", "after", "on_or_before", "on_or_after")
@@ -620,7 +641,7 @@ def _not(field: str, value: Any, operand: Any) -> bool:
     """
     if isinstance(value, list) and not isinstance(operand, list):
         return operand not in _leaves(value)
-    return _stored(value) != operand
+    return not _whole(value, operand)
 
 
 def _require_list(field: str, operator: str, operand: Any) -> None:
@@ -651,7 +672,9 @@ def _in(field: str, value: Any, operand: Any) -> bool:
     """
     _require_list(field, "in", operand)
     if isinstance(value, list):
-        return _stored(value) in operand or any(leaf in operand for leaf in _leaves(value))
+        return any(_whole(value, each) for each in operand) or any(
+            leaf in operand for leaf in _leaves(value)
+        )
     return value in operand
 
 

@@ -198,7 +198,8 @@ def narrow(
         path = paths.get(each)
         holder, last = (path.collection, path.last) if path else (name, each)
         if each != "id" and answer.holds_page_ids(holder, last):
-            where, spelled[each] = with_linked_ids(where, each)
+            titled = path is not None and last in answer.collection(holder).relations
+            where, spelled[each] = with_linked_ids(where, each, lists_as_written=titled)
     if not paths and not names and not any(spelled.values()):
         return Narrowed(run_query(items, where=where, collection=spec, calendar=calendar).items)
 
@@ -285,13 +286,13 @@ class _Found:
     ids: list[str]
     # A page on the way is missing, so what the path ends in is partly unknown.
     unseen: bool
-    # A page is missing at the end: its id is known, nothing else of it.
-    untitled: bool
+    # The pages missing at the end: their ids are known, nothing else of them.
+    untitled: list[str]
     relation: bool = False
 
     @property
     def lost(self) -> bool:
-        return self.unseen or self.untitled
+        return self.unseen or bool(self.untitled)
 
 
 class _Index:
@@ -357,13 +358,13 @@ class _Index:
             ids = list(dict.fromkeys(
                 each for page in pages for each in _ids(page.get(path.last))
             ))
-            untitled = any(each not in self.pages(target) for each in ids)
+            untitled = [each for each in ids if each not in self.pages(target)]
             return _Found(values, list(texts), ids, any(missing), untitled, relation=True)
         if path.last == "id":
             # The last relation holds the id of a page whether the database has it or not.
             ids = list(missing[-1])
-            return _Found(values, list(texts), ids, any(missing[:-1]), bool(ids))
-        return _Found(values, list(texts), [], any(missing), False)
+            return _Found(values, list(texts), ids, any(missing[:-1]), ids)
+        return _Found(values, list(texts), [], any(missing), [])
 
     def _values(self, path: Path, page: dict[str, Any]) -> tuple[list[Any], list[str]]:
         """The values of the end field on `page` (the titles, of a relation), and those of
@@ -425,10 +426,10 @@ class _Index:
 
 def _as_relation(
     ids: list[str], titles: list[str], stored: Any, spelled: dict[str, list[str]] | None,
-    lost: bool = False, unseen: bool = False,
+    lost: bool = False, unseen: bool = False, untitled: list[str] | None = None,
 ) -> Reading:
     """What `where` compares a relation with, of a field or at the end of a path."""
-    return Reading([*ids, *_beside(ids, spelled)], titles, stored, lost, unseen)
+    return Reading([*ids, *_beside(ids, spelled)], titles, stored, lost, unseen, untitled)
 
 
 def _as_condition_reads(found: _Found, spelled: dict[str, list[str]] | None) -> list[Any]:
@@ -436,7 +437,8 @@ def _as_condition_reads(found: _Found, spelled: dict[str, list[str]] | None) -> 
     item is not empty and is nothing the condition names."""
     if found.relation:
         return _as_relation(
-            found.ids, found.values, found.ids, spelled, found.untitled, found.unseen
+            found.ids, found.values, found.ids, spelled, bool(found.untitled), found.unseen,
+            found.untitled,
         )
     reached = [*found.values, *found.ids]
     hidden = [UNSEEN] if found.unseen else []

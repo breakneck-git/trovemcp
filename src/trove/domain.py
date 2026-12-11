@@ -36,16 +36,20 @@ class Reading(list):
     the titles among them, which `contains` reads by a part; an id only whole. `lost`
     says that a page it needs is not held. `ids_known` says that its ids are all known
     all the same, so only the title of that page is not; `unseen` (a missing page on the
-    way of a path) takes that away."""
+    way of a path) takes that away.
+
+    `untitled` is given at the end of a path only, where a list operand may name the
+    titles instead: `texts` as written, then the ids of the missing pages."""
 
     def __init__(
         self, ids: list[str], titles: list[str], stored: Any, lost: bool = False,
-        unseen: bool = False,
+        unseen: bool = False, untitled: list[str] | None = None,
     ) -> None:
         hidden = [UNSEEN] if unseen else []
         super().__init__([*ids, *titles, *hidden])
         self.stored = [*stored, *hidden] if unseen else stored
         self.texts = titles
+        self.untitled = None if untitled is None else [*untitled, *hidden]
         self.lost = lost or unseen
         self.ids_known = not unseen
 

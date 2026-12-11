@@ -9,10 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** a whole list compared with a path that ends in a relation
-  (`{"Manuscript.Author": [...]}`) is now compared with the list of ids of the
-  pages at its end, as on a relation field; before, with the list of their
-  titles. To ask about a title, name it alone (`{"Manuscript.Author": "..."}`).
 - 0.1.x is no longer a supported version (`SECURITY.md`): fixes, security ones
   included, are released for 0.2.x only.
 
@@ -20,12 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A path that ends in a relation is compared with the ids of the pages at its
   end as well as with their titles, as a relation field is: before, a condition
-  by id selected nothing and its negation kept every item.
+  by id selected nothing and its negation kept every item. A whole list there
+  is compared with the list of their ids as well as of their titles, and a title
+  that looks like an id is now found by a list too.
 - A negation by id of a path is no longer reported as `undetermined` only
   because the database lacks the page at its end: that page's id is known.
 - The id of a missing page on the way of a path is no longer taken for a value
   of the path: before, `{"Loan.Member": "<id of a missing loan>"}` selected the
-  item and `not` of it dropped the item without saying so.
+  item and `not` of it dropped the item without saying so. The same holds in a
+  list: `["<id of a missing loan>"]`, or one with titles before it, no longer
+  selects the item.
 
 ## [0.2.1] - 2026-12-11
 
