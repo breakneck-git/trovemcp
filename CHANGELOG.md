@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request.
 - A write of a list of 25 or more answers `sync_down` when the daemon stops while
   it reads the list: before, the connection was closed with no answer.
+- A write of a list of 25 or more that cannot be read whole before the first
+  request is `notion_error`: before, it was `version_conflict` and said that the
+  list had changed, though nobody had touched it.
 - Once the answer to an `update_page`, a `trash_page`, a `restore_page` or a
   `revert` of one was lost, a look at the page that fails, or a stop of the daemon
   before the request goes once more, is always `outcome_unknown`: before, some

@@ -2006,9 +2006,10 @@ class WriteService:
     ) -> dict[str, Any]:
         """A relation or people list of 25 or more comes cut in the page and its
         version is CAPPED: read it whole and compare it with what Trove holds,
-        which is what the caller saw. `again`: the PATCH was sent before. A list that
-        holds what it writes is then no edit: it may have landed; nor is one that
-        could not be read: `notion_error`. The whole values, by property id."""
+        which is what the caller saw. One that could not be read is no edit:
+        `notion_error`. `again`: the PATCH was sent before; a list that holds what it
+        writes is then no edit either: it may have landed. The whole values, by
+        property id."""
         cut_now = {
             p.pid for p in planned
             if p.kind in ("relation", "people") and capped(by_id(page["properties"]).get(p.pid) or {})
@@ -2028,7 +2029,7 @@ class WriteService:
         for p in planned:
             if p.pid not in cut_now:
                 continue
-            if again and p.pid in failed:
+            if p.pid in failed:
                 unread.append(p.name)
                 continue
             if p.pid in (incomplete or {}) or p.pid in held_cut:

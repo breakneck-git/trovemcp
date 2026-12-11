@@ -150,6 +150,22 @@ def test_a_list_that_cannot_be_read_again_is_not_an_edit(
     assert (last["state"], last["reason"]) == (state, code)
 
 
+@pytest.mark.parametrize("read", [500, 429])
+def test_a_list_that_cannot_be_read_at_the_first_look_is_not_an_edit(
+        daemon: Daemon, fake: FakeNotion, read: int) -> None:  # noqa: F811
+    crowd(daemon, fake)
+    fake.fail(f"^/v1/pages/{P4}/properties/", status=read, times=99, method="GET")
+
+    answer = update(daemon, P4, Owner=[*MANY, page_id(201)])
+    fake.clear_failures()
+
+    assert answer.get("code") == "notion_error", answer
+    assert "Owner" in answer["error"] and "changed" not in answer["error"]
+    assert fake.patches() == []
+    last = daemon.writes()[-1]
+    assert (last["state"], last["reason"]) == ("failed", "notion_error")
+
+
 def test_a_list_that_cannot_be_read_after_a_lost_answer_and_a_429_is_unknown(
         daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
     """The 429 is to the second send: the first may have landed all the same."""
