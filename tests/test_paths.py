@@ -970,6 +970,26 @@ def test_a_title_spelled_as_an_id_still_answers_a_list_in_another_spelling(
         assert _rows(tools, {"Loan.Member": named}) == (_pages(45), [])
 
 
+def test_a_title_spelled_as_an_id_still_answers_a_lone_value_in_another_spelling(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """A regression guard: a path read the other spellings beside its titles too."""
+    title = page_id(77)
+    sync_db.put("members", 3, Name=title, Status="Active")
+    sync_db.put("loans", 15, Name="Ladder", Member=[page_id(3)])
+    sync_db.put("checkins", 45, Visit="Hex", Start="2026-10-17T13:00:00+02:00",
+                Loan=[page_id(15)])
+    bare = title.replace("-", "")
+
+    for spelled in (bare, bare.upper(), "urn:uuid:" + title):
+        for test in (spelled, {"eq": spelled}, {"in": [spelled]}, {"contains": spelled}):
+            assert _rows(tools, {"Loan.Member": test}) == (_pages(45), [])
+        for test in ({"not": spelled}, {"not_in": [spelled]}):
+            assert _rows(tools, {"Loan.Member": test}) == (_pages(41), [])
+        # The field itself never read a title so.
+        assert _count(tools, "loans", {"Member": spelled}) == 0
+
+
 def test_two_pages_of_one_title_are_one_title_and_two_ids_in_a_list(
     tools: Tools, sync_db: SyncDb
 ) -> None:

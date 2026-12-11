@@ -428,8 +428,11 @@ def _as_relation(
     ids: list[str], titles: list[str], stored: Any, spelled: dict[str, list[str]] | None,
     lost: bool = False, unseen: bool = False, untitled: list[str] | None = None,
 ) -> Reading:
-    """What `where` compares a relation with, of a field or at the end of a path."""
-    return Reading([*ids, *_beside(ids, spelled)], titles, stored, lost, unseen, untitled)
+    """What `where` compares a relation with, of a field or at the end of a path. At the
+    end of a path (`untitled` given) other spellings stand beside a title that is an id
+    as well, as a path always read them."""
+    named = ids if untitled is None else [*ids, *titles]
+    return Reading([*ids, *_beside(named, spelled)], titles, stored, lost, unseen, untitled)
 
 
 def _as_condition_reads(found: _Found, spelled: dict[str, list[str]] | None) -> list[Any]:
