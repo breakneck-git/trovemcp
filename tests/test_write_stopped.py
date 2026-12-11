@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 from fake_notion import FakeNotion
 from test_append_body import stopped_revert
-from test_write_daemon import P1, Daemon
+from test_write_daemon import P1, P4, Daemon, page_id
+from test_write_update_window import MANY, OURS, crowd, owner, set_owner, update
 
 from trove import sources
 from trove.profiles import ProfileStore
@@ -227,3 +228,72 @@ def test_a_stopped_write_is_read_only_within_the_level_of_its_revert(
     assert answer["code"] == "forbidden", answer
     assert d.since_mark() == []
     assert _row(d, write_id)["state"] == "unknown"
+
+
+def _stopped_long_list(d: Daemon, fake: FakeNotion, ids: list[str] = OURS) -> int:
+    """A write of 30 relations to `ids`, which the page shows cut to the same 25."""
+    crowd(d, fake)
+    write_id = _stopped(d, update(d, P4, Owner=ids))
+    assert owner(fake) == ids
+    return write_id
+
+
+@pytest.mark.parametrize("ids", [OURS, [*MANY[:28], page_id(200)]], ids=["longer", "shorter"])
+def test_a_stopped_long_list_that_landed_is_told_by_the_whole_list(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, ids: list[str]
+) -> None:
+    """The page and its version are the same with either list."""
+    write_id = _stopped_long_list(started[-1], fake, ids)
+    d = _restart(started, short_dir, fake)
+
+    for _ in range(2):
+        _may_have_landed(d, write_id, _revert(d, write_id))
+
+    assert owner(fake) == ids
+
+
+def test_a_stopped_long_list_that_did_not_land_says_so(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
+) -> None:
+    write_id = _stopped_long_list(started[-1], fake)
+    set_owner(fake, MANY)  # as before the write
+    d = _restart(started, short_dir, fake)
+
+    _did_not_land(d, write_id, _revert(d, write_id))
+
+
+def test_a_stopped_revert_of_a_long_list_that_landed_is_told_by_the_whole_list(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
+) -> None:
+    d = started[-1]
+    crowd(d, fake)
+    ours = update(d, P4, Owner=OURS)
+    write_id = _stopped(d, d.call(op="revert", profile="editor", write_id=ours["write_id"]))
+    assert owner(fake) == MANY
+    d = _restart(started, short_dir, fake)
+
+    _may_have_landed(d, write_id, _revert(d, write_id))
+
+
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "not landed"])
+@pytest.mark.parametrize("status", [500, 429])
+def test_a_stopped_long_list_that_cannot_be_read_is_unknown_until_it_can(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, status: int, landed: bool
+) -> None:
+    write_id = _stopped_long_list(started[-1], fake)
+    if not landed:
+        set_owner(fake, MANY)
+    d = _restart(started, short_dir, fake)
+    before = _row(d, write_id)
+    fake.fail(f"^/v1/pages/{P4}/properties/", status=status, times=99, method="GET")
+
+    answer = _revert(d, write_id)
+    fake.clear_failures()
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert "Owner" in answer["error"] and "did not land" not in answer["error"], answer
+    assert _row(d, write_id) == before
+    # The revert itself sent nothing: its own row is no write that may have landed.
+    assert (d.writes()[-1]["op"], d.writes()[-1]["state"]) == ("revert", "failed")
+
+    (_may_have_landed if landed else _did_not_land)(d, write_id, _revert(d, write_id))

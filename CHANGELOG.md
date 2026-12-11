@@ -48,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by the first 25 the page shows. A list that had landed was `version_conflict`,
   or sent again, or said not to have landed; one shortened to just those 25 was
   said to be written though it was not.
+- A `revert` of an `update_page`, or of the `revert` of one, that the daemon was
+  stopped in the middle of reads a list of 25 or more whole to see whether that
+  write landed: before, it went by the first 25 the page shows, said that a list
+  that had landed had not, and closed its row in `writes` as `not_landed`. Where
+  the list cannot be read, the answer is `outcome_unknown` and the row stays as it
+  was, for a `revert` to look again.
 - The place of a page outside databases is compared with the profile again before
   the request of an `update_page`, a `trash_page`, a `restore_page` or a `revert`
   of one is sent again, as it is before the first: a page moved elsewhere meanwhile

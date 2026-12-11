@@ -1484,12 +1484,24 @@ class WriteService:
         it landed. Still as before the write, it did not: the row is closed
         `failed`. Otherwise it landed, or the page was edited since: the row stays
         `unknown`. Refused either way: there is nothing to revert, or nothing
-        journaled after the write to check a revert against."""
+        journaled after the write to check a revert against. A list of 25 or more
+        that cannot be read whole does not tell: `outcome_unknown`, and the row stays
+        as it is for the next revert to look again."""
         write_id, page_id = row["id"], row["target_id"]
         done = self._done_op(row)
-        source, _stored = self._stored(page_id, gone_too=True)
+        source, stored = self._stored(page_id, gone_too=True)
         page = self._allow_held(profile, LEVEL[REVERSE[done]], source, page_id)
-        if row["version_before"] is None or _holds_before(row, done, page):
+        try:
+            as_before = row["version_before"] is None or (
+                _holds_before(row, done, page) and self._holds_lists_before(row, stored, page))
+        except _Failed as exc:
+            if exc.code != "notion_error":
+                raise
+            # `failed`, not `_Unknown`: this revert has sent nothing.
+            raise _Failed("outcome_unknown", f"write {write_id} may have landed: its daemon "
+                          f"stopped in the middle of it, and {exc.message}; call again to "
+                          "look at it again") from None
+        if as_before:
             stopped = _Journal(self._conn)
             stopped.id = write_id
             stopped.close("failed", reason="not_landed")
@@ -1500,6 +1512,24 @@ class WriteService:
                       f"stopped in the middle of it, and page {page_id} is not as it was "
                       "before the write, by it or by another edit; look at the page and "
                       "write what it should hold")
+
+    def _holds_lists_before(self, row: sqlite3.Row, stored: sqlite3.Row, page: dict) -> bool:
+        """Whether the lists of 25 or more in `page` that the row's write changes are
+        as the row kept them, whole: the version `_holds_before` goes by does not
+        cover them. Fails as `_check_cut` where one cannot be read."""
+        record = _read_record(row["before_json"])
+        before = {} if record is None else {
+            pid: raw for pid, raw in record[0].items() if isinstance(raw, dict)}
+        schema = json.loads(stored["schema_json"] or "{}")
+        names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
+        # Compared with what they were, not with what was sent, which no row keeps.
+        lists = [Planned(pid, names.get(pid, pid), raw["type"], api=None, flat=None)
+                 for pid, raw in before.items() if raw.get("type") in ("relation", "people")]
+        try:
+            self._check_cut(page, lists, before, None)
+        except Refused:
+            return False
+        return True
 
     def _parent_asked(self, parent: dict, write_id: int) -> dict:
         """The parent a revert moves a page back to, as `move_page` takes it."""
