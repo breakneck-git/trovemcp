@@ -592,6 +592,42 @@ def test_revert_of_a_write_that_replaced_an_icon_notion_hosts_is_refused(
     assert len(fake.patches()) == 1
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("before", [None, {"type": "emoji", "emoji": "🌵"}],
+                         ids=["none", "emoji"])
+def test_revert_keeps_an_icon_uploaded_after_the_write(
+    daemon: Daemon, fake: FakeNotion, before: dict | None, dry_run: bool
+) -> None:
+    """No link puts such an icon back: neither another icon nor none is written over it."""
+    fake.page(P1)["icon"] = before
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌱")
+    assert done["ok"] is True, done
+    fake.page(P1)["icon"] = HOSTED_IMAGE
+
+    back = daemon.call(op="revert", profile="editor", write_id=done["write_id"],
+                       dry_run=dry_run)
+
+    assert back["ok"] is False and back["code"] == "version_conflict", back
+    assert "icon" in back["error"], back
+    assert len(fake.patches()) == 1
+    assert fake.page(P1)["icon"] == HOSTED_IMAGE
+    assert daemon.writes()[-1]["state"] == "refused"
+
+
+def test_revert_of_a_write_of_no_icon_leaves_an_uploaded_one(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       properties={"Amount": 5})
+    fake.page(P1)["icon"] = HOSTED_IMAGE
+
+    back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert back["ok"] is True, back
+    assert fake.page(P1)["icon"] == HOSTED_IMAGE
+
+
 @pytest.fixture
 def owner(daemon: Daemon) -> Daemon:
     daemon.profiles_path.write_text(PROFILES_4)

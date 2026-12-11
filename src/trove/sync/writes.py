@@ -599,7 +599,8 @@ class WriteService:
                 option_fields=profile.option_fields(source.name)),
             icon=_KEEP if icon_object is None else icon_object,
             dry_run=bool(request.get("dry_run")),
-            spare_hosted=request.get("op") != "update_page_destructive",
+            refuse_lost=(None if request.get("op") == "update_page_destructive"
+                         else _refuse_lost),
         )
 
     # -- apply_template ---------------------------------------------------
@@ -1726,7 +1727,7 @@ class WriteService:
         return self._carry_out(
             journal, page_id, source, stored, live, row["version_after"],
             lambda schema, live, icon_now: _planned_before(before, schema), icon=icon,
-            dry_run=dry_run,
+            dry_run=dry_run, refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
         )
 
     def _left_by_reverts(self, write_id: int, page_id: str, made: list[str], version: str,
@@ -1826,14 +1827,15 @@ class WriteService:
         *,
         icon: Any,
         dry_run: bool,
-        spare_hosted: bool = False,
+        refuse_lost: Callable[[list[str]], None] | None,
     ) -> dict:
         """GET, the version, the planned values, PATCH and the write-through of a
         change of properties; `planner(schema, live, icon_now)` makes the values
         from the page's properties and icon as read now. `icon` is
         the page's icon object to write (None clears it), or `_KEEP`. `page`: the
-        page as `_allow_held` read it. `spare_hosted`: an icon Notion hosts, put
-        there before the PATCH goes again, is not written over."""
+        page as `_allow_held` read it. `refuse_lost`: called at each look with what
+        the icon written would lose (`_icon_lost`), it refuses if that is anything;
+        None lets it be lost."""
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
         live = by_id(page["properties"])
@@ -1843,6 +1845,8 @@ class WriteService:
             raise Refused("version_conflict", _conflict(_changed(live, stored_props, names)))
 
         planned = planner(schema, live, page.get("icon"))
+        if refuse_lost is not None:
+            refuse_lost(_icon_lost(icon, page.get("icon")))
         whole = self._check_cut(page, planned, stored_props, stored["incomplete_json"])
         body: dict[str, Any] = {}
         if planned:
@@ -1891,8 +1895,8 @@ class WriteService:
             seen = self._still_at(
                 page_id, source, expected, seen,
                 lambda fields: _conflict(_changed(fields, stored_props, names)))
-            if spare_hosted:
-                _refuse_lost(_icon_lost(body.get("icon"), seen.get("icon")))
+            if refuse_lost is not None:
+                refuse_lost(_icon_lost(icon, seen.get("icon")))
             self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
                             again=True)
 
@@ -1988,7 +1992,8 @@ class WriteService:
                     "wipe; pass allow_flatten: true to write it as plain text",
                 )
             planned.append(one)
-        replaced += _icon_lost(request.get("icon"), icon_now)
+        icon = request.get("icon")
+        replaced += _icon_lost(_KEEP if icon is None else icon, icon_now)
         destructive = request.get("op") == "update_page_destructive"
         if not destructive:
             _refuse_lost(replaced)
@@ -2267,9 +2272,9 @@ def _flat(prop: Any) -> Any:
 
 
 def _icon_lost(icon: Any, icon_now: Any) -> list[str]:
-    """What writing `icon` (None: no icon is written) over `icon_now` loses: an
-    icon Notion hosts, which no link puts back."""
-    return ["the icon"] if icon is not None and hosted(icon_now) else []
+    """What writing `icon` (None clears it, `_KEEP` leaves it) over `icon_now`
+    loses: an icon Notion hosts, which no link puts back."""
+    return ["the icon"] if icon is not _KEEP and hosted(icon_now) else []
 
 
 def _refuse_lost(replaced: list[str]) -> None:
@@ -2280,6 +2285,18 @@ def _refuse_lost(replaced: list[str]) -> None:
             f"the write replaces files Notion hosts ({'; '.join(replaced)}), which no "
             "link puts back: they are lost, with no revert. It is a write of "
             "update_page_destructive, which a person confirms",
+        )
+
+
+def _refuse_uploaded_since(write_id: int, lost: list[str]) -> None:
+    """`version_conflict` if the revert of write `write_id` loses the icon
+    (`_icon_lost`): no write leaves one Notion hosts, so it was put there after."""
+    if lost:
+        raise Refused(
+            "version_conflict",
+            f"the icon was changed after write {write_id}: Notion hosts the one there "
+            "now, which no link puts back, so the revert does not replace it; undo the "
+            "write by hand",
         )
 
 

@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `update_page` that writes the icon no longer replaces one uploaded in Notion
   while the request waited to be sent again: it is refused, as before the first
   request.
+- A `revert` of an update that wrote the icon no longer replaces, or clears, one
+  uploaded in Notion since, which no link puts back: it is `version_conflict`.
 - A write of a list of 25 or more answers `sync_down` when the daemon stops while
   it reads the list: before, the connection was closed with no answer.
 - A write of a list of 25 or more that cannot be read whole before the first

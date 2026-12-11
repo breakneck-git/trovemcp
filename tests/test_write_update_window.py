@@ -402,6 +402,23 @@ def test_an_icon_put_there_meanwhile_does_not_stop_an_update_that_writes_none(
     assert fake.page(P1)["icon"] == HOSTED_IMAGE
 
 
+@pytest.mark.parametrize("how", FAILURES)
+def test_an_icon_notion_hosts_put_there_before_a_revert_is_sent_again_is_kept(
+        daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
+    """Said as at the first look, though the revert clears the icon."""
+    ours = write_icon(daemon)
+    fail_the_patch(fake, P1, how, lambda: put_icon(fake, HOSTED_IMAGE))
+
+    at_the_repeat, at_the_first_look = (
+        daemon.call(op="revert", profile="editor", write_id=ours["write_id"])
+        for _ in range(2))
+
+    assert at_the_repeat.get("code") == "version_conflict", at_the_repeat
+    assert at_the_repeat["error"] == at_the_first_look["error"]
+    assert [w["state"] for w in daemon.writes()[1:]] == ["failed", "refused"]
+    assert fake.page(P1)["icon"] == HOSTED_IMAGE
+
+
 @pytest.mark.parametrize("meanwhile", [HOSTED_IMAGE, {"type": "emoji", "emoji": "🌵"}],
                          ids=["hosted", "emoji"])
 def test_update_page_destructive_still_replaces_the_icon_at_the_second_send(

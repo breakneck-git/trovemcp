@@ -635,8 +635,8 @@ the page before each time the request is sent, and write nothing if its
 properties have changed; but Notion takes no condition on a write: an edit made
 in Notion at the same moment, after the daemon's last look, to a field the call
 writes is written over. The body, the cover and comments are not compared, nor is
-the icon, except that an `update_page` that writes it does not replace one Notion
-hosts.
+the icon, except that neither an `update_page` that writes it nor the `revert` of
+one replaces an icon Notion hosts.
 
 The way to the trash is not a lock either. The icon, the cover and comments are
 not compared (nor is the body, by `trash_page` with `expected_version`), and an
