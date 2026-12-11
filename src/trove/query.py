@@ -466,18 +466,18 @@ def _could_be(value: Any, operand: Any) -> bool:
     """Whether a page `value` lacks could turn out to be what `operand` names."""
     if not isinstance(value, (Reading, Reached)) or not value.lost:
         return False
+    # A path that does not end in a relation (`Reached`) has no empty value to find: it
+    # leaves them out, and no id is empty. A relation's title may be.
+    if operand == "" and isinstance(value, Reached):
+        return False
     if value.ids_known:
-        # A path ending in `id` (the one `Reached` with its ids known) has no titles, and
-        # no id is empty. A relation's title may be.
-        if operand == "" and isinstance(value, Reached):
-            return False
         # The ids are all known; the title of a missing page is not. A list at the end of
         # a path may be of titles, so there anything but ids in it is in doubt.
         if isinstance(operand, list) and getattr(value, "untitled", None) is not None:
             return any(_may_be_title(each) for each in operand)
         return _may_be_title(operand)
-    # A path leaves empty values out, so `not` of one answers the same whatever is there.
-    return operand not in (None, "")
+    # Neither a path nor a title is ever null, so `not` null answers the same whatever is there.
+    return operand is not None
 
 
 def _may_be_title(operand: Any) -> bool:

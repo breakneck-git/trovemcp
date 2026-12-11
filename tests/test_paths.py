@@ -1185,3 +1185,26 @@ def test_a_text_that_is_one_pages_title_and_anothers_id_finds_both_through_a_pat
 
     assert _rows(tools, {"Loan.Member": page_id(1)})[0] == _pages(41, 45)
     assert _rows(tools, {"Loan.Member": {"not": page_id(1)}})[0] == []
+
+
+@pytest.mark.parametrize("negation", [{"not": ""}, {"not_in": [""]}])
+@pytest.mark.parametrize(
+    "path, doubted",
+    [
+        # A title behind a missing page, on the way or at the end, may be empty.
+        ("Loan.Member", (42, 43)),
+        ("Loan.Member.Branch", (42, 43)),
+        # A path that ends elsewhere has no empty values, and no id is empty.
+        ("Loan.Status", ()),
+        ("Loan.Member.Name", ()),
+        ("Loan.id", ()),
+        ("Loan.Member.id", ()),
+    ],
+)
+def test_not_of_empty_text_is_in_doubt_where_a_hidden_title_may_be_empty(
+    tools: Tools, sync_db: SyncDb, negation: dict[str, Any], path: str,
+    doubted: tuple[int, ...],
+) -> None:
+    _lost_links(sync_db)
+
+    assert _rows(tools, {path: negation}) == (_pages(41, 42, 43), _pages(*doubted))
