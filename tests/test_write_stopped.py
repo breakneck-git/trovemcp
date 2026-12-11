@@ -9,18 +9,19 @@ process leaves it. Every id, name and value is invented.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
 from test_append_body import stopped_revert
-from test_write_daemon import P1, P4, Daemon, page_id
+from test_write_daemon import DS_MAIN, MAIN, NOW, P1, P4, Daemon, main_page, page_id
 from test_write_update_window import MANY, OURS, crowd, owner, set_owner, update
 
 from trove import sources
 from trove.profiles import ProfileStore
-from trove.sync import accounts
+from trove.sync import accounts, passes
 from trove.sync.write_socket import WriteServer
 from trove.sync.writes import WriteService
 
@@ -297,3 +298,54 @@ def test_a_stopped_long_list_that_cannot_be_read_is_unknown_until_it_can(
     assert (d.writes()[-1]["op"], d.writes()[-1]["state"]) == ("revert", "failed")
 
     (_may_have_landed if landed else _did_not_land)(d, write_id, _revert(d, write_id))
+
+
+def test_a_stop_while_the_list_of_a_stopped_write_is_read_is_sync_down(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
+) -> None:
+    """The daemon stops again: nothing is learnt of the write, nor said of it."""
+    write_id = _stopped_long_list(started[-1], fake)
+    d = _restart(started, short_dir, fake)
+    before = _row(d, write_id)
+    stop = threading.Event()
+    d.client._stop = stop
+    fake.fail(f"^/v1/pages/{P4}/properties/", status=500, times=1, method="GET", then=stop.set)
+
+    answer = _revert(d, write_id)
+    stop.clear()
+
+    assert answer["code"] == "sync_down", answer
+    assert _row(d, write_id) == before
+
+
+def test_a_stopped_long_list_of_people_that_landed_is_told_by_the_whole_list(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
+) -> None:
+    """People come cut to 25 as relations do: the 31st is past what the page shows."""
+    d = started[-1]
+    people = [{"object": "user", "id": i} for i in MANY]
+    page = main_page(4)
+    page["properties"]["Who"]["people"] = people
+    fake.cut_long_lists()
+    fake.put_page(DS_MAIN, page)
+    passes.full_pass(d.conn, d.client, d.settings, MAIN, NOW)
+    write_id = _stopped(d, update(d, P4, Who=OURS))
+    assert len(fake.page(P4)["properties"]["Who"]["people"]) == len(OURS)
+    d = _restart(started, short_dir, fake)
+
+    _may_have_landed(d, write_id, _revert(d, write_id))
+
+
+def test_a_stopped_write_over_more_relations_than_one_write_takes_is_told_too(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
+) -> None:
+    """A page may hold more than a write puts back: that it did not land is known
+    all the same."""
+    held = [page_id(100 + i) for i in range(120)]
+    d = started[-1]
+    crowd(d, fake, held)
+    write_id = _stopped(d, update(d, P4, Owner=OURS))
+    set_owner(fake, held)  # as before the write
+    d = _restart(started, short_dir, fake)
+
+    _did_not_land(d, write_id, _revert(d, write_id))

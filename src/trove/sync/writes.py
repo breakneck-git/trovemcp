@@ -1523,6 +1523,8 @@ class WriteService:
         schema = json.loads(stored["schema_json"] or "{}")
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
         # Compared with what they were, not with what was sent, which no row keeps.
+        # Not `_planned_before`: it refuses a list longer than one write puts back,
+        # and nothing is put back here.
         lists = [Planned(pid, names.get(pid, pid), raw["type"], api=None, flat=None)
                  for pid, raw in before.items() if raw.get("type") in ("relation", "people")]
         try:
