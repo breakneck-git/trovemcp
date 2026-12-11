@@ -467,10 +467,9 @@ def _could_be(value: Any, operand: Any) -> bool:
     if not isinstance(value, (Reading, Reached)) or not value.lost:
         return False
     if value.ids_known:
-        # A path leaves an empty value out, and no id is one; a relation field is told
-        # apart by having no `untitled`.
-        on_path = isinstance(value, Reached) or getattr(value, "untitled", None) is not None
-        if operand == "" and on_path:
+        # A path ending in `id` (the one `Reached` with its ids known) has no titles, and
+        # no id is empty. A relation's title may be.
+        if operand == "" and isinstance(value, Reached):
             return False
         # The ids are all known; the title of a missing page is not. A list at the end of
         # a path may be of titles, so there anything but ids in it is in doubt.

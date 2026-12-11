@@ -1015,17 +1015,37 @@ def test_a_list_through_several_pages_is_in_the_order_the_path_meets_them(
         assert _count(tools, "checkins", {"Loan.Member": met[::-1]}) == 0
 
 
-@pytest.mark.parametrize("path", ["Loan.id", "Loan.Member.id", "Loan.Member"])
-def test_not_empty_text_on_a_path_is_never_in_doubt(
+@pytest.mark.parametrize("path", ["Loan.id", "Loan.Member.id"])
+def test_not_empty_text_on_an_id_path_is_never_in_doubt(
     tools: Tools, sync_db: SyncDb, path: str
 ) -> None:
-    """An id is never empty, and a path leaves an empty title out of what it is not."""
+    """An id is never empty."""
     _lost_links(sync_db)
 
     for negation in ({"not": ""}, {"not_in": [""]}):
-        doubted = _rows(tools, {path: negation})[1]
-        # Only behind a missing page on the way is anything unknown, and "" is not it.
-        assert doubted == []
+        assert _rows(tools, {path: negation})[1] == []
+
+
+def test_not_empty_text_on_a_relation_field_is_in_doubt_over_a_missing_page(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    _lost_links(sync_db)
+
+    for negation in ({"not": ""}, {"not_in": [""]}):
+        answer = tools.query("loans", where={"Member": negation})
+        assert answer["undetermined"]["ids"] == [page_id(14)]
+
+
+def test_not_empty_text_is_in_doubt_over_a_missing_page_that_may_be_titled_so(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """An empty title is a title at the end of a path too."""
+    _lost_links(sync_db)
+
+    for negation in ({"not": ""}, {"not_in": [""]}, {"not": [""]}):
+        assert page_id(43) in _rows(tools, {"Loan.Member": negation})[1]
+    sync_db.put("members", 98, Name="", Status="Active")
+    assert page_id(43) not in _rows(tools, {"Loan.Member": {"not": ""}})[0]
 
 
 def test_two_pages_of_one_title_are_one_title_and_two_ids_in_a_list(
