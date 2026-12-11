@@ -409,6 +409,30 @@ def test_a_stop_in_the_wait_of_a_429_is_unknown_once_an_answer_was_lost(
     assert _times(daemon, fake, method) == 1 + lost
 
 
+@pytest.mark.parametrize("what", TWICE)
+def test_a_stop_between_the_look_and_the_second_request_is_unknown(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """The look is answered, and finds the page in its place: what is stopped is the
+    request itself."""
+    case = _ready(daemon, fake, what)
+    method, _partial = TWICE[what]
+    daemon.client._stop = stop = threading.Event()
+
+    def at_the_look() -> None:
+        if fake.requests[-1][1] == f"/v1/pages/{P2}":
+            stop.set()
+
+    _wait_out(fake, method, lambda: fake.slow("GET", at_the_look), status=502)
+
+    answer = WRITES[what][1](case)
+    _going_on(daemon, fake)
+
+    _assert_unknown(daemon, answer)
+    assert _times(daemon, fake, method) == 1
+    assert _reads(daemon, fake, P2) == WRITES[what][3] + 1  # the look was answered, once
+
+
 @pytest.mark.parametrize("why, code", WHY)
 @pytest.mark.parametrize("what", TWICE)
 def test_a_look_that_cannot_be_taken_after_a_429_alone_is_failed(
@@ -498,3 +522,40 @@ def test_a_write_of_content_is_not_sent_again_after_a_lost_answer(
         _assert_unknown(daemon, answer)
     assert len(_sent(daemon, fake)) == 1
     assert _reads(daemon, fake, P2) == reads
+
+
+FLIPS = ["trash_page", "restore_page", "revert of a trash_page", "revert of a restore_page"]
+
+
+@pytest.mark.parametrize("what", FLIPS)
+def test_a_page_moved_after_a_lost_answer_is_not_trashed_nor_restored(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    case = _ready(daemon, fake, what)
+    before = _holds(fake, P2)
+    _wait_out(fake, "PATCH", lambda: fake.set_parent(P2, AWAY), status=502)
+
+    answer = WRITES[what][1](case)
+
+    _assert_failed(daemon, answer, "forbidden")
+    assert len(_sent(daemon, fake)) == 1
+    assert _holds(fake, P2) == before
+
+
+@pytest.mark.parametrize("what", ["revert of a restore_page", "revert of a create_page"])
+def test_a_page_moved_while_its_body_is_read_is_not_trashed(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """Nothing was sent by then: the row is `refused`."""
+    case = _ready(daemon, fake, what)
+    before = _holds(fake, case.page_id)
+    fake.fail(f"^/v1/blocks/{case.page_id}", 500, times=1, method="GET",
+              then=lambda: fake.set_parent(case.page_id, AWAY))
+
+    answer = WRITES[what][1](case)
+
+    assert answer.get("code") == "forbidden", answer
+    last = daemon.writes()[-1]
+    assert (last["state"], last["reason"]) == ("refused", "forbidden")
+    assert _sent(daemon, fake) == []
+    assert _holds(fake, case.page_id) == before

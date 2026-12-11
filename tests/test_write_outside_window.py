@@ -85,6 +85,35 @@ def test_a_page_moved_out_of_the_area_before_the_repeat_is_not_written(
     assert (last["state"], last["reason"]) == ("failed", "forbidden")
 
 
+def create(d: Daemon, _pid: str) -> dict:
+    return d.call(op="create_page", profile=PROFILE, parent={"page_id": ROOT},
+                  properties={"title": "New"})
+
+
+@pytest.mark.parametrize("first", [restore, create], ids=["restore_page", "create_page"])
+def test_a_page_moved_out_of_the_area_while_its_body_is_read_is_not_trashed(
+        daemon: Daemon, fake: FakeNotion, first: Callable[[Daemon, str], dict]) -> None:
+    """A revert that trashes reads the body before the request: nothing is sent, so
+    the row is `refused`."""
+    if first is restore:
+        assert trash(daemon, CHILD)["ok"]
+    done = first(daemon, CHILD)
+    assert done["ok"], done
+    pid = CHILD if first is restore else done["id"]
+    patches = len(fake.patches())
+    fake.fail(f"^/v1/blocks/{pid}", 500, times=1, method="GET",
+              then=lambda: fake.set_parent(pid, WORKSPACE))
+
+    answer = revert(daemon, pid)
+
+    assert answer.get("code") == "forbidden", answer
+    assert f"it is not under page:{ROOT}" in answer["error"]
+    assert not fake.page(pid).get("in_trash")
+    assert len(fake.patches()) == patches
+    last = daemon.writes()[-1]
+    assert (last["state"], last["reason"]) == ("refused", "forbidden")
+
+
 @pytest.mark.parametrize("op, method", [("append_body", "PATCH"), ("add_comment", "POST")])
 def test_a_body_or_a_comment_of_a_page_moved_out_of_the_area_is_not_written(
         daemon: Daemon, fake: FakeNotion, op: str, method: str) -> None:

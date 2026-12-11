@@ -1273,10 +1273,9 @@ class WriteService:
 
         edited = body_since is not None and body_edited(body_since)
         if body_since is not None and not (moved or edited):
-            # The page was read before its body: a field changed while the body
-            # was read is seen only by reading the page again.
-            page = self._get(page_id)
-            self._not_moved(page, source, page_id)
+            # The page was read before its body: a move, or a field changed, while
+            # the body was read is seen only by reading the page again.
+            page = self._at_place(profile, level, page_id, source)
             live = by_id(page["properties"])
             version = page_version(strip_volatile(live))
             moved = expected is not None and version != expected

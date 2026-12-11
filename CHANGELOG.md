@@ -67,15 +67,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `partial_write` where part of the write had landed, and the row is `failed`. A
   look that fails is `notion_error`, and `sync_down` when the daemon stops. Such a
   wait costs one read of the page more, and those of the pages above it where the
-  profile names a page.
+  profile names a page. `trash_page` and `restore_page` of a row of a database,
+  with no version asked, look at its place after a lost answer too.
+- The place of a page is looked at whole, as before the first read, once a `revert`
+  that trashes the page has read its body: a page moved during that read is
+  `forbidden` where the profile does not name its new place (for a collection, it
+  was `version_conflict`); nothing is sent.
 - The place of a page is looked at again before the request that sends a block to
   the trash, or takes it out, is sent once more after a lost answer, as after a
   429: in `replace_body`, `delete_blocks`, their reverts and the `revert` of an
-  `append_body`. Before, a page moved meanwhile was still written. It is now
-  answered as after a 429; a look that fails, or a stop of the daemon before the
-  request goes once more, is `outcome_unknown`, for the first request may have
-  landed. Such a repeat costs one read of the page more, and those of the pages
-  above it where the profile names a page.
+  `append_body`. A page moved meanwhile is answered as after a 429; a look that
+  fails, or a stop of the daemon before the request goes once more, is
+  `outcome_unknown`, for the first request may have landed. Such a repeat costs one
+  read of the page more, and those of the pages above it where the profile names a
+  page.
 - Once the answer to an `update_page`, a `trash_page`, a `restore_page` or a
   `revert` of one was lost, a look at the page that fails, or a stop of the daemon
   before the request goes once more, is always `outcome_unknown`: before, some
