@@ -1003,7 +1003,7 @@ def build_server(tools: Tools) -> MCPServer:
             "part of a title, text or select, a whole element of a multi-select. A path "
             "that ends in a relation is compared as a relation field is: with the titles "
             "and the ids of the pages at its end, contains with a part of a title or a "
-            "whole id, a whole list with the list of those ids or of those titles, in the "
+            "whole id, a whole list with the list of those titles or of those ids, in the "
             "order query returns the ids (a title once; the id of a missing page stands "
             "after the titles). A page the database lacks "
             "on the way of a path hides what lies behind it, and its own id is no value "

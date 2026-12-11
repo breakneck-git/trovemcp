@@ -956,6 +956,20 @@ def test_a_title_that_looks_like_an_id_is_found_by_a_list_as_written(
     assert _rows(tools, {"Loan.Member": {"not": [title]}}) == (_pages(41), [])
 
 
+def test_a_title_spelled_as_an_id_still_answers_a_list_in_another_spelling(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """A regression guard: a list was always spelled as ids before the titles were read."""
+    title = page_id(77)
+    sync_db.put("members", 3, Name=title, Status="Active")
+    sync_db.put("loans", 15, Name="Ladder", Member=[page_id(3)])
+    sync_db.put("checkins", 45, Visit="Hex", Start="2026-10-17T13:00:00+02:00",
+                Loan=[page_id(15)])
+
+    for named in ([title], [title.replace("-", "")]):
+        assert _rows(tools, {"Loan.Member": named}) == (_pages(45), [])
+
+
 def test_two_pages_of_one_title_are_one_title_and_two_ids_in_a_list(
     tools: Tools, sync_db: SyncDb
 ) -> None:

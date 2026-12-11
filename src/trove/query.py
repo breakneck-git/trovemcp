@@ -502,7 +502,9 @@ def _whole(value: Any, operand: Any) -> bool:
     if untitled is None or not isinstance(operand, list):
         return stored == operand
     ids, titles = _as_ids(operand), len(value.texts)
-    return stored == ids or (operand[:titles] == value.texts and ids[titles:] == untitled)
+    # The titles as written, or spelled as ids, which is how every list was read before.
+    named = value.texts in (operand[:titles], ids[:titles]) and ids[titles:] == untitled
+    return stored == ids or named
 
 
 _DATE_OPERATORS = ("before", "after", "on_or_before", "on_or_after")
