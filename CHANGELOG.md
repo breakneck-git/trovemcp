@@ -99,9 +99,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a database, and for `create_database` those of the pages above the one it goes
   under; an `update_schema_destructive` that loses files also reads again the pages
   that hold them, property by property.
-- `lost_files` of an `update_schema_destructive`, and what the row of any change of a
-  schema keeps from before it, are as read before the last request sent: where the
-  request is sent again after a 429, they are read again.
+- `lost_files` of an `update_schema_destructive`, and what the row of any write of
+  level admin keeps from before it, are as read before the last request sent: where
+  the request is sent again after a 429, they are read again. So are `diff` of
+  `update_database` and `update_view`, and `deleted` of `delete_view`; a revert puts
+  back what that last read found. The same holds for the icon an `update_page`
+  replaces, unless the page already holds the one sent.
 - A `revert` of a `move_page` whose page is now where the profile holds nothing is
   `forbidden`, and one in a collection Trove does not sync `unknown_collection`, as
   at any other write: before, both were `version_conflict`.

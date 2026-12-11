@@ -23,8 +23,8 @@ check made before the first request is made anew first: of the page a database i
 made under, of the hash of the schema, of the database of the collection and every
 data source in it, of the collection a view shows, and for a revert of the fields
 the write it reverts left. What stops the repeat is `failed`, a request having gone.
-With it a change of a schema takes anew what the row keeps from before the write and
-the answer gives as `lost_files`: both are as the last look before a request found
+With it a write takes anew what the row keeps from before it, and the answer gives as
+`diff`, `deleted` and `lost_files`: all are as the last look before a request found
 them. What is sent stays as it was first made.
 
 A revert of a schema change writes back what the row holds from before: a
@@ -197,6 +197,28 @@ class _Look:
 
     first: dict
     again: Callable[[], dict]
+
+
+class _Before:
+    """What a write keeps from its target before it: `take` of the target as the
+    first look found it, then as each look before a repeat finds it. A 429 is a
+    request that did not land, so the target that look reads is what is before the
+    write: the row keeps the last (`held`) and the answer shows it. `check` is made of
+    each target first: what it refuses stops the write."""
+
+    def __init__(self, journal: Journal, look: _Look, take: Callable[[dict], Any],
+                 check: Callable[[dict], None] = lambda _seen: None) -> None:
+        self._journal, self._look, self._take, self._check = journal, look, take, check
+        self._of(look.first)
+
+    def _of(self, seen: dict) -> None:
+        self._check(seen)
+        self.held = self._take(seen)
+        self._journal.update(before_json=canonical_json(self.held))
+
+    def again(self) -> None:
+        """The look before a repeat."""
+        self._of(self._look.again())
 
 
 class AdminWrites:
@@ -569,11 +591,10 @@ class AdminWrites:
             _unchanged("database", expect, lambda key, value: (
                 _database_flat(key, database.get(key)) == _database_flat(key, value)))
 
-        database = look.first
-        db_id = database["id"]
-        unchanged(database)
-        before = {key: strip_file(database.get(key)) for key in body}
-        journal.update(before_json=canonical_json(before))
+        db_id = look.first["id"]
+        before = _Before(journal, look,
+                         lambda database: {key: strip_file(database.get(key)) for key in body},
+                         unchanged)
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/databases/{db_id}", "body": body}
             write_id = journal.end("dry_run")
@@ -587,13 +608,13 @@ class AdminWrites:
             ) else None
 
         patched = _send(self._client, lambda: self._client.patch_database(db_id, body),
-                        lambda: unchanged(look.again()), landed, "the database")
+                        before.again, landed, "the database")
         try:
             after = {key: strip_file(patched.get(key)) for key in body}
             answer = {
                 "ok": True, "write_id": journal.id, "database": _database_shown(patched),
-                "diff": {key: [_database_flat(key, before[key]), _database_flat(key, after[key])]
-                         for key in body},
+                "diff": {key: [_database_flat(key, before.held[key]),
+                               _database_flat(key, after[key])] for key in body},
             }
             journal.end("done", after_json=canonical_json(after))
             return answer
@@ -697,11 +718,9 @@ class AdminWrites:
         def unchanged(view: dict) -> None:
             _unchanged("view", expect, lambda key, value: view.get(key) == value)
 
-        view = look.first
-        view_id = view["id"]
-        unchanged(view)
-        before = {key: view.get(key) for key in body}
-        journal.update(before_json=canonical_json(before))
+        view_id = look.first["id"]
+        before = _Before(journal, look, lambda view: {key: view.get(key) for key in body},
+                         unchanged)
         if dry_run:
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id, "notion_request": {
@@ -712,11 +731,11 @@ class AdminWrites:
             return seen if all(seen.get(k) == v for k, v in body.items()) else None
 
         patched = _send(self._client, lambda: self._client.patch_view(view_id, body),
-                        lambda: unchanged(look.again()), landed, "the view")
+                        before.again, landed, "the view")
         try:
             after = {key: patched.get(key) for key in body}
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(patched),
-                      "diff": {key: [before[key], after[key]] for key in body}}
+                      "diff": {key: [before.held[key], after[key]] for key in body}}
             journal.end("done", after_json=canonical_json(after))
             return answer
         except BaseException as exc:
@@ -725,9 +744,8 @@ class AdminWrites:
 
     def _delete_view(self, journal: Journal, look: _Look, *, dry_run: bool) -> dict:
         """DELETE a view; the row keeps the whole view from before it."""
-        view = look.first
-        view_id = view["id"]
-        journal.update(before_json=canonical_json(view))
+        view_id = look.first["id"]
+        before = _Before(journal, look, lambda view: view)
         if dry_run:
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id, "notion_request": {
@@ -744,10 +762,10 @@ class AdminWrites:
                 raise failure(exc) from None
             return None
 
-        _send(self._client, lambda: self._client.delete_view(view_id), look.again, landed,
+        _send(self._client, lambda: self._client.delete_view(view_id), before.again, landed,
               "the view")
         journal.end("done")
-        return {"ok": True, "write_id": journal.id, "deleted": _view_shown(view)}
+        return {"ok": True, "write_id": journal.id, "deleted": _view_shown(before.held)}
 
     # -- common -------------------------------------------------------------
 

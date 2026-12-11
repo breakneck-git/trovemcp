@@ -1979,7 +1979,9 @@ class WriteService:
             """Before the PATCH goes again: the version and the place of the page,
             the lists of 25 or more the version does not cover, and the icon where
             one Notion hosts is not to be lost. `seen`: the page as just read, if it
-            was."""
+            was. The version does not cover the icon either: the one the page holds
+            now is what is before the write, unless it is the one sent, which a
+            request whose answer was lost may have left."""
             seen = self._still_at(
                 profile, level, page_id, source, expected, seen,
                 lambda fields: _conflict(_changed(fields, stored_props, names)))
@@ -1987,6 +1989,9 @@ class WriteService:
                 refuse_lost(_icon_lost(icon, seen.get("icon")))
             self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
                             again=True)
+            if not _icon_landed(seen, body):
+                journal.update(before_json=canonical_json(
+                    _record(before, strip_file(seen.get("icon")))))
 
         patched = self._send(page_id, body, holds, expected, still=still)
         try:
