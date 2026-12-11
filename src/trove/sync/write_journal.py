@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -14,6 +15,7 @@ from trove import db
 from trove.flatten import strip_record
 from trove.notion import (
     GONE_STATUSES,
+    NotionClient,
     NotionHTTPError,
     NotionIncomplete,
     NotionUnavailable,
@@ -301,6 +303,38 @@ def failure(
     if isinstance(exc, NotionIncomplete):
         return Failed("notion_error", str(exc), answered=True)
     return Failed("notion_error", str(exc))
+
+
+@contextmanager
+def once_sent() -> Iterator[None]:
+    """A look taken once a request of the write has gone: what it refuses ends the
+    call `failed`, never `refused`, which says that nothing was sent."""
+    try:
+        yield
+    except Refused as exc:
+        raise Failed(exc.code, exc.message) from None
+
+
+@contextmanager
+def before_repeat(client: NotionClient, look: Callable[[], object]) -> Iterator[None]:
+    """`look` taken before each time a write sent inside is sent again after a 429
+    (`NotionClient.before_repeat`); what stops the write is `Failed` (`once_sent`)."""
+    def looked() -> None:
+        with once_sent():
+            look()
+
+    with client.before_repeat(looked):
+        yield
+
+
+def look_failed(exc: Failed, lost: str | None) -> Failed | Unknown:
+    """What a look at the page once a request has gone ends the call as, `lost` the
+    reason an answer to it was lost (None: none was): `exc`, where it found the page
+    changed or no answer was lost; unknown, where it could not be taken."""
+    if lost is None or exc.code not in ("notion_error", "sync_down"):
+        return exc
+    return Unknown(f"the answer to the write was lost ({lost}) and the page could not be "
+                   f"read to see whether it landed ({exc.message})")
 
 
 def notion_error(exc: NotionHTTPError) -> str:

@@ -64,12 +64,16 @@ what was asked the write is done; if it is still at the version read, the PATCH
 goes once more; otherwise it is a version conflict. When that look — at the page,
 its body or a list of 25 or more — fails or is stopped, nobody can tell whether
 the write landed: the row is `unknown` and the answer `outcome_unknown`, a stop
-while the PATCH waits to go once more included. After a 429, which says the write
-did not land, a PATCH that was asked a version looks at the page too, and goes
-again only to one still at it. A page outside databases is looked at with no
-version asked too: the PATCH goes again only where the profile holds its place, as
-for the first; a look that fails or is stopped then is `failed`,
-`notion_error` or `sync_down`, unless an answer was lost before.
+while the PATCH waits to go once more included.
+
+After a 429, which says the write did not land, any write to a page Trove holds
+but `move_page` — of the page, its body, a template or a comment — looks at the
+place of the page before it is sent again, by the rules of the first look: it goes
+again only where the profile holds the page and Trove has it (`_at_place`); a PATCH
+that was asked a version, only to a page still at it. What stops it is `failed`, a
+request having gone: `forbidden`, `unknown_collection`, `version_conflict`, or
+`notion_error` or `sync_down` for a look that fails or is stopped, unless an answer
+was lost before.
 
 After the write the page is read again and written into the database with the
 time of that answer (`fetched_at`), so the next read is fresh without a pass of
@@ -140,10 +144,13 @@ from trove.sync.write_journal import LANDED_THEN_FAILED as _LANDED_THEN_FAILED
 from trove.sync.write_journal import (
     LIST_DELAY,
     LOOK_BACK,
+    before_repeat,
     close_stopped,
     key_checked,
     landed_then_failed,
     listing_wait,
+    look_failed,
+    once_sent,
 )
 from trove.sync.write_journal import STOPPED as _STOPPED
 from trove.sync.write_journal import Ambiguous as _Ambiguous
@@ -510,38 +517,39 @@ class WriteService:
                                              "add_comment", "apply_template",
                                              "apply_template_destructive"))
             journal.note(collection=source.name)
-            live = self._allow_held(profile, LEVEL[op], source, page_id)
-            if op in ("update_page", "update_page_destructive"):
-                return self._update_page(journal, profile, request, page_id, source, stored,
-                                         live)
-            if op == "append_body":
-                return body_write.append_body(self._conn, self._client, journal, page_id,
-                                              request, arrived=arrived)
-            if op == "replace_body":
-                return body_write.replace_body(self._conn, self._client, journal, page_id,
-                                               request, arrived=arrived)
-            if op == "update_block":
-                return body_write.update_block(self._conn, self._client, journal, page_id,
-                                               _block_id(request.get("block_id")), request,
-                                               arrived=arrived)
-            if op == "delete_blocks":
-                return body_write.delete_blocks(self._conn, self._client, journal, page_id,
-                                                _block_ids(request.get("block_ids")), request,
-                                                arrived=arrived)
-            if op == "add_comment":
-                return comments.add_comment(self._conn, self._client, journal, page_id,
-                                            request, self._bot)
-            if op in ("apply_template", "apply_template_destructive"):
-                return self._apply_template(journal, request, page_id, source,
-                                            erase=op == "apply_template_destructive")
-            expected = request.get("expected_version")
-            if expected is not None and (not isinstance(expected, str) or not expected):
-                raise Refused("invalid_value", "expected_version must be a version from query")
-            journal.open("pending")
-            return self._flip(
-                journal, page_id, source, stored, live, profile=profile, level=LEVEL[op],
-                trash=op == "trash_page", expected=expected, dry_run=bool(request.get("dry_run")),
-            )
+            with self._held(profile, LEVEL[op], source, page_id) as live:
+                if op in ("update_page", "update_page_destructive"):
+                    return self._update_page(journal, profile, request, page_id, source, stored,
+                                             live)
+                if op == "append_body":
+                    return body_write.append_body(self._conn, self._client, journal, page_id,
+                                                  request, arrived=arrived)
+                if op == "replace_body":
+                    return body_write.replace_body(self._conn, self._client, journal, page_id,
+                                                   request, arrived=arrived)
+                if op == "update_block":
+                    return body_write.update_block(self._conn, self._client, journal, page_id,
+                                                   _block_id(request.get("block_id")), request,
+                                                   arrived=arrived)
+                if op == "delete_blocks":
+                    return body_write.delete_blocks(self._conn, self._client, journal, page_id,
+                                                    _block_ids(request.get("block_ids")), request,
+                                                    arrived=arrived)
+                if op == "add_comment":
+                    return comments.add_comment(self._conn, self._client, journal, page_id,
+                                                request, self._bot)
+                if op in ("apply_template", "apply_template_destructive"):
+                    return self._apply_template(journal, request, page_id, source,
+                                                erase=op == "apply_template_destructive")
+                expected = request.get("expected_version")
+                if expected is not None and (not isinstance(expected, str) or not expected):
+                    raise Refused("invalid_value", "expected_version must be a version from query")
+                journal.open("pending")
+                return self._flip(
+                    journal, page_id, source, stored, live, profile=profile, level=LEVEL[op],
+                    trash=op == "trash_page", expected=expected,
+                    dry_run=bool(request.get("dry_run")),
+                )
         except Refused as exc:
             write_id = journal.end("refused", reason=exc.code)
             return refusal(exc.code, exc.message, write_id)
@@ -878,7 +886,26 @@ class WriteService:
                 raise Refused("forbidden", why)
         else:
             _allow(profile, level, source.name)
-        page = self._get(page_id)
+        return self._at_place(profile, level, page_id, source)
+
+    @contextmanager
+    def _held(self, profile: Profile, level: str, source: Source,
+              page_id: str) -> Iterator[dict]:
+        """The page as `_allow_held` reads it, for a write sent inside: its place is
+        looked at again, the page read anew, before each time a request of the write
+        is sent again after a 429."""
+        live = self._allow_held(profile, level, source, page_id)
+        with before_repeat(self._client,
+                           lambda: self._at_place(profile, level, page_id, source)):
+            yield live
+
+    def _at_place(self, profile: Profile, level: str, page_id: str, source: Source,
+                  seen: dict | None = None) -> dict:
+        """The page, where the profile holds `level` (`forbidden`) and where Trove
+        holds it (`version_conflict`), in that order: the one check of its place,
+        before the first request and before each repeat. `seen`: the page as just
+        read, if it was."""
+        page = self._get(page_id) if seen is None else seen
         self._allow_live(profile, level, page_id, page)
         self._not_moved(page, source, page_id)
         return page
@@ -1224,11 +1251,10 @@ class WriteService:
         does not hold is told by the write, not named.
 
         The PATCH carries no condition (Notion takes none), so an edit made past
-        the daemon after the last look goes with the page. With a version asked,
-        and for a page outside databases, whose place a profile may be held to,
-        the look is taken again before each time the PATCH is sent again: the
-        pause after a 429 is as long as Notion asks. A page brought back keeps
-        the version of its body in the row, for a revert that trashes it to
+        the daemon after the last look goes with the page. The look is taken again
+        before each time the PATCH is sent again, at its place alone with no version
+        asked: the pause after a 429 is as long as Notion asks. A page brought back
+        keeps the version of its body in the row, for a revert that trashes it to
         check."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
@@ -1296,8 +1322,7 @@ class WriteService:
             self._still_at(profile, level, page_id, source, expected, seen,
                            lambda fields: conflict(fields, True, False))
 
-        looks = expected is not None or sources.is_pages(source)
-        patched = self._send(page_id, body, holds, expected, still=still if looks else None)
+        patched = self._send(page_id, body, holds, expected, still=still)
         # The time of the answer the page is taken from, before any other request.
         fetched_at = self._client.received_at()
         try:
@@ -1653,120 +1678,120 @@ class WriteService:
                               dry_run=bool(request.get("dry_run")))
         source, stored = self._stored(page_id, gone_too=True)
         journal.note(collection=source.name)
-        live = self._allow_held(profile, LEVEL[reverse], source, page_id)
-        journal.reverts = write_id
-        dry_run = bool(request.get("dry_run"))
-        progress = json.loads(row["after_json"] or "{}")
-        made = progress.get("made")
-        if done == "append_body" and made is not None:
-            if not progress.get("made_whole", row["state"] == "done"):
-                # A row that failed before `made_whole` was kept may list blocks
-                # after the new ones: the answer to a put not at the end names them.
-                raise Refused(
-                    "invalid_value",
-                    f"write {write_id} failed part way, and its journal cannot tell the "
-                    "blocks it made from those beside them: its blocks are not sent to "
-                    "the trash, which could take away blocks it did not write; read_body "
-                    "and remove what it wrote by hand",
-                )
-            # Only the blocks the append made and no revert of it trashed yet, at
-            # the version the last write to take some of them left.
-            left, version = self._left_by_reverts(
-                write_id, page_id, made, row["version_after"],
-                "send what is left of the append to the trash by hand", in_body=True)
-            return body_write.unappend(self._conn, self._client, journal, page_id, left,
-                                       version, dry_run=dry_run, arrived=arrived)
-        if done == "delete_blocks":
-            if row["op"] == "revert":
-                raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
-                              "that a delete_blocks trashed; to trash them again, "
-                              "delete_blocks them")
-            # The blocks it trashed and no revert of it restored yet, at the
-            # version the last write to restore some of them left.
-            left, version = self._left_by_reverts(
-                write_id, page_id, progress.get("trashed_ids") or [], row["version_after"],
-                "bring back from the page history in Notion what is left of the delete",
-                in_body=False)
-            # Notion brings a block out of the trash to the end of its parent:
-            # only blocks that stood there come back where they were.
-            siblings = progress.get("siblings")
-            if siblings is None:
-                raise Refused(
-                    "invalid_value",
-                    f"write {write_id} was journaled before where its blocks stood was "
-                    "kept: Notion brings a block out of the trash to the end of its "
-                    "parent, and whether that is where they stood is not known; they stay "
-                    "in the trash: bring back from the page history in Notion what is "
-                    "left of the delete")
-            trashed = progress.get("trashed_ids") or []
-            if not body_write.revertible(trashed, siblings):
-                raise Refused(
-                    "invalid_value",
-                    f"write {write_id} trashed blocks that did not stand at the end of "
-                    f"their parent ({', '.join(trashed)}): Notion brings a block out of "
-                    "the trash to the end of its parent, not where it stood; they stay in "
-                    "the trash: bring back from the page history in Notion what is left "
-                    "of the delete")
-            left = body_write.as_they_stood(left, siblings)
-            return body_write.undelete(self._conn, self._client, journal, page_id, left,
-                                       version, progress.get("reads"), dry_run=dry_run,
-                                       arrived=arrived)
-        if reverse == "update_block":
-            # The block's markdown before, at the version the update left.
-            return body_write.update_block(
-                self._conn, self._client, journal, page_id, _block_id(progress.get("block_id")),
-                {"markdown": json.loads(row["before_json"]),
-                 "expected_body_version": row["version_after"], "dry_run": dry_run},
-                arrived=arrived)
-        if reverse == "replace_body":
-            # The markdown before, at the version the write left (an append
-            # journaled before its blocks were kept by id too).
-            try:
-                return body_write.replace_body(self._conn, self._client, journal, page_id, {
-                    "markdown": json.loads(row["before_json"]),
-                    "expected_body_version": row["version_after"], "dry_run": dry_run},
+        with self._held(profile, LEVEL[reverse], source, page_id) as live:
+            journal.reverts = write_id
+            dry_run = bool(request.get("dry_run"))
+            progress = json.loads(row["after_json"] or "{}")
+            made = progress.get("made")
+            if done == "append_body" and made is not None:
+                if not progress.get("made_whole", row["state"] == "done"):
+                    # A row that failed before `made_whole` was kept may list blocks
+                    # after the new ones: the answer to a put not at the end names them.
+                    raise Refused(
+                        "invalid_value",
+                        f"write {write_id} failed part way, and its journal cannot tell the "
+                        "blocks it made from those beside them: its blocks are not sent to "
+                        "the trash, which could take away blocks it did not write; read_body "
+                        "and remove what it wrote by hand",
+                    )
+                # Only the blocks the append made and no revert of it trashed yet, at
+                # the version the last write to take some of them left.
+                left, version = self._left_by_reverts(
+                    write_id, page_id, made, row["version_after"],
+                    "send what is left of the append to the trash by hand", in_body=True)
+                return body_write.unappend(self._conn, self._client, journal, page_id, left,
+                                           version, dry_run=dry_run, arrived=arrived)
+            if done == "delete_blocks":
+                if row["op"] == "revert":
+                    raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
+                                  "that a delete_blocks trashed; to trash them again, "
+                                  "delete_blocks them")
+                # The blocks it trashed and no revert of it restored yet, at the
+                # version the last write to restore some of them left.
+                left, version = self._left_by_reverts(
+                    write_id, page_id, progress.get("trashed_ids") or [], row["version_after"],
+                    "bring back from the page history in Notion what is left of the delete",
+                    in_body=False)
+                # Notion brings a block out of the trash to the end of its parent:
+                # only blocks that stood there come back where they were.
+                siblings = progress.get("siblings")
+                if siblings is None:
+                    raise Refused(
+                        "invalid_value",
+                        f"write {write_id} was journaled before where its blocks stood was "
+                        "kept: Notion brings a block out of the trash to the end of its "
+                        "parent, and whether that is where they stood is not known; they stay "
+                        "in the trash: bring back from the page history in Notion what is "
+                        "left of the delete")
+                trashed = progress.get("trashed_ids") or []
+                if not body_write.revertible(trashed, siblings):
+                    raise Refused(
+                        "invalid_value",
+                        f"write {write_id} trashed blocks that did not stand at the end of "
+                        f"their parent ({', '.join(trashed)}): Notion brings a block out of "
+                        "the trash to the end of its parent, not where it stood; they stay in "
+                        "the trash: bring back from the page history in Notion what is left "
+                        "of the delete")
+                left = body_write.as_they_stood(left, siblings)
+                return body_write.undelete(self._conn, self._client, journal, page_id, left,
+                                           version, progress.get("reads"), dry_run=dry_run,
+                                           arrived=arrived)
+            if reverse == "update_block":
+                # The block's markdown before, at the version the update left.
+                return body_write.update_block(
+                    self._conn, self._client, journal, page_id, _block_id(progress.get("block_id")),
+                    {"markdown": json.loads(row["before_json"]),
+                     "expected_body_version": row["version_after"], "dry_run": dry_run},
                     arrived=arrived)
-            except Refused as exc:
-                if done != "append_body" or exc.code != "invalid_value":
-                    raise
-                raise Refused(exc.code, f"{exc.message}; write {write_id} was journaled "
-                              "before the ids of its blocks were kept: revert it by hand") \
-                    from None
-        journal.open("pending")
-        if reverse != "update_page":
-            # A page goes to the trash only as the write left it, fields and body;
-            # one comes back from it as the write left its fields.
-            trash = reverse == "trash_page"
-            return self._flip(
-                journal, page_id, source, stored, live, profile=profile, level=LEVEL[reverse],
-                trash=trash, expected=row["version_after"], dry_run=dry_run,
-                body_since=(write_id, progress.get("body_version")) if trash else None,
-                reverts=(write_id, progress.get("properties") or {}),
-                then=(f"to trash it all the same, trash_page page_id={page_id} with "
-                      "expected_version from query") if trash
-                else "to bring it back all the same, restore_page it")
-        if stored["gone_at"] is not None:
-            raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
-        record = _read_record(row["before_json"])
-        if record is None:
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} keeps its values before in a form a revert does not "
-                "read (raw objects by property id): put them back by hand from `writes`",
+            if reverse == "replace_body":
+                # The markdown before, at the version the write left (an append
+                # journaled before its blocks were kept by id too).
+                try:
+                    return body_write.replace_body(self._conn, self._client, journal, page_id, {
+                        "markdown": json.loads(row["before_json"]),
+                        "expected_body_version": row["version_after"], "dry_run": dry_run},
+                        arrived=arrived)
+                except Refused as exc:
+                    if done != "append_body" or exc.code != "invalid_value":
+                        raise
+                    raise Refused(exc.code, f"{exc.message}; write {write_id} was journaled "
+                                  "before the ids of its blocks were kept: revert it by hand") \
+                        from None
+            journal.open("pending")
+            if reverse != "update_page":
+                # A page goes to the trash only as the write left it, fields and body;
+                # one comes back from it as the write left its fields.
+                trash = reverse == "trash_page"
+                return self._flip(
+                    journal, page_id, source, stored, live, profile=profile, level=LEVEL[reverse],
+                    trash=trash, expected=row["version_after"], dry_run=dry_run,
+                    body_since=(write_id, progress.get("body_version")) if trash else None,
+                    reverts=(write_id, progress.get("properties") or {}),
+                    then=(f"to trash it all the same, trash_page page_id={page_id} with "
+                          "expected_version from query") if trash
+                    else "to bring it back all the same, restore_page it")
+            if stored["gone_at"] is not None:
+                raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
+            record = _read_record(row["before_json"])
+            if record is None:
+                raise Refused(
+                    "invalid_value",
+                    f"write {write_id} keeps its values before in a form a revert does not "
+                    "read (raw objects by property id): put them back by hand from `writes`",
+                )
+            before, icon = record
+            if hosted(icon):
+                raise Refused(
+                    "invalid_value",
+                    f"write {write_id} replaced an icon Notion hosts: Notion cannot bring it "
+                    "back through its API; set it again by hand",
+                )
+            return self._carry_out(
+                journal, page_id, source, stored, live, row["version_after"],
+                lambda schema, live, icon_now: _planned_before(before, schema),
+                profile=profile, level=LEVEL[reverse], icon=icon, dry_run=dry_run,
+                refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
             )
-        before, icon = record
-        if hosted(icon):
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} replaced an icon Notion hosts: Notion cannot bring it "
-                "back through its API; set it again by hand",
-            )
-        return self._carry_out(
-            journal, page_id, source, stored, live, row["version_after"],
-            lambda schema, live, icon_now: _planned_before(before, schema),
-            profile=profile, level=LEVEL[reverse], icon=icon, dry_run=dry_run,
-            refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
-        )
 
     def _left_by_reverts(self, write_id: int, page_id: str, made: list[str], version: str,
                          by_hand: str, *, in_body: bool) -> tuple[list[str], str]:
@@ -2114,16 +2139,11 @@ class WriteService:
         conflict: Callable[[dict], str],
     ) -> dict:
         """The page, where Trove holds it and at `expected` (None: at any version),
-        before its PATCH goes again; else `version_conflict`, in the words `conflict`
-        has for its fields as they are now. Where the profile does not hold `level`
-        where Notion has it now, `forbidden`: the place is told as at the first look
-        (`_allow_held`), in that order. `seen`: the page as just read, if it
-        was. A look that cannot be taken fails as that (`notion_error`, `sync_down`),
-        not as an edit."""
-        if seen is None:
-            seen = self._get(page_id)
-        self._allow_live(profile, level, page_id, seen)
-        self._not_moved(seen, source, page_id)
+        before its PATCH goes again: its place (`_at_place`), then the version, else
+        `version_conflict`, in the words `conflict` has for its fields as they are
+        now. `seen`: the page as just read, if it was. A look that cannot be taken
+        fails as that (`notion_error`, `sync_down`), not as an edit."""
+        seen = self._at_place(profile, level, page_id, source, seen)
         fields = by_id(seen["properties"])
         if expected is not None and page_version(strip_volatile(fields)) != expected:
             raise _Failed("version_conflict", conflict(fields))
@@ -2136,51 +2156,40 @@ class WriteService:
         holds: Callable[[dict], bool],
         expected: str | None,
         *,
-        still: Callable[[dict | None], None] | None = None,
+        still: Callable[[dict | None], None],
     ) -> dict:
         """PATCH, and after an answer that leaves it open, look before going again:
         a page that `holds` what was sent is done; one still at `expected` (or, with
         no version asked, one that does not hold it) gets the PATCH once more.
         `holds` may read more of the page, and raise as `still` does.
-        `still` is called before the PATCH goes again, after a 429 too, and raises
-        to stop it; it is given the page where it was just read. A request has gone
-        by then: what stops it is `failed`, not `refused`. Once an answer was
-        lost, a look that fails or is stopped leaves the outcome unknown."""
+        `still` is called before the PATCH goes again, after a 429 too (in place of
+        the look of `_held`), and raises to stop it; it is given the page where it was
+        just read. A request has gone by then: what stops it is `failed`, not
+        `refused`. Once an answer was lost, a look that fails or is stopped leaves
+        the outcome unknown (`look_failed`)."""
         lost: str | None = None
-
-        def ended(exc: _Failed) -> _Failed | _Unknown:
-            """What a look ends the call as: `exc`, where it found the page changed
-            or no answer was lost; unknown, where it could not be taken."""
-            if lost is None or exc.code not in ("notion_error", "sync_down"):
-                return exc
-            return _Unknown(
-                f"the answer to the write was lost ({lost}) and the page could not be "
-                f"read to see whether it landed ({exc.message})"
-            )
 
         @contextmanager
         def looking() -> Iterator[None]:
             try:
-                yield
-            except Refused as exc:
-                raise _Failed(exc.code, exc.message) from None
+                with once_sent():
+                    yield
             except _Failed as exc:
-                raise ended(exc) from None
+                raise look_failed(exc, lost) from None
 
         def look_again(seen: dict | None = None) -> None:
-            assert still is not None
             with looking():
                 still(seen)
 
         for attempt in (1, 2):
             try:
-                return self._client.patch_page(
-                    page_id, body,
-                    before_retry=None if still is None else look_again)
+                with before_repeat(self._client, look_again):
+                    return self._client.patch_page(page_id, body)
             except WriteUncertain as exc:
                 lost = exc.reason
             except Stopped as exc:
-                raise ended(_failure(exc)) from None  # before the look, or before any PATCH
+                # Before the look, or before any PATCH.
+                raise look_failed(_failure(exc), lost) from None
             except (NotionHTTPError, RateLimited) as exc:
                 raise _failure(exc) from None
             with looking():
@@ -2201,8 +2210,7 @@ class WriteService:
                     "notion_error",
                     f"{lost}, twice; the page is as it was, the write did not land",
                 )
-            if still is not None:
-                look_again(page)
+            look_again(page)
             log.info("%s: the write did not land (%s); once more", page_id, lost)
         raise AssertionError("unreachable")
 

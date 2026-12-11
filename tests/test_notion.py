@@ -414,8 +414,55 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "patch_view",
         "delete_view",
         "priority",
+        "before_repeat",
         "waiting_priority",
     }
+
+
+def test_a_write_is_sent_again_only_after_the_look_declared_last(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    """The look of the inner context replaces the outer's, which is back after it;
+    a read sent again, a look's own too, takes none."""
+    fake.put_page(DS, make_page(1))
+    client = client_for(fake, time_)
+    looks: list[str] = []
+
+    def outer() -> None:
+        looks.append("outer")
+        fake.fail("/v1/pages/", 429, times=1, method="GET")
+        client.get_page(page_id(1))
+
+    def patch() -> None:
+        fake.fail("/v1/pages/", 429, times=1, method="PATCH")
+        client.patch_page(page_id(1), {"in_trash": False})
+
+    with client.before_repeat(outer):
+        patch()
+        with client.before_repeat(lambda: looks.append("inner")):
+            patch()
+        patch()
+    patch()
+
+    assert looks == ["outer", "inner", "outer"]
+
+
+def test_a_look_that_raises_stops_the_write_and_is_forgotten_after(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.put_page(DS, make_page(1))
+    client = client_for(fake, time_)
+    fake.fail("/v1/pages/", 429, times=2, method="PATCH")
+
+    def look() -> None:
+        raise LookupError
+
+    with pytest.raises(LookupError), client.before_repeat(look):
+        client.patch_page(page_id(1), {"in_trash": False})
+    assert len(fake.patches()) == 1
+
+    client.patch_page(page_id(1), {"in_trash": False})
+    assert len(fake.patches()) == 3
 
 
 def test_reads_page_data_source_and_property_item(

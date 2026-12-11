@@ -303,12 +303,13 @@ def test_a_field_edited_in_the_trash_before_the_restore_is_sent_again(
     assert fake.page(page["id"])["in_trash"]
 
 
-def test_trash_page_with_no_version_asked_looks_at_nothing_more(
+def test_trash_page_with_no_version_asked_looks_at_the_place_alone(
         daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """A field edited meanwhile does not stop it: no version was asked."""
     page = made(daemon)
     fail_the_patch(fake, page["id"], "429", lambda: rename(fake, page["id"]))
     mark = len(fake.requests)
 
     assert trash(daemon, page)["ok"]
 
-    assert sent(fake, page["id"], mark) == ["GET", "PATCH", "PATCH"]
+    assert sent(fake, page["id"], mark) == ["GET", "PATCH", "GET", "PATCH"]

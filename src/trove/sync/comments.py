@@ -139,11 +139,12 @@ class _Post(NamedTuple):
                      if self.keyed else "a retry without idempotency_key adds a second one")
             raise Unknown(f"the answer to the comment was lost ({exc.reason}); {retry}") \
                 from None
-        except (NotionHTTPError, RateLimited, Stopped) as exc:
-            # Notion refused, or it was never sent: the key is free again.
+        except (NotionHTTPError, RateLimited, Stopped, Failed) as exc:
+            # Notion refused, it was never sent, or the look before it was sent
+            # again after a 429 stopped it (Failed): the key is free again.
             if self.keyed:
                 self.journal.update(idempotency_key=None)
-            raise failure(exc) from None
+            raise (exc if isinstance(exc, Failed) else failure(exc)) from None
         return self.took(made, created=None)
 
     def took(self, made: dict, *, created: bool | None) -> dict:

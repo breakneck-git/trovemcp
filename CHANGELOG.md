@@ -59,6 +59,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of one is sent again, as it is before the first: a page moved elsewhere meanwhile
   is `forbidden` where the profile does not name its new place. So is a page moved
   to a collection the profile does not name: before, it was `version_conflict`.
+- The place of a page is looked at again before a write is sent again after a 429,
+  whatever the write: `trash_page` and `restore_page` with no version asked, the
+  writes of a body, the templates, `add_comment` and the reverts of these; not
+  `move_page`. A page moved during the wait is answered as before the first
+  request, `forbidden`, `unknown_collection` or `version_conflict`, or
+  `partial_write` where part of the write had landed, and the row is `failed`. A
+  look that fails is `notion_error`, and `sync_down` when the daemon stops. Such a
+  wait costs one read of the page more, and those of the pages above it where the
+  profile names a page.
 - Once the answer to an `update_page`, a `trash_page`, a `restore_page` or a
   `revert` of one was lost, a look at the page that fails, or a stop of the daemon
   before the request goes once more, is always `outcome_unknown`: before, some

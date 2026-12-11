@@ -85,6 +85,26 @@ def test_a_page_moved_out_of_the_area_before_the_repeat_is_not_written(
     assert (last["state"], last["reason"]) == ("failed", "forbidden")
 
 
+@pytest.mark.parametrize("op, method", [("append_body", "PATCH"), ("add_comment", "POST")])
+def test_a_body_or_a_comment_of_a_page_moved_out_of_the_area_is_not_written(
+        daemon: Daemon, fake: FakeNotion, op: str, method: str) -> None:
+    read = daemon.call(op="read_body", page_id=CHILD)
+    asked = {"text": "note"} if op == "add_comment" else {
+        "markdown": "new", "expected_body_version": read["body_version"]}
+    fake.fail("^/v1/", 429, times=1, method=method, code="rate_limited", retry_after="30",
+              then=lambda: fake.set_parent(CHILD, WORKSPACE))
+    mark = len(fake.requests)
+
+    answer = daemon.call(op=op, profile=PROFILE, page_id=CHILD, **asked)
+
+    assert answer.get("code") == "forbidden", answer
+    assert f"it is not under page:{ROOT}" in answer["error"]
+    assert [m for m, *_ in fake.requests[mark:] if m != "GET"] == [method]
+    assert fake.block_ids(CHILD) == [] and fake.comments() == []
+    last = daemon.writes()[-1]
+    assert (last["state"], last["reason"]) == ("failed", "forbidden")
+
+
 @pytest.mark.parametrize("first", [None, "trash_page"], ids=["trash_page", "revert of a trash"])
 def test_the_new_place_is_held_at_the_level_of_what_is_sent(
         daemon: Daemon, fake: FakeNotion, first: str | None) -> None:

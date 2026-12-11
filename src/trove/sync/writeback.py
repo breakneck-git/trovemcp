@@ -150,9 +150,9 @@ def _fill(
     try:
         page = candidate()
         pages.edited_at(page)  # the date written is this text: EditTimeRefused before any PATCH
-        client.patch_page(page_id, {"properties": {
-            source.writeback_field: {"date": {"start": page["last_edited_time"]}}}},
-            before_retry=candidate)
+        with client.before_repeat(candidate):
+            client.patch_page(page_id, {"properties": {
+                source.writeback_field: {"date": {"start": page["last_edited_time"]}}}})
     except _NotACandidate:
         return 0
     try:

@@ -313,16 +313,13 @@ class NotionClient:
 
     # -- writes -------------------------------------------------------------
 
-    def patch_page(
-        self, page_id: str, body: dict, *, before_retry: Callable[[], object] | None = None
-    ) -> dict:
+    def patch_page(self, page_id: str, body: dict) -> dict:
         """PATCH a page (patch-page): its answer is the page as it now is.
 
         Never sent twice on its own: 5xx, 529, a network error or an answer that
-        is not JSON raise WriteUncertain at once. A 429 waits and goes again,
-        after `before_retry` if one is given: what it raises stops the write."""
-        return self._call("PATCH", f"/pages/{quote(page_id, safe='')}", body, write=True,
-                          before_retry=before_retry)
+        is not JSON raise WriteUncertain at once. A 429 waits and goes again
+        (`before_repeat`)."""
+        return self._call("PATCH", f"/pages/{quote(page_id, safe='')}", body, write=True)
 
     def move_page(self, page_id: str, body: dict) -> dict:
         """POST a page's move (move-page): `{parent, missing_properties?}`; the
@@ -416,6 +413,19 @@ class NotionClient:
         finally:
             self._mine.priority = before
 
+    @contextmanager
+    def before_repeat(self, look: Callable[[], object]) -> Iterator[None]:
+        """`look` is called before each time a write this thread sends inside is sent
+        again after a 429, the pause waited out: what it raises stops the write. An
+        inner context's look takes the place of the outer's. A read takes none, so
+        `look` may read."""
+        before = getattr(self._mine, "look", None)
+        self._mine.look = look
+        try:
+            yield
+        finally:
+            self._mine.look = before
+
     def waiting_priority(self) -> int:
         """How many priority requests wait for a slot now."""
         with self._slot:
@@ -503,8 +513,7 @@ class NotionClient:
     # -- transport ----------------------------------------------------------
 
     def _call(
-        self, method: str, path: str, body: dict | None = None, *, write: bool = False,
-        before_retry: Callable[[], object] | None = None,
+        self, method: str, path: str, body: dict | None = None, *, write: bool = False
     ) -> dict:
         for attempt in range(self._attempts):
             try:
@@ -515,8 +524,9 @@ class NotionClient:
                         raise RateLimited(retry.pause_s) from None
                     raise NotionUnavailable(retry.reason) from None
                 self._sleep(retry.pause_s)
-                if before_retry is not None:
-                    before_retry()
+                look = getattr(self._mine, "look", None) if write else None
+                if look is not None:
+                    look()
         raise NotionUnavailable("no attempts were made")  # max_retries < 1
 
     def _check_stop(self) -> None:
