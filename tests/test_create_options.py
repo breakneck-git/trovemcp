@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fake_notion import FakeNotion
@@ -138,11 +139,11 @@ def test_the_option_joins_the_schema_as_held_after_the_write_not_before(
     is added to that schema, not to the one the write read before it."""
     sent = daemon.client.patch_page
 
-    def schema_read_then_sent(page_id: str, body: dict) -> dict:
+    def schema_read_then_sent(page_id: str, body: dict, **how: Any) -> dict:
         fake._sources[DS_MAIN]["properties"]["Extra"] = {
             "id": "extr", "name": "Extra", "type": "checkbox", "checkbox": {}}
         passes.refresh_schema(daemon.conn, daemon.client, MAIN, NOW)
-        return sent(page_id, body)
+        return sent(page_id, body, **how)
 
     monkeypatch.setattr(daemon.client, "patch_page", schema_read_then_sent)
     answer = update(daemon, "maker", {"Status": "Gamma"})

@@ -67,7 +67,9 @@ Then for each release:
    behind. Commit and push to `main`.
 5. Push the tag `v<version>` on that commit: `.github/workflows/release.yml` runs
    the tests of CI, builds from a fresh checkout and publishes to PyPI. Do not
-   publish a build made in a working clone.
+   publish a build made in a working clone. If the macOS job got no runner
+   ("The job was not acquired by Runner of type hosted"), re-run the failed
+   jobs of that run: nothing was published.
 6. Once PyPI has it, publish `server.json` to the MCP Registry with
    [`mcp-publisher`](https://github.com/modelcontextprotocol/registry):
    `mcp-publisher login github`, then `mcp-publisher publish`.

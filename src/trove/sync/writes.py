@@ -1210,7 +1210,12 @@ class WriteService:
         whether it is cannot be told). `then`: the way out a version_conflict
         names. `reverts`: the write a revert undoes and the properties its row
         holds as the page after it, by id; a field changed since that the row
-        does not hold is told by the write, not named. A page brought back keeps
+        does not hold is told by the write, not named.
+
+        The PATCH carries no condition (Notion takes none), so an edit made past
+        the daemon after the last look goes with the page. With a version asked,
+        the look is taken again before each time the PATCH is sent again: the
+        pause after a 429 is as long as Notion asks. A page brought back keeps
         the version of its body in the row, for a revert that trashes it to
         check."""
         schema = json.loads(stored["schema_json"] or "{}")
@@ -1231,7 +1236,8 @@ class WriteService:
             live = by_id(page["properties"])
             version = page_version(strip_volatile(live))
             moved = expected is not None and version != expected
-        if moved or edited:
+
+        def conflict(live: dict, moved: bool, edited: bool) -> str:
             changed = _changed(live, json.loads(stored["props_json"]), names) if moved else []
             if moved and reverts is not None:
                 since, held = reverts
@@ -1245,7 +1251,10 @@ class WriteService:
                     other = f"a field the row of write {since} does not hold"
                     changed = [f"{', '.join(cut)} (cut in the page, so not compared) or {other}"
                                if cut else other]
-            raise Refused("version_conflict", _conflict(changed + ["body"] * edited, then))
+            return _conflict(changed + ["body"] * edited, then)
+
+        if moved or edited:
+            raise Refused("version_conflict", conflict(live, moved, edited))
         was = flagged_gone(page)
         body = {"in_trash": trash}
         journal.update(before_json=canonical_json({"in_trash": was}), version_before=version)
@@ -1259,7 +1268,26 @@ class WriteService:
         def holds(seen: dict) -> bool:
             return flagged_gone(seen) is trash
 
-        patched = self._send(page_id, body, holds, expected)
+        def still(seen: dict | None) -> None:
+            """The page still as asked, before the PATCH goes again. `seen`: the
+            page as just read, if it was."""
+            if body_since is not None:
+                now = body_write.version_after(self._conn, self._client, page_id)
+                if now == "unknown":
+                    raise _Failed("version_conflict", "cannot tell whether the body changed "
+                                  f"since write {body_since[0]}; {then}")
+                if now != body_since[1]:
+                    raise _Failed("version_conflict", conflict(live, False, True))
+                seen = None  # reading the body took time: look at the page after it
+            if seen is None:
+                seen = self._get(page_id)
+            self._not_moved(seen, source, page_id)
+            fields = by_id(seen["properties"])
+            if page_version(strip_volatile(fields)) != expected:
+                raise _Failed("version_conflict", conflict(fields, True, False))
+
+        patched = self._send(page_id, body, holds, expected,
+                             still=None if expected is None else still)
         # The time of the answer the page is taken from, before any other request.
         fetched_at = self._client.received_at()
         try:
@@ -2002,14 +2030,25 @@ class WriteService:
         body: dict,
         holds: Callable[[dict], bool],
         expected: str | None,
+        *,
+        still: Callable[[dict | None], None] | None = None,
     ) -> dict:
         """PATCH, and after an answer that leaves it open, look before going again:
         a page that `holds` what was sent is done; one still at `expected` (or, with
         no version asked, one that does not hold it) gets the PATCH once more. A
-        look that fails leaves the outcome unknown."""
+        look that fails leaves the outcome unknown. `still` is called before the
+        PATCH goes again, after a 429 too, and raises to stop it; it is given the
+        page where it was just read."""
+
+        def before_retry() -> None:
+            assert still is not None
+            still(None)
+
         for attempt in (1, 2):
             try:
-                return self._client.patch_page(page_id, body)
+                return self._client.patch_page(
+                    page_id, body,
+                    before_retry=None if still is None else before_retry)
             except WriteUncertain as exc:
                 lost = exc.reason
             except (NotionHTTPError, RateLimited, Stopped) as exc:
@@ -2036,6 +2075,8 @@ class WriteService:
                     "notion_error",
                     f"{lost}, twice; the page is as it was, the write did not land",
                 )
+            if still is not None:
+                still(page)
             log.info("%s: the write did not land (%s); once more", page_id, lost)
         raise AssertionError("unreachable")
 

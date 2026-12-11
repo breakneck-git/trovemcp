@@ -164,15 +164,18 @@ def test_the_page_on_the_index_claims_the_registry_name(dist: Path) -> None:
     assert re.search(claim + r"(?=\s|<|-->|\Z)", str(_metadata(dist).get_payload()))
 
 
-# The version README upgrades from in its worked example: not the current one.
-UPGRADED_FROM = "v0.1.0"
+# The two places where README names the version its worked example upgrades from;
+# anywhere else an older version is a stale one.
+UPGRADED_FROM = ("from `v0.1.0`", "git checkout v0.1.0")
 
 
 def test_readme_installs_the_version_of_the_package() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    named = set(re.findall(r"\bv\d+\.\d+\.\d+\b", readme))
+    for place in UPGRADED_FROM:
+        assert readme.count(place) == 1, place
+        readme = readme.replace(place, "")
 
-    assert named - {UPGRADED_FROM} == {f"v{PROJECT['version']}"}
+    assert set(re.findall(r"\bv\d+\.\d+\.\d+\b", readme)) == {f"v{PROJECT['version']}"}
 
 
 def test_the_changelog_has_the_version_of_the_package_and_its_links() -> None:

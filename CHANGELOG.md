@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A `trash_page` with `expected_version`, and a `revert` that trashes a page,
+  look at the page again before the request is sent again (after a 429, or a
+  lost answer), the body too where the `revert` compares it: before, an edit
+  made in Notion during the wait went to the trash with the page and the call
+  answered `ok`. Such a repeat is now `version_conflict`. Notion takes no
+  condition on a write, so an edit at the very moment of the request still goes
+  with the page; the descriptions of both tools now say so, and that the icon,
+  the cover and comments are not compared.
+
 ## [0.2.2] - 2026-12-11
 
 ### Added

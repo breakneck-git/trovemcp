@@ -313,12 +313,16 @@ class NotionClient:
 
     # -- writes -------------------------------------------------------------
 
-    def patch_page(self, page_id: str, body: dict) -> dict:
+    def patch_page(
+        self, page_id: str, body: dict, *, before_retry: Callable[[], None] | None = None
+    ) -> dict:
         """PATCH a page (patch-page): its answer is the page as it now is.
 
         Never sent twice on its own: 5xx, 529, a network error or an answer that
-        is not JSON raise WriteUncertain at once. A 429 waits and goes again."""
-        return self._call("PATCH", f"/pages/{quote(page_id, safe='')}", body, write=True)
+        is not JSON raise WriteUncertain at once. A 429 waits and goes again,
+        after `before_retry` if one is given: what it raises stops the write."""
+        return self._call("PATCH", f"/pages/{quote(page_id, safe='')}", body, write=True,
+                          before_retry=before_retry)
 
     def move_page(self, page_id: str, body: dict) -> dict:
         """POST a page's move (move-page): `{parent, missing_properties?}`; the
@@ -499,7 +503,8 @@ class NotionClient:
     # -- transport ----------------------------------------------------------
 
     def _call(
-        self, method: str, path: str, body: dict | None = None, *, write: bool = False
+        self, method: str, path: str, body: dict | None = None, *, write: bool = False,
+        before_retry: Callable[[], None] | None = None,
     ) -> dict:
         for attempt in range(self._attempts):
             try:
@@ -510,6 +515,8 @@ class NotionClient:
                         raise RateLimited(retry.pause_s) from None
                     raise NotionUnavailable(retry.reason) from None
                 self._sleep(retry.pause_s)
+                if before_retry is not None:
+                    before_retry()
         raise NotionUnavailable("no attempts were made")  # max_retries < 1
 
     def _check_stop(self) -> None:
