@@ -467,6 +467,11 @@ def _could_be(value: Any, operand: Any) -> bool:
     if not isinstance(value, (Reading, Reached)) or not value.lost:
         return False
     if value.ids_known:
+        # A path leaves an empty value out, and no id is one; a relation field is told
+        # apart by having no `untitled`.
+        on_path = isinstance(value, Reached) or getattr(value, "untitled", None) is not None
+        if operand == "" and on_path:
+            return False
         # The ids are all known; the title of a missing page is not. A list at the end of
         # a path may be of titles, so there anything but ids in it is in doubt.
         if isinstance(operand, list) and getattr(value, "untitled", None) is not None:
@@ -497,7 +502,7 @@ def _same(value: Any, operand: Any, named: bool) -> bool:
 def _whole(value: Any, operand: Any) -> bool:
     """The value compared whole, in order: as the database holds it, or, a list at the
     end of a path through relations, also by the titles there (`Reading.untitled`)."""
-    stored = value.stored if isinstance(value, (Reading, Reached)) else value
+    stored = _stored(value)
     untitled = getattr(value, "untitled", None)
     if untitled is None or not isinstance(operand, list):
         return stored == operand
@@ -505,6 +510,22 @@ def _whole(value: Any, operand: Any) -> bool:
     # The titles as written, or spelled as ids, which is how every list was read before.
     named = value.texts in (operand[:titles], ids[:titles]) and ids[titles:] == untitled
     return stored == ids or named
+
+
+def _whole_among(value: Any, operands: Any) -> bool:
+    """Whether any of `operands` is the value compared whole. An operand may hold many
+    values and the items be many, so they are tried one by one only where `_whole` can
+    answer otherwise than `==`: for lists, at the end of a path."""
+    if getattr(value, "untitled", None) is None:
+        return _stored(value) in operands
+    return list in map(type, operands) and any(
+        _whole(value, each) for each in operands if isinstance(each, list)
+    )
+
+
+def _stored(value: Any) -> Any:
+    """The value as the database holds it."""
+    return value.stored if isinstance(value, (Reading, Reached)) else value
 
 
 _DATE_OPERATORS = ("before", "after", "on_or_before", "on_or_after")
@@ -674,9 +695,7 @@ def _in(field: str, value: Any, operand: Any) -> bool:
     """
     _require_list(field, "in", operand)
     if isinstance(value, list):
-        return any(_whole(value, each) for each in operand) or any(
-            leaf in operand for leaf in _leaves(value)
-        )
+        return _whole_among(value, operand) or any(leaf in operand for leaf in _leaves(value))
     return value in operand
 
 

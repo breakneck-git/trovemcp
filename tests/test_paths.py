@@ -990,6 +990,44 @@ def test_a_title_spelled_as_an_id_still_answers_a_lone_value_in_another_spelling
         assert _count(tools, "loans", {"Member": spelled}) == 0
 
 
+def test_a_list_is_not_what_a_half_lost_path_to_another_field_holds(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("checkins", 41, Visit="Drill back", Start="2026-10-17T09:00:00+02:00",
+                Loan=[page_id(11), page_id(99)])
+
+    assert _rows(tools, {"Loan.Status": ["Open"]}) == ([], [])
+    assert _rows(tools, {"Loan.Status": {"in": [["Open"]]}}) == ([], [])
+    assert _rows(tools, {"Loan.Status": {"not": ["Open"]}}) == (_pages(41), _pages(41))
+
+
+def test_a_list_through_several_pages_is_in_the_order_the_path_meets_them(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(2)])
+    sync_db.put("loans", 12, Name="Bench saw", Member=[page_id(1)])
+    sync_db.put("checkins", 41, Visit="Drill back", Start="2026-10-17T09:00:00+02:00",
+                Loan=[page_id(11), page_id(12)])
+
+    for met in ([page_id(2), page_id(1)], ["Amos", "Greta"]):
+        assert _count(tools, "checkins", {"Loan.Member": met}) == 1
+        assert _count(tools, "checkins", {"Loan.Member": {"in": [met]}}) == 1
+        assert _count(tools, "checkins", {"Loan.Member": met[::-1]}) == 0
+
+
+@pytest.mark.parametrize("path", ["Loan.id", "Loan.Member.id", "Loan.Member"])
+def test_not_empty_text_on_a_path_is_never_in_doubt(
+    tools: Tools, sync_db: SyncDb, path: str
+) -> None:
+    """An id is never empty, and a path leaves an empty title out of what it is not."""
+    _lost_links(sync_db)
+
+    for negation in ({"not": ""}, {"not_in": [""]}):
+        doubted = _rows(tools, {path: negation})[1]
+        # Only behind a missing page on the way is anything unknown, and "" is not it.
+        assert doubted == []
+
+
 def test_two_pages_of_one_title_are_one_title_and_two_ids_in_a_list(
     tools: Tools, sync_db: SyncDb
 ) -> None:
