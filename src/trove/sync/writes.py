@@ -60,11 +60,13 @@ schema, the database, the views — are `writes_admin`'s.
 A PATCH is never sent again blindly: after a 5xx, a 409 `conflict_error`,
 a broken connection or an answer that is not JSON the page is read; if it holds
 what was asked the write is done; if it is still at the version read, the PATCH
-goes once more; otherwise it is a version conflict. When that read fails too,
-nobody can tell whether the write landed: the row is `unknown` and the answer
-`outcome_unknown`. So too when a list of 25 or more it writes cannot be read
-whole then. After a 429, which says the write did not land, a PATCH that was
-asked a version looks at the page too, and goes again only to one still at it.
+goes once more; otherwise it is a version conflict. When that look — at the page,
+its body or a list of 25 or more — fails or is stopped, nobody can tell whether
+the write landed: the row is `unknown` and the answer `outcome_unknown`, a stop
+while the PATCH waits to go once more included. After a 429, which says the write
+did not land, a PATCH that was asked a version looks at the page too, and goes
+again only to one still at it; a look that fails or is stopped then is `failed`,
+`notion_error` or `sync_down`, unless an answer was lost before.
 
 After the write the page is read again and written into the database with the
 time of that answer (`fetched_at`), so the next read is fresh without a pass of
@@ -276,11 +278,6 @@ class _Create:
     # The request as asked, but its body: what its request_hash and a retry
     # with its key and another request look for.
     asked: dict
-
-
-class _Unread(Exception):
-    """A list could not be read whole before the PATCH goes again: whether it was
-    edited, or holds what was written, cannot be told."""
 
 
 def _unknown(journal: _Journal, exc: _Unknown) -> dict:
@@ -1877,15 +1874,11 @@ class WriteService:
                 seen, body
             )
 
-        lost = False
-
         def still(seen: dict | None) -> None:
             """Before the PATCH goes again: the version and the place of the page,
             the lists of 25 or more the version does not cover, and the icon where
-            one Notion hosts is not to be lost. `seen`: the page as just read, after
-            a lost answer."""
-            nonlocal lost
-            lost = lost or seen is not None  # a 429 to the second send too
+            one Notion hosts is not to be lost. `seen`: the page as just read, if it
+            was."""
             try:
                 seen = self._still_at(
                     page_id, source, expected, seen,
@@ -1894,11 +1887,6 @@ class WriteService:
                     _refuse_lost(_icon_lost(body.get("icon"), seen.get("icon")))
                 self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
                                 again=True)
-            except _Unread as exc:
-                if not lost:
-                    raise _Failed("notion_error", f"{exc}; the write did not land") from None
-                raise _Unknown(f"the answer to the write was lost and {exc} to see whether "
-                               "it landed") from None
             except Refused as exc:
                 # A request has gone: the row is `failed`, not `refused`.
                 raise _Failed(exc.code, exc.message) from None
@@ -2020,7 +2008,7 @@ class WriteService:
         version is CAPPED: read it whole and compare it with what Trove holds,
         which is what the caller saw. `again`: the PATCH was sent before. A list that
         holds what it writes is then no edit: it may have landed; nor is one that
-        could not be read: `_Unread`. The whole values, by property id."""
+        could not be read: `notion_error`. The whole values, by property id."""
         cut_now = {
             p.pid for p in planned
             if p.kind in ("relation", "people") and capped(by_id(page["properties"]).get(p.pid) or {})
@@ -2057,8 +2045,8 @@ class WriteService:
                 + " (a list of 25 or more, read whole; or Trove holds it cut)",
             )
         if unread:
-            raise _Unread(f"a list of 25 or more could not be read whole "
-                          f"({', '.join(sorted(unread))})")
+            raise _Failed("notion_error", "a list of 25 or more could not be read whole: "
+                          + ", ".join(sorted(unread)))
         return {pid: whole[pid] for pid in cut_now}
 
     # -- Notion --------------------------------------------------------------
@@ -2098,14 +2086,28 @@ class WriteService:
     ) -> dict:
         """PATCH, and after an answer that leaves it open, look before going again:
         a page that `holds` what was sent is done; one still at `expected` (or, with
-        no version asked, one that does not hold it) gets the PATCH once more. A
-        look that fails leaves the outcome unknown. `still` is called before the
-        PATCH goes again, after a 429 too, and raises to stop it; it is given the
-        page where it was just read."""
+        no version asked, one that does not hold it) gets the PATCH once more.
+        `still` is called before the PATCH goes again, after a 429 too, and raises
+        to stop it; it is given the page where it was just read. Once an answer was
+        lost, a look that fails or is stopped leaves the outcome unknown."""
+        lost: str | None = None
+
+        def ended(exc: _Failed) -> _Failed | _Unknown:
+            """What a look ends the call as: `exc`, where it found the page changed
+            or no answer was lost; unknown, where it could not be taken."""
+            if lost is None or exc.code not in ("notion_error", "sync_down"):
+                return exc
+            return _Unknown(
+                f"the answer to the write was lost ({lost}) and the page could not be "
+                f"read to see whether it landed ({exc.message})"
+            )
 
         def before_retry() -> None:
             assert still is not None
-            still(None)
+            try:
+                still(None)
+            except _Failed as exc:
+                raise ended(exc) from None
 
         for attempt in (1, 2):
             try:
@@ -2114,15 +2116,14 @@ class WriteService:
                     before_retry=None if still is None else before_retry)
             except WriteUncertain as exc:
                 lost = exc.reason
-            except (NotionHTTPError, RateLimited, Stopped) as exc:
+            except Stopped as exc:
+                raise ended(_failure(exc)) from None  # before the look, or before any PATCH
+            except (NotionHTTPError, RateLimited) as exc:
                 raise _failure(exc) from None
             try:
                 page = self._get(page_id)
             except _Failed as exc:
-                raise _Unknown(
-                    f"the answer to the write was lost ({lost}) and the page could not be "
-                    f"read to see whether it landed ({exc.message})"
-                ) from None
+                raise ended(exc) from None
             if holds(page):
                 log.info("%s: the write landed though its answer was lost (%s)", page_id, lost)
                 return page
@@ -2139,7 +2140,10 @@ class WriteService:
                     f"{lost}, twice; the page is as it was, the write did not land",
                 )
             if still is not None:
-                still(page)
+                try:
+                    still(page)
+                except _Failed as exc:
+                    raise ended(exc) from None
             log.info("%s: the write did not land (%s); once more", page_id, lost)
         raise AssertionError("unreachable")
 

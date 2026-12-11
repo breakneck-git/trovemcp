@@ -23,7 +23,14 @@ from test_write_daemon import (
     page_id,
 )
 from test_write_files import HOSTED_IMAGE
-from test_write_trash_window import FAILURES, fail_the_patch, rename, sent
+from test_write_trash_window import (
+    FAILURES,
+    assert_unknown,
+    break_reads,
+    fail_the_patch,
+    rename,
+    sent,
+)
 
 from trove.sync import passes
 
@@ -161,8 +168,9 @@ def test_a_list_that_cannot_be_read_after_a_lost_answer_and_a_429_is_unknown(
 
 
 @pytest.mark.parametrize("how", FAILURES)
-def test_a_stop_while_the_list_is_read_again_is_sync_down(
+def test_a_stop_while_the_list_is_read_again(
         daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
+    """`sync_down` after a 429; unknown after a lost answer, as any look is."""
     crowd(daemon, fake)
     stop = threading.Event()
     daemon.client._stop = stop
@@ -172,7 +180,38 @@ def test_a_stop_while_the_list_is_read_again_is_sync_down(
     answer = update(daemon, P4, Owner=[*MANY, page_id(201)])
     stop.clear()
 
-    assert_stopped(daemon, fake, answer, "sync_down")
+    if how == "429":
+        assert_stopped(daemon, fake, answer, "sync_down")
+    else:
+        assert_unknown(daemon, answer)
+
+
+@pytest.mark.parametrize("why", ["fails", "stops"])
+def test_a_page_that_cannot_be_read_after_a_lost_answer_is_unknown(
+        daemon: Daemon, fake: FakeNotion, why: str) -> None:  # noqa: F811
+    """The icon the call writes is read with it."""
+    stops: list[threading.Event] = []
+    fail_the_patch(fake, P1, "502", lambda: stops.append(
+        break_reads(daemon, fake, f"^/v1/pages/{P1}$", why)))
+
+    answer = write_icon(daemon)
+    stops[0].clear()
+    fake.clear_failures()
+
+    assert_unknown(daemon, answer)
+
+
+def test_a_stop_while_the_second_send_of_an_update_waits_is_unknown(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    stop = threading.Event()
+    daemon.client._stop = stop
+    fail_the_patch(fake, P1, "502")
+    fail_the_patch(fake, P1, "429", stop.set)
+
+    answer = update(daemon)
+    stop.clear()
+
+    assert_unknown(daemon, answer)
 
 
 def test_a_stop_while_the_list_is_read_at_the_first_look_is_sync_down(

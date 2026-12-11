@@ -152,17 +152,78 @@ def test_a_stop_while_the_revert_waits_is_sync_down(
     assert_failed(daemon, fake, page, answer, "sync_down")
 
 
-@pytest.mark.parametrize("how", FAILURES)
-def test_a_body_that_cannot_be_read_again_is_notion_error(
-        daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
+def test_a_body_that_cannot_be_read_again_after_a_429_is_notion_error(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
     page = made(daemon)
-    fail_the_patch(fake, page["id"], how, lambda: fake.fail(
+    fail_the_patch(fake, page["id"], "429", lambda: fake.fail(
         f"^/v1/blocks/{page['id']}", status=500, times=99, method="GET"))
 
     answer = revert_create(daemon, page)
     fake.clear_failures()
 
     assert_failed(daemon, fake, page, answer, "notion_error")
+
+
+def assert_unknown(d: Daemon, answer: dict) -> None:
+    """The look after a lost answer could not be taken: the write may have landed."""
+    assert answer.get("code") == "outcome_unknown", answer
+    last = d.writes()[-1]
+    assert (last["state"], last["reason"]) == ("unknown", "outcome_unknown")
+
+
+def break_reads(d: Daemon, fake: FakeNotion, path: str, why: str) -> threading.Event:
+    """The GETs of `path` fail from now on (`fails`), or the daemon is told to stop
+    during the first (`stops`). The stop, to be cleared at the end."""
+    stop = threading.Event()
+    d.client._stop = stop
+    fake.fail(path, status=500, times=99, method="GET",
+              then=stop.set if why == "stops" else None)
+    return stop
+
+
+@pytest.mark.parametrize("why", ["fails", "stops"])
+@pytest.mark.parametrize("look", ["page", "body", "page after the body"])
+def test_a_look_after_a_lost_answer_that_cannot_be_taken_is_unknown(
+        daemon: Daemon, fake: FakeNotion, look: str, why: str) -> None:  # noqa: F811
+    page = made(daemon)
+    of_page, of_body = f"^/v1/pages/{page['id']}$", f"^/v1/blocks/{page['id']}"
+    stops: list[threading.Event] = []
+
+    def broken(path: str) -> None:
+        stops.append(break_reads(daemon, fake, path, why))
+
+    def meanwhile() -> None:
+        if look == "page after the body":
+            fake.fail(f"{of_body}/children", status=500, times=1, method="GET",
+                      then=lambda: broken(of_page))
+        else:
+            broken(of_page if look == "page" else of_body)
+
+    fail_the_patch(fake, page["id"], "502", meanwhile)
+
+    answer = revert_create(daemon, page)
+    for stop in stops:
+        stop.clear()
+    fake.clear_failures()
+
+    assert stops, "the read was broken"
+    assert_unknown(daemon, answer)
+
+
+@pytest.mark.parametrize("versioned", [True, False])
+def test_a_stop_while_the_second_send_waits_is_unknown_after_a_lost_answer(
+        daemon: Daemon, fake: FakeNotion, versioned: bool) -> None:  # noqa: F811
+    """The 429 is to the second send: the first may have landed all the same."""
+    page = made(daemon)
+    stop = threading.Event()
+    daemon.client._stop = stop
+    fail_the_patch(fake, page["id"], "502")
+    fail_the_patch(fake, page["id"], "429", stop.set)
+
+    answer = trash(daemon, page, **({"expected_version": page["version"]} if versioned else {}))
+    stop.clear()
+
+    assert_unknown(daemon, answer)
 
 
 def test_a_body_that_cannot_be_read_before_the_revert_is_notion_error(

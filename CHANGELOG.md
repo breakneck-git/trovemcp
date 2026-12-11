@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request.
 - A write of a list of 25 or more answers `sync_down` when the daemon stops while
   it reads the list: before, the connection was closed with no answer.
+- Once the answer to an `update_page`, a `trash_page`, a `restore_page` or a
+  `revert` of one was lost, a look at the page that fails, or a stop of the daemon
+  before the request goes once more, is always `outcome_unknown`: before, some
+  were `notion_error` or `sync_down`, as if the write had not landed.
 - The date `[sources.writeback]` fills is no longer written over one set in Notion,
   nor on a page opened again, while the sync waited out a 429.
 - A `revert` that trashes a page and cannot read its body first is
