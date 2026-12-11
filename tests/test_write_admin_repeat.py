@@ -11,6 +11,7 @@ and `test_create_database`. Every id, name and value is invented.
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -216,6 +217,23 @@ def test_a_property_added_in_notion_meanwhile_is_a_version_conflict(
         lambda: fake.source(DS_MAIN)["properties"].update(Extra=extra), "version_conflict")
 
     assert "Extra" in said
+
+
+def test_a_title_changed_meanwhile_is_the_one_a_revert_puts_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """No hash of a schema shows the title: the write goes, over the title held then."""
+    daemon.profiles_path.write_text(PROFILES)
+    edited = text("Edited")
+    _wait_out(fake, "PATCH", lambda: fake.source(DS_MAIN).update(title=edited))
+
+    done = _done(schema_call(daemon, [{"op": "set_title", "title": "Ours"}], profile="owner"))
+
+    assert json.loads(daemon.writes()[-1]["before_json"])["title"] == edited
+    first, second = (body for m, _p, body, _h in fake.requests[daemon.mark:] if m == "PATCH")
+    assert first == second
+    _done(daemon.call(op="revert", profile="owner", write_id=done["write_id"]))
+    assert fake.source(DS_MAIN)["title"][0]["text"]["content"] == "Edited"
 
 
 # -- the database ------------------------------------------------------------------

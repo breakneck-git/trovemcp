@@ -23,6 +23,9 @@ check made before the first request is made anew first: of the page a database i
 made under, of the hash of the schema, of the database of the collection and every
 data source in it, of the collection a view shows, and for a revert of the fields
 the write it reverts left. What stops the repeat is `failed`, a request having gone.
+With it a change of a schema takes anew what the row keeps from before the write and
+the answer gives as `lost_files`: both are as the last look before a request found
+them. What is sent stays as it was first made.
 
 A revert of a schema change writes back what the row holds from before: a
 rename, a configuration, the title, the icon. An added property or option is
@@ -171,9 +174,6 @@ class _Plan:
     # The changes as the row keeps them: op, and the property id it touched.
     changes: list[dict[str, Any]] = field(default_factory=list)
     checks: list[Callable[[dict], bool]] = field(default_factory=list)
-    # What a destructive change loses that only a file upload writes back: the
-    # files Notion hosts, by property name, page by page.
-    lost_files: dict[str, list[dict]] | None = None
     # The files properties the changes delete or convert, as (name, property).
     losing: list[tuple[str, dict]] = field(default_factory=list)
     # Why update_schema does not make these changes, once they are found sound.
@@ -181,6 +181,13 @@ class _Plan:
 
     def props(self) -> dict[str, Any]:
         return self.body.setdefault("properties", {})
+
+    @property
+    def lost_files(self) -> dict[str, list[dict]] | None:
+        """What a destructive change loses that only a file upload writes back: the
+        files Notion hosts, by property name, page by page, as read last. None for
+        another change."""
+        return self.before.get("lost_files")
 
 
 @dataclass(frozen=True)
@@ -260,7 +267,6 @@ class AdminWrites:
             if plan.refusal is not None:
                 raise plan.refusal
             if destructive:
-                plan.lost_files = lost
                 plan.before["lost_files"] = lost
             return plan
 
@@ -296,7 +302,9 @@ class AdminWrites:
     ) -> dict:
         """GET, the hash, the plan, PATCH, the write-through of a change of a
         data source's schema. The PATCH holds the complete list of a select's
-        options: the hash is looked at again before each repeat."""
+        options: the hash is looked at again before each repeat, and what was
+        before the write is taken again as before the first request: the title, the
+        icon and the files a change loses are in no hash."""
         ds_id = source.data_source_id
 
         def look() -> dict:
@@ -307,9 +315,16 @@ class AdminWrites:
                 raise Refused("version_conflict", _schema_conflict(stored, held))
             return live
 
+        def planned() -> _Plan:
+            plan = planner(look())
+            journal.update(before_json=canonical_json(plan.before), version_before=expected)
+            return plan
+
+        def look_again() -> None:
+            plan.before = planned().before
+
         journal.open("pending")
-        plan = planner(look())
-        journal.update(before_json=canonical_json(plan.before), version_before=expected)
+        plan = planned()
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
                               "body": plan.body}
@@ -323,7 +338,7 @@ class AdminWrites:
             return seen if all(check(seen) for check in plan.checks) else None
 
         patched = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
-                        look, landed, "the data source")
+                        look_again, landed, "the data source")
         try:
             fresh = self._refresh(source)
             result = write.stored_schema(self._conn, source) if fresh else patched

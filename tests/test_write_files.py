@@ -29,6 +29,7 @@ from test_write_daemon import (
     main_schema,
     page_id,
 )
+from test_write_place_repeat import _assert_failed, _wait_out
 
 from trove.sync import write_journal
 from trove.sync.writes_admin import LOST_PAGES_SHOWN
@@ -476,6 +477,101 @@ def test_the_files_are_read_of_the_property_the_change_deletes(
         assert len(queries(fake)) == before
     finally:
         d.close()
+
+
+LATE: dict[str, Any] = {**HOSTED, "name": "late.txt"}
+
+
+def named(*files: str) -> dict:
+    """`lost_files` of an answer where the one page loses `files`."""
+    return {"Files": {"page_count": 1, "pages": [{"page_id": P1, "files": list(files)}]}}
+
+
+def assert_lost(d: Daemon, answer: dict, *files: str) -> None:
+    """The answer and the row of the write done both name `files`, and no others."""
+    assert answer["ok"] is True, answer
+    assert answer["lost_files"] == (named(*files) if files else {}), answer
+    row = d.writes()[-1]
+    assert row["state"] == "done", row
+    assert json.loads(row["before_json"])["lost_files"] == (
+        {"Files": named(*files)["Files"]["pages"]} if files else {}), row
+
+
+def files_become(fake: FakeNotion, *files: dict) -> None:
+    fake.page(P1)["properties"]["Files"]["files"] = list(files)
+
+
+@pytest.mark.parametrize("change", LOSING)
+def test_a_file_uploaded_while_the_request_waits_is_named_with_the_others(
+    hosted: Daemon, fake: FakeNotion, change: dict
+) -> None:
+    _wait_out(fake, "PATCH", lambda: files_become(fake, HOSTED, LATE))
+
+    answer = schema(hosted, change)
+
+    assert_lost(hosted, answer, "kept.txt", "late.txt")
+    assert len(fake.patches()) == 2
+
+
+def test_a_file_taken_away_while_the_request_waits_is_not_named(
+    hosted: Daemon, fake: FakeNotion
+) -> None:
+    _wait_out(fake, "PATCH", lambda: files_become(fake))
+
+    answer = schema(hosted, LOSING[0])
+
+    assert_lost(hosted, answer)
+    assert len(fake.patches()) == 2
+
+
+def test_the_files_named_are_those_of_the_last_look(hosted: Daemon, fake: FakeNotion) -> None:
+    _wait_out(fake, "PATCH", lambda: files_become(fake, HOSTED, LATE))
+    _wait_out(fake, "PATCH", lambda: files_become(fake, LATE))
+
+    answer = schema(hosted, LOSING[0])
+
+    assert_lost(hosted, answer, "late.txt")
+    assert len(fake.patches()) == 3
+
+
+def test_the_files_are_named_after_a_wait_and_a_lost_answer(
+    hosted: Daemon, fake: FakeNotion
+) -> None:
+    _wait_out(fake, "PATCH", lambda: files_become(fake, HOSTED, LATE))
+    _wait_out(fake, "PATCH", status=502, applied=True)
+
+    answer = schema(hosted, LOSING[0])
+
+    assert_lost(hosted, answer, "kept.txt", "late.txt")
+    assert len(fake.patches()) == 2
+
+
+def test_a_schema_change_whose_files_are_not_read_again_is_not_sent_again(
+    hosted: Daemon, fake: FakeNotion
+) -> None:
+    _wait_out(fake, "PATCH", lambda: fake.fail(
+        rf"/v1/data_sources/{DS_MAIN}/query", 500, times=50, method="POST"))
+
+    answer = schema(hosted, LOSING[0])
+
+    _assert_failed(hosted, answer, "notion_error")
+    assert len(fake.patches()) == 1
+    assert "Files" in fake.source(DS_MAIN)["properties"]
+
+
+@pytest.mark.parametrize("waits", [0, 1])
+def test_the_files_are_read_once_before_each_request(
+    hosted: Daemon, fake: FakeNotion, waits: int
+) -> None:
+    for _ in range(waits):
+        _wait_out(fake, "PATCH")
+
+    answer = schema(hosted, LOSING[0])
+
+    assert_lost(hosted, answer, "kept.txt")
+    asked = [m for m, _p, _b, _h in fake.requests[hosted.mark:]]
+    # The schema, the files, the change; then the schema read into Trove.
+    assert asked == ["GET", "POST", "PATCH"] * (waits + 1) + ["GET"]
 
 
 # -- an icon or a cover Notion hosts -------------------------------------------

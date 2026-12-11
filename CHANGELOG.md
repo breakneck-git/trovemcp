@@ -97,7 +97,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that fails is `notion_error`, and `sync_down` when the daemon stops. In all of
   these the row is `failed`. Such a wait costs one read more, two for the writes of
   a database, and for `create_database` those of the pages above the one it goes
-  under.
+  under; an `update_schema_destructive` that loses files also reads again the pages
+  that hold them, property by property.
+- `lost_files` of an `update_schema_destructive`, and what the row of any change of a
+  schema keeps from before it, are as read before the last request sent: where the
+  request is sent again after a 429, they are read again.
 - A `revert` of a `move_page` whose page is now where the profile holds nothing is
   `forbidden`, and one in a collection Trove does not sync `unknown_collection`, as
   at any other write: before, both were `version_conflict`.
