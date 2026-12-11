@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `replace_body` and `apply_template_destructive` no longer erase a body edited in
+  Notion while the write waited out a 429: before it is sent again, the body is
+  read anew, and one no longer at `expected_body_version` ends the write `failed`
+  with `version_conflict`, nothing sent again. Before, the write was sent again
+  and answered `ok`, the edit lost. Once part of a `replace_body` has landed the
+  body is no longer read before a repeat; an edit made in Notion after that
+  point is still erased.
 - A `revert` of an `append_body` or a `delete_blocks` again, after a `revert` of it
   whose outcome is unknown and whose body after could not be read (an answer
   lost, then the daemon stopped): before, it was refused, to be finished by hand,

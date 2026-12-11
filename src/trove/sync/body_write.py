@@ -24,6 +24,9 @@ go with it, and it can be restored. A body the markdown does not carry
 all of is refused: `before_json`, the markdown before, is what a revert writes
 back. After a lost answer to a trash the block is read: in the trash, done;
 not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
+Before its first append is sent again after a 429 the body is read anew
+(`body_kept`), as `apply_template_destructive`'s before its PATCH: one changed
+meanwhile is `version_conflict`, not erased.
 
 `append_body` keeps in `after_json` the ids of the blocks it made at the top
 level (`"made"`, in order). An answer to a put not at the end lists the blocks
@@ -72,7 +75,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
 from typing import Any, TypeVar
@@ -91,6 +95,7 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     Unknown,
+    before_repeat,
     failure,
     landed_after,
     landed_then_failed,
@@ -527,7 +532,10 @@ def _after_open(
                 **({"trash": len(writer.old)} if replace else {}),
                 "notion_request": {"method": "PATCH", "path": f"/v1/blocks/{page_id}/children",
                                    "body": _body(first.children, anchor)}}
-    return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
+    if not replace:
+        return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
+    with body_kept(conn, client, page_id, expected, lambda: writer.landed):
+        return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
 
 
 def _within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
@@ -595,10 +603,7 @@ def read_before(
     live = body_read.tree(conn, client, page_id)
     before = body.render(live)
     journal.update(before_json=canonical_json(before.markdown), version_before=before.version)
-    if before.version != expected:
-        raise Failed("version_conflict", "the body has changed since it was read: read it "
-                     "again with read_body and write against its body_version; nothing "
-                     "was written")
+    _at_version(before, expected)
     if erased_by is not None and not before.lossless:
         # The markdown before is the journal's and the revert's: it must be all of it.
         op, instead = erased_by
@@ -607,6 +612,31 @@ def read_before(
                       f"mention): {op} would take it away; use {instead} or edit it "
                       "in Notion")
     return live
+
+
+def _at_version(now: body.Body, expected: str) -> None:
+    """Failed version_conflict unless the body `now` is the body read at `expected`:
+    the one check of the version, before the first request and before a repeat."""
+    if now.version != expected:
+        raise Failed("version_conflict", "the body has changed since it was read: read it "
+                     "again with read_body and write against its body_version; nothing "
+                     "was written")
+
+
+@contextmanager
+def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expected: str,
+              landed: Callable[[], bool] = lambda: False) -> Iterator[None]:
+    """For a write inside that erases the body read at `expected`: before each time
+    a request of it is sent again after a 429, after the look at the place declared
+    around it, the body is read anew and must still be at `expected`
+    (`_at_version`): one changed meanwhile is not erased. Once part of the write
+    has `landed` the body is no longer the one read, and is not read."""
+    def look() -> None:
+        if not landed():
+            _at_version(body.render(body_read.tree(conn, client, page_id)), expected)
+
+    with before_repeat(client, look, also=True):
+        yield
 
 
 def _carried_out(

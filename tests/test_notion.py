@@ -532,6 +532,35 @@ def test_a_write_is_sent_again_only_after_the_look_declared_last(
     assert looks == ["outer", "inner", "outer"]
 
 
+def test_a_look_declared_also_is_taken_after_the_outer_one(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    """Of a stop, the outer look's comes first: the inner one is not taken."""
+    fake.put_page(DS, make_page(1))
+    client = client_for(fake, time_)
+    looks: list[str] = []
+
+    def patch() -> None:
+        fake.fail("/v1/pages/", 429, times=1, method="PATCH")
+        client.patch_page(page_id(1), {"in_trash": False})
+
+    def stops() -> None:
+        looks.append("outer stops")
+        raise LookupError
+
+    with client.before_repeat(lambda: looks.append("outer")):
+        with client.before_repeat(lambda: looks.append("also"), also=True):
+            patch()
+        patch()
+    with client.before_repeat(stops), client.before_repeat(
+            lambda: looks.append("also"), also=True), pytest.raises(LookupError):
+        patch()
+    with pytest.raises(RuntimeError), client.before_repeat(lambda: None, also=True):
+        pass
+
+    assert looks == ["outer", "also", "outer", "outer stops"]
+
+
 def test_the_look_declared_is_taken_on_demand_and_there_must_be_one(
     fake: FakeNotion, time_: FakeTime
 ) -> None:

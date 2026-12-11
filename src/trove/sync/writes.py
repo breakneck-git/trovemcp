@@ -651,7 +651,11 @@ class WriteService:
             return {"ok": True, "dry_run": True, "write_id": write_id,
                     "notion_request": notion_request}
         try:
-            self._client.patch_page(page_id, api)
+            if expected is None:
+                self._client.patch_page(page_id, api)
+            else:
+                with body_write.body_kept(self._conn, self._client, page_id, expected):
+                    self._client.patch_page(page_id, api)
         except WriteUncertain as exc:
             # Never sent again: a second template is a second copy of its content.
             lost = _Unknown(f"the answer to the template was lost ({exc.reason})")

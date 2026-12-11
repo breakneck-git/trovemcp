@@ -418,14 +418,26 @@ class NotionClient:
             self._mine.priority = before
 
     @contextmanager
-    def before_repeat(self, look: Callable[[], object]) -> Iterator[None]:
+    def before_repeat(self, look: Callable[[], object], *, also: bool = False) -> Iterator[None]:
         """`look` is called before each time a write this thread sends inside is sent
         again after a 429, the pause waited out: what it raises stops the write. Outside
         any such context a write is not sent again: RateLimited at its first 429. An
-        inner context's look takes the place of the outer's. A read takes none, so
+        inner context's look takes the place of the outer's; with `also` it is taken
+        after the outer's, which must be declared (RuntimeError). A read takes none, so
         `look` may read."""
         before = getattr(self._mine, "look", None)
-        self._mine.look = look
+        if also:
+            if before is None:
+                raise RuntimeError("a look is declared to follow another, with none declared")
+            outer = before
+
+            def both() -> None:
+                outer()
+                look()
+
+            self._mine.look = both
+        else:
+            self._mine.look = look
         try:
             yield
         finally:
