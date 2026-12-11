@@ -1,6 +1,6 @@
 [project]
 name = "trovemcp"
-version = "0.2.1"
+version = "0.2.2"
 description = "MCP server that answers questions over a local Notion sync database; read-only unless given a write profile"
 readme = "README.md"
 requires-python = ">=3.11"

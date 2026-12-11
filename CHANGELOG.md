@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-11
+
 ### Added
 
 - The package is made to be published on PyPI as `trovemcp`: a command of that
@@ -267,7 +269,8 @@ Changes since the first public commit:
   in `status` as a failed `writeback` run and makes the heartbeat down, as a
   failed pass does; the export and the next tick still go.
 
-[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.2
 [0.2.1]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.1
 [0.2.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.0
 [0.1.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.1.0

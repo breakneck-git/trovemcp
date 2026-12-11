@@ -3,7 +3,7 @@
   "name": "io.github.breakneck-git/trovemcp",
   "title": "TroveMCP",
   "description": "Answers questions over a local SQLite sync of a Notion workspace; read-only by default",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "repository": {
     "url": "https://github.com/breakneck-git/trovemcp",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "pypi",
       "identifier": "trovemcp",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
