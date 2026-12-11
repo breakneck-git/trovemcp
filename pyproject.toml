@@ -51,7 +51,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 # By name, not "all that git does not ignore": a working clone holds files of its
-# own, and a release must carry none of them.
+# own beside these. Inside src/trove a file git does not ignore goes in, tracked
+# or not: a release is built from a fresh checkout (release.yml), not by hand.
 [tool.hatch.build.targets.sdist]
 only-include = [
     "src/trove",

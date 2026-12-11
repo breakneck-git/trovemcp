@@ -12,9 +12,18 @@ permissions:
   contents: read
 
 jobs:
-  # Builds and tests with no right to publish: what runs here (the dependencies,
-  # the build backend) cannot ask PyPI for anything.
+  # The tests of CI, every Python and system of it: nothing is published while
+  # one is red.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  ci-macos:
+    uses: ./.github/workflows/ci-macos.yml
+
+  # Builds with no right to publish: what runs here (the build backend) cannot
+  # ask PyPI for anything.
   build:
+    needs: [ci, ci-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -32,8 +41,6 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME, but pyproject.toml has version $version"
             exit 1
           fi
-      - run: uv sync --locked
-      - run: uv run --locked pytest
       - run: uv build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

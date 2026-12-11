@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 0.1.x is no longer a supported version (`SECURITY.md`): fixes, security ones
   included, are released for 0.2.x only.
 - The source distribution holds the package, its README, licence, changelog and
-  example config, and no longer the tests, the examples or whatever else lies
-  in the directory it is built from.
+  example config (and what a source distribution always has), and no longer the
+  tests, the examples, or the other files of the directory it is built from.
 
 ### Fixed
 

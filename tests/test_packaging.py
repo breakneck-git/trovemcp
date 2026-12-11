@@ -53,7 +53,10 @@ def dist(tmp_path_factory: pytest.TempPathFactory) -> Path:
         (clone / name).parent.mkdir(parents=True, exist_ok=True)
         (clone / name).write_text("not for a release\n")
     out = tmp_path_factory.mktemp("dist")
-    subprocess.run(["uv", "build", "-o", str(out)], cwd=clone, check=True, capture_output=True)
+    built = subprocess.run(
+        ["uv", "build", "-o", str(out)], cwd=clone, check=False, capture_output=True, text=True
+    )
+    assert built.returncode == 0, built.stderr
     return out
 
 
@@ -155,4 +158,30 @@ def test_the_registry_entry_names_this_release_of_this_package() -> None:
 def test_the_page_on_the_index_claims_the_registry_name(dist: Path) -> None:
     """The registry takes a PyPI package for a name only if the package's page
     says so."""
-    assert f"mcp-name: {_server_json()['name']}" in _metadata(dist).get_payload()
+    claim = f"mcp-name: {re.escape(_server_json()['name'])}"
+    # The name has to end there: at a space, a line break, a tag or the end of a
+    # comment. Glued to a full stop it is another name to the registry.
+    assert re.search(claim + r"(?=\s|<|-->|\Z)", str(_metadata(dist).get_payload()))
+
+
+# The version README upgrades from in its worked example: not the current one.
+UPGRADED_FROM = "v0.1.0"
+
+
+def test_readme_installs_the_version_of_the_package() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    named = set(re.findall(r"\bv\d+\.\d+\.\d+\b", readme))
+
+    assert named - {UPGRADED_FROM} == {f"v{PROJECT['version']}"}
+
+
+def test_the_changelog_has_the_version_of_the_package_and_its_links() -> None:
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    version = PROJECT["version"]
+    repository = PROJECT["urls"]["Repository"]
+
+    heading = rf"^## \[{re.escape(version)}\] - \d{{4}}-\d\d-\d\d$"
+
+    assert re.search(heading, changelog, re.MULTILINE)
+    assert f"\n[Unreleased]: {repository}/compare/v{version}...HEAD\n" in changelog
+    assert f"\n[{version}]: {repository}/releases/tag/v{version}\n" in changelog

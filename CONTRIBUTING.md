@@ -48,12 +48,27 @@ touch a real workspace.
 
 ## Releasing
 
-1. Set the new version in `pyproject.toml` and in both places of `server.json`
-   (`tests/test_packaging.py` keeps them together), run `uv lock`, move
-   `[Unreleased]` of `CHANGELOG.md` under the version.
-2. Push the tag `v<version>`: `.github/workflows/release.yml` tests, builds and
-   publishes to PyPI.
-3. Once PyPI has it, publish `server.json` to the MCP Registry with
+Once for the repository, before the first release: on PyPI add a [pending
+publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+(project `trovemcp`, the repository's owner and name, workflow `release.yml`,
+environment `pypi`), and on GitHub make the environment `pypi`.
+
+Then for each release:
+
+1. Set the new version in `pyproject.toml` and in both places of `server.json`,
+   and run `uv lock`.
+2. In `README.md` change every `v<old version>` to the new one (the commands that
+   install a release and the "Upgrading" section; check that what that section
+   says of the schema still holds).
+3. In `CHANGELOG.md` put what is under `[Unreleased]` under
+   `[<version>] - <date>`, and at the bottom point `[Unreleased]` at
+   `compare/v<version>...HEAD` and add the link of `[<version>]`.
+4. Run `uv run pytest tests/test_packaging.py`: it fails while one of these is
+   behind. Commit and push to `main`.
+5. Push the tag `v<version>` on that commit: `.github/workflows/release.yml` runs
+   the tests of CI, builds from a fresh checkout and publishes to PyPI. Do not
+   publish a build made in a working clone.
+6. Once PyPI has it, publish `server.json` to the MCP Registry with
    [`mcp-publisher`](https://github.com/modelcontextprotocol/registry):
    `mcp-publisher login github`, then `mcp-publisher publish`.
 
