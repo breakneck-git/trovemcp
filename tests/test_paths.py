@@ -162,6 +162,59 @@ def readers(tmp_path) -> Iterator[Tools]:
     sync.close()
 
 
+@pytest.fixture
+def gaps(tmp_path) -> Iterator[Tools]:
+    """`readers` with rows that lack a value or a page. Loans: 13 holds nothing, 14 names a
+    member the database lacks. Checkins: 42 -> loan 13, 43 has no loan, 44 -> a loan the
+    database lacks, 45 -> loan 14."""
+    sync = build_for_readers(tmp_path / "trove.db")
+    sync.put("loans", 13, Name="Blank")
+    sync.put("loans", 14, Name="Orphan", Member=[page_id(98)])
+    for number, loan in ((42, [page_id(13)]), (43, []), (44, [page_id(99)]), (45, [page_id(14)])):
+        sync.put("checkins", number, Visit=f"Visit {number}", Loan=loan)
+    sync.succeed_all()
+    cat = Catalog(settings_for(sync.path), now=lambda: NOW_DT)
+    yield Tools(cat, Scenarios())
+    cat.close()
+    sync.close()
+
+
+@pytest.mark.parametrize(
+    "collection, field, operand, found",
+    [
+        # A relation field.
+        ("loans", "Member", [[page_id(1)]], (11, 12)),
+        ("loans", "Member", [[]], (13,)),
+        ("loans", "Member", [[page_id(98)], "Nothing"], (14,)),
+        # A field that holds a list of its own.
+        ("loans", "Tags", [["heavy", "power"]], (11,)),
+        ("loans", "Tags", [["power", "heavy"]], ()),
+        ("loans", "Tags", [[]], (12, 13, 14)),
+        ("loans", "Tags", [["heavy", "power"], "Nothing"], (11,)),
+        ("loans", "Tags", [None], ()),
+        # A path that ends in a relation.
+        ("checkins", "Loan.Member", [[page_id(1)]], (41,)),
+        ("checkins", "Loan.Member", [["Greta"]], (41,)),
+        ("checkins", "Loan.Member", [[]], (42, 43)),
+        ("checkins", "Loan.Member", [[page_id(98)]], (45,)),
+        # A path that does not.
+        ("checkins", "Loan.Tags", [["heavy", "power"]], (41,)),
+        ("checkins", "Loan.Tags", [[]], (42, 43, 45)),
+        ("checkins", "Loan.Tags", [None], ()),
+    ],
+)
+def test_not_in_keeps_exactly_the_rows_in_does_not(
+    gaps: Tools, collection: str, field: str, operand: list[Any], found: tuple[int, ...]
+) -> None:
+    def rows(where: dict[str, Any]) -> list[str]:
+        return [item["id"] for item in gaps.query(collection, where=where, sort="id")["items"]]
+
+    inside = rows({field: {"in": operand}})
+
+    assert inside == [page_id(n) for n in found]
+    assert rows({field: {"not_in": operand}}) == [each for each in rows({}) if each not in inside]
+
+
 @pytest.mark.parametrize(
     "where, count",
     [

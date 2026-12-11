@@ -674,11 +674,9 @@ def _require_list(field: str, operator: str, operand: Any) -> None:
 
 
 def _not_in(field: str, value: Any, operand: Any) -> bool:
-    """Outside a list of values; for a list, none of its elements among them."""
+    """The opposite of `in`: neither the value, nor, of a list, any element is among them."""
     _require_list(field, "not_in", operand)
-    if isinstance(value, list):
-        return not any(leaf in operand for leaf in _leaves(value))
-    return value not in operand
+    return not _in(field, value, operand)
 
 
 def _in(field: str, value: Any, operand: Any) -> bool:
@@ -688,9 +686,9 @@ def _in(field: str, value: Any, operand: Any) -> bool:
     two operators doing the same thing under different names is how a filter
     comes back with the wrong rows and no complaint.
 
-    For a list field one element among the alternatives is enough, as `not_in`
-    keeps what has none: a list is never equal to a lone value, so comparing the
-    list itself would answer nothing, silently.
+    For a list field one element among the alternatives is enough: a list is never
+    equal to a lone value, so comparing the list itself alone would answer nothing,
+    silently. An alternative that is a list is compared with the value whole.
     """
     _require_list(field, "in", operand)
     if isinstance(value, list):

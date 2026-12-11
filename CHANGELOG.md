@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   item and `not` of it dropped the item without saying so. The same holds in a
   list: `["<id of a missing loan>"]`, or one with titles before it, no longer
   selects the item.
+- `not_in` is the opposite of `in` for an alternative that is a whole list as
+  well: before, `{"not_in": [["a", "b"]]}` excluded nothing, so such a
+  condition now keeps fewer items than it did.
 
 ## [0.2.1] - 2026-12-11
 
