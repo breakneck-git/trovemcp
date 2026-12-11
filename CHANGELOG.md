@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by the first 25 the page shows. A list that had landed was `version_conflict`,
   or sent again, or said not to have landed; one shortened to just those 25 was
   said to be written though it was not.
+- The place of a page outside databases is compared with the profile again before
+  the request of an `update_page`, a `trash_page`, a `restore_page` or a `revert`
+  of one is sent again, as it is before the first: a page moved elsewhere meanwhile
+  is `forbidden` where the profile does not name its new place.
 - Once the answer to an `update_page`, a `trash_page`, a `restore_page` or a
   `revert` of one was lost, a look at the page that fails, or a stop of the daemon
   before the request goes once more, is always `outcome_unknown`: before, some

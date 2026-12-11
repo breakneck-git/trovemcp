@@ -66,7 +66,9 @@ its body or a list of 25 or more — fails or is stopped, nobody can tell whethe
 the write landed: the row is `unknown` and the answer `outcome_unknown`, a stop
 while the PATCH waits to go once more included. After a 429, which says the write
 did not land, a PATCH that was asked a version looks at the page too, and goes
-again only to one still at it; a look that fails or is stopped then is `failed`,
+again only to one still at it. A page outside databases is looked at with no
+version asked too: the PATCH goes again only where the profile holds its place, as
+for the first; a look that fails or is stopped then is `failed`,
 `notion_error` or `sync_down`, unless an answer was lost before.
 
 After the write the page is read again and written into the database with the
@@ -537,8 +539,8 @@ class WriteService:
                 raise Refused("invalid_value", "expected_version must be a version from query")
             journal.open("pending")
             return self._flip(
-                journal, page_id, source, stored, live, trash=op == "trash_page",
-                expected=expected, dry_run=bool(request.get("dry_run")),
+                journal, page_id, source, stored, live, profile=profile, level=LEVEL[op],
+                trash=op == "trash_page", expected=expected, dry_run=bool(request.get("dry_run")),
             )
         except Refused as exc:
             write_id = journal.end("refused", reason=exc.code)
@@ -597,6 +599,7 @@ class WriteService:
             lambda schema, live, icon_now: self._plan(
                 properties, schema, live, request, icon_now,
                 option_fields=profile.option_fields(source.name)),
+            profile=profile, level=LEVEL["update_page"],
             icon=_KEEP if icon_object is None else icon_object,
             dry_run=bool(request.get("dry_run")),
             refuse_lost=(None if request.get("op") == "update_page_destructive"
@@ -876,9 +879,7 @@ class WriteService:
         else:
             _allow(profile, level, source.name)
         page = self._get(page_id)
-        parent = page.get("parent")
-        self._allow_live(profile, level, page_id, parent if isinstance(parent, dict) else {},
-                         page)
+        self._allow_live(profile, level, page_id, page)
         self._not_moved(page, source, page_id)
         return page
 
@@ -1205,6 +1206,8 @@ class WriteService:
         stored: sqlite3.Row,
         page: dict,
         *,
+        profile: Profile,
+        level: str,
         trash: bool,
         expected: str | None,
         dry_run: bool,
@@ -1213,15 +1216,16 @@ class WriteService:
         reverts: tuple[int, dict] | None = None,
     ) -> dict:
         """PATCH `in_trash` and take the page from the PATCH's answer. `page`: the
-        page as `_allow_held` read it. `body_since`: a write and the version of
-        the body it left, which the body must still be at (`unknown` or none:
-        whether it is cannot be told). `then`: the way out a version_conflict
-        names. `reverts`: the write a revert undoes and the properties its row
+        page as `_allow_held` read it, of `profile` at `level`. `body_since`: a write
+        and the version of the body it left, which the body must still be at
+        (`unknown` or none: whether it is cannot be told). `then`: the way out a
+        version_conflict names. `reverts`: the write a revert undoes and the properties its row
         holds as the page after it, by id; a field changed since that the row
         does not hold is told by the write, not named.
 
         The PATCH carries no condition (Notion takes none), so an edit made past
         the daemon after the last look goes with the page. With a version asked,
+        and for a page outside databases, whose place a profile may be held to,
         the look is taken again before each time the PATCH is sent again: the
         pause after a 429 is as long as Notion asks. A page brought back keeps
         the version of its body in the row, for a revert that trashes it to
@@ -1289,11 +1293,11 @@ class WriteService:
                 if body_edited(body_since):
                     raise _Failed("version_conflict", conflict(live, False, True))
                 seen = None  # reading the body took time: look at the page after it
-            self._still_at(page_id, source, expected, seen,
+            self._still_at(profile, level, page_id, source, expected, seen,
                            lambda fields: conflict(fields, True, False))
 
-        patched = self._send(page_id, body, holds, expected,
-                             still=None if expected is None else still)
+        looks = expected is not None or sources.is_pages(source)
+        patched = self._send(page_id, body, holds, expected, still=still if looks else None)
         # The time of the answer the page is taken from, before any other request.
         fetched_at = self._client.received_at()
         try:
@@ -1370,7 +1374,7 @@ class WriteService:
             raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
                           f"{_place_text(self._place(was))}; {_READ_AGAIN}")
         if expected is not None:
-            self._allow_live(profile, level, page_id, was, page)
+            self._allow_live(profile, level, page_id, page)
         if _same_parent(was, to):
             raise Refused("invalid_value", f"page {page_id} is already "
                           f"{_place_text(self._place(to))}")
@@ -1409,11 +1413,12 @@ class WriteService:
             journal.end("failed", reason=landed_then_failed(exc))
             raise
 
-    def _allow_live(self, profile: Profile, level: str, page_id: str, parent: dict,
-                    page: dict) -> None:
+    def _allow_live(self, profile: Profile, level: str, page_id: str, page: dict) -> None:
         """Refused `forbidden` unless the profile holds `level` where Notion has the
-        page under `parent`: its collection, or for a page outside databases its
-        place. `page`: the page as read now, not read again up the chain."""
+        page: its collection, or for a page outside databases its place. `page`: the
+        page as read now, not read again up the chain."""
+        held = page.get("parent")
+        parent = held if isinstance(held, dict) else {}
         if parent.get("type") != "data_source_id":
             self._allow_page(profile, level, page_id, page=page)
             return
@@ -1701,8 +1706,8 @@ class WriteService:
             # one comes back from it as the write left its fields.
             trash = reverse == "trash_page"
             return self._flip(
-                journal, page_id, source, stored, live, trash=trash,
-                expected=row["version_after"], dry_run=dry_run,
+                journal, page_id, source, stored, live, profile=profile, level=LEVEL[reverse],
+                trash=trash, expected=row["version_after"], dry_run=dry_run,
                 body_since=(write_id, progress.get("body_version")) if trash else None,
                 reverts=(write_id, progress.get("properties") or {}),
                 then=(f"to trash it all the same, trash_page page_id={page_id} with "
@@ -1726,8 +1731,9 @@ class WriteService:
             )
         return self._carry_out(
             journal, page_id, source, stored, live, row["version_after"],
-            lambda schema, live, icon_now: _planned_before(before, schema), icon=icon,
-            dry_run=dry_run, refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
+            lambda schema, live, icon_now: _planned_before(before, schema),
+            profile=profile, level=LEVEL[reverse], icon=icon, dry_run=dry_run,
+            refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
         )
 
     def _left_by_reverts(self, write_id: int, page_id: str, made: list[str], version: str,
@@ -1825,6 +1831,8 @@ class WriteService:
         expected: str,
         planner: Callable[[dict, dict, Any], list[Planned]],
         *,
+        profile: Profile,
+        level: str,
         icon: Any,
         dry_run: bool,
         refuse_lost: Callable[[list[str]], None] | None,
@@ -1893,7 +1901,7 @@ class WriteService:
             one Notion hosts is not to be lost. `seen`: the page as just read, if it
             was."""
             seen = self._still_at(
-                page_id, source, expected, seen,
+                profile, level, page_id, source, expected, seen,
                 lambda fields: _conflict(_changed(fields, stored_props, names)))
             if refuse_lost is not None:
                 refuse_lost(_icon_lost(icon, seen.get("icon")))
@@ -2065,21 +2073,27 @@ class WriteService:
 
     def _still_at(
         self,
+        profile: Profile,
+        level: str,
         page_id: str,
         source: Source,
         expected: str | None,
         seen: dict | None,
         conflict: Callable[[dict], str],
     ) -> dict:
-        """The page, where Trove holds it and at `expected`, before its PATCH goes
-        again; else `version_conflict`, in the words `conflict` has for its fields
-        as they are now. `seen`: the page as just read, if it was. A look that
-        cannot be taken fails as that (`notion_error`, `sync_down`), not as an edit."""
+        """The page, where Trove holds it and at `expected` (None: at any version),
+        before its PATCH goes again; else `version_conflict`, in the words `conflict`
+        has for its fields as they are now. Where the profile does not hold `level`
+        on it there, `forbidden`, as at the first look: a page outside databases may
+        have moved to another place outside them. `seen`: the page as just read, if it
+        was. A look that cannot be taken fails as that (`notion_error`, `sync_down`),
+        not as an edit."""
         if seen is None:
             seen = self._get(page_id)
         self._not_moved(seen, source, page_id)
+        self._allow_live(profile, level, page_id, seen)
         fields = by_id(seen["properties"])
-        if page_version(strip_volatile(fields)) != expected:
+        if expected is not None and page_version(strip_volatile(fields)) != expected:
             raise _Failed("version_conflict", conflict(fields))
         return seen
 
