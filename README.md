@@ -324,6 +324,47 @@ With `[bodies]` on, the bodies of the pages that came back are read little by li
 between the passes and the last edited first: at two to three requests a page, the
 default `rpm` of 60 makes 20 to 30 pages a minute at most.
 
+### Large databases, and many pages
+
+Notion gives at most 10,000 rows to one query. A larger database is read whole all
+the same, by several queries one after another, in the order its rows were created.
+Two things to know of one:
+
+- **More than 10,000 rows created in the same minute**, as an import may make them,
+  cannot all be had: Notion gives no way to the rest of them. The other rows are
+  read, but each full pass of that database ends in an error that names the minute
+  (`full_error` in `status`), the heartbeat says `down`, and pages deleted from it are
+  not noticed. A window ([above](#keeping-only-the-recent-part-of-a-database)) that
+  leaves fewer than 10,000 rows of that minute lets the pass through.
+- **A full pass of it takes long**: about 2 minutes for 10,000 rows. That is an
+  estimate from the passes of one database, not a promise for yours; `started_at` and
+  `finished_at` of its `full` rows in the table `sync_runs` give your own figure
+  (`status` shows the last ten rows of all).
+  Databases are read one at a time, so the others get no edits meanwhile, and at the
+  default `full_interval_s` (900) a database of some 75,000 rows would have full
+  passes run one after another. For such a one raise `full_interval_s` (deletions are
+  then noticed later), or give it a window.
+
+The pages outside databases (`pages`) are found by Notion's search, which lists every
+page the integration sees, the rows of databases too, and may cut a list at 10,000 as
+well. The daily sweep then searches from both ends, the last edited and the first
+edited. With more than about 20,000 pages in all the two do not meet, and the middle
+of the list is not read:
+
+- on a new installation the pages outside databases that lie there are missing from
+  `pages` until someone edits them;
+- later edits are read as usual, unless more pages than one search gives were edited
+  since the last pass, as after a long time down: those in the middle are then missed
+  until the next edit;
+- a page deleted there is noticed late: at most `gone_check_max` (25) of the pages a
+  sweep did not meet are asked about a day.
+
+`full_error` of `pages` in `status` says so and names the edit times between which
+pages are not read; the sweep's `full` row in `sync_runs` is not `ok`, and
+`full_success_at` stays where it was. The heartbeat does not say `down` for it. The
+databases themselves are not affected: their rows are read by queries. To have the
+list whole, share less with the integration; `[sync] exclude` does not shorten it.
+
 ### Heartbeat
 
 `trove-sync` can tell a monitor that it is alive. Set `TROVE_HEARTBEAT_URL` in
