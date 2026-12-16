@@ -369,8 +369,9 @@ def test_a_list_past_both_ends_names_the_gap_and_is_no_failure(
     st = state(conn)
     assert st["success_at"] == db.stamp(T0) and st["full_success_at"] is None
     assert st["attempt_error"] is None and st["attempt_kind"] == "full"
-    assert made[252]["last_edited_time"] in st["full_error"]
-    assert made[149]["last_edited_time"] in st["full_error"]
+    # The earlier time first.
+    assert (f"between {made[252]['last_edited_time']} and {made[149]['last_edited_time']}"
+            in st["full_error"])
     run = last_run(conn)
     assert (run["kind"], run["ok"], run["error"]) == ("full", 0, st["full_error"])
 
@@ -400,6 +401,58 @@ def test_a_list_of_twice_the_limit_is_read_but_not_taken_for_whole(
     st = state(conn)
     assert st["success_at"] == db.stamp(T0) and st["full_success_at"] is None
     assert last_run(conn)["ok"] == 0
+
+
+@pytest.mark.parametrize("given", [0, 50, 120])
+def test_a_second_search_that_ends_short_of_the_first_is_not_whole(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, given: int
+) -> None:
+    """Its end says nothing is left, but it never came to the time the first ended at."""
+    made = put_pages(fake, 400)
+    fake.cut_search(150)
+    fake.end_search("ascending", given)
+
+    sweep(conn, fake, path, T0)
+
+    # The first two the second search gives are the rows of databases.
+    reached = 400 - max(given - 2, 0)
+    assert set(in_pages(conn)) == ids(made[:150] + made[reached:])
+    st = state(conn)
+    assert st["full_success_at"] is None and st["attempt_error"] is None
+    assert st["success_at"] == db.stamp(T0)
+    since = made[reached]["last_edited_time"] if given else "the first edit"
+    assert f"from {since} to {made[149]['last_edited_time']} may be unread" in st["full_error"]
+    assert "not in the order" not in st["full_error"]
+    run = last_run(conn)
+    assert (run["kind"], run["ok"], run["error"]) == ("full", 0, st["full_error"])
+
+
+def test_a_second_search_that_ends_within_the_minute_of_the_first_is_not_whole(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """It came to the time the first ended at, but not past it: pages of that minute
+    may be left that neither gave."""
+    newer = put_pages(fake, 100)
+    minute = T0 - timedelta(days=1)
+    crowd = [loose(n, minute) for n in range(1000, 1120)]
+    older = [loose(n, T0 - timedelta(days=2)) for n in range(2000, 2020)]
+    for one in crowd + older:
+        fake.put_loose_page(one)
+    fake.cut_search(150)
+    # The 20 older pages and 10 of the crowd; the first gave 48 of it, after the newer
+    # pages and the two rows of databases.
+    fake.end_search("ascending", 30)
+
+    sweep(conn, fake, path, T0)
+
+    assert set(in_pages(conn)) == ids(newer + crowd[:10] + crowd[72:] + older)
+    st = state(conn)
+    assert st["full_success_at"] is None and st["attempt_error"] is None
+    assert st["success_at"] == db.stamp(T0)
+    at = db.stamp(minute)
+    assert f"from {at} to {at} may be unread" in st["full_error"]
+    run = last_run(conn)
+    assert (run["kind"], run["ok"], run["error"]) == ("full", 0, st["full_error"])
 
 
 def test_edits_past_the_limit_made_while_the_sync_was_down_are_read(

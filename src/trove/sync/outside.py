@@ -12,9 +12,10 @@ data source now.
 Search may give so many pages and no more, those of data sources counted
 (`ResultLimit`). A sweep cut there has read the last edited ones, and searches again
 from the other end, the first edited first, up to where the first search ended
-(`_gap`). Where the two meet the sweep is whole, like one that was not cut. Where they
-do not, the pages between cannot be had: it is no failure, and the passes after it go
-on from its start, but it is not whole either, and `full_error` names the gap until a
+(`_gap`). Where the second goes past that time, having given pages of it, the two met and
+the sweep is whole, like one that was not cut. Where it does not, cut as well or ended
+of itself, pages between may be unread: it is no failure, and the passes after it go on
+from its start, but it is not whole either, and `full_error` names the gap until a
 sweep is. The pages it did not meet are asked about by id like any other. A pass
 between sweeps that is cut before it reached the mark goes on as a sweep: it has read
 all that the first search of one gives.
@@ -156,18 +157,24 @@ class _Search:
 
 def _gap(first: _Search, second: _Search) -> str | None:
     """What two searches from both ends left unread; None when they met: the second
-    went past the edit time the first ended at, or to the end of the list. That time
-    itself is no proof, for the first may have left pages of it out. Nor is any time of
-    a search whose pages did not come in order, one that went past that time and gave
-    no page of it among them: the page the first ended at was to come before."""
+    gave pages of the edit time the first ended at, and went past it. That time itself
+    is no proof, for the first may have left pages of it out, and neither is the end of
+    the second search: the pages newer than that time were to come before it. Nor is any
+    time of a search whose pages did not come in order, one that went past that time and
+    gave no page of it among them: the page the first ended at was to come before."""
     if (
         first.last is None or not first.ordered or not second.ordered
         or (second.past and second.last != first.last)
     ):
         return "cut at the result limit, its pages not in the order of last_edited_time"
-    if not second.cut:
+    if second.past:
         return None
     since = db.stamp(second.last) if second.last is not None else "the first edit"
+    if not second.cut:
+        return (
+            "cut at the result limit, and the search from the other end ended before the two "
+            f"met: pages last edited from {since} to {db.stamp(first.last)} may be unread"
+        )
     return (
         "cut at the result limit from both ends, the pages last edited between "
         f"{since} and {db.stamp(first.last)} are not read"

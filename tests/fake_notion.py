@@ -193,6 +193,8 @@ class FakeNotion:
         # The direction of the search of pages that comes out of order, and the places
         # of the two results changed over.
         self._search_muddled: tuple[str, int, int] | None = None
+        # The direction of the search of pages that ends early, and the results it gives.
+        self._search_ended: tuple[str, int] | None = None
         self._held: list[tuple[re.Pattern[str], threading.Event]] = []
         # What runs before each request of a method is answered (`slow`).
         self._slow: dict[str, Callable[[], object]] = {}
@@ -363,6 +365,11 @@ class FakeNotion:
         """A search of pages sorted in `direction` gives the results at `one` and
         `other` each in the place of the other."""
         self._search_muddled = (direction, one, other)
+
+    def end_search(self, direction: str, after: int) -> None:
+        """A search of pages sorted in `direction` ends after `after` results, as if
+        there were no more: nothing in the answer says it is incomplete."""
+        self._search_ended = (direction, after)
 
     def put_loose_page(self, page: dict, parent: dict | None = None) -> None:
         """Add or replace a page outside every data source: under another page
@@ -1496,6 +1503,8 @@ class FakeNotion:
             if self._search_muddled and self._search_muddled[0] == sort["direction"]:
                 _direction, one, other = self._search_muddled
                 rows[one], rows[other] = rows[other], rows[one]
+            if self._search_ended and self._search_ended[0] == sort["direction"]:
+                rows = rows[:self._search_ended[1]]
         if self._partial_search:
             return [{"object": "page", "id": p["id"]} for p in rows]
         return [
