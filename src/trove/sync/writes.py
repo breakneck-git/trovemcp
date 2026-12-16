@@ -1,7 +1,7 @@
 """The daemon's writes to Notion.
 
 One call through the write socket is one `writes` row, a refusal and a dry run
-included; a call that only reads (`READS`, `list_views`) has none. `update_page` goes:
+included; `list_views`, which only reads, has none (`writes_admin.READ_ONLY`). `update_page` goes:
 
     profile → rights → journal `pending` → GET → `page_version` against
     `expected_version` → the request body → PATCH → GET → upsert → `done`
