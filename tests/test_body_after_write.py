@@ -21,6 +21,8 @@ from test_server_write import CALLER, _config, _session
 from test_update_block import _table
 from test_write_daemon import P1, Daemon
 
+from trove import body
+
 OPS = ["append_body", "replace_body", "update_block"]
 WARNING = (
     "the write landed, but the body read after it is not the one it left: someone edited it "
@@ -421,6 +423,38 @@ def test_a_lost_answer_and_the_form_notion_keeps(
     assert len(fake.block_updates()) == 1  # not sent again
     assert " blocks were " not in answer.get("error", "")  # one block: no count of them
     assert daemon.writes()[-1]["state"] == state
+
+
+@pytest.mark.parametrize("landed", [True, False])
+@pytest.mark.parametrize(("kind", "children", "held"), [
+    (kind, children, held)
+    for kind, children in (("paragraph", True), ("paragraph", False),
+                           ("bulleted_list_item", True), ("to_do", False), ("quote", False),
+                           ("heading_2", False))
+    for held in ("x ", " x", "x\t", "x \ny")
+    if not (kind == "heading_2" and "\n" in held)  # no heading of two lines in markdown
+])
+def test_a_lost_answer_and_a_block_that_differs_by_the_spaces_at_the_ends_of_a_line(
+    daemon: Daemon, fake: FakeNotion, kind: str, children: bool, held: str, landed: bool
+) -> None:
+    """The update takes the spaces off: with them there it did not land."""
+    target = block(kind, held, children=[block("paragraph", "kid")] if children else None)
+    _put(fake, P1, [target])
+    before = _read(daemon)
+    fake.fail(rf"^/v1/blocks/{target['id']}$", 502, 1, method="PATCH", applied=landed)
+
+    answer = daemon.call(op="update_block", profile="editor", page_id=P1, block_id=target["id"],
+                         markdown=body.own(block(kind, held))[0],
+                         expected_body_version=before["body_version"])
+
+    assert len(fake.block_updates()) == 1  # not sent again
+    row = daemon.writes()[-1]
+    if landed:
+        assert answer["ok"] is True and "warning" not in answer, answer
+        assert row["state"] == "done"
+    else:
+        assert answer["code"] == "outcome_unknown", answer
+        assert row["state"] == "unknown"
 
 
 # -- the descriptions ---------------------------------------------------------------

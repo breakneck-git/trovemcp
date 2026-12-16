@@ -1273,7 +1273,7 @@ class _Writer:
             raise Unknown(f"the answer to the update of block {block_id} was lost ({lost}) "
                           f"and the block could not be read ({exc.message})") from None
         # The block alone: one read by its id comes without its children.
-        if not body.alike([{**_with(target, sent), "children": []}], [now]):
+        if not body.holds(now, {**_with(target, sent), "children": []}):
             raise Unknown(f"the answer to the update of block {block_id} was lost ({lost}) "
                           "and the block does not hold what was sent, yet")
 

@@ -474,6 +474,16 @@ def alike(sent: Sequence[Mapping[str, Any]], read: Sequence[Mapping[str, Any]]) 
     return [_normal(_as_kept(b)) for b in sent] == [_normal(_as_kept(b)) for b in read]
 
 
+def holds(block: Mapping[str, Any], sent: Mapping[str, Any]) -> bool:
+    """Whether `block`, read from Notion, is the one `sent`: `alike`, and its own text
+    the same with the spaces at the ends of its lines, which no version of a list item,
+    say, holds: an update may have changed those alone."""
+    def text(b: Mapping[str, Any]) -> list[Any]:
+        return _kept_runs((b.get(b.get("type", "")) or {}).get("rich_text") or [])
+
+    return alike([sent], [block]) and text(sent) == text(block)
+
+
 def _as_kept(block: Mapping[str, Any]) -> dict[str, Any]:
     """The block with its text in one form for those Notion makes one of. Done before
     `_normal`: a space beside a zero-width one is at the edge of its line only once
@@ -487,11 +497,7 @@ def _as_kept(block: Mapping[str, Any]) -> dict[str, Any]:
     payload = dict(block.get(kind) or {})
 
     def kept(rich: Sequence[Mapping[str, Any]]) -> list[Any]:
-        items = [_kept_item(item) for item in rich]
-        if carried(block):
-            return items
-        runs = [r for r in _runs(items) if r.text or r.kind != "text"]
-        return [run.dump() for run in _merged(runs)]
+        return [_kept_item(item) for item in rich] if carried(block) else _kept_runs(rich)
 
     if "rich_text" in payload:
         payload["rich_text"] = kept(payload["rich_text"])
@@ -499,6 +505,12 @@ def _as_kept(block: Mapping[str, Any]) -> dict[str, Any]:
         payload["cells"] = [kept(cell) for cell in payload.get("cells") or []]
     return {**block, kind: payload,
             "children": [_as_kept(c) for c in block.get("children") or []]}
+
+
+def _kept_runs(rich: Sequence[Mapping[str, Any]]) -> list[Any]:
+    """The text as its runs, every space kept, in the forms Notion keeps it in."""
+    runs = [r for r in _runs([_kept_item(item) for item in rich]) if r.text or r.kind != "text"]
+    return [run.dump() for run in _merged(runs)]
 
 
 def _kept_item(item: Mapping[str, Any]) -> Mapping[str, Any]:
