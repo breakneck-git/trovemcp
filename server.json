@@ -20,8 +20,8 @@
       "environmentVariables": [
         {
           "name": "TROVE_HOST",
-          "description": "Which [hosts.<name>] table of trove.toml this machine is",
-          "isRequired": true
+          "description": "Which [hosts.<name>] table of trove.toml this machine is; needed only where the file has several",
+          "isRequired": false
         },
         {
           "name": "TROVE_CONFIG",

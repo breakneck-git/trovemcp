@@ -212,7 +212,8 @@ class Settings:
 def load_settings(path: Path, host: str | None = None) -> Settings:
     """Read [sync], the chosen [hosts.*] entry and every [[sources]] entry.
 
-    The host is the argument, else TROVE_HOST. TROVE_DB replaces its db_path.
+    The host is the argument, else TROVE_HOST, else the only one there is.
+    TROVE_DB replaces its db_path.
     A path in the file is read from the file's folder (see _file_path); a path
     from the environment is the process's own: `~` expanded, relative to the cwd.
     """
@@ -542,6 +543,8 @@ def _sync(raw: Any, where: str) -> SyncSettings:
 def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
     table = _table(hosts, "[hosts]", where)
     name = wanted or os.environ.get("TROVE_HOST")
+    if not name and len(table) == 1:
+        (name,) = table
     if not name:
         raise ConfigInvalid(
             where,

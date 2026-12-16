@@ -110,6 +110,27 @@ def test_missing_host_names_the_variable(tmp_path: Path) -> None:
         settings.load_settings(path)
 
 
+ONE_HOST = HOSTS.split("[hosts.example-host]")[0]
+
+
+@pytest.mark.parametrize("env", [None, ""], ids=["unset", "empty"])
+def test_the_only_host_needs_no_choosing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str | None
+) -> None:
+    if env is not None:
+        monkeypatch.setenv("TROVE_HOST", env)
+    loaded = settings.load_settings(write(tmp_path, ONE_HOST, SOURCES))
+    assert loaded.host.name == "example-replica"
+
+
+def test_a_host_named_wrong_is_refused_though_there_is_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TROVE_HOST", "nowhere")
+    with pytest.raises(ConfigInvalid, match="no host 'nowhere'.*available: example-replica"):
+        settings.load_settings(write(tmp_path, ONE_HOST, SOURCES))
+
+
 def test_unknown_host_names_it(tmp_path: Path) -> None:
     path = write(tmp_path, HOSTS, SOURCES)
     with pytest.raises(ConfigInvalid) as caught:

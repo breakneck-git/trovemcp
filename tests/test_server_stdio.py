@@ -109,6 +109,14 @@ def test_the_server_offers_its_tools_over_stdio(server_config: Path) -> None:
     assert set(names) == TOOLS
 
 
+def test_the_server_over_a_config_with_one_host_starts_without_its_name(
+    server_config: Path,
+) -> None:
+    _, result = _call(server_config, "status", TROVE_HOST="")
+
+    assert _payload(result)["sync_state"]["loans"]["pages_live"] == 2
+
+
 def test_describe_answers_over_stdio(server_config: Path) -> None:
     _, result = _call(server_config, "describe")
 
