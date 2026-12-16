@@ -32,9 +32,13 @@ one changed meanwhile is `version_conflict`, not erased. The blocks still to era
 must be in it as they were read, by their ids, once part of the write landed too.
 The row of a replace stopped so has `version_after` `unknown`: its revert would
 write over the change. What lies deeper than one request carries is appended under a
-block the call made: after the wait of a 429, on any of the appends, each such block
-made before it must still be in the body before anything more is sent under it
-(`_Writer._in_body`).
+block the call made, found by its place under its parent: what stands there must be
+the block that was sent (`_Writer._id_of`). After any pause of the client, on a write or
+a read, what was read before it no longer holds: the next request of any write here goes
+only once the place of the page, the blocks still to erase, as before a request sent
+again, and a new block to be written under, which must still be in the body
+(`_Writer._in_body`), are looked at again, with no pause inside that look
+(`_Writer._look_if_paused`).
 
 The body after an append, a replace or an update is read, and its version is the
 write's own only where that body is the one the write left, reckoned from the body
@@ -115,6 +119,7 @@ from trove import body, db, write_access
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
+    NotionUnavailable,
     RateLimited,
     Stopped,
     WriteUncertain,
@@ -823,7 +828,7 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
         now = body_read.tree(conn, client, page_id)
         if writer is None or not writer.landed:
             _at_version(body.render(now), expected,
-                        told=writer is not None and writer.updated is None)
+                        told=writer is not None and writer.updated is None and writer.sent)
         for block_id in writer.ahead() if writer is not None else []:
             found = _version_of(now, block_id)
             if found is None:
@@ -1125,10 +1130,10 @@ class _Writer:
         # False once an answer did not say which blocks it made: `made` is not all.
         self.made_whole = True
         self.page = ""  # the page the blocks go to (`append`)
-        # The waits of the appends so far (a 429), and the blocks read since the last,
-        # by id: one is read once after each (`_in_body`).
-        self.waits = 0
+        # The blocks read on the way up to the page, by id, and the client's count of
+        # pauses they were read at: one is read once after each pause (`_in_body`).
         self.links: dict[str, dict[str, Any]] = {}
+        self.links_at = 0
         self.there: set[str] = set()  # bare ids of the top level before the write
         self.tree: list[dict[str, Any]] = []  # the blocks known to have landed, as sent
         self.written = 0
@@ -1280,8 +1285,10 @@ class _Writer:
         (`landed_after`). None once it landed; the reason of the last answer lost
         when neither did.
 
-        Before it is sent once more the place of the page is looked at, and the
-        body where the write erases it (`look_before_repeat`), after a 429 too. A
+        Before it is sent the first time the look declared is taken where the client
+        paused since the last (`_look_if_paused`). Before it is sent once more the place
+        of the page is looked at, and the body where the write erases it
+        (`look_before_repeat`), after a 429 too. A
         look that does not pass ends it `failed`, by its code, unless the first
         request landed meanwhile: the body changed may be its own doing. A look
         that fails or is stopped once an answer was lost leaves the outcome
@@ -1291,6 +1298,7 @@ class _Writer:
         refusal, the request already there, does not."""
         if self.stopped is not None:
             raise self.stopped
+        self._look_if_paused()
         lost: str | None = None
 
         def there(why: str) -> bool | None:
@@ -1313,7 +1321,7 @@ class _Writer:
                 landed_after(stop, lost, there)
                 self.stopped = stop
                 return None
-            except Stopped as exc:
+            except (NotionUnavailable, Stopped) as exc:
                 raise look_failed(failure(exc), lost) from None
             if landed(lost):
                 return None
@@ -1323,13 +1331,14 @@ class _Writer:
         """PATCH a block with `sent`, its own content. Sent once: after an answer
         lost, the block is read: holding what was sent, done; else Unknown."""
         block_id = target["id"]
+        self._look_if_paused()
         self.sent = True
         try:
             self._client.update_block(block_id, sent)
             return
         except WriteUncertain as exc:
             lost = exc.reason
-        except (NotionHTTPError, RateLimited, Stopped) as exc:
+        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
             raise failure(exc) from None
         try:
             now = read(self._client.get_block, block_id)
@@ -1365,7 +1374,8 @@ class _Writer:
         """`blocks` under `parent_id`, the first at `anchor` (None: at the end),
         request after request, each one's children left out appended after it. Those
         a request wrote are added to `landed`, the children of the parent in `tree`.
-        `made_at`: the `waits` there were once the parent, a block of this call, was made.
+        `made_at`: the client's count of pauses once the parent, a block of this call,
+        was made.
 
         An answer lists the new blocks and, after a put not at the end, children
         of the parent that follow them: the new ones are those it lists that the
@@ -1376,10 +1386,8 @@ class _Writer:
             self.page = parent_id
         while blocks:
             request = body.next_request(blocks)
-            if not top and self.waits > made_at:
-                self._in_body(parent_id)
-            listed = self._send(parent_id, _body(request.children, anchor))
-            sent_at = self.waits
+            listed = self._send(parent_id, _body(request.children, anchor), made_at)
+            sent_at = self._client.pauses()
             ids = [block_id for block_id in listed if bare(block_id) not in there]
             self.written += request.blocks
             # Landed whatever its answer says of it.
@@ -1403,49 +1411,80 @@ class _Writer:
                 under = sent
                 for i in path:
                     under = under[i]["children"]
-                self.append(self._id_of(path, known), children, None, under, top=False,
+                self.append(self._id_of(path, known, sent), children, None, under, top=False,
                             made_at=sent_at)
 
-    def _send(self, parent_id: str, request: dict) -> list[str]:
-        """One append, sent again after a 429 only where its parent is still in the
-        body (`_in_body`)."""
+    def _send(self, parent_id: str, request: dict, made_at: int) -> list[str]:
+        """One append. Once the client paused since the parent was made (`made_at`), the
+        first time too, it is sent only where the parent is still in the body
+        (`_in_body`)."""
         def look() -> None:
-            self.waits += 1
-            self.links.clear()
-            if parent_id != self.page:
+            if parent_id != self.page and self._client.pauses() != made_at:
                 self._in_body(parent_id)
 
-        self.sent = True
         try:
             with before_repeat(self._client, look, also=True):
+                self._look_if_paused(look)
+                self.sent = True
                 answer = self._client.append_block_children(parent_id, request)
         except WriteUncertain as exc:
             raise Unknown(f"the answer to an append was lost ({exc.reason})") from None
-        except (NotionHTTPError, RateLimited, Stopped) as exc:
+        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
             raise failure(exc) from None
         return [b["id"] for b in answer.get("results") or []]
 
+    def _look_if_paused(self, own: Callable[[], None] = lambda: None) -> None:
+        """Before a request is sent the first time: the whole look declared, the place of
+        the page with the rights there and what the write erases, where the client
+        paused since the last one, whatever request it was for. `own`: the part of it
+        for this request alone, due with no pause since too; one that pauses makes the
+        whole look due."""
+        try:
+            self._client.look_if_paused()
+            own()
+            self._client.look_if_paused()
+        except NotionUnavailable as exc:
+            raise failure(exc) from None
+
     def _in_body(self, block_id: str) -> None:
         """BodyChanged unless the block, one this call made, is in the body of the page
-        after the last wait: moved to another page, it would take its children where the
-        profile may hold nothing."""
+        after the last pause: moved to another page, it would take its children where the
+        profile may hold nothing. Links read on both sides of a pause are of no one moment:
+        the look is taken anew then (`_look_if_paused`)."""
         def link(oid: str) -> dict[str, Any]:
             if oid not in self.links:
                 self.links[oid] = read(self._client.get_block, oid)
             return self.links[oid]
 
+        if self.links_at != self._client.pauses():
+            self.links.clear()
+            self.links_at = self._client.pauses()
         if not write_area.in_body(self.page, block_id, link):
             raise BodyChanged(f"block {block_id} is no longer in the body, where it was "
                               "written; nothing more is sent")
 
-    def _id_of(self, path: tuple[int, ...], known: dict[tuple[int, ...], str]) -> str:
-        """The id of the block made at `path`, by its parent's children."""
-        if path not in known and len(path) > 1:
-            parent = self._id_of(path[:-1], known)
-            listed = read(partial(self._client.block_children, start_cursor=None), parent)
-            for j, child in enumerate(listed.get("results") or []):
-                known[(*path[:-1], j)] = child["id"]
+    def _id_of(self, path: tuple[int, ...], known: dict[tuple[int, ...], str],
+               sent: list[dict[str, Any]]) -> str:
+        """The id of the block made at `path`, by its parent's children. What is listed
+        there must be the block of `sent`, the blocks of the request, at that place:
+        BodyChanged for another, a page of its own say, put or moved there since, which
+        would take the children for its own. Of two blocks sent alike, one in the place
+        of the other is not told apart."""
+        if path in known:
+            return known[path]
+        *above, at = path  # a block of the first level is known from the answer
+        parent = self._id_of(tuple(above), known, sent)
+        ours = sent
+        for i in above:
+            ours = ours[i]["children"]
+        listed = read(partial(self._client.block_children, start_cursor=None), parent)
+        # A block as listed comes without its children.
+        known.update({(*above, j): child["id"]
+                      for j, (mine, child) in enumerate(zip(ours, listed.get("results") or [],
+                                                            strict=False))
+                      if body.alike([{**mine, "children": []}], [{**child, "children": []}])})
         if path not in known:
-            raise Failed("notion_error", f"the block written at {list(path)} is not listed "
-                         "where it was written; its children are not written")
+            raise BodyChanged(f"the block written at place {at + 1} in block {parent} is not "
+                              "listed there (another stands in its place, or none); nothing "
+                              "more is sent")
         return known[path]

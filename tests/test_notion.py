@@ -418,6 +418,8 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "priority",
         "before_repeat",
         "look_before_repeat",
+        "look_if_paused",
+        "pauses",
         "waiting_priority",
     }
 
@@ -574,6 +576,61 @@ def test_the_look_declared_is_taken_on_demand_and_there_must_be_one(
         client.look_before_repeat()
     with pytest.raises(RuntimeError):
         client.look_before_repeat()
+
+
+def test_every_wait_before_a_request_goes_again_is_counted(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.put_page(DS, make_page(1))
+    client = client_for(fake, time_)
+    client.get_page(page_id(1))
+    counts = [client.pauses()]
+    for status in (429, 503):
+        fake.fail("/v1/pages/", status, times=1, method="GET")
+        client.get_page(page_id(1))
+        counts.append(client.pauses())
+    fake.fail("/v1/pages/", 429, times=1, method="PATCH")
+    with client.before_repeat(lambda: counts.append(client.pauses())):
+        client.patch_page(page_id(1), {"in_trash": False})
+
+    assert counts == [0, 1, 2, 3]
+
+
+def test_a_look_declared_with_the_pauses_before_it_is_taken_whole_once_one_came(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.put_page(DS, make_page(1))
+    client = client_for(fake, time_)
+    looks: list[int] = []
+    waits = 0
+
+    def wait() -> None:
+        fake.fail("/v1/pages/", 429, times=1, method="GET")
+        client.get_page(page_id(1))
+
+    def look() -> None:
+        nonlocal waits
+        looks.append(client.pauses())
+        if waits:
+            waits -= 1
+            wait()
+
+    since = client.pauses()
+    wait()
+    with client.before_repeat(look, since=since):
+        client.look_if_paused()
+        client.look_if_paused()
+        assert looks == [1]
+        waits = 1
+        wait()
+        client.look_if_paused()  # a pause inside the first of its looks
+        assert looks == [1, 2, 3]
+        waits = 5
+        with pytest.raises(NotionUnavailable):
+            client.look_before_repeat()
+        assert len(looks) == 3 + 3
+    with client.before_repeat(look), pytest.raises(RuntimeError):
+        client.look_if_paused()
 
 
 def test_a_look_that_raises_stops_the_write_and_is_forgotten_after(

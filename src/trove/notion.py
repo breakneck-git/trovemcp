@@ -33,6 +33,9 @@ _BACKOFF_BASE_S = 0.5
 # The most 429 pauses kept for `retry_after_since`; past it the oldest goes.
 _429_PAUSES_KEPT = 64
 API_URL = "https://api.notion.com/v1"
+# How many times at most a look is taken before one write, anew each time the client
+# paused inside it (`NotionClient.look_before_repeat`).
+LOOKS_MAX = 3
 # The most items Notion gives in one page of a list; every list here asks for it.
 PAGE_SIZE = 100
 # Hosts of this machine, as urlsplit gives them: requests to them skip any proxy.
@@ -511,14 +514,24 @@ class NotionClient:
             self._mine.priority = before
 
     @contextmanager
-    def before_repeat(self, look: Callable[[], object], *, also: bool = False) -> Iterator[None]:
+    def before_repeat(self, look: Callable[[], object], *, also: bool = False,
+                      since: int | None = None) -> Iterator[None]:
         """`look` is called before each time a write this thread sends inside is sent
         again after a 429, the pause waited out: what it raises stops the write. Outside
         any such context a write is not sent again: RateLimited at its first 429. An
         inner context's look takes the place of the outer's; with `also` it is taken
         after the outer's, which must be declared (RuntimeError). A read takes none, so
-        `look` may read."""
+        `look` may read.
+
+        `since`: the count of `pauses` before what `look` looks at was first read. With
+        it the look holds for the moment after it only where no pause came inside: else
+        it is taken anew, whole, `LOOKS_MAX` times in all, then NotionUnavailable; and
+        the caller takes it before a first request too, where one may be due
+        (`look_if_paused`)."""
         before = getattr(self._mine, "look", None)
+        looked_at = getattr(self._mine, "looked_at", None)
+        if not also:
+            self._mine.looked_at = since
         if also:
             if before is None:
                 raise RuntimeError("a look is declared to follow another, with none declared")
@@ -535,6 +548,8 @@ class NotionClient:
             yield
         finally:
             self._mine.look = before
+            if not also:
+                self._mine.looked_at = looked_at
 
     def look_before_repeat(self) -> None:
         """Take the look this thread declared (`before_repeat`), for a caller that
@@ -543,7 +558,32 @@ class NotionClient:
         look = getattr(self._mine, "look", None)
         if look is None:
             raise RuntimeError("a write is sent again with no look declared before it")
-        look()
+        if self._mine.looked_at is None:
+            look()
+            return
+        for _look in range(LOOKS_MAX):
+            pauses = self.pauses()
+            look()
+            if self.pauses() == pauses:
+                self._mine.looked_at = pauses
+                return
+        raise NotionUnavailable(f"each of {LOOKS_MAX} looks at what is to be written waited "
+                                "for it")
+
+    def look_if_paused(self) -> None:
+        """Take the look declared with `since` where this thread paused since it was last
+        taken whole, or since `since`: for a caller about to send a write the first
+        time. RuntimeError with none declared so."""
+        if getattr(self._mine, "looked_at", None) is None:
+            raise RuntimeError("no look is declared with the pauses before it")
+        if self.pauses() != self._mine.looked_at:
+            self.look_before_repeat()
+
+    def pauses(self) -> int:
+        """How many times this thread has waited to send a request again, a read or a
+        write, whatever the reason: what it read before such a wait may have changed
+        meanwhile. Counted before the look that follows the wait."""
+        return getattr(self._mine, "pauses", 0)
 
     def waiting_priority(self) -> int:
         """How many priority requests wait for a slot now."""
@@ -653,6 +693,7 @@ class NotionClient:
                         raise RateLimited(retry.pause_s) from None
                     raise NotionUnavailable(retry.reason) from None
                 self._sleep(retry.pause_s)
+                self._mine.pauses = self.pauses() + 1
                 if write:
                     self.look_before_repeat()
         raise NotionUnavailable("no attempts were made")  # max_retries < 1

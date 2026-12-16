@@ -157,11 +157,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `append_body`, `replace_body` and the `revert` of a `replace_body` no longer write
   blocks to another page, where the profile may hold no right to write. What lies deeper
   than one request carries is sent under the new block that holds it; that block moved to
-  another page while the write waited out a 429 got the rest there, and the call
-  answered `ok`, a `replace_body` with the old blocks in the trash. Now, after such a
-  wait on any request of the write, each new block still to be written under must be in
-  the body of the page, at any depth, before anything more is sent under it: one that is
-  not, or cannot be read, ends the write `partial_write`, and nothing more is sent.
+  another page while the write waited to send a request again got the rest there, and the
+  call answered `ok`, a `replace_body` with the old blocks in the trash. Now, after such
+  a wait on any request of the write, a read too (a 429, a 5xx, a network error), each
+  new block still to be written under must be in the body of the page, at any depth,
+  before anything more is sent under it: one that is not, or cannot be read, or is not
+  known to be there after three looks that each waited, ends the write `partial_write`,
+  and nothing more is sent.
+- A write of a body (`append_body`, `replace_body`, `update_block`, `delete_blocks` and
+  the `revert` of each) no longer goes on where the page was moved, or a block it erases
+  was edited, while a read of the call waited to be sent again. The place of the page,
+  the rights there and the blocks to erase were looked at again only before a write was
+  itself sent again. Now they are before the next request after any wait, and a look
+  that waited itself is taken again, three times at most: the write ends `forbidden` or
+  `version_conflict`, or `partial_write` once part of it landed, and nothing more is
+  sent. With no wait the requests are those there were.
+- `append_body`, `replace_body` and the `revert` of a `replace_body` no longer put the
+  rest of a new block into another that stands in its place. The block was taken by its number among the children of its parent, whatever it
+  was: a sub-page put before it meanwhile got the text in its own body, with no wait
+  too. Now what stands there must be the block that was sent, its type and its text;
+  another ends the write `partial_write`, and nothing more is sent. Two new blocks side
+  by side that are the same are not told apart.
 - The `revert` of an `append_body`, a `replace_body` or an `update_block` no longer
   erases an edit made in Notion right after the write, before the body after it was
   read. The version of that body is taken for the write's own only where the body is

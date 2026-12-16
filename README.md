@@ -780,14 +780,21 @@ the trash with the page.
 A write of a body is not a lock either. `delete_blocks`, `replace_body`,
 `update_block` and the `revert` of an `append_body` read the body once, before
 their first request, and again before a request is sent again (after a 429, or a
-lost answer): blocks changed meanwhile are left as they are, and the write stops.
-An edit made in Notion while the call runs with no such repeat, or after its last
+lost answer), or sent the first time once a read had to wait (a 429, a 5xx, a network
+error): blocks changed meanwhile are left as they are, and the write stops. Every write
+of a body looks at the place of the page and the rights there at the same moments: a
+page moved meanwhile gets nothing more. A look that had to wait itself is taken again,
+three times at most, then the write stops.
+An edit made in Notion while the call runs with no such wait, or after its last
 look, goes to the trash with the block, or is written over by `update_block`.
 Blocks nested deep, or more than 100 in one block, are written under the new block that
-holds them by requests of their own. After a 429 each new block still to be written
-under must be in the body of the page, and the write stops at one that is not; with no
-429 since the block was made this is not looked at, and a block moved to another page
-meanwhile gets the rest there.
+holds them by requests of their own. Such a block is found by its place, and must be
+there as it was sent, its type and its text: where another stands there, a sub-page put
+before it say, the write stops; two new blocks side by side that are the same are not
+told apart. After any such wait each new block still to be written under must also be in
+the body of the page, and the write stops at one that is not; with no such wait since the
+block was made this is not looked at, and a block moved to another page meanwhile gets
+the rest there.
 
 After an `append_body`, a `replace_body`, an `update_block`, or a `delete_blocks` that
 took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or

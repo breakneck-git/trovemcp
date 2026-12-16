@@ -982,9 +982,11 @@ class WriteService:
               page_id: str) -> Iterator[tuple[dict, Callable[[str], None]]]:
         """The page as `_allow_held` reads it, for a write sent inside: its place is
         looked at again, the page read anew, before each time a request of the write
-        is sent again after a 429. With it, `admit`: a write that finds it needs
+        is sent again after a 429, and by a write of the body before any request once the
+        client paused since (`NotionClient.look_if_paused`). With it, `admit`: a write that finds it needs
         another level too asks for it there, `forbidden` where the profile does not
         hold it, and from then on the look holds the page to that level as well."""
+        since = self._client.pauses()
         live = self._allow_held(profile, level, source, page_id)
         levels = [level]
 
@@ -1000,7 +1002,7 @@ class WriteService:
                 self._allow_live(profile, held, page_id, page)
             self._at_place(profile, level, page_id, source, page)
 
-        with before_repeat(self._client, look):
+        with before_repeat(self._client, look, since=since):
             yield live, admit
 
     def _at_place(self, profile: Profile, level: str, page_id: str, source: Source,
