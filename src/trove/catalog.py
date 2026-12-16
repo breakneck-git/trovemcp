@@ -74,7 +74,7 @@ from trove.schema_map import (
     resolve,
     window_line,
 )
-from trove.settings import Settings, Source, bare, canonical_id, offset_zone
+from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import merge
 from trove.version import schema_hash
 
@@ -275,7 +275,7 @@ class Catalog:
         """The one meaning of "today" and of a day: the date in the `[sync] timezone`
         at this moment, or the date a caller names. Query, aggregate and the
         briefing all take it from here, so none can disagree with another."""
-        zone = offset_zone(self._settings.sync.timezone)
+        zone = zone_of(self._settings.sync.timezone)
         if today is None:
             return Calendar(zone=zone, today=self._now().astimezone(zone).date())
         try:

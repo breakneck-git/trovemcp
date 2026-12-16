@@ -22,8 +22,9 @@
 # backoff_floor_s = 120
 # backoff_cap_s = 480
 # backoff_recover_s = 600
-# The zone, as a fixed offset ±HH:MM, in which "today", day and hour buckets and
-# the window of a source with window_days are counted. No zone names, no summer time.
+# The zone in which "today", day and hour buckets and the window of a source with
+# window_days are counted: a fixed offset ±HH:MM, or a name such as "Europe/Athens",
+# which follows summer time.
 # timezone = "+00:00"    # UTC
 # The server's answers warn once the data is older than this.
 # stale_after_minutes = 20

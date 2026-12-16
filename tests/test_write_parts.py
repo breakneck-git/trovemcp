@@ -419,7 +419,9 @@ def test_a_written_null_date_and_a_read_null_date_are_the_same() -> None:
     assert landed(plan(DATE, None), _read("2026-09-15")) is False
 
 
-def test_a_time_zone_that_is_no_iana_zone_is_invalid_value() -> None:
+# An offset is a zone to `[sync] timezone`, not to a date of Notion.
+@pytest.mark.parametrize("zone", ["Mars/Olympus", "", "Europe", "+02:00", 7])
+def test_a_time_zone_that_is_no_iana_zone_is_invalid_value(zone: object) -> None:
     with pytest.raises(Refused) as caught:
-        plan(DATE, {"start": "2026-09-15T09:00:00", "time_zone": "Mars/Olympus"})
+        plan(DATE, {"start": "2026-09-15T09:00:00", "time_zone": zone})
     assert caught.value.code == "invalid_value"

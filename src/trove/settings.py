@@ -20,6 +20,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal, TypeGuard
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from trove.db import PAGES
 from trove.errors import ConfigInvalid, UnknownCollection
@@ -353,14 +354,30 @@ _TOKEN_ENV = re.compile(r"[A-Z_][A-Z0-9_]*")
 _OFFSET = re.compile(r"[+-]\d{2}:\d{2}")
 
 
-def offset_zone(offset: str) -> tzinfo:
-    """The zone of a fixed offset `±HH:MM` ("+02:00"); ValueError for anything else.
+def named_zone(name: Any) -> ZoneInfo | None:
+    """The IANA zone of that name ("Europe/Athens"); None when it is no zone, or none
+    the machine's time zone database (or the package `tzdata`) has."""
+    if not isinstance(name, str) or not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        # OSError: the name of a folder of the database, "Europe", on Python 3.11.
+        return None
 
-    No zone names and no summer time: the window is cut by the offset.
-    """
-    if not _OFFSET.fullmatch(offset) or int(offset[4:]) >= 60:
-        raise ValueError(f"{offset!r} is not an offset such as +02:00")
-    zone = datetime.fromisoformat(f"2000-01-01T00:00:00{offset}").tzinfo
+
+def zone_of(text: str) -> tzinfo:
+    """The zone of `[sync] timezone`: a fixed offset `±HH:MM` ("+02:00") or a zone name
+    ("Europe/Athens"), whose offset is that of the date asked about; ValueError for
+    anything else."""
+    if not _OFFSET.fullmatch(text):
+        named = named_zone(text)
+        if named is None:
+            raise ValueError(f"{text!r} is neither an offset nor a known zone name")
+        return named
+    if int(text[4:]) >= 60:
+        raise ValueError(f"{text!r} is not an offset such as +02:00")
+    zone = datetime.fromisoformat(f"2000-01-01T00:00:00{text}").tzinfo
     assert zone is not None
     return zone
 
@@ -528,10 +545,13 @@ def _sync(raw: Any, where: str) -> SyncSettings:
         )
     if "timezone" in table:
         try:
-            offset_zone(table["timezone"])
+            zone_of(table["timezone"])
         except ValueError:
             raise ConfigInvalid(
-                where, "[sync] timezone must be an offset such as +02:00"
+                where,
+                "[sync] timezone must be an offset such as +02:00 or a zone name such as "
+                f"Europe/Athens, not {table['timezone']!r}; names come from the system's time "
+                "zone database or, where it has none, from the Python package tzdata",
             ) from None
     if "exclude" in table:
         excluded = table["exclude"]

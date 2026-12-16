@@ -238,11 +238,14 @@ changes between workspaces**. It holds:
   id = ["str"]
   Stage = ["str", "null"]
   ```
-- `[sync] timezone` — the fixed offset (`±HH:MM`, default `"+00:00"`, UTC) in
-  which `today` and the day words, date buckets (`day`, `hour`, `weekday`, …)
-  and the first day a source with `window_days` keeps are counted. A zone name
-  such as `Europe/Athens` is refused: there is no summer time, so set the
-  offset you want the days cut at.
+- `[sync] timezone` — the zone in which `today` and the day words, date buckets
+  (`day`, `hour`, `weekday`, …) and the first day a source with `window_days`
+  keeps are counted: a fixed offset (`±HH:MM`, default `"+00:00"`, UTC) or a zone
+  name such as `"Europe/Athens"`. With a name each date is read by the offset
+  there on that date, summer time included; with an offset it is the same all
+  year. Names come from the system's time zone database. Where there is none
+  (Windows, some minimal container images) a name is refused at start until the
+  Python package `tzdata` is installed beside Trove; an offset needs neither.
 - `[briefing]` and `[dossier]` — what the standing briefing is made of and how
   long a dossier's lists get. Both are optional: the tool `briefing` is offered
   only with a `[[briefing.sections]]`, and `project_dossier` only with `[dossier]
@@ -284,7 +287,7 @@ says otherwise.
 | `backoff_floor_s` | `120` | after a 429 the interval between passes doubles, to this many seconds at least |
 | `backoff_cap_s` | `480` | ... and to this many at most; not below `backoff_floor_s` |
 | `backoff_recover_s` | `600` | seconds after the last 429 when the host's own interval is back |
-| `timezone` | `"+00:00"` | the fixed offset `±HH:MM` days are counted in (above) |
+| `timezone` | `"+00:00"` | the zone days are counted in: an offset `±HH:MM` or a name such as `Europe/Athens` (above) |
 | `stale_after_minutes` | `20` | the age of the data past which the server's answers carry a warning |
 | `runs_keep_days` | `7` | days the passes stay in `sync_runs`; a whole number, at least 1 |
 | `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next; a whole number, 0 reads none |

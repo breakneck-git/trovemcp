@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from typing import Any
 
 from trove.config import Collection
@@ -183,7 +183,7 @@ def resolve_bound(text: str, calendar: Calendar | None) -> date | datetime | Non
         moment = datetime.fromisoformat(text)
     except ValueError:
         return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=_zone(calendar))
+    return _instant(moment, _zone(calendar))
 
 
 def compare_date(stored: str, bound: date | datetime, calendar: Calendar | None) -> int | None:
@@ -200,7 +200,7 @@ def compare_date(stored: str, bound: date | datetime, calendar: Calendar | None)
         moment = _parse(stored)
         if moment is None:
             return None
-        left: Any = moment if moment.tzinfo else moment.replace(tzinfo=zone)
+        left: Any = _instant(moment, zone)
         right: Any = bound
     else:
         local = _local(stored, zone)
@@ -257,6 +257,19 @@ def _parse(stored: str) -> datetime | None:
         return datetime.fromisoformat(stored)
     except ValueError:
         return None
+
+
+def _instant(moment: datetime, zone: tzinfo) -> datetime:
+    """The moment with its offset; a time without one is the wall clock of `zone`.
+
+    The offset is fixed for the date, not left to the zone: two times that share a
+    zone with a name are compared by their wall clocks, which is wrong for an hour the
+    clocks skip."""
+    if moment.tzinfo:
+        return moment
+    offset = zone.utcoffset(moment)
+    assert offset is not None
+    return moment.replace(tzinfo=timezone(offset))
 
 
 def _local(stored: str, zone: tzinfo) -> datetime | None:

@@ -19,12 +19,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from trove.errors import TroveError
 from trove.flatten import READ_ONLY_TYPES, file_url, flatten_value, hosted
 from trove.schema_map import with_name
-from trove.settings import bare
+from trove.settings import bare, named_zone
 from trove.version import verification_state
 
 # The property types that carry a list of options.
@@ -430,16 +429,6 @@ def _moment(text: Any) -> bool:
     return True
 
 
-def _zone(name: Any) -> ZoneInfo | None:
-    """The IANA zone of that name; None when it is no zone."""
-    if not isinstance(name, str) or not name:
-        return None
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
-        return None
-
-
 def _date(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     if value is None:
         return None, None
@@ -447,7 +436,8 @@ def _date(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     _expect(isinstance(value, dict) and set(value) <= set(DATE_KEYS), prop, form)
     _expect(_moment(value.get("start")), prop, form)
     _expect(value.get("end") is None or _moment(value.get("end")), prop, form)
-    _expect(value.get("time_zone") is None or _zone(value["time_zone"]) is not None, prop, form)
+    zone = value.get("time_zone")
+    _expect(zone is None or named_zone(zone) is not None, prop, form)
     flat = {"start": value["start"], "end": value.get("end"), "time_zone": value.get("time_zone")}
     return dict(value), flat
 
@@ -603,5 +593,5 @@ def _instant(text: str, zone: str | None) -> datetime:
     `zone`, or UTC with no zone. Fractions of a second are dropped."""
     moment = datetime.fromisoformat(text).replace(microsecond=0)
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=(_zone(zone) if zone else None) or UTC)
+        moment = moment.replace(tzinfo=named_zone(zone) or UTC)
     return moment.astimezone(UTC)

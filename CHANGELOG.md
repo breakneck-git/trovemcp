@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Next, after 0.2.3]
 
+### Added
+
+- `[sync] timezone` takes a zone name such as `"Europe/Athens"` beside a fixed offset.
+  Days, hours, weeks, `today` and the first day a source with `window_days` keeps are
+  then counted by the offset there on the date itself, summer time included. A file
+  with an offset answers as before. Names come from the system's time zone database;
+  where there is none, a name needs the Python package `tzdata`. An unknown name
+  stops `trove-sync` and the server at start.
+
 ### Changed
 
 - **Breaking**: `briefing` is in the list of tools only where `trove.toml` has a

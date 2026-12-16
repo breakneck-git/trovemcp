@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import tempfile
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -655,8 +656,12 @@ def test_empty_token_counts_as_not_set(tmp_path: Path, monkeypatch: pytest.Monke
 # -- more settings checked at load ------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["Europe/Athens", "7", "", "Z", "+7:00", "+25:00", "07:00", "+07:60", "-03:99"])
-def test_timezone_must_be_offset(tmp_path: Path, value: str) -> None:
+@pytest.mark.parametrize(
+    "value",
+    ["7", "", "Z", "+7:00", "+25:00", "07:00", "+07:60", "-03:99",
+     "Mars/Olympus", "Europe", "../Europe/Athens", "/etc/localtime"],
+)
+def test_timezone_must_be_an_offset_or_a_zone_name(tmp_path: Path, value: str) -> None:
     # The window is cut by this zone: a bad one fails at start, not in every pass.
     path = write(tmp_path, f'[sync]\ntimezone = "{value}"\n', HOSTS, SOURCES)
     assert "timezone" in load_error(path)
@@ -669,11 +674,24 @@ def test_timezone_offset_is_accepted(tmp_path: Path, value: str, hours: float) -
     path = write(tmp_path, f'[sync]\ntimezone = "{value}"\n', HOSTS, SOURCES)
     loaded = settings.load_settings(path, host="example-replica").sync
     assert loaded.timezone == value
-    zone = settings.offset_zone(value)
-    offset = zone.utcoffset(None)
+    offset = settings.zone_of(value).utcoffset(None)
     assert offset is not None and offset.total_seconds() == hours * 3600
 
 
+def test_timezone_name_is_accepted_with_the_offset_of_each_date(tmp_path: Path) -> None:
+    path = write(tmp_path, '[sync]\ntimezone = "Europe/Athens"\n', HOSTS, SOURCES)
+    loaded = settings.load_settings(path, host="example-replica").sync
+    assert loaded.timezone == "Europe/Athens"
+    zone = settings.zone_of(loaded.timezone)
+    assert datetime(2026, 1, 10, tzinfo=zone).isoformat() == "2026-01-10T00:00:00+02:00"
+    assert datetime(2026, 7, 10, tzinfo=zone).isoformat() == "2026-07-10T00:00:00+03:00"
+
+
+def test_an_unknown_timezone_name_is_refused_with_where_names_come_from(tmp_path: Path) -> None:
+    message = load_error(
+        write(tmp_path, '[sync]\ntimezone = "Mars/Olympus"\n', HOSTS, SOURCES))
+    assert "'Mars/Olympus'" in message
+    assert "time zone database" in message and "tzdata" in message
 
 
 @pytest.mark.parametrize(
@@ -856,8 +874,7 @@ def test_two_spellings_of_one_property_id_are_refused(tmp_path: Path, table: str
 
 def test_timezone_error_says_what_is_wanted_not_what_it_is_not(tmp_path: Path) -> None:
     message = load_error(write(tmp_path, '[sync]\ntimezone = "+7:00"\n', HOSTS, SOURCES))
-    assert "must be an offset such as +02:00" in message
-    assert "zone name" not in message
+    assert "must be an offset such as +02:00 or a zone name such as Europe/Athens" in message
 
 
 def test_equal_sources_hash_alike_whatever_the_key_order() -> None:

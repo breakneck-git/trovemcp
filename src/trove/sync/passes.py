@@ -37,7 +37,7 @@ from trove.notion import (
     Stopped,
 )
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
-from trove.settings import Settings, Source, bare, offset_zone
+from trove.settings import Settings, Source, bare, zone_of
 from trove.sync import relations, write
 from trove.sync.pages import (
     EditTimeRefused,
@@ -179,7 +179,7 @@ def window_of(settings: Settings, source: Source, now: str) -> _Window | None:
     """The window's date field, start and zone; None for a collection kept whole."""
     if source.window_field is None or source.window_days is None:
         return None
-    tz = offset_zone(settings.sync.timezone)
+    tz = zone_of(settings.sync.timezone)
     start = window_start(datetime.fromisoformat(now), tz, source.window_days)
     return source.window_field, start, tz
 
