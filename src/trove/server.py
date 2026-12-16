@@ -138,6 +138,11 @@ class Tools:
         sync's copy of bodies to answer from."""
         return self.access.reads_live or self._catalog.keeps_bodies
 
+    @property
+    def offers_briefing(self) -> bool:
+        """Whether briefing is here: the config declares a section of it."""
+        return bool(self._scenarios.briefing_sections)
+
     def describe(self) -> dict[str, Any]:
         answer = self._catalog.answer()
         payload = describe_database(answer)
@@ -1140,19 +1145,20 @@ def build_server(tools: Tools) -> MCPServer:
             collection, group_by, metric, value_field, where, state, include_empty, bucket
         ))
 
-    @tool(
-        name="briefing",
-        description=(
-            "The standing sections the config declares — what is live, what is "
-            "overdue, what is waiting. Which sections exist is a property of the "
-            "config rather than of the server. 'today' defaults to the "
-            "current date in the sync timezone and is what date conditions are "
-            "measured against."
-        ),
-        annotations=READ_ONLY,
-    )
-    def briefing(today: str | None = None) -> str:
-        return _json(tools.briefing(today))
+    if tools.offers_briefing:
+        @tool(
+            name="briefing",
+            description=(
+                "The standing sections the config declares — what is live, what is "
+                "overdue, what is waiting. Which sections exist is a property of the "
+                "config rather than of the server. 'today' defaults to the "
+                "current date in the sync timezone and is what date conditions are "
+                "measured against."
+            ),
+            annotations=READ_ONLY,
+        )
+        def briefing(today: str | None = None) -> str:
+            return _json(tools.briefing(today))
 
     @tool(
         name="project_dossier",

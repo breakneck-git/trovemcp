@@ -58,7 +58,7 @@ from trove.write_access import Access
 from trove.write_values import Refused
 
 # With [write] in trove.toml: read_body reads Notion through the daemon.
-READ_TOOLS = {"describe", "query", "aggregate", "briefing", "project_dossier", "status",
+READ_TOOLS = {"describe", "query", "aggregate", "project_dossier", "status",
               "writes", "read_body", "comments", "list_templates", "search"}
 WRITE_TOOLS = {"update_page", "create_page", "append_body", "replace_body", "update_block",
                "delete_blocks", "add_comment",

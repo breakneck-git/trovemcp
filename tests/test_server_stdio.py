@@ -42,6 +42,8 @@ EXAMPLE_TOML = Path(__file__).resolve().parents[1] / "trove.example.toml"
 LATER = "2026-10-18T08:05:00.000Z"
 TOOLS = {"describe", "query", "search", "aggregate", "briefing", "project_dossier", "status",
          "writes"}
+# The least that makes `briefing` a tool of the server.
+SECTION = '\n[[briefing.sections]]\ntitle = "loans"\ncollection = "loans"\n'
 
 
 def _env(config: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -170,6 +172,29 @@ def test_aggregate_can_count_only_the_live_work(server_config: Path) -> None:
 
     payload = _payload(result)
     assert payload["groups"] == [{"key": "Greta", "value": 1}]
+
+
+def _names(config: Path) -> set[str]:
+    """What `tools/list` gives a client of the server over `config`."""
+    return set(_calls(config, [])[0])
+
+
+def test_the_briefing_is_offered_only_where_the_config_declares_a_section(
+    db_file: Path, tmp_path: Path
+) -> None:
+    config = tmp_path / "server.toml"
+    config.write_text(settings_toml(db_file))
+    names, (called,) = _calls(config, [("briefing", {})])
+
+    assert "briefing" not in names
+    assert called.is_error
+
+    # The table alone declares none.
+    config.write_text(settings_toml(db_file) + '\n[briefing]\ntoday_token = "$now"\n')
+    assert "briefing" not in _names(config)
+
+    config.write_text(settings_toml(db_file) + SECTION)
+    assert "briefing" in _names(config)
 
 
 def test_briefing_answers_over_stdio(server_config: Path) -> None:
@@ -654,14 +679,14 @@ def test_with_no_collection_at_all_the_server_starts_and_says_what_to_do(tmp_pat
     text = settings_toml(tmp_path / "t.db", [])
     example = Source(name="example_db", data_source_id="00000000-0000-4000-8000-0000000000d1")
     calls: list[tuple[str, dict[str, Any]]] = [
-        ("describe", {}), ("status", {}), ("briefing", {}), ("writes", {}),
+        ("describe", {}), ("status", {}), ("writes", {}),
         ("search", {"text": "abc"}),
     ]
 
     def refused(exclude: list[str]) -> None:
         config.write_text(text + f"[sync]\nexclude = {json.dumps(exclude)}\n")
         names, results = _calls(config, calls)
-        assert set(names) == TOOLS
+        assert set(names) == TOOLS - {"briefing"}
         for (tool, _args), result in zip(calls, results, strict=True):
             assert result.is_error, tool
             assert result.content[0].text.endswith(

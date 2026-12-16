@@ -532,7 +532,7 @@ tools; the rest appear only when you allow them.
 | `query` | items from one collection, filtered, sorted, sliced | always |
 | `search` | pages found by a text in their title or body across collections at once, each with a fragment; refused where bodies are not kept (`[bodies]`) | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes | always |
-| `briefing` | the standing sections your config declares | always |
+| `briefing` | the standing sections your config declares | with `[[briefing.sections]]` |
 | `project_dossier` | everything pointing at one project | always |
 | `status` | how far behind the database is and what the last sync passes did | always |
 | `writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | always |

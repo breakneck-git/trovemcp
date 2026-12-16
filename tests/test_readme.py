@@ -2,7 +2,7 @@
 
 Both ways: a tool the server lists has a row, and a row names a tool the server
 lists. The rows offered "always" are the list of a session whose config has
-neither [write] nor [bodies]. The table of [sync] keys is written into a config
+none of [write], [bodies] and [[briefing.sections]]. The table of [sync] keys is written into a config
 and loaded, and so are the keys trove.example.toml shows commented out: both
 must give the settings of a file that sets nothing.
 """
@@ -52,7 +52,7 @@ def _rows() -> dict[str, str]:
 
 def _listed(tmp_path: Path, *, everything: bool) -> set[str]:
     """What `tools/list` gives a client: of a config with nothing added, or with
-    [write], [bodies] and a profile that holds every level."""
+    [write], [bodies], a briefing section and a profile that holds every level."""
     build(tmp_path / "t.db")
     text = settings_toml(tmp_path / "t.db")
     environ: dict[str, str] = {}
@@ -61,6 +61,7 @@ def _listed(tmp_path: Path, *, everything: bool) -> set[str]:
         profiles.write_text('[profiles.example-admin]\nadmin = ["*"]\n')
         # A listing opens no socket; the path only has to fit one.
         text += write_toml("/nonexistent/w.sock", profiles) + "[bodies]\nenabled = true\n"
+        text += '[[briefing.sections]]\ntitle = "loans"\ncollection = "loans"\n'
         environ["TROVE_PROFILE"] = "example-admin"
     config = tmp_path / "trove.toml"
     config.write_text(text)
