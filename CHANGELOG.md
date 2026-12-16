@@ -17,6 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file with the old keys, or with one key of the pair without the other; the
   message names the sources, how many days each was kept for and what to write.
   It is said before the database is opened, so nothing in it changes.
+
+  | in `trove.toml` of 0.2.2 | what it kept | now |
+  |---|---|---|
+  | `coverage = "window"`, no `[sync] window_days` | the last 7 days | `window_days = 7` beside `window_field`; delete `coverage` |
+  | `coverage = "window"`, `[sync] window_days = 30` | the last 30 days | `window_days = 30` beside `window_field`; delete `coverage` and `[sync] window_days` |
+  | `coverage = "full"` | the whole database | delete `coverage`, and `window_field` if it is there |
+  | `window_field` without `coverage` | the whole database | delete `window_field` |
+  | `[sync] window_days`, no source with `coverage = "window"` | the whole database | delete `[sync] window_days` |
+  | none of these | the whole database | nothing to change |
+
+  To keep whole a database that had a window, delete `coverage` and `window_field`.
 - `coverage` in an answer says what the database holds, not what `trove.toml` asks
   for: after a window is taken off, it stays `window`, with the `window_start` the
   database was last cut at, until a full pass has read the whole collection; a pass

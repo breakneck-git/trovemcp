@@ -176,9 +176,13 @@ changes between workspaces**. It holds:
   variable that holds the integration token. The token itself is never written
   in the file.
 - nothing about which databases to read: the sync reads every data source
-  shared with its integration. Each one found is a collection named after its
-  title (`Task list` → `task_list`), kept under that name if the database is
-  renamed later. `[sync] exclude = ["<data source id>", …]` leaves some out.
+  shared with its integration, whole. Each one found is a collection named after
+  its title (`Task list` → `task_list`), kept under that name if the database is
+  renamed later. The name is made of the Latin letters and digits of the title,
+  Cyrillic transliterated; a title with none of them, one in Japanese or Greek for
+  instance, gives `untitled`, and the next such database `untitled_` and the last
+  eight digits of its id. Give such a database a `name` of your own in
+  `[[sources]]`. `[sync] exclude = ["<data source id>", …]` leaves some out.
   Pages outside databases (under another page, or in the workspace) are the
   collection `pages`, with the title alone: each tick reads the ones edited
   since the last, and once a day a sweep notices the ones that went. They are
@@ -186,8 +190,10 @@ changes between workspaces**. It holds:
   alone.
 - `[[sources]]` — optional overrides of the data sources they name:
   `data_source_id`, the collection's `name` (`a-z`, `0-9` and `_` only: it
-  names a file of the export), and the roles of their fields,
-  addressed by property id so that a rename in Notion changes nothing here.
+  names a file of the export), how far back to keep it (`window_field` and
+  `window_days`, [below](#keeping-only-the-recent-part-of-a-database)), and the
+  roles of their fields, addressed by property id so that a rename in Notion
+  changes nothing here.
   The export folder (`export_dir`) gets a file for every collection synced,
   `pages` too, and that includes the ones found later: a database shared with
   the integration tomorrow is in the folder after the next full pass, whoever
@@ -227,7 +233,7 @@ changes between workspaces**. It holds:
   ```
 - `[sync] timezone` — the fixed offset (`±HH:MM`, default `"+00:00"`, UTC) in
   which `today` and the day words, date buckets (`day`, `hour`, `weekday`, …)
-  and the window of a source with `window_days` are counted. A zone name
+  and the first day a source with `window_days` keeps are counted. A zone name
   such as `Europe/Athens` is refused: there is no summer time, so set the
   offset you want the days cut at.
 - `[briefing]` and `[dossier]` — what the standing briefing is made of and how
@@ -286,6 +292,38 @@ One setting of the sync is an environment variable: `TROVE_SYNC_VERSION` is the
 version it records of itself (`sync_version`). Without it that is the short git
 sha of the package's checkout, else `unknown`.
 
+### Keeping only the recent part of a database
+
+Every database is kept whole. For one that grows without end, a log for instance,
+name a date of it and how many days back to keep:
+
+```toml
+[[sources]]
+name = "example_log"
+data_source_id = "<the data source's id>"
+archived_fields = []
+window_field = "<property id>"       # the date the age of a page is counted by
+window_days = 90                     # keep the last 90 days, and today
+```
+
+Both keys or neither: with one alone, neither `trove-sync` nor the server starts.
+`window_field` is a property of type date; `window_days` is a whole number from 1 to
+36500, and each source has its own. A page dated before the first day kept is left
+out of the local database, one without the date stays, and nothing changes in Notion.
+Answers from such a collection say `coverage: window`, with `window_start`. A write to
+a page left out is refused `outside_window`.
+
+`trove.toml` is read at the start: after a change of these keys restart `trove-sync`,
+and the MCP clients, so that they start the server anew. With a longer window, or none,
+the older pages come with a full pass, the second pass after the start at the latest;
+it does not wait for `full_interval_s`. Until that pass has read the whole collection,
+answers give the old `window_start`. With a shorter window the same pass takes the
+older pages out of the local database.
+
+With `[bodies]` on, the bodies of the pages that came back are read little by little,
+between the passes and the last edited first: at two to three requests a page, the
+default `rpm` of 60 makes 20 to 30 pages a minute at most.
+
 ### Heartbeat
 
 `trove-sync` can tell a monitor that it is alive. Set `TROVE_HEARTBEAT_URL` in
@@ -341,6 +379,17 @@ the `sqlite3` command line tool.
      `[write.accounts]`) out of `trove.toml`: without it the sync runs as before.
      A client that sets `TROVE_PROFILE` has to stop setting it then, or its
      server does not start.
+
+   In 0.2.3:
+   - `coverage` and `[sync] window_days` are no keys any more: neither `trove-sync`
+     nor `trove` starts with them in `trove.toml`, and the message says what to write
+     for each source. A source that had `coverage = "window"` takes `window_days` of
+     its own beside its `window_field`, the number that stood in `[sync] window_days`,
+     or 7 if none did; or delete `window_field` too, and it is kept whole. Delete
+     `coverage = "full"` and `[sync] window_days` wherever they stand, and a
+     `window_field` in a source that was kept whole. The changelog has the table.
+     Put `window_days` into a source only once the new version is installed (step 3):
+     the older one does not start with it.
 2. **Stop `trove-sync`** and copy the database, as the account that runs it:
 
    ```bash
@@ -384,7 +433,11 @@ the `sqlite3` command line tool.
 ### Going back
 
 1. Stop `trove-sync` and the clients that run the server.
-2. Take `[write.accounts]` out of `trove.toml`, if you added it.
+2. Make `trove.toml` one the older version reads, or it does not start. Before 0.2.0,
+   take `[write.accounts]` out, if you added it. Before 0.2.3, take `window_days` out
+   of every source that has it, put `coverage = "window"` there beside its
+   `window_field`, and the number into `[sync] window_days`: one for all such sources,
+   7 without it.
 3. Put the copy back, as the account that runs `trove-sync`:
 
    ```bash
@@ -545,7 +598,15 @@ against the schema, writes to Notion, puts the fresh page into the database at
 once and journals the call. An edit of the profile file takes effect without a
 restart, and the server tells the client its tools changed. A refusal starts
 with its code: `forbidden`, `version_conflict`, `invalid_value`,
-`unknown_option`, `sync_down`, `config_invalid`, `busy`, `partial_write`, ….
+`unknown_option`, `outside_window`, `sync_down`, `config_invalid`, `busy`,
+`partial_write`, ….
+`outside_window`: the page is older than the window of its collection
+(`window_days`), so Trove does not hold it, and nothing was written. The message names
+the collection, the days it keeps and the date of the page. To write the page through
+Trove, raise `window_days` of that source, or delete `window_days` and `window_field`
+to keep it whole, then restart `trove-sync` and the server and wait for the pass that
+brings the page ([above](#keeping-only-the-recent-part-of-a-database)). A page or a
+database to be made under such a page is refused so too, and a `revert` on it.
 `partial_write`: the write stopped part-way: what landed is in the answer and in
 `writes`; read the body before writing the rest. It names the reason, an
 `internal error: <type>` when the daemon itself failed. `outcome_unknown`
@@ -685,9 +746,9 @@ and TroveMCP flags those fields in every answer that reads them, not only in
 `describe`. Dossiers are built from the reverse direction — the items that point
 back, which carry their pointer whole.
 
-**A window is not a corpus.** Where a collection holds only a rolling window,
-answers say so and carry the window boundary instead of passing a week off as a
-lifetime.
+**A window is not a corpus.** Where you keep only the recent part of a database
+(`window_days`), answers say so and carry the date it begins at, instead of passing
+that part off as the whole.
 
 **A missing collection is not an empty one.** If the sync has not registered a
 collection, or its schema cannot be read, the honest answer is "this source is
