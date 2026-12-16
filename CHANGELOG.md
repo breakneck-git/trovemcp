@@ -143,6 +143,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `version_conflict`. Nothing more is sent. Before, the call answered `ok`, the edit
   in the trash with the block. The `revert` of an `append_body` looks at the blocks
   it trashes in the same way; `left` in its row names those not trashed.
+- `delete_blocks`, its `revert` and the `revert` of an `append_body` no longer send a
+  request again past the 100 s of one call: after a 429 or a lost answer the body was
+  read anew and the request sent whatever time was left, so a long wait on a large body
+  took the answer past the 120 s the server waits, and the call was `outcome_unknown`
+  there, though it went on. Now the call ends `ok`, and `left` names the blocks from that
+  one on, for a call again.
 - The `revert` of an `append_body`, a `replace_body` or an `update_block` no longer
   erases an edit made in Notion right after the write, before the body after it was
   read. The version of that body is taken for the write's own only where the body is

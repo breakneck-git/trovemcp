@@ -79,7 +79,9 @@ of a block: whether Notion then says the block has children is not known.
 A write that has a way to leave blocks for a call again (the revert of an
 append, `delete_blocks` and its revert) stops by the clock: no request is
 sent that would end, at its price, past `CALL_SECONDS_MAX` from the call's
-arrival; the blocks from it on are `left`. `replace_body` does not: stopped
+arrival; the blocks from it on are `left`. Nor is one sent again (after a 429, or an
+answer lost) where the look before the repeat and the request would end past it
+(`_Writer.repeat_in_time`). `replace_body` does not: stopped
 in the middle its body is half old, half new; its price before the first
 request keeps it in one call.
 
@@ -415,11 +417,9 @@ def _undelete_open(
         write_id = journal.end("dry_run")
         return {"ok": True, "dry_run": True, "write_id": write_id, "restore": len(writer.old)}
     try:
-        for block_id in writer.old:
-            if not writer.in_time(write_access.PATCH_COST_S):
-                break
-            writer.restore(block_id)
-            writer.trashed += 1
+        with before_repeat(client, partial(writer.repeat_in_time, write_access.PATCH_COST_S),
+                           also=True):
+            writer.restore_old()
     except (Failed, Unknown) as exc:
         # No `left`: what the blocks back hold is not known here. A version with an
         # edit in it erases nothing: the revert again only takes blocks out of the trash.
@@ -773,6 +773,14 @@ class BodyChanged(Failed):
         super().__init__("version_conflict", message)
 
 
+class OutOfTime(Failed):
+    """The request is not sent again: it would end past the seconds of the call
+    (`_Writer.until`). No failure of the call: its blocks from this one on are left."""
+
+    def __init__(self) -> None:
+        super().__init__("busy", "the seconds of the call are over")
+
+
 def _at_version(now: body.Body, expected: str, *, told: bool = False) -> None:
     """BodyChanged unless the body `now` is the body read at `expected`: the one
     check of the version, before the first request and before a repeat. `told`:
@@ -797,8 +805,12 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
     moved to another page, an equal one left in its place, would be erased there,
     where the profile may hold nothing. A block no longer in the body may also be in
     the trash by the very request whose answer was lost. A write that names no
-    block (a template's) has no `writer` and no `live`."""
+    block (a template's) has no `writer` and no `live`. The body is not read where the
+    call has no time left for it and the DELETE after it (`_Writer.repeat_in_time`)."""
     def look() -> None:
+        if writer is not None:
+            writer.repeat_in_time(write_access.call_seconds(
+                body_read.reads(live or [])[0], deletes=1))
         now = body_read.tree(conn, client, page_id)
         if writer is None or not writer.landed:
             _at_version(body.render(now), expected,
@@ -1215,12 +1227,28 @@ class _Writer:
         """Whether a request of price `cost` sent now ends by `until`."""
         return self.until is None or time.monotonic() + cost <= self.until
 
+    def repeat_in_time(self, cost: float) -> None:
+        """OutOfTime where what is still to do for a request sent again, of price
+        `cost`, would end past `until`: a pause of a 429 may have taken the rest."""
+        if not self.in_time(cost):
+            raise OutOfTime()
+
     def trash_old(self) -> None:
-        for block_id in self.old:
-            if not self.in_time(write_access.DELETE_COST_S):
-                break
-            self._trash(block_id)
-            self.trashed += 1
+        self._each_old(self._trash, write_access.DELETE_COST_S)
+
+    def restore_old(self) -> None:
+        self._each_old(self.restore, write_access.PATCH_COST_S)
+
+    def _each_old(self, send: Callable[[str], None], cost: float) -> None:
+        """`send` each of the `old`, of price `cost`, while the call has time for it."""
+        try:
+            for block_id in self.old:
+                if not self.in_time(cost):
+                    break
+                send(block_id)
+                self.trashed += 1
+        except OutOfTime:
+            pass  # this block and those after it are left
 
     def _trash(self, block_id: str) -> None:
         """DELETE a block: to the trash with its children (`_twice`)."""

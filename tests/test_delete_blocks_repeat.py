@@ -18,6 +18,7 @@ from collections.abc import Callable
 
 import pytest
 from fake_notion import FakeNotion
+from test_append_body import priced
 from test_body import block, text
 from test_delete_blocks_own_content import _own, _read
 from test_read_body import _put
@@ -328,3 +329,107 @@ def test_a_lost_delete_that_lands_as_the_page_is_moved_away_is_done(
 
     assert answer["ok"] is True, answer
     assert fake.deletes() == [named["id"]]
+
+
+# -- the seconds of one call --------------------------------------------------------
+
+
+def _delete_three(daemon: Daemon, fake: FakeNotion) -> tuple[dict, list[str]]:
+    _p0, *named = _paragraphs(fake, 4)
+    return {"op": "delete_blocks", "page_id": P1, "block_ids": [b["id"] for b in named],
+            "expected_body_version": _read(daemon)["body_version"]}, [b["id"] for b in named]
+
+
+def _revert_an_append(daemon: Daemon, fake: FakeNotion) -> tuple[dict, list[str]]:
+    _paragraphs(fake, 1)
+    done = daemon.call(op="append_body", page_id=P1, profile="editor", markdown="a\n\nb\n\nc",
+                       expected_body_version=_read(daemon)["body_version"])
+    return {"op": "revert", "write_id": done["write_id"]}, _in_body(fake)[1:]
+
+
+def _revert_a_delete(daemon: Daemon, fake: FakeNotion) -> tuple[dict, list[str]]:
+    asked, named = _delete_three(daemon, fake)
+    done = daemon.call(profile="editor", **asked)
+    return {"op": "revert", "write_id": done["write_id"]}, named
+
+
+# The write, its method, the last second its repeat may wait till: the look at the page
+# (1 s) and, but for a restore, at the body (2 s) come first, then the request (1 s).
+STOPPED_BY_THE_CLOCK = pytest.mark.parametrize("what, method, until", [
+    (_delete_three, "DELETE", 26), (_revert_an_append, "DELETE", 26),
+    (_revert_a_delete, "PATCH", 28),
+], ids=["delete_blocks", "revert of an append_body", "revert of a delete_blocks"])
+
+
+@STOPPED_BY_THE_CLOCK
+@pytest.mark.parametrize("late", [0, 1], ids=["in time", "late"])
+def test_a_request_is_not_sent_again_past_the_seconds_of_one_call(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    what: Callable[[Daemon, FakeNotion], tuple[dict, list[str]]], method: str, until: int,
+    late: int,
+) -> None:
+    """The second block is answered a 429: sent again only where the look before it and
+    the request end within the call; else it is left, with those after it."""
+    asked, named = what(daemon, fake)
+    clock = priced(monkeypatch, 30)
+    ended: list[float] = []
+
+    def takes(sent: str) -> Callable[[], None]:
+        def passes() -> None:
+            clock.now += 1
+            if sent != "GET":
+                ended.append(clock.now)
+        return passes
+
+    for sent in ("GET", method):
+        fake.slow(sent, takes(sent))
+    # The page and the body read by 3 s, the first block by 4, the 429 at 5.
+    daemon.client._sleep = lambda s: setattr(clock, "now", clock.now + (s if s >= 1 else 0))
+    fake.fail(f"^/v1/blocks/{named[1]}$", 429, 1, method=method, code="rate_limited",
+              retry_after=str(until - 5 + late))
+
+    answer = daemon.call(profile="editor", **asked)
+
+    assert answer["ok"] is True, answer
+    assert answer["left"] == named[1 if late else 2:], answer
+    assert ended == ([4, 5] if late else [4, 5, 30]), ended
+    assert answer["body_version"] == _read(daemon)["body_version"]
+    assert daemon.writes()[-1]["state"] == "done"
+
+    if late:
+        again = daemon.call(profile="editor", **({**asked, "block_ids": answer["left"],
+                            "expected_body_version": answer["body_version"]}
+                            if "block_ids" in asked else asked))
+        assert again["ok"] is True and again["left"] == [], again
+
+
+def test_a_lost_delete_is_not_sent_again_past_the_seconds_of_one_call(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The block is read once more: still in the body, it is left."""
+    asked, named = _delete_three(daemon, fake)
+    clock = priced(monkeypatch, 30)
+
+    def lost() -> None:
+        clock.now = 27.5
+
+    _lose(fake, named[1], lost)
+
+    answer = daemon.call(profile="editor", **asked)
+
+    assert answer["ok"] is True and answer["left"] == named[1:], answer
+    assert fake.deletes() == named[:2]
+
+
+def test_a_lost_delete_that_landed_by_the_end_of_the_call_is_counted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked, named = _delete_three(daemon, fake)
+    clock = priced(monkeypatch, 30)
+    _lands_in_the_look(fake, named[1], lambda: setattr(clock, "now", 27.5))
+
+    answer = daemon.call(profile="editor", **asked)
+
+    assert answer["ok"] is True and answer["left"] == named[2:], answer
+    assert fake.deletes() == named[:2]
+    assert answer["body_version"] == _read(daemon)["body_version"]
