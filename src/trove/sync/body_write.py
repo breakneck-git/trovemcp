@@ -708,9 +708,12 @@ def read_before(
     return live
 
 
+_READ_AGAIN = "read it again with read_body and write against its body_version"
+
+
 class BodyChanged(Failed):
     """The body, or a block of it still to trash, is not as the write read it:
-    someone else's edit is in it. The body after such a write is not read for
+    someone else's edit is in it, or a request of the write itself landed late. The body after such a write is not read for
     its row (`_ended`): a revert would take the edit for what the write left."""
 
     def __init__(self, message: str) -> None:
@@ -722,8 +725,7 @@ def _at_version(now: body.Body, expected: str, *, told: bool = False) -> None:
     check of the version, before the first request and before a repeat. `told`:
     the write says itself what of it landed (`_Writer.told`)."""
     if now.version != expected:
-        raise BodyChanged("the body has changed since it was read: read it again with "
-                          "read_body and write against its body_version"
+        raise BodyChanged(f"the body has changed since it was read: {_READ_AGAIN}"
                           + ("" if told else "; nothing was written"))
 
 
@@ -751,11 +753,19 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
         for block_id in writer.ahead() if writer is not None else []:
             found = _version_of(now, block_id)
             if found is None:
-                raise BodyChanged(f"block {block_id} is no longer in the body, where it was "
-                                  "read; nothing more is sent")
-            if found != _version_of(live or [], block_id):
-                raise BodyChanged(f"block {block_id} has changed since the body was read, "
-                                  "and is not sent to the trash")
+                what = "is no longer in the body, where it was read"
+                left = "; nothing more is sent"
+            elif found != _version_of(live or [], block_id):
+                what = "has changed since the body was read"
+                left = ", and is not sent to the trash"
+            else:
+                continue
+            if writer is not None and writer.updated is not None:
+                # Its one request trashes nothing and did not land (`_Writer.told` adds
+                # nothing to this).
+                left = (f", and is not written over; the body: {_READ_AGAIN}; "
+                        "nothing was written")
+            raise BodyChanged(f"block {block_id} {what}{left}")
 
     with before_repeat(client, look, also=True):
         yield

@@ -13,6 +13,7 @@ every id and text is invented.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 import pytest
 from fake_notion import FakeNotion
@@ -148,6 +149,10 @@ def test_a_lost_trash_of_an_old_block_that_lands_during_the_look_stops_the_next(
     # It is in the trash, by this very call: not said to be left out of it.
     assert f"block {old[1]['id']} is no longer in the body" in answer["error"], answer
     _assert_half_replaced(daemon, fake, answer, written=1, trashed=2)
+    # Nobody edited the body: not said of anyone.
+    refused = _revert(daemon, answer["write_id"])
+    assert "is partly written" in refused["error"], refused
+    assert "made in Notion" not in refused["error"]
 
 
 # -- the revert of an append_body ------------------------------------------------------
@@ -340,3 +345,53 @@ def test_a_block_moved_away_is_not_written_over(
     answer = _revert(daemon, done["write_id"]) if reverted else update()
 
     _assert_left_there(daemon, fake, answer, held, said)
+    _assert_nothing_written(answer)
+
+
+def _assert_nothing_written(answer: dict) -> None:
+    """What an update_block stopped before it landed says: the next step, and nothing
+    of a trash it does not send to or of a count of blocks."""
+    assert "nothing was written" in answer["error"], answer
+    assert "read it again with read_body" in answer["error"]
+    assert "trash" not in answer["error"] and " blocks were " not in answer["error"]
+
+
+def _swap(fake: FakeNotion, one: dict, other: dict) -> None:
+    """Two blocks change places and texts: the body reads, and its version is, as before."""
+    held = fake._children[P1]
+    at, to = held.index(one), held.index(other)
+    held[at], held[to] = other, one
+    one["paragraph"], other["paragraph"] = other["paragraph"], one["paragraph"]
+
+
+@pytest.mark.parametrize("change", [_swap, lambda _fake, _p0, held: _edit(held)],
+                         ids=["swapped with another", "edited"])
+def test_an_update_stopped_by_a_change_says_nothing_was_written(
+    daemon: Daemon, fake: FakeNotion, change: Callable[[FakeNotion, dict, dict], object]
+) -> None:
+    p0, held = _paragraphs(fake, 2)
+    fake.fail(f"^/v1/blocks/{held['id']}$", 429, 1, method="PATCH", code="rate_limited",
+              retry_after="30", then=lambda: change(fake, p0, held))
+
+    answer = daemon.call(op="update_block", page_id=P1, profile="editor", block_id=held["id"],
+                         markdown="mine", expected_body_version=_read(daemon)["body_version"])
+
+    assert answer.get("code") == "version_conflict", answer
+    assert len(fake.block_updates()) == 1
+    assert "mine" not in [_said(b) for b in fake._children[P1]]
+    _assert_nothing_written(answer)
+
+
+def test_an_old_block_swapped_with_another_is_not_trashed_by_a_replace(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """With nothing landed yet, and the body at the same version: told by the block."""
+    old = _paragraphs(fake, 2)
+    _wait(fake, old[0]["id"], lambda: _swap(fake, *old))
+
+    answer = _replace(daemon, "")
+
+    assert answer.get("code") == "version_conflict", answer
+    assert f"block {old[0]['id']} has changed" in answer["error"]
+    assert "is not sent to the trash" in answer["error"]
+    assert fake.deletes() == [old[0]["id"]] and len(fake._children[P1]) == 2

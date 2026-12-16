@@ -419,6 +419,7 @@ def test_a_lost_answer_and_the_form_notion_keeps(
 
     assert answer.get("code") == code, answer
     assert len(fake.block_updates()) == 1  # not sent again
+    assert " blocks were " not in answer.get("error", "")  # one block: no count of them
     assert daemon.writes()[-1]["state"] == state
 
 
