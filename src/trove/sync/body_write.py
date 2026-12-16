@@ -25,9 +25,9 @@ all of is refused: `before_json`, the markdown before, is what a revert writes
 back. After a lost answer to a trash the block is read: in the trash, done;
 not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
 Before a request of it is sent again, after a 429 or a lost answer, the body is
-read anew (`body_kept`), as `delete_blocks`'s before a DELETE and
-`apply_template_destructive`'s before its PATCH: one changed meanwhile is
-`version_conflict`, not erased. Once part of the write landed, the blocks still to
+read anew (`body_kept`), as before a DELETE of `delete_blocks` or of the revert of
+an append, and before the PATCH of `apply_template_destructive`: one changed
+meanwhile is `version_conflict`, not erased. Once part of the write landed, the blocks still to
 trash are held to what was read, and the row of a replace stopped so has
 `version_after` `unknown`: its revert would write over the change.
 
@@ -505,7 +505,8 @@ def _unappend_open(
         write_id = journal.end("dry_run")
         return {"ok": True, "dry_run": True, "write_id": write_id, "trash": taken,
                 "left": len(writer.rest)}
-    return _carried_out(conn, client, journal, page_id, [], None, writer, kept=live)
+    with body_kept(conn, client, page_id, expected, writer, live):
+        return _carried_out(conn, client, journal, page_id, [], None, writer, kept=live)
 
 
 def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: float) -> int:

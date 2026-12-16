@@ -77,7 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `expected_body_version` ends the call `version_conflict`; with some, a block still
   to trash that is not as it was read ends it `partial_write`, the row's reason
   `version_conflict`. Nothing more is sent. Before, the call answered `ok`, the edit
-  in the trash with the block.
+  in the trash with the block. The `revert` of an `append_body` looks at the blocks
+  it trashes in the same way; `left` in its row names those not trashed.
 - A request to trash a block, or to take one out of the trash, whose answer was lost
   and which landed during the look before it is sent again is counted as landed:
   before, a look that stopped the repeat ended the call as if it had not.
