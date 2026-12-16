@@ -11,10 +11,12 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import test_write_daemon
 from fake_notion import FakeNotion
-from test_write_daemon import DS_MAIN, NOW, P1, PROFILES, Daemon
+from test_write_daemon import DS_MAIN, NOW, P1, P2, PROFILES, Daemon
 
 from trove import db, sources
+from trove.settings import SyncSettings
 from trove.sync import outside
 
 
@@ -237,6 +239,34 @@ def test_a_parent_trove_does_not_hold_is_unknown(daemon: Daemon) -> None:
 
     assert answer["code"] == "unknown_collection", answer
     assert asked_after_setup(daemon) == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("request_of", [
+    {"op": "create_page", "properties": {"title": "New"}},
+    {"op": "move_page", "page_id": P2},
+], ids=lambda r: r["op"])
+def test_no_page_goes_under_a_page_where_pages_are_left_out(
+    short_dir: Path, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, request_of: dict,
+    dry_run: bool,
+) -> None:
+    """`[sync] exclude = ["pages"]`: the page would be one of a collection not synced."""
+    monkeypatch.setattr(test_write_daemon, "SyncSettings",
+                        lambda: SyncSettings(exclude=(db.PAGES,)))
+    d = Daemon(short_dir, fake)
+    try:
+        d.profiles_path.write_text('[profiles.all]\nadmin = ["*"]\n')
+
+        answer = d.call(profile="all", parent={"page_id": P1}, dry_run=dry_run, **request_of)
+
+        assert answer["ok"] is False and answer["code"] == "unknown_collection", answer
+        assert answer["error"].endswith("collection 'pages' is not synced")
+        assert [m for m, _p in d.since_mark() if m != "GET"] == []
+        (row,) = d.writes()
+        assert (row["id"], row["state"], row["reason"]) == (
+            answer["write_id"], "refused", "unknown_collection")
+    finally:
+        d.close()
 
 
 def test_an_idempotency_key_under_a_page_is_refused(daemon: Daemon) -> None:

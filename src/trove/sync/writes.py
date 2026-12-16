@@ -444,9 +444,7 @@ class WriteService:
             raise Refused("invalid_value", "collection must be the name of a collection")
         if after is not None and (not isinstance(after, str) or not after):
             raise Refused("invalid_value", "after must be the next a list_templates answer gave")
-        source = sources.named(self._conn, self._settings, name)
-        if source is None:
-            raise Refused("unknown_collection", f"collection {name!r} is not synced")
+        source = self._synced(name)
         if sources.is_pages(source):
             raise Refused("unsupported_type", sources.NO_SCHEMA)
         try:
@@ -697,10 +695,15 @@ class WriteService:
         ).fetchone()
         if row is None:
             raise self._not_stored(page_id)
-        source = sources.named(self._conn, self._settings, row["collection"])
-        if source is not None:
-            return source, row
-        raise Refused("unknown_collection", f"collection {row['collection']!r} is not synced")
+        return self._synced(row["collection"]), row
+
+    def _synced(self, name: str) -> Source:
+        """The collection of that name; refused when the sync has none, as where
+        `[sync] exclude` leaves it out, `pages` too."""
+        source = sources.named(self._conn, self._settings, name)
+        if source is None:
+            raise Refused("unknown_collection", f"collection {name!r} is not synced")
+        return source
 
     def _not_stored(self, page_id: str, made: str | None = None) -> Refused:
         """Why Trove holds no row of the page. A window leaves no trace of a page it cut:
@@ -858,9 +861,7 @@ class WriteService:
                 'parent must be {"collection": "<name>"} or {"page_id": "<id>"}',
             )
         name = parent["collection"]
-        source = sources.named(self._conn, self._settings, name)
-        if source is None:
-            raise Refused("unknown_collection", f"collection {name!r} is not synced")
+        source = self._synced(name)
         if sources.is_pages(source):
             raise Refused(
                 "invalid_value",
@@ -901,8 +902,7 @@ class WriteService:
             )
         parent_id = _hyphenated(parent_id)
         self._stored(parent_id)
-        source = sources.named(self._conn, self._settings, db.PAGES)
-        assert source is not None, "the collection pages is made by the migration"
+        source = self._synced(db.PAGES)
         if journal is not None:
             journal.note(collection=source.name)
         self._allow_page(profile, level, parent_id)

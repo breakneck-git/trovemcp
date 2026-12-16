@@ -182,7 +182,10 @@ changes between workspaces**. It holds:
   Cyrillic transliterated; a title with none of them, one in Japanese or Greek for
   instance, gives `untitled`, and the next such database `untitled_` and the last
   eight digits of its id. Give such a database a `name` of your own in
-  `[[sources]]`. `[sync] exclude = ["<data source id>", …]` leaves some out.
+  `[[sources]]`. `[sync] exclude = ["<data source id>", …]` leaves some out, and
+  `"pages"` in that list the pages outside databases (below): Trove then makes no
+  page under a page and moves none there (`unknown_collection`), and the profile
+  file must not name `pages`, or no profile of it can be used.
   Pages outside databases (under another page, or in the workspace) are the
   collection `pages`, with the title alone: each tick reads the ones edited
   since the last, and once a day a sweep notices the ones that went. They are
@@ -286,7 +289,7 @@ says otherwise.
 | `writeback_max_per_pass` | `50` | pages `[sources.writeback]` writes after one full pass at most; a whole number, 0 writes none |
 | `heartbeat_interval_s` | `60` | seconds between heartbeats that say the same state (below); 0 sends one after every tick |
 | `notion_version` | `"2026-03-11"` | the `Notion-Version` header the sync sends |
-| `exclude` | `[]` | ids of data sources the sync leaves out though the integration sees them |
+| `exclude` | `[]` | ids of data sources the sync leaves out though the integration sees them; `"pages"` leaves out the pages outside databases |
 
 One setting of the sync is an environment variable: `TROVE_SYNC_VERSION` is the
 version it records of itself (`sync_version`). Without it that is the short git

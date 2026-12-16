@@ -105,6 +105,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, the heartbeat said `up`, though no full pass of it ran: one never read
   stayed empty, and in one already read deletions went unnoticed. Edits to one already
   read still come in.
+- A `create_page` or a `move_page` under a page, where `[sync] exclude` has `"pages"`,
+  is refused `unknown_collection`, with `dry_run` too, and nothing is sent: the page
+  would be one of `pages`, which is not synced then. Before, the daemon closed the
+  connection with no answer.
 - Every tool in `tools/list` now sets all four hints, `readOnlyHint`,
   `destructiveHint`, `idempotentHint` and `openWorldHint`. Before, the tools that
   only read left `idempotentHint` out; it is now `true` on them.
