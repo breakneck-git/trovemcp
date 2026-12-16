@@ -646,6 +646,35 @@ def test_no_database_stops_the_server_at_start(tmp_path: Path) -> None:
     assert "absent.db does not exist" in done.stderr
 
 
+def test_with_no_collection_at_all_the_server_starts_and_says_what_to_do(tmp_path: Path) -> None:
+    """The pages outside databases left out, and no database shared yet."""
+    conn = db.open_writer(tmp_path / "t.db")
+    config = tmp_path / "trove.toml"
+    text = settings_toml(tmp_path / "t.db", [])
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("describe", {}), ("status", {}), ("briefing", {}), ("writes", {}),
+        ("search", {"text": "abc"}),
+    ]
+    try:
+        config.write_text(text + '[sync]\nexclude = ["pages"]\n')
+        names, results = _calls(config, calls)
+
+        assert set(names) == TOOLS
+        for (tool, _args), result in zip(calls, results, strict=True):
+            assert result.is_error, tool
+            assert result.content[0].text.endswith(
+                "collection 'pages' cannot be read: it is not synced, and the sync has found "
+                "no database to read: give the integration access to one, or take \"pages\" "
+                "out of [sync] exclude"), (tool, result.content[0].text)
+
+        # What the refusal tells to do.
+        config.write_text(text)
+        _, (described,) = _calls(config, [("describe", {})])
+        assert list(_payload(described)["collections"]) == [db.PAGES]
+    finally:
+        conn.close()
+
+
 def test_a_query_by_id_takes_it_without_dashes_and_refuses_what_is_no_id(
     server_config: Path,
 ) -> None:

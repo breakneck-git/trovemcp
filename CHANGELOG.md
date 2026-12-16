@@ -109,6 +109,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is refused `unknown_collection`, with `dry_run` too, and nothing is sent: the page
   would be one of `pages`, which is not synced then. Before, the daemon closed the
   connection with no answer.
+- With `"pages"` in `[sync] exclude` and no database shared with the integration yet,
+  `describe`, `status`, `briefing`, `writes` and `search` say that the sync has found
+  no database and what to do. Before, they failed with an internal error.
 - Every tool in `tools/list` now sets all four hints, `readOnlyHint`,
   `destructiveHint`, `idempotentHint` and `openWorldHint`. Before, the tools that
   only read left `idempotentHint` out; it is now `true` on them.

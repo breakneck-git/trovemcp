@@ -409,9 +409,15 @@ class Answer:
         return source.coverage
 
     def freshness(self, names: Iterable[str]) -> Freshness:
-        """The oldest stamps among the collections; a missing one is the oldest."""
+        """The oldest stamps among the collections; a missing one is the oldest. Refused
+        where the sync has no collection at all."""
         rows = [self._state(name) for name in names]
         if not rows:
+            if not self._known:
+                # `pages` is always there unless [sync] exclude names it.
+                raise CollectionUnavailable(db.PAGES, (
+                    "it is not synced, and the sync has found no database to read: give the "
+                    'integration access to one, or take "pages" out of [sync] exclude'))
             raise ValueError("freshness of no collection")
         threshold = self._catalog._settings.sync.stale_after_minutes
         stopped_at = self.meta().get("process_stopped_at") or None
