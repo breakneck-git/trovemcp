@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -169,6 +170,34 @@ def test_aggregate_groups_by_a_relation_under_its_name(server_config: Path) -> N
     payload = _payload(result)
     assert payload["groups"] == [{"key": "Greta", "value": 2}]
     assert payload["item_count"] == 2
+
+
+def test_a_source_without_archived_fields_has_no_archive(
+    sync_db: SyncDb, tmp_path: Path
+) -> None:
+    """Its checkbox closes nothing; a status still does."""
+    sync_db.put("branches", 8, Name="Attic", Disused=True)
+    text = settings_toml(sync_db.path)
+    config = tmp_path / "server.toml"
+    asked = [("query", {"collection": c, "state": state, "fields": ["Name"]})
+             for c in ("branches", "loans") for state in ("active", "closed")]
+
+    def answered(toml: str) -> tuple[list[set[str]], Any]:
+        config.write_text(toml)
+        _, (*found, described) = _calls(config, [*asked, ("describe", {})])
+        return ([{i["Name"] for i in _payload(r)["items"]} for r in found],
+                _payload(described)["collections"])
+
+    with_key, _ = answered(text)
+    without, described = answered(re.sub(r"archived_fields = .*\n", "", text))
+    _, as_empty = answered(re.sub(r"archived_fields = .*\n", "archived_fields = []\n", text))
+
+    assert "Attic" in with_key[1]
+    assert "Attic" in without[0]
+    assert without[1] == set()
+    assert without[2:] == with_key[2:]
+    assert without[3]  # closed by its status
+    assert described == as_empty
 
 
 def test_aggregate_can_count_only_the_live_work(server_config: Path) -> None:

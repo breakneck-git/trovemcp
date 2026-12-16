@@ -31,6 +31,7 @@ incremental_interval_s = 120
 integration = "test-sync"
 token_env = "TEST_NOTION_TOKEN"
 """
+ONE_HOST = HOSTS.split("[hosts.example-host]")[0]
 
 SOURCES = """
 [[sources]]
@@ -110,9 +111,6 @@ def test_missing_host_names_the_variable(tmp_path: Path) -> None:
         settings.load_settings(path)
 
 
-ONE_HOST = HOSTS.split("[hosts.example-host]")[0]
-
-
 @pytest.mark.parametrize("env", [None, ""], ids=["unset", "empty"])
 def test_the_only_host_needs_no_choosing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str | None
@@ -139,13 +137,14 @@ def test_unknown_host_names_it(tmp_path: Path) -> None:
     assert "example-replica" in str(caught.value) and "example-host" in str(caught.value)
 
 
-def test_missing_archived_fields_is_config_error(tmp_path: Path) -> None:
-    bad = SOURCES.replace('archived_fields = ["p_archived", "p_archive"]\n', "")
-    path = write(tmp_path, HOSTS, bad)
-    with pytest.raises(ConfigInvalid) as caught:
-        settings.load_settings(path, host="example-replica")
-    assert "members" in str(caught.value)
-    assert "archived_fields" in str(caught.value)
+def test_no_archived_fields_is_the_same_as_an_empty_list(tmp_path: Path) -> None:
+    key = 'archived_fields = ["p_archived", "p_archive"]\n'
+    empty = settings.load_settings(
+        write(tmp_path, ONE_HOST, SOURCES.replace(key, "archived_fields = []\n")))
+    absent = settings.load_settings(write(tmp_path, ONE_HOST, SOURCES.replace(key, "")))
+
+    assert absent.source("members").archived_fields == ()
+    assert absent == empty
 
 
 def test_empty_archived_fields_means_none(tmp_path: Path) -> None:

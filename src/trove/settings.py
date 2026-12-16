@@ -66,8 +66,8 @@ class Source:
     # without them the collection is kept whole.
     window_field: str | None = None
     window_days: int | None = None
-    # Property ids. The key is mandatory in the file: [] says "this source has
-    # no archive", and leaving it out is an error rather than a silent default.
+    # Property ids. None: the source has no archive, and only its status and
+    # `archived_rollup` close a page of it.
     archived_fields: tuple[str, ...] = ()
     archived_rollup: str | None = None
     status_field: str | None = None
@@ -780,11 +780,6 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                                   bodies=bodies))
             continue
         _reject_unknown(entry, _SOURCE_KEYS, label, where)
-        if "archived_fields" not in entry:
-            raise ConfigInvalid(
-                where,
-                f"{label} has no archived_fields; write [] if it has no archive",
-            )
         window_field = _text(entry, "window_field", label, where, optional=True)
         window_days = _window_days(entry, window_field, label, where)
         archived_rollup = _text(entry, "archived_rollup", label, where, optional=True)
