@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion, database_of
+from test_server_write import CALLER, _config, _session
 from test_write_daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, P1, PROFILES, Daemon
 
 from trove.version import schema_hash
@@ -680,6 +681,37 @@ def test_a_schema_write_whose_answer_was_lost_has_no_version(
 
     assert answer.get("code") == "version_conflict", answer
     assert len(source_patches(fake)) == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"op": "add_property", "name": "Extra", "type": "url"},
+    {"op": "add_options", "property": "Status", "options": [{"name": "Gamma"}]},
+], ids=lambda change: change["op"])
+def test_the_revert_of_what_was_added_is_invalid_with_no_version_too(
+    daemon: Daemon, fake: FakeNotion, change: dict
+) -> None:
+    """A revert takes neither away, whatever the schema is: not a conflict."""
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 502, 1, method="PATCH", applied=True)
+    first = schema_call(daemon, [change])
+    assert first["ok"] is True and first["schema_hash"] is None, first
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer.get("code") == "invalid_value", answer
+    assert len(source_patches(fake)) == 1
+
+
+def test_the_descriptions_say_how_the_revert_of_what_was_added_is_refused(
+    daemon: Daemon
+) -> None:
+    async def body(s):
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="owner", TROVE_CALLER=CALLER)
+
+    for op in ("revert", "update_schema"):
+        said = tools[op].description or ""
+        assert "(invalid_value where it added a property or an option)" in said, op
 
 
 def answered_otherwise(fake: FakeNotion, **more: object) -> None:

@@ -797,7 +797,8 @@ Where it is not, in every property, the one Notion answered the change with — 
 edited it meanwhile, or Notion gives it in another form, or late — the change has landed,
 but its answer has `schema_hash` and `version` null and a `warning` that names the
 properties that differ, and the `revert` of an `update_schema` is refused
-`version_conflict`, so that it does not erase the edit: read `describe` before the next
+`version_conflict`, so that it does not erase the edit (`invalid_value` where it added a
+property or an option: a `revert` takes neither away): read `describe` before the next
 change. So it is where Notion's answer was lost and that read found the change there, and
 where the answer did not give the properties.
 
