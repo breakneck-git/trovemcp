@@ -462,42 +462,40 @@ def own(block: Mapping[str, Any]) -> tuple[str, bool]:
     return "\n".join(out.block(_alone(block))), out.lossless
 
 
-def content(block: Mapping[str, Any]) -> Any:
-    """A block's own content normalized, as `version` holds it (`_normal`): two
-    blocks whose content reads the same give the same."""
-    if block.get("type") == "table_row":
-        cells = (block.get("table_row") or {}).get("cells") or []
-        return [[[run.dump() for run in line] for line in _lines(c)] for c in cells]
-    return _normal(_alone(block))
-
-
 def _alone(block: Mapping[str, Any]) -> dict[str, Any]:
     return {**block, "children": [], "has_children": False}
 
 
 def alike(sent: Sequence[Mapping[str, Any]], read: Sequence[Mapping[str, Any]]) -> bool:
-    """Whether the blocks `read` from Notion are those `sent` to it: each with the
-    same content (`content`) and the same children, in order, whichever of its forms
-    Notion keeps an address or a text in (`_as_kept`). For this comparison alone: the
-    version of a body holds it as read."""
-    return len(sent) == len(read) and all(
-        content(_as_kept(s)) == content(_as_kept(r))
-        and alike(s.get("children") or [], r.get("children") or [])
-        for s, r in zip(sent, read, strict=True))
+    """Whether the blocks `read` from Notion are those `sent` to it, in order, each
+    with its children: what moves the version of a body (`_normal`) tells them apart,
+    but for the forms Notion keeps an address or a text in (`_as_kept`). For this
+    comparison alone: the version holds the body as read."""
+    return [_normal(_as_kept(b)) for b in sent] == [_normal(_as_kept(b)) for b in read]
 
 
 def _as_kept(block: Mapping[str, Any]) -> dict[str, Any]:
     """The block with its text in one form for those Notion makes one of. Done before
     `_normal`: a space beside a zero-width one is at the edge of its line only once
-    that is dropped."""
+    that is dropped. Of a block the version holds as Notion gives it (not `carried`: a
+    row of a table, a paragraph with children) the text is its runs, every space
+    kept: one sent has fewer fields than one read, and may be cut in other pieces."""
     kind = block.get("type", "")
     payload = dict(block.get(kind) or {})
+
+    def kept(rich: Sequence[Mapping[str, Any]]) -> list[Any]:
+        items = [_kept_item(item) for item in rich]
+        if carried(block):
+            return items
+        runs = [r for r in _runs(items) if r.text or r.kind != "text"]
+        return [run.dump() for run in _merged(runs)]
+
     if "rich_text" in payload:
-        payload["rich_text"] = [_kept_item(item) for item in payload["rich_text"]]
+        payload["rich_text"] = kept(payload["rich_text"])
     if kind == "table_row":
-        payload["cells"] = [[_kept_item(item) for item in cell]
-                            for cell in payload.get("cells") or []]
-    return {**block, kind: payload}
+        payload["cells"] = [kept(cell) for cell in payload.get("cells") or []]
+    return {**block, kind: payload,
+            "children": [_as_kept(c) for c in block.get("children") or []]}
 
 
 def _kept_item(item: Mapping[str, Any]) -> Mapping[str, Any]:

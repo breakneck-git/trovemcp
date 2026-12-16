@@ -9,6 +9,7 @@ a text (a zero-width space dropped) are no edit. Profile `editor` holds `write` 
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 
 import pytest
@@ -212,6 +213,53 @@ def test_a_block_whose_version_holds_the_form_of_notion(
         _assert_own(daemon, answer)
 
 
+def _spaced(kind: str, where: str) -> Callable[[dict], object]:
+    """A space put by a person at an edge of the text, which markdown does not carry."""
+    def edit(now: dict) -> None:
+        payload = now[kind]
+        runs = payload["cells"][0] if kind == "table_row" else payload["rich_text"]
+        runs.insert(0 if where == "start" else len(runs), text(" ", bold=where == "bold"))
+    return edit
+
+
+@pytest.mark.parametrize("op", ["update_block", "append_body"])
+@pytest.mark.parametrize(("kind", "edit"), [
+    *((kind, _spaced(kind, where)) for kind in ("table_row", "paragraph")
+      for where in ("start", "end", "bold")),
+    ("paragraph", lambda now: now["paragraph"].update(icon={"type": "emoji", "emoji": "*"})),
+], ids=[*(f"{kind}: a space, {where}" for kind in ("table_row", "paragraph")
+            for where in ("start", "end", "bold")), "paragraph: another field"])
+def test_an_edit_only_the_version_sees_is_seen(
+    daemon: Daemon, fake: FakeNotion, op: str, kind: str, edit: Callable[[dict], object]
+) -> None:
+    """The version holds these blocks as Notion gives them, the spaces at the edges
+    and every field: what it sees, the comparison sees."""
+    table = _table(["a", "b"], ["c", "d"])
+    parent = block("paragraph", "p", children=[block("paragraph", "in")])
+    _put(fake, P1, [table, parent])
+    target = table["children"][1] if kind == "table_row" else parent
+    version = _read(daemon)["body_version"]
+
+    def now() -> dict:
+        return next(b for blocks in fake._children.values() for b in blocks
+                    if b["id"] == target["id"])
+
+    _before_the_read_after(fake, lambda: edit(now()))
+    extra = {"block_id": target["id"]} if op == "update_block" else {}
+    answer = daemon.call(op=op, page_id=P1, profile="editor", expected_body_version=version,
+                         markdown="| new | d |" if extra and kind == "table_row" else "new",
+                         **extra)
+    assert answer["ok"] is True, answer
+    edited = copy.deepcopy(now()[kind])
+    daemon.mark = len(fake.requests)
+
+    reverted = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
+
+    assert (now()[kind] == edited, _sent(daemon), reverted.get("code")) \
+        == (True, [], "version_conflict")
+    assert answer["body_version"] is None and answer["warning"] == WARNING
+
+
 # -- the forms Notion keeps --------------------------------------------------------
 
 # An address sent, and the one Notion gives back for it.
@@ -250,10 +298,15 @@ EDITS = [
 ]
 
 
-@pytest.mark.parametrize(("held", "own"), [("https://example.com/", True),
-                                           ("https://example.org/", False)])
-def test_an_address_in_a_row_of_a_table_is_compared_so_too(
-    daemon: Daemon, fake: FakeNotion, held: str, own: bool
+@pytest.mark.parametrize(("sent", "held", "own"), [
+    ("[link](https://example.com)", [text("link", href="https://example.com/")], True),
+    ("[link](https://example.com)", [text("link", href="https://example.org/")], False),
+    (f"a{ZWSP}b", [text("ab")], True),
+    (f"`{ZWSP}`", [], True),
+    ("a b", [text("a "), text("b")], True),  # the same text cut in two
+])
+def test_the_text_of_a_row_of_a_table_is_compared_so_too(
+    daemon: Daemon, fake: FakeNotion, sent: str, held: list[dict], own: bool
 ) -> None:
     table = _table(["a", "b"], ["c", "d"])
     row = table["children"][1]
@@ -261,11 +314,11 @@ def test_an_address_in_a_row_of_a_table_is_compared_so_too(
     version = _read(daemon)["body_version"]
 
     def kept() -> None:
-        fake._children[table["id"]][1]["table_row"]["cells"][0] = [text("link", href=held)]
+        fake._children[table["id"]][1]["table_row"]["cells"][0] = held
 
     _before_the_read_after(fake, kept)
     answer = daemon.call(op="update_block", page_id=P1, profile="editor", block_id=row["id"],
-                         markdown="| [link](https://example.com) | d |",
+                         markdown=f"| {sent} | d |",
                          expected_body_version=version)
 
     assert answer["ok"] is True, answer
