@@ -393,17 +393,21 @@ def test_a_lost_answer_whose_update_landed_is_done(
     assert _rows(daemon, "update_block")[0]["state"] == "done"
 
 
-@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize(("kind", "held", "markdown", "readable"), [
+    ("paragraph", "old", "new", True),
+    ("paragraph", "old", "new", False),
+    ("to_do", "x", "- [x] x", True),  # the text is the same, the tick is not there
+])
 def test_a_lost_answer_not_seen_landed_is_unknown(
-    daemon: Daemon, fake: FakeNotion, readable: bool
+    daemon: Daemon, fake: FakeNotion, kind: str, held: str, markdown: str, readable: bool
 ) -> None:
-    para = block("paragraph", "old")
-    _put(fake, P1, [para])
-    fake.fail(rf"^/v1/blocks/{para['id']}$", 502, 1, method="PATCH")
+    target = block(kind, held)
+    _put(fake, P1, [target])
+    fake.fail(rf"^/v1/blocks/{target['id']}$", 502, 1, method="PATCH")
     if not readable:
-        fake.fail(rf"^/v1/blocks/{para['id']}$", 404, 1, method="GET")
+        fake.fail(rf"^/v1/blocks/{target['id']}$", 404, 1, method="GET")
 
-    answer = _update(daemon, para["id"], "new")
+    answer = _update(daemon, target["id"], markdown)
 
     assert answer["code"] == "outcome_unknown", answer
     assert len(fake.block_updates()) == 1

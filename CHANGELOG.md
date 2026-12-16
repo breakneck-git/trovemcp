@@ -167,8 +167,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in such another form: before, a link to `https://example.com` was
   `outcome_unknown`, though it had landed.
   One that differs from what was sent by the spaces or tabs at the ends of a line alone is
-  `outcome_unknown`: before, where the block had no children or was a list item or a
-  quote, it was `ok`, though the update had not landed.
+  `outcome_unknown`: before, in any block but code, with children or without, it was
+  `ok`, though the update had not landed.
 - A request to trash a block, or to take one out of the trash, whose answer was lost
   and which landed during the look before it is sent again is counted as landed:
   before, a look that stopped the repeat ended the call as if it had not.
