@@ -31,10 +31,11 @@ from test_sync_full import restored_while_checked
 from trove import db, sources
 from trove.catalog import Catalog
 from trove.config import Scenarios
-from trove.errors import ConfigInvalid
+from trove.errors import ConfigInvalid, TroveError
+from trove.notion import NotionIncomplete
 from trove.server import Tools
 from trove.settings import Source, load_settings
-from trove.sync import outside
+from trove.sync import outside, write
 from trove.sync.runner import Runner
 
 ROOT = "00000000-0000-4000-8000-00000000f00d"
@@ -241,25 +242,164 @@ def test_a_partial_page_in_the_search_is_read_by_id(
     assert "Loose 1" in props
 
 
-def test_a_search_cut_short_leaves_the_mark_where_it_was(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
-) -> None:
-    fake.put_loose_page(loose(1, T0))
-    fake.cut_search()
-    runner = runner_for(conn, fake, path, clock)
-    runner.start()
-    runner.tick()
-
-    st = state(conn)
-    assert st["success_at"] is None and st["full_success_at"] is None
-    assert "NotionIncomplete" in st["attempt_error"] or "incomplete" in st["attempt_error"]
-
-
 def last_run(conn: sqlite3.Connection) -> sqlite3.Row:
     return conn.execute(
         "SELECT kind, ok, error FROM sync_runs WHERE collection = ? ORDER BY id DESC",
         (db.PAGES,),
     ).fetchone()
+
+
+def sweep(conn: sqlite3.Connection, fake: FakeNotion, path: Path, at: datetime) -> None:
+    """One pass of the pages alone, a sweep when one is due."""
+    settings = settings_for(db_path=path)
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+    outside.outside_pass(conn, client_for(fake), settings, pages, db.stamp(at))
+
+
+def test_a_sweep_cut_at_the_result_limit_reads_the_newest_and_says_it_is_not_whole(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    """Search cannot be asked for the rest: the pages it gave are in and the next
+    ticks go on from there, while the sweep is not taken for a whole one."""
+    made = [loose(n, T0 - timedelta(hours=n)) for n in range(1, 6)]
+    for one in made:
+        fake.put_loose_page(one)
+    fake.cut_search(3)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+
+    assert in_pages(conn) == [one["id"] for one in made[:3]]
+    st = state(conn)
+    assert st["success_at"] == db.stamp(T0) and st["full_success_at"] is None
+    assert "incomplete" in st["full_error"] and st["attempt_error"] is None
+    run = last_run(conn)
+    assert (run["kind"], run["ok"], run["error"]) == ("full", 0, st["full_error"])
+
+    clock.advance(60)
+    new = loose(9, clock.now)
+    fake.put_loose_page(new)
+    mark = len(fake.requests)
+    assert runner.tick() == "incremental"
+    assert new["id"] in in_pages(conn) and searches(fake, mark, "page") == 1
+    st = state(conn)
+    assert st["success_at"] == db.stamp(clock.now)
+    assert "incomplete" in st["full_error"]  # until a sweep is whole
+
+
+def test_a_cut_sweep_asks_by_id_about_the_pages_past_the_limit(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    made = [loose(n, T0 - timedelta(minutes=n)) for n in range(1, 7)]
+    for one in made:
+        fake.put_loose_page(one)
+    sweep(conn, fake, path, T0)
+    assert len(in_pages(conn)) == 6
+
+    fake.cut_search(3)
+    fake.trash(made[4]["id"])
+    mark = len(fake.requests)
+    later = T0 + timedelta(seconds=outside.SWEEP_S)
+    sweep(conn, fake, path, later)
+
+    asked = {p.rsplit("/", 1)[1] for m, p, *_ in fake.requests[mark:] if m == "GET"}
+    assert asked == {one["id"] for one in made[3:]}
+    assert in_pages(conn) == [one["id"] for one in made if one is not made[4]]
+    st = state(conn)
+    assert st["full_success_at"] == db.stamp(T0) and st["success_at"] == db.stamp(later)
+
+
+@pytest.mark.parametrize("failure", ["another reason", "no reason", "no has_more", "429"])
+def test_a_sweep_not_read_to_its_end_leaves_the_mark_where_it_was(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, failure: str
+) -> None:
+    for n in range(150):
+        fake.put_loose_page(loose(n, T0))
+    if failure == "another reason":
+        fake.cut_search(120, "something_else")
+    elif failure == "no reason":
+        fake.cut_search(120, None)
+    else:
+        fake.cut_search(120)
+        if failure == "no has_more":
+            fake.drop_has_more()
+        else:
+            fake.fail(r"/search$", 429, times=100, after=1)
+
+    with pytest.raises(TroveError):
+        sweep(conn, fake, path, T0)
+
+    st = state(conn)
+    assert st["success_at"] is None and st["full_success_at"] is None
+    assert st["attempt_error"] and st["full_error"] == st["attempt_error"]
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 0)
+
+
+@pytest.mark.parametrize("edits", [2, 5])
+def test_a_cut_search_passes_between_sweeps_only_where_it_reached_the_mark(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, edits: int
+) -> None:
+    """Short of the mark there are edits nobody read: moving it would lose them."""
+    fake.put_loose_page(loose(1, T0 - timedelta(days=1)))
+    sweep(conn, fake, path, T0)
+    later = T0 + timedelta(minutes=10)
+    for n in range(10, 10 + edits):
+        fake.put_loose_page(loose(n, later))
+    fake.cut_search(3)
+
+    if edits < 3:
+        sweep(conn, fake, path, later)
+        assert state(conn)["success_at"] == db.stamp(later)
+        assert state(conn)["attempt_error"] is None
+        return
+    with pytest.raises(NotionIncomplete):
+        sweep(conn, fake, path, later)
+    st = state(conn)
+    assert st["success_at"] is None and st["full_success_at"] == db.stamp(T0)
+    assert "incomplete" in st["attempt_error"] and st["full_error"] is None
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("incremental", 0)
+
+
+def test_a_cut_search_is_read_on_to_a_mark_past_its_first_page(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """Every page of a cut answer is marked incomplete, the first too: the walk goes
+    on, and one that reaches the mark has read every edit since."""
+    for n in range(150):
+        fake.put_loose_page(loose(n, T0 - timedelta(days=1)))
+    sweep(conn, fake, path, T0)
+    later = T0 + timedelta(minutes=10)
+    edited = [loose(n, later) for n in range(200, 320)]
+    for one in edited:
+        fake.put_loose_page(one)
+    fake.cut_search(200)
+    mark = len(fake.requests)
+
+    sweep(conn, fake, path, later)
+
+    assert {one["id"] for one in edited} <= set(in_pages(conn))
+    assert searches(fake, mark, "page") == 2
+    st = state(conn)
+    assert st["success_at"] == db.stamp(later) and st["attempt_error"] is None
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("incremental", 1)
+
+
+def test_the_end_of_a_cut_sweep_is_recorded_whole_or_not_at_all(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(5):
+        fake.put_loose_page(loose(n, T0))
+    fake.cut_search(3)
+
+    def interrupted(*args: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(write, "write_run", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        sweep(conn, fake, path, T0)
+    st = state(conn)
+    assert st["success_at"] is None and st["full_error"] is None
 
 
 def test_a_failing_pass_of_pages_does_not_make_the_answers_stale(
@@ -295,8 +435,8 @@ def test_a_failing_pass_of_pages_does_not_make_the_answers_stale(
 def test_a_failed_sweep_waits_a_day_like_one_that_passed(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
 ) -> None:
-    """A sweep cut short leaves `full_success_at`; the next is a day after the
-    failed one, not on every tick."""
+    """A sweep cut at the result limit leaves `full_success_at`; the next is a day
+    after it, not on every tick."""
     fake.put_loose_page(loose(1, T0))
     runner = runner_for(conn, fake, path, clock)
     runner.start()
@@ -325,7 +465,7 @@ def test_a_first_sweep_that_failed_waits_a_day_and_holds_up_nothing(
     fake.put_loose_page(loose(1, T0))
     runner = runner_for(conn, fake, path, clock)
     runner.start()  # the data sources are found before the cut
-    fake.cut_search()
+    fake.cut_search(reason=None)  # not the result limit: the sweep fails
     assert runner.tick() == "full"
     assert last_run(conn)["kind"] == "full" and last_run(conn)["ok"] == 0
     assert state(conn)["success_at"] is None and state(conn)["full_success_at"] is None

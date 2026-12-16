@@ -721,8 +721,11 @@ def _finish(
     before: RequestStats,
     error: str | None,
     attempt_failed: bool = True,
+    newest_read: bool = False,
 ) -> None:
-    """Record the end of a full pass; `attempt_failed=False` keeps `error` off the attempt."""
+    """Record the end of a full pass; `attempt_failed=False` keeps `error` off the attempt,
+    `newest_read` moves `success_at` though the pass is not whole: the next incremental
+    one goes on from here."""
     after = client.stats()
     counters.requests = after.requests - before.requests
     counters.http_429 = after.http_429 - before.http_429
@@ -732,6 +735,8 @@ def _finish(
             conn, source.name, "full", now, error if attempt_failed else None
         )
         write.record_full(conn, source.name, now, error)
+        if newest_read:
+            write.record_success(conn, source.name, now)
         if error is None and source.coverage == "full":
             # A window taken off the config bounds the database until here.
             write.clear_window(conn, source.name)

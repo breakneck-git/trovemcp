@@ -186,8 +186,9 @@ class FakeNotion:
         # Search answers with partial data sources: id and properties only,
         # and partial pages: id only.
         self._partial_search = False
-        # Search marks its answers incomplete (query_result_limit_reached).
-        self._search_cut = False
+        # Search gives so many results and marks its answers incomplete: the most it
+        # gives (None: all there are) and the reason it says.
+        self._search_cut: tuple[int | None, str | None] | None = None
         self._held: list[tuple[re.Pattern[str], threading.Event]] = []
         # What runs before each request of a method is answered (`slow`).
         self._slow: dict[str, Callable[[], object]] = {}
@@ -342,9 +343,13 @@ class FakeNotion:
         """Search answers with partial data sources and pages from now on."""
         self._partial_search = True
 
-    def cut_search(self) -> None:
-        """Search says every answer is incomplete from now on."""
-        self._search_cut = True
+    def cut_search(
+        self, limit: int | None = None, reason: str | None = "query_result_limit_reached"
+    ) -> None:
+        """Search gives its first `limit` results and says it is incomplete, for
+        `reason` (None: with none named), where there are more; with no limit it gives
+        them all and says so always."""
+        self._search_cut = (limit, reason)
 
     def put_loose_page(self, page: dict, parent: dict | None = None) -> None:
         """Add or replace a page outside every data source: under another page
@@ -1441,14 +1446,19 @@ class FakeNotion:
             rows = self._searched_pages(body.get("sort"))
         else:
             raise _Rejected(400, "validation_error", "filter.value must be page or data_source")
+        cut = None
+        if self._search_cut is not None:
+            limit, reason = self._search_cut
+            if limit is None or len(rows) > limit:
+                cut = _incomplete(reason)
+                rows = rows[:limit]
         return self._without_cursor(
             self._paginate(
                 rows,
                 body.get("start_cursor"),
                 body.get("page_size", MAX_PAGE_SIZE),
                 value,
-                incomplete=(
-                    _incomplete("query_result_limit_reached") if self._search_cut else None),
+                incomplete=cut,
             )
         )
 

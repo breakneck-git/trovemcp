@@ -9,16 +9,23 @@ the whole list and asks Notion by id about each live page it did not meet
 (`passes.mark_confirmed_gone`): gone on 404 / 403, a trash flag, or a parent that is a
 data source now.
 
+Search may give so many pages and no more, those of data sources counted, and
+cannot be asked for the rest. A sweep cut there (`ResultLimit`) has read the last
+edited ones: it is no failure, and the passes after it go on from its start, but
+it is not whole either, and `full_error` says so until one is. The pages it did not
+meet are asked about by id like any other.
+
 A partial page in the search (an id and no more) is read by id.
 """
 
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
 from datetime import datetime
 
 from trove.flatten import strip_volatile
-from trove.notion import NotionClient, NotionHTTPError
+from trove.notion import NotionClient, NotionHTTPError, ResultLimit
 from trove.settings import Settings, Source
 from trove.sync import passes, write
 from trove.sync.pages import EditTimeRefused, by_id, edited_at, flagged_gone, refused
@@ -41,6 +48,8 @@ def outside_pass(
 
     Recorded as a full pass when it sweeps, else as an incremental one; an
     exception partway is recorded and raised again, the marks left where they were.
+    A sweep cut at the result limit moves `success_at` alone, its error in
+    `full_error` and the journal.
     """
     sweep = _sweep_due(conn, source, now)
     since = None
@@ -56,14 +65,15 @@ def outside_pass(
     counters = RunCounters()
     before = client.stats()
 
-    def finish(error: str | None) -> None:
+    def finish(error: str | None, cut: bool = False) -> None:
         if sweep:
-            passes._finish(conn, client, source, now, counters, before, error)
+            passes._finish(conn, client, source, now, counters, before, error,
+                           attempt_failed=not cut, newest_read=cut)
         else:
             passes._finish_incremental(conn, client, source, now, counters, before, error)
 
     try:
-        seen = _read(conn, client, settings, source, now, since, counters)
+        seen, cut = _read(conn, client, settings, source, now, since, counters)
         if sweep:
             live = {
                 row[0] for row in conn.execute(
@@ -77,14 +87,14 @@ def outside_pass(
     except BaseException as exc:
         finish(passes.describe(exc))
         raise
-    finish(None)
+    finish(None if cut is None else passes.describe(cut), cut=cut is not None)
     return counters
 
 
 def _sweep_due(conn: sqlite3.Connection, source: Source, now: str) -> bool:
-    """A day after the last sweep, passed or failed: one cut short leaves
-    `full_success_at` and shows in `full_error`, and is not tried on every tick
-    (a cut search costs a whole listing each time).
+    """A day after the last sweep, passed, cut or failed: one that was not whole
+    leaves `full_success_at` and shows in `full_error`, and is not tried on every
+    tick (it costs a whole listing each time).
 
     The last sweep is the last written to the journal (its `full_success_at`
     once the journal has dropped it), not the one stamped latest. Stamped after
@@ -111,12 +121,24 @@ def _read(
     now: str,
     since: str | None,
     counters: RunCounters,
-) -> set[str]:
+) -> tuple[set[str], ResultLimit | None]:
     """Write the pages outside databases search lists, down to `since` when given;
-    the ids of those met."""
+    the ids of those met, and the error of a search cut at its result limit. With a
+    `since` it did not reach, that error is raised: the edits between are unread."""
     seen: set[str] = set()
+    cut: ResultLimit | None = None
+
+    def found_pages() -> Iterator[tuple[str, dict]]:
+        nonlocal cut
+        try:
+            yield from client.iter_search_pages()
+        except ResultLimit as exc:
+            if since is not None:
+                raise
+            cut = exc
+
     down_to = datetime.fromisoformat(since) if since is not None else None
-    for fetched_at, found in client.iter_search_pages():
+    for fetched_at, found in found_pages():
         page = found
         if "properties" not in found or "parent" not in found:
             try:
@@ -153,4 +175,4 @@ def _read(
             keep_body=settings.keeps_bodies(source),
         )
         counters.pages_upserted += result.changed
-    return seen
+    return seen, cut
