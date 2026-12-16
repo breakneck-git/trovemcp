@@ -416,8 +416,9 @@ class Answer:
             if not self._known:
                 # `pages` is always there unless [sync] exclude names it.
                 raise CollectionUnavailable(db.PAGES, (
-                    "it is not synced, and the sync has found no database to read: give the "
-                    'integration access to one, or take "pages" out of [sync] exclude'))
+                    "it is not synced, and the sync has no database to read: give the "
+                    "integration access to one, or take a database or \"pages\" out of "
+                    "[sync] exclude"))
             raise ValueError("freshness of no collection")
         threshold = self._catalog._settings.sync.stale_after_minutes
         stopped_at = self.meta().get("process_stopped_at") or None

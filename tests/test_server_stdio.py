@@ -34,7 +34,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from trove import db
-from trove.settings import load_settings
+from trove.settings import Source, load_settings
 from trove.sync import write
 from trove.version import page_version
 
@@ -647,30 +647,41 @@ def test_no_database_stops_the_server_at_start(tmp_path: Path) -> None:
 
 
 def test_with_no_collection_at_all_the_server_starts_and_says_what_to_do(tmp_path: Path) -> None:
-    """The pages outside databases left out, and no database shared yet."""
+    """The pages outside databases left out, and no database to read: none shared yet,
+    or every one of them left out too."""
     conn = db.open_writer(tmp_path / "t.db")
     config = tmp_path / "trove.toml"
     text = settings_toml(tmp_path / "t.db", [])
+    example = Source(name="example_db", data_source_id="00000000-0000-4000-8000-0000000000d1")
     calls: list[tuple[str, dict[str, Any]]] = [
         ("describe", {}), ("status", {}), ("briefing", {}), ("writes", {}),
         ("search", {"text": "abc"}),
     ]
-    try:
-        config.write_text(text + '[sync]\nexclude = ["pages"]\n')
-        names, results = _calls(config, calls)
 
+    def refused(exclude: list[str]) -> None:
+        config.write_text(text + f"[sync]\nexclude = {json.dumps(exclude)}\n")
+        names, results = _calls(config, calls)
         assert set(names) == TOOLS
         for (tool, _args), result in zip(calls, results, strict=True):
             assert result.is_error, tool
             assert result.content[0].text.endswith(
-                "collection 'pages' cannot be read: it is not synced, and the sync has found "
-                "no database to read: give the integration access to one, or take \"pages\" "
-                "out of [sync] exclude"), (tool, result.content[0].text)
+                "collection 'pages' cannot be read: it is not synced, and the sync has no "
+                "database to read: give the integration access to one, or take a database "
+                "or \"pages\" out of [sync] exclude"), (tool, result.content[0].text)
 
-        # What the refusal tells to do.
-        config.write_text(text)
+    def listed(exclude: list[str]) -> list[str]:
+        config.write_text(text + f"[sync]\nexclude = {json.dumps(exclude)}\n")
         _, (described,) = _calls(config, [("describe", {})])
-        assert list(_payload(described)["collections"]) == [db.PAGES]
+        return list(_payload(described)["collections"])
+
+    try:
+        refused(["pages"])
+        # What the refusal tells to do.
+        assert listed([]) == [db.PAGES]
+
+        write.ensure_source(conn, example, "Example")
+        refused(["pages", example.data_source_id])
+        assert listed(["pages"]) == ["example_db"]
     finally:
         conn.close()
 
