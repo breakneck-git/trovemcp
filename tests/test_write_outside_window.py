@@ -134,6 +134,24 @@ def test_a_body_or_a_comment_of_a_page_moved_out_of_the_area_is_not_written(
     assert (last["state"], last["reason"]) == ("failed", "forbidden")
 
 
+def test_a_page_moved_out_of_the_area_while_its_chain_was_read_is_not_written(
+        daemon: Daemon, fake: FakeNotion) -> None:
+    """The first reading of its place, before any request, waits at the block above it:
+    the page, read before that, is elsewhere once the wait is over."""
+    read = daemon.call(op="read_body", page_id=DEEP)
+    fake.fail(f"^/v1/blocks/{BLOCK}$", 429, times=1, method="GET", code="rate_limited",
+              retry_after="30", then=lambda: fake.set_parent(DEEP, WORKSPACE))
+    mark = len(fake.requests)
+
+    answer = daemon.call(op="append_body", profile=PROFILE, page_id=DEEP, markdown="new",
+                         expected_body_version=read["body_version"])
+
+    assert answer.get("code") == "forbidden", answer
+    assert f"it is not under page:{ROOT}" in answer["error"]
+    assert [m for m, *_ in fake.requests[mark:] if m != "GET"] == []
+    assert fake.block_ids(DEEP) == []
+
+
 @pytest.mark.parametrize("first", [None, "trash_page"], ids=["trash_page", "revert of a trash"])
 def test_the_new_place_is_held_at_the_level_of_what_is_sent(
         daemon: Daemon, fake: FakeNotion, first: str | None) -> None:

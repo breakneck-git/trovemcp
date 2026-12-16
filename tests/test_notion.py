@@ -633,6 +633,42 @@ def test_a_look_declared_with_the_pauses_before_it_is_taken_whole_once_one_came(
         client.look_if_paused()
 
 
+@pytest.mark.parametrize("raises", [False, True])
+def test_the_pauses_a_look_was_declared_with_are_forgotten_after_it(
+    fake: FakeNotion, time_: FakeTime, raises: bool
+) -> None:
+    """However the context ends, the count before it is back: none, or the outer's."""
+    fake.put_page(DS, make_page(1))
+    client = client_for(fake, time_)
+    looks: list[str] = []
+
+    def inner() -> None:
+        with client.before_repeat(lambda: looks.append("inner"), since=client.pauses()):
+            client.look_if_paused()
+            if raises:
+                raise LookupError
+
+    def leave_inner() -> None:
+        if raises:
+            with pytest.raises(LookupError):
+                inner()
+        else:
+            inner()
+
+    leave_inner()
+    with pytest.raises(RuntimeError):
+        client.look_if_paused()
+
+    with client.before_repeat(lambda: looks.append("outer"), since=client.pauses()):
+        fake.fail("/v1/pages/", 429, times=1, method="GET")
+        client.get_page(page_id(1))
+        leave_inner()  # declared after the pause: the outer look is still due
+        assert looks == []
+        client.look_if_paused()
+        client.look_if_paused()
+    assert looks == ["outer"]
+
+
 def test_a_look_that_raises_stops_the_write_and_is_forgotten_after(
     fake: FakeNotion, time_: FakeTime
 ) -> None:

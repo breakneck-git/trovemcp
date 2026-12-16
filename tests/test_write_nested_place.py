@@ -17,6 +17,7 @@ from collections.abc import Callable
 import pytest
 from fake_notion import FakeNotion
 from test_body import block
+from test_read_body import _put
 from test_write_daemon import DS_OTHER, NOW, O21, P2, Daemon, page_id, text
 from test_write_live_place import _body_version
 from test_write_move import move_daemon  # noqa: F401 - fixtures
@@ -36,15 +37,20 @@ from test_write_nested_moved import (
 )
 from test_write_place_repeat import (
     AWAY,
+    TWICE,
     WRITES,
     Case,
     _assert_failed,
+    _assert_unknown,
     _holds,
     _reads,
     _sent,
+    _times,
     _wait_out,
 )
 from test_write_place_repeat import _ready as place_ready
+
+from trove.notion import LOOKS_MAX
 
 SUB = page_id(777)
 
@@ -427,6 +433,7 @@ def test_a_page_moved_while_the_read_of_its_body_waited_is_not_written(
 
     _assert_failed(daemon, answer, "forbidden")
     assert _sent(daemon, fake) == [] and _holds(fake, P2) == before
+    assert "blocks were written" not in answer["error"], answer
 
 
 @pytest.mark.parametrize("what", CONTENT)
@@ -457,6 +464,56 @@ def test_a_page_moved_while_the_look_before_a_repeat_waited_is_not_written(
 
     _assert_failed(daemon, answer, "forbidden")
     assert len(_sent(daemon, fake)) == 1  # the one the 429 answered
+
+
+@pytest.mark.parametrize("what", ["replace_body", "delete_blocks"])
+def test_a_body_edited_while_the_rest_of_it_was_read_is_told_as_not_written(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """The top level was read, then `b` of it edited while the read of what is in `a`
+    waits: no request was sent, and the answer says so."""
+    top = [block("bulleted_list_item", "a", children=[block("paragraph", "in a")]),
+           block("paragraph", "b")]
+    _put(fake, P2, top)
+    asked: dict = {"markdown": "new"}
+    if what == "delete_blocks":
+        asked = {"block_ids": [top[1]["id"]]}
+    version = _body_version(daemon)
+    daemon.mark = len(fake.requests)
+
+    def edit() -> None:
+        fake._children[P2][1]["paragraph"]["rich_text"] = text("EDITED")
+
+    _pause(fake, f"^/v1/blocks/{top[0]['id']}/children$", edit)
+
+    answer = daemon.call(op=what, profile="old_only", page_id=P2,
+                         expected_body_version=version, **asked)
+
+    _assert_failed(daemon, answer, "version_conflict")
+    assert "nothing was written" in answer["error"], answer
+    assert _sent(daemon, fake) == []
+    assert [_say(b) for b in fake._children[P2]] == ["a", "EDITED"]
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["429", "a lost answer"])
+@pytest.mark.parametrize("what", TWICE)
+def test_a_request_whose_every_look_before_the_repeat_waited_is_not_sent_again(
+    daemon: Daemon, fake: FakeNotion, what: str, lost: bool
+) -> None:
+    case = place_ready(daemon, fake, what)
+    method, partial = TWICE[what]
+    _wait_out(fake, method, status=502 if lost else 429)
+    for look in range(LOOKS_MAX):  # the read of the page, the first of each look
+        _pause(fake, f"^/v1/pages/{P2}$", after=WRITES[what][3] + look)
+
+    answer = WRITES[what][1](case)
+
+    if lost:
+        _assert_unknown(daemon, answer)
+    else:
+        _assert_failed(daemon, answer, "notion_error", partial=partial)
+    assert "looks at what is to be written waited" in answer["error"], answer
+    assert _times(daemon, fake, method) == 1
 
 
 TWO_OLD = {
