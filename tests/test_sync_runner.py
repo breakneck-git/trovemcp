@@ -34,7 +34,7 @@ from fake_notion import FakeNotion
 from trove import db
 from trove.errors import ConfigInvalid
 from trove.notion import STOPPED, NotionClient
-from trove.settings import Host, Settings, Source, SyncSettings
+from trove.settings import Host, Settings, Source, SyncSettings, load_settings
 from trove.sync import passes, runner
 from trove.sync.runner import Backoff, Runner
 
@@ -1551,6 +1551,28 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
     }
     for value in meta.values():
         assert TOKEN not in value
+
+
+def test_the_label_in_the_database_is_that_of_the_last_start(
+    conn, fake, tmp_path: Path, monkeypatch
+) -> None:
+    """`integration` is optional: a start without it leaves no label of an earlier one."""
+    monkeypatch.setenv("TROVE_HOST", "example-host")
+    monkeypatch.delenv("TROVE_DB", raising=False)
+    config = tmp_path / "trove.toml"
+    label = 'integration = "Trove test"\n'
+    assert label in CONFIG
+
+    def started(text: str) -> str:
+        config.write_text(text)
+        make_runner(conn, fake, FakeClock(), load_settings(config)).start()
+        (value,) = conn.execute(
+            "SELECT value FROM sync_meta WHERE key = 'integration'").fetchone()
+        return value
+
+    assert started(CONFIG) == "Trove test"
+    assert started(CONFIG.replace(label, "")) == ""
+    assert started(CONFIG) == "Trove test"
 
 
 def test_sync_version_from_git_else_unknown(monkeypatch) -> None:

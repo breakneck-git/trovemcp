@@ -108,7 +108,8 @@ class Host:
     role: Literal["primary", "replica"]
     db_path: Path
     incremental_interval_s: float
-    integration: str
+    # A label kept in the database (`sync_meta`); "" for none.
+    integration: str = ""
     token_env: str = "TROVE_NOTION_TOKEN"
     # Where the Trove export goes; None: this host writes none.
     export_dir: Path | None = None
@@ -562,7 +563,7 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
         label,
         where,
     )
-    for key in ("role", "db_path", "incremental_interval_s", "integration"):
+    for key in ("role", "db_path", "incremental_interval_s"):
         if key not in entry:
             raise ConfigInvalid(where, f"{label} has no {key}")
     role = _text(entry, "role", label, where)
@@ -588,7 +589,7 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
             else _file_path(db_path, config)
         ),
         incremental_interval_s=interval,
-        integration=_text(entry, "integration", label, where),
+        integration=_text(entry, "integration", label, where, optional=True) or "",
         token_env=token_env,
         export_dir=None if export_dir is None else _file_path(export_dir, config),
     )

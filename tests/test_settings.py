@@ -632,7 +632,7 @@ def test_sync_value_of_the_wrong_type_is_rejected(tmp_path: Path) -> None:
     assert "timezone" in load_error(path)
 
 
-@pytest.mark.parametrize("key", ["role", "db_path", "incremental_interval_s", "integration"])
+@pytest.mark.parametrize("key", ["role", "db_path", "incremental_interval_s"])
 def test_host_keys_are_required(tmp_path: Path, key: str) -> None:
     lines = [ln for ln in HOSTS.splitlines() if not ln.startswith(key)]
     message = load_error(write(tmp_path, "\n".join(lines), SOURCES))
