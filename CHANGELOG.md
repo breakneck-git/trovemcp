@@ -29,9 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `trash_database`, whether the block is one or holds it, under however many
   blocks. What is inside such a page goes with the page: a database in it takes no
   `admin`. Any other block takes `write`, as before. A profile without the level is `forbidden`,
-  with `dry_run` too, and nothing is sent. What a block holds is read once, before
-  the first request: a page or database put in it while the call runs goes with it
-  at the level already held. The row of a `delete_blocks` keeps the
+  with `dry_run` too, and nothing is sent. What a block holds is read before the
+  first request, and again before a request is sent again: a page or database put in
+  it while the call runs with no such repeat, or after its last look, goes with it at
+  the level already held. The row of a `delete_blocks` keeps the
   types found, `own` in `after_json`, and its `revert` needs the same level to
   bring them back, as `restore_page` and `restore_database` do. A `delete_blocks`
   journaled before `own` was kept is reverted at `admin` alone: what it took is
@@ -67,6 +68,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and answered `ok`, the edit lost. Once part of a `replace_body` has landed the
   body is no longer read before a repeat; an edit made in Notion after that
   point is still erased.
+- `delete_blocks` no longer sends to the trash a block edited in Notion while the
+  call waited to send a request again (after a 429, or a lost answer), nor one a page
+  or a database was put in, nor one moved to another page: before that the body is
+  read anew. With no block in the trash yet, a body no longer at
+  `expected_body_version` ends the call `version_conflict`; with some, a block still
+  to trash that is not as it was read ends it `partial_write`, the row's reason
+  `version_conflict`. Nothing more is sent. Before, the call answered `ok`, the edit
+  in the trash with the block.
+- A request to trash a block, or to take one out of the trash, whose answer was lost
+  and which landed during the look before it is sent again is counted as landed:
+  before, a look that stopped the repeat ended the call as if it had not.
 - A `revert` of an `append_body` or a `delete_blocks` again, after a `revert` of it
   whose outcome is unknown and whose body after could not be read (an answer
   lost, then the daemon stopped): before, it was refused, to be finished by hand,

@@ -26,7 +26,9 @@ back. After a lost answer to a trash the block is read: in the trash, done;
 not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
 Before its first append is sent again after a 429 the body is read anew
 (`body_kept`), as `apply_template_destructive`'s before its PATCH: one changed
-meanwhile is `version_conflict`, not erased.
+meanwhile is `version_conflict`, not erased. So is it before a DELETE of
+`delete_blocks` is sent again, after a lost answer too; once a block of the
+call is in the trash, the blocks still to trash are held to what was read.
 
 `append_body` keeps in `after_json` the ids of the blocks it made at the top
 level (`"made"`, in order). An answer to a put not at the end lists the blocks
@@ -261,7 +263,8 @@ def _delete_open(
                 "revertible": back}
     journal.update(after_json=canonical_json(writer.kept()))
     try:
-        writer.trash_old()
+        with body_kept(conn, client, page_id, expected, writer, live):
+            writer.trash_old()
     except (Failed, Unknown) as exc:
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
@@ -587,7 +590,7 @@ def _after_open(
                                    "body": _body(first.children, anchor)}}
     if not replace:
         return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
-    with body_kept(conn, client, page_id, expected, lambda: writer.landed):
+    with body_kept(conn, client, page_id, expected, writer):
         return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
 
 
@@ -667,29 +670,57 @@ def read_before(
     return live
 
 
-def _at_version(now: body.Body, expected: str) -> None:
-    """Failed version_conflict unless the body `now` is the body read at `expected`:
-    the one check of the version, before the first request and before a repeat."""
+class BodyChanged(Failed):
+    """The body, or a block of it still to trash, is not as the write read it:
+    someone else's edit is in it. The body after such a write is not read for
+    its row (`_ended`): a revert would take the edit for what the write left."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("version_conflict", message)
+
+
+def _at_version(now: body.Body, expected: str, *, told: bool = False) -> None:
+    """BodyChanged unless the body `now` is the body read at `expected`: the one
+    check of the version, before the first request and before a repeat. `told`:
+    the write says itself what of it landed (`_Writer.told`)."""
     if now.version != expected:
-        raise Failed("version_conflict", "the body has changed since it was read: read it "
-                     "again with read_body and write against its body_version; nothing "
-                     "was written")
+        raise BodyChanged("the body has changed since it was read: read it again with "
+                          "read_body and write against its body_version"
+                          + ("" if told else "; nothing was written"))
 
 
 @contextmanager
 def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expected: str,
-              landed: Callable[[], bool] = lambda: False) -> Iterator[None]:
+              writer: _Writer | None = None, live: list[dict[str, Any]] | None = None,
+              ) -> Iterator[None]:
     """For a write inside that erases the body read at `expected`: before each time
-    a request of it is sent again after a 429, after the look at the place declared
-    around it, the body is read anew and must still be at `expected`
-    (`_at_version`): one changed meanwhile is not erased. Once part of the write
-    has `landed` the body is no longer the one read, and is not read."""
+    a request of it is sent again (after a 429, or an answer lost), after the look
+    at the place declared around it, the body is read anew, once, and what was
+    changed meanwhile is not erased (BodyChanged). While nothing of the write has
+    landed the body must still be at `expected` (`_at_version`). Once part of it
+    has, each block `writer` still has to trash must be in the body as it was in
+    `live`, the body read before: its own content and all in it, at any depth. A
+    block no longer there may be on another page now, one the profile does not
+    hold. With no `live`, the body is not read once part of the write landed."""
     def look() -> None:
-        if not landed():
-            _at_version(body.render(body_read.tree(conn, client, page_id)), expected)
+        if writer is None or not writer.landed:
+            _at_version(body.render(body_read.tree(conn, client, page_id)), expected,
+                        told=writer is not None)
+        elif live is not None:
+            now = body_read.tree(conn, client, page_id)
+            for block_id in writer.old[writer.trashed:]:
+                if _version_of(now, block_id) != _version_of(live, block_id):
+                    raise BodyChanged(f"block {block_id} has changed since the body was "
+                                      "read, and is not sent to the trash")
 
     with before_repeat(client, look, also=True):
         yield
+
+
+def _version_of(blocks: list[dict[str, Any]], block_id: str) -> str | None:
+    """The version of one block of the tree with all in it; None when it is not there."""
+    found = _found(blocks, block_id, None)
+    return None if found is None else body.render([found[0]]).version
 
 
 def _carried_out(
@@ -723,13 +754,16 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
     next step after the reason when `told` (`_Writer.told`). A failure once
     part of the write landed is `partial_write`, its reason in the text and in
     the row; with nothing landed, the reason's own code. `versions`: those the
-    body after can be at (`_either`), kept in `after_json` when it is not read."""
-    after = version or version_after(conn, client, page_id)
+    body after can be at (`_either`), kept in `after_json` when it is not read.
+    A body changed by someone else (`BodyChanged`) is not read: its version is
+    `unknown` when not given, and the next step is to read it, not a revert."""
+    changed = isinstance(exc, BodyChanged)
+    after = version or ("unknown" if changed else version_after(conn, client, page_id))
     if after == "unknown" and versions:
         progress = {**progress, "versions": versions}
     done = {"after_json": canonical_json(progress), "version_after": after}
     said = writer.told(journal, lost=isinstance(exc, Unknown),
-                       known=after != "unknown") if told else ""
+                       known=after != "unknown" and not changed) if told else ""
     if isinstance(exc, Unknown):
         return then_queued(conn, journal, page_id, partial(
             _closed, journal, reason="outcome_unknown", message=f"{exc}{said}",
@@ -1058,13 +1092,15 @@ class _Writer:
         (`landed_after`). None once it landed; the reason of the last answer lost
         when neither did.
 
-        Before it is sent once more the place of the page is looked at
-        (`look_before_repeat`), after a 429 too. A place that does not pass ends it
-        `failed`, by its code; a look that fails or is stopped once an answer was
-        lost leaves the outcome unknown: the first request may land late, past the
-        read of the block. A request that landed though what ended it stops the
-        call (a place that does not pass, 429s to the last) stops the request
-        after it (`stopped`); a refusal, the request already there, does not."""
+        Before it is sent once more the place of the page is looked at, and the
+        body where the write erases it (`look_before_repeat`), after a 429 too. A
+        look that does not pass ends it `failed`, by its code, unless the first
+        request landed meanwhile: the body changed may be its own doing. A look
+        that fails or is stopped once an answer was lost leaves the outcome
+        unknown: the first request may land late, past the read of the block. A
+        request that landed though what ended it stops the call (a look that does
+        not pass, 429s to the last) stops the request after it (`stopped`); a
+        refusal, the request already there, does not."""
         if self.stopped is not None:
             raise self.stopped
         lost: str | None = None
@@ -1075,6 +1111,8 @@ class _Writer:
         for attempt in (1, 2):
             self.sent = True
             try:
+                if attempt == 2:
+                    self._client.look_before_repeat()
                 send()
                 return None
             except WriteUncertain as exc:
@@ -1082,7 +1120,7 @@ class _Writer:
             except NotionHTTPError as exc:
                 landed_after(failure(exc), lost, there)
                 return None
-            except (RateLimited, Failed) as exc:  # Failed: the look after a 429
+            except (RateLimited, Failed) as exc:  # Failed: the look before a repeat
                 stop = failure(exc) if isinstance(exc, RateLimited) else look_failed(exc, lost)
                 landed_after(stop, lost, there)
                 self.stopped = stop
@@ -1091,11 +1129,6 @@ class _Writer:
                 raise look_failed(failure(exc), lost) from None
             if landed(lost):
                 return None
-            if attempt == 1:
-                try:
-                    self._client.look_before_repeat()
-                except Failed as exc:
-                    raise look_failed(exc, lost) from None
         return lost
 
     def update(self, target: dict[str, Any], sent: dict[str, Any]) -> None:
