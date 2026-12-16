@@ -717,9 +717,14 @@ class WriteService:
         except _Failed as exc:
             return Refused("unknown_collection", f"page {page_id} is not in Trove, and it could "
                            f"not be read to tell why ({exc.message})")
-        ds_id = _parent_of(page).get("data_source_id") if page is not None else None
+        if page is None or flagged_gone(page):
+            return unknown
+        pages = sources.named(self._conn, self._settings, db.PAGES)
+        if made is not None and pages is not None and passes.left_source(page, pages) is False:
+            return Refused("unknown_collection", made)  # the pass of `pages` brings it
+        ds_id = _parent_of(page).get("data_source_id")
         source = sources.of_data_source(self._conn, self._settings, ds_id) if ds_id else None
-        if page is None or source is None or flagged_gone(page):
+        if source is None:
             return unknown
         window = passes.window_of(self._settings, source, db.utc_now())
         if window is None or not before_window(page, *window):

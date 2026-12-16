@@ -15,9 +15,21 @@ from pathlib import Path
 import pytest
 import test_write_daemon
 from fake_notion import FakeNotion
-from test_write_daemon import DS_MAIN, MAIN, NOW, P1, P2, P3, Daemon, main_page, page_id
+from test_write_daemon import (
+    DS_MAIN,
+    DS_OTHER,
+    MAIN,
+    NOW,
+    P1,
+    P2,
+    P3,
+    Daemon,
+    main_page,
+    page_id,
+)
 
-from trove.sync import passes
+from trove import db, sources
+from trove.sync import outside, passes
 
 PROFILES = """
 [profiles.owner]
@@ -100,11 +112,20 @@ def test_a_revert_on_a_page_the_window_cut_since_says_so(
     assert daemon.since_mark() == [("GET", f"/v1/pages/{P1}")]
 
 
-def _made(d: Daemon) -> dict:
-    made = d.call(op="create_page", profile="owner", parent={"collection": "example_db"},
-                  properties={"Name": "New", "Due": {"start": "2099-01-01"}})
+def _made(d: Daemon, *, under_a_page: bool = False) -> dict:
+    asked = ({"parent": {"page_id": P1}, "properties": {"title": "New"}} if under_a_page else
+             {"parent": {"collection": "example_db"},
+              "properties": {"Name": "New", "Due": {"start": "2099-01-01"}}})
+    made = d.call(op="create_page", profile="owner", **asked)
     assert made["ok"] is True, made
     return made
+
+
+def _forget(d: Daemon, pid: str) -> None:
+    """The database without the page, as a write-through that failed leaves it."""
+    with d.conn:
+        d.conn.execute("DELETE FROM pages WHERE id = ?", (pid,))
+    d.mark = len(d.fake.requests)
 
 
 def test_a_revert_of_a_create_whose_page_the_window_cut_since_says_so(
@@ -121,15 +142,14 @@ def test_a_revert_of_a_create_whose_page_the_window_cut_since_says_so(
     assert daemon.since_mark() == [("GET", f"/v1/pages/{made['id']}")]
 
 
+@pytest.mark.parametrize("under_a_page", [False, True])
 @pytest.mark.parametrize("trashed", [False, True])
-def test_a_revert_of_a_create_in_the_window_waits_for_a_pass_only_if_one_would_bring_it(
-    daemon: Daemon, fake: FakeNotion, trashed: bool
+def test_a_revert_of_a_create_no_window_cut_waits_for_a_pass_only_if_one_would_bring_it(
+    daemon: Daemon, fake: FakeNotion, trashed: bool, under_a_page: bool
 ) -> None:
-    made = _made(daemon)
+    made = _made(daemon, under_a_page=under_a_page)
     fake.page(made["id"])["in_trash"] = trashed
-    with daemon.conn:
-        daemon.conn.execute("DELETE FROM pages WHERE id = ?", (made["id"],))
-    daemon.mark = len(fake.requests)
+    _forget(daemon, made["id"])
 
     answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"])
 
@@ -137,6 +157,23 @@ def test_a_revert_of_a_create_in_the_window_waits_for_a_pass_only_if_one_would_b
         f"page {made['id']} is not in Trove: no collection it syncs holds it" if trashed else
         f"write {made['write_id']} made page {made['id']}, but the page is not in Trove yet; "
         "retry after the next sync pass")
+
+
+def test_a_revert_of_a_create_under_a_page_passes_once_a_pass_brought_the_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    made = _made(daemon, under_a_page=True)
+    _forget(daemon, made["id"])
+    early = daemon.call(op="revert", profile="owner", write_id=made["write_id"])
+    assert "retry after the next sync pass" in _refused(daemon, early, "unknown_collection")
+
+    pages = sources.named(daemon.conn, daemon.settings, db.PAGES)
+    assert pages is not None
+    outside.outside_pass(daemon.conn, daemon.client, daemon.settings, pages, NOW)
+    answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.page(made["id"])["in_trash"] is True
 
 
 @pytest.mark.parametrize("due", [None, "2099-01-01"])
@@ -148,6 +185,18 @@ def test_a_page_in_the_window_not_read_yet_is_to_be_tried_again(
     said = _refused(daemon, _update(daemon, P3), "unknown_collection")
 
     assert "'example_db'" in said and "retry after the next sync pass" in said
+
+
+def test_a_page_not_read_yet_of_a_collection_kept_whole_is_to_be_tried_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The window is of `example_db`; the page is in `other_db`, which has none."""
+    fake.put_page(DS_OTHER, main_page(3))
+
+    said = _refused(daemon, _update(daemon, P3), "unknown_collection")
+
+    assert said == (f"page {P3} is in 'other_db', but Trove has not read it yet; "
+                    "retry after the next sync pass")
 
 
 @pytest.mark.parametrize("why", ["not there", "in the trash", "not synced", "under a page"])
