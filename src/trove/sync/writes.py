@@ -120,6 +120,7 @@ from trove.flatten import (
     strip_volatile,
 )
 from trove.notion import (
+    STOPPED,
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
@@ -733,8 +734,8 @@ class WriteService:
         window = passes.window_of(self._settings, source, db.utc_now())
         if window is None or not before_window(page, *window):
             return Refused("unknown_collection", made or (
-                f"page {page_id} is in {source.name!r}, but Trove has not read it yet; "
-                "retry after the next sync pass"))
+                f"page {page_id} is in {source.name!r}, but Trove has not read it yet"
+                f"{self._why_not_read(source, page)}"))
         name, prop = next((n, p) for n, p in page["properties"].items() if p["id"] == window[0])
         return Refused(
             "outside_window",
@@ -744,6 +745,26 @@ class WriteService:
             "source, or delete window_days and window_field to keep it whole, then restart "
             "trove-sync and the server",
         )
+
+    def _why_not_read(self, source: Source, page: dict) -> str:
+        """What keeps the passes of `source` from reading `page`, which is in it, and
+        what to do: the window field as the page itself has it, the stored schema
+        may be older; then the last pass, where it failed."""
+        field_id = source.window_field
+        unusable = passes.window_usable(page, field_id) if field_id is not None else None
+        if unusable is not None:
+            return (f": its {unusable}, so the sync reads only the pages edited since. Name a date "
+                    "field in window_field of this source in trove.toml, or delete window_days "
+                    "and window_field to keep it whole, then restart trove-sync and the server")
+        row = self._conn.execute(
+            "SELECT attempt_error, full_error FROM sync_state WHERE collection = ?",
+            (source.name,)).fetchone()
+        for which, error in (("pass", row and row["attempt_error"]),
+                             ("full pass", row and row["full_error"])):
+            if error and error != STOPPED:
+                return (f": its last {which} failed ({error}); "
+                        "retry after a pass that ends without an error")
+        return "; retry after the next sync pass"
 
     # -- create_page ------------------------------------------------------
 

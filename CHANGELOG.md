@@ -182,6 +182,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `busy` refusal of a write of a body says what took the seconds of the call: the
   turn and the read of the page, or the reads of the pages above it for the level the
   pages and databases in the blocks need. Before, it named the write before it alone.
+- A write to a page of a synced database that Trove has not read yet says why, where the
+  next pass would not bring it: the window field of the database was deleted or is no
+  date any more, or its last pass failed, and with what. Before, it said to retry after
+  the next sync pass.
 - A `list_views` that is refused or fails leaves no row in `writes`: it only reads, and
   one that goes through never left any. Its refusal has `write_id` null.
 - A request to trash a block, or to take one out of the trash, whose answer was lost

@@ -29,6 +29,7 @@ from test_write_daemon import (
 )
 
 from trove import db, sources
+from trove.notion import NotionHTTPError
 from trove.settings import SyncSettings
 from trove.sync import outside, passes
 
@@ -240,6 +241,53 @@ def test_a_page_not_read_yet_of_a_collection_kept_whole_is_to_be_tried_again(
 
     assert said == (f"page {P3} is in 'other_db', but Trove has not read it yet; "
                     "retry after the next sync pass")
+
+
+@pytest.mark.parametrize(("change", "named"), [
+    ("deleted", "its window field deleted"), ("made a text", "its window field: type changed")])
+def test_a_page_not_read_for_a_window_field_that_cannot_cut_names_the_field(
+    daemon: Daemon, fake: FakeNotion, change: str, named: str
+) -> None:
+    """The full pass lists nothing while the field is so, and the others list only
+    the pages edited since: no later pass brings the page."""
+    page = main_page(3)
+    schema = fake.source(DS_MAIN)["properties"]
+    if change == "deleted":
+        del schema["Due"], page["properties"]["Due"]
+    else:
+        schema["Due"] = {"id": "edue", "name": "Due", "type": "rich_text", "rich_text": {}}
+        page["properties"]["Due"] = {"id": "edue", "type": "rich_text", "rich_text": []}
+    fake.put_page(DS_MAIN, page)
+    before = _refused(daemon, _update(daemon, P3), "unknown_collection")
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, WINDOWED, NOW)
+
+    after = _refused(daemon, _update(daemon, P3), "unknown_collection")
+
+    assert before == after
+    assert f"page {P3} is in 'example_db'" in after and named in after, after
+    assert "next sync pass" not in after, after
+    for way_out in ("window_field", "window_days", "restart trove-sync"):
+        assert way_out in after, after
+
+
+@pytest.mark.parametrize("kind", ["full", "incremental"])
+def test_a_page_not_read_for_a_pass_that_failed_names_the_failure(
+    daemon: Daemon, fake: FakeNotion, kind: str
+) -> None:
+    fake.put_page(DS_MAIN, main_page(3))
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 400, 1, method="POST",
+              code="validation_error")
+    with pytest.raises(NotionHTTPError) as failed:
+        if kind == "full":
+            passes.full_pass(daemon.conn, daemon.client, daemon.settings, WINDOWED, NOW)
+        else:
+            passes.incremental_pass(daemon.conn, daemon.client, daemon.settings, WINDOWED, NOW)
+
+    daemon.mark = len(fake.requests)
+    said = _refused(daemon, _update(daemon, P3), "unknown_collection")
+
+    assert "'example_db'" in said and passes.describe(failed.value) in said, said
+    assert "retry after a pass that ends without an error" in said, said
 
 
 @pytest.mark.parametrize("why", ["not there", "in the trash", "not synced", "under a page"])
