@@ -49,6 +49,7 @@ from test_write_daemon import (
 
 from trove.catalog import Catalog
 from trove.notion import Stopped
+from trove.profiles import TRASH_LEVEL
 from trove.scenarios import Scenarios
 from trove.server import Tools, build_server
 from trove.settings import load_settings
@@ -2270,3 +2271,20 @@ def test_a_database_that_breaks_inside_a_call_is_refused_should_the_sdk_answer_i
 
     assert "cannot be read" in refused, refused
     assert fake.patches() == [] and daemon.writes() == []
+
+
+def test_the_descriptions_name_the_level_of_each_block_that_is_a_page_or_a_database(
+    daemon: Daemon,
+) -> None:
+    async def body(s: Any) -> Any:
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8")
+    for kind, level in TRASH_LEVEL.items():
+        what = kind.removeprefix("child_")
+        for tool in ("delete_blocks", "revert"):
+            said = f"{level} where a block is or holds a {what}"
+            assert said in (tools[tool].description or ""), tool
+        assert f"`{level}` where a block is or holds a {what}" in readme
+    assert "(level write, and" in (tools["delete_blocks"].description or "")

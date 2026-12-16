@@ -53,6 +53,7 @@ from trove.describe import describe as describe_database
 from trove.domain import select_state
 from trove.errors import BadCondition, CollectionUnavailable, TroveError
 from trove.join import annotate, cut_fields, group_view, narrow
+from trove.profiles import TRASH_LEVEL
 from trove.query import (
     BODY_TEXT_MAX,
     body_texts,
@@ -1590,12 +1591,19 @@ def build_server(tools: Tools) -> MCPServer:
             expected_body_version=expected_body_version, dry_run=dry_run,
         ))
 
+    # What a trash of blocks needs beside write, by the table the daemon decides by.
+    _trash_levels = ", and ".join(
+        f"{level} where a block is or holds a {kind.removeprefix('child_')}"
+        for kind, level in TRASH_LEVEL.items())
+
     @tool(
         name="delete_blocks",
         description=(
             "Send blocks of the body of one page to Notion's trash through the sync "
-            "daemon, as the profile allows (level write), each with its children — "
-            "restorable there, not deleted. 'block_ids' are the ids read_body "
+            f"daemon, as the profile allows (level write, and {_trash_levels}), each "
+            "with its children — restorable there, not deleted. What a block holds is "
+            "read once, before the first request: a page or database put in it while the "
+            "call runs goes with it at the level already held. 'block_ids' are the ids read_body "
             "with_ids names, at any depth, none twice and none inside another named "
             f"(at most {trashes_max()}). 'expected_body_version' is the body_version "
             "read_body gave: a body changed since is not touched (version_conflict). "
@@ -1801,7 +1809,10 @@ def build_server(tools: Tools) -> MCPServer:
             "template have none. "
             "The profile needs the level of what "
             "the revert does (write for an update, delete for the trash, a create "
-            "included, admin for a schema, a database, a view or a move). A write "
+            "included, admin for a schema, a database, a view or a move). Blocks of a "
+            "delete_blocks taken out of the trash, and those of an append_body sent "
+            f"there, need write, and {_trash_levels}; a delete_blocks whose row does "
+            "not say what it took (journaled by an earlier version), admin. A write "
             "already reverted, or one whose outcome is unknown, is refused. "
             "'dry_run' checks everything and returns the request it would send."
         ),

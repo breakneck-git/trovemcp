@@ -13,12 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that trashes it: `delete` for a page, as `trash_page`, `admin` for a database, as
   `trash_database`, whether the block is one or holds it at any depth. Any other
   block takes `write`, as before. A profile without the level is `forbidden`,
-  with `dry_run` too, and nothing is sent. The row of a `delete_blocks` keeps the
+  with `dry_run` too, and nothing is sent. What a block holds is read once, before
+  the first request: a page or database put in it while the call runs goes with it
+  at the level already held. The row of a `delete_blocks` keeps the
   types found, `own` in `after_json`, and its `revert` needs the same level to
   bring them back, as `restore_page` and `restore_database` do. A `delete_blocks`
   journaled before `own` was kept is reverted at `admin` alone: what it took is
   not known. The `revert` of an `append_body` needs the level too where a page or
-  a database was put into the blocks it appended.
+  a database was put into the blocks it appended. The descriptions of both tools
+  name the levels.
 
 ### Fixed
 
