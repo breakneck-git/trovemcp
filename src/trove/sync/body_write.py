@@ -31,7 +31,9 @@ an append, and before the PATCH of `apply_template_destructive` or `update_block
 one changed meanwhile is `version_conflict`, not erased. The blocks still to erase
 must be in it as they were read, by their ids, once part of the write landed too.
 The row of a replace stopped so has `version_after` `unknown`: its revert would
-write over the change.
+write over the change. What lies deeper than one request carries is appended under a
+block the call made: before that is sent again, the block must still be in the body
+(`_Writer._send`).
 
 The body after an append, a replace or an update is read, and its version is the
 write's own only where that body is the one the write left, reckoned from the body
@@ -118,7 +120,7 @@ from trove.notion import (
 )
 from trove.profiles import TRASH_LEVEL, trash_level
 from trove.settings import bare
-from trove.sync import body_queue, body_read
+from trove.sync import body_queue, body_read, write_area
 from trove.sync.write_journal import (
     Failed,
     Journal,
@@ -1121,6 +1123,7 @@ class _Writer:
         self.rest: list[str] | None = None
         # False once an answer did not say which blocks it made: `made` is not all.
         self.made_whole = True
+        self.page = ""  # the page the blocks go to (`append`)
         self.there: set[str] = set()  # bare ids of the top level before the write
         self.tree: list[dict[str, Any]] = []  # the blocks known to have landed, as sent
         self.written = 0
@@ -1363,6 +1366,8 @@ class _Writer:
         parent did not hold (`self.there` at the top level; a block made by this
         call has no children before)."""
         there = self.there if top else set()
+        if top:
+            self.page = parent_id
         while blocks:
             request = body.next_request(blocks)
             listed = self._send(parent_id, _body(request.children, anchor))
@@ -1392,9 +1397,19 @@ class _Writer:
                 self.append(self._id_of(path, known), children, None, under, top=False)
 
     def _send(self, parent_id: str, request: dict) -> list[str]:
+        """One append. Under a block this call made it is sent again, after a 429,
+        only while that block is in the body of the page: moved to another page, it
+        would take the children where the profile may hold nothing."""
+        def look() -> None:
+            if parent_id != self.page and not write_area.in_body(
+                    self.page, parent_id, partial(read, self._client.get_block)):
+                raise BodyChanged(f"block {parent_id} is no longer in the body, where it was "
+                                  "written; nothing more is sent")
+
         self.sent = True
         try:
-            answer = self._client.append_block_children(parent_id, request)
+            with before_repeat(self._client, look, also=True):
+                answer = self._client.append_block_children(parent_id, request)
         except WriteUncertain as exc:
             raise Unknown(f"the answer to an append was lost ({exc.reason})") from None
         except (NotionHTTPError, RateLimited, Stopped) as exc:

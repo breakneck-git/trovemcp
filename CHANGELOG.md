@@ -154,6 +154,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   took the answer past the 120 s the server waits, and the call was `outcome_unknown`
   there, though it went on. Now the call ends `ok`, and `left` names the blocks from that
   one on, for a call again.
+- `append_body`, `replace_body` and the `revert` of a `replace_body` no longer write
+  blocks to another page, where the profile may hold no right to write. What lies deeper
+  than one request carries is sent under the new block that holds it; that block moved to
+  another page while such a request waited out a 429 got the rest there, and the call
+  answered `ok`, a `replace_body` with the old blocks in the trash. Now the new block
+  must still be in the body of the page, at any depth, before the request is sent again:
+  one that is not, or cannot be read, ends the write `partial_write`, and nothing more is
+  sent.
 - The `revert` of an `append_body`, a `replace_body` or an `update_block` no longer
   erases an edit made in Notion right after the write, before the body after it was
   read. The version of that body is taken for the write's own only where the body is

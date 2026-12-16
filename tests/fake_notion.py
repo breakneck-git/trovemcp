@@ -690,7 +690,7 @@ class FakeNotion:
                          "parent": database.get("parent"), "in_trash": False}
             if block is None:
                 raise _Rejected(404, "object_not_found", "no such block")
-            return 200, block
+            return 200, {"parent": self._parent_in_body(parts[1]), **block}
         if method == "GET" and len(parts) == 2 and parts[0] == "pages":
             if parts[1] not in self._pages:
                 raise _Rejected(404, "object_not_found", "no such page")
@@ -1071,6 +1071,17 @@ class FakeNotion:
         self._append_answers.append([b["id"] for b in listed])
         return {"object": "list", "results": listed,
                 "next_cursor": siblings[at + 100]["id"] if more else None, "has_more": more}
+
+    def _parent_in_body(self, block_id: str) -> dict | None:
+        """The page or the block a block of a body is listed under, or was when it went
+        to the trash."""
+        under = self._trashed_from.get(block_id) or next(
+            (oid for oid, blocks in self._children.items()
+             if any(block["id"] == block_id for block in blocks)), None)
+        if under is None:
+            return None
+        kind = "page_id" if under in self._pages else "block_id"
+        return {"type": kind, kind: under}
 
     def _block_in_body(self, block_id: str) -> dict | None:
         """A block of a body, listed under its parent or in the trash."""

@@ -783,6 +783,10 @@ their first request, and again before a request is sent again (after a 429, or a
 lost answer): blocks changed meanwhile are left as they are, and the write stops.
 An edit made in Notion while the call runs with no such repeat, or after its last
 look, goes to the trash with the block, or is written over by `update_block`.
+Blocks nested deep, or more than 100 in one block, are written under the new block that
+holds them by requests of their own: before one is sent again after a 429 the new block
+must still be in the body of the page, but one moved to another page before the first of
+them is sent gets them there.
 
 After an `append_body`, a `replace_body`, an `update_block`, or a `delete_blocks` that
 took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or

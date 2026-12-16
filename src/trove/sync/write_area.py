@@ -71,6 +71,18 @@ def refusal(
     raise AssertionError("unreachable")
 
 
+def in_body(page_id: str, block_id: str, read: Callable[[str], dict]) -> bool:
+    """Whether the block is in the body of the page, at any depth: followed up its
+    parents, one read each, to what is no block. One in the trash is not."""
+    step: tuple[str, str] | None = ("block", block_id)
+    while step is not None and step[0] == "block":
+        seen = read(step[1])
+        if seen.get("in_trash"):
+            return False
+        step = _parent(seen.get("parent") or {})
+    return step is not None and step[0] == "page" and bare(step[1]) == bare(page_id)
+
+
 def _parent(parent: dict) -> tuple[str, str] | None:
     """The next link up: a page, a block, a database; a row's data source by its
     database when the parent gives one. None at the workspace or an agent."""
