@@ -998,9 +998,22 @@ def test_list_views_reads_every_view_of_the_collection(daemon: Daemon, fake: Fak
     assert daemon.writes() == []
 
 
-def test_list_views_needs_admin(daemon: Daemon) -> None:
-    answer = daemon.call(op="list_views", profile="keeper", collection="example_db")
-    assert answer["code"] == "forbidden", answer
+@pytest.mark.parametrize(("profile", "collection", "code"), [
+    ("keeper", "example_db", "forbidden"),
+    ("owner", "no_such", "unknown_collection"),
+    ("no_such", "example_db", "config_invalid"),
+    ("owner", "example_db", "notion_error"),
+])
+def test_a_list_views_refused_or_failed_leaves_no_row_either(
+    daemon: Daemon, fake: FakeNotion, profile: str, collection: str, code: str
+) -> None:
+    if code == "notion_error":
+        fake.fail("/v1/views", 400, 1, method="GET")
+
+    answer = daemon.call(op="list_views", profile=profile, collection=collection)
+
+    assert (answer["code"], answer["write_id"]) == (code, None), answer
+    assert daemon.writes() == []
 
 
 def test_create_view_posts_into_the_collection_s_database(daemon: Daemon, fake: FakeNotion) -> None:

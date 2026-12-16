@@ -698,7 +698,8 @@ only with the profiles `[write.accounts]` gives it — an empty table gives none
 so nobody writes; with no such table, only
 the account that owns the profile file writes — it could give itself any
 profile by editing that file anyway — and the others only read. Anyone else
-is refused `forbidden`, with a row in the journal and nothing sent to Notion;
+is refused `forbidden`, with a row in the journal (but for `list_views`, which only
+reads and never has one) and nothing sent to Notion;
 so is a connection whose account the kernel did not tell. `trove-sync` checks
 the account before the profile: one that may not write is `forbidden` whatever
 the file holds, and a broken file or an unknown profile is `config_invalid` for

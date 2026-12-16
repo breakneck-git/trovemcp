@@ -1,7 +1,7 @@
 """The daemon's writes to Notion.
 
 One call through the write socket is one `writes` row, a refusal and a dry run
-included. `update_page` goes:
+included; a call that only reads (`READS`, `list_views`) has none. `update_page` goes:
 
     profile → rights → journal `pending` → GET → `page_version` against
     `expected_version` → the request body → PATCH → GET → upsert → `done`
@@ -564,11 +564,11 @@ class WriteService:
                     trash=op == "trash_page", expected=expected,
                     dry_run=bool(request.get("dry_run")),
                 )
-        except Refused as exc:
-            write_id = journal.end("refused", reason=exc.code)
-            return refusal(exc.code, exc.message, write_id)
-        except _Failed as exc:
-            write_id = journal.end("failed", reason=exc.code)
+        except (Refused, _Failed) as exc:
+            if op == writes_admin.READ_ONLY:
+                return refusal(exc.code, exc.message)
+            write_id = journal.end("refused" if isinstance(exc, Refused) else "failed",
+                                   reason=exc.code)
             return refusal(exc.code, exc.message, write_id)
         except _Ambiguous as exc:
             write_id = journal.end("unknown", reason="ambiguous_retry")
