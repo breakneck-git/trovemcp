@@ -79,7 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   20,000 pages, those between cannot be had until they are edited: the sweep is no
   failure and later edits are read from there on, but it is not a whole one either:
   `full_success_at` stays, `full_error` in `status` names the edit times between which
-  pages are not read, and its run in the journal is not `ok`. A page it did not reach is
+  pages are not read, and its run in the journal is not `ok`. Nor is one whole where the
+  page the first search ended at was edited or deleted before the second came to it:
+  `full_error` says that whether the two met is not known. A page it did not reach is
   marked gone only once Notion says so of its id.
 - A pass of those pages between sweeps that Notion cuts before it reached the last
   pass's edits, as after a long time down, goes on as a sweep, and the next one is due a

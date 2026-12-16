@@ -370,7 +370,10 @@ of the list is not read:
   sweep did not meet are asked about a day.
 
 `full_error` of `pages` in `status` says so and names the edit times between which
-pages are not read; the sweep's `full` row in `sync_runs` is not `ok`, and
+pages are not read. Where the page the first search ended at was edited or deleted before
+the second came to it, `full_error` says instead that whether the two met is not known:
+the list may have been read whole, and the next day's sweep looks again. Either way the
+sweep's `full` row in `sync_runs` is not `ok`, and
 `full_success_at` stays where it was. The heartbeat does not say `down` for it. The
 databases themselves are not affected: their rows are read by queries. To have the
 list whole, share less with the integration; `[sync] exclude` does not shorten it.

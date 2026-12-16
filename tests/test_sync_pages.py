@@ -473,9 +473,8 @@ def test_edits_past_the_limit_made_while_the_sync_was_down_are_read(
 
 @pytest.mark.parametrize(
     ("direction", "places"),
-    [("descending", (10, 140)), ("ascending", (5, 60)), ("ascending", (5, 200)),
-     ("ascending", (0, 251))],
-    ids=["first search", "second search", "past the end early", "past the end at once"],
+    [("descending", (10, 140)), ("ascending", (5, 60))],
+    ids=["first search", "second search"],
 )
 def test_a_sweep_whose_search_is_out_of_order_is_not_whole(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, direction: str, places: tuple[int, int]
@@ -491,6 +490,61 @@ def test_a_sweep_whose_search_is_out_of_order_is_not_whole(
     assert st["success_at"] == db.stamp(T0) and st["full_success_at"] is None
     assert "not in the order of last_edited_time" in st["full_error"]
     assert st["attempt_error"] is None and last_run(conn)["ok"] == 0
+
+
+NOT_MET = "whether the two met is not known"
+
+
+@pytest.mark.parametrize("places", [(5, 200), (0, 251)], ids=["early", "at once"])
+def test_a_second_search_past_the_end_of_the_first_with_no_page_of_it_is_not_whole(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, places: tuple[int, int]
+) -> None:
+    """A later page given too early ends it: pages before that one are not read, and
+    what it gave does not show why."""
+    made = put_pages(fake, 250)
+    fake.cut_search(150)
+    fake.muddle_search("ascending", *places)
+
+    sweep(conn, fake, path, T0)
+
+    st = state(conn)
+    assert st["success_at"] == db.stamp(T0) and st["full_success_at"] is None
+    assert NOT_MET in st["full_error"] and made[149]["last_edited_time"] in st["full_error"]
+    assert st["attempt_error"] is None and last_run(conn)["ok"] == 0
+
+
+@pytest.mark.parametrize("what", ["edited", "trashed"])
+def test_a_sweep_whose_first_search_ended_at_a_page_changed_since_says_so(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, what: str
+) -> None:
+    """The second search has no page of that time to give. All are read, but nothing
+    tells that from pages left out: the sweep is not whole, at no request more."""
+    made = put_pages(fake, 250)
+    fake.cut_search(150)
+
+    def change() -> None:
+        if directions(fake)[-1:] != ["ascending"]:
+            return
+        if what == "edited":
+            fake.put_loose_page(loose(149, T0 + timedelta(minutes=1)))
+        else:
+            fake.trash(made[149]["id"])
+
+    fake.slow("POST", change)
+
+    sweep(conn, fake, path, T0)
+
+    assert set(in_pages(conn)) == ids(made)
+    st = state(conn)
+    assert st["success_at"] == db.stamp(T0) and st["full_success_at"] is None
+    assert st["attempt_error"] is None
+    assert NOT_MET in st["full_error"] and made[149]["last_edited_time"] in st["full_error"]
+    assert "not in the order" not in st["full_error"]
+    run = last_run(conn)
+    assert (run["kind"], run["ok"], run["error"]) == ("full", 0, st["full_error"])
+    # Two pages of results from each end, and no page read by id.
+    assert directions(fake) == ["descending"] * 2 + ["ascending"] * 2
+    assert len(fake.requests) == 4
 
 
 def test_a_cut_sweep_of_partial_pages_is_not_whole(
