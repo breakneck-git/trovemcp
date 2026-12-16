@@ -1840,8 +1840,8 @@ class WriteService:
                         "of the delete")
                 left = body_write.as_they_stood(left, siblings)
                 return body_write.undelete(self._conn, self._client, journal, page_id, left,
-                                           version, progress.get("reads"), dry_run=dry_run,
-                                           arrived=arrived)
+                                           siblings, version, progress.get("reads"),
+                                           dry_run=dry_run, arrived=arrived)
             if reverse == "update_block":
                 # The block's markdown before, at the version the update left.
                 return body_write.update_block(

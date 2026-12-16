@@ -154,6 +154,52 @@ def test_an_edit_made_before_the_body_after_the_revert_of_a_delete_is_read(
     assert daemon.writes()[-1]["version_after"] == "unknown"
 
 
+def _moved(fake: FakeNotion, how: str, parent: dict | None) -> None:
+    """One of the two blocks back, the last children of `parent` (None: of the page),
+    moved: nothing else of the body changes."""
+    under = fake._children[P1 if parent is None else parent["id"]]
+    if how == "to the start":
+        under.insert(0, under.pop())
+    elif how == "past the other":
+        under[-1], under[-2] = under[-2], under[-1]
+    elif how == "into the other":
+        last = under.pop()
+        fake._children.setdefault(under[-1]["id"], []).append(last)
+        under[-1]["has_children"] = True
+    else:
+        assert how == "under another parent"
+        away = _top(fake, 0)
+        assert away is not parent
+        fake._children.setdefault(away["id"], []).append(under.pop())
+        away["has_children"] = True
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("how", ["to the start", "past the other", "into the other",
+                                 "under another parent"])
+def test_a_block_back_moved_before_the_body_after_is_read_is_in_no_version(
+    daemon: Daemon, fake: FakeNotion, how: str, nested: bool
+) -> None:
+    """A block brought back stands at the end of its parent: anywhere else, someone
+    moved it, and a replace_body at that version would undo the move unseen."""
+    kids = [block("paragraph", f"k{n}") for n in range(3)]
+    parent = block("bulleted_list_item", "parent", children=kids) if nested else None
+    _put(fake, P1, [block("bulleted_list_item", "first"), *([parent] if parent else kids)])
+    done = _delete(daemon, fake, *kids[1:])
+    assert done["ok"] is True and done["revertible"] is True, done
+
+    _before_the_read_after(fake, lambda: _moved(fake, how, parent))
+    answer = _revert(daemon, done["write_id"])
+
+    assert answer["ok"] is True and answer["body_version"] is None, answer
+    assert answer["warning"] == ITS_REVERTS
+    assert daemon.writes()[-1]["version_after"] == "unknown"
+    moved = _read(daemon)
+    refused = daemon.call(op="replace_body", page_id=P1, profile="editor", markdown="new",
+                          expected_body_version=answer["body_version"])
+    assert refused["ok"] is False and _read(daemon) == moved
+
+
 def test_the_revert_of_a_delete_whose_body_after_is_not_read_has_no_warning(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

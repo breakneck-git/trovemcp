@@ -42,7 +42,8 @@ done holds no `body_version` and a `warning`, and the revert is refused. The for
 Notion itself gives an address or a text are no edit (`body.alike`); nor is, then,
 such an edit by a person. So is the body after a `delete_blocks` that trashes the last
 children of a block, and after the revert of a `delete_blocks`. What the blocks that
-one brings back hold is not known: the rest of the body is compared with the body read
+one brings back hold is not known: they must stand at the end of their parents, where
+Notion brings them (`_at_the_end`), the rest of the body is compared with the body read
 before, and an edit in one of them is not seen.
 
 `append_body` keeps in `after_json` the ids of the blocks it made at the top
@@ -99,7 +100,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
@@ -353,14 +354,37 @@ def as_they_stood(block_ids: list[str], siblings: dict[str, list[str]]) -> list[
     return sorted(block_ids, key=lambda block_id: at.get(bare(block_id), 0))
 
 
+def _by_parent(back: list[str], siblings: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The blocks `back` out of the trash under the parent each stood in (`siblings`),
+    in their order; no parent with none."""
+    under = {parent_id: [block_id for block_id in back
+                         if bare(block_id) in set(map(bare, children))]
+             for parent_id, children in siblings.items()}
+    return {parent_id: ours for parent_id, ours in under.items() if ours}
+
+
+def _at_the_end(live: list[dict[str, Any]], page_id: str, back: dict[str, list[str]]) -> bool:
+    """Whether the blocks `back` (`_by_parent`) stand in the body `live` where Notion
+    brings a block out of the trash, in that order: the last of their parent. Anywhere
+    else someone moved them."""
+    for parent_id, ours in back.items():
+        held = _found(live, parent_id, None)
+        under = live if bare(parent_id) == bare(page_id) else (
+            held[0].get("children") or [] if held is not None else [])
+        if [bare(c["id"]) for c in under[-len(ours):]] != [bare(b) for b in ours]:
+            return False
+    return True
+
+
 def undelete(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    trashed: list[str], expected: str, reads: dict[str, int] | None, *, dry_run: bool,
-    arrived: float,
+    trashed: list[str], siblings: dict[str, list[str]], expected: str,
+    reads: dict[str, int] | None, *, dry_run: bool, arrived: float,
 ) -> dict:
     """The revert of a delete_blocks: the blocks of it still in the trash
-    (`trashed`) out of the trash (`PATCH /v1/blocks/{id} {"in_trash": false}`),
-    the body read first at `expected`, the version the last write to it left.
+    (`trashed`, `as_they_stood`) out of the trash (`PATCH /v1/blocks/{id}
+    {"in_trash": false}`), the body read first at `expected`, the version the last
+    write to it left. `siblings`: where the blocks stood, as the delete kept it.
     `reads`: the requests reading the children of each block takes, by id, as
     the delete kept them (None: it kept none)."""
     journal.open("pending")
@@ -368,14 +392,14 @@ def undelete(
     writer.mode = "restore"
     writer.until = arrived + write_access.CALL_SECONDS_MAX
     return _guarded(conn, journal, page_id, writer, partial(
-        _undelete_open, conn, client, journal, page_id, trashed, expected, reads or {},
-        writer, dry_run=dry_run, arrived=arrived))
+        _undelete_open, conn, client, journal, page_id, trashed, siblings, expected,
+        reads or {}, writer, dry_run=dry_run, arrived=arrived))
 
 
 def _undelete_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    trashed: list[str], expected: str, reads: dict[str, int], writer: _Writer, *,
-    dry_run: bool, arrived: float,
+    trashed: list[str], siblings: dict[str, list[str]], expected: str,
+    reads: dict[str, int], writer: _Writer, *, dry_run: bool, arrived: float,
 ) -> dict:
     waited = time.monotonic() - arrived
     live = read_before(conn, client, journal, page_id, expected)
@@ -401,7 +425,7 @@ def _undelete_open(
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=True)
     after = _finished(conn, client, journal, page_id, writer.progress(), left=live,
-                      back=writer.old[:writer.trashed])
+                      back=_by_parent(writer.old[:writer.trashed], siblings))
     return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
             "left": writer.old[writer.trashed:], **after}
 
@@ -878,7 +902,7 @@ def _closed(journal: Journal, *, reason: str, message: str, landed: bool, unknow
 def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
               progress: dict[str, Any], version: str | None = None, *,
               left: list[dict[str, Any]] | None = None,
-              back: list[str] | None = None) -> dict[str, Any]:
+              back: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """The row of a write done, with the version of the body after (read when
     `version` is None), and what its answer says of that body: `body_version`, None
     when not known. `left`: the body the write leaves, reckoned from the one read
@@ -886,11 +910,11 @@ def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, 
     (`body.alike`); else the edit someone made in Notion before that read is in it,
     and a write at its version would erase the edit: the version is `unknown`, and
     the answer says why (`warning`). `back`: the blocks the revert of a delete_blocks
-    took out of the trash, which `left` is without; it has no revert of its own to
-    warn of."""
+    took out of the trash, by parent (`_by_parent`), which `left` is without; it has no
+    revert of its own to warn of."""
     own = True
     if version is None:
-        version, own = _read_after(conn, client, page_id, left, back or [])
+        version, own = _read_after(conn, client, page_id, left, back or {})
     then_queued(conn, journal, page_id, partial(
         journal.end, "done", after_json=canonical_json(progress), version_after=version))
     return {"body_version": None if version == "unknown" else version,
@@ -1011,16 +1035,8 @@ def undeleted_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     back = [block_id for block_id in order if _found(live, block_id, None) is not None]
     if back != order[:len(back)]:
         return None
-    for parent_id, children in siblings.items():
-        mine = {bare(c) for c in children}
-        ours = [bare(block_id) for block_id in back if bare(block_id) in mine]
-        if not ours:
-            continue
-        held = _found(live, parent_id, None)
-        under = live if bare(parent_id) == bare(page_id) else (
-            held[0].get("children") or [] if held is not None else [])
-        if [bare(c["id"]) for c in under[len(under) - len(ours):]] != ours:
-            return None
+    if not _at_the_end(live, page_id, _by_parent(back, siblings)):
+        return None
     return order[len(back):], body.render(live).version
 
 
@@ -1046,18 +1062,19 @@ def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) 
 
 def _read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
                 left: list[dict[str, Any]] | None,
-                back: Sequence[str] = ()) -> tuple[str, bool]:
+                back: dict[str, list[str]] | None = None) -> tuple[str, bool]:
     """The version of the page's body read after a write, and whether that body is
-    the one the write `left` (True with none given), the blocks `back` besides, what
-    is in them not known: the version of another is
-    `unknown`. So is that of a body that cannot be read, of which nothing more is
+    the one the write `left` (True with none given), the blocks `back` besides, each at
+    the end of its parent (`_at_the_end`), what is in them not known: the version of
+    another is `unknown`. So is that of a body that cannot be read, of which nothing more is
     known. A bug of ours in the read is logged, not raised: the write already landed,
     and its answer is still the client's. A stop is raised."""
     try:
         now = body_read.tree(conn, client, page_id)
-        if left is not None and not (
-                all(_found(now, block_id, None) for block_id in back)
-                and body.alike(left, _pruned(now, set(map(bare, back))))):
+        back = back or {}
+        ours = {bare(block_id) for under in back.values() for block_id in under}
+        if left is not None and not (_at_the_end(now, page_id, back)
+                                     and body.alike(left, _pruned(now, ours))):
             return "unknown", False
         return body.render(now).version, True
     except (Failed, Refused):
