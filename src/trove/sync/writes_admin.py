@@ -464,7 +464,7 @@ class AdminWrites:
         journal.reverts = row["id"]
         return self._write_schema(
             journal, source, row["version_after"],
-            lambda live: _plan_back(after.get("changes") or [], before, live),
+            lambda live: _plan_back(after, before, live),
             dry_run=dry_run,
         )
 
@@ -588,8 +588,7 @@ class AdminWrites:
         """PATCH the database; with `expect` (a revert), only while it still holds
         what the write being reverted left."""
         def unchanged(database: dict) -> None:
-            _unchanged("database", expect, lambda key, value: (
-                _database_flat(key, database.get(key)) == _database_flat(key, value)))
+            _unchanged_flat("database", expect, database)
 
         db_id = look.first["id"]
         before = _Before(journal, look,
@@ -1161,12 +1160,14 @@ def _plan_page_level(plan: _Plan, op: str, change: dict, live: dict) -> None:
     plan.changes.append({"op": op})
 
 
-def _plan_back(changes: list[dict], before: dict, live: dict) -> _Plan:
+def _plan_back(after: dict, before: dict, live: dict) -> _Plan:
     """The PATCH that puts back what a schema change's row holds from before it:
-    each name, configuration, the title and the icon it changed."""
+    each name, configuration, the title and the icon it changed. The title and the
+    icon are in no hash: they are compared with what the change left (`after`)."""
+    _unchanged_flat("data source", {k: after[k] for k in ("title", "icon") if k in after}, live)
     plan = _Plan()
     held_before = before.get("properties") or {}
-    for change in changes:
+    for change in after.get("changes") or []:
         op = change["op"]
         if op in ("set_title", "set_icon"):
             key = "title" if op == "set_title" else "icon"
@@ -1298,6 +1299,14 @@ def _unchanged(what: str, expect: Mapping[str, Any] | None,
             "version_conflict",
             f"the {what} changed after the write: {', '.join(moved)}; undo by hand",
         )
+
+
+def _unchanged_flat(what: str, expect: Mapping[str, Any] | None,
+                    held: Mapping[str, Any]) -> None:
+    """`_unchanged` of a database or a data source read as `held`: its fields
+    compare as an answer shows them."""
+    _unchanged(what, expect, lambda key, value: (
+        _database_flat(key, held.get(key)) == _database_flat(key, value)))
 
 
 def _database_back(key: str, raw: Any) -> Any:

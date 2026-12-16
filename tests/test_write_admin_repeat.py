@@ -62,6 +62,11 @@ def _rename(d: Daemon, profile: str) -> dict:
                        profile=profile)
 
 
+def _dress(d: Daemon, profile: str) -> dict:
+    return schema_call(d, [{"op": "set_title", "title": "Ours"},
+                           {"op": "set_icon", "icon": "🌱"}], profile=profile)
+
+
 def _add_option(d: Daemon, profile: str) -> dict:
     return schema_call(d, [{"op": "add_options", "property": "Status",
                             "options": [{"name": "Asked"}]}], profile=profile)
@@ -117,10 +122,12 @@ class Write:
 
 NEW_DATABASE = {"create_database": Write(
     "POST", _plain(lambda d, profile: make(d, profile, parent=CHILD), CHILD), "root_admin")}
+DRESSED = "revert of a set_title and a set_icon"
 SCHEMAS = {
     "update_schema": Write("PATCH", _plain(_add_option, DS_MAIN)),
     "update_schema_destructive": Write("PATCH", _plain(_remove_option, DS_MAIN)),
     "revert of an update_schema": Write("PATCH", _revert_of(_rename, DS_MAIN)),
+    DRESSED: Write("PATCH", _revert_of(_dress, DS_MAIN)),
 }
 DATABASES = {
     "update_database": Write("PATCH", _plain(_retitle, DB_MAIN)),
@@ -234,6 +241,20 @@ def test_a_title_changed_meanwhile_is_the_one_a_revert_puts_back(
     assert first == second
     _done(daemon.call(op="revert", profile="owner", write_id=done["write_id"]))
     assert fake.source(DS_MAIN)["title"][0]["text"]["content"] == "Edited"
+
+
+@pytest.mark.parametrize(("key", "edited"), [
+    ("title", text("Edited")), ("icon", {"type": "emoji", "emoji": "🌵"})])
+def test_a_title_or_an_icon_changed_meanwhile_is_not_put_back_at_the_repeat(
+    daemon: Daemon, fake: FakeNotion, key: str, edited: object
+) -> None:
+    ready = _ready(daemon, fake, DRESSED)
+
+    said = _assert_not_sent_again(
+        daemon, fake, DRESSED, ready,
+        lambda: fake.source(DS_MAIN).update({key: edited}), "version_conflict")
+
+    assert key in said
 
 
 # -- the database ------------------------------------------------------------------

@@ -425,6 +425,33 @@ def test_revert_of_a_schema_changed_since_is_a_version_conflict(
     assert len(source_patches(fake)) == 1
 
 
+@pytest.mark.parametrize(("change", "key", "edited"), [
+    ({"op": "set_title", "title": "Ours"}, "title",
+     [{"type": "text", "text": {"content": "Edited"}, "plain_text": "Edited",
+       "annotations": {}, "href": None}]),
+    ({"op": "set_icon", "icon": "🌱"}, "icon", {"type": "emoji", "emoji": "🌵"}),
+    ({"op": "set_icon", "icon": "🌱"}, "icon", None),
+], ids=["title", "icon", "icon cleared"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_revert_of_a_schema_leaves_a_title_or_an_icon_edited_since(
+    daemon: Daemon, fake: FakeNotion, change: dict, key: str, edited: object, dry_run: bool
+) -> None:
+    """No hash of a schema shows them: they are compared with what the write left."""
+    first = schema_call(daemon, [change])
+    assert first["ok"] is True, first
+    fake.source(DS_MAIN)[key] = edited
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"],
+                         dry_run=dry_run)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert key in answer["error"]
+    assert len(source_patches(fake)) == 1
+    assert fake.source(DS_MAIN)[key] == edited
+    rows = daemon.writes()
+    assert rows[-1]["state"] == "refused" and rows[0]["reverted_by"] is None
+
+
 def test_revert_of_a_schema_change_needs_admin(daemon: Daemon, fake: FakeNotion) -> None:
     first = schema_call(daemon, [{"op": "rename_property", "property": "Notes",
                                   "name": "Remarks"}])
