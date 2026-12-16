@@ -40,7 +40,10 @@ or failed part way (`_ended`). An edit made in Notion before that
 read is in no version of ours: `version_after` is `unknown`, the answer of a write
 done holds no `body_version` and a `warning`, and the revert is refused. The forms
 Notion itself gives an address or a text are no edit (`body.alike`); nor is, then,
-such an edit by a person.
+such an edit by a person. So is the body after a `delete_blocks` that trashes the last
+children of a block, and after the revert of a `delete_blocks`. What the blocks that
+one brings back hold is not known: the rest of the body is compared with the body read
+before, and an edit in one of them is not seen.
 
 `append_body` keeps in `after_json` the ids of the blocks it made at the top
 level (`"made"`, in order). An answer to a put not at the end lists the blocks
@@ -96,7 +99,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
@@ -131,9 +134,9 @@ from trove.write_values import Refused
 _POSITIONS = ("start", "end")
 _NOT_AS_LEFT = (
     "the write landed, but the body read after it is not the one it left: someone edited it "
-    "meanwhile, or Notion keeps the text in another form; read_body before writing again. "
-    "revert does not undo this write."
+    "meanwhile, or Notion keeps the text in another form; read_body before writing again."
 )
+_NOT_UNDONE = " revert does not undo this write."
 
 log = logging.getLogger("trove.sync.write")
 
@@ -289,10 +292,12 @@ def _delete_open(
                       version=_reckoned(kept, writer, exc),
                       left=_without_trashed(live, writer))
     after = _finished(conn, client, journal, page_id, writer.progress(),
-                      _reckoned(kept, writer))
+                      _reckoned(kept, writer), left=_without_trashed(live, writer))
+    # A revert has nothing to find the body at where its version is not known.
     return {"ok": True, "write_id": journal.id, "trashed": writer.trashed,
             "left": writer.old[writer.trashed:], **after,
-            "revertible": revertible(writer.old[:writer.trashed], writer.siblings)}
+            "revertible": after["body_version"] is not None
+            and revertible(writer.old[:writer.trashed], writer.siblings)}
 
 
 # What a block that is a page or a database of its own is called, and the tool
@@ -395,7 +400,8 @@ def _undelete_open(
         # edit in it erases nothing: the revert again only takes blocks out of the trash.
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=True)
-    after = _finished(conn, client, journal, page_id, writer.progress())
+    after = _finished(conn, client, journal, page_id, writer.progress(), left=live,
+                      back=writer.old[:writer.trashed])
     return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
             "left": writer.old[writer.trashed:], **after}
 
@@ -871,21 +877,25 @@ def _closed(journal: Journal, *, reason: str, message: str, landed: bool, unknow
 
 def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
               progress: dict[str, Any], version: str | None = None, *,
-              left: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+              left: list[dict[str, Any]] | None = None,
+              back: list[str] | None = None) -> dict[str, Any]:
     """The row of a write done, with the version of the body after (read when
     `version` is None), and what its answer says of that body: `body_version`, None
     when not known. `left`: the body the write leaves, reckoned from the one read
     before. The body read after is the write's own only where it is that one
     (`body.alike`); else the edit someone made in Notion before that read is in it,
-    and a revert at its version would erase the edit: the version is `unknown`, and
-    the answer says why (`warning`)."""
+    and a write at its version would erase the edit: the version is `unknown`, and
+    the answer says why (`warning`). `back`: the blocks the revert of a delete_blocks
+    took out of the trash, which `left` is without; it has no revert of its own to
+    warn of."""
     own = True
     if version is None:
-        version, own = _read_after(conn, client, page_id, left)
+        version, own = _read_after(conn, client, page_id, left, back or [])
     then_queued(conn, journal, page_id, partial(
         journal.end, "done", after_json=canonical_json(progress), version_after=version))
     return {"body_version": None if version == "unknown" else version,
-            **({} if own else {"warning": _NOT_AS_LEFT})}
+            **({} if own else
+               {"warning": _NOT_AS_LEFT + (_NOT_UNDONE if back is None else "")})}
 
 
 def then_queued(conn: sqlite3.Connection, journal: Journal, page_id: str,
@@ -1035,15 +1045,19 @@ def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) 
 
 
 def _read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
-                left: list[dict[str, Any]] | None) -> tuple[str, bool]:
+                left: list[dict[str, Any]] | None,
+                back: Sequence[str] = ()) -> tuple[str, bool]:
     """The version of the page's body read after a write, and whether that body is
-    the one the write `left` (True with none given): the version of another is
+    the one the write `left` (True with none given), the blocks `back` besides, what
+    is in them not known: the version of another is
     `unknown`. So is that of a body that cannot be read, of which nothing more is
     known. A bug of ours in the read is logged, not raised: the write already landed,
     and its answer is still the client's. A stop is raised."""
     try:
         now = body_read.tree(conn, client, page_id)
-        if left is not None and not body.alike(left, now):
+        if left is not None and not (
+                all(_found(now, block_id, None) for block_id in back)
+                and body.alike(left, _pruned(now, set(map(bare, back))))):
             return "unknown", False
         return body.render(now).version, True
     except (Failed, Refused):

@@ -132,7 +132,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of an `append_body` whose outcome is not known: with an edit in the body read after it,
   its row has `version_after` `unknown` and the `revert` is refused, nothing sent; the
   refusal says to carry the edit over, or, of an `append_body`, which blocks to delete.
-  The descriptions of the three tools, and of `revert`, name `warning`. A row written before this version keeps the `version_after` it has.
+  So is a `delete_blocks` that took the last children of a block (`revertible` is then
+  `false`), and the `revert` of a `delete_blocks`: before, its answer gave the version of
+  a body with the edit in it and did not say so, and a `replace_body` at that version
+  took the edit away. An edit inside a block that `revert` brought back is not seen.
+  The descriptions of the four tools, and of `revert`, name `warning`. A row written before this version keeps the `version_after` it has.
 - An `update_block` whose answer was lost is `ok` where the block holds what was sent
   in such another form: before, a link to `https://example.com` was
   `outcome_unknown`, though it had landed.

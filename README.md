@@ -659,16 +659,17 @@ lost answer): blocks changed meanwhile are left as they are, and the write stops
 An edit made in Notion while the call runs with no such repeat, or after its last
 look, goes to the trash with the block, or is written over by `update_block`.
 
-After an `append_body`, a `replace_body` or an `update_block` the body is read once
-more. Where it is not the body the write left — someone edited it meanwhile, or
+After an `append_body`, a `replace_body`, an `update_block`, or a `delete_blocks` that
+took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or
 Notion keeps the text in another form — the write has landed, but its answer has
 `body_version` null and a `warning` (null and no `warning` where that body could
 not be read), and its `revert` is refused
 `version_conflict`, so that it does not erase the edit: read the body before
 writing again. A write of a body that stopped part-way is looked at so too: where the
 body is not the one the part that landed left, its `revert` is refused, and says what
-to do by hand. The `revert` of a `replace_body` or an `update_block` is such a write
-itself. An edit that only rewrites a web address in another form of the
+to do by hand. The `revert` of a `replace_body`, an `update_block` or a
+`delete_blocks` is such a write itself; an edit made inside a block that the last
+one brought back is not seen. An edit that only rewrites a web address in another form of the
 same address (`https://example.com` and `https://example.com/`), or adds or removes
 a zero-width space (U+200B), is not seen as an edit: `revert` takes it away with
 the write. Nor is the same text cut into other pieces, nor an edit of what
