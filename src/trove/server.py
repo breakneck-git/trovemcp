@@ -79,14 +79,19 @@ from trove.write_values import Refused, only
 
 log = logging.getLogger("trove.server")
 
-READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
+# Each of the three sets all four hints: one left out is for the client to guess.
+READ_ONLY = ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
 # A write changes what is there in Notion; the journal can take it back.
 WRITES = ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True
 )
 
 # A read of Notion itself, through the daemon: list_views, read_body, list_templates.
-LIVE_READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
+LIVE_READ = ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True
+)
 # A change that loses data asks a person each time (delete_view too): the mark is
 # on the tool.
 CONFIRM = {"anthropic/requiresUserInteraction": True}

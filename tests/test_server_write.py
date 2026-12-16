@@ -1302,6 +1302,36 @@ def test_admin_is_offered_its_tools_and_those_of_write_and_delete(daemon: Daemon
     assert "clear" in tools["update_view"].input_schema["properties"]
 
 
+@pytest.mark.parametrize(("write", "bodies", "env"), [
+    (True, False, {"TROVE_PROFILE": "owner"}),  # every tool there is, read_body live
+    (True, False, {}),  # the reads alone, those through the daemon among them
+    (False, True, {}),  # read_body from the database, no daemon
+], ids=["admin", "no-profile", "bodies-kept"])
+def test_every_tool_listed_carries_all_four_hints(
+    daemon: Daemon, write: bool, bodies: bool, env: dict[str, Any]
+) -> None:
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+    config = _config(daemon, write=write)
+    if bodies:
+        config.write_text(config.read_text() + "\n[bodies]\nenabled = true\n")
+
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tools = _session(config, body, **env)
+
+    assert "read_body" in tools
+    hints = {name: t.annotations.model_dump(exclude={"title"}) if t.annotations else {}
+             for name, t in tools.items()}
+    four = {"read_only_hint", "destructive_hint", "idempotent_hint", "open_world_hint"}
+    unsaid = {name: missing for name, said in hints.items()
+              if (missing := sorted(h for h in four if not isinstance(said.get(h), bool)))}
+    assert unsaid == {}, json.dumps(unsaid)
+    # A read asked again changes nothing more.
+    assert [name for name, said in hints.items()
+            if said["read_only_hint"] and not said["idempotent_hint"]] == []
+
+
 def test_move_page_and_its_revert_go_through_the_daemon(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

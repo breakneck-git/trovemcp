@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Every tool in `tools/list` now sets all four hints, `readOnlyHint`,
+  `destructiveHint`, `idempotentHint` and `openWorldHint`. Before, the tools that
+  only read left `idempotentHint` out; it is now `true` on them.
 - `replace_body` and `apply_template_destructive` no longer erase a body edited in
   Notion while the write waited out a 429: before it is sent again, the body is
   read anew, and one no longer at `expected_body_version` ends the write `failed`
