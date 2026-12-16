@@ -1594,7 +1594,8 @@ def build_server(tools: Tools) -> MCPServer:
     # What a trash of blocks needs beside write, by the table the daemon decides by.
     _trash_levels = ", and ".join(
         f"{level} where a block is or holds a {kind.removeprefix('child_')}"
-        for kind, level in TRASH_LEVEL.items())
+        for kind, level in TRASH_LEVEL.items()) \
+        + "; what is inside such a page or database goes with it and adds no level"
 
     @tool(
         name="delete_blocks",

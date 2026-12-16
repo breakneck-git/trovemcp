@@ -489,13 +489,6 @@ comments too; `delete` moves pages to the trash and back and nothing else;
 `admin` holds them all, and the schema, the database, the views and moves
 of pages besides.
 
-A block sent to the trash takes the pages and databases in it along, at any
-depth, so `delete_blocks` needs more than `write` there: `delete` too
-where a block is or holds a page, `admin` where a block is or holds a database.
-Its `revert`, which brings them back, needs the same; so does the `revert` of an
-`append_body` whose blocks hold one by then. A `delete_blocks` journaled by a
-version that did not keep what it took is reverted at `admin` alone.
-
 and the profile a session writes by, in one of two ways:
 
 - `TROVE_PROFILE=example-editor` in the `env` of the `trove` server: every
@@ -566,6 +559,15 @@ before calling again, as a retry without `idempotency_key` may do it twice.
 go one at a time and reads beside them: a write kept waiting a minute for the
 one under way is refused `busy`, with nothing written. A read whose answer is
 lost is `sync_down` too: nothing was read.
+
+A block sent to the trash takes the pages and databases in it along, so
+`delete_blocks` needs more than `write` there: `delete` too where a block is
+or holds a page, `admin` where a block is or holds a database, under however
+many blocks it lies. What is inside such a page goes with the page and is not
+looked at: a database in it takes no `admin`. The `revert` of a `delete_blocks`,
+which brings them back, needs the same; so does the `revert` of an
+`append_body` whose blocks hold one by then. A `delete_blocks` journaled by a
+version that did not keep what its blocks held is reverted at `admin` alone.
 
 `create_page` (with a collection parent) and `add_comment` take an
 `idempotency_key`: a repeat of the same request with it returns what the first

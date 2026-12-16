@@ -2563,9 +2563,10 @@ def _with_made(
 def _admit_restore(write_id: int, own: list[str] | None,
                    admit: Callable[[str], None]) -> None:
     """The level the revert of delete_blocks `write_id` needs, whether it starts or
-    goes on, asked of `admit`: that which trashes what its blocks took to the trash,
-    the types its row keeps (`own`). A row journaled before they were kept (None) may
-    have taken any of them."""
+    goes on, asked of `admit`: that which trashes the pages and databases in the
+    blocks it named, the types its row keeps (`own`), whether or not it got to them
+    before it stopped. A row journaled before they were kept (None) may have named
+    any."""
     level = trash_level(TRASH_LEVEL if own is None else own)
     try:
         admit(level)
@@ -2573,14 +2574,14 @@ def _admit_restore(write_id: int, own: list[str] | None,
         what, trash = next(body_write.TRASHED_AS[k] for k, v in TRASH_LEVEL.items() if v == level)
         restore = REVERSE[trash]
         if own is None:
-            why = (f"write {write_id} was journaled before what it took to the trash was kept: "
-                   f"it may have been {what}")
+            why = (f"write {write_id} was journaled before what its blocks held was kept: "
+                   f"they may be or hold {what}")
             out = (f"call by a profile that holds {level}, or bring the blocks back from the "
                    "page history in Notion")
         else:
-            why = f"write {write_id} took {what} to the trash"
+            why = f"write {write_id} was asked to trash blocks that are or hold {what}"
             out = "call by a profile that holds the level"
-        raise Refused(exc.code, f"{why}, and to bring it back takes level {level}, as {restore} "
+        raise Refused(exc.code, f"{why}, and its revert takes level {level}, as {restore} "
                       f"does; {exc.message}; nothing was written: {out}") from None
 
 

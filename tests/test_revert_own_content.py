@@ -106,6 +106,25 @@ def test_a_profile_with_write_alone_brings_back_blocks_of_the_body(
     assert _sent(daemon) == _restored(gone)
 
 
+def test_the_refusal_is_true_of_a_delete_that_stopped_before_the_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The sub-page never went to the trash: the refusal says what the delete
+    named, not what it took."""
+    plain, own = block("paragraph", "p1"), _own("child_page")
+    _put(fake, P1, [plain, own])
+    fake.fail(rf"^/v1/blocks/{own['id']}$", 400, 1, method="DELETE", code="validation_error")
+    stopped = _delete(daemon, [plain["id"], own["id"]], "full")
+    assert stopped["code"] == "partial_write", stopped
+    daemon.mark = len(fake.requests)
+
+    answer = _revert(daemon, stopped["write_id"], "editor")
+
+    _assert_refused(daemon, answer, f"write {stopped['write_id']} was asked to trash blocks "
+                    "that are or hold a page", "level delete")
+    assert " took " not in answer["error"], answer
+
+
 # -- a row journaled before `own` was kept ------------------------------------------
 
 

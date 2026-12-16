@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `delete_blocks`: a block holding a page or a database of its own needs the level
   that trashes it: `delete` for a page, as `trash_page`, `admin` for a database, as
-  `trash_database`, whether the block is one or holds it at any depth. Any other
-  block takes `write`, as before. A profile without the level is `forbidden`,
+  `trash_database`, whether the block is one or holds it, under however many
+  blocks. What is inside such a page goes with the page: a database in it takes no
+  `admin`. Any other block takes `write`, as before. A profile without the level is `forbidden`,
   with `dry_run` too, and nothing is sent. What a block holds is read once, before
   the first request: a page or database put in it while the call runs goes with it
   at the level already held. The row of a `delete_blocks` keeps the

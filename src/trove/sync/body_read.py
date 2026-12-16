@@ -47,7 +47,8 @@ def holds_body(block: dict) -> bool:
 
 def own_content(blocks: list[dict]) -> frozenset[str]:
     """The types of `OWN_CONTENT` among `blocks` and the blocks in them, at any
-    depth: the pages and databases that go where the blocks go."""
+    depth: the pages and databases that go where the blocks go. What is inside
+    one of those is not this body, and not looked at."""
     found: set[str] = set()
     for block in blocks:
         if block.get("type") in OWN_CONTENT:
