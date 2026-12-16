@@ -45,6 +45,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
+from urllib.parse import quote
 
 from trove.flatten import file_url, hosted, strip_file
 from trove.version import canonical_json
@@ -472,6 +473,66 @@ def content(block: Mapping[str, Any]) -> Any:
 
 def _alone(block: Mapping[str, Any]) -> dict[str, Any]:
     return {**block, "children": [], "has_children": False}
+
+
+def alike(sent: Sequence[Mapping[str, Any]], read: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the blocks `read` from Notion are those `sent` to it: each with the
+    same content (`content`) and the same children, in order, whichever of its forms
+    Notion keeps an address or a text in (`_as_kept`). For this comparison alone: the
+    version of a body holds it as read."""
+    return len(sent) == len(read) and all(
+        content(_as_kept(s)) == content(_as_kept(r))
+        and alike(s.get("children") or [], r.get("children") or [])
+        for s, r in zip(sent, read, strict=True))
+
+
+def _as_kept(block: Mapping[str, Any]) -> dict[str, Any]:
+    """The block with its text in one form for those Notion makes one of. Done before
+    `_normal`: a space beside a zero-width one is at the edge of its line only once
+    that is dropped."""
+    kind = block.get("type", "")
+    payload = dict(block.get(kind) or {})
+    if "rich_text" in payload:
+        payload["rich_text"] = [_kept_item(item) for item in payload["rich_text"]]
+    if kind == "table_row":
+        payload["cells"] = [[_kept_item(item) for item in cell]
+                            for cell in payload.get("cells") or []]
+    return {**block, kind: payload}
+
+
+def _kept_item(item: Mapping[str, Any]) -> Mapping[str, Any]:
+    (run,) = _runs([item])
+    if run.kind != "text":
+        return item
+    url = run.href and _address(run.href)
+    return {**item, "href": url, "text": {"content": run.text.replace("\u200b", ""),
+                                          "link": {"url": url} if url else None}}
+
+
+_WEB = re.compile(r"(https?)://([^/?#]+)(/[^?#]*)?(\?[^#]*)?(#.*)?", re.IGNORECASE | re.DOTALL)
+# Letters the codec's rule of names (IDNA 2003) folds into others or drops, and the
+# one browsers go by keeps: with one of them a name may be another domain's.
+_OWN_LETTERS = re.compile("[\u00df\u1e9e\u03c2\u200c\u200d]")
+
+
+def _address(url: str) -> str:
+    """One form for the addresses Notion keeps as one, of the web only: the scheme
+    and the host in small letters, the host in punycode, `/` for no path, a space of
+    the path as %20, a space and any sign out of ASCII of the query as %XX."""
+    found = _WEB.fullmatch(url)
+    if found is None:
+        return url
+    scheme, place, path, query, anchor = found.groups()
+    user, at, host = place.rpartition("@")
+    name, colon, port = host.partition(":")
+    if not _OWN_LETTERS.search(name):
+        try:
+            name = name.encode("idna").decode()
+        except UnicodeError:
+            pass  # no name of a domain: kept as it is
+    query = re.sub(r"[ \u0080-\U0010ffff]+", lambda m: quote(m[0]), query or "")
+    return (f"{scheme.lower()}://{user}{at}{name.lower()}{colon}{port}"
+            f"{(path or '/').replace(' ', '%20')}{query}{anchor or ''}")
 
 
 def _then(head: list[str], children: list[str]) -> list[str]:

@@ -116,6 +116,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `version_conflict`. Nothing more is sent. Before, the call answered `ok`, the edit
   in the trash with the block. The `revert` of an `append_body` looks at the blocks
   it trashes in the same way; `left` in its row names those not trashed.
+- The `revert` of an `append_body`, a `replace_body` or an `update_block` no longer
+  erases an edit made in Notion right after the write, before the body after it was
+  read. The version of that body is taken for the write's own only where the body is
+  the one the write left; else the write answers `ok` with `body_version` null and a
+  new field `warning`, its row has `version_after` `unknown`, and its `revert` is
+  `version_conflict`, nothing sent. Before, the version held the edit: the `revert`
+  answered `ok`, and the edit was in the trash or written over. An address Notion
+  gives back in another form (`https://example.com/` for `https://example.com`, a host
+  in small letters or in punycode, a space as `%20`) and a zero-width space it drops
+  are no edit. The descriptions of the three tools say so. A row written before this
+  version keeps the `version_after` it has.
+- An `update_block` whose answer was lost is `ok` where the block holds what was sent
+  in such another form: before, a link to `https://example.com` was
+  `outcome_unknown`, though it had landed.
 - A request to trash a block, or to take one out of the trash, whose answer was lost
   and which landed during the look before it is sent again is counted as landed:
   before, a look that stopped the repeat ended the call as if it had not.

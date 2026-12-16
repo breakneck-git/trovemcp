@@ -32,6 +32,12 @@ must be in it as they were read, by their ids, once part of the write landed too
 The row of a replace stopped so has `version_after` `unknown`: its revert would
 write over the change.
 
+The body after an append, a replace or an update is read, and its version is the
+write's own only where that body is the one the write left, reckoned from the body
+read before and the blocks sent (`_finished`). An edit made in Notion before that
+read is in no version of ours: `version_after` is `unknown`, the answer holds no
+`body_version` and a `warning`, and the revert is a version conflict.
+
 `append_body` keeps in `after_json` the ids of the blocks it made at the top
 level (`"made"`, in order). An answer to a put not at the end lists the blocks
 that follow the new ones too: the new ones are those the body did not hold
@@ -119,6 +125,11 @@ from trove.version import canonical_json
 from trove.write_values import Refused
 
 _POSITIONS = ("start", "end")
+_NOT_AS_LEFT = (
+    "the write landed, but the body read after it is not the one it left: someone edited it "
+    "meanwhile, or Notion keeps the text in another form; read_body before writing again. "
+    "revert does not undo this write."
+)
 
 log = logging.getLogger("trove.sync.write")
 
@@ -193,9 +204,9 @@ def _update_open(
         # One request: a failure of it left nothing written.
         return _ended(conn, client, journal, page_id, exc, writer, {"block_id": target["id"]},
                       told=isinstance(exc, Unknown))
-    version = _finished(conn, client, journal, page_id, {"block_id": target["id"]})
-    return {"ok": True, "write_id": journal.id,
-            "body_version": None if version == "unknown" else version}
+    after = _finished(conn, client, journal, page_id, {"block_id": target["id"]},
+                      left=_updated(live, target["id"], sent))
+    return {"ok": True, "write_id": journal.id, **after}
 
 
 def delete_blocks(
@@ -272,11 +283,10 @@ def _delete_open(
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
                       version=_reckoned(kept, writer, exc))
-    version = _finished(conn, client, journal, page_id, writer.progress(),
-                        _reckoned(kept, writer))
+    after = _finished(conn, client, journal, page_id, writer.progress(),
+                      _reckoned(kept, writer))
     return {"ok": True, "write_id": journal.id, "trashed": writer.trashed,
-            "left": writer.old[writer.trashed:],
-            "body_version": None if version == "unknown" else version,
+            "left": writer.old[writer.trashed:], **after,
             "revertible": revertible(writer.old[:writer.trashed], writer.siblings)}
 
 
@@ -378,10 +388,33 @@ def _undelete_open(
     except (Failed, Unknown) as exc:
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=True)
-    version = _finished(conn, client, journal, page_id, writer.progress())
+    after = _finished(conn, client, journal, page_id, writer.progress())
     return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
-            "left": writer.old[writer.trashed:],
-            "body_version": None if version == "unknown" else version}
+            "left": writer.old[writer.trashed:], **after}
+
+
+def _updated(live: list[dict[str, Any]], block_id: str,
+             sent: dict[str, Any]) -> list[dict[str, Any]]:
+    """The body `live` as an update of one block of it with `sent` leaves it."""
+    return [_with(b, sent) if b["id"] == block_id else
+            {**b, "children": _updated(b.get("children") or [], block_id, sent)} for b in live]
+
+
+def _with(target: dict[str, Any], sent: dict[str, Any]) -> dict[str, Any]:
+    """The block once updated with `sent`: the fields sent are new, the rest, its
+    children too, as they were."""
+    (kind, fields), = sent.items()
+    return {**target, kind: {**(target.get(kind) or {}), **fields}}
+
+
+def _placed(live: list[dict[str, Any]], blocks: list[dict[str, Any]],
+            anchor: dict) -> list[dict[str, Any]]:
+    """The body `live` as an append of `blocks` at `anchor` (`_anchor`) leaves it."""
+    if anchor["type"] == "after_block":
+        at = [b["id"] for b in live].index(anchor["after_block"]["id"]) + 1
+    else:
+        at = 0 if anchor["type"] == "start" else len(live)
+    return [*live[:at], *blocks, *live[at:]]
 
 
 def _pruned(blocks: list[dict[str, Any]], gone: set[str]) -> list[dict[str, Any]]:
@@ -593,9 +626,10 @@ def _after_open(
                 "notion_request": {"method": "PATCH", "path": f"/v1/blocks/{page_id}/children",
                                    "body": _body(first.children, anchor)}}
     if not replace:
-        return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
+        return _carried_out(conn, client, journal, page_id, blocks, anchor, writer,
+                            left=_placed(live, blocks, anchor))
     with body_kept(conn, client, page_id, expected, writer, live):
-        return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
+        return _carried_out(conn, client, journal, page_id, blocks, anchor, writer, left=blocks)
 
 
 def _within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
@@ -736,9 +770,10 @@ def _version_of(blocks: list[dict[str, Any]], block_id: str) -> str | None:
 def _carried_out(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     blocks: list[dict[str, Any]], anchor: dict | None, writer: _Writer, *,
-    kept: list[dict[str, Any]] | None = None,
+    kept: list[dict[str, Any]] | None = None, left: list[dict[str, Any]] | None = None,
 ) -> dict:
-    """`kept`: the body read before, of a write that only trashes."""
+    """`kept`: the body read before, of a write that only trashes. `left`: the body
+    any other leaves (`_finished`)."""
     try:
         writer.append(page_id, blocks, anchor)
         writer.trash_old()
@@ -747,12 +782,11 @@ def _carried_out(
                       told=writer.sent or isinstance(exc, Unknown),
                       version=_reckoned(kept, writer, exc),
                       versions=_either(kept, writer) if isinstance(exc, Unknown) else None)
-    version = _finished(conn, client, journal, page_id, writer.progress(),
-                        _reckoned(kept, writer))
+    after = _finished(conn, client, journal, page_id, writer.progress(),
+                      _reckoned(kept, writer), left=left)
     return {"ok": True, "write_id": journal.id, "written": writer.written,
             **({"trashed": writer.trashed} if writer.old else {}),
-            **({"left": writer.left()} if writer.rest is not None else {}),
-            "body_version": None if version == "unknown" else version}
+            **({"left": writer.left()} if writer.rest is not None else {}), **after}
 
 
 def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
@@ -797,13 +831,22 @@ def _closed(journal: Journal, *, reason: str, message: str, landed: bool, unknow
 
 
 def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-              progress: dict[str, Any], version: str | None = None) -> str:
+              progress: dict[str, Any], version: str | None = None, *,
+              left: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The row of a write done, with the version of the body after (read when
-    `version` is None); that version."""
-    version = version or version_after(conn, client, page_id)
+    `version` is None), and what its answer says of that body: `body_version`, None
+    when not known. `left`: the body the write leaves, reckoned from the one read
+    before. The body read after is the write's own only where it is that one
+    (`body.alike`); else the edit someone made in Notion before that read is in it,
+    and a revert at its version would erase the edit: the version is `unknown`, and
+    the answer says why (`warning`)."""
+    own = True
+    if version is None:
+        version, own = _read_after(conn, client, page_id, left)
     then_queued(conn, journal, page_id, partial(
         journal.end, "done", after_json=canonical_json(progress), version_after=version))
-    return version
+    return {"body_version": None if version == "unknown" else version,
+            **({} if own else {"warning": _NOT_AS_LEFT})}
 
 
 def then_queued(conn: sqlite3.Connection, journal: Journal, page_id: str,
@@ -949,17 +992,29 @@ def unmoved(conn: sqlite3.Connection, client: NotionClient, page_id: str, blocks
 
 def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> str:
     """The version of the page's body read after a write, for its row; `unknown`
-    when it cannot be read. A bug of ours in the read is logged, not raised: the
-    write already landed, and its answer is still the client's. A stop is raised."""
+    when it cannot be read (`_read_after`)."""
+    return _read_after(conn, client, page_id, None)[0]
+
+
+def _read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+                left: list[dict[str, Any]] | None) -> tuple[str, bool]:
+    """The version of the page's body read after a write, and whether that body is
+    the one the write `left` (True with none given): the version of another is
+    `unknown`. So is that of a body that cannot be read, of which nothing more is
+    known. A bug of ours in the read is logged, not raised: the write already landed,
+    and its answer is still the client's. A stop is raised."""
     try:
-        return body.render(body_read.tree(conn, client, page_id)).version
+        now = body_read.tree(conn, client, page_id)
+        if left is not None and not body.alike(left, now):
+            return "unknown", False
+        return body.render(now).version, True
     except (Failed, Refused):
-        return "unknown"
+        return "unknown", True
     except Stopped:
         raise
     except Exception:
         log.exception("the body of %s could not be read after the write", page_id)
-        return "unknown"
+        return "unknown", True
 
 
 class _Writer:
@@ -1164,9 +1219,8 @@ class _Writer:
         except Failed as exc:
             raise Unknown(f"the answer to the update of block {block_id} was lost ({lost}) "
                           f"and the block could not be read ({exc.message})") from None
-        kind = target.get("type", "")
-        asked = {**target, kind: {**(target.get(kind) or {}), **sent[kind]}}
-        if body.content(now) != body.content(asked):
+        # The block alone: one read by its id comes without its children.
+        if not body.alike([{**_with(target, sent), "children": []}], [now]):
             raise Unknown(f"the answer to the update of block {block_id} was lost ({lost}) "
                           "and the block does not hold what was sent, yet")
 

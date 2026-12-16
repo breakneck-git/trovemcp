@@ -1479,6 +1479,15 @@ def build_server(tools: Tools) -> MCPServer:
             template=template, idempotency_key=idempotency_key, dry_run=dry_run,
         ))
 
+    # What the answer of a write of a body says when the body read after it is not
+    # the one it left (`sync/body_write.py`, `_finished`).
+    _not_as_left = (
+        "'body_version' is null where the body could not be read after the write, or is "
+        "not the one the write left: someone edited it meanwhile, or Notion keeps the text "
+        "in another form, and a 'warning' says so. The write landed, but revert does not "
+        "undo it: read_body before writing again."
+    )
+
     @tool(
         name="append_body",
         description=(
@@ -1503,6 +1512,7 @@ def build_server(tools: Tools) -> MCPServer:
             "the same expected_body_version is a version_conflict — read the body "
             "first. 'dry_run' checks everything and returns the first request it "
             "would send. The answer carries 'written' and the new 'body_version'. "
+            f"{_not_as_left} "
             "revert puts back the body as it was before, if it has not changed "
             "since. A refusal starts with its code."
         ),
@@ -1543,7 +1553,9 @@ def build_server(tools: Tools) -> MCPServer:
             "in the middle, the refusal (partial_write once something landed) "
             "and the journal say how many new blocks "
             "were written and how many old ones trashed. 'dry_run' checks "
-            "everything and returns the first request it would send. revert "
+            "everything and returns the first request it would send. The answer "
+            "carries 'written', 'trashed' and the new 'body_version'. "
+            f"{_not_as_left} revert "
             "writes back the body before, if it has not changed since; the blocks "
             "then are new ones. A refusal starts with its code."
         ),
@@ -1576,7 +1588,7 @@ def build_server(tools: Tools) -> MCPServer:
             "take away. 'expected_body_version' is the body_version read_body gave: "
             "a body changed since is not written (version_conflict); the answer "
             "carries the new 'body_version', to write the next block without "
-            "reading again. 'dry_run' checks everything and returns the request it "
+            f"reading again. {_not_as_left} 'dry_run' checks everything and returns the request it "
             "would send. revert puts the block's markdown before back, if the body "
             "has not changed since. A refusal starts with its code."
         ),
