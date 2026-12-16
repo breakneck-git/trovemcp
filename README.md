@@ -38,6 +38,7 @@ That is the demo below, asked in its own words.
 
 ## Requirements
 
+- Linux or macOS
 - Python 3.11 or newer
 - [uv](https://docs.astral.sh/uv/)
 - for your own data: a Notion workspace where you may add an integration

@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   some collection has a window; nothing is written. A page in the window that the sync
   has not read yet, and one that could not be read to tell, stay `unknown_collection`,
   with a message that says so.
+- The package names the systems it runs on, Linux and macOS, not "OS Independent".
 
 ### Fixed
 
