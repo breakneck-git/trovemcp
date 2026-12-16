@@ -24,11 +24,12 @@ go with it, and it can be restored. A body the markdown does not carry
 all of is refused: `before_json`, the markdown before, is what a revert writes
 back. After a lost answer to a trash the block is read: in the trash, done;
 not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
-Before its first append is sent again after a 429 the body is read anew
-(`body_kept`), as `apply_template_destructive`'s before its PATCH: one changed
-meanwhile is `version_conflict`, not erased. So is it before a DELETE of
-`delete_blocks` is sent again, after a lost answer too; once a block of the
-call is in the trash, the blocks still to trash are held to what was read.
+Before a request of it is sent again, after a 429 or a lost answer, the body is
+read anew (`body_kept`), as `delete_blocks`'s before a DELETE and
+`apply_template_destructive`'s before its PATCH: one changed meanwhile is
+`version_conflict`, not erased. Once part of the write landed, the blocks still to
+trash are held to what was read, and the row of a replace stopped so has
+`version_after` `unknown`: its revert would write over the change.
 
 `append_body` keeps in `after_json` the ids of the blocks it made at the top
 level (`"made"`, in order). An answer to a put not at the end lists the blocks
@@ -590,7 +591,7 @@ def _after_open(
                                    "body": _body(first.children, anchor)}}
     if not replace:
         return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
-    with body_kept(conn, client, page_id, expected, writer):
+    with body_kept(conn, client, page_id, expected, writer, live):
         return _carried_out(conn, client, journal, page_id, blocks, anchor, writer)
 
 
@@ -701,17 +702,22 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
     has, each block `writer` still has to trash must be in the body as it was in
     `live`, the body read before: its own content and all in it, at any depth. A
     block no longer there may be on another page now, one the profile does not
-    hold. With no `live`, the body is not read once part of the write landed."""
+    hold, or in the trash by the very request whose answer was lost. A write of
+    one request needs neither `writer` nor `live`."""
     def look() -> None:
         if writer is None or not writer.landed:
             _at_version(body.render(body_read.tree(conn, client, page_id)), expected,
                         told=writer is not None)
-        elif live is not None:
-            now = body_read.tree(conn, client, page_id)
-            for block_id in writer.old[writer.trashed:]:
-                if _version_of(now, block_id) != _version_of(live, block_id):
-                    raise BodyChanged(f"block {block_id} has changed since the body was "
-                                      "read, and is not sent to the trash")
+            return
+        now = body_read.tree(conn, client, page_id)
+        for block_id in writer.old[writer.trashed:]:
+            found = _version_of(now, block_id)
+            if found is None:
+                raise BodyChanged(f"block {block_id} is no longer in the body, where it was "
+                                  "read; nothing more is sent")
+            if found != _version_of(live or [], block_id):
+                raise BodyChanged(f"block {block_id} has changed since the body was read, "
+                                  "and is not sent to the trash")
 
     with before_repeat(client, look, also=True):
         yield

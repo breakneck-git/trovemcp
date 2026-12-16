@@ -1666,10 +1666,13 @@ class WriteService:
                 f"it left {', '.join(progress.get('left') or [])}",
             )
         if partly and row["version_after"] in (None, "unknown"):
+            changed = row["reason"] == "version_conflict"
             raise Refused(
                 "invalid_value",
-                f"write {write_id} is partly written: read_body, then replace_body with "
-                "this row's before_json",
+                f"write {write_id} is partly written"
+                + (", stopped by a change made in Notion meanwhile" if changed else "")
+                + ": read_body, then replace_body with this row's before_json"
+                + (", any edit of the body carried over into it" if changed else ""),
             )
         # A body partly written, with the body it left known, is reverted as a
         # done row is: the version check keeps it safe.

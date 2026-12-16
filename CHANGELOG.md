@@ -65,9 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Notion while the write waited out a 429: before it is sent again, the body is
   read anew, and one no longer at `expected_body_version` ends the write `failed`
   with `version_conflict`, nothing sent again. Before, the write was sent again
-  and answered `ok`, the edit lost. Once part of a `replace_body` has landed the
-  body is no longer read before a repeat; an edit made in Notion after that
-  point is still erased.
+  and answered `ok`, the edit lost. Once part of a `replace_body` has landed, the
+  old blocks still to trash are looked at so too, after a lost answer as well: one
+  that is not as it was read ends the write `partial_write`, the row's reason
+  `version_conflict` and its `version_after` `unknown`, so that its `revert`
+  does not write over the edit: it is refused, and says to carry the edit over.
 - `delete_blocks` no longer sends to the trash a block edited in Notion while the
   call waited to send a request again (after a 429, or a lost answer), nor one a page
   or a database was put in, nor one moved to another page: before that the body is
