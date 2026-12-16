@@ -64,7 +64,8 @@ class Failed(Exception):
 
 class Unknown(Exception):
     """The call ends as `unknown`: the answer to the write was lost and the read
-    that would tell whether it landed failed."""
+    that would tell whether it landed failed, or found neither what was there before
+    nor what was sent."""
 
 
 class Ambiguous(Exception):

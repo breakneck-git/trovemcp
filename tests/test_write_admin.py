@@ -1222,3 +1222,97 @@ def test_a_revert_names_a_property_whose_name_is_null_by_its_key(
 
     assert answer["ok"] is True, answer
     assert list(answer["diff"]) == ["Total"]
+
+
+# -- an answer lost, and an edit made before the read that looks for the write --
+
+
+def view_renamed(d: Daemon, **request: object) -> dict:
+    (view,) = views_of(d.fake)
+    return d.call(op="update_view", profile="owner", view_id=view["id"], **request)
+
+
+def database_call(d: Daemon, **request: object) -> dict:
+    return d.call(op="update_database", profile="owner", collection="example_db", **request)
+
+
+SOURCE, DATABASE, VIEW = r"/data_sources/[^/]+$", r"/databases/[^/]+$", r"/views/[^/]+$"
+EDITED: dict[str, tuple[str, Callable[[Daemon], dict], Callable[[FakeNotion], object]]] = {
+    "the title of a collection": (
+        SOURCE, lambda d: schema_call(d, [{"op": "set_title", "title": "Ours"}]),
+        lambda fake: fake.source(DS_MAIN).update(title=words("Theirs"))),
+    "the icon of a collection": (
+        SOURCE, lambda d: schema_call(d, [{"op": "set_icon", "icon": "🌱"}]),
+        lambda fake: fake.source(DS_MAIN).update(icon={"type": "emoji", "emoji": "🌵"})),
+    "a property": (
+        SOURCE, lambda d: schema_call(d, [RENAME]),
+        lambda fake: renamed(fake, "enot", "Theirs")),
+    "an added property": (
+        SOURCE, lambda d: schema_call(d, [{"op": "add_property", "name": "Size",
+                                           "type": "number"}]),
+        lambda fake: renamed(fake, fake.source(DS_MAIN)["properties"]["Size"]["id"], "Theirs")),
+    "one of two changes": (
+        SOURCE, lambda d: schema_call(d, [RENAME, {"op": "set_title", "title": "Ours"}]),
+        lambda fake: fake.source(DS_MAIN).update(title=[])),
+    "the title of a database": (
+        DATABASE, lambda d: database_call(d, title="Ours"),
+        lambda fake: fake.database(DB_MAIN).update(title=words("Theirs"))),
+    "the name of a view": (
+        VIEW, lambda d: view_renamed(d, name="Ours"),
+        lambda fake: views_of(fake)[0].update(name="Theirs")),
+}
+
+
+@pytest.mark.parametrize("case", EDITED)
+def test_a_lost_answer_and_an_edit_since_leave_the_outcome_unknown(
+    daemon: Daemon, fake: FakeNotion, case: str
+) -> None:
+    """The write landed and someone wrote over it: what is read is neither what was there
+    before nor what was sent, and tells nothing of the write."""
+    path, write, edit = EDITED[case]
+    once_patched(fake, lambda: edit(fake))
+    fake.fail(path, 502, 1, method="PATCH", applied=True)
+
+    answer = write(daemon)
+
+    assert answer.get("code") == "outcome_unknown", answer
+    assert "did not land" not in answer["error"] and "read the " in answer["error"]
+    (row,) = daemon.writes()
+    assert row["state"] == "unknown" and row["reason"] == "outcome_unknown"
+
+    def held() -> str:
+        return json.dumps([fake.source(DS_MAIN), fake.database(DB_MAIN), views_of(fake)])
+
+    sent, left = len(fake.patches()), held()
+    for dry_run in (True, False):
+        back = daemon.call(op="revert", profile="owner", write_id=row["id"], dry_run=dry_run)
+        assert back.get("code") == "invalid_value" and "unknown" in back["error"], back
+    assert len(fake.patches()) == sent and held() == left
+
+
+@pytest.mark.parametrize("case", EDITED)
+def test_a_lost_answer_and_nothing_changed_is_a_write_that_did_not_land(
+    daemon: Daemon, fake: FakeNotion, case: str
+) -> None:
+    path, write, _edit = EDITED[case]
+    fake.fail(path, 502, 1, method="PATCH")
+
+    answer = write(daemon)
+
+    assert answer.get("code") == "notion_error", answer
+    assert "did not land" in answer["error"]
+    assert daemon.writes()[0]["state"] == "failed"
+
+
+def test_a_view_there_after_a_lost_delete_was_not_deleted_whoever_edited_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    view = daemon.call(op="create_view", profile="owner", collection="example_db",
+                       name="Board", type="table")["view"]
+    fake.fail(VIEW, 502, 1, method="DELETE",
+              then=lambda: fake.views()[view["id"]].update(name="Theirs"))
+
+    answer = daemon.call(op="delete_view", profile="owner", view_id=view["id"])
+
+    assert answer.get("code") == "notion_error", answer
+    assert "did not land" in answer["error"]

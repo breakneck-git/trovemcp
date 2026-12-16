@@ -15,8 +15,9 @@ the answer of `update_schema_destructive` counts the pages in `lost_files` and
 names the first; the journal row keeps them all.
 
 The answer to an admin write that was lost is never followed by the same write
-on its own: the data source is read; holding what was asked, the write is done;
-not holding it, it failed; not read, its outcome is unknown.
+on its own: the target is read; holding what was asked, the write is done; as it was
+before the write, it failed; neither, for someone edited it meanwhile, or not read, the
+outcome is unknown.
 
 A change of a schema gives the version the schema has after it only where the data
 source read after the PATCH is the one its answer shows, every property of it: else
@@ -211,6 +212,16 @@ class _Sent(NamedTuple):
 
 
 @dataclass(frozen=True)
+class _Check:
+    """How a write whose answer was lost is looked for: `read` the target, then whether
+    it holds what was sent (`landed`), or else is as it was before (`untouched`)."""
+
+    read: Callable[[], dict]
+    landed: Callable[[dict], bool]
+    untouched: Callable[[dict], bool]
+
+
+@dataclass(frozen=True)
 class _Look:
     """What a write found at its target before the first request (`first`), and the
     same check made anew before a repeat (`again`): the target as it is then."""
@@ -239,6 +250,10 @@ class _Before:
     def again(self) -> None:
         """The look before a repeat."""
         self._of(self._look.again())
+
+    def untouched(self, seen: dict) -> bool:
+        """Whether the target read after the write holds what it held before it."""
+        return self._take(seen) == self.held
 
 
 class AdminWrites:
@@ -376,12 +391,16 @@ class AdminWrites:
                     "schema_hash": expected, "notion_request": notion_request,
                     **_lost_shown(plan)}
 
-        def landed() -> dict | None:
-            seen = _read(self._client.get_data_source, ds_id)
-            return seen if all(check(seen) for check in plan.checks) else None
+        def untouched(seen: dict) -> bool:
+            # The whole schema: an added property renamed since is not there by name.
+            return schema_hash(seen.get("properties") or {}) == expected and all(
+                _page_level(seen, key) == plan.before[key]
+                for key in ("title", "icon") if key in plan.before)
 
+        check = _Check(lambda: _read(self._client.get_data_source, ds_id),
+                       lambda seen: all(holds(seen) for holds in plan.checks), untouched)
         sent = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
-                     look_again, landed, "the data source")
+                     look_again, check, "the data source")
         try:
             fresh = self._refresh(source)
             result = write.stored_schema(self._conn, source) if fresh else sent.target
@@ -636,14 +655,11 @@ class AdminWrites:
             return {"ok": True, "dry_run": True, "write_id": write_id,
                     "notion_request": notion_request}
 
-        def landed() -> dict | None:
-            seen = _read(self._client.get_database, db_id)
-            return seen if all(
-                _database_flat(k, seen.get(k)) == _database_flat(k, v) for k, v in body.items()
-            ) else None
-
+        check = _Check(lambda: _read(self._client.get_database, db_id), lambda seen: all(
+            _database_flat(k, seen.get(k)) == _database_flat(k, v) for k, v in body.items()
+        ), before.untouched)
         patched = _send(self._client, lambda: self._client.patch_database(db_id, body),
-                        before.again, landed, "the database").target
+                        before.again, check, "the database").target
         try:
             after = {key: strip_file(patched.get(key)) for key in body}
             answer = {
@@ -761,12 +777,11 @@ class AdminWrites:
             return {"ok": True, "dry_run": True, "write_id": write_id, "notion_request": {
                 "method": "PATCH", "path": f"/v1/views/{view_id}", "body": body}}
 
-        def landed() -> dict | None:
-            seen = _read(self._client.get_view, view_id)
-            return seen if all(seen.get(k) == v for k, v in body.items()) else None
-
+        check = _Check(lambda: _read(self._client.get_view, view_id),
+                       lambda seen: all(seen.get(k) == v for k, v in body.items()),
+                       before.untouched)
         patched = _send(self._client, lambda: self._client.patch_view(view_id, body),
-                        before.again, landed, "the view").target
+                        before.again, check, "the view").target
         try:
             after = {key: patched.get(key) for key in body}
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(patched),
@@ -786,18 +801,19 @@ class AdminWrites:
             return {"ok": True, "dry_run": True, "write_id": write_id, "notion_request": {
                 "method": "DELETE", "path": f"/v1/views/{view_id}"}}
 
-        def landed() -> dict | None:
+        def read() -> dict:
             try:
-                self._client.get_view(view_id)
+                return self._client.get_view(view_id)
             except NotionHTTPError as exc:
                 if exc.status == 404:
-                    return {"object": "view", "id": view_id}
+                    return {}
                 raise failure(exc) from None
             except (NotionUnavailable, RateLimited, Stopped) as exc:
                 raise failure(exc) from None
-            return None
 
-        _send(self._client, lambda: self._client.delete_view(view_id), before.again, landed,
+        # A view still there was not deleted, whoever edited it since.
+        check = _Check(read, lambda seen: not seen, lambda _seen: True)
+        _send(self._client, lambda: self._client.delete_view(view_id), before.again, check,
               "the view")
         journal.end("done")
         return {"ok": True, "write_id": journal.id, "deleted": _view_shown(before.held)}
@@ -1180,19 +1196,25 @@ def _plan_type(plan: _Plan, name: str, prop: dict, change: dict) -> None:
     plan.checks.append(lambda s: (_by_id(s, prop["id"]) or {}).get("type") == kind)
 
 
+def _page_level(source: Mapping[str, Any], key: str) -> Any:
+    """The title or the icon (`key`) of a data source as read, in the form a row keeps
+    it from before a write."""
+    return strip_file(source.get(key)) if key == "icon" else source.get(key) or []
+
+
 def _plan_page_level(plan: _Plan, op: str, change: dict, live: dict) -> None:
     if op == "set_title":
         title = change.get("title")
         if not isinstance(title, str):
             raise Refused("invalid_value", "set_title takes the title as text")
         plan.body["title"] = rich_text("title", title)
-        plan.before["title"] = live.get("title") or []
+        plan.before["title"] = _page_level(live, "title")
         plan.checks.append(_titled(title))
     else:
         icon = change.get("icon")
         written = None if icon is None else emoji_icon(icon)
         plan.body["icon"] = written
-        plan.before["icon"] = strip_file(live.get("icon"))
+        plan.before["icon"] = _page_level(live, "icon")
         plan.checks.append(_with_icon(written))
     plan.changes.append({"op": op})
 
@@ -1209,7 +1231,7 @@ def _plan_back(after: dict, before: dict, live: dict) -> _Plan:
         if op in ("set_title", "set_icon"):
             key = "title" if op == "set_title" else "icon"
             raw = before.get(key)
-            plan.before[key] = strip_file(live.get(key)) if key == "icon" else live.get(key) or []
+            plan.before[key] = _page_level(live, key)
             if key == "title":
                 plan.body["title"] = restore("title", "title", {"type": "title", "title": raw}).api
                 text = _plain(raw)
@@ -1544,12 +1566,12 @@ def _schema_conflict(stored: Mapping[str, Any], live: Mapping[str, Any]) -> str:
 
 
 def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[], object],
-          landed: Callable[[], dict | None] | None, what: str) -> _Sent:
+          check: _Check | None, what: str) -> _Sent:
     """An admin write. After a 429 the client sends it again once `look`, the check
     made before the first request, passes anew (`before_repeat`). After a lost answer
-    it is not sent again: `landed` reads the target — what it gives is the write done;
-    None, the write did not land; a read that fails, or no way to read, leaves the
-    outcome unknown."""
+    it is not sent again: `check` reads the target. Holding what was sent, the write is
+    done; as it was before, it did not land; neither, for someone edited it meanwhile,
+    or a read that fails, or no way to read, leaves the outcome unknown."""
     try:
         with before_repeat(client, look):
             return _Sent(write_call())
@@ -1557,13 +1579,16 @@ def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[
         lost = f"the answer to the write was lost ({exc.reason})"
     except (NotionHTTPError, RateLimited, Stopped) as exc:
         raise failure(exc) from None
-    if landed is None:
+    if check is None:
         raise Unknown(f"{lost}; nothing tells whether it landed: read {what}")
     try:
-        seen = landed()
+        seen = check.read()
     except Failed as exc:
         raise Unknown(f"{lost} and {what} could not be read to see whether it landed "
                       f"({exc.message})") from None
-    if seen is None:
+    if check.landed(seen):
+        return _Sent(seen, lost)
+    if check.untouched(seen):
         raise Failed("notion_error", f"{lost}; {what} is as it was: the write did not land")
-    return _Sent(seen, lost)
+    raise Unknown(f"{lost}; {what} is neither as it was nor as the write leaves it, so "
+                  f"someone may have edited it meanwhile: read {what}")

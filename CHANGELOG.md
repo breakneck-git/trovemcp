@@ -335,6 +335,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and for the `revert` of a change of a schema. `diff`, and what the row holds after the
   write, are what Notion answered the change with. A row written before this version
   keeps the `version_after` it has.
+- An `update_schema`, `update_schema_destructive`, `update_database` or `update_view`,
+  or the `revert` of one, whose answer was lost and whose target someone edited before
+  Trove looked whether it had landed, is `outcome_unknown`, its row `unknown`: what is
+  read is neither as it was before the write nor as the write leaves it. Before, the
+  answer said that the write did not land, though it may have. Read the collection, the
+  database or the view before writing it again. Where it is as it was, the answer is
+  `notion_error`, the write did not land, as before.
 
 ## [0.2.2] - 2026-12-11
 
