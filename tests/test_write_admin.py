@@ -8,7 +8,7 @@ database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -458,17 +458,30 @@ def words(*parts: str, **annotations: bool) -> list[dict]:
              "annotations": annotations, "href": None} for part in parts]
 
 
-def edit_after_patch(fake: FakeNotion, held: dict, key: str, edited: object) -> None:
-    """Someone edits `key` of `held` in Notion once a PATCH is answered, before the
-    first read after it."""
+def once_patched(fake: FakeNotion, edit: Callable[[], object]) -> None:
+    """Someone makes `edit` in Notion once a PATCH is answered, before the first read
+    after it."""
     made: list[bool] = []
 
-    def edit() -> None:
+    def passes() -> None:
         if fake.patches() and not made:
             made.append(True)
-            held[key] = edited
+            edit()
 
-    fake.slow("GET", edit)
+    fake.slow("GET", passes)
+
+
+def edit_after_patch(fake: FakeNotion, held: dict, key: str, edited: object) -> None:
+    """Someone sets `key` of `held` so (`once_patched`)."""
+    once_patched(fake, lambda: held.update({key: edited}))
+
+
+def renamed(fake: FakeNotion, pid: str, name: str) -> None:
+    """The property `pid` of the collection is renamed in Notion."""
+    source = fake.source(DS_MAIN)
+    source["properties"] = {
+        (name if prop["id"] == pid else held): {**prop, "name": name} if prop["id"] == pid
+        else prop for held, prop in source["properties"].items()}
 
 
 def answer_patch_as(fake: FakeNotion, shown: dict) -> None:
@@ -561,6 +574,179 @@ def test_an_icon_put_back_compares_by_its_link_or_its_id(
     else:
         assert answer.get("ok") is True, answer
         assert fake.source(DS_MAIN)["icon"] == {"type": "emoji", "emoji": "🌱"}
+
+
+def test_the_journal_keeps_the_title_notion_answered_with(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion kept the title otherwise than it was sent: that is no edit of anyone's."""
+    edit_after_patch(fake, fake.source(DS_MAIN), "title", words("Ours"))
+    answer_patch_as(fake, {**fake.source(DS_MAIN), "title": words("Ours")})
+    first = schema_call(daemon, [{"op": "set_title", "title": "Ours "}])
+    assert first["ok"] is True, first
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.source(DS_MAIN)["title"] == []
+
+
+RENAME = {"op": "rename_property", "property": "Notes", "name": "Remarks"}
+
+
+@pytest.mark.parametrize("pid", ["enot", "eurl"], ids=["the same property", "another"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_property_edited_before_the_schema_was_read_back_is_not_taken_as_ours(
+    daemon: Daemon, fake: FakeNotion, pid: str, dry_run: bool
+) -> None:
+    once_patched(fake, lambda: renamed(fake, pid, "Theirs"))
+    first = schema_call(daemon, [RENAME])
+
+    assert first["ok"] is True, first
+    assert first["schema_hash"] is None and first["version"] is None
+    assert "Theirs" in first["warning"] and "describe" in first["warning"]
+    assert "revert does not undo" in first["warning"]
+    assert "Theirs" in first["schema"]
+    assert first["diff"]["Notes"][1]["name"] == "Remarks"
+    (row,) = daemon.writes()
+    assert row["state"] == "done" and row["version_after"] == "unknown"
+    assert json.loads(row["after_json"])["properties"]["enot"]["name"] == "Remarks"
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"],
+                         dry_run=dry_run)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert "expected_schema_hash" not in answer["error"] and "describe" in answer["error"]
+    assert len(source_patches(fake)) == 1
+    assert "Theirs" in fake.source(DS_MAIN)["properties"]
+    rows = daemon.writes()
+    assert rows[-1]["state"] == "refused" and rows[0]["reverted_by"] is None
+
+
+def test_a_destructive_change_gives_no_version_with_an_edit_in_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    once_patched(fake, lambda: renamed(fake, "enot", "Theirs"))
+    answer = schema_call(daemon, [{"op": "delete_property", "property": "Site"}],
+                         op="update_schema_destructive")
+
+    assert answer["ok"] is True, answer
+    assert answer["schema_hash"] is None and answer["version"] is None
+    assert "Theirs" in answer["warning"] and "revert" not in answer["warning"]
+    assert answer["diff"]["Site"][1] is None
+    assert daemon.writes()[0]["version_after"] == "unknown"
+
+
+def test_a_revert_of_a_schema_gives_no_version_with_an_edit_in_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = schema_call(daemon, [RENAME])
+    made: list[bool] = []
+
+    def edit() -> None:
+        if len(source_patches(fake)) == 2 and not made:
+            made.append(True)
+            renamed(fake, "enot", "Theirs")
+
+    fake.slow("GET", edit)
+    back = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+    assert back["ok"] is True and back["schema_hash"] is None, back
+    assert "Theirs" in back["warning"]
+
+    again = daemon.call(op="revert", profile="owner", write_id=back["write_id"])
+
+    assert again.get("code") == "version_conflict", again
+    assert "Theirs" in fake.source(DS_MAIN)["properties"]
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_a_schema_write_whose_answer_was_lost_has_no_version(
+    daemon: Daemon, fake: FakeNotion, edited: bool
+) -> None:
+    """The read that finds the change there tells nothing of the rest of the schema."""
+    if edited:
+        once_patched(fake, lambda: renamed(fake, "eurl", "Theirs"))
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 502, 1, method="PATCH", applied=True)
+    first = schema_call(daemon, [RENAME])
+
+    assert first["ok"] is True, first
+    assert first["schema_hash"] is None and first["version"] is None
+    assert "answer to the write was lost" in first["warning"]
+    (row,) = daemon.writes()
+    assert row["state"] == "done" and row["version_after"] == "unknown"
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer.get("code") == "version_conflict", answer
+    assert len(source_patches(fake)) == 1
+
+
+def answered_otherwise(fake: FakeNotion, **more: object) -> None:
+    """The next PATCH, of RENAME, is answered with Notes in another form than a read's."""
+    props = {("Remarks" if name == "Notes" else name):
+             ({**prop, "name": "Remarks", **more} if name == "Notes" else prop)
+             for name, prop in fake.source(DS_MAIN)["properties"].items()}
+    answer_patch_as(fake, {**fake.source(DS_MAIN), "properties": props})
+
+
+def test_a_schema_answered_in_another_form_has_no_version_and_is_written_by_describe(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answered_otherwise(fake, description="")
+    first = schema_call(daemon, [RENAME])
+    assert first["ok"] is True and first["schema_hash"] is None, first
+    assert "Remarks" in first["warning"]
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+    assert answer.get("code") == "version_conflict", answer
+    assert len(source_patches(fake)) == 1
+
+    # stored_hash is the schema_hash describe gives.
+    after = schema_call(daemon, [{"op": "rename_property", "property": "Remarks",
+                                  "name": "Notes"}])
+    assert after["ok"] is True and after["schema_hash"] == stored_hash(daemon), after
+    assert "warning" not in after
+
+
+def test_a_schema_write_answered_without_the_properties_has_no_version(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer_patch_as(fake, {"object": "data_source", "id": DS_MAIN})
+    first = schema_call(daemon, [RENAME])
+
+    assert first["ok"] is True, first
+    assert first["schema_hash"] is None and first["warning"]
+    assert "Remarks" in first["schema"]
+    assert first["diff"] == {}  # not [Notes, null]: nothing was deleted
+    assert daemon.writes()[0]["version_after"] == "unknown"
+
+
+def test_the_options_a_change_removed_are_named_though_its_answer_gave_none(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer_patch_as(fake, {"object": "data_source", "id": DS_MAIN})
+    first = schema_call(daemon, [{"op": "remove_options", "property": "Status",
+                                  "options": ["Beta"]}], op="update_schema_destructive")
+    assert first["ok"] is True, first
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert "'Beta'" in answer["error"] and "'Alpha'" not in answer["error"], answer
+
+
+def test_a_schema_not_read_back_is_reverted_by_the_answer_of_its_write(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 404, 1, method="GET", after=1)
+    first = schema_call(daemon, [RENAME])
+    assert first["ok"] is True and first["db_fresh"] is False, first
+    assert first["schema_hash"] == schema_hash(fake.source(DS_MAIN)["properties"])
+    assert "warning" not in first
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert "Notes" in fake.source(DS_MAIN)["properties"]
 
 
 def test_revert_of_a_schema_change_needs_admin(daemon: Daemon, fake: FakeNotion) -> None:

@@ -324,6 +324,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds for an edit made right after the write too, before Trove read the collection
   again: the journal keeps the title and the icon the write left, not those that read
   found.
+- An edit of a property made in Notion right after an `update_schema` or an
+  `update_schema_destructive`, before Trove read the collection again, is no longer
+  taken as the write's own: before, the answer gave the `schema_hash` of the schema with
+  the edit in it, and the `revert` was `ok` and wrote over the edit. Now such a change
+  answers `ok` with `schema_hash` and `version` null and a `warning` that names the
+  properties that differ, its row has `version_after` `unknown`, and its `revert` is
+  `version_conflict`, nothing sent, with `dry_run` too: read `describe` before the next
+  change. The same holds for a change whose answer was lost and which was found there,
+  and for the `revert` of a change of a schema. `diff`, and what the row holds after the
+  write, are what Notion answered the change with. A row written before this version
+  keeps the `version_after` it has.
 
 ## [0.2.2] - 2026-12-11
 

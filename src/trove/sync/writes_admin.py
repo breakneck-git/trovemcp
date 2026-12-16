@@ -18,6 +18,15 @@ The answer to an admin write that was lost is never followed by the same write
 on its own: the data source is read; holding what was asked, the write is done;
 not holding it, it failed; not read, its outcome is unknown.
 
+A change of a schema gives the version the schema has after it only where the data
+source read after the PATCH is the one its answer shows, every property of it: else
+someone edited it between the two (or Notion gives it in another form, or late), and
+a write or a revert at the hash of that read would erase the edit. `version_after` is
+then `unknown`, the answer has `schema_hash` and `version` null and a `warning`, and
+the revert is refused `version_conflict`. So too where the answer was lost, or held
+no properties. What the row and `diff` say a property holds after is of the answer to
+the PATCH; where that read failed, the version is too.
+
 After a 429, which says the write did not land, the client sends it again, and the
 check made before the first request is made anew first: of the page a database is
 made under, of the hash of the schema, of the database of the collection and every
@@ -42,7 +51,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from trove import db, sources
 from trove.api_limits import check_change, check_new_status
@@ -162,6 +171,9 @@ _LOSES_OPTIONS = (
     "update_schema_destructive, which a person confirms"
 )
 
+# The `version_after` of a schema whose version after the write is not known.
+_NO_VERSION = "unknown"
+
 
 @dataclass
 class _Plan:
@@ -188,6 +200,14 @@ class _Plan:
         files Notion hosts, by property name, page by page, as read last. None for
         another change."""
         return self.before.get("lost_files")
+
+
+class _Sent(NamedTuple):
+    """The target as a write left it: as the answer to its request shows it, or, that
+    answer `lost` (the words for it), as the read that found the write there does."""
+
+    target: dict
+    lost: str | None = None
 
 
 @dataclass(frozen=True)
@@ -293,7 +313,8 @@ class AdminWrites:
             return plan
 
         return self._write_schema(journal, source, expected, planner,
-                                  dry_run=bool(request.get("dry_run")))
+                                  dry_run=bool(request.get("dry_run")),
+                                  destructive=destructive)
 
     def _lost_files(self, source: Source, losing: list[tuple[str, dict]]
                     ) -> dict[str, list[dict]]:
@@ -320,7 +341,7 @@ class AdminWrites:
 
     def _write_schema(
         self, journal: Journal, source: Source, expected: str,
-        planner: Callable[[dict], _Plan], *, dry_run: bool,
+        planner: Callable[[dict], _Plan], *, dry_run: bool, destructive: bool = False,
     ) -> dict:
         """GET, the hash, the plan, PATCH, the write-through of a change of a
         data source's schema. The PATCH holds the complete list of a select's
@@ -359,21 +380,28 @@ class AdminWrites:
             seen = _read(self._client.get_data_source, ds_id)
             return seen if all(check(seen) for check in plan.checks) else None
 
-        patched = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
-                        look_again, landed, "the data source")
+        sent = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
+                     look_again, landed, "the data source")
         try:
             fresh = self._refresh(source)
-            result = write.stored_schema(self._conn, source) if fresh else patched
+            result = write.stored_schema(self._conn, source) if fresh else sent.target
             after_props = result.get("properties") or {}
-            after_hash = schema_hash(after_props)
-            after = _record(plan, result, patched)
+            unsure = _not_as_left(sent, after_props)
+            after_hash = schema_hash(after_props) if unsure is None else None
+            after = _record(plan, sent.target)
             answer = {
                 "ok": True, "write_id": journal.id, "collection": source.name,
                 "schema": after_props, "schema_hash": after_hash, "version": after_hash,
                 "diff": _schema_diff(plan.before, after), "db_fresh": fresh,
                 **_lost_shown(plan),
             }
-            journal.end("done", after_json=canonical_json(after), version_after=after_hash)
+            if unsure is not None:
+                answer["warning"] = (
+                    f"the change landed, but {unsure}; read describe before changing the "
+                    "schema again"
+                    + ("" if destructive else ". revert does not undo this change"))
+            journal.end("done", after_json=canonical_json(after),
+                        version_after=after_hash or _NO_VERSION)
             return answer
         except BaseException as exc:
             journal.end("failed", reason=landed_then_failed(exc))
@@ -461,6 +489,14 @@ class AdminWrites:
                     f"write {row['id']} added options: a revert does not remove them — "
                     "remove an option by hand in Notion",
                 )
+        if row["version_after"] == _NO_VERSION:
+            raise Refused(
+                "version_conflict",
+                f"the row of write {row['id']} holds no version of the schema it left: its "
+                "answer was lost, or the schema read after it was not the one it left, and "
+                "a revert could erase an edit someone made then. Read describe, and write "
+                "back by update_schema what should be as it was (the row's before_json)",
+            )
         journal.reverts = row["id"]
         return self._write_schema(
             journal, source, row["version_after"],
@@ -513,7 +549,7 @@ class AdminWrites:
             return {"ok": True, "dry_run": True, "write_id": write_id,
                     "notion_request": notion_request}
         made = _send(self._client, lambda: self._client.create_database(body),
-                     lambda: parent_of(parent_id), None, f"page {parent_id}")
+                     lambda: parent_of(parent_id), None, f"page {parent_id}").target
         try:
             db_id = made["id"]
             journal.update(target_id=db_id)
@@ -607,7 +643,7 @@ class AdminWrites:
             ) else None
 
         patched = _send(self._client, lambda: self._client.patch_database(db_id, body),
-                        before.again, landed, "the database")
+                        before.again, landed, "the database").target
         try:
             after = {key: strip_file(patched.get(key)) for key in body}
             answer = {
@@ -661,7 +697,7 @@ class AdminWrites:
                     "notion_request": {"method": "POST", "path": "/v1/views", "body": body}}
         made = _send(self._client, lambda: self._client.create_view(body),
                      lambda: self._database_id(source, db_id), None,
-                     "the views; see list_views for whether the view was made")
+                     "the views; see list_views for whether the view was made").target
         try:
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(made)}
             journal.end("done", target_id=made["id"], after_json=canonical_json(made))
@@ -730,7 +766,7 @@ class AdminWrites:
             return seen if all(seen.get(k) == v for k, v in body.items()) else None
 
         patched = _send(self._client, lambda: self._client.patch_view(view_id, body),
-                        before.again, landed, "the view")
+                        before.again, landed, "the view").target
         try:
             after = {key: patched.get(key) for key in body}
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(patched),
@@ -1087,6 +1123,7 @@ def _plan_remove_options(plan: _Plan, name: str, prop: dict, options: Any) -> No
         raise Refused("invalid_value", f"options of {name} must be a list of names or ids")
     held = (prop.get(kind) or {}).get("options") or []
     gone = {_held_option(name, held, ref)["id"] for ref in options}
+    plan.changes[-1]["options"] = sorted(gone)
     plan.props()[prop["id"]] = {kind: {"options": [
         {"id": o["id"]} for o in held if o["id"] not in gone
     ]}}
@@ -1382,9 +1419,13 @@ def _removed_options(row: sqlite3.Row) -> str:
             continue
         old = before.get(change["property"]) or {}
         kind = old.get("type")
-        kept = {o.get("id") for o in ((now.get(change["property"]) or {}).get(kind) or {})
-                .get("options") or []}
-        gone = [o for o in (old.get(kind) or {}).get("options") or [] if o["id"] not in kept]
+        held = (old.get(kind) or {}).get("options") or []
+        if "options" in change:
+            gone = [o for o in held if o["id"] in change["options"]]
+        else:  # a row of an earlier version: those the property does not hold after
+            kept = {o.get("id") for o in ((now.get(change["property"]) or {}).get(kind) or {})
+                    .get("options") or []}
+            gone = [o for o in held if o["id"] not in kept]
         parts.append(f"{old.get('name')}: " + ", ".join(
             f"{o['name']!r} ({o.get('color')})" for o in gone))
     return "; ".join(parts)
@@ -1423,23 +1464,46 @@ def _loses_hosted(lost: Mapping[str, list[dict]]) -> str:
     )
 
 
-def _record(plan: _Plan, result: dict, patched: dict) -> dict[str, Any]:
+def _record(plan: _Plan, left: dict) -> dict[str, Any]:
     """`after_json` of a schema change: the changes, what each property it touched
-    holds now, and the title and the icon it left. Those two are of the answer to the
-    write (`patched`), or as sent where it gives none: the read after it (`result`) may
-    hold an edit made meanwhile, which no hash would show a revert."""
-    after: dict[str, Any] = {"changes": plan.changes, "properties": {
-        pid: _by_id(result, pid) for pid in plan.before["properties"]
-    }}
-    for change in plan.changes:
-        if change["op"] == "add_property":
-            after["properties"][change["name"]] = (result.get("properties") or {}).get(
-                change["name"]
-            )
+    holds after, and the title and the icon, all as the answer to the write shows the
+    data source (`left`): a read after it may hold an edit made meanwhile. An answer
+    without the properties leaves them out; the title or the icon it does not give is
+    the one sent."""
+    after: dict[str, Any] = {"changes": plan.changes, "properties": {}}
+    if _properties(left) is not None:
+        after["properties"] = {pid: _by_id(left, pid) for pid in plan.before["properties"]}
+        for change in plan.changes:
+            if change["op"] == "add_property":
+                after["properties"][change["name"]] = left["properties"].get(change["name"])
     for key in ("title", "icon"):
         if key in plan.before:
-            after[key] = strip_file(patched[key] if key in patched else plan.body[key])
+            after[key] = strip_file(left[key] if key in left else plan.body[key])
     return after
+
+
+def _properties(source: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The properties of a data source as an answer gives them; None where it does not."""
+    props = source.get("properties")
+    return props if isinstance(props, dict) else None
+
+
+def _not_as_left(sent: _Sent, now: Mapping[str, Any]) -> str | None:
+    """Why the properties read after a schema change (`now`) may hold an edit that is
+    not the write's, in words; None where they are the ones it left."""
+    if sent.lost is not None:
+        return (f"{sent.lost}: what else the schema held then is not known, and someone "
+                "may have edited it meanwhile")
+    left = _properties(sent.target)
+    if left is None:
+        return ("Notion's answer did not give the properties: whether someone edited the "
+                "schema meanwhile is not known")
+    if schema_hash(left) == schema_hash(now):
+        return None
+    moved = _moved(left, now)
+    return ("the schema read after it is not the one it left"
+            + (f" ({moved})" if moved else "")
+            + ": someone edited it meanwhile, or Notion gives it in another form or late")
 
 
 def _schema_diff(before: dict, after: dict) -> dict[str, list[Any]]:
@@ -1453,28 +1517,34 @@ def _schema_diff(before: dict, after: dict) -> dict[str, list[Any]]:
     return diff
 
 
+def _moved(was: Mapping[str, Any], now: Mapping[str, Any]) -> str:
+    """The names of the properties that differ between two schemas, as `now` has them,
+    or `was` those it lost; "" where none does."""
+    ids_was = {p.get("id"): (n, p) for n, p in was.items()}
+    ids_now = {p.get("id"): (n, p) for n, p in now.items()}
+    return ", ".join(sorted({
+        (ids_now.get(pid) or ids_was.get(pid))[0]  # type: ignore[index]
+        for pid in set(ids_was) | set(ids_now)
+        if (ids_was.get(pid) or (None, None))[1] != (ids_now.get(pid) or (None, None))[1]
+    }))
+
+
 def _schema_conflict(stored: Mapping[str, Any], live: Mapping[str, Any]) -> str:
     """The text of a version conflict: the properties that differ between the
     schema Trove holds and the one read now."""
-    ids_stored = {p.get("id"): (n, p) for n, p in stored.items()}
-    ids_live = {p.get("id"): (n, p) for n, p in live.items()}
-    changed = sorted({
-        (ids_live.get(pid) or ids_stored.get(pid))[0]  # type: ignore[index]
-        for pid in set(ids_stored) | set(ids_live)
-        if (ids_stored.get(pid) or (None, None))[1] != (ids_live.get(pid) or (None, None))[1]
-    })
+    changed = _moved(stored, live)
     if not changed:
         return ("the schema is not at expected_schema_hash: read describe again for its "
                 "schema_hash")
-    return ("the schema changed after it was read: " + ", ".join(changed)
-            + "; read describe again for its schema_hash")
+    return (f"the schema changed after it was read: {changed}"
+            "; read describe again for its schema_hash")
 
 
 # -- Notion ----------------------------------------------------------------------
 
 
 def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[], object],
-          landed: Callable[[], dict | None] | None, what: str) -> dict:
+          landed: Callable[[], dict | None] | None, what: str) -> _Sent:
     """An admin write. After a 429 the client sends it again once `look`, the check
     made before the first request, passes anew (`before_repeat`). After a lost answer
     it is not sent again: `landed` reads the target — what it gives is the write done;
@@ -1482,7 +1552,7 @@ def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[
     outcome unknown."""
     try:
         with before_repeat(client, look):
-            return write_call()
+            return _Sent(write_call())
     except WriteUncertain as exc:
         lost = f"the answer to the write was lost ({exc.reason})"
     except (NotionHTTPError, RateLimited, Stopped) as exc:
@@ -1496,4 +1566,4 @@ def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[
                       f"({exc.message})") from None
     if seen is None:
         raise Failed("notion_error", f"{lost}; {what} is as it was: the write did not land")
-    return seen
+    return _Sent(seen, lost)

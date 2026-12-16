@@ -1837,7 +1837,8 @@ def build_server(tools: Tools) -> MCPServer:
             "it is a body the one unknown can have left; else version_conflict, "
             "nothing sent. "
             "A change of a schema gets back its names, configurations, title and "
-            "icon (not an added property or option); a database its fields, a trash "
+            "icon (not an added property or option), but for a change that answered with "
+            "'schema_hash' null, which is version_conflict; a database its fields, a trash "
             "of it is restored; a made view is deleted, an updated one gets back its "
             "fields; a destructive schema change, a deleted view and an applied "
             "template have none. "
@@ -1879,7 +1880,11 @@ def build_server(tools: Tools) -> MCPServer:
             "as the profile allows (level admin): one PATCH of its data source. "
             + _schema_changes
             + "'dry_run' checks everything and returns the request it would send. The "
-            "answer carries the new schema and its schema_hash. revert puts back names, "
+            "answer carries the new schema and its schema_hash; 'schema_hash' null with a "
+            "'warning' is a change that landed while the schema read after it is not "
+            "the one it left (someone edited it, or Notion gives it otherwise or late), "
+            "or whose answer was lost: read describe before the next change; revert "
+            "does not undo it (version_conflict). revert puts back names, "
             "configurations, the title and the icon, and the colour, description and "
             "group of options; it does not take away an added "
             "property (that is update_schema_destructive) or an added option (by hand "
@@ -1919,7 +1924,9 @@ def build_server(tools: Tools) -> MCPServer:
             "before it is sent again, and the answer gives them in lost_files "
             "({property: {page_count, pages: [{page_id, files}]}}: pages holds only "
             "the first ones, the write's row keeps all), a dry_run too. "
-            "'expected_schema_hash' is the schema_hash describe gives. 'dry_run' "
+            "'expected_schema_hash' is the schema_hash describe gives. An answer with "
+            "'schema_hash' null and a 'warning': the change landed, but someone may have "
+            "edited the schema meanwhile; read describe before the next change. 'dry_run' "
             "returns the request it would send."
         ),
         annotations=WRITES,

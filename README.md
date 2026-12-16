@@ -791,6 +791,15 @@ the write. Nor is the same text cut into other pieces, nor an edit of what
 quote, or a paragraph or a heading with no children (with children they are seen, and
 in a toggle heading with or without them).
 
+After an `update_schema` or an `update_schema_destructive` the schema is read once more.
+Where it is not, in every property, the one Notion answered the change with — someone
+edited it meanwhile, or Notion gives it in another form, or late — the change has landed,
+but its answer has `schema_hash` and `version` null and a `warning` that names the
+properties that differ, and the `revert` of an `update_schema` is refused
+`version_conflict`, so that it does not erase the edit: read `describe` before the next
+change. So it is where Notion's answer was lost and that read found the change there, and
+where the answer did not give the properties.
+
 ## Four things it refuses to fake
 
 **A truncated relation is not a count.** Notion caps a relation property in a
