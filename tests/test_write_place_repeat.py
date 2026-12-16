@@ -524,6 +524,44 @@ def test_a_write_of_content_is_not_sent_again_after_a_lost_answer(
     assert _reads(daemon, fake, P2) == reads
 
 
+BODIES = ["append_body", "update_block", "revert of an update_block", *TWICE]
+
+
+@pytest.mark.parametrize("what, status", [
+    *((what, 429) for what in BODIES),
+    *((what, 502) for what, (_method, partial) in TWICE.items() if not partial),
+])
+def test_the_body_of_a_page_moved_away_before_anything_landed_is_not_read(
+    daemon: Daemon, fake: FakeNotion, what: str, status: int
+) -> None:
+    case = _ready(daemon, fake, what)
+    _first, send, method, _reads_of_it = WRITES[what]
+    _wait_out(fake, method, lambda: fake.set_parent(P2, AWAY), status=status)
+
+    answer = send(case)
+
+    _assert_failed(daemon, answer, "forbidden")
+    sent = [(m, p) for m, p, _b, _h in fake.requests[daemon.mark:]]
+    after = sent[max(i for i, (m, _p) in enumerate(sent) if m != "GET") + 1:]
+    assert [p for _m, p in after if p.startswith(f"/v1/blocks/{P2}")] == [], after
+
+
+def test_a_restore_refused_by_the_place_of_the_page_goes_on_once_it_is_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    case = _ready(daemon, fake, "revert of a delete_blocks")
+    _wait_out(fake, "PATCH", lambda: fake.set_parent(P2, AWAY))
+    refused = case.revert()
+    fake.set_parent(P2, HOME)
+
+    answer = case.revert()
+
+    assert refused["error"].endswith(
+        f"revert write {case.first['write_id']} again to take them out of the trash"), refused
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert fake.block_ids(P2) == [b["id"] for b in case.blocks]
+
+
 FLIPS = ["trash_page", "restore_page", "revert of a trash_page", "revert of a restore_page"]
 
 

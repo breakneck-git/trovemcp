@@ -332,11 +332,18 @@ def before_repeat(client: NotionClient, look: Callable[[], object], *,
         yield
 
 
+def found_changed(exc: Failed | Unknown) -> bool:
+    """Whether what ended a write once a request had gone is what a look at the page
+    found: the page not where it was, or not as it was read. Not a failure of Notion's
+    or a stop."""
+    return isinstance(exc, Failed) and exc.code not in ("notion_error", "sync_down")
+
+
 def look_failed(exc: Failed, lost: str | None) -> Failed | Unknown:
     """What a look at the page once a request has gone ends the call as, `lost` the
     reason an answer to it was lost (None: none was): `exc`, where it found the page
     changed or no answer was lost; unknown, where it could not be taken."""
-    if lost is None or exc.code not in ("notion_error", "sync_down"):
+    if lost is None or found_changed(exc):
         return exc
     return Unknown(f"the answer to the write was lost ({lost}) and the page could not be "
                    f"read to see whether it landed ({exc.message})")

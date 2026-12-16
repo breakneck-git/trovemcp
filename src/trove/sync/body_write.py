@@ -123,6 +123,7 @@ from trove.sync.write_journal import (
     Unknown,
     before_repeat,
     failure,
+    found_changed,
     landed_after,
     landed_then_failed,
     look_failed,
@@ -868,15 +869,19 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
     trash not known (`_either`), kept in `after_json` when it is at neither or not
     read. Else its version is `unknown`: a revert at it would erase someone's edit.
     A body changed by someone else (`BodyChanged`) is not read: its version is
-    `unknown` when not given, and the next step is to read it, not a revert."""
+    `unknown` when not given, and the next step is to read it, not a revert. Nor is
+    the body of a page whose place stopped the write with nothing landed: there is
+    nothing of it to revert."""
     changed = isinstance(exc, BodyChanged)
-    after = version or ("unknown" if changed else _read_after(conn, client, page_id, left)[0])
+    away = found_changed(exc) and not writer.landed
+    after = version or (
+        "unknown" if changed or away else _read_after(conn, client, page_id, left)[0])
     if versions and after not in versions:
         after = "unknown"
         progress = {**progress, "versions": versions}
     done = {"after_json": canonical_json(progress), "version_after": after}
     said = writer.told(journal, lost=isinstance(exc, Unknown),
-                       known=after != "unknown" and not changed) if told else ""
+                       known=(after != "unknown" or away) and not changed) if told else ""
     if isinstance(exc, Unknown):
         return then_queued(conn, journal, page_id, partial(
             _closed, journal, reason="outcome_unknown", message=f"{exc}{said}",
