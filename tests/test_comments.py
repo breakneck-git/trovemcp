@@ -17,6 +17,7 @@ from test_body import block, other, text
 from test_write_create import age
 from test_write_daemon import P1, P2, Daemon
 
+from trove.notion import LOOKS_MAX
 from trove.sync import body_read
 
 
@@ -132,6 +133,34 @@ def test_a_lost_answer_is_unknown_and_not_sent_again(
 def _comment_posts(fake: FakeNotion) -> int:
     return sum(1 for method, path, _body, _ in fake.requests
                if method == "POST" and urlsplit(path).path == "/v1/comments")
+
+
+@pytest.mark.parametrize("key", [{}, {"idempotency_key": "note-0"}], ids=["no key", "key"])
+def test_a_comment_whose_every_look_before_the_repeat_waited_is_not_made(
+    daemon: Daemon, fake: FakeNotion, key: dict
+) -> None:
+    """The POST is refused by a 429, and each look at the page before it goes again waits
+    out one of its own: it ends the call, and the key is free for the next."""
+    fake.fail("^/v1/comments$", 429, 1, method="POST", code="rate_limited", retry_after="1")
+    for look in range(LOOKS_MAX):
+        fake.fail(f"^/v1/pages/{P1}$", 429, 1, method="GET", code="rate_limited",
+                  retry_after="1", after=1 + look)  # one read before the POST
+
+    stopped = _comment(daemon, **key)
+
+    assert stopped["ok"] is False and stopped["code"] == "notion_error", stopped
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"], row["idempotency_key"]) == (
+        "failed", "notion_error", None), row
+    assert _comment_posts(fake) == 1 and fake.comments() == []
+
+    again = _comment(daemon, **key)
+
+    assert again["ok"] is True, again
+    assert len(fake.comments()) == 1
+    if key:
+        assert _comment(daemon, **key)["created"] is False
+        assert len(fake.comments()) == 1
 
 
 def test_a_retry_with_the_key_of_a_comment_made_answers_it_from_the_journal(

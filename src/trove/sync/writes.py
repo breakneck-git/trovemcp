@@ -983,9 +983,10 @@ class WriteService:
         """The page as `_allow_held` reads it, for a write sent inside: its place is
         looked at again, the page read anew, before each time a request of the write
         is sent again after a 429, and by a write of the body before any request once the
-        client paused since (`NotionClient.look_if_paused`). With it, `admit`: a write that finds it needs
-        another level too asks for it there, `forbidden` where the profile does not
-        hold it, and from then on the look holds the page to that level as well."""
+        client paused since (`NotionClient.look_if_paused`). With it, `admit`: a write
+        that finds it needs another level too asks for it there, `forbidden` where the
+        profile does not hold it, and from then on the look holds the page to that level
+        as well."""
         since = self._client.pauses()
         live = self._allow_held(profile, level, source, page_id)
         levels = [level]

@@ -173,11 +173,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `version_conflict`, or `partial_write` once part of it landed, and nothing more is
   sent. With no wait the requests are those there were.
 - `append_body`, `replace_body` and the `revert` of a `replace_body` no longer put the
-  rest of a new block into another that stands in its place. The block was taken by its number among the children of its parent, whatever it
-  was: a sub-page put before it meanwhile got the text in its own body, with no wait
-  too. Now what stands there must be the block that was sent, its type and its text;
-  another ends the write `partial_write`, and nothing more is sent. Two new blocks side
-  by side that are the same are not told apart.
+  rest of a new block into another that stands in its place. The block was taken by its
+  number among the children of its parent, whatever it was: a sub-page put before it
+  meanwhile got the text in its own body, with no wait too. Now what stands there must
+  be the block that was sent, its type and its text; another ends the write
+  `partial_write`, and nothing more is sent. Two new blocks side by side that are the
+  same are not told apart.
 - The `revert` of an `append_body`, a `replace_body` or an `update_block` no longer
   erases an edit made in Notion right after the write, before the body after it was
   read. The version of that body is taken for the write's own only where the body is
