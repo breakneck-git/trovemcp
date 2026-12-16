@@ -26,10 +26,11 @@ back. After a lost answer to a trash the block is read: in the trash, done;
 not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
 Before a request of it is sent again, after a 429 or a lost answer, the body is
 read anew (`body_kept`), as before a DELETE of `delete_blocks` or of the revert of
-an append, and before the PATCH of `apply_template_destructive`: one changed
-meanwhile is `version_conflict`, not erased. Once part of the write landed, the blocks still to
-trash are held to what was read, and the row of a replace stopped so has
-`version_after` `unknown`: its revert would write over the change.
+an append, and before the PATCH of `apply_template_destructive` or `update_block`:
+one changed meanwhile is `version_conflict`, not erased. Once part of the write
+landed, the blocks still to trash are held to what was read, and the row of a
+replace stopped so has `version_after` `unknown`: its revert would write over the
+change.
 
 `append_body` keeps in `after_json` the ids of the blocks it made at the top
 level (`"made"`, in order). An answer to a put not at the end lists the blocks
@@ -186,7 +187,8 @@ def _update_open(
                 "notion_request": {"method": "PATCH", "path": f"/v1/blocks/{target['id']}",
                                    "body": sent}}
     try:
-        writer.update(target, sent)
+        with body_kept(conn, client, page_id, expected):
+            writer.update(target, sent)
     except (Failed, Unknown) as exc:
         # One request: a failure of it left nothing written.
         return _ended(conn, client, journal, page_id, exc, writer, {"block_id": target["id"]},

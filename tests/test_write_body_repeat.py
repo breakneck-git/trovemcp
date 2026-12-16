@@ -1,7 +1,8 @@
 """A body edited while a write that erases it waits to be sent again.
 
 `replace_body` and `apply_template_destructive` take away the body read at
-`expected_body_version`. The client sends a request again after the pause a 429
+`expected_body_version`, `update_block` and its `revert` the content of a block of
+it, with no copy in the trash. The client sends a request again after the pause a 429
 asks for; before that the body is read anew, as it was before the first request,
 and a body changed meanwhile is not erased: the write ends `failed`
 version_conflict, nothing of it sent again.
@@ -23,7 +24,8 @@ from test_write_move import move_daemon  # noqa: F401 - fixtures
 from test_write_place_repeat import AWAY, WRITES, _ready, _sent, _wait_out
 
 # The writes that erase the body they read first.
-ERASE = ["replace_body", "revert of a replace_body", "apply_template_destructive"]
+ERASE = ["replace_body", "revert of a replace_body", "apply_template_destructive",
+         "update_block", "revert of an update_block"]
 
 
 def _body(fake: FakeNotion) -> Any:
@@ -104,8 +106,9 @@ def test_a_body_not_edited_in_the_wait_of_a_429_is_written_after_one_more_read_o
     sent = _sent(daemon, fake)
     assert sent[0][0] == method and (len(sent) > 1 and sent[1] == sent[0]) is waits
     # Two requests a read of the body: by read_body for its version (a revert takes
-    # it from its row), by the write before, after a replace, and once more before
-    # the repeat.
+    # it from its row), by the write before, after it but for a template, and once
+    # more before the repeat.
     reads = {"replace_body": 6, "revert of a replace_body": 4,
-             "apply_template_destructive": 4}[what]
+             "apply_template_destructive": 4, "update_block": 6,
+             "revert of an update_block": 4}[what]
     assert _body_gets(daemon, fake) == reads + 2 * waits
