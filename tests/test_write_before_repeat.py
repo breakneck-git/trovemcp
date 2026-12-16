@@ -170,12 +170,13 @@ def test_a_page_icon_that_is_already_the_one_sent_is_not_taken_as_before(
 ) -> None:
     """After a lost answer the icon sent may be the trace of the write itself."""
     was = fake.page(P1).get("icon")
-    _wait_out(fake, "PATCH", lambda: fake.page(P1).update(icon=SEEDLING), status=502)
+    _wait_out(fake, "PATCH", status=502)
+    _wait_out(fake, "PATCH", lambda: fake.page(P1).update(icon=SEEDLING))
 
-    _update_page(daemon, properties={"Notes": "Ours"}, icon="🌱")
+    _update_page(daemon, icon="🌱")
 
     assert _before(daemon)["icon"] == was
-    assert len(fake.patches()) == 2
+    assert len(fake.patches()) == 3
 
 
 def test_a_page_icon_write_that_does_not_wait_reads_the_page_no_more(

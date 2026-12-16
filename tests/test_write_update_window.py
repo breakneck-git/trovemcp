@@ -51,6 +51,11 @@ def hold(fake: FakeNotion, ids: list[str]) -> None:
         {"object": "property_item", "type": "relation", "relation": {"id": i}} for i in ids])
 
 
+def held_owner(fake: FakeNotion) -> list[str]:
+    """The whole Owner of P4 that `hold` left."""
+    return [item["relation"]["id"] for item in fake._items[(P4, "eown")]]
+
+
 def cut_owner(d: Daemon, fake: FakeNotion) -> None:
     fake.put_page(DS_MAIN, main_page(4, link=MANY[:25], capped=True))
     hold(fake, MANY)
@@ -69,6 +74,18 @@ def assert_stopped(d: Daemon, fake: FakeNotion, answer: dict, code: str) -> None
     assert (last["state"], last["reason"]) == ("failed", code)
 
 
+def assert_edited(d: Daemon, fake: FakeNotion, answer: dict, how: str) -> None:
+    """What was to be written was edited before the write went again: after a 429,
+    which says that it had not landed, a conflict; after a lost answer it may have
+    landed before the edit. Sent once either way."""
+    if how == "429":
+        assert_stopped(d, fake, answer, "version_conflict")
+        return
+    assert_unknown(d, answer)
+    assert "read the page" in answer["error"] and "did not land" not in answer["error"]
+    assert len(fake.patches()) == 1
+
+
 @pytest.mark.parametrize("how", FAILURES)
 def test_a_field_edited_before_the_update_is_sent_again_is_kept(
         daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
@@ -76,7 +93,7 @@ def test_a_field_edited_before_the_update_is_sent_again_is_kept(
 
     answer = update(daemon)
 
-    assert_stopped(daemon, fake, answer, "version_conflict")
+    assert_edited(daemon, fake, answer, how)
     assert name(fake) == "Edited"
 
 
@@ -96,13 +113,15 @@ def test_a_member_moved_past_the_cut_before_the_update_is_sent_again(
         daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
     """A relation of 25 or more comes cut, and the page's version does not tell:
     the repeat reads it whole, as the first look did."""
+    theirs = [*MANY[:29], page_id(200)]
     cut_owner(daemon, fake)
-    fail_the_patch(fake, P4, how, lambda: hold(fake, [*MANY[:29], page_id(200)]))
+    fail_the_patch(fake, P4, how, lambda: hold(fake, theirs))
 
     answer = update(daemon, P4, Owner=[*MANY, page_id(201)])
 
-    assert_stopped(daemon, fake, answer, "version_conflict")
-    assert "Owner" in answer["error"]
+    assert_edited(daemon, fake, answer, how)
+    assert how != "429" or "Owner" in answer["error"]
+    assert held_owner(fake) == theirs
 
 
 def test_a_cut_list_that_landed_though_its_answer_was_lost_is_not_an_edit(
@@ -205,9 +224,34 @@ def test_a_long_list_edited_while_the_second_answer_was_lost(
 
     answer = update(daemon, P4, Owner=OURS)
 
-    assert answer.get("code") == "version_conflict", answer
-    assert "Owner" in answer["error"]
+    assert_unknown(daemon, answer)
+    assert "did not land" not in answer["error"], answer
     assert owner(fake) == theirs
+    assert len(fake.patches()) == 2
+
+
+def test_a_long_list_edited_between_the_two_reads_after_a_lost_answer(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """As it was when looked at for the write, another by the look before the repeat."""
+    theirs = [*MANY[:29], page_id(200)]
+    crowd(daemon, fake)
+    lose(fake, landed=False)
+    mark = len(fake.requests)
+
+    def edited() -> None:
+        sent_at = [i for i, r in enumerate(fake.requests) if i >= mark and r[0] == "PATCH"]
+        reads = [r for r in fake.requests[sent_at[0]:] if "/properties/" in r[1]] \
+            if sent_at else []
+        if len(reads) == 2:
+            set_owner(fake, theirs)
+
+    fake.slow("GET", edited)
+
+    answer = update(daemon, P4, Owner=OURS)
+
+    assert_unknown(daemon, answer)
+    assert owner(fake) == theirs
+    assert len(fake.patches()) == 1
 
 
 def test_a_long_list_cut_to_its_first_25_is_not_taken_for_landed(
@@ -245,8 +289,8 @@ def test_a_list_grown_past_what_is_read_before_the_update_is_sent_again(
 
     answer = update(daemon, P4, Owner=OURS)
 
-    assert_stopped(daemon, fake, answer, "version_conflict")
-    assert "Owner" in answer["error"]
+    assert_edited(daemon, fake, answer, how)
+    assert how != "429" or "Owner" in answer["error"]
     assert len(owner(fake)) == long
 
 
@@ -386,11 +430,14 @@ def test_an_icon_notion_hosts_put_there_before_the_update_is_sent_again_is_kept(
     fail_the_patch(fake, P1, how, lambda: put_icon(fake, HOSTED_IMAGE))
 
     at_the_repeat = write_icon(daemon)
-    assert_stopped(daemon, fake, at_the_repeat, "invalid_value")
+    if how == "429":
+        assert_stopped(daemon, fake, at_the_repeat, "invalid_value")
+    else:  # it may have landed before the icon was put there
+        assert_edited(daemon, fake, at_the_repeat, how)
     at_the_first_look = write_icon(daemon)
 
-    assert at_the_repeat["error"] == at_the_first_look["error"]
-    assert "update_page_destructive" in at_the_repeat["error"]
+    assert how != "429" or at_the_repeat["error"] == at_the_first_look["error"]
+    assert "update_page_destructive" in at_the_first_look["error"]
     assert fake.page(P1)["icon"] == HOSTED_IMAGE
 
 
@@ -406,7 +453,8 @@ def test_an_icon_put_there_meanwhile_does_not_stop_an_update_that_writes_none(
 @pytest.mark.parametrize("how", FAILURES)
 def test_an_icon_notion_hosts_put_there_before_a_revert_is_sent_again_is_kept(
         daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
-    """Said as at the first look, though the revert clears the icon."""
+    """Said as at the first look, though the revert clears the icon; after a lost answer
+    the revert may have landed before the icon was put there."""
     ours = write_icon(daemon)
     fail_the_patch(fake, P1, how, lambda: put_icon(fake, HOSTED_IMAGE))
 
@@ -414,9 +462,14 @@ def test_an_icon_notion_hosts_put_there_before_a_revert_is_sent_again_is_kept(
         daemon.call(op="revert", profile="editor", write_id=ours["write_id"])
         for _ in range(2))
 
-    assert at_the_repeat.get("code") == "version_conflict", at_the_repeat
-    assert at_the_repeat["error"] == at_the_first_look["error"]
-    assert [w["state"] for w in daemon.writes()[1:]] == ["failed", "refused"]
+    assert at_the_first_look.get("code") == "version_conflict", at_the_first_look
+    if how == "429":
+        assert at_the_repeat["error"] == at_the_first_look["error"]
+    else:
+        assert at_the_repeat.get("code") == "outcome_unknown", at_the_repeat
+    assert [w["state"] for w in daemon.writes()[1:]] == [
+        "failed" if how == "429" else "unknown", "refused"]
+    assert len(fake.patches()) == 2
     assert fake.page(P1)["icon"] == HOSTED_IMAGE
 
 
@@ -509,5 +562,9 @@ def test_a_field_edited_before_the_revert_of_an_update_is_sent_again_is_kept(
 
     answer = daemon.call(op="revert", profile="editor", write_id=ours["write_id"])
 
-    assert answer.get("code") == "version_conflict", answer
+    if how == "429":
+        assert answer.get("code") == "version_conflict", answer
+    else:
+        assert_unknown(daemon, answer)
+    assert len(fake.patches()) == 2
     assert name(fake) == "Edited"

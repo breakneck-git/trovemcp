@@ -362,6 +362,17 @@ def look_failed(exc: Failed, lost: str | None) -> Failed | Unknown:
                    f"read to see whether it landed ({exc.message})")
 
 
+def whether_landed(sent: bool, before: bool, said: str, what: str) -> bool:
+    """Whether a write whose answer was lost landed, by its target read since: one that
+    holds all that was `sent`, it did; one that holds all it held `before`, it did not.
+    One that holds neither tells nothing, for someone edited it meanwhile: Unknown.
+    `said`: what became of the write; `what`: the target, in words."""
+    if sent or before:
+        return sent
+    raise Unknown(f"{said}; {what} is neither as it was nor as the write leaves it, so "
+                  "someone may have edited it meanwhile")
+
+
 def landed_after(stop: Failed | Unknown, lost: str | None,
                  look: Callable[[str], T | None]) -> T:
     """What a write ends as whose last request ended in `stop` (a 429 waited out to
@@ -370,8 +381,9 @@ def landed_after(stop: Failed | Unknown, lost: str | None,
     lost, `stop`. Else that request may have landed late, and the last one too:
     `look(lost)` reads once more whether the write is there, and gives what it
     read where it is, the write done, or None, `stop`. A look that cannot be taken
-    leaves the outcome unknown (`look_failed`); a `stop` unknown stays so. Called as
-    the error `stop` was made of is handled: that one is not shown with it."""
+    leaves the outcome unknown (`look_failed`), and so does one that raises Unknown
+    (`whether_landed`); a `stop` unknown stays so. Called as the error `stop` was made
+    of is handled: that one is not shown with it."""
     if lost is None or isinstance(stop, Unknown):
         raise stop from None
     try:

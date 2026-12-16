@@ -5,7 +5,9 @@ stops it.
 The first request may land late, past the look after its lost answer, and the second
 may land before Notion answers it with an error. So after the last request the daemon
 reads once more what the write changes: the write there is `ok` and its row `done`;
-not there, `failed` for what stopped it; that read not taken, `outcome_unknown`.
+not there, `failed` for what stopped it; that read not taken, `outcome_unknown`. So
+too where a field written holds neither what was sent nor what it held before: the
+write may have landed and someone edited it since.
 
 The daemon and its profiles are those of `test_write_move`. Every id, name and value
 is invented.
@@ -21,7 +23,7 @@ from typing import Any
 
 import pytest
 from fake_notion import FakeNotion
-from test_write_daemon import DS_MAIN, P1, P2, P4, Daemon
+from test_write_daemon import DS_MAIN, P1, P2, P4, Daemon, page_id
 from test_write_live_place import _body_version
 from test_write_move import held, move_daemon  # noqa: F401 - fixtures
 from test_write_place_repeat import (
@@ -31,8 +33,8 @@ from test_write_place_repeat import (
     _assert_unknown,
     _going_on,
 )
-from test_write_trash_window import break_reads
-from test_write_update_window import OURS, crowd, name, owner
+from test_write_trash_window import break_reads, rename
+from test_write_update_window import MANY, OURS, crowd, name, owner, set_owner
 
 from trove.notion import RateLimited
 from trove.sync.write_journal import Failed, landed_after
@@ -258,6 +260,158 @@ def test_a_field_that_landed_by_the_first_429_is_not_a_conflict_with_itself(
     _assert_done(daemon, answer)
     assert name(fake) == "Ours"
     assert _sends(daemon, fake, path) == 2
+
+
+def _icon(d: Daemon, _fake: FakeNotion) -> Callable[[], dict]:
+    return lambda: d.call(profile="editor", page_id=P1, expected_version=d.version(P1),
+                          icon="🚀")
+
+
+def _two_fields(d: Daemon, _fake: FakeNotion) -> Callable[[], dict]:
+    return lambda: d.call(profile="editor", page_id=P1, expected_version=d.version(P1),
+                          properties={"Name": "Ours", "Amount": 42})
+
+
+def _made_long(d: Daemon, fake: FakeNotion) -> Callable[[], dict]:
+    crowd(d, fake, MANY[:3])
+    return lambda: d.call(profile="editor", page_id=P4, expected_version=d.version(P4),
+                          properties={"Owner": OURS})
+
+
+THEIRS = [*MANY[:29], page_id(250)]
+THEIR_ICON = {"type": "emoji", "emoji": "🌵"}
+# The page, the update, the edit of someone else, whether the page still holds it.
+EDITED: dict[str, tuple[str, Callable[[Daemon, FakeNotion], Callable[[], dict]],
+                        Callable[[FakeNotion], object], Callable[[FakeNotion], bool]]] = {
+    "a field": (P1, _field, lambda fake: rename(fake, P1),
+                lambda fake: name(fake) == "Edited"),
+    "one field of two": (P1, _two_fields, lambda fake: rename(fake, P1),
+                         lambda fake: name(fake) == "Edited"),
+    "the icon": (P1, _icon, lambda fake: fake.page(P1).update(icon=dict(THEIR_ICON)),
+                 lambda fake: fake.page(P1)["icon"] == THEIR_ICON),
+    "a list of 25 or more": (P4, _long_list, lambda fake: set_owner(fake, THEIRS),
+                             lambda fake: owner(fake) == THEIRS),
+    "a list cut short": (P4, _long_list, lambda fake: set_owner(fake, MANY[:2]),
+                         lambda fake: owner(fake) == MANY[:2]),
+    "a list made long": (P4, _made_long, lambda fake: set_owner(fake, THEIRS),
+                         lambda fake: owner(fake) == THEIRS),
+}
+# How the second send ends, as the client is told, and the words for it.
+STOPS = {"429": "rate_limited", "400": "validation_error"}
+
+
+def _lost_then_stopped(d: Daemon, fake: FakeNotion, page: str, stop: str, **last: Any) -> int:
+    """The answer to the first request is lost and the second is stopped, its last answer
+    `last`. The requests sent in all."""
+    path = PATHS["update_page"]
+    target = f"^/v1/pages/{page}$"
+    if stop == "429":
+        _lost_then(d, fake, Path(path.method, target, page, path.ready, path.landed, target),
+                   **last)
+        return 1 + d.client._attempts
+    fake.fail(target, 502, times=1, method="PATCH")
+    fake.fail(target, 400, times=1, method="PATCH", code="validation_error", **last)
+    return 2
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["landed", "not landed"])
+@pytest.mark.parametrize("stop", STOPS)
+@pytest.mark.parametrize("what", EDITED)
+def test_what_someone_edited_by_the_last_answer_leaves_the_outcome_unknown(
+        daemon: Daemon, fake: FakeNotion, what: str, stop: str, applied: bool) -> None:
+    """Neither what was sent nor what was there before: it tells nothing of the write."""
+    page, ready, edit, kept = EDITED[what]
+    send = ready(daemon, fake)
+    sends = _lost_then_stopped(daemon, fake, page, stop, applied=applied)
+    edited: list[object] = []
+
+    def once_stopped() -> None:
+        """The edit, after the last request and before the read that follows it."""
+        if len(fake.patches()) == sends and not edited:
+            edited.append(edit(fake))
+
+    fake.slow("GET", once_stopped)
+
+    answer = send()
+
+    _assert_unknown(daemon, answer)
+    assert STOPS[stop] in answer["error"] and "read the page" in answer["error"], answer
+    assert "did not land" not in answer["error"], answer
+    assert kept(fake)
+    assert len(fake.patches()) == sends
+
+
+@pytest.mark.parametrize("by", ["the look after the lost answer", "the 429 after it"])
+def test_an_icon_someone_put_after_a_lost_answer_is_not_written_over(
+        daemon: Daemon, fake: FakeNotion, by: str) -> None:
+    """The version of the page does not tell of an icon: the icon itself is looked at."""
+    target = f"^/v1/pages/{P1}$"
+    send = _icon(daemon, fake)
+
+    def put() -> None:
+        fake.page(P1)["icon"] = dict(THEIR_ICON)
+
+    first = by == "the look after the lost answer"
+    fake.fail(target, 502, times=1, method="PATCH", then=put if first else None)
+    if not first:
+        fake.fail(target, times=1, method="PATCH", then=put, **RATE)  # type: ignore[arg-type]
+
+    answer = send()
+
+    _assert_unknown(daemon, answer)
+    assert "did not land" not in answer["error"], answer
+    assert fake.page(P1)["icon"] == THEIR_ICON
+    assert len(fake.patches()) == (1 if first else 2)
+
+
+@pytest.mark.parametrize("stop", STOPS)
+def test_one_field_as_sent_and_another_as_it_was_leave_the_outcome_unknown(
+        daemon: Daemon, fake: FakeNotion, stop: str) -> None:
+    """A write lands whole or not at all: someone put one of its fields back, or wrote
+    the other as it would."""
+    send = _two_fields(daemon, fake)
+    _lost_then_stopped(daemon, fake, P1, stop, then=lambda: rename(fake, P1, "Ours"))
+
+    answer = send()
+
+    _assert_unknown(daemon, answer)
+    assert STOPS[stop] in answer["error"], answer
+    assert name(fake) == "Ours"
+    assert fake.page(P1)["properties"]["Amount"]["number"] != 42
+
+
+@pytest.mark.parametrize("stop", STOPS)
+@pytest.mark.parametrize("what", EDITED)
+def test_an_edit_of_another_field_leaves_a_write_that_did_not_land_failed(
+        daemon: Daemon, fake: FakeNotion, what: str, stop: str) -> None:
+    """What was to be written is as it was: said for what stopped the write."""
+    page, ready, _edit, _kept = EDITED[what]
+    send = ready(daemon, fake)
+
+    def another() -> None:
+        fake.page(page)["properties"]["Done"]["checkbox"] = True
+
+    _lost_then_stopped(daemon, fake, page, stop, then=another)
+
+    answer = send()
+
+    _assert_failed(daemon, answer, "notion_error")
+    assert STOPS[stop] in answer["error"], answer
+    assert fake.page(page)["properties"]["Done"]["checkbox"] is True
+
+
+def test_an_icon_as_sent_and_a_field_as_it_was_leave_the_outcome_unknown(
+        daemon: Daemon, fake: FakeNotion) -> None:
+    """At the look right after the lost answer too: it is not sent again."""
+    fake.fail(f"^/v1/pages/{P1}$", 502, times=1, method="PATCH",
+              then=lambda: fake.page(P1).update(icon={"type": "emoji", "emoji": "🚀"}))
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Name": "Ours"}, icon="🚀")
+
+    _assert_unknown(daemon, answer)
+    assert len(fake.patches()) == 1
+    assert name(fake) != "Ours"
 
 
 def test_what_stops_a_write_does_not_carry_the_error_it_was_made_of() -> None:

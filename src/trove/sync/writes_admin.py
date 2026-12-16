@@ -78,6 +78,7 @@ from trove.sync.write_journal import (
     before_repeat,
     failure,
     landed_then_failed,
+    whether_landed,
 )
 from trove.sync.write_journal import read as _read
 from trove.version import canonical_json, schema_hash
@@ -1588,9 +1589,6 @@ def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[
     except Failed as exc:
         raise Unknown(f"{lost} and {what} could not be read to see whether it landed "
                       f"({exc.message})") from None
-    if check.landed(seen):
+    if whether_landed(check.landed(seen), check.untouched(seen), lost, what):
         return _Sent(seen, lost)
-    if check.untouched(seen):
-        raise Failed("notion_error", f"{lost}; {what} is as it was: the write did not land")
-    raise Unknown(f"{lost}; {what} is neither as it was nor as the write leaves it, so "
-                  "someone may have edited it meanwhile")
+    raise Failed("notion_error", f"{lost}; {what} is as it was: the write did not land")

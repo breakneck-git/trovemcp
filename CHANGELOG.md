@@ -390,6 +390,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer said that the write did not land, though it may have. Read the collection, the
   database or the view before writing it again. Where it is as it was, the answer is
   `notion_error`, the write did not land, as before.
+- So is an `update_page`, an `update_page_destructive` or the `revert` of one whose
+  answer was lost, where a property, a list of 25 or more or the icon it writes was
+  edited by someone else by the time Trove looked: what is read is neither all as it was
+  nor all as sent, so the write may have landed before the edit. The answer names what
+  stopped the write if it was sent again, and says to read the page; nothing more is sent
+  and the edit is kept. Before, it was `version_conflict`, or the error that stopped the
+  second request, its row `failed`, as if the write had not landed; an icon put there
+  meanwhile was written over and the answer was `ok`. An edit of another property alone
+  is `version_conflict`, as before, and so is any edit found where no answer was lost.
 
 ## [0.2.2] - 2026-12-11
 

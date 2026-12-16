@@ -60,11 +60,13 @@ schema, the database, the views — are `writes_admin`'s.
 A PATCH is never sent again blindly: after a 5xx, a 409 `conflict_error`,
 a broken connection or an answer that is not JSON the page is read, a list of 25
 or more that was written whole; if it holds
-what was asked the write is done; if it is still at the version read, the PATCH
-goes once more; otherwise it is a version conflict. When that look — at the page,
-its body or a list of 25 or more — fails or is stopped, nobody can tell whether
-the write landed: the row is `unknown` and the answer `outcome_unknown`, a stop
-while the PATCH waits to go once more included.
+what was asked the write is done; if what was to be written is as it was, the write
+did not land: the PATCH goes once more to a page still at the version read, and is a
+version conflict at one edited elsewhere. If it is neither, someone edited it, before
+the write or after it landed, and nobody can tell which: the row is `unknown` and the
+answer `outcome_unknown` (`whether_landed`). So it is too when that look — at the page,
+its body or a list of 25 or more — fails or is stopped, a stop while the PATCH waits to
+go once more included.
 
 After a 429, which says the write did not land, any write to a page Trove holds
 — of the page, its body, a template or a comment — looks at the place of the page
@@ -165,6 +167,7 @@ from trove.sync.write_journal import (
     look_failed,
     once_sent,
     target_name,
+    whether_landed,
 )
 from trove.sync.write_journal import STOPPED as _STOPPED
 from trove.sync.write_journal import Ambiguous as _Ambiguous
@@ -1423,10 +1426,11 @@ class WriteService:
             return {"ok": True, "dry_run": True, "write_id": write_id, "version": version,
                     "notion_request": notion_request, "diff": diff}
 
-        def holds(seen: dict) -> bool:
-            return flagged_gone(seen) is trash
+        def holds(seen: dict) -> tuple[bool, bool]:
+            # Of two values, one not sent is the one before.
+            return flagged_gone(seen) is trash, flagged_gone(seen) is not trash
 
-        def still(seen: dict | None) -> None:
+        def still(seen: dict | None, _lost: bool) -> None:
             """The page still as asked, before the PATCH goes again. `seen`: the
             page as just read, if it was."""
             if body_since is not None:
@@ -2119,26 +2123,40 @@ class WriteService:
                     "notion_request": notion_request, "diff": diff,
                     **_made_key(_to_make(planned))}
 
-        def holds(seen: dict) -> bool:
-            """Whether the page holds what was sent. A list of 25 or more is judged
-            whole, never by its cut in the page, and read only where the rest
-            landed; one neither as sent nor as it was is a `version_conflict`."""
-            properties = by_id(seen["properties"])
-            cut = _cut(properties, planned)
-            if not (all(landed(p, properties.get(p.pid)) for p in planned if p.pid not in cut)
-                    and _icon_landed(seen, body)):
-                return False
-            lists = self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
-                                    again=True)
-            return all(landed(p, lists[p.pid]) for p in planned if p.pid in cut)
+        icon_before = strip_file(page.get("icon"))
 
-        def still(seen: dict | None) -> None:
+        def holds(seen: dict) -> tuple[bool, bool]:
+            """Whether the page holds all that was sent, and whether it holds all that
+            was there before. A list of 25 or more is judged whole, never by its cut in
+            the page, and read only where the rest does not tell that it is neither."""
+            properties = strip_volatile(by_id(seen["properties"]))
+            cut = _cut(properties, planned)
+            short = [p for p in planned if p.pid not in cut]
+            sent = _icon_landed(seen, body) and all(
+                landed(p, properties.get(p.pid)) for p in short)
+            as_before = ("icon" not in body or strip_file(seen.get("icon")) == icon_before) \
+                and all(_unchanged(before[p.pid], properties.get(p.pid)) for p in short)
+            if cut and (sent or as_before):
+                whole, unread, over = self._lists(seen, planned)
+                if unread:
+                    raise _Failed("notion_error", _unread(unread))
+                # One longer than Trove reads is neither: no such list is written,
+                # nor written over.
+                lists = [p for p in planned if p.pid in cut]
+                sent = sent and not over and all(landed(p, whole[p.pid]) for p in lists)
+                as_before = as_before and not over and all(
+                    _unchanged(before[p.pid], whole[p.pid]) for p in lists)
+            return sent, as_before
+
+        def still(seen: dict | None, lost: bool) -> None:
             """Before the PATCH goes again: the version and the place of the page,
             the lists of 25 or more the version does not cover, and the icon where
             one Notion hosts is not to be lost. `seen`: the page as just read, if it
             was. The version does not cover the icon either: the one the page holds
             now is what is before the write, unless it is the one sent, which a
-            request whose answer was lost may have left."""
+            request whose answer was `lost` may have left. After such a request
+            another icon stops the write: it may have been put over the one sent."""
+            nonlocal icon_before
             seen = self._still_at(
                 profile, level, page_id, source, expected, seen,
                 lambda fields: _conflict(_changed(fields, stored_props, names)))
@@ -2147,8 +2165,11 @@ class WriteService:
             self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
                             again=True)
             if not _icon_landed(seen, body):
-                journal.update(before_json=canonical_json(
-                    _record(before, strip_file(seen.get("icon")))))
+                now = strip_file(seen.get("icon"))
+                if lost and now != icon_before:
+                    raise _Failed("version_conflict", _conflict(["icon"]))
+                icon_before = now
+                journal.update(before_json=canonical_json(_record(before, now)))
 
         patched = self._send(page_id, body, holds, expected, still=still)
         try:
@@ -2273,23 +2294,13 @@ class WriteService:
         cut_now = _cut(by_id(page["properties"]), planned)
         if not cut_now:
             return {}
-        try:
-            whole, incomplete = relations.complete(
-                self._client, page, self._settings.sync.relation_page_limit
-            )
-        except Stopped as exc:
-            raise _failure(exc) from None
+        whole, unread, over = self._lists(page, planned)
         held_cut = set(json.loads(stored_cut)) if stored_cut else set()
-        # The reading of these failed; a list past the limit says `limit`.
-        failed = {pid for pid, cut in (incomplete or {}).items() if "limit" not in cut}
-        moved, unread = [], []
+        moved = []
         for p in planned:
-            if p.pid not in cut_now:
+            if p.pid not in cut_now or p.name in unread:
                 continue
-            if p.pid in failed:
-                unread.append(p.name)
-                continue
-            if p.pid in (incomplete or {}) or p.pid in held_cut:
+            if p.pid in over or p.pid in held_cut:
                 moved.append(p.name)
                 continue
             now = flatten_value(whole[p.pid])
@@ -2303,9 +2314,26 @@ class WriteService:
                 + " (a list of 25 or more, read whole; or Trove holds it cut)",
             )
         if unread:
-            raise _Failed("notion_error", "a list of 25 or more could not be read whole: "
-                          + ", ".join(sorted(unread)))
-        return {pid: whole[pid] for pid in cut_now}
+            raise _Failed("notion_error", _unread(unread))
+        return whole
+
+    def _lists(
+        self, page: dict, planned: list[Planned]
+    ) -> tuple[dict[str, Any], list[str], set[str]]:
+        """The relation and people lists of `planned` that come cut in the page, read
+        whole, by property id; the names of those that could not be read; the ids of
+        those longer than Trove reads."""
+        cut = _cut(by_id(page["properties"]), planned)
+        try:
+            whole, incomplete = relations.complete(
+                self._client, page, self._settings.sync.relation_page_limit
+            )
+        except Stopped as exc:
+            raise _failure(exc) from None
+        over = {pid for pid, why in (incomplete or {}).items() if "limit" in why}
+        unread = [p.name for p in planned
+                  if p.pid in cut and p.pid in (incomplete or {}) and p.pid not in over]
+        return {pid: whole[pid] for pid in cut}, unread, over & cut
 
     # -- Notion --------------------------------------------------------------
 
@@ -2338,30 +2366,43 @@ class WriteService:
         self,
         page_id: str,
         body: dict,
-        holds: Callable[[dict], bool],
+        holds: Callable[[dict], tuple[bool, bool]],
         expected: str | None,
         *,
-        still: Callable[[dict | None], None],
+        still: Callable[[dict | None, bool], None],
     ) -> dict:
         """PATCH, and after an answer that leaves it open, look before going again:
-        a page that `holds` what was sent is done; one still at `expected` (or, with
-        no version asked, one that does not hold it) gets the PATCH once more.
+        `holds` says whether a page read since has all that was sent, and whether it
+        has all that was there before. With the first the write is done; with the second
+        the PATCH goes once more, to a page still at `expected` (or with no version
+        asked); with neither the outcome is unknown (`whether_landed`).
         `holds` may read more of the page, and raise as `still` does.
         `still` is called before the PATCH goes again, after a 429 too (in place of
         the look of `_held`), and raises to stop it; it is given the page where it was
-        just read. A request has gone by then: what stops it is `failed`, not
-        `refused`. Once an answer was lost, a look that fails or is stopped leaves
-        the outcome unknown (`look_failed`), and a send again that ends otherwise
-        than answered is read once more: a page that `holds` what was sent is done
+        just read, and whether an answer was lost. A request has gone by then: what
+        stops it is `failed`, not `refused`. Once an answer was lost, a look that fails
+        or is stopped leaves the outcome unknown (`look_failed`), and after a send again
+        that ends otherwise than answered the page is read once more, by the same rule
         (`landed_after`)."""
         lost: str | None = None
 
-        def held(_lost: str) -> dict | None:
-            page = self._get(page_id)
-            if not holds(page):
-                return None
-            log.info("%s: the write landed though its answer was lost (%s)", page_id, _lost)
-            return page
+        def there(page: dict, stop: _Failed | None = None) -> bool:
+            """Whether the write, its answer lost, is in the page read since. `stop`:
+            what ended it when it was sent again, if it was."""
+            said = f"the answer to the write was lost ({lost})"
+            if stop is not None:
+                said += f", and sent again it was stopped ({stop.code}: {stop.message})"
+            if not whether_landed(*holds(page), said, "the page"):
+                return False
+            log.info("%s: the write landed though its answer was lost (%s)", page_id, lost)
+            return True
+
+        def after(stop: _Failed) -> dict:
+            def look(_lost: str) -> dict | None:
+                page = self._get(page_id)
+                return page if there(page, stop) else None
+
+            return landed_after(stop, lost, look)
 
         @contextmanager
         def looking() -> Iterator[None]:
@@ -2373,7 +2414,7 @@ class WriteService:
 
         def look_again(seen: dict | None = None) -> None:
             with looking():
-                still(seen)
+                still(seen, lost is not None)
 
         for attempt in (1, 2):
             try:
@@ -2385,14 +2426,13 @@ class WriteService:
                 # Before the look, or before any PATCH.
                 raise look_failed(_failure(exc), lost) from None
             except (NotionHTTPError, RateLimited) as exc:
-                return landed_after(_failure(exc), lost, held)
+                return after(_failure(exc))
             except _Failed as exc:  # the look before a send again after a 429
-                return landed_after(exc, lost, held)
+                return after(exc)
             with looking():
                 page = self._get(page_id)
-                landed_there = holds(page)
+                landed_there = there(page)
             if landed_there:
-                log.info("%s: the write landed though its answer was lost (%s)", page_id, lost)
                 return page
             version = page_version(strip_volatile(by_id(page["properties"])))
             if expected is not None and version != expected:
@@ -2406,7 +2446,10 @@ class WriteService:
                     "notion_error",
                     f"{lost}, twice; the page is as it was, the write did not land",
                 )
-            look_again(page)
+            try:
+                look_again(page)
+            except _Failed as exc:
+                return after(exc)
             log.info("%s: the write did not land (%s); once more", page_id, lost)
         raise AssertionError("unreachable")
 
@@ -2554,6 +2597,24 @@ def _refuse_uploaded_since(write_id: int, lost: list[str]) -> None:
             "now, which no link puts back, so the revert does not replace it; undo the "
             "write by hand",
         )
+
+
+def _unread(names: list[str]) -> str:
+    return "a list of 25 or more could not be read whole: " + ", ".join(sorted(names))
+
+
+def _unchanged(before: Any, now: Any) -> bool:
+    """Whether a property as read now holds what it held `before` a write, by what a
+    person edits. A list of 25 or more, read whole on both sides, by its members: the
+    version has no more than a mark for it."""
+    if not isinstance(before, Mapping) or not isinstance(now, Mapping):
+        return before is None and now is None
+    if before.get("type") != now.get("type"):
+        return False
+    if now.get("type") in ("relation", "people"):
+        was, held = (sorted(bare(i) for i in flatten_value(prop)) for prop in (before, now))
+        return bool(was == held)
+    return bool(normalize_writable(before) == normalize_writable(now))
 
 
 def _icon_landed(page: dict, body: dict) -> bool:

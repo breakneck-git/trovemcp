@@ -26,10 +26,9 @@ def made(d: Daemon) -> dict:
     return create(d, "keeper", properties={"Name": "Made by us"})
 
 
-def rename(fake: FakeNotion, page_id: str) -> None:
+def rename(fake: FakeNotion, page_id: str, name: str = "Edited") -> None:
     fake.page(page_id)["properties"]["Name"]["title"] = [
-        {"type": "text", "text": {"content": "Edited"}, "plain_text": "Edited",
-         "annotations": {}}]
+        {"type": "text", "text": {"content": name}, "plain_text": name, "annotations": {}}]
 
 
 def add_paragraph(fake: FakeNotion, page_id: str) -> None:
