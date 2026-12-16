@@ -165,6 +165,8 @@ def test_a_lost_answer_is_outcome_unknown_and_not_sent_again(
     answer = make(d, "star_admin")
 
     assert answer["code"] == "outcome_unknown", answer
+    assert answer["error"].endswith(
+        "see whether the database was made before making it again"), answer
     assert len(posted(d)) == 1
     (row,) = d.writes()
     assert row["state"] == "unknown"

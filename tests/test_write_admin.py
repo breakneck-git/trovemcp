@@ -1059,6 +1059,7 @@ def test_a_lost_answer_to_create_view_is_unknown(daemon: Daemon, fake: FakeNotio
                          name="Open", type="table")
     assert answer["code"] == "outcome_unknown", answer
     assert "list_views" in answer["error"]
+    assert answer["error"].endswith("see whether the view was made before making it again"), answer
     assert len(view_requests(fake)) == 1
     assert daemon.writes()[0]["state"] == "unknown"
 
@@ -1290,6 +1291,8 @@ def test_a_lost_answer_and_an_edit_since_leave_the_outcome_unknown(
 
     assert answer.get("code") == "outcome_unknown", answer
     assert "did not land" not in answer["error"] and "read the " in answer["error"]
+    target = {SOURCE: "data source", DATABASE: "database", VIEW: "view"}[path]
+    assert answer["error"].endswith(f"read the {target} before writing it again"), answer
     (row,) = daemon.writes()
     assert row["state"] == "unknown" and row["reason"] == "outcome_unknown"
 
@@ -1300,6 +1303,7 @@ def test_a_lost_answer_and_an_edit_since_leave_the_outcome_unknown(
     for dry_run in (True, False):
         back = daemon.call(op="revert", profile="owner", write_id=row["id"], dry_run=dry_run)
         assert back.get("code") == "invalid_value" and "unknown" in back["error"], back
+        assert f"look at the {target} first" in back["error"], back
     assert len(fake.patches()) == sent and held() == left
 
 

@@ -163,6 +163,7 @@ from trove.sync.write_journal import (
     listing_wait,
     look_failed,
     once_sent,
+    target_name,
 )
 from trove.sync.write_journal import STOPPED as _STOPPED
 from trove.sync.write_journal import Ambiguous as _Ambiguous
@@ -312,7 +313,7 @@ def _unknown(journal: _Journal, exc: _Unknown) -> dict:
     write_id = journal.end("unknown", reason="outcome_unknown")
     return refusal(
         "outcome_unknown",
-        f"{exc}; write {write_id} may have landed: read the page before writing it again",
+        f"{exc}; write {write_id} may have landed: {journal.next_step()}",
         write_id,
     )
 
@@ -1687,7 +1688,7 @@ class WriteService:
             raise Refused(
                 "invalid_value",
                 f"write {write_id} is unknown: it may or may not have landed; look at the "
-                "page first and write what it should hold",
+                f"{target_name(row['target_kind'])} first and write what it should hold",
             )
         partly = _body_partly_written(row, self._done_op(row))
         if partly and row["version_after"] in (None, "unknown") \

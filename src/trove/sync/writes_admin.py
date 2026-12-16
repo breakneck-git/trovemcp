@@ -1593,4 +1593,4 @@ def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[
     if check.untouched(seen):
         raise Failed("notion_error", f"{lost}; {what} is as it was: the write did not land")
     raise Unknown(f"{lost}; {what} is neither as it was nor as the write leaves it, so "
-                  f"someone may have edited it meanwhile: read {what}")
+                  "someone may have edited it meanwhile")

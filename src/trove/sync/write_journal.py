@@ -184,6 +184,11 @@ def close_stopped(conn: sqlite3.Connection) -> int:
     return cursor.rowcount
 
 
+def target_name(kind: str | None) -> str:
+    """The target of a row in words, by its `target_kind`."""
+    return (kind or "page").replace("_", " ")
+
+
 class Journal:
     """The `writes` row of one call."""
 
@@ -198,6 +203,14 @@ class Journal:
         # A taken row ended `unknown` keeps the time of its lost POST until this
         # call sends one of its own.
         self.keeps_lost_at = False
+
+    def next_step(self) -> str:
+        """What to look at before a write whose outcome is not known is made again: its
+        target, or, for one that makes a database or a view, whether it was made."""
+        what = target_name(self._fields.get("target_kind"))
+        if what != "page" and self._fields.get("target_id") is None:
+            return f"see whether the {what} was made before making it again"
+        return f"read the {what} before writing it again"
 
     def take(self, row: sqlite3.Row) -> None:
         """Go on with a row an earlier call left open, instead of a row of its own."""
