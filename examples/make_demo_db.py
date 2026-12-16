@@ -6,7 +6,7 @@ code. The rows are written through the sync's own `write` functions, so the file
 is what a sync would leave.
 
     python3 examples/make_demo_db.py            # writes examples/demo.db
-    TROVE_HOST=demo TROVE_CONFIG=examples/demo.toml uv run trove
+    TROVE_CONFIG=examples/demo.toml uv run trove
 
 Rerunning is safe: the generator is seeded and starts the file afresh, so it
 produces the same database.

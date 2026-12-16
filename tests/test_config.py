@@ -1,8 +1,9 @@
+import re
 from pathlib import Path
 
 import pytest
 
-from trove.config import find_config, load_scenarios
+from trove.config import Scenarios, find_config, load_scenarios
 from trove.errors import ConfigInvalid, ConfigNotFound, TroveError
 
 
@@ -156,10 +157,20 @@ def test_briefing_sections_that_are_not_tables_are_refused_with_a_sentence(
     assert "briefing" in str(raised.value)
 
 
-def test_the_example_config_declares_a_briefing_and_a_dossier() -> None:
-    """trove.example.toml is the config a new user copies: its scenarios load."""
+def test_the_example_config_shows_a_briefing_and_a_dossier_commented_out(
+    tmp_path: Path,
+) -> None:
+    """trove.example.toml is the config a new user copies: it makes no tool over
+    collections that are not theirs, and its scenarios load once uncommented."""
     example = Path(__file__).resolve().parents[1] / "trove.example.toml"
-    scenarios = load_scenarios(example)
+    assert load_scenarios(example) == Scenarios()
+
+    before, rest = example.read_text(encoding="utf-8").split("\n# -- dossier ")
+    shown, after = rest.split("\n# -- export contract ")
+    shown = re.sub(r"^# (?=\[|[a-z_]+ = )", "", shown, flags=re.MULTILINE)
+    copy = tmp_path / "trove.toml"
+    copy.write_text(f"{before}\n# -- dossier {shown}\n# -- export contract {after}")
+    scenarios = load_scenarios(copy)
     assert scenarios.projects_collection == "example_places"
     assert [s["title"] for s in scenarios.briefing_sections] == [
         "overdue", "open items by place", "log by week"

@@ -499,7 +499,7 @@ def test_example_toml_hosts_parse() -> None:
     """The shipped example names one host, and only that one."""
     laptop = settings.load_settings(EXAMPLE_TOML, host="laptop")
     assert (laptop.host.role, laptop.host.incremental_interval_s) == ("primary", 30)
-    assert laptop.host.integration == "example-integration"
+    assert laptop.host.integration == ""
     # The example keeps the product's defaults: it lists no key it does not change.
     assert laptop.sync == settings.SyncSettings()
     with pytest.raises(ConfigInvalid, match="no host 'example-replica'"):

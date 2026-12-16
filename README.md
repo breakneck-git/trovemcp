@@ -99,7 +99,6 @@ Add it to Claude Code (run in the clone, so `$PWD` is its root):
 ```bash
 claude mcp add trove-demo \
   -e TROVE_CONFIG="$PWD/examples/demo.toml" \
-  -e TROVE_HOST=demo \
   -- uv run --directory "$PWD" trove
 ```
 
@@ -113,8 +112,7 @@ or, in any client that takes a JSON config (Claude Desktop's
       "command": "uv",
       "args": ["run", "--directory", "/path/to/trovemcp", "trove"],
       "env": {
-        "TROVE_CONFIG": "/path/to/trovemcp/examples/demo.toml",
-        "TROVE_HOST": "demo"
+        "TROVE_CONFIG": "/path/to/trovemcp/examples/demo.toml"
       }
     }
   }
@@ -146,28 +144,30 @@ left for a few hours it is stale, and the answers will say so.
    role = "primary"                 # this machine writes the database from Notion
    db_path = "/absolute/path/to/trove.db"
    incremental_interval_s = 30      # seconds between incremental passes
-   integration = "my-integration"   # a label for your integration, kept in the database
    ```
 
    [`trove.example.toml`](https://github.com/breakneck-git/trovemcp/blob/main/trove.example.toml) shows every key with comments;
    copy it to `trove.toml` (git ignores that name) and replace its example
-   `[[sources]]`, `[dossier]` and `[briefing]` entries with your own, or delete
-   them.
+   `[[sources]]` entries with your own, or delete them. Its `[dossier]` and
+   `[briefing]` are commented out: each adds a tool once you fill it in.
 4. **Run the sync**, with the secret in the environment (the variable is
    `TROVE_NOTION_TOKEN` unless the host's `token_env` names another):
 
    ```bash
    export TROVE_NOTION_TOKEN=your_token_here
-   TROVE_CONFIG=/path/to/trove.toml TROVE_HOST=laptop uv run trove-sync
+   TROVE_CONFIG=/path/to/trove.toml uv run trove-sync
    ```
 
    Installed from PyPI, the last word of that command is replaced:
    `uvx --from trovemcp trove-sync` instead of `uv run trove-sync`. It keeps
    running and keeps the database in step; run it under your service
    manager (launchd, systemd) to keep it going.
-5. **Add the server** as in the demo, with your `TROVE_CONFIG` and
-   `TROVE_HOST` and without `TROVE_DB`. From PyPI the `command` is `uvx` and the
-   `args` are `["trovemcp"]`. The server needs no token.
+5. **Add the server** as in the demo, with your `TROVE_CONFIG` and without `TROVE_DB`.
+   From PyPI the `command` is `uvx` and the `args` are `["trovemcp"]`. The server
+   needs no token.
+
+A `trove.toml` with several `[hosts.<name>]` tables also needs `TROVE_HOST`, the
+name of this machine's, for the sync and for the server.
 
 ### The config
 
@@ -176,9 +176,9 @@ changes between workspaces**. It holds:
 
 - `[hosts.<name>]` — a machine that holds a copy of the database: its `role`
   (`primary` writes it from Notion, `replica` follows), its `db_path`,
-  `integration` (a label) and `token_env`, the **name** of the environment
-  variable that holds the integration token. The token itself is never written
-  in the file.
+  `integration` (optional, a label kept in the database) and `token_env`, the
+  **name** of the environment variable that holds the integration token. The
+  token itself is never written in the file.
 - nothing about which databases to read: the sync reads every data source
   shared with its integration, whole. Each one found is a collection named after
   its title (`Task list` → `task_list`), kept under that name if the database is
@@ -252,7 +252,7 @@ changes between workspaces**. It holds:
 [[sources]]
 name = "manuscripts"
 data_source_id = "<the data source's id>"
-archived_fields = []                 # [] says "this source has no archive"
+archived_fields = ["<property id>"]  # optional: the checkboxes that archive a page
 status_field = "<property id>"
 closed_status = ["Printed", "Withdrawn"]
 
@@ -267,8 +267,8 @@ closed_status = ["Printed", "Withdrawn"]
 
 The config is found via `TROVE_CONFIG`, else
 `~/.config/trove/trove.toml`; the working directory is never read. Relative
-paths in it start at its folder. `TROVE_HOST` picks the host; `TROVE_DB`
-replaces its `db_path`.
+paths in it start at its folder. `TROVE_HOST` picks the host where the
+file has several; `TROVE_DB` replaces its `db_path`.
 
 ### The `[sync]` keys
 
@@ -308,7 +308,6 @@ name a date of it and how many days back to keep:
 [[sources]]
 name = "example_log"
 data_source_id = "<the data source's id>"
-archived_fields = []
 window_field = "<property id>"       # the date the age of a page is counted by
 window_days = 90                     # keep the last 90 days, and today
 ```

@@ -22,6 +22,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from dataclasses import replace
@@ -30,6 +31,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
+from test_server_stdio import TOOLS, _calls, _payload
 
 from trove import db
 from trove.errors import ConfigInvalid
@@ -1769,6 +1771,44 @@ def test_sigterm_stops_cleanly(tmp_path: Path, fake) -> None:
         ).fetchone()[0] == 1
     finally:
         check.close()
+
+
+def test_the_smallest_config_of_readme_syncs_and_serves(tmp_path: Path, fake) -> None:
+    """README's first trove.toml, its db_path alone changed and a source with no key
+    but its name and id: no TROVE_HOST for the sync nor for the server."""
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    block = readme.split("The smallest one that works:")[1].split("```")[1]
+    text = textwrap.dedent(block.removeprefix("toml\n"))
+    assert text.count('"/absolute/path/to/trove.db"') == 1
+    path = tmp_path / "t.db"
+    text = text.replace('"/absolute/path/to/trove.db"', json.dumps(str(path)))
+    text += f'\n[[sources]]\nname = "loans"\ndata_source_id = "{DS_A}"\n'
+    fake.set_schema(DS_A, {
+        "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
+        "Fee": {"id": "pts", "name": "Fee", "type": "number", "number": {}},
+    })
+    env = process_env(tmp_path, fake.base_url, text)
+    del env["TROVE_HOST"], env["TROVE_DB"]
+    proc = subprocess.Popen(
+        [trove_sync()], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        seen = wait_for_runs(path, {"full"})
+        proc.send_signal(signal.SIGTERM)
+        _out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert "full" in seen, err.decode()
+    assert proc.returncode == 0, err.decode()
+
+    names, results = _calls(tmp_path / "trove.toml", [
+        ("query", {"collection": "loans", "state": state}) for state in ("active", "closed")
+    ], {"TROVE_HOST": ""})
+
+    assert set(names) == TOOLS - {"briefing", "project_dossier"}
+    assert [_payload(result)["count"] for result in results] == [1, 0]
 
 
 def test_the_process_scrubs_signed_links_from_old_rows_of_the_journal(

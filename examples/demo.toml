@@ -2,7 +2,7 @@
 # not exist, as a sync database. Generate it, then point the server here:
 #
 #     python3 examples/make_demo_db.py
-#     TROVE_HOST=demo TROVE_CONFIG=examples/demo.toml uv run trove
+#     TROVE_CONFIG=examples/demo.toml uv run trove
 #
 # The file differs from trove.example.toml at the repository root only in the host, the
 # sources and the properties they name. Nothing about the server changes between

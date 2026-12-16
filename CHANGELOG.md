@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Next, after 0.2.3]
+
+### Changed
+
+- **Breaking**: `briefing` is in the list of tools only where `trove.toml` has a
+  `[[briefing.sections]]`, and `project_dossier` only where it has `[dossier]
+  projects_collection`. Before, both were always there: without the keys the first
+  answered with no section, the second only refused. Whoever has set them sees no
+  difference; a client that calls `briefing` without a section now gets an error.
+- The only `[hosts.<name>]` table of `trove.toml` is taken without `TROVE_HOST`.
+  With several, `TROVE_HOST` is needed as before, and a name that is not in the file
+  is still refused.
+- `integration` of a host is optional. Without it the label in the database
+  (`sync_meta` in `status`) is empty from the next start of `trove-sync` on.
+- `archived_fields` of a `[[sources]]` entry is optional: without it the source has
+  no archive, as with `[]`.
+- `trove.example.toml` shows `[dossier]` and `[[briefing.sections]]` commented out.
+
 ## [Unreleased]
 
 ### Fixed

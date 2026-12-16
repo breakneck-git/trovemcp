@@ -48,8 +48,9 @@
 # environment, else the git sha of its checkout.
 
 # -- hosts -------------------------------------------------------------------------
-# TROVE_HOST picks one; TROVE_DB replaces its db_path. role and integration are
-# labels written to the database. The Notion token comes from the environment.
+# With several, TROVE_HOST picks one; TROVE_DB replaces its db_path. role and
+# integration (optional) are labels written to the database. The Notion token comes
+# from the environment.
 # export_dir, if set, is where every whole full pass writes one JSON file per
 # collection; no key, no export.
 [hosts.laptop]
@@ -57,7 +58,7 @@ role = "primary"
 db_path = "trove.db"                # relative paths start at the folder of this file
 # export_dir = "export"
 incremental_interval_s = 30
-integration = "example-integration"
+# integration = "example-integration"
 
 # -- writing -----------------------------------------------------------------------
 # By default Trove only reads. Writing takes a [write] table, a profiles file you
@@ -78,7 +79,8 @@ integration = "example-integration"
 # -- sources -----------------------------------------------------------------------
 # The data sources the sync reads. Roles are addressed by property id,
 # percent-encoded as the API sends it; the name beside each is a comment, since a
-# rename keeps the id. archived_fields is mandatory: [] says "no archive".
+# rename keeps the id. name and data_source_id are required, the rest is optional:
+# without archived_fields, say, a source has no archive.
 
 # Requests: a status resolves them, a checkbox shelves them, a relation ties
 # each to a place.
@@ -121,7 +123,6 @@ last_edited_time = ""
 [[sources]]
 name = "example_log"  # Example log
 data_source_id = "00000000-0000-4000-8000-0000000000e3"
-archived_fields = []
 # Every source is kept whole. For one that grows without end, name a date and how
 # many days back from today to keep, both keys or neither: older pages are left out
 # of the local database, pages without the date stay, Notion itself is not touched.
@@ -143,35 +144,37 @@ export = false
 
 # -- dossier -----------------------------------------------------------------------
 # project_dossier: how many items it lists before reporting the rest as a count,
-# and which source a dossier is about (required for the tool: no default). Here
-# a dossier is a place's: the requests and the log records that point at it.
-[dossier]
-limit = 10
-projects_collection = "example_places"
+# and which source a dossier is about. The tool is offered only with
+# projects_collection. Here a dossier is a place's: the requests and the log
+# records that point at it.
+# [dossier]
+# limit = 10
+# projects_collection = "example_places"
 
 # -- briefing ----------------------------------------------------------------------
 # A standing briefing is declared here, section by section, so another workspace
-# gets another briefing without new code. "$today" is today's date.
-[[briefing.sections]]
-title = "overdue"
-collection = "example_db"
-state = "active"
-fields = ["Name", "Needed by", "Owner"]
-sort = "Needed by"
-where = { "Needed by" = { before = "$today" } }
+# gets another briefing without new code. "$today" is today's date. The tool
+# briefing is offered only with a section.
+# [[briefing.sections]]
+# title = "overdue"
+# collection = "example_db"
+# state = "active"
+# fields = ["Name", "Needed by", "Owner"]
+# sort = "Needed by"
+# where = { "Needed by" = { before = "$today" } }
 
-[[briefing.sections]]
-title = "open items by place"
-collection = "example_db"
-state = "active"
-group_by = "Place"
+# [[briefing.sections]]
+# title = "open items by place"
+# collection = "example_db"
+# state = "active"
+# group_by = "Place"
 
 # A date field cut into weeks; the week is counted in [sync] timezone.
-[[briefing.sections]]
-title = "log by week"
-collection = "example_log"
-group_by = "Start"
-bucket = "week"
+# [[briefing.sections]]
+# title = "log by week"
+# collection = "example_log"
+# group_by = "Start"
+# bucket = "week"
 
 # -- export contract ---------------------------------------------------------------
 # What the readers of the export rely on: a set of files that breaks it is not
