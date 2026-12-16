@@ -20,9 +20,9 @@ from typing import Any
 
 import pytest
 from fake_notion import FakeNotion
-from test_write_daemon import P1, P2, P4, Daemon
+from test_write_daemon import DS_MAIN, P1, P2, P4, Daemon
 from test_write_live_place import _body_version
-from test_write_move import move_daemon  # noqa: F401 - fixtures
+from test_write_move import held, move_daemon  # noqa: F401 - fixtures
 from test_write_place_repeat import (
     AWAY,
     Case,
@@ -83,9 +83,29 @@ def _trash(d: Daemon, fake: FakeNotion) -> Callable[[], dict]:
     return lambda: case.call("trash_page")
 
 
+def _restore(d: Daemon, fake: FakeNotion) -> Callable[[], dict]:
+    case = Case(d, fake)
+    assert case.call("trash_page")["ok"]
+    d.mark = len(fake.requests)
+    return lambda: case.call("restore_page")
+
+
+def _untrash(d: Daemon, fake: FakeNotion) -> Callable[[], dict]:
+    case = Case(d, fake)
+    case.first = case.call("trash_page")
+    d.mark = len(fake.requests)
+    return case.revert
+
+
 PATHS = {
     "trash_page": Path("PATCH", f"^/v1/pages/{P2}$", P2, _trash,
                        lambda fake: fake.page(P2)["in_trash"] is True, f"^/v1/pages/{P2}$"),
+    "restore_page": Path("PATCH", f"^/v1/pages/{P2}$", P2, _restore,
+                         lambda fake: fake.page(P2)["in_trash"] is False,
+                         f"^/v1/pages/{P2}$"),
+    "revert of a trash_page": Path("PATCH", f"^/v1/pages/{P2}$", P2, _untrash,
+                                   lambda fake: fake.page(P2)["in_trash"] is False,
+                                   f"^/v1/pages/{P2}$"),
     "update_page": Path("PATCH", f"^/v1/pages/{P1}$", P1, _field,
                         lambda fake: name(fake) == "Ours", f"^/v1/pages/{P1}$"),
     "update_page of a list of 25 or more": Path(
@@ -193,6 +213,31 @@ def test_a_write_that_landed_on_a_page_moved_before_the_repeat_is_done(
     _assert_done(daemon, answer)
     assert path.landed(fake)
     assert _sends(daemon, fake, path) == 2
+
+
+@pytest.mark.parametrize("what, op", [("restore_page", "restore_page"),
+                                      ("revert of a trash_page", "revert")])
+def test_a_page_out_of_the_trash_by_the_last_429_is_told_as_it_is(
+        daemon: Daemon, fake: FakeNotion, what: str, op: str) -> None:
+    """It lands after the last look, which found the page still in the trash: the answer, the row and the page Trove holds are those of a restore."""
+    path = PATHS[what]
+    send = path.ready(daemon, fake)
+    trashed = daemon.writes()[-1]["id"]
+    _lost_then(daemon, fake, path, applied=True)
+
+    answer = send()
+
+    _assert_done(daemon, answer)
+    assert answer["diff"] == {"in_trash": [True, False]}
+    assert answer["db_fresh"] is True and held(daemon, P2) == (DS_MAIN, None)
+    row = daemon.writes()[-1]
+    assert (row["id"], row["op"], row["reason"]) == (answer["write_id"], op, None)
+    assert json.loads(row["before_json"]) == {"in_trash": True}
+    assert json.loads(row["after_json"]) == {
+        "in_trash": False, "body_version": _body_version(daemon)}
+    assert row["version_after"] == answer["version"] == daemon.version(P2)
+    (reverted_by,) = [w["reverted_by"] for w in daemon.writes() if w["id"] == trashed]
+    assert reverted_by == (row["id"] if op == "revert" else None)
 
 
 def test_a_field_that_landed_by_the_first_429_is_not_a_conflict_with_itself(
