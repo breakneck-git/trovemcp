@@ -54,14 +54,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The daily sweep of the pages outside databases no longer fails where Notion cuts the
   search at its result limit, as it may with more than 10,000 pages shared with the
   integration, rows of databases counted: before, a new installation then read none of
-  their edits until the next day's sweep. Search cannot be asked for the rest, but it
-  gives the last edited pages first: those are in, and later edits are read from there
-  on. The sweep is still not a whole one: `full_success_at` stays, `full_error` in
-  `status` says why, and its run in the journal is not `ok`. A page it did not
-  reach is marked gone only once Notion says so of its id. A search cut between sweeps
-  passes where it reached the last pass's edits, on whichever page of the answer;
-  before, it failed unless they were on the first one. Where it did not reach
-  them it is a failure, as before.
+  their edits until the next day's sweep. Now the rest is read by a second search from
+  the other end, the first edited first, up to where the first one ended; a list within
+  the limit takes no request more. Where the two do not meet, as with more than about
+  20,000 pages, those between cannot be had until they are edited: the sweep is no
+  failure and later edits are read from there on, but it is not a whole one either:
+  `full_success_at` stays, `full_error` in `status` names the edit times between which
+  pages are not read, and its run in the journal is not `ok`. A page it did not reach is
+  marked gone only once Notion says so of its id.
+- A pass of those pages between sweeps that Notion cuts before it reached the last
+  pass's edits, as after a long time down, goes on as a sweep, and the next one is due a
+  day after it. Before, it failed, and so did every tick until the daily sweep, at the
+  cost of a whole search each. One that reached them passes, on whichever page of the
+  answer they were; before, only on the first.
 - A database whose listing Notion does not give whole no longer holds up the others:
   before, each tick read every database whole until it went through, which it never
   did. Now the others keep their rhythm, and the failed pass of that one is tried

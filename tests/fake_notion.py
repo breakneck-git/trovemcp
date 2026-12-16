@@ -186,9 +186,13 @@ class FakeNotion:
         # Search answers with partial data sources: id and properties only,
         # and partial pages: id only.
         self._partial_search = False
+        self._partial_pages: set[str] = set()
         # Search gives so many results and marks its answers incomplete: the most it
         # gives (None: all there are) and the reason it says.
         self._search_cut: tuple[int | None, str | None] | None = None
+        # The direction of the search of pages that comes out of order, and the places
+        # of the two results changed over.
+        self._search_muddled: tuple[str, int, int] | None = None
         self._held: list[tuple[re.Pattern[str], threading.Event]] = []
         # What runs before each request of a method is answered (`slow`).
         self._slow: dict[str, Callable[[], object]] = {}
@@ -350,6 +354,15 @@ class FakeNotion:
         `reason` (None: with none named), where there are more; with no limit it gives
         them all and says so always."""
         self._search_cut = (limit, reason)
+
+    def partial_page(self, page_id: str) -> None:
+        """Search answers with this page partial from now on."""
+        self._partial_pages.add(page_id)
+
+    def muddle_search(self, direction: str, one: int, other: int) -> None:
+        """A search of pages sorted in `direction` gives the results at `one` and
+        `other` each in the place of the other."""
+        self._search_muddled = (direction, one, other)
 
     def put_loose_page(self, page: dict, parent: dict | None = None) -> None:
         """Add or replace a page outside every data source: under another page
@@ -1480,9 +1493,15 @@ class FakeNotion:
         else:
             rows.sort(key=lambda p: (p["last_edited_time"], p["id"]),
                       reverse=sort["direction"] == "descending")
+            if self._search_muddled and self._search_muddled[0] == sort["direction"]:
+                _direction, one, other = self._search_muddled
+                rows[one], rows[other] = rows[other], rows[one]
         if self._partial_search:
             return [{"object": "page", "id": p["id"]} for p in rows]
-        return [self._answer(p) for p in rows]
+        return [
+            {"object": "page", "id": p["id"]} if p["id"] in self._partial_pages
+            else self._answer(p) for p in rows
+        ]
 
     def _answer(self, page: dict) -> dict:
         """A page as an answer carries it: cut long lists under `cut_long_lists`."""

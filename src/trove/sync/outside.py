@@ -9,11 +9,15 @@ the whole list and asks Notion by id about each live page it did not meet
 (`passes.mark_confirmed_gone`): gone on 404 / 403, a trash flag, or a parent that is a
 data source now.
 
-Search may give so many pages and no more, those of data sources counted, and
-cannot be asked for the rest. A sweep cut there (`ResultLimit`) has read the last
-edited ones: it is no failure, and the passes after it go on from its start, but
-it is not whole either, and `full_error` says so until one is. The pages it did not
-meet are asked about by id like any other.
+Search may give so many pages and no more, those of data sources counted
+(`ResultLimit`). A sweep cut there has read the last edited ones, and searches again
+from the other end, the first edited first, up to where the first search ended
+(`_gap`). Where the two meet the sweep is whole, like one that was not cut. Where they
+do not, the pages between cannot be had: it is no failure, and the passes after it go
+on from its start, but it is not whole either, and `full_error` names the gap until a
+sweep is. The pages it did not meet are asked about by id like any other. A pass
+between sweeps that is cut before it reached the mark goes on as a sweep: it has read
+all that the first search of one gives.
 
 A partial page in the search (an id and no more) is read by id.
 """
@@ -21,11 +25,12 @@ A partial page in the search (an id and no more) is read by id.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import datetime
 
+from trove import db
 from trove.flatten import strip_volatile
-from trove.notion import NotionClient, NotionHTTPError, ResultLimit
+from trove.notion import NotionClient, NotionHTTPError, NotionIncomplete, ResultLimit
 from trove.settings import Settings, Source
 from trove.sync import passes, write
 from trove.sync.pages import EditTimeRefused, by_id, edited_at, flagged_gone, refused
@@ -46,16 +51,17 @@ def outside_pass(
     """Read the pages outside databases edited since the mark, or, once a day, all
     of them and those that went; `now` is the start of the pass.
 
-    Recorded as a full pass when it sweeps, else as an incremental one; an
-    exception partway is recorded and raised again, the marks left where they were.
-    A sweep cut at the result limit moves `success_at` alone, its error in
-    `full_error` and the journal.
+    Recorded as a full pass when it sweeps, one that became a sweep on the way too,
+    else as an incremental one; an exception partway, in either search, is recorded
+    and raised again, the marks left where they were. A sweep whose two searches did
+    not meet moves `success_at` alone, the gap in `full_error` and the journal.
     """
     sweep = _sweep_due(conn, source, now)
-    since = None
+    since: datetime | None = None
     if not sweep:
         try:
-            since = passes._since(conn, source, settings.sync.overlap_s, now)
+            since = datetime.fromisoformat(
+                passes._since(conn, source, settings.sync.overlap_s, now))
         except passes.NoBaseline:
             # No sweep has passed yet and the last failed within a day: nothing to
             # read from until the next is due. Its error stays in full_error.
@@ -65,15 +71,26 @@ def outside_pass(
     counters = RunCounters()
     before = client.stats()
 
-    def finish(error: str | None, cut: bool = False) -> None:
+    def finish(error: str | None, newest_read: bool = False) -> None:
         if sweep:
             passes._finish(conn, client, source, now, counters, before, error,
-                           attempt_failed=not cut, newest_read=cut)
+                           attempt_failed=not newest_read, newest_read=newest_read)
         else:
             passes._finish_incremental(conn, client, source, now, counters, before, error)
 
     try:
-        seen, cut = _read(conn, client, settings, source, now, since, counters)
+        met = _Met()
+        gap: str | None = None
+        first = _read(conn, client, settings, source, now, counters, met, until=since)
+        if first.cut:
+            if not sweep:
+                # Short of the mark: the edits between are unread. A sweep from here on,
+                # and the attempt is one.
+                sweep = True
+                write.record_attempt(conn, source.name, "full", now, None)
+            second = _read(conn, client, settings, source, now, counters, met,
+                           until=first.last, oldest_first=True)
+            gap = _gap(first, second)
         if sweep:
             live = {
                 row[0] for row in conn.execute(
@@ -82,17 +99,20 @@ def outside_pass(
                 )
             }
             passes.mark_confirmed_gone(
-                conn, client, source, live - seen, now, settings.sync.gone_check_max, counters
+                conn, client, source, live - met.outside, now, settings.sync.gone_check_max, counters
             )
     except BaseException as exc:
         finish(passes.describe(exc))
         raise
-    finish(None if cut is None else passes.describe(cut), cut=cut is not None)
+    if gap is None:
+        finish(None)
+    else:
+        finish(passes.describe(NotionIncomplete(gap)), newest_read=True)
     return counters
 
 
 def _sweep_due(conn: sqlite3.Connection, source: Source, now: str) -> bool:
-    """A day after the last sweep, passed, cut or failed: one that was not whole
+    """A day after the last sweep, passed or failed: one that was not whole
     leaves `full_success_at` and shows in `full_error`, and is not tried on every
     tick (it costs a whole listing each time).
 
@@ -113,34 +133,75 @@ def _sweep_due(conn: sqlite3.Connection, source: Source, now: str) -> bool:
     return elapsed >= SWEEP_S or elapsed < 0
 
 
+@dataclass
+class _Met:
+    """The pages a pass has met, over both its searches."""
+
+    all: set[str] = field(default_factory=set)
+    # Those of them that are live and outside databases.
+    outside: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _Search:
+    """How a search went: the last edit time it gave, whether its edit times came in
+    order, and what ended it: the result limit (`cut`), a page past the time it was to
+    go to (`past`), or neither, the end of the list."""
+
+    last: datetime | None = None
+    ordered: bool = True
+    cut: bool = False
+    past: bool = False
+
+
+def _gap(first: _Search, second: _Search) -> str | None:
+    """What two searches from both ends left unread; None when they met: the second
+    went past the edit time the first ended at, or to the end of the list. That time
+    itself is no proof, for the first may have left pages of it out. Nor is any time of
+    a search whose pages did not come in order, one that went past that time and gave
+    no page of it among them: the page the first ended at was to come before."""
+    if (
+        first.last is None or not first.ordered or not second.ordered
+        or (second.past and second.last != first.last)
+    ):
+        return "cut at the result limit, its pages not in the order of last_edited_time"
+    if not second.cut:
+        return None
+    since = db.stamp(second.last) if second.last is not None else "the first edit"
+    return (
+        "cut at the result limit from both ends, the pages last edited between "
+        f"{since} and {db.stamp(first.last)} are not read"
+    )
+
+
 def _read(
     conn: sqlite3.Connection,
     client: NotionClient,
     settings: Settings,
     source: Source,
     now: str,
-    since: str | None,
     counters: RunCounters,
-) -> tuple[set[str], ResultLimit | None]:
-    """Write the pages outside databases search lists, down to `since` when given;
-    the ids of those met, and the error of a search cut at its result limit. With a
-    `since` it did not reach, that error is raised: the edits between are unread."""
-    seen: set[str] = set()
-    cut: ResultLimit | None = None
-
-    def found_pages() -> Iterator[tuple[str, dict]]:
-        nonlocal cut
+    met: _Met,
+    *,
+    until: datetime | None,
+    oldest_first: bool = False,
+) -> _Search:
+    """Write the pages outside databases one search lists, as far as the edit time
+    `until` when given, the pages of that time too; those met go into `met`, and one
+    that is there already is passed by."""
+    search = _Search()
+    pages = client.iter_search_pages(oldest_first=oldest_first)
+    while True:
         try:
-            yield from client.iter_search_pages()
-        except ResultLimit as exc:
-            if since is not None:
-                raise
-            cut = exc
-
-    down_to = datetime.fromisoformat(since) if since is not None else None
-    for fetched_at, found in found_pages():
+            fetched_at, found = next(pages)
+        except StopIteration:
+            return search
+        except ResultLimit:
+            search.cut = True
+            return search
         page = found
-        if "properties" not in found or "parent" not in found:
+        listed = "properties" in found and "parent" in found
+        if not listed:
             try:
                 page = client.get_page(found["id"])
             except NotionHTTPError as exc:
@@ -153,15 +214,30 @@ def _read(
         try:
             edited = edited_at(page)
         except EditTimeRefused as exc:
-            refusal = exc  # no time to stop the walk at: it goes on
-        if down_to is not None and edited is not None and edited < down_to:
-            break  # newest first: the rest were read by an earlier pass
+            refusal = exc  # no time to stop the search at: it goes on
+        # The time of a page read by id may be later than the one search placed it by:
+        # it tells nothing of the order, nor that a search of the oldest came so far.
+        if (
+            edited is not None and until is not None and (listed or not oldest_first)
+            and (edited > until if oldest_first else edited < until)
+        ):
+            search.past = True  # the rest: the other search's, or an earlier pass's
+            return search
+        if edited is not None and listed:
+            if search.last is not None and (
+                edited < search.last if oldest_first else edited > search.last
+            ):
+                search.ordered = False
+            search.last = edited
+        if page["id"] in met.all:
+            continue
+        met.all.add(page["id"])
         counters.pages_read += 1
         if (page.get("parent") or {}).get("type") not in passes._ELSEWHERE:
             continue  # a page of a data source is its collection's
         if flagged_gone(page):
             continue
-        seen.add(page["id"])
+        met.outside.add(page["id"])
         if refusal is not None:
             refused(refusal, counters)
             continue
@@ -175,4 +251,3 @@ def _read(
             keep_body=settings.keeps_bodies(source),
         )
         counters.pages_upserted += result.changed
-    return seen, cut

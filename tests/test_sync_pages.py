@@ -8,6 +8,7 @@ as a rule; once a day a whole sweep notices the pages that went.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -32,10 +33,9 @@ from trove import db, sources
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.errors import ConfigInvalid, TroveError
-from trove.notion import NotionIncomplete
 from trove.server import Tools
 from trove.settings import Source, load_settings
-from trove.sync import outside, write
+from trove.sync import heartbeat, outside, write
 from trove.sync.runner import Runner
 
 ROOT = "00000000-0000-4000-8000-00000000f00d"
@@ -244,9 +244,28 @@ def test_a_partial_page_in_the_search_is_read_by_id(
 
 def last_run(conn: sqlite3.Connection) -> sqlite3.Row:
     return conn.execute(
-        "SELECT kind, ok, error FROM sync_runs WHERE collection = ? ORDER BY id DESC",
+        "SELECT * FROM sync_runs WHERE collection = ? ORDER BY id DESC",
         (db.PAGES,),
     ).fetchone()
+
+
+def put_pages(fake: FakeNotion, count: int, per_minute: int = 1, until: datetime = T0) -> list[dict]:
+    """`count` pages outside databases, the last edited first: the newest at `until`,
+    `per_minute` of them in each minute before it."""
+    made = [loose(n, until - timedelta(minutes=n // per_minute)) for n in range(count)]
+    for one in made:
+        fake.put_loose_page(one)
+    return made
+
+
+def ids(made: list[dict]) -> set[str]:
+    return {one["id"] for one in made}
+
+
+def directions(fake: FakeNotion, mark: int = 0) -> list[str]:
+    """Which way each search for pages since request `mark` was sorted."""
+    return [b["sort"]["direction"] for m, p, b, _h in fake.requests[mark:]
+            if m == "POST" and p.endswith("/search") and b["filter"]["value"] == "page"]
 
 
 def sweep(conn: sqlite3.Connection, fake: FakeNotion, path: Path, at: datetime) -> None:
@@ -257,55 +276,244 @@ def sweep(conn: sqlite3.Connection, fake: FakeNotion, path: Path, at: datetime) 
     outside.outside_pass(conn, client_for(fake), settings, pages, db.stamp(at))
 
 
-def test_a_sweep_cut_at_the_result_limit_reads_the_newest_and_says_it_is_not_whole(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
-) -> None:
-    """Search cannot be asked for the rest: the pages it gave are in and the next
-    ticks go on from there, while the sweep is not taken for a whole one."""
-    made = [loose(n, T0 - timedelta(hours=n)) for n in range(1, 6)]
-    for one in made:
-        fake.put_loose_page(one)
-    fake.cut_search(3)
-    runner = runner_for(conn, fake, path, clock)
-    runner.start()
-    runner.tick()
+# The two rows of databases (`discover_fake`) are edited before any page here: search
+# gives them last, and they count against its limit.
 
-    assert in_pages(conn) == [one["id"] for one in made[:3]]
+
+@pytest.mark.parametrize("count", [90, 148])
+def test_a_list_within_the_result_limit_takes_no_second_search(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, count: int
+) -> None:
+    made = put_pages(fake, count)
+    fake.cut_search(150)
+
+    sweep(conn, fake, path, T0)
+
+    assert set(in_pages(conn)) == ids(made)
+    assert directions(fake) == ["descending"] * (1 if count < 99 else 2)
+    assert state(conn)["full_success_at"] == db.stamp(T0)
+
+
+@pytest.mark.parametrize("per_minute", [1, 7])
+@pytest.mark.parametrize("count", [149, 220, 280])
+def test_a_cut_sweep_is_read_from_both_ends_and_is_whole_where_they_meet(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, count: int, per_minute: int
+) -> None:
+    made = put_pages(fake, count, per_minute)
+    fake.cut_search(150)
+
+    sweep(conn, fake, path, T0)
+
+    assert set(in_pages(conn)) == ids(made)
+    st = state(conn)
+    assert st["full_success_at"] == db.stamp(T0)
+    assert st["full_error"] is None and st["attempt_error"] is None
+    run = last_run(conn)
+    assert (run["kind"], run["ok"], run["error"]) == ("full", 1, None)
+    # A page both searches gave is one page read.
+    assert run["pages_read"] <= count + 2
+
+
+def test_the_second_search_stops_where_the_first_one_ended(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    put_pages(fake, 400)
+    fake.cut_search(350)
+
+    sweep(conn, fake, path, T0)
+
+    # 52 pages are left to the second search: they are on its first page.
+    assert directions(fake) == ["descending"] * 4 + ["ascending"]
+    assert state(conn)["full_success_at"] == db.stamp(T0)
+
+
+def test_a_minute_the_limit_falls_in_is_read_whole(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """More pages of one minute than the first search had room for: the second goes on
+    to the end of that minute, not to the first page of it."""
+    newer = put_pages(fake, 100, until=T0)
+    crowd = [loose(n, T0 - timedelta(days=1)) for n in range(1000, 1120)]
+    older = [loose(n, T0 - timedelta(days=2)) for n in range(2000, 2020)]
+    for one in crowd + older:
+        fake.put_loose_page(one)
+    fake.cut_search(150)
+
+    sweep(conn, fake, path, T0)
+
+    assert set(in_pages(conn)) == ids(newer + crowd + older)
+    assert state(conn)["full_success_at"] == db.stamp(T0)
+
+
+def test_a_list_past_both_ends_names_the_gap_and_is_no_failure(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The middle cannot be had: what the two searches gave is in, the next ticks go
+    on from there, and the sweep is not taken for a whole one."""
+    beats: list[bool] = []
+
+    def send(url: str | None, up: bool, why: str = "") -> bool:
+        beats.append(up)
+        return True
+
+    monkeypatch.setattr(heartbeat, "send", send)
+    made = put_pages(fake, 400)
+    fake.cut_search(150)
+    runner = Runner(conn, client_for(fake), settings_for(db_path=path), clock=clock,
+                    sleep=lambda s: None, heartbeat_url="http://unused")
+    runner.start()
+    assert runner.tick() == "full"
+
+    # 150 from one end; 148 and the two rows of databases from the other.
+    assert set(in_pages(conn)) == ids(made[:150] + made[252:])
     st = state(conn)
     assert st["success_at"] == db.stamp(T0) and st["full_success_at"] is None
-    assert "incomplete" in st["full_error"] and st["attempt_error"] is None
+    assert st["attempt_error"] is None and st["attempt_kind"] == "full"
+    assert made[252]["last_edited_time"] in st["full_error"]
+    assert made[149]["last_edited_time"] in st["full_error"]
     run = last_run(conn)
     assert (run["kind"], run["ok"], run["error"]) == ("full", 0, st["full_error"])
 
     clock.advance(60)
-    new = loose(9, clock.now)
+    new = loose(900, clock.now)
     fake.put_loose_page(new)
     mark = len(fake.requests)
     assert runner.tick() == "incremental"
-    assert new["id"] in in_pages(conn) and searches(fake, mark, "page") == 1
-    st = state(conn)
-    assert st["success_at"] == db.stamp(clock.now)
-    assert "incomplete" in st["full_error"]  # until a sweep is whole
+    assert new["id"] in in_pages(conn) and directions(fake, mark) == ["descending"]
+    later = state(conn)
+    assert later["success_at"] == db.stamp(clock.now)
+    assert later["full_error"] == st["full_error"]  # until a sweep is whole
+    assert beats == [True, True][:len(beats)] and beats
 
 
-def test_a_cut_sweep_asks_by_id_about_the_pages_past_the_limit(
+def test_a_list_of_twice_the_limit_is_read_but_not_taken_for_whole(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path
 ) -> None:
-    made = [loose(n, T0 - timedelta(minutes=n)) for n in range(1, 7)]
-    for one in made:
-        fake.put_loose_page(one)
-    sweep(conn, fake, path, T0)
-    assert len(in_pages(conn)) == 6
+    """The second search ends at the page after the last of the first: nothing shows
+    that there is none between."""
+    made = put_pages(fake, 298)
+    fake.cut_search(150)
 
+    sweep(conn, fake, path, T0)
+
+    assert set(in_pages(conn)) == ids(made)
+    st = state(conn)
+    assert st["success_at"] == db.stamp(T0) and st["full_success_at"] is None
+    assert last_run(conn)["ok"] == 0
+
+
+def test_edits_past_the_limit_made_while_the_sync_was_down_are_read(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    put_pages(fake, 250)
+    sweep(conn, fake, path, T0)
+    later = T0 + timedelta(days=3)
+    edited = put_pages(fake, 200, until=later)
+    fake.cut_search(150)
+
+    sweep(conn, fake, path, later)
+
+    stored = dict(conn.execute("SELECT id, last_edited_time FROM pages").fetchall())
+    assert all(stored[one["id"]] == one["last_edited_time"] for one in edited)
+    assert state(conn)["full_success_at"] == db.stamp(later)
+
+
+@pytest.mark.parametrize(
+    ("direction", "places"),
+    [("descending", (10, 140)), ("ascending", (5, 60)), ("ascending", (5, 200)),
+     ("ascending", (0, 251))],
+    ids=["first search", "second search", "past the end early", "past the end at once"],
+)
+def test_a_sweep_whose_search_is_out_of_order_is_not_whole(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, direction: str, places: tuple[int, int]
+) -> None:
+    """Where the ends met is told by the edit times: out of order they tell nothing."""
+    put_pages(fake, 250)
+    fake.cut_search(150)
+    fake.muddle_search(direction, *places)
+
+    sweep(conn, fake, path, T0)
+
+    st = state(conn)
+    assert st["success_at"] == db.stamp(T0) and st["full_success_at"] is None
+    assert "not in the order of last_edited_time" in st["full_error"]
+    assert st["attempt_error"] is None and last_run(conn)["ok"] == 0
+
+
+def test_a_cut_sweep_of_partial_pages_is_not_whole(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A page the search gave without its edit time is read by id, later: its time is
+    no word on the order of the search."""
+    made = put_pages(fake, 10)
+    fake.cut_search(8)
+    fake.partial_search()
+
+    sweep(conn, fake, path, T0)
+
+    assert set(in_pages(conn)) == ids(made)
+    st = state(conn)
+    assert st["success_at"] == db.stamp(T0) and st["full_success_at"] is None
+
+
+@pytest.mark.parametrize("place", [10, 210], ids=["first search", "second search"])
+def test_a_page_edited_before_it_is_read_by_id_does_not_spoil_the_sweep(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, place: int
+) -> None:
+    made = put_pages(fake, 220)
+    fake.cut_search(150)
+    fake.partial_page(made[place]["id"])
+    edited = loose(place, T0 + timedelta(minutes=1))
+    fake.slow("GET", lambda: fake.put_loose_page(edited))
+
+    sweep(conn, fake, path, T0)
+
+    stored = dict(conn.execute("SELECT id, last_edited_time FROM pages").fetchall())
+    assert stored[edited["id"]] == edited["last_edited_time"]
+    assert set(in_pages(conn)) == ids(made)
+    assert state(conn)["full_success_at"] == db.stamp(T0)
+
+
+def test_a_page_edited_between_the_two_searches_comes_with_the_next_pass(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    made = put_pages(fake, 250)
+    fake.cut_search(150)
+    edited = loose(200, T0 + timedelta(minutes=1))
+
+    def edit() -> None:
+        if directions(fake) and directions(fake)[-1] == "ascending":
+            fake.put_loose_page(edited)
+
+    fake.slow("POST", edit)
+    sweep(conn, fake, path, T0)
+    assert made[200]["id"] not in in_pages(conn)
+
+    fake.slow("POST", lambda: None)
+    sweep(conn, fake, path, T0 + timedelta(minutes=2))
+
+    row = conn.execute("SELECT last_edited_time FROM pages WHERE id = ?",
+                       (edited["id"],)).fetchone()
+    assert row is not None and row[0] == edited["last_edited_time"]
+
+
+def test_a_sweep_with_a_gap_asks_by_id_about_the_pages_in_it(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    made = put_pages(fake, 12)
+    sweep(conn, fake, path, T0)
+    assert len(in_pages(conn)) == 12
+
+    # Three from one end; one and the two rows of databases from the other.
     fake.cut_search(3)
-    fake.trash(made[4]["id"])
+    fake.trash(made[5]["id"])
     mark = len(fake.requests)
     later = T0 + timedelta(seconds=outside.SWEEP_S)
     sweep(conn, fake, path, later)
 
     asked = {p.rsplit("/", 1)[1] for m, p, *_ in fake.requests[mark:] if m == "GET"}
-    assert asked == {one["id"] for one in made[3:]}
-    assert in_pages(conn) == [one["id"] for one in made if one is not made[4]]
+    assert asked == ids(made[3:11])
+    assert set(in_pages(conn)) == ids(made) - {made[5]["id"]}
     st = state(conn)
     assert st["full_success_at"] == db.stamp(T0) and st["success_at"] == db.stamp(later)
 
@@ -336,29 +544,93 @@ def test_a_sweep_not_read_to_its_end_leaves_the_mark_where_it_was(
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 0)
 
 
-@pytest.mark.parametrize("edits", [2, 5])
-def test_a_cut_search_passes_between_sweeps_only_where_it_reached_the_mark(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, edits: int
+@pytest.mark.parametrize("failure", ["another reason", "429"])
+def test_a_failure_of_the_second_search_is_one_of_the_pass(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, failure: str
 ) -> None:
-    """Short of the mark there are edits nobody read: moving it would lose them."""
+    made = put_pages(fake, 290)
+    fake.cut_search(150)
+    if failure == "429":
+        fake.fail(r"/search$", 429, times=100, after=2)
+    else:
+        def other_reason() -> None:
+            if directions(fake) and directions(fake)[-1] == "ascending":
+                fake.cut_search(150, "something_else")
+
+        fake.slow("POST", other_reason)
+
+    with pytest.raises(TroveError):
+        sweep(conn, fake, path, T0)
+
+    st = state(conn)
+    assert st["success_at"] is None and st["full_success_at"] is None
+    assert st["attempt_error"] and st["full_error"] == st["attempt_error"]
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 0)
+    assert ids(made[:150]) <= set(in_pages(conn))  # what was read stays
+
+
+def test_a_cut_search_between_sweeps_that_reached_the_mark_is_enough(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
     fake.put_loose_page(loose(1, T0 - timedelta(days=1)))
     sweep(conn, fake, path, T0)
     later = T0 + timedelta(minutes=10)
-    for n in range(10, 10 + edits):
+    for n in (10, 11):
         fake.put_loose_page(loose(n, later))
     fake.cut_search(3)
+    mark = len(fake.requests)
 
-    if edits < 3:
-        sweep(conn, fake, path, later)
-        assert state(conn)["success_at"] == db.stamp(later)
-        assert state(conn)["attempt_error"] is None
-        return
-    with pytest.raises(NotionIncomplete):
-        sweep(conn, fake, path, later)
+    sweep(conn, fake, path, later)
+
+    assert state(conn)["success_at"] == db.stamp(later)
+    assert state(conn)["full_success_at"] == db.stamp(T0)
+    assert directions(fake, mark) == ["descending"]
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("incremental", 1)
+
+
+def test_a_cut_search_short_of_the_mark_goes_on_as_a_sweep(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The edits past the limit would be lost by moving the mark, and read on no later
+    tick by leaving it: the pass has read all the first search gives, so it reads the
+    other end too. One pass, one row of the journal, and the day counts from it."""
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    put_pages(fake, 50, until=T0 - timedelta(days=1))
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    before = conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?",
+                          (db.PAGES,)).fetchone()[0]
+
+    clock.advance(600)
+    edited = [loose(n, clock.now - timedelta(seconds=n - 100)) for n in range(100, 300)]
+    for one in edited:
+        fake.put_loose_page(one)
+    fake.cut_search(150)
+    assert runner.tick() == "incremental"
+
+    assert ids(edited) <= set(in_pages(conn))
     st = state(conn)
-    assert st["success_at"] is None and st["full_success_at"] == db.stamp(T0)
-    assert "incomplete" in st["attempt_error"] and st["full_error"] is None
-    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("incremental", 0)
+    assert st["full_success_at"] == db.stamp(clock.now)
+    assert (st["attempt_kind"], st["attempt_error"]) == ("full", None)
+    assert conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?",
+                        (db.PAGES,)).fetchone()[0] == before + 1
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+    assert not [rec for rec in caplog.records
+                if "pass failed" in rec.getMessage() or "recovered" in rec.getMessage()]
+
+    clock.advance(15)
+    mark = len(fake.requests)
+    assert runner.tick() == "incremental"
+    assert len(directions(fake, mark)) <= 2 and "ascending" not in directions(fake, mark)
+    clock.advance(outside.SWEEP_S - 15 - 1)
+    runner.tick()
+    sweeps = conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ? "
+                          "AND kind = 'full'", (db.PAGES,)).fetchone()[0]
+    clock.advance(1)
+    runner.tick()
+    assert conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ? "
+                        "AND kind = 'full'", (db.PAGES,)).fetchone()[0] == sweeps + 1
 
 
 def test_a_cut_search_is_read_on_to_a_mark_past_its_first_page(
@@ -407,11 +679,11 @@ def test_a_failing_pass_of_pages_does_not_make_the_answers_stale(
 ) -> None:
     """`pages` is shown by its own block only: the envelope of status, describe and
     the rest is that of the databases."""
-    fake.put_loose_page(loose(1, T0))
+    put_pages(fake, 10)
     runner = runner_for(conn, fake, path, clock)
     runner.start()
     runner.tick()
-    fake.cut_search()
+    fake.cut_search(3)
     clock.advance(outside.SWEEP_S)
     runner.tick()
     assert last_run(conn)["kind"] == "full" and last_run(conn)["ok"] == 0
@@ -435,13 +707,13 @@ def test_a_failing_pass_of_pages_does_not_make_the_answers_stale(
 def test_a_failed_sweep_waits_a_day_like_one_that_passed(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
 ) -> None:
-    """A sweep cut at the result limit leaves `full_success_at`; the next is a day
-    after it, not on every tick."""
-    fake.put_loose_page(loose(1, T0))
+    """A sweep with a gap leaves `full_success_at`; the next is a day after it, not on
+    every tick."""
+    put_pages(fake, 10)
     runner = runner_for(conn, fake, path, clock)
     runner.start()
     runner.tick()
-    fake.cut_search()
+    fake.cut_search(3)
     clock.advance(outside.SWEEP_S)
     runner.tick()
     assert last_run(conn)["kind"] == "full" and last_run(conn)["ok"] == 0

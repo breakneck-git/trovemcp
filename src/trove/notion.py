@@ -591,14 +591,18 @@ class NotionClient:
             )
         ]
 
-    def iter_search_pages(self) -> Iterator[tuple[str, dict]]:
-        """Every page search finds, last edited first, each with when its
-        answer came; pages of data sources among them. A cut answer
-        (`request_status`) raises NotionIncomplete after its pages."""
+    def iter_search_pages(self, *, oldest_first: bool = False) -> Iterator[tuple[str, dict]]:
+        """Every page search finds, last edited first, or last edited last, each with
+        when its answer came; pages of data sources among them. One cut at the result
+        limit raises ResultLimit after the last page it gives: a search the other way
+        begins at the other end (`_listing` for the rest)."""
         for _seq, at, page in self._search(
             {
                 "filter": {"value": "page", "property": "object"},
-                "sort": {"timestamp": "last_edited_time", "direction": "descending"},
+                "sort": {
+                    "timestamp": "last_edited_time",
+                    "direction": "ascending" if oldest_first else "descending",
+                },
             }
         ):
             yield at, page
