@@ -14,8 +14,8 @@ parent.
 A request is never sent twice: a second append is a second copy. A failure in
 the middle leaves the blocks already written; the row and the answer say how
 many of how many (`after_json = {"written": n, "of": m}`), and
-`version_after` is the body read after, or `unknown` when it cannot be read (or,
-the write done, is not the one it left: below).
+`version_after` is the body read after, or `unknown` when it cannot be read or is not
+the one the part that landed left (below).
 A call again with the same `expected_body_version` meets the changed body and
 is a version conflict, not a copy.
 
@@ -35,9 +35,10 @@ write over the change.
 
 The body after an append, a replace or an update is read, and its version is the
 write's own only where that body is the one the write left, reckoned from the body
-read before and the blocks sent (`_finished`). An edit made in Notion before that
-read is in no version of ours: `version_after` is `unknown`, the answer holds no
-`body_version` and a `warning`, and the revert is a version conflict. The forms
+read before and the blocks known to have landed (`_Writer.tree`), done (`_finished`)
+or failed part way (`_ended`). An edit made in Notion before that
+read is in no version of ours: `version_after` is `unknown`, the answer of a write
+done holds no `body_version` and a `warning`, and the revert is refused. The forms
 Notion itself gives an address or a text are no edit (`body.alike`); nor is, then,
 such an edit by a person.
 
@@ -206,7 +207,7 @@ def _update_open(
     except (Failed, Unknown) as exc:
         # One request: a failure of it left nothing written.
         return _ended(conn, client, journal, page_id, exc, writer, {"block_id": target["id"]},
-                      told=isinstance(exc, Unknown))
+                      told=isinstance(exc, Unknown), left=live)
     after = _finished(conn, client, journal, page_id, {"block_id": target["id"]},
                       left=_updated(live, target["id"], sent))
     return {"ok": True, "write_id": journal.id, **after}
@@ -285,7 +286,8 @@ def _delete_open(
     except (Failed, Unknown) as exc:
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
-                      version=_reckoned(kept, writer, exc))
+                      version=_reckoned(kept, writer, exc),
+                      left=_without_trashed(live, writer))
     after = _finished(conn, client, journal, page_id, writer.progress(),
                       _reckoned(kept, writer))
     return {"ok": True, "write_id": journal.id, "trashed": writer.trashed,
@@ -389,6 +391,8 @@ def _undelete_open(
             writer.restore(block_id)
             writer.trashed += 1
     except (Failed, Unknown) as exc:
+        # No `left`: what the blocks back hold is not known here. A version with an
+        # edit in it erases nothing: the revert again only takes blocks out of the trash.
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=True)
     after = _finished(conn, client, journal, page_id, writer.progress())
@@ -420,10 +424,24 @@ def _placed(live: list[dict[str, Any]], blocks: list[dict[str, Any]],
     return [*live[:at], *blocks, *live[at:]]
 
 
+def _as_sent(api: dict[str, Any]) -> dict[str, Any]:
+    """A block of a request as one of a tree: its children beside its content, not in it."""
+    kind = api["type"]
+    content = dict(api[kind])
+    children = content.pop("children", [])
+    return {**api, kind: content, "children": [_as_sent(c) for c in children]}
+
+
 def _pruned(blocks: list[dict[str, Any]], gone: set[str]) -> list[dict[str, Any]]:
     """The tree without the blocks of `gone` (bare ids), at any depth."""
     return [{**b, "children": _pruned(b.get("children") or [], gone)}
             for b in blocks if bare(b["id"]) not in gone]
+
+
+def _without_trashed(live: list[dict[str, Any]], writer: _Writer, *,
+                     more: int = 0) -> list[dict[str, Any]]:
+    """The body `live` without the blocks the write trashed (and the `more` after them)."""
+    return _pruned(live, set(map(bare, writer.old[:writer.trashed + more])))
 
 
 def _found(blocks: list[dict[str, Any]], block_id: str,
@@ -630,9 +648,10 @@ def _after_open(
                                    "body": _body(first.children, anchor)}}
     if not replace:
         return _carried_out(conn, client, journal, page_id, blocks, anchor, writer,
-                            left=_placed(live, blocks, anchor))
+                            left=lambda: _placed(live, writer.tree, anchor))
     with body_kept(conn, client, page_id, expected, writer, live):
-        return _carried_out(conn, client, journal, page_id, blocks, anchor, writer, left=blocks)
+        return _carried_out(conn, client, journal, page_id, blocks, anchor, writer,
+                            left=lambda: [*_without_trashed(live, writer), *writer.tree])
 
 
 def _within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
@@ -783,20 +802,22 @@ def _version_of(blocks: list[dict[str, Any]], block_id: str) -> str | None:
 def _carried_out(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     blocks: list[dict[str, Any]], anchor: dict | None, writer: _Writer, *,
-    kept: list[dict[str, Any]] | None = None, left: list[dict[str, Any]] | None = None,
+    kept: list[dict[str, Any]] | None = None,
+    left: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> dict:
     """`kept`: the body read before, of a write that only trashes. `left`: the body
-    any other leaves (`_finished`)."""
+    any other leaves, by what of it landed, asked once it ended (`_read_after`)."""
     try:
-        writer.append(page_id, blocks, anchor)
+        writer.append(page_id, blocks, anchor, writer.tree)
         writer.trash_old()
     except (Failed, Unknown) as exc:
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
                       version=_reckoned(kept, writer, exc),
-                      versions=_either(kept, writer) if isinstance(exc, Unknown) else None)
+                      versions=_either(kept, writer) if isinstance(exc, Unknown) else None,
+                      left=left and left())
     after = _finished(conn, client, journal, page_id, writer.progress(),
-                      _reckoned(kept, writer), left=left)
+                      _reckoned(kept, writer), left=left and left())
     return {"ok": True, "write_id": journal.id, "written": writer.written,
             **({"trashed": writer.trashed} if writer.old else {}),
             **({"left": writer.left()} if writer.rest is not None else {}), **after}
@@ -804,19 +825,24 @@ def _carried_out(
 
 def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
            exc: Failed | Unknown, writer: _Writer, progress: dict[str, Any], *, told: bool,
-           version: str | None = None, versions: list[str] | None = None) -> dict:
+           version: str | None = None, versions: list[str] | None = None,
+           left: list[dict[str, Any]] | None = None) -> dict:
     """The row of a write that failed, or whose outcome is not known, once it
     was under way: what landed in `after_json`, the version of the body after
     (read when `version` is None), and the refusal, with what landed and the
     next step after the reason when `told` (`_Writer.told`). A failure once
     part of the write landed is `partial_write`, its reason in the text and in
-    the row; with nothing landed, the reason's own code. `versions`: those the
-    body after can be at (`_either`), kept in `after_json` when it is not read.
+    the row; with nothing landed, the reason's own code. The body read after is the
+    write's own only where it is the one the part that landed left: `left` (as for
+    `_finished`), or at one of `versions`, those it can be at with the outcome of a
+    trash not known (`_either`), kept in `after_json` when it is at neither or not
+    read. Else its version is `unknown`: a revert at it would erase someone's edit.
     A body changed by someone else (`BodyChanged`) is not read: its version is
     `unknown` when not given, and the next step is to read it, not a revert."""
     changed = isinstance(exc, BodyChanged)
-    after = version or ("unknown" if changed else version_after(conn, client, page_id))
-    if after == "unknown" and versions:
+    after = version or ("unknown" if changed else _read_after(conn, client, page_id, left)[0])
+    if versions and after not in versions:
+        after = "unknown"
         progress = {**progress, "versions": versions}
     done = {"after_json": canonical_json(progress), "version_after": after}
     said = writer.told(journal, lost=isinstance(exc, Unknown),
@@ -937,8 +963,7 @@ def _reckoned(kept: list[dict[str, Any]] | None, writer: _Writer,
     not known."""
     if kept is None or isinstance(exc, Unknown):
         return None
-    trashed = writer.old[:writer.trashed + more]
-    return body.render(_pruned(kept, set(map(bare, trashed)))).version
+    return body.render(_without_trashed(kept, writer, more=more)).version
 
 
 def _either(kept: list[dict[str, Any]] | None, writer: _Writer) -> list[str] | None:
@@ -1043,6 +1068,7 @@ class _Writer:
         # False once an answer did not say which blocks it made: `made` is not all.
         self.made_whole = True
         self.there: set[str] = set()  # bare ids of the top level before the write
+        self.tree: list[dict[str, Any]] = []  # the blocks known to have landed, as sent
         self.written = 0
         self.trashed = 0
         self.sent = False
@@ -1257,9 +1283,10 @@ class _Writer:
                           f"not be read ({exc.message})") from None
 
     def append(self, parent_id: str, blocks: list[dict[str, Any]], anchor: dict | None,
-               *, top: bool = True) -> None:
+               landed: list[dict[str, Any]], *, top: bool = True) -> None:
         """`blocks` under `parent_id`, the first at `anchor` (None: at the end),
-        request after request, each one's children left out appended after it.
+        request after request, each one's children left out appended after it. Those
+        a request wrote are added to `landed`, the children of the parent in `tree`.
 
         An answer lists the new blocks and, after a put not at the end, children
         of the parent that follow them: the new ones are those it lists that the
@@ -1271,6 +1298,9 @@ class _Writer:
             listed = self._send(parent_id, _body(request.children, anchor))
             ids = [block_id for block_id in listed if bare(block_id) not in there]
             self.written += request.blocks
+            # Landed whatever its answer says of it.
+            sent = [_as_sent(c) for c in request.children]
+            landed += sent
             if len(ids) != len(request.children):
                 # The request landed, but the answer does not say where: no anchor
                 # for the next one, no parent for the children left out, and
@@ -1286,7 +1316,10 @@ class _Writer:
             anchor = {"type": "after_block", "after_block": {"id": ids[-1]}}
             known: dict[tuple[int, ...], str] = {(i,): block_id for i, block_id in enumerate(ids)}
             for path, children in request.later:
-                self.append(self._id_of(path, known), children, None, top=False)
+                under = sent
+                for i in path:
+                    under = under[i]["children"]
+                self.append(self._id_of(path, known), children, None, under, top=False)
 
     def _send(self, parent_id: str, request: dict) -> list[str]:
         self.sent = True

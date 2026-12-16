@@ -665,7 +665,9 @@ Notion keeps the text in another form — the write has landed, but its answer h
 `body_version` null and a `warning` (null and no `warning` where that body could
 not be read), and its `revert` is refused
 `version_conflict`, so that it does not erase the edit: read the body before
-writing again. The `revert` of a `replace_body` or an `update_block` is such a write
+writing again. A write of a body that stopped part-way is looked at so too: where the
+body is not the one the part that landed left, its `revert` is refused, and says what
+to do by hand. The `revert` of a `replace_body` or an `update_block` is such a write
 itself. An edit that only rewrites a web address in another form of the
 same address (`https://example.com` and `https://example.com/`), or adds or removes
 a zero-width space (U+200B), is not seen as an edit: `revert` takes it away with

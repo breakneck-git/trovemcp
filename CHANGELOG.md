@@ -128,6 +128,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are no edit. So an edit that only rewrites a web address in another form of the same
   address, or adds or removes a zero-width space (U+200B), is not seen as an edit:
   `revert` takes it away with the write; nor is the same text cut into other pieces.
+  The same holds for a write that stopped part-way (`partial_write`), and for a `revert`
+  of an `append_body` whose outcome is not known: with an edit in the body read after it,
+  its row has `version_after` `unknown` and the `revert` is refused, nothing sent; the
+  refusal says to carry the edit over, or, of an `append_body`, which blocks to delete.
   The descriptions of the three tools, and of `revert`, name `warning`. A row written before this version keeps the `version_after` it has.
 - An `update_block` whose answer was lost is `ok` where the block holds what was sent
   in such another form: before, a link to `https://example.com` was

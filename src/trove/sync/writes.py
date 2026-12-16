@@ -1666,15 +1666,23 @@ class WriteService:
                 f"it left {', '.join(progress.get('left') or [])}",
             )
         if partly and row["version_after"] in (None, "unknown"):
-            # An edit of someone else's, or a trash of its own that landed late: the
-            # row does not tell.
+            # An edit of someone else's, a trash of its own that landed late, or a body
+            # not read after: the row does not tell.
+            progress = json.loads(row["after_json"] or "{}")
+            if self._done_op(row) != "append_body" or "made" not in progress:
+                then = ("read_body, then replace_body with this row's before_json, any edit "
+                        "of the body carried over into it")
+            elif progress.get("made_whole"):
+                then = ('read_body with_ids, then delete_blocks the blocks "made" in this '
+                        "row's after_json names that nobody has edited since")
+            else:  # `made` is not all it made, or (an older row) not only that
+                then = "read_body and remove what it wrote by hand"
             changed = row["reason"] == "version_conflict"
             raise Refused(
                 "invalid_value",
                 f"write {write_id} is partly written"
                 + (", stopped as the body was not as it had read it" if changed else "")
-                + ": read_body, then replace_body with this row's before_json"
-                + (", any edit of the body carried over into it" if changed else ""),
+                + f": {then}",
             )
         # A body partly written, with the body it left known, is reverted as a
         # done row is: the version check keeps it safe.

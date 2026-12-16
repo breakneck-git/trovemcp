@@ -479,7 +479,10 @@ def _as_kept(block: Mapping[str, Any]) -> dict[str, Any]:
     `_normal`: a space beside a zero-width one is at the edge of its line only once
     that is dropped. Of a block the version holds as Notion gives it (not `carried`: a
     row of a table, a paragraph with children) the text is its runs, every space
-    kept: one sent has fewer fields than one read, and may be cut in other pieces."""
+    kept: one sent has fewer fields than one read, and may be cut in other pieces. A
+    block with no children holds none, whatever it says: whether Notion says so of one
+    whose last were trashed is not known."""
+    block = {**block, "has_children": bool(block.get("children"))}
     kind = block.get("type", "")
     payload = dict(block.get(kind) or {})
 
