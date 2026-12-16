@@ -41,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A database whose listing Notion does not give whole no longer holds up the others:
+  before, each tick read every database whole until it went through, which it never
+  did. Now the others keep their rhythm, and the failed pass of that one is tried
+  again with the next full pass of all (`full_interval_s`), not on every tick; where only its full pass
+  fails, its edits are still read. It counts as failed until a pass reads it whole:
+  the heartbeat says `down`, the log does not call it recovered. Any other failure is
+  tried again as before.
 - Every tool in `tools/list` now sets all four hints, `readOnlyHint`,
   `destructiveHint`, `idempotentHint` and `openWorldHint`. Before, the tools that
   only read left `idempotentHint` out; it is now `true` on them.
