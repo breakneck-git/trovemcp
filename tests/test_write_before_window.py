@@ -29,6 +29,7 @@ from test_write_daemon import (
 )
 
 from trove import db, sources
+from trove.settings import SyncSettings
 from trove.sync import outside, passes
 
 PROFILES = """
@@ -174,6 +175,48 @@ def test_a_revert_of_a_create_under_a_page_passes_once_a_pass_brought_the_page(
 
     assert answer["ok"] is True, answer
     assert fake.page(made["id"])["in_trash"] is True
+
+
+@pytest.mark.parametrize("parent", [None, {"type": "agent_id", "agent_id": "x"}])
+def test_a_revert_of_a_create_whose_place_cannot_be_told_promises_no_pass(
+    daemon: Daemon, fake: FakeNotion, parent: dict | None
+) -> None:
+    """No pass is known to bring a page of no parent, or of a kind Trove does not know."""
+    made = _made(daemon, under_a_page=True)
+    fake.page(made["id"])["parent"] = parent
+    _forget(daemon, made["id"])
+
+    answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"])
+
+    assert _refused(daemon, answer, "unknown_collection") == (
+        f"page {made['id']} is not in Trove: no collection it syncs holds it")
+
+
+def test_a_revert_of_a_create_under_a_page_promises_no_pass_where_pages_are_left_out(
+    short_dir: Path, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daemon started again with `[sync] exclude = ["pages"]` after the create: no
+    pass reads the pages outside databases any more."""
+    monkeypatch.setattr(test_write_daemon, "MAIN", WINDOWED)
+    before = Daemon(short_dir, fake)
+    try:
+        before.profiles_path.write_text(PROFILES)
+        made = _made(before, under_a_page=True)
+        _forget(before, made["id"])
+    finally:
+        before.close()
+    monkeypatch.setattr(test_write_daemon, "SyncSettings",
+                        lambda: SyncSettings(exclude=(db.PAGES,)))
+    d = Daemon(short_dir, fake)
+    try:
+        d.profiles_path.write_text(PROFILES)
+
+        answer = d.call(op="revert", profile="owner", write_id=made["write_id"])
+
+        assert _refused(d, answer, "unknown_collection") == (
+            f"page {made['id']} is not in Trove: no collection it syncs holds it")
+    finally:
+        d.close()
 
 
 @pytest.mark.parametrize("due", [None, "2099-01-01"])
