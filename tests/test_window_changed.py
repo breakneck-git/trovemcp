@@ -136,6 +136,19 @@ def test_a_window_taken_off_is_answered_until_a_full_pass_ends(setup: Setup) -> 
     assert setup.state()["window_start"] is None
 
 
+def test_an_answer_begun_before_the_full_pass_ended_is_of_one_moment(setup: Setup) -> None:
+    """The pages are read anew after the pass: the coverage is of those pages, not of
+    the state selected before them."""
+    runner, _ = setup.restarted(WHOLE)
+    setup.tick(runner)
+    answer = Catalog(setup.settings(WHOLE), now=lambda: setup.clock.now).answer()
+
+    assert setup.tick(runner) == "full"
+
+    block = about(answer, "checkins", [])
+    assert block["coverage"] == "full" and "window_start" not in block
+
+
 @pytest.mark.parametrize("why", ["rate limited", "past the ceiling of a query"])
 def test_a_full_pass_that_failed_leaves_the_old_window(setup: Setup, why: str) -> None:
     runner, block = setup.restarted(WHOLE)

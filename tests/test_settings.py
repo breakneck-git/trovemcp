@@ -188,12 +188,20 @@ def test_half_a_window_is_refused_naming_the_other_half(
     assert f"delete {given.split(' =')[0]}" in message
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "1.5", "true", '"30"'])
-def test_window_days_must_be_a_whole_number_above_0(tmp_path: Path, value: str) -> None:
-    # 0 or less would cut every dated row.
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "true", '"30"', "36501"])
+def test_window_days_must_be_a_whole_number_in_range(tmp_path: Path, value: str) -> None:
+    # 0 or less would cut every dated row; a start before the year 1 is no date, and
+    # would fail the passes of the other sources too.
     path = write(tmp_path, HOSTS, log_source('window_field = "exStart"', f"window_days = {value}"))
     message = load_error(path)
-    assert "source 'example_log' window_days must be a whole number above 0" in message
+    assert "source 'example_log' window_days must be a whole number from 1 to 36500" in message
+    assert "to keep the whole database, set neither window_days nor window_field" in message
+
+
+def test_window_days_may_reach_back_a_hundred_years(tmp_path: Path) -> None:
+    path = write(tmp_path, HOSTS, log_source('window_field = "exStart"', "window_days = 36500"))
+    loaded = settings.load_settings(path, host="example-replica")
+    assert loaded.source("example_log").window_days == 36500
 
 
 # -- the keys of 0.2.2: refused, with what the source held and what to write ---
@@ -204,8 +212,10 @@ def test_a_window_of_0_2_2_without_days_says_it_was_7(tmp_path: Path) -> None:
         tmp_path, HOSTS, log_source('coverage = "window"', 'window_field = "exStart"')
     ))
     assert "source 'example_log': coverage is not a key any more" in message
-    assert "kept for the last 7 days" in message
-    assert "put window_days = 7 beside its window_field and delete coverage" in message
+    assert "kept for the last 7 days" in message and "put window_days = 7" in message
+    # The key may be gone already, deleted for a source changed before this one:
+    # 7 alone would then narrow the window without a word.
+    assert "unless [sync] window_days, if you have deleted it, said another number" in message
     assert "To keep the whole database, delete coverage and window_field" in message
 
 
@@ -217,7 +227,15 @@ def test_a_window_of_0_2_2_with_days_says_how_many(tmp_path: Path) -> None:
     assert "source 'example_log'" in message
     assert "kept for the last 30 days" in message and "put window_days = 30" in message
     assert "Delete window_days from [sync]" in message
-    assert " 7 " not in message
+    assert " 7 " not in message and "unless" not in message
+
+
+def test_a_window_of_0_2_2_past_the_ceiling_is_offered_the_ceiling(tmp_path: Path) -> None:
+    message = load_error(write(
+        tmp_path, "[sync]\nwindow_days = 40000\n", HOSTS,
+        log_source('coverage = "window"', 'window_field = "exStart"'),
+    ))
+    assert "kept for the last 40000 days" in message and "put window_days = 36500" in message
 
 
 def test_every_window_of_0_2_2_is_named_at_once(tmp_path: Path) -> None:
@@ -238,8 +256,9 @@ def test_sync_window_days_without_a_window_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("lines", "leave"), [
-    (['coverage = "full"'], "Delete coverage."),
-    (['coverage = "full"', 'window_field = "exStart"'], "Delete coverage and window_field."),
+    (['coverage = "full"'], "Delete coverage from 'example_log'."),
+    (['coverage = "full"', 'window_field = "exStart"'],
+     "Delete coverage and window_field from 'example_log'."),
 ])
 def test_full_coverage_of_0_2_2_is_refused(
     tmp_path: Path, lines: list[str], leave: str
@@ -249,11 +268,22 @@ def test_full_coverage_of_0_2_2_is_refused(
     assert leave in message
 
 
+def test_every_full_coverage_of_0_2_2_is_named_at_once(tmp_path: Path) -> None:
+    message = load_error(write(
+        tmp_path, HOSTS, log_source('coverage = "full"'),
+        log_source('coverage = "full"', 'window_field = "exSeen"', name="example_visits", n=4),
+    ))
+    assert "sources 'example_log', 'example_visits': coverage is not a key any more" in message
+    assert ("Delete coverage from 'example_log'; "
+            "coverage and window_field from 'example_visits'.") in message
+
+
 def test_coverage_left_beside_a_whole_window_is_the_only_key_to_delete(tmp_path: Path) -> None:
     """A file half way through the change: its own days stand, 7 is not offered."""
     message = load_error(write(tmp_path, HOSTS, log_source(
         'coverage = "window"', 'window_field = "exStart"', "window_days = 90")))
-    assert "coverage is not a key any more" in message and "Delete coverage." in message
+    assert "coverage is not a key any more" in message
+    assert "Delete coverage from 'example_log'." in message
     assert "7" not in message.split("not usable:")[1]
 
 

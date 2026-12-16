@@ -626,9 +626,12 @@ def _writeback(
 _WINDOW_DAYS_0_2_2 = 7
 
 
-def _is_days(value: Any) -> TypeGuard[int]:
-    """A whole number above 0: 0 or less puts the window's start at or after today,
-    and every dated page would be cut."""
+# A hundred years back. A start before the year 1 is no date at all.
+_WINDOW_DAYS_MAX = 36500
+
+
+def _is_count(value: Any) -> TypeGuard[int]:
+    """A whole number above 0."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
@@ -639,8 +642,8 @@ def _refuse_old_window_keys(raw: dict[str, Any], where: str) -> None:
 
     Read from the raw tables, before any is checked: what a source was kept for
     stands in two of them. The windows are named all at once, since the message has
-    [sync] window_days deleted, and a source left for the next start would then be
-    told the default.
+    [sync] window_days deleted, and a source left for the next start could then be
+    told no more than the default.
     """
     sync, sources = raw.get("sync"), raw.get("sources")
     old_days = sync.get("window_days") if isinstance(sync, dict) else None
@@ -654,26 +657,40 @@ def _refuse_old_window_keys(raw: dict[str, Any], where: str) -> None:
         if entry["coverage"] == "window" and "window_days" not in entry
     ]
     if windowed:
-        days = old_days if _is_days(old_days) else _WINDOW_DAYS_0_2_2
         one = len(windowed) == 1
+        was = f"{'This source was' if one else 'Each of these was'} kept for the last"
+        if _is_count(old_days):
+            kept = f"{was} {old_days} days; to keep it so, put " \
+                   f"window_days = {min(old_days, _WINDOW_DAYS_MAX)}"
+            leave = " Delete window_days from [sync]."
+        else:
+            # [sync] window_days may have been deleted already, for a source
+            # changed before: then 7 is not what this one was kept for.
+            kept = (
+                f"{was} {_WINDOW_DAYS_0_2_2} days, unless [sync] window_days, if you have "
+                "deleted it, said another number; to keep it so, put "
+                f"window_days = {_WINDOW_DAYS_0_2_2}, or that number,"
+            )
+            leave = "" if old_days is None else " Delete window_days from [sync]."
         raise ConfigInvalid(
             where,
-            f"source{'' if one else 's'} {', '.join(windowed)}: coverage is not a key any more. "
-            f"{'This source was' if one else 'Each of these was'} kept for the last {days} days; "
-            f"to keep it so, put window_days = {days} beside its window_field and delete "
-            "coverage. To keep the whole database, delete coverage and window_field. "
-            "Delete window_days from [sync] if it is there.",
+            f"{_named(windowed)}: coverage is not a key any more. {kept} beside its "
+            "window_field and delete coverage. To keep the whole database, delete coverage "
+            f"and window_field.{leave}",
         )
     if covered:
-        entry = covered[0]
-        # A window that has its own days already needs nothing but `coverage` gone.
-        keys = ["coverage"] if entry["coverage"] == "window" else [
-            key for key in ("coverage", "window_field", "window_days") if key in entry
-        ]
+        deletions = []
+        for entry in covered:
+            # A window that has its own days already needs nothing but `coverage` gone.
+            keys = ["coverage"] if entry["coverage"] == "window" else [
+                key for key in ("coverage", "window_field", "window_days") if key in entry
+            ]
+            deletions.append(f"{_and(keys)} from {entry.get('name')!r}")
         raise ConfigInvalid(
             where,
-            f"source {entry.get('name')!r}: coverage is not a key any more: a source is kept "
-            f"whole unless it has window_field and window_days. Delete {_and(keys)}.",
+            f"{_named([repr(entry.get('name')) for entry in covered])}: coverage is not a key "
+            "any more: a source is kept whole unless it has window_field and window_days. "
+            f"Delete {'; '.join(deletions)}.",
         )
     if old_days is not None:
         raise ConfigInvalid(
@@ -683,6 +700,10 @@ def _refuse_old_window_keys(raw: dict[str, Any], where: str) -> None:
         )
 
 
+def _named(names: list[str]) -> str:
+    return f"source{'' if len(names) == 1 else 's'} {', '.join(names)}"
+
+
 def _and(words: list[str]) -> str:
     return " and ".join(filter(None, [", ".join(words[:-1]), words[-1]]))
 
@@ -690,8 +711,13 @@ def _and(words: list[str]) -> str:
 def _window_days(entry: dict[str, Any], window_field: str | None, label: str, where: str) -> int | None:
     """`window_days` of a source, checked against its `window_field`: both or neither."""
     days = entry.get("window_days")
-    if days is not None and not _is_days(days):
-        raise ConfigInvalid(where, f"{label} window_days must be a whole number above 0")
+    # 0 or less puts the window's start at or after today: every dated page would be cut.
+    if days is not None and not (_is_count(days) and days <= _WINDOW_DAYS_MAX):
+        raise ConfigInvalid(
+            where,
+            f"{label} window_days must be a whole number from 1 to {_WINDOW_DAYS_MAX}; "
+            "to keep the whole database, set neither window_days nor window_field",
+        )
     if window_field is not None and days is None:
         raise ConfigInvalid(
             where,

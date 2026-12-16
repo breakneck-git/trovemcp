@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking**: every database is kept whole unless its `[[sources]]` entry limits
   it with two keys of its own, `window_field` (the date) and `window_days` (how many
-  days back to keep). `coverage` and `[sync] window_days` are no keys any more, and
+  days back to keep, at most 36500). `coverage` and `[sync] window_days` are no keys any more, and
   a window has no default length: before, `coverage = "window"` without
   `[sync] window_days` kept 7 days. `trove-sync` and the server do not start on a
   file with the old keys, or with one key of the pair without the other; the

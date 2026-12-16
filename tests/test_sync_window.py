@@ -186,6 +186,34 @@ def test_each_collection_is_cut_by_its_own_days(fake, conn) -> None:
     assert starts["visits"] == "2026-09-16T22:00:00.000Z"
 
 
+@pytest.mark.parametrize("cleared", [False, True], ids=["before clearing", "after clearing"])
+def test_the_window_is_cleared_with_the_success_or_not_at_all(
+    fake, conn, monkeypatch, cleared: bool
+) -> None:
+    """An interrupt on either side of clearing the window of a source now kept whole:
+    the mark of the pass and the cleared window are one transaction."""
+    fake.put_page(DS, make_entry(1, "2026-10-12"))
+    run_full(fake, conn, EARLIER)
+    before = state(conn)
+    assert before["window_start"] is not None
+    real = write.clear_window
+
+    def interrupted(*args) -> None:
+        if cleared:
+            real(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(write, "clear_window", interrupted)
+    whole = replace(ENTRIES, window_field=None, window_days=None)
+    with pytest.raises(KeyboardInterrupt):
+        passes.full_pass(
+            conn, client_for(fake), replace(SETTINGS, sources=(whole,)), whole, NOW)
+
+    after = state(conn)
+    assert after["full_success_at"] == before["full_success_at"] == EARLIER
+    assert after["window_start"] == before["window_start"]
+
+
 def test_rows_without_start_never_pruned(fake, conn) -> None:
     fake.put_page(DS, make_entry(1, None))
     fake.put_page(DS, make_entry(2, "2026-10-12"))
