@@ -776,7 +776,8 @@ same address (`https://example.com` and `https://example.com/`), or adds or remo
 a zero-width space (U+200B), is not seen as an edit: `revert` takes it away with
 the write. Nor is the same text cut into other pieces, nor an edit of what
 `body_version` does not hold: spaces and tabs at the ends of a line of a list item, a
-quote, or a paragraph or a heading with no children (with children, they are seen).
+quote, or a paragraph or a heading with no children (with children they are seen, and
+in a toggle heading with or without them).
 
 ## Four things it refuses to fake
 
