@@ -136,7 +136,8 @@ class _Incremental:
 @dataclass(frozen=True)
 class _Held:
     """The error of a pass that would fail the same way again, and whether the pass
-    waits for the next full tick; one tried since that failed otherwise does not."""
+    waits for the next full tick; one tried since that failed otherwise does not, and
+    the error is that of the last try."""
 
     error: str
     waits: bool = True
@@ -491,9 +492,11 @@ class Runner:
         self._held.pop((source.name, "incremental"), None)
         try:
             done = passes.full_pass(self._conn, self._client, self._settings, source, at)
-        except TroveError as exc:
-            if _fails_alike(exc):
+        except Exception as exc:
+            if isinstance(exc, TroveError) and _fails_alike(exc):
                 self._held[key] = _Held(passes.describe(exc))
+            elif held is not None:
+                self._held[key] = _Held(passes.describe(exc), waits=False)
             raise
         if done.window_unusable is not None:
             self._held[key] = _Held(done.window_unusable)

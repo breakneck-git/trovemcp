@@ -93,7 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   did. Now the others keep their rhythm, and the failed pass of that one is tried
   again with the next full pass of all (`full_interval_s`), not on every tick; where only its full pass
   fails, its edits are still read. It counts as failed until a pass reads it whole:
-  the heartbeat says `down`, the log does not call it recovered.
+  the heartbeat says `down`, the log does not call it recovered. Where its next full
+  pass fails for another reason, the two name that one, as `full_error` does.
 - The same for a database whose full pass fails the same way each time: Notion answers
   400 to it, or its `window_field` is not a date of the database (a wrong id, a field
   deleted or of another type). Before, such a database that had never been read had

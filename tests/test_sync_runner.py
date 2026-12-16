@@ -1332,6 +1332,56 @@ def test_a_source_not_read_whole_stays_failed_though_its_next_full_pass_fails_ot
     assert _recovered(caplog) == ["loans: recovered after 120 failed ticks"]
 
 
+@pytest.mark.parametrize("otherwise", [500, 403, "bug"])
+@pytest.mark.parametrize("lasting", ["window", "invalid", "incomplete"])
+def test_a_source_that_waited_and_then_failed_otherwise_is_told_by_the_last_error(
+    conn, fake, caplog, monkeypatch, lasting, otherwise
+) -> None:
+    """The log, the heartbeat and `full_error` say the same: why the last try failed."""
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    beats = _spy_beats(monkeypatch)
+    clock = FakeClock()
+    fake.set_schema(DS_A, DATED)
+    settings = _windowed() if lasting == "window" else settings_for(sync=EVERY_TICK)
+    r = make_runner(conn, fake, clock, settings, heartbeat_url="http://unused")
+    r.start()
+    _ticks(r, clock, 2)
+    if lasting == "window":
+        fake.set_schema(DS_A, UNDATED)
+    elif lasting == "invalid":
+        fake.fail(rf"/data_sources/{DS_A}$", 400, times=1)
+    else:
+        _cut_loans(fake)
+    clock.advance(900)
+    assert _ticks(r, clock, 60) == ["full"] + ["incremental"] * 59
+    first = state(conn, "loans")["full_error"]
+    beats.clear()
+    caplog.clear()
+
+    with monkeypatch.context() as patched:
+        if otherwise == "bug":
+            real = passes.refresh_schema
+
+            def broken(conn, client, source, now):
+                if source.name == "loans":
+                    raise KeyError("results")
+                return real(conn, client, source, now)
+
+            patched.setattr(passes, "refresh_schema", broken)
+        else:
+            fake.fail(rf"/data_sources/{DS_A}$", otherwise, times=10_000)
+        assert _ticks(r, clock, 1) == ["full"]
+    fake.clear_failures()
+    _ticks(r, clock, 59)
+
+    last = state(conn, "loans")["full_error"]
+    assert last and last != first
+    assert [up for up, _why in beats] == [False] * 60
+    assert all(last in why for _up, why in beats), beats[:2]
+    lines = [rec.getMessage() for rec in caplog.records if "pass failed" in rec.getMessage()]
+    assert len(lines) == 1 and last in lines[0], lines
+
+
 def test_a_source_that_waited_and_is_then_not_shared_is_tried_every_tick(conn, fake) -> None:
     """With no mark: shared again, it is read by the next tick, as any such source."""
     clock = FakeClock()
