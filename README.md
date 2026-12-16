@@ -244,9 +244,9 @@ changes between workspaces**. It holds:
   such as `Europe/Athens` is refused: there is no summer time, so set the
   offset you want the days cut at.
 - `[briefing]` and `[dossier]` — what the standing briefing is made of and how
-  long a dossier's lists get. `project_dossier` needs `[dossier]
-  projects_collection`, the collection that holds projects; there is no
-  default, and without it the tool refuses and names the key.
+  long a dossier's lists get. Both are optional: the tool `briefing` is offered
+  only with a `[[briefing.sections]]`, and `project_dossier` only with `[dossier]
+  projects_collection`, the collection that holds projects (there is no default).
 
 ```toml
 [[sources]]
@@ -533,7 +533,7 @@ tools; the rest appear only when you allow them.
 | `search` | pages found by a text in their title or body across collections at once, each with a fragment; refused where bodies are not kept (`[bodies]`) | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes | always |
 | `briefing` | the standing sections your config declares | with `[[briefing.sections]]` |
-| `project_dossier` | everything pointing at one project | always |
+| `project_dossier` | everything pointing at one project | with `[dossier] projects_collection` |
 | `status` | how far behind the database is and what the last sync passes did | always |
 | `writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | always |
 | `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down | with `[write]` or `[bodies]` |

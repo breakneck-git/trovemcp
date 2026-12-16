@@ -49,7 +49,7 @@ class Scenarios:
     # number.
     dossier_limit: int = 25
     # Which collection holds the projects. No default: a workspace names its own,
-    # and a dossier without it is refused in words.
+    # and without it the server offers no project_dossier.
     projects_collection: str | None = None
 
     def projects(self) -> str:

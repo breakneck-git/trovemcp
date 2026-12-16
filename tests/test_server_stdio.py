@@ -215,21 +215,27 @@ def test_a_dossier_answers_over_stdio(server_config: Path) -> None:
     assert payload["built_from"] == "reverse index"
 
 
-def test_a_dossier_without_a_projects_collection_names_the_key_to_set(
+def test_the_dossier_is_offered_only_where_the_config_names_its_collection(
     db_file: Path, tmp_path: Path
 ) -> None:
     """No product default for where projects live: the config must say."""
     config = tmp_path / "server.toml"
     config.write_text(settings_toml(db_file))
-
-    _, (dossier, query) = _calls(
+    names, (dossier, query) = _calls(
         config,
         [("project_dossier", {"project": "Greta"}), ("query", {"collection": "loans"})],
     )
 
+    assert "project_dossier" not in names
     assert dossier.is_error
-    assert "[dossier] projects_collection" in dossier.content[0].text
     assert not query.is_error
+
+    # The table alone names none.
+    config.write_text(settings_toml(db_file) + "\n[dossier]\nlimit = 3\n")
+    assert "project_dossier" not in _names(config)
+
+    config.write_text(settings_toml(db_file) + '\n[dossier]\nprojects_collection = "members"\n')
+    assert "project_dossier" in _names(config)
 
 
 def test_the_dossier_tool_says_it_needs_the_projects_collection_key(server_config: Path) -> None:
@@ -686,7 +692,7 @@ def test_with_no_collection_at_all_the_server_starts_and_says_what_to_do(tmp_pat
     def refused(exclude: list[str]) -> None:
         config.write_text(text + f"[sync]\nexclude = {json.dumps(exclude)}\n")
         names, results = _calls(config, calls)
-        assert set(names) == TOOLS - {"briefing"}
+        assert set(names) == TOOLS - {"briefing", "project_dossier"}
         for (tool, _args), result in zip(calls, results, strict=True):
             assert result.is_error, tool
             assert result.content[0].text.endswith(

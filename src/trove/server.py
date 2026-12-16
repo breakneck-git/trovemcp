@@ -143,6 +143,12 @@ class Tools:
         """Whether briefing is here: the config declares a section of it."""
         return bool(self._scenarios.briefing_sections)
 
+    @property
+    def offers_dossier(self) -> bool:
+        """Whether project_dossier is here: the config names the collection that
+        holds projects."""
+        return self._scenarios.projects_collection is not None
+
     def describe(self) -> dict[str, Any]:
         answer = self._catalog.answer()
         payload = describe_database(answer)
@@ -1160,18 +1166,19 @@ def build_server(tools: Tools) -> MCPServer:
         def briefing(today: str | None = None) -> str:
             return _json(tools.briefing(today))
 
-    @tool(
-        name="project_dossier",
-        description=(
-            "Everything pointing at one project, named by id or by title. Built "
-            "from the items that point back to it; a field the sync could not "
-            "read whole is named in 'truncated'. Works only when trove.toml names "
-            "the collection that holds projects in [dossier] projects_collection."
-        ),
-        annotations=READ_ONLY,
-    )
-    def project_dossier(project: str) -> str:
-        return _json(tools.project_dossier(project))
+    if tools.offers_dossier:
+        @tool(
+            name="project_dossier",
+            description=(
+                "Everything pointing at one project, named by id or by title. Built "
+                "from the items that point back to it; a field the sync could not "
+                "read whole is named in 'truncated'. Works only when trove.toml names "
+                "the collection that holds projects in [dossier] projects_collection."
+            ),
+            annotations=READ_ONLY,
+        )
+        def project_dossier(project: str) -> str:
+            return _json(tools.project_dossier(project))
 
     @tool(
         name="status",
