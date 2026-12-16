@@ -287,3 +287,43 @@ def test_a_block_in_the_trash_by_the_last_429_stops_the_blocks_after_it(
     assert (progress["trashed_ids"], progress["left"]) == ([ids[0]], [ids[1]])
     assert set(fake.deletes()) == {ids[0]}
     assert fake.block_ids(P2) == [ids[1]]
+
+
+# -- a write that lands after the answer --------------------------------------------
+
+
+def test_an_update_that_lands_after_the_answer_stops_the_next_by_its_version(
+        daemon: Daemon, fake: FakeNotion) -> None:
+    """No read sees it: the call is `failed`, and the next one at the version the
+    caller holds writes nothing."""
+    path = PATHS["update_page"]
+    send = path.ready(daemon, fake)
+    _lost_then(daemon, fake, path)
+    _assert_failed(daemon, send(), "notion_error")
+    fake._patch_page(P1, {"properties": {"Name": {"title": [{"text": {"content": "Ours"}}]}}})
+    daemon.mark = len(fake.requests)
+
+    answer = send()
+
+    assert answer.get("code") == "version_conflict", answer
+    assert "read it again" in answer["error"], answer
+    assert _sends(daemon, fake, path) == 0
+    assert daemon.writes()[0]["state"] == "failed"
+
+
+def test_a_delete_that_lands_after_the_answer_stops_the_next_by_the_body(
+        daemon: Daemon, fake: FakeNotion) -> None:
+    path = PATHS["delete_blocks"]
+    path.ready(daemon, fake)
+    asked = {"op": "delete_blocks", "profile": "editor", "page_id": P2,
+             "block_ids": [FIRST["id"]], "expected_body_version": _body_version(daemon, P2)}
+    _lost_then(daemon, fake, path)
+    _assert_failed(daemon, daemon.call(**asked), "notion_error")
+    fake._trash_block(FIRST["id"])
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(**asked)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert "read" in answer["error"], answer
+    assert _sends(daemon, fake, path) == 0

@@ -673,6 +673,12 @@ go one at a time and reads beside them: a write kept waiting a minute for the
 one under way is refused `busy`, with nothing written. A read whose answer is
 lost is `sync_down` too: nothing was read.
 
+A write whose answer was lost may land late, after the last time the daemon looked for
+it: the answer then says it failed, has no known outcome or left a block, though it lands
+a moment later. The next call that names the version read before it is refused
+`version_conflict` and asks to read the page or its body again: nothing is written twice,
+and the new read shows whether the first write is there.
+
 A block sent to the trash takes the pages and databases in it along, so
 `delete_blocks` needs more than `write` there: `delete` too where a block is
 or holds a page, `admin` where a block is or holds a database, under however
