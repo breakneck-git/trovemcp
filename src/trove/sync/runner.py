@@ -22,10 +22,10 @@ Exception and is not caught.
 
 A collection whose pass would fail the same way on every tick holds up no other:
 that kind of pass of it waits for the next full tick, and the collection counts as
-failed until it is read whole (`Runner._held`). So wait a pass whose listing Notion
-does not give whole (`NotionIncomplete`), and a full pass whose request Notion
-refuses as invalid (400) or whose window field cannot cut. A collection with a mark
-still gets its edits while its full pass waits.
+failed until it is read whole, whatever else fails meanwhile (`Runner._held`). So
+wait a pass whose listing Notion does not give whole (`NotionIncomplete`), and a full
+pass whose request Notion refuses as invalid (400) or whose window field cannot cut.
+A collection with a mark still gets its edits while its full pass waits.
 
 A pass is stamped with the time it began, made later by a millisecond while a
 pass of its collection before it holds that stamp (`_pass_stamp`): the stamp is
@@ -52,7 +52,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import FrameType
@@ -131,6 +131,15 @@ class _Incremental:
 
     started: datetime
     ok: bool
+
+
+@dataclass(frozen=True)
+class _Held:
+    """The error of a pass that would fail the same way again, and whether the pass
+    waits for the next full tick; one tried since that failed otherwise does not."""
+
+    error: str
+    waits: bool = True
 
 
 class _Waiting(TroveError):
@@ -215,11 +224,12 @@ class Runner:
         self._incremental: dict[str, _Incremental] = {}
         # source -> (its error as last logged, failed ticks since then, all failed ticks)
         self._failing: dict[str, tuple[str, int, int]] = {}
-        # (source, kind of pass) -> the error of its last such pass, one that would come
-        # again at once (`_full_pass`, `_incremental_pass`): the pass is not tried again
-        # before the next full tick. In memory alone: after a restart one full tick
-        # finds it out anew.
-        self._held: dict[tuple[str, Kind], str] = {}
+        # (source, kind of pass) -> the error of such a pass that would come again at
+        # once (`_full_pass`, `_incremental_pass`): while it waits, the pass is not tried
+        # again before the next full tick. That of a full pass stays until one goes
+        # through, whatever fails meanwhile: the source is not read whole before. In
+        # memory alone: after a restart one full tick finds it out anew.
+        self._held: dict[tuple[str, Kind], _Held] = {}
         # The last heartbeat sent: when, and whether it said up.
         self._beaten: tuple[datetime, bool] | None = None
         self._bodies = bodies.Worker(conn, client, settings, clock)
@@ -460,7 +470,9 @@ class Runner:
                 "SELECT collection FROM sync_state "
                 "WHERE success_at IS NOT NULL OR full_success_at IS NOT NULL"
             )
-        } | self._refused() | {name for name, kind in self._held if kind == "full"}
+        } | self._refused() | {
+            name for (name, kind), held in self._held.items() if kind == "full" and held.waits
+        }
         return all(
             source.name in settled
             for source in sources.known(self._conn, self._settings)
@@ -469,18 +481,24 @@ class Runner:
         )
 
     def _full_pass(self, source: Source, at: str) -> None:
-        self._held.pop((source.name, "full"), None)
+        key: tuple[str, Kind] = (source.name, "full")
+        held = self._held.get(key)
+        if held is not None:
+            # Tried now. If it fails otherwise, the source stays failed, yet with no mark
+            # to go on from it is tried again at once, as after any such failure.
+            self._held[key] = replace(held, waits=False)
         # Tried again too, by the next tick: from a new mark if this pass gives one.
         self._held.pop((source.name, "incremental"), None)
         try:
             done = passes.full_pass(self._conn, self._client, self._settings, source, at)
         except TroveError as exc:
             if _fails_alike(exc):
-                self._held[source.name, "full"] = passes.describe(exc)
+                self._held[key] = _Held(passes.describe(exc))
             raise
         if done.window_unusable is not None:
-            self._held[source.name, "full"] = done.window_unusable
+            self._held[key] = _Held(done.window_unusable)
             self._raise_held(source, "full")
+        self._held.pop(key, None)
 
     def _incremental_pass(
         self, source: Source, started: datetime, at: str, in_backoff: bool
@@ -495,11 +513,11 @@ class Runner:
             ok = True
         except NotionIncomplete as exc:
             # A whole listing a try. A 400 costs one request, so it does not wait.
-            self._held[source.name, "incremental"] = passes.describe(exc)
+            self._held[source.name, "incremental"] = _Held(passes.describe(exc))
             raise
         except passes.NoBaseline:
             # Not a failure: nothing to go from, so the collection is read whole.
-            self._raise_held(source, "full")
+            self._raise_held(source, "full", waiting=True)
             self._full_pass(source, at)
             return
         finally:
@@ -507,12 +525,13 @@ class Runner:
         # The edits are in; a collection not read whole has still not recovered.
         self._raise_held(source, "full")
 
-    def _raise_held(self, source: Source, kind: Kind) -> None:
-        """Raise the error of such a pass of the source while it waits: a new
-        exception each time, for one raised again gathers a traceback a tick."""
-        error = self._held.get((source.name, kind))
-        if error is not None:
-            raise _Waiting(error)
+    def _raise_held(self, source: Source, kind: Kind, *, waiting: bool = False) -> None:
+        """Raise the error held of such a pass of the source, with `waiting` only while
+        the pass waits: a new exception each time, for one raised again gathers a
+        traceback a tick."""
+        held = self._held.get((source.name, kind))
+        if held is not None and (held.waits or not waiting):
+            raise _Waiting(held.error)
 
     def _baseline_ok(self, collection: str, started: datetime, in_backoff: bool) -> bool:
         """Whether the pass runs on the base interval without a gap.

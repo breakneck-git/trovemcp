@@ -80,8 +80,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   full pass of all, so after a single 400 a database not read yet waits up to
   `full_interval_s`; a sync started anew with the config put right reads it at once.
   Any other failure (the network, 5xx, 429, 401, 403, 404) is tried again as before.
-- A database whose `window_field` cannot be used counts as failed for as long as that
-  lasts: the heartbeat says `down` with the reason, and the log warns of it once.
+- A database whose `window_field` cannot be used counts as failed until a full pass of
+  it goes through: the heartbeat says `down` with the reason, and the log warns of it
+  once.
   Before, the heartbeat said `up`, though no full pass of it ran: one never read
   stayed empty, and in one already read deletions went unnoticed. Edits to one already
   read still come in.

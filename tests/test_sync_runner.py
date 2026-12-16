@@ -1279,6 +1279,74 @@ def test_a_source_with_a_mark_whose_window_field_went_is_failed_until_it_is_back
     assert state(conn, "loans")["full_error"] is None
 
 
+@pytest.mark.parametrize("passing", [500, 429, 401, 403, "bug"])
+@pytest.mark.parametrize("lasting", ["window", "invalid", "incomplete"])
+def test_a_source_not_read_whole_stays_failed_though_its_next_full_pass_fails_otherwise(
+    conn, fake, caplog, monkeypatch, lasting, passing
+) -> None:
+    """Only a full pass that went through tells that the source is read whole."""
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    beats = _spy_beats(monkeypatch)
+    clock = FakeClock()
+    fake.set_schema(DS_A, DATED)
+    settings = _windowed() if lasting == "window" else settings_for(sync=EVERY_TICK)
+    r = make_runner(conn, fake, clock, settings, heartbeat_url="http://unused")
+    r.start()
+    _ticks(r, clock, 2)
+    beats.clear()
+
+    if lasting == "window":
+        fake.set_schema(DS_A, UNDATED)
+    elif lasting == "invalid":
+        fake.fail(rf"/data_sources/{DS_A}$", 400, times=1)
+    else:
+        _cut_loans(fake)
+    clock.advance(900)
+    assert _ticks(r, clock, 60) == ["full"] + ["incremental"] * 59
+
+    with monkeypatch.context() as patched:
+        if passing == "bug":
+            real = passes.full_pass
+
+            def broken(conn, client, settings, source, now):
+                if source.name == "loans":
+                    raise KeyError("results")
+                return real(conn, client, settings, source, now)
+
+            patched.setattr(passes, "full_pass", broken)
+        else:
+            fake.fail(rf"/data_sources/{DS_A}$", passing, times=10_000)
+        assert _ticks(r, clock, 1) == ["full"]
+    fake.clear_failures()
+    fake.put_page(DS_A, loan(99, edited=db.stamp(clock.now)))
+    assert _ticks(r, clock, 59) == ["incremental"] * 59
+
+    assert [up for up, _why in beats] == [False] * 120
+    assert _recovered(caplog) == []
+    assert conn.execute("SELECT 1 FROM pages WHERE id = ?", (page_id(99),)).fetchone()
+
+    fake.set_schema(DS_A, DATED)
+    fake.limit_results(DS_A, 100)
+    assert _ticks(r, clock, 2) == ["full", "incremental"]
+    assert [up for up, _why in beats[120:]] == [True] * 2
+    assert _recovered(caplog) == ["loans: recovered after 120 failed ticks"]
+
+
+def test_a_source_that_waited_and_is_then_not_shared_is_tried_every_tick(conn, fake) -> None:
+    """With no mark: shared again, it is read by the next tick, as any such source."""
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    fake.fail(rf"/data_sources/{DS_A}$", 400, times=1)
+    _ticks(r, clock, 60)
+    fake.fail(rf"/data_sources/{DS_A}$", 403, times=3)
+
+    assert _ticks(r, clock, 4) == ["full"] + ["incremental"] * 3
+
+    assert [run["ok"] for run in _of(conn, "full", "loans")] == [0, 0, 0, 0, 1]
+    assert state(conn, "loans")["full_success_at"] == db.stamp(clock.now - timedelta(seconds=15))
+
+
 def test_an_incremental_pass_refused_as_invalid_is_tried_again_at_once(conn, fake) -> None:
     clock = FakeClock()
     r = make_runner(conn, fake, clock)
