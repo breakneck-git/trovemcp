@@ -14,6 +14,7 @@ import sqlite3
 
 import pytest
 from fake_notion import FakeNotion
+from test_append_body import priced
 from test_body import block, other
 from test_read_body import _put
 from test_write_daemon import DS_OTHER, NOW, P1, PROFILES, Daemon, page_id, text
@@ -272,3 +273,52 @@ def test_a_page_that_stays_is_written_at_the_repeat(daemon: Daemon, fake: FakeNo
 
     assert answer["ok"] is True, answer
     assert fake.deletes() == [own["id"]] * 2
+
+
+# -- the time the level takes -----------------------------------------------------
+
+
+@pytest.mark.parametrize(("took", "lands"), [(10, True), (10.5, False)])
+def test_the_reads_of_the_pages_above_come_off_the_call_and_are_named(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    took: float, lands: bool,
+) -> None:
+    """The page lies under THERE, which lies under HERE, held at `delete`: that
+    level alone needs THERE read. The call has 13 s, its own requests take 3."""
+    under: dict = {"type": "workspace", "workspace": True}
+    for pid in (HERE, THERE, LOOSE):
+        fake.put_loose_page({"id": pid, "last_edited_time": NOW, "properties": {"title": {
+            "id": "title", "type": "title", "title": text("Loose")}}}, under)
+        under = {"type": "page_id", "page_id": pid}
+    pages = sources.named(daemon.conn, daemon.settings, db.PAGES)
+    assert pages is not None
+    outside.outside_pass(daemon.conn, daemon.client, daemon.settings, pages, NOW)
+    daemon.profiles_path.write_text(PROFILES + f"""
+[profiles.area]
+write = ["page:{THERE}"]
+delete = ["page:{HERE}"]
+""")
+    own = _own("child_page")
+    _put(fake, LOOSE, [block("paragraph", "p0"), own])
+    version = _read(daemon, LOOSE)["body_version"]
+    clock = priced(monkeypatch, 13)
+    above: list[str] = []
+
+    def reads() -> None:
+        path = fake.requests[-1][1]
+        if path.startswith(f"/v1/pages/{THERE}"):
+            above.append(path)
+            clock.now += took
+
+    fake.slow("GET", reads)
+
+    answer = daemon.call(op="delete_blocks", page_id=LOOSE, block_ids=[own["id"]],
+                         profile="area", expected_body_version=version, dry_run=True)
+
+    assert len(above) == 1, above
+    if lands:
+        assert answer["ok"] is True, answer
+        return
+    assert answer["code"] == "busy", answer
+    assert "10.5 s reading the pages above it" in answer["error"], answer
+    assert "0.0 s" not in answer["error"] and "write before it" not in answer["error"], answer

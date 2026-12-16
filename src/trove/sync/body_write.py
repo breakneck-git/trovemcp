@@ -259,7 +259,7 @@ def _delete_open(
                 raise Refused("invalid_value", f"block {inner['id']} is inside block "
                               f"{outer['id']}, which goes to the trash with its children: "
                               "name only the outer one")
-    waited += _admit_trash(targets, admit)
+    above = _admit_trash(targets, admit)
     writer.own = sorted(body_read.own_content(targets))
     writer.old = [t["id"] for t in targets]
     gone = set(map(bare, writer.old))
@@ -281,7 +281,7 @@ def _delete_open(
                   for parent in parents)
     kept = None if emptied else live
     _within_one_call(live, _pruned(live, gone) if emptied else None, 0, len(writer.old),
-                     "delete_blocks", waited)
+                     "delete_blocks", waited, above=above)
     if dry_run:
         write_id = journal.end("dry_run")
         return {"ok": True, "dry_run": True, "write_id": write_id, "trash": len(writer.old),
@@ -585,8 +585,8 @@ def _unappend_open(
     # A block whose trash landed with its answer lost is no longer in the body.
     there = {bare(b["id"]): b for b in live}
     ours = [block_id for block_id in left if bare(block_id) in there]
-    waited += _admit_trash([there[bare(block_id)] for block_id in ours], admit)
-    taken = _trashes_in_one_call(live, ours, waited)
+    above = _admit_trash([there[bare(block_id)] for block_id in ours], admit)
+    taken = _trashes_in_one_call(live, ours, waited, above)
     writer.old, writer.rest = ours[:taken], ours[taken:]
     if dry_run:
         write_id = journal.end("dry_run")
@@ -596,16 +596,17 @@ def _unappend_open(
         return _carried_out(conn, client, journal, page_id, [], None, writer, kept=live)
 
 
-def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: float) -> int:
+def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: float,
+                         above: float) -> int:
     """How many of `blocks` of the top level of `live`, from the first, one
     call sends to the trash: the most whose requests fit in it
     (`_within_one_call`): the read before and the DELETEs, no read after.
     Refused when not one fits."""
     for count in range(min(len(blocks), write_access.trashes_max()), 0, -1):
-        if _fits_one_call(live, None, 0, count, waited):
+        if _fits_one_call(live, None, 0, count, waited + above):
             return count
     if blocks:
-        _within_one_call(live, None, 0, 1, "revert", waited)
+        _within_one_call(live, None, 0, 1, "revert", waited, above=above)
     return 0
 
 
@@ -653,19 +654,20 @@ def _after_open(
     request: dict, blocks: list[dict[str, Any]], position: Any, expected: str,
     writer: _Writer, *, replace: bool, admit: Callable[[str], None] | None, arrived: float,
 ) -> dict:
-    waited = time.monotonic() - arrived
+    waited, above = time.monotonic() - arrived, 0.0
     live = read_before(conn, client, journal, page_id, expected,
                        erased_by=("replace_body", "append_body") if replace else None)
     if admit is not None:
         # No body read_before lets through holds one (it is not lossless): the level
         # of a trash is asked for wherever blocks go to it all the same.
-        waited += _admit_trash(live, admit)
+        above = _admit_trash(live, admit)
     # A body read_body cannot read after is one no write can follow: its blocks
     # here, its requests with those of the whole call.
     body_read.readable(blocks if replace else [*live, *blocks],
                        "replace" if replace else "append", count_gets=False)
     _within_one_call(live, blocks if replace else [*live, *blocks], _appends(blocks),
-                     len(live) if replace else 0, "replace" if replace else "append", waited)
+                     len(live) if replace else 0, "replace" if replace else "append", waited,
+                     above=above)
     anchor = _anchor(position, live)
     writer.there = {bare(b["id"]) for b in live}
     if replace:
@@ -687,22 +689,26 @@ def _after_open(
 
 def _within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
                      patches: int, trashed: int, op: str, waited: float, *,
-                     more: int = 0) -> None:
+                     more: int = 0, above: float = 0.0) -> None:
     """Refused before anything is written when the write that makes the body
     `live` the body `after` does not fit in one call (`write_access.over_budget`),
     each request at its price: the read before, `patches` appends, a DELETE for
     each of `trashed` blocks, and the read after (None: none), `more` requests
     besides those of `after`. `waited`: the seconds the call spent before its
-    first request."""
+    first request; `above`: those `admit` took (`_admit_trash`)."""
     gets, seconds = _priced(live, after, patches, trashed, more)
-    code = write_access.over_budget(seconds, waited)
+    code = write_access.over_budget(seconds, waited + above)
     if code is None:
         return
     whole = write_access.CALL_SECONDS_MAX
     if code == "busy":
+        spent = [f"{took:.1f} s {doing}" for took, doing in (
+            (waited, "waiting for its turn and reading where the page is"),
+            (above, "reading the pages above it, for the level the pages and databases in the "
+                    + "blocks need")) if took >= 0.05]
         raise Refused("busy", f"this {op} takes about {seconds:.1f} s of requests to "
-                      f"Notion, and {waited:.1f} s of the call's {whole:.0f} s went on "
-                      "waiting for the write before it; nothing was written: call again")
+                      f"Notion, and of the call's {whole:.0f} s went {' and '.join(spent)}; "
+                      "nothing was written: call again")
     writing = "writing the markdown, " if patches else ""
     trash = f"trashing {trashed} blocks, " if trashed else ""
     back = "reading it back" if after is not None else ""

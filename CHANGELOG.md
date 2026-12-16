@@ -179,6 +179,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `outcome_unknown` of a write to a collection, a database or a view says to read that,
   and the refusal of a `revert` of such a write to look at it: before, both said "the
   page". After a `create_database` or a `create_view` it says to see whether it was made.
+- The `busy` refusal of a write of a body says what took the seconds of the call: the
+  turn and the read of the page, or the reads of the pages above it for the level the
+  pages and databases in the blocks need. Before, it named the write before it alone.
 - A `list_views` that is refused or fails leaves no row in `writes`: it only reads, and
   one that goes through never left any. Its refusal has `write_id` null.
 - A request to trash a block, or to take one out of the trash, whose answer was lost
