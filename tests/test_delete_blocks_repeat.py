@@ -51,6 +51,15 @@ def _said(held: dict) -> str:
     return said
 
 
+def _move_away(fake: FakeNotion, moved: dict, *, copied: bool) -> None:
+    """Someone moves a block of P1 to the end of P2: same block, same id. `copied`: an
+    equal block of another id is left where it stood, and the body reads the same."""
+    here = fake._children[P1]
+    here[here.index(moved):here.index(moved) + 1] = (
+        [block(moved["type"], _said(moved))] if copied else [])
+    fake._children[P2].append(moved)
+
+
 def _paragraphs(fake: FakeNotion, count: int) -> list[dict]:
     """The body of P1 made `count` paragraphs; the blocks as the fake holds them."""
     _put(fake, P1, [block("paragraph", f"p{n}") for n in range(count)])
@@ -205,25 +214,37 @@ def test_the_last_children_of_a_block_edited_leave_the_version_after_unknown(
 
 
 @FAULTS
+@pytest.mark.parametrize("copied", [False, True], ids=["moved", "a copy left"])
 @pytest.mark.parametrize("landed", [0, 1], ids=["nothing landed", "one landed"])
 def test_a_block_moved_to_another_page_meanwhile_is_not_trashed(
-    daemon: Daemon, fake: FakeNotion, landed: int, fault: Fault
+    daemon: Daemon, fake: FakeNotion, landed: int, copied: bool, fault: Fault
 ) -> None:
     _p0, *named = _paragraphs(fake, 3)
     _put(fake, P2, [block("paragraph", "there")])
     moved = named[landed]
-
-    def move() -> None:
-        fake._children[P1].remove(moved)
-        fake._children[P2].append(moved)
-
-    fault(fake, moved["id"], move)
+    fault(fake, moved["id"], lambda: _move_away(fake, moved, copied=copied))
 
     answer = _delete(daemon, named)
 
     _assert_stopped(daemon, answer, named[:landed], named[landed:])
     assert fake.deletes() == [b["id"] for b in named[:landed + 1]]
     assert fake._children[P2][-1]["id"] == moved["id"]
+
+
+@FAULTS
+def test_the_block_after_the_one_sent_moved_away_is_not_trashed(
+    daemon: Daemon, fake: FakeNotion, fault: Fault
+) -> None:
+    """It would go by its first request, with no look of its own."""
+    _p0, *named = _paragraphs(fake, 3)
+    _put(fake, P2, [block("paragraph", "there")])
+    fault(fake, named[0]["id"], lambda: _move_away(fake, named[1], copied=True))
+
+    answer = _delete(daemon, named)
+
+    _assert_stopped(daemon, answer, [], named)
+    assert f"block {named[1]['id']} is no longer in the body" in answer["error"], answer
+    assert fake._children[P2][-1]["id"] == named[1]["id"]
 
 
 @pytest.mark.parametrize("sent_again", [None, 0, 1], ids=["no 429", "first", "second"])

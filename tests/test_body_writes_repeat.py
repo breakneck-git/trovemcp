@@ -1,5 +1,5 @@
 """Blocks edited while a write of a body other than `delete_blocks` waits to send a
-request again: `replace_body`, the `revert` of an `append_body`.
+request again: `replace_body`, the `revert` of an `append_body`, `update_block`.
 
 The rule is that of `test_delete_blocks_repeat`, whose faults and edits these are: a
 block still to trash that is not as it was read is left as it is, and the write stops.
@@ -16,6 +16,7 @@ import json
 
 import pytest
 from fake_notion import FakeNotion
+from test_body import block
 from test_delete_blocks_own_content import _read
 from test_delete_blocks_repeat import (
     EDITED,
@@ -24,11 +25,13 @@ from test_delete_blocks_repeat import (
     _edit,
     _in_body,
     _lands_in_the_look,
+    _move_away,
     _paragraphs,
     _said,
     _wait,
 )
-from test_write_daemon import P1, Daemon
+from test_read_body import _put
+from test_write_daemon import P1, P2, Daemon
 
 
 def _body_gets(daemon: Daemon) -> int:
@@ -258,3 +261,82 @@ def test_a_lost_trash_of_an_appended_block_that_lands_during_the_look_leaves_the
     again = _revert(daemon, write_id)
     assert (again["ok"], again.get("left")) == (True, []), again
     assert [_said(b) for b in fake._children[P1]] == ["p0"]
+
+
+# -- a block moved to another page, an equal one left in its place --------------------------
+
+
+def _assert_left_there(daemon: Daemon, fake: FakeNotion, answer: dict, moved: dict,
+                       said: str) -> None:
+    """The body reads as it did: only the id tells that the block is elsewhere."""
+    assert answer.get("code") == "version_conflict", answer
+    assert f"block {moved['id']} is no longer in the body" in answer["error"], answer
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"]) == ("failed", "version_conflict"), row
+    assert fake._children[P2][-1]["id"] == moved["id"]
+    assert _said(fake._children[P2][-1]) == said
+
+
+@FAULTS
+def test_an_old_block_moved_away_is_not_trashed_by_a_replace(
+    daemon: Daemon, fake: FakeNotion, fault: Fault
+) -> None:
+    """An empty markdown: the first request is a DELETE."""
+    old = _paragraphs(fake, 2)
+    _put(fake, P2, [block("paragraph", "there")])
+    fault(fake, old[0]["id"], lambda: _move_away(fake, old[0], copied=True))
+
+    answer = _replace(daemon, "")
+
+    _assert_left_there(daemon, fake, answer, old[0], "p0")
+    assert fake.deletes() == [old[0]["id"]]
+
+
+def test_an_old_block_moved_away_stops_a_replace_before_its_first_append(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    old = _paragraphs(fake, 2)
+    _put(fake, P2, [block("paragraph", "there")])
+    fake.fail(f"^/v1/blocks/{P1}/children$", 429, 1, method="PATCH", code="rate_limited",
+              retry_after="30", then=lambda: _move_away(fake, old[1], copied=True))
+
+    answer = _replace(daemon)
+
+    _assert_left_there(daemon, fake, answer, old[1], "p1")
+    assert [_said(b) for b in fake._children[P1]] == ["p0", "p1"]
+
+
+@FAULTS
+def test_an_appended_block_moved_away_is_not_trashed_by_its_revert(
+    daemon: Daemon, fake: FakeNotion, fault: Fault
+) -> None:
+    write_id, made = _appended(daemon, fake, 2)
+    _put(fake, P2, [block("paragraph", "there")])
+    fault(fake, made[0]["id"], lambda: _move_away(fake, made[0], copied=True))
+
+    answer = _revert(daemon, write_id)
+
+    _assert_left_there(daemon, fake, answer, made[0], "new 0")
+    assert fake.deletes() == [made[0]["id"]]
+
+
+@pytest.mark.parametrize("reverted", [False, True], ids=["update_block", "its revert"])
+def test_a_block_moved_away_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion, reverted: bool
+) -> None:
+    _p0, held = _paragraphs(fake, 2)
+    _put(fake, P2, [block("paragraph", "there")])
+
+    def update() -> dict:
+        return daemon.call(op="update_block", page_id=P1, profile="editor",
+                           block_id=held["id"], markdown="mine",
+                           expected_body_version=_read(daemon)["body_version"])
+
+    done = update() if reverted else {}
+    said = _said(held)
+    fake.fail(f"^/v1/blocks/{held['id']}$", 429, 1, method="PATCH", code="rate_limited",
+              retry_after="30", then=lambda: _move_away(fake, held, copied=True))
+
+    answer = _revert(daemon, done["write_id"]) if reverted else update()
+
+    _assert_left_there(daemon, fake, answer, held, said)

@@ -64,21 +64,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `replace_body` and `apply_template_destructive` no longer erase a body edited in
   Notion while the write waited out a 429: before it is sent again, the body is
   read anew, and one no longer at `expected_body_version` ends the write `failed`
-  with `version_conflict`, nothing sent again. Before, the write was sent again
-  and answered `ok`, the edit lost. Once part of a `replace_body` has landed, the
-  old blocks still to trash are looked at so too, after a lost answer as well: one
-  that is not as it was read ends the write `partial_write`, the row's reason
+  with `version_conflict`, nothing sent again. So does a `replace_body` one of whose
+  old blocks was moved to another page, an equal one left in its place. Before, the
+  write was sent again and answered `ok`, the edit lost, or the block moved in the
+  trash. Once part of a `replace_body` has landed, the old blocks still to trash are
+  looked at so too, after a lost answer as well: one that is not as it was read ends
+  the write `partial_write`, the row's reason
   `version_conflict` and its `version_after` `unknown`, so that its `revert`
   does not write over the edit: it is refused, and says to carry the edit over.
 - `update_block` and its `revert` no longer write over a body edited in Notion while
   the write waited out a 429: the body is read anew before it is sent again, and one
-  no longer at `expected_body_version` ends the write `version_conflict`. Before, it
-  answered `ok` and the edit was lost, with no copy in the trash.
+  no longer at `expected_body_version`, or without that block (moved to another page,
+  an equal one left in its place), ends the write `version_conflict`. Before, it
+  answered `ok` and the edit was lost, with no copy in the trash, or the block was
+  written over on the other page.
 - `delete_blocks` no longer sends to the trash a block edited in Notion while the
   call waited to send a request again (after a 429, or a lost answer), nor one a page
   or a database was put in, nor one moved to another page: before that the body is
   read anew. With no block in the trash yet, a body no longer at
-  `expected_body_version` ends the call `version_conflict`; with some, a block still
+  `expected_body_version`, or without one of the blocks named (an equal one may stand
+  in its place), ends the call `version_conflict`; with some, a block still
   to trash that is not as it was read ends it `partial_write`, the row's reason
   `version_conflict`. Nothing more is sent. Before, the call answered `ok`, the edit
   in the trash with the block. The `revert` of an `append_body` looks at the blocks

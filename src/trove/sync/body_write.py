@@ -27,10 +27,10 @@ not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
 Before a request of it is sent again, after a 429 or a lost answer, the body is
 read anew (`body_kept`), as before a DELETE of `delete_blocks` or of the revert of
 an append, and before the PATCH of `apply_template_destructive` or `update_block`:
-one changed meanwhile is `version_conflict`, not erased. Once part of the write
-landed, the blocks still to trash are held to what was read, and the row of a
-replace stopped so has `version_after` `unknown`: its revert would write over the
-change.
+one changed meanwhile is `version_conflict`, not erased. The blocks still to erase
+must be in it as they were read, by their ids, once part of the write landed too.
+The row of a replace stopped so has `version_after` `unknown`: its revert would
+write over the change.
 
 `append_body` keeps in `after_json` the ids of the blocks it made at the top
 level (`"made"`, in order). An answer to a put not at the end lists the blocks
@@ -158,7 +158,7 @@ def update_block(
     expected = _expected(request)
     journal.open("pending")
     writer = _Writer(client, 1)
-    writer.one = True
+    writer.updated = block_id
     return _guarded(conn, journal, page_id, writer, partial(
         _update_open, conn, client, journal, page_id, block_id, markdown, expected, writer,
         dry_run=bool(request.get("dry_run")), arrived=arrived))
@@ -187,7 +187,7 @@ def _update_open(
                 "notion_request": {"method": "PATCH", "path": f"/v1/blocks/{target['id']}",
                                    "body": sent}}
     try:
-        with body_kept(conn, client, page_id, expected):
+        with body_kept(conn, client, page_id, expected, writer, live):
             writer.update(target, sent)
     except (Failed, Unknown) as exc:
         # One request: a failure of it left nothing written.
@@ -701,19 +701,20 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
     a request of it is sent again (after a 429, or an answer lost), after the look
     at the place declared around it, the body is read anew, once, and what was
     changed meanwhile is not erased (BodyChanged). While nothing of the write has
-    landed the body must still be at `expected` (`_at_version`). Once part of it
-    has, each block `writer` still has to trash must be in the body as it was in
-    `live`, the body read before: its own content and all in it, at any depth. A
-    block no longer there may be on another page now, one the profile does not
-    hold, or in the trash by the very request whose answer was lost. A write of
-    one request needs neither `writer` nor `live`."""
+    landed the body must still be at `expected` (`_at_version`). Then each block
+    `writer` has still to erase (`_Writer.ahead`) must be in the body as it was in
+    `live`, the body read before: its own content and all in it, at any depth. The
+    version alone does not say so: no id of a block of text is in it, and a block
+    moved to another page, an equal one left in its place, would be erased there,
+    where the profile may hold nothing. A block no longer in the body may also be in
+    the trash by the very request whose answer was lost. A write that names no
+    block (a template's) has no `writer` and no `live`."""
     def look() -> None:
-        if writer is None or not writer.landed:
-            _at_version(body.render(body_read.tree(conn, client, page_id)), expected,
-                        told=writer is not None)
-            return
         now = body_read.tree(conn, client, page_id)
-        for block_id in writer.old[writer.trashed:]:
+        if writer is None or not writer.landed:
+            _at_version(body.render(now), expected,
+                        told=writer is not None and writer.updated is None)
+        for block_id in writer.ahead() if writer is not None else []:
             found = _version_of(now, block_id)
             if found is None:
                 raise BodyChanged(f"block {block_id} is no longer in the body, where it was "
@@ -983,8 +984,9 @@ class _Writer:
         # delete_blocks ("delete") and its revert ("restore"): `old` are the
         # blocks to trash or to take out of the trash, `trashed` how many are.
         self.mode: str | None = None
-        # update_block: one request, its refusal says no count of blocks.
-        self.one = False
+        # update_block: the block its one request writes over; its refusal says no
+        # count of blocks.
+        self.updated: str | None = None
         # delete_blocks: the requests reading the children of each block takes,
         # and the children of the parent of each from the first to trash on, by
         # parent (the page's id at the top level), as they stood.
@@ -1005,6 +1007,11 @@ class _Writer:
         trashed (or taken out of the trash). Not `sent`, which is true of a
         request refused or stopped too."""
         return self.written > 0 or self.trashed > 0
+
+    def ahead(self) -> list[str]:
+        """The blocks the requests still to come erase: the old ones not trashed
+        yet, or the one an update writes over."""
+        return self.old[self.trashed:] if self.updated is None else [self.updated]
 
     def progress(self) -> dict[str, Any]:
         """`after_json`: blocks written of the markdown's, and for a replace
@@ -1054,7 +1061,7 @@ class _Writer:
         of the request that failed was `lost` at least that, and the next step
         (`then`)."""
         then = self.then(journal, known=known)
-        if self.one:
+        if self.updated is not None:
             return f"; {then}"
         return f"; {self.said(lost)}: {then}"
 
