@@ -457,6 +457,42 @@ def test_a_lost_answer_and_a_block_that_differs_by_the_spaces_at_the_ends_of_a_l
         assert row["state"] == "unknown"
 
 
+@pytest.mark.parametrize("landed", [True, False])
+@pytest.mark.parametrize(("held", "markdown"), [("old", "new"), ("x ", "x")])
+@pytest.mark.parametrize("kind", ["paragraph", "quote", "to_do"])
+def test_a_lost_answer_and_a_child_put_in_the_block_since(
+    daemon: Daemon, fake: FakeNotion, kind: str, held: str, markdown: str, landed: bool
+) -> None:
+    """The block read after says it has children: its own content tells whether the
+    update landed."""
+    target = block(kind, held)
+    _put(fake, P1, [target])
+    version = _read(daemon)["body_version"]
+
+    def child() -> None:
+        if fake.block_updates() and not fake._children[P1][0]["has_children"]:
+            _put(fake, P1, [{**fake._children[P1][0], "has_children": True,
+                             "children": [block("paragraph", "kid")]}])
+
+    fake.fail(rf"^/v1/blocks/{target['id']}$", 502, 1, method="PATCH", applied=landed)
+    fake.slow("GET", child)
+
+    answer = daemon.call(op="update_block", profile="editor", page_id=P1, block_id=target["id"],
+                         markdown=body.own(block(kind, markdown))[0],
+                         expected_body_version=version)
+
+    assert fake._children[P1][0]["has_children"] is True
+    assert len(fake.block_updates()) == 1  # not sent again
+    row = daemon.writes()[-1]
+    if landed:
+        assert answer["ok"] is True, answer
+        assert row["state"] == "done"
+    else:
+        assert answer["code"] == "outcome_unknown", answer
+        assert "does not hold what was sent" in answer["error"], answer
+        assert row["state"] == "unknown"
+
+
 # -- the descriptions ---------------------------------------------------------------
 
 
