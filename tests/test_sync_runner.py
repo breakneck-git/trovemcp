@@ -1279,6 +1279,30 @@ def test_a_source_with_a_mark_whose_window_field_went_is_failed_until_it_is_back
     assert state(conn, "loans")["full_error"] is None
 
 
+def test_a_full_pass_that_fails_once_does_not_hold_its_source_failed(
+    conn, fake, caplog, monkeypatch
+) -> None:
+    """Notion was down for a moment: the next pass that goes through is a recovery,
+    with no wait for the next full one."""
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    beats = _spy_beats(monkeypatch)
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock, settings_for(sync=EVERY_TICK),
+                    heartbeat_url="http://unused")
+    r.start()
+    _ticks(r, clock, 2)
+    beats.clear()
+    clock.advance(900)
+    fake.fail(rf"/data_sources/{DS_A}$", 500, times=10_000)
+    assert _ticks(r, clock, 1) == ["full"]
+    fake.clear_failures()
+
+    assert _ticks(r, clock, 5) == ["incremental"] * 5
+
+    assert [up for up, _why in beats] == [False] + [True] * 5
+    assert _recovered(caplog) == ["loans: recovered after 1 failed ticks"]
+
+
 @pytest.mark.parametrize("passing", [500, 429, 401, 403, "bug"])
 @pytest.mark.parametrize("lasting", ["window", "invalid", "incomplete"])
 def test_a_source_not_read_whole_stays_failed_though_its_next_full_pass_fails_otherwise(

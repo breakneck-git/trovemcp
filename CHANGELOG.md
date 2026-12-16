@@ -48,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bring them back, as `restore_page` and `restore_database` do. A `delete_blocks`
   journaled before `own` was kept is reverted at `admin` alone: what it took is
   not known. One no level can revert, as its blocks did not stand at the end of their
-  parent, says that and names no level. The `revert` of an `append_body` needs the level too where a page or
+  parent, or as its row, journaled before Trove kept where they stood, does not tell,
+  says that and names no level. The `revert` of an `append_body` needs the level too where a page or
   a database was put into the blocks it appended. The descriptions of both tools
   name the levels.
 - A write to a page older than the window of its collection (`window_days`) is
