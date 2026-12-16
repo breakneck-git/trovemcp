@@ -213,3 +213,118 @@ def test_no_block_is_looked_at_without_a_429(
 
     assert answer["ok"] is True, answer
     assert _looks(daemon) == 0
+
+
+# -- another new block than the one written under in the wait -------------------------
+
+
+TWO = DEEP + "- uno\n  - dos\n    - tres\n      - cuatro\n"
+
+
+def _named(fake: FakeNotion, said: str) -> dict:
+    """The last made: what a trashed block holds stays listed in the fake."""
+    return [b for blocks in fake._children.values() for b in blocks if _say(b) == said][-1]
+
+
+def _move(fake: FakeNotion, moved: dict, parent: str) -> None:
+    fake._children[P2].remove(moved)
+    fake._children.setdefault(parent, []).append(moved)
+
+
+def _assert_second_left(daemon: Daemon, answer: dict, deletes: int, reason: str) -> None:
+    """What was sent under the first block is there, nothing under the second."""
+    assert answer["ok"] is False and answer["code"] == "partial_write", answer
+    assert _under_new(daemon) == 2  # the one refused by the 429 and its repeat
+    assert len(daemon.fake.deletes()) == deletes
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"], row["version_after"]) == ("failed", reason, "unknown")
+    after = json.loads(row["after_json"])
+    assert (after["written"], after["of"]) == (7, 8), after
+
+
+@EACH_WRITE
+def test_a_new_block_moved_while_another_waited_gets_no_children(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    send = _ready(daemon, fake, what, TWO)
+    deletes = len(fake.deletes())
+    _wait(fake, lambda: _move(fake, _named(fake, "uno"), O21))
+
+    answer = send()
+
+    moved = [["uno", [["dos", [["tres", []]]]]]]
+    assert _tree(fake, O21)[-1:] == moved
+    _assert_second_left(daemon, answer, deletes, "version_conflict")
+    assert "is no longer in the body" in answer["error"], answer
+    assert {"a", "b"} <= {_say(b) for b in fake._children[P2]}
+
+
+@EACH_WRITE
+def test_a_new_block_moved_in_the_second_wait_gets_no_children(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """Read after the first wait, it is read again after the second."""
+    send = _ready(daemon, fake, what, DEEP)
+    deletes = len(fake.deletes())
+    _wait(fake)
+    _wait(fake, lambda: _moved_under(fake, O21))
+
+    answer = send()
+
+    assert answer["ok"] is False and answer["code"] == "partial_write", answer
+    assert _tree(fake, O21)[-1] == ["one", [["two", [["three", []]]]]]
+    assert _under_new(daemon) == 2 and len(fake.deletes()) == deletes
+
+
+@EACH_WRITE
+def test_a_new_block_not_read_after_another_waited_gets_no_children(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    send = _ready(daemon, fake, what, TWO)
+    deletes = len(fake.deletes())
+    _wait(fake, lambda: fake.fail(f"^/v1/blocks/{_named(fake, 'tres')['id']}$", 404, 1,
+                                  method="GET", code="object_not_found"))
+
+    answer = send()
+
+    assert answer["ok"] is False and answer["code"] == "partial_write", answer
+    assert _under_new(daemon) == 2 and len(fake.deletes()) == deletes
+    assert daemon.writes()[-1]["reason"] == "notion_error"
+
+
+@EACH_WRITE
+def test_each_new_block_is_looked_at_once_after_a_wait(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """Up to the top level, a block on the way to two of them read once; one made
+    after the wait is not read."""
+    fan = "- one\n  - two\n" + "".join(
+        f"    - kid {n}\n      - under {n}\n" for n in range(3))
+    late = "- late\n  - l2\n    - l3\n      - l4\n"
+    many = "".join(f"- flat {n}\n" for n in range(99))
+    send = _ready(daemon, fake, what, fan + many + late)
+    _wait(fake)
+
+    answer = send()
+
+    assert answer["ok"] is True and answer["body_version"] is not None, answer
+    assert _looks(daemon) == 5  # kid 0, 1, 2, two, one
+
+
+@pytest.mark.parametrize("what", ["append_body", "replace_body"])
+def test_a_new_block_moved_while_the_next_top_level_request_waited_had_its_children(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """All in a block is sent before the next hundred of the top level: nothing is left
+    to write under it."""
+    send = _ready(daemon, fake, what, DEEP + "".join(f"- flat {n}\n" for n in range(105)))
+    fake.fail(f"^/v1/blocks/{P2}/children$", 429, 1, method="PATCH", after=1,
+              code="rate_limited", retry_after="30",
+              then=lambda: _move(fake, _named(fake, "one"), O21))
+
+    send()
+
+    assert _tree(fake, O21)[-1] == ["one", [["two", [["three", [["four", []]]]]]]]
+    parents = [p.split("/")[3] for m, p in daemon.since_mark()
+               if m == "PATCH" and p.endswith("/children")]
+    assert [p == P2 for p in parents] == [True, False, True, True]

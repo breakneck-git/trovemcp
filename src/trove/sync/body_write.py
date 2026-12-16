@@ -32,8 +32,9 @@ one changed meanwhile is `version_conflict`, not erased. The blocks still to era
 must be in it as they were read, by their ids, once part of the write landed too.
 The row of a replace stopped so has `version_after` `unknown`: its revert would
 write over the change. What lies deeper than one request carries is appended under a
-block the call made: before that is sent again, the block must still be in the body
-(`_Writer._send`).
+block the call made: after the wait of a 429, on any of the appends, each such block
+made before it must still be in the body before anything more is sent under it
+(`_Writer._in_body`).
 
 The body after an append, a replace or an update is read, and its version is the
 write's own only where that body is the one the write left, reckoned from the body
@@ -1124,6 +1125,10 @@ class _Writer:
         # False once an answer did not say which blocks it made: `made` is not all.
         self.made_whole = True
         self.page = ""  # the page the blocks go to (`append`)
+        # The waits of the appends so far (a 429), and the blocks read since the last,
+        # by id: one is read once after each (`_in_body`).
+        self.waits = 0
+        self.links: dict[str, dict[str, Any]] = {}
         self.there: set[str] = set()  # bare ids of the top level before the write
         self.tree: list[dict[str, Any]] = []  # the blocks known to have landed, as sent
         self.written = 0
@@ -1356,10 +1361,11 @@ class _Writer:
                           f"not be read ({exc.message})") from None
 
     def append(self, parent_id: str, blocks: list[dict[str, Any]], anchor: dict | None,
-               landed: list[dict[str, Any]], *, top: bool = True) -> None:
+               landed: list[dict[str, Any]], *, top: bool = True, made_at: int = 0) -> None:
         """`blocks` under `parent_id`, the first at `anchor` (None: at the end),
         request after request, each one's children left out appended after it. Those
         a request wrote are added to `landed`, the children of the parent in `tree`.
+        `made_at`: the `waits` there were once the parent, a block of this call, was made.
 
         An answer lists the new blocks and, after a put not at the end, children
         of the parent that follow them: the new ones are those it lists that the
@@ -1370,7 +1376,10 @@ class _Writer:
             self.page = parent_id
         while blocks:
             request = body.next_request(blocks)
+            if not top and self.waits > made_at:
+                self._in_body(parent_id)
             listed = self._send(parent_id, _body(request.children, anchor))
+            sent_at = self.waits
             ids = [block_id for block_id in listed if bare(block_id) not in there]
             self.written += request.blocks
             # Landed whatever its answer says of it.
@@ -1394,17 +1403,17 @@ class _Writer:
                 under = sent
                 for i in path:
                     under = under[i]["children"]
-                self.append(self._id_of(path, known), children, None, under, top=False)
+                self.append(self._id_of(path, known), children, None, under, top=False,
+                            made_at=sent_at)
 
     def _send(self, parent_id: str, request: dict) -> list[str]:
-        """One append. Under a block this call made it is sent again, after a 429,
-        only while that block is in the body of the page: moved to another page, it
-        would take the children where the profile may hold nothing."""
+        """One append, sent again after a 429 only where its parent is still in the
+        body (`_in_body`)."""
         def look() -> None:
-            if parent_id != self.page and not write_area.in_body(
-                    self.page, parent_id, partial(read, self._client.get_block)):
-                raise BodyChanged(f"block {parent_id} is no longer in the body, where it was "
-                                  "written; nothing more is sent")
+            self.waits += 1
+            self.links.clear()
+            if parent_id != self.page:
+                self._in_body(parent_id)
 
         self.sent = True
         try:
@@ -1415,6 +1424,19 @@ class _Writer:
         except (NotionHTTPError, RateLimited, Stopped) as exc:
             raise failure(exc) from None
         return [b["id"] for b in answer.get("results") or []]
+
+    def _in_body(self, block_id: str) -> None:
+        """BodyChanged unless the block, one this call made, is in the body of the page
+        after the last wait: moved to another page, it would take its children where the
+        profile may hold nothing."""
+        def link(oid: str) -> dict[str, Any]:
+            if oid not in self.links:
+                self.links[oid] = read(self._client.get_block, oid)
+            return self.links[oid]
+
+        if not write_area.in_body(self.page, block_id, link):
+            raise BodyChanged(f"block {block_id} is no longer in the body, where it was "
+                              "written; nothing more is sent")
 
     def _id_of(self, path: tuple[int, ...], known: dict[tuple[int, ...], str]) -> str:
         """The id of the block made at `path`, by its parent's children."""

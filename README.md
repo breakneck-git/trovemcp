@@ -784,9 +784,10 @@ lost answer): blocks changed meanwhile are left as they are, and the write stops
 An edit made in Notion while the call runs with no such repeat, or after its last
 look, goes to the trash with the block, or is written over by `update_block`.
 Blocks nested deep, or more than 100 in one block, are written under the new block that
-holds them by requests of their own: before one is sent again after a 429 the new block
-must still be in the body of the page, but one moved to another page before the first of
-them is sent gets them there.
+holds them by requests of their own. After a 429 each new block still to be written
+under must be in the body of the page, and the write stops at one that is not; with no
+429 since the block was made this is not looked at, and a block moved to another page
+meanwhile gets the rest there.
 
 After an `append_body`, a `replace_body`, an `update_block`, or a `delete_blocks` that
 took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or
