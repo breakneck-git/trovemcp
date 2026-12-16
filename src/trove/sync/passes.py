@@ -732,6 +732,9 @@ def _finish(
             conn, source.name, "full", now, error if attempt_failed else None
         )
         write.record_full(conn, source.name, now, error)
+        if error is None and source.coverage == "full":
+            # A window taken off the config bounds the database until here.
+            write.clear_window(conn, source.name)
         write.write_run(
             conn, "full", source.name, now, db.utc_now(), error is None, error, counters
         )

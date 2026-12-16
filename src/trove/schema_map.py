@@ -187,7 +187,6 @@ def resolve(source: Source, sm: SchemaMap) -> tuple[Collection, list[str]]:
     collection = Collection(
         name=source.name,
         title_field=sm.title_name(),
-        coverage=source.coverage,
         status_field=status,
         closed_status=source.closed_status,
         archived_rollup=rollup,

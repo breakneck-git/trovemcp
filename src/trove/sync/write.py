@@ -392,6 +392,11 @@ def prune_window(
         return _delete(conn, source, old)
 
 
+def clear_window(conn: sqlite3.Connection, collection: str) -> None:
+    """The collection was read whole: no window bounds what the database holds."""
+    conn.execute("UPDATE sync_state SET window_start = NULL WHERE collection = ?", (collection,))
+
+
 def prune_ids(conn: sqlite3.Connection, source: Source, ids: Collection[str]) -> int:
     """Delete the collection's rows among `ids` that left its window; how many went.
 

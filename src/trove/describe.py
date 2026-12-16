@@ -25,7 +25,7 @@ _JSON_TYPES = {
     type(None): "null",
 }
 
-WINDOW_NOTE = "the database holds no records before the window"
+WINDOW_NOTE = "records dated before window_start may be missing from the database"
 
 
 def describe(answer: Answer) -> dict[str, Any]:
@@ -71,14 +71,15 @@ def about(
     it. `items` are the pages the answer is made of; `conditioned` and
     `candidates` as for `truncation`.
     """
-    spec = answer.collection(name)
+    answer.load(name)  # reads its state anew if it is behind: coverage comes from it
+    coverage = answer.coverage(name)
     block: dict[str, Any] = {
         "collection": name,
-        "coverage": spec.coverage,
+        "coverage": coverage,
         "truncated": truncation(answer, name, items, conditioned, candidates),
         "degraded": answer.degraded(name),
     }
-    if spec.coverage == "window":
+    if coverage == "window":
         block["window_start"] = answer.window_start(name)
         block["window_note"] = WINDOW_NOTE
     outside = outside_window(answer, name, items)

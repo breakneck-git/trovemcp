@@ -25,7 +25,6 @@ class Collection:
 
     name: str
     title_field: str = "Name"
-    coverage: str = "full"
     status_field: str | None = None
     closed_status: tuple[str, ...] = ()
     archived_rollup: str | None = None

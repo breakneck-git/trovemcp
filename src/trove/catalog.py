@@ -398,8 +398,15 @@ class Answer:
         return self._current(name).loaded
 
     def coverage(self, name: str) -> str:
-        """What the collection covers, from trove.toml: known without reading it."""
-        return self._source(name).coverage
+        """What of the collection the database holds: `full`, or `window`. A window
+        taken off trove.toml stands until a full pass has read the whole collection
+        (`window_start` of `sync_state`). Known without loading the collection, and
+        for one the sync has not registered yet, by trove.toml alone."""
+        source = self._source(name)
+        state = self._states.get(name)
+        if state is not None and state["window_start"] is not None:
+            return "window"
+        return source.coverage
 
     def freshness(self, names: Iterable[str]) -> Freshness:
         """The oldest stamps among the collections; a missing one is the oldest."""

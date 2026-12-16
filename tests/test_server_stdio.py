@@ -246,7 +246,8 @@ def test_a_windowed_answer_carries_the_boundary_not_just_the_word(
     payload = _payload(result)
     assert payload["coverage"] == "window"
     assert payload["window_start"] == "2026-10-10T22:00:00.000Z"
-    assert payload["window_note"] == "the database holds no records before the window"
+    assert payload["window_note"] == (
+        "records dated before window_start may be missing from the database")
 
 
 def test_envelope_keys(server_config: Path) -> None:

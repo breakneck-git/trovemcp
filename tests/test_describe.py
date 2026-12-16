@@ -81,7 +81,8 @@ def test_a_windowed_collection_declares_its_window(cat: Catalog, sync_db: SyncDb
     entries = collections["checkins"]
     assert entries["coverage"] == "window"
     assert entries["window_start"] == "2026-10-10T20:00:00.000Z"
-    assert entries["window_note"] == "the database holds no records before the window"
+    assert entries["window_note"] == (
+        "records dated before window_start may be missing from the database")
 
 
 def test_truncated_only_from_incomplete(cat: Catalog, sync_db: SyncDb) -> None:

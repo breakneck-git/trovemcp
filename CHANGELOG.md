@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file with the old keys, or with one key of the pair without the other; the
   message names the sources, how many days each was kept for and what to write.
   It is said before the database is opened, so nothing in it changes.
+- `coverage` in an answer says what the database holds, not what `trove.toml` asks
+  for: after a window is taken off, it stays `window`, with the `window_start` the
+  database was last cut at, until a full pass has read the whole collection; a pass
+  that fails leaves it so. Before, it was `full` from the restart on, though the
+  older pages were not there yet. That full pass also clears `window_start` in
+  `status`, which kept the old boundary for good. `window_note` now says that
+  records dated before `window_start` may be missing.
 - `delete_blocks`: a block holding a page or a database of its own needs the level
   that trashes it: `delete` for a page, as `trash_page`, `admin` for a database, as
   `trash_database`, whether the block is one or holds it, under however many
