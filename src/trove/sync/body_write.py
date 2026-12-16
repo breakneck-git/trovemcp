@@ -14,7 +14,8 @@ parent.
 A request is never sent twice: a second append is a second copy. A failure in
 the middle leaves the blocks already written; the row and the answer say how
 many of how many (`after_json = {"written": n, "of": m}`), and
-`version_after` is the body read after, or `unknown` when it cannot be read.
+`version_after` is the body read after, or `unknown` when it cannot be read (or,
+the write done, is not the one it left: below).
 A call again with the same `expected_body_version` meets the changed body and
 is a version conflict, not a copy.
 
@@ -36,7 +37,9 @@ The body after an append, a replace or an update is read, and its version is the
 write's own only where that body is the one the write left, reckoned from the body
 read before and the blocks sent (`_finished`). An edit made in Notion before that
 read is in no version of ours: `version_after` is `unknown`, the answer holds no
-`body_version` and a `warning`, and the revert is a version conflict.
+`body_version` and a `warning`, and the revert is a version conflict. The forms
+Notion itself gives an address or a text are no edit (`body.alike`); nor is, then,
+such an edit by a person.
 
 `append_body` keeps in `after_json` the ids of the blocks it made at the top
 level (`"made"`, in order). An answer to a put not at the end lists the blocks

@@ -432,6 +432,6 @@ def test_the_descriptions_say_when_there_is_no_version(daemon: Daemon) -> None:
 
     tools = _session(_config(daemon), body, TROVE_PROFILE="editor", TROVE_CALLER=CALLER)
 
-    for op in OPS:
+    for op in [*OPS, "revert"]:
         said = tools[op].description or ""
         assert "'body_version' is null" in said and "'warning'" in said, op

@@ -105,7 +105,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer at `expected_body_version`, or without that block (moved to another page,
   an equal one left in its place), ends the write `version_conflict`. Before, it
   answered `ok` and the edit was lost, with no copy in the trash, or the block was
-  written over on the other page.
+  written over on the other page. The refusal says that nothing was written.
 - `delete_blocks` no longer sends to the trash a block edited in Notion while the
   call waited to send a request again (after a 429, or a lost answer), nor one a page
   or a database was put in, nor one moved to another page: before that the body is
@@ -125,8 +125,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answered `ok`, and the edit was in the trash or written over. An address Notion
   gives back in another form (`https://example.com/` for `https://example.com`, a host
   in small letters or in punycode, a space as `%20`) and a zero-width space it drops
-  are no edit. The descriptions of the three tools say so. A row written before this
-  version keeps the `version_after` it has.
+  are no edit. So an edit that only rewrites a web address in another form of the same
+  address, or adds or removes a zero-width space (U+200B), is not seen as an edit:
+  `revert` takes it away with the write; nor is the same text cut into other pieces.
+  The descriptions of the three tools, and of `revert`, name `warning`. A row written before this version keeps the `version_after` it has.
 - An `update_block` whose answer was lost is `ok` where the block holds what was sent
   in such another form: before, a link to `https://example.com` was
   `outcome_unknown`, though it had landed.

@@ -1482,11 +1482,18 @@ def build_server(tools: Tools) -> MCPServer:
     # What the answer of a write of a body says when the body read after it is not
     # the one it left (`sync/body_write.py`, `_finished`).
     _not_as_left = (
-        "'body_version' is null where the body could not be read after the write, or is "
-        "not the one the write left: someone edited it meanwhile, or Notion keeps the text "
-        "in another form, and a 'warning' says so. The write landed, but revert does not "
-        "undo it: read_body before writing again."
+        "'body_version' is null where the body could not be read after the write, and, "
+        "with a 'warning' that says so, where the body read is not the one the write left: "
+        "someone edited it meanwhile, or Notion keeps the text in another form. The write "
+        "landed, but revert does not undo it: read_body before writing again."
     )
+
+    def _looked_at(what: str, lost: str) -> str:
+        """When a write that erases `what` reads the body, and what an edit then meets."""
+        return (f"The body is read before the first request, and again before a request is "
+                f"sent again (after a 429, or a lost answer): {what} changed meanwhile is "
+                "left as it is, and the write stops. With no such repeat, or after its last "
+                f"look, an edit made in Notion {lost}. ")
 
     @tool(
         name="append_body",
@@ -1542,7 +1549,9 @@ def build_server(tools: Tools) -> MCPServer:
             "changed since is not written (version_conflict). A body read_body "
             "gives with 'lossless': false (a placeholder, a sub-page, a database, "
             "a colour, underline, a mention) is refused: replacing it would trash "
-            "what markdown cannot write back; use append_body. A body read_body "
+            "what markdown cannot write back; use append_body. "
+            + _looked_at("an old block", "goes to the trash with the old block")
+            + "A body read_body "
             f"could not read back (more than {CALL_GETS_MAX} requests to Notion), "
             "or a replace whose requests together (reading the body, writing the "
             "new one, a request to trash each old block of the top level, reading "
@@ -1586,7 +1595,9 @@ def build_server(tools: Tools) -> MCPServer:
             "a table itself, columns, a file), and a block holding what markdown "
             "does not carry (a colour, underline, a mention), which the write would "
             "take away. 'expected_body_version' is the body_version read_body gave: "
-            "a body changed since is not written (version_conflict); the answer "
+            "a body changed since is not written (version_conflict). "
+            + _looked_at("a block", "to the block is written over")
+            + "The answer "
             "carries the new 'body_version', to write the next block without "
             f"reading again. {_not_as_left} 'dry_run' checks everything and returns the request it "
             "would send. revert puts the block's markdown before back, if the body "
@@ -1813,7 +1824,12 @@ def build_server(tools: Tools) -> MCPServer:
             "An append_body sends the blocks it made to the trash, as many as one "
             "call holds: the answer's 'left' lists those still to trash, and a "
             "revert of the same write_id again goes on with them, until 'left' is "
-            "empty; a failure part way names them the same way. A revert of an "
+            "empty; a failure part way names them the same way. The body is read before "
+            "the first request of a revert of a write of a body, and again before one is "
+            "sent again: a body changed since the write is version_conflict, and so is one "
+            "whose write answered with 'body_version' null. The revert of a replace_body or "
+            "an update_block is such a write itself: its 'body_version' is null, with a "
+            "'warning', as theirs. A revert of an "
             "append_body or a delete_blocks whose outcome is unknown no longer "
             "blocks the next revert of it: that one reads the body and goes on from "
             "it, where "

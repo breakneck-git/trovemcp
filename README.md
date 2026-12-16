@@ -652,6 +652,27 @@ edit made in Notion at the same moment, after the daemon's last look, goes to
 the trash with the page.
 `restore_page` brings it back.
 
+A write of a body is not a lock either. `delete_blocks`, `replace_body`,
+`update_block` and the `revert` of an `append_body` read the body once, before
+their first request, and again before a request is sent again (after a 429, or a
+lost answer): blocks changed meanwhile are left as they are, and the write stops.
+An edit made in Notion while the call runs with no such repeat, or after its last
+look, goes to the trash with the block, or is written over by `update_block`.
+
+After an `append_body`, a `replace_body` or an `update_block` the body is read once
+more. Where it is not the body the write left — someone edited it meanwhile, or
+Notion keeps the text in another form — the write has landed, but its answer has
+`body_version` null and a `warning` (null and no `warning` where that body could
+not be read), and its `revert` is refused
+`version_conflict`, so that it does not erase the edit: read the body before
+writing again. The `revert` of a `replace_body` or an `update_block` is such a write
+itself. An edit that only rewrites a web address in another form of the
+same address (`https://example.com` and `https://example.com/`), or adds or removes
+a zero-width space (U+200B), is not seen as an edit: `revert` takes it away with
+the write. Nor is the same text cut into other pieces, nor an edit of what
+`body_version` does not hold: spaces and tabs at the ends of a line of a paragraph,
+a heading, a list item or a quote.
+
 ## Four things it refuses to fake
 
 **A truncated relation is not a count.** Notion caps a relation property in a
