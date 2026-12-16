@@ -79,8 +79,8 @@ def sources() -> tuple[Source, ...]:
         Source(
             name="checkins",
             data_source_id=_DS["checkins"],
-            coverage="window",
             window_field="p015",
+            window_days=7,
             date_fields={"p015": "start"},
             relations={"p016": "loans"},
         ),
@@ -120,11 +120,10 @@ def settings_toml(path: Path, srcs: Iterable[Source] | None = None) -> str:
     for source in srcs if srcs is not None else sources():
         lines += ["", "[[sources]]", f"name = {q(source.name)}",
                   f"data_source_id = {q(source.data_source_id)}",
-                  f"coverage = {q(source.coverage)}",
                   f"archived_fields = {q(list(source.archived_fields))}",
                   f"closed_status = {q(list(source.closed_status))}",
                   f"export = {'true' if source.export else 'false'}"]
-        for key in ("window_field", "archived_rollup", "status_field"):
+        for key in ("window_field", "window_days", "archived_rollup", "status_field"):
             if getattr(source, key) is not None:
                 lines.append(f"{key} = {q(getattr(source, key))}")
         for table in ("date_fields", "relations"):

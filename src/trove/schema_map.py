@@ -179,7 +179,7 @@ def resolve(source: Source, sm: SchemaMap) -> tuple[Collection, list[str]]:
         n: target for p, target in source.relations.items()
         if (n := named(p, "relations", _RELATIONS, "the relation is not followed")) is not None
     }
-    if source.coverage == "window" and source.window_field is not None:
+    if source.window_field is not None:
         kind = sm.type_of(source.window_field)
         if kind != "date":
             lines.append(window_line(sm, source.window_field, gone=kind is None))

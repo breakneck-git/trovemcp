@@ -33,10 +33,10 @@ EARLIER = "2026-10-10T07:00:00.000Z"
 EARLIER_WINDOW = "2026-10-02T22:00:00.000Z"
 NOW_WINDOW = "2026-10-09T22:00:00.000Z"
 
-ENTRIES = Source(name="checkins", data_source_id=DS_LOG, coverage="window", window_field=START)
+ENTRIES = Source(name="checkins", data_source_id=DS_LOG, window_field=START, window_days=7)
 LOANS = Source(name="loans", data_source_id=DS_LOANS)
 SETTINGS = Settings(
-    sync=SyncSettings(window_days=7, timezone="+02:00"),
+    sync=SyncSettings(timezone="+02:00"),
     host=Host(
         name="test",
         role="primary",
@@ -380,7 +380,6 @@ def test_window_cuts_with_either_spelling_of_its_field(tmp_path: Path, spelling:
     path.write_text(
         f"""
 [sync]
-window_days = 7
 timezone = "+02:00"
 
 [hosts.test]
@@ -392,8 +391,8 @@ integration = "Trove test"
 [[sources]]
 name = "checkins"
 data_source_id = "{DS_LOG}"
-coverage = "window"
 window_field = "{spelling}"
+window_days = 7
 archived_fields = []
 """,
         encoding="utf-8",

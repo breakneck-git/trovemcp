@@ -1138,6 +1138,25 @@ def process_env(tmp_path: Path, url: str, config_text: str = CONFIG, **extra: st
     return env
 
 
+def test_a_config_of_0_2_2_is_refused_before_the_database_is_opened(tmp_path: Path) -> None:
+    old = CONFIG + 'coverage = "window"\nwindow_field = "exStart"\n'
+    env = process_env(tmp_path, "http://127.0.0.1:9/v1", old)
+    path = tmp_path / "t.db"
+    conn = db.open_writer(path)
+    db.set_meta(conn, "host", "example-host", "2026-10-17T07:00:00.000Z")
+    conn.close()
+    before = path.read_bytes()
+
+    ended = subprocess.run(
+        [trove_sync()], env=env, capture_output=True, text=True, timeout=30, check=False
+    )
+
+    assert ended.returncode == 2, ended.stderr
+    assert "source 'loans'" in ended.stderr and "window_days = 7" in ended.stderr
+    assert path.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["t.db", "trove.toml"]
+
+
 def wait_for_runs(path: Path, kinds: set[str], deadline_s: float = 30) -> set[str]:
     deadline = time.monotonic() + deadline_s
     seen: set[str] = set()

@@ -561,7 +561,7 @@ class Answer:
         cached = self._current(name)
         schema = cached.schema
         source = self._source(name)
-        window = source.window_field if source.coverage == "window" else None
+        window = source.window_field
         # (name, is a condition, may be a path)
         asked = [(field_name, True, True) for field_name in condition_fields(where)]
         asked += [(field_name, False, True) for field_name in grouped]

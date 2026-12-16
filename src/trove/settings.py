@@ -61,9 +61,11 @@ def canonical_id(value: str) -> str | None:
 class Source:
     name: str
     data_source_id: str
-    coverage: Literal["full", "window"] = "full"
-    # Property id of the date the window is cut on; required for "window".
+    # Only the pages whose date `window_field` (a property id) falls within the last
+    # `window_days` days are kept, and those without the date. Both or neither:
+    # without them the collection is kept whole.
     window_field: str | None = None
+    window_days: int | None = None
     # Property ids. The key is mandatory in the file: [] says "this source has
     # no archive", and leaving it out is an error rather than a silent default.
     archived_fields: tuple[str, ...] = ()
@@ -81,11 +83,19 @@ class Source:
     # (`Settings.keeps_bodies`).
     bodies: bool = True
 
+    def __post_init__(self) -> None:
+        if (self.window_field is None) != (self.window_days is None):
+            raise ValueError(f"{self.name}: window_field and window_days go together")
+
+    @property
+    def coverage(self) -> Literal["full", "window"]:
+        return "full" if self.window_field is None else "window"
+
     def __hash__(self) -> int:
         # The generated one would hash the mappings, which are not hashable; the
         # frozensets keep it equal for equal mappings whatever their key order.
         return hash((
-            self.name, self.data_source_id, self.coverage, self.window_field,
+            self.name, self.data_source_id, self.window_field, self.window_days,
             self.archived_fields, self.archived_rollup, self.status_field,
             self.closed_status, frozenset(self.date_fields.items()), frozenset(self.relations.items()),
             self.export, self.writeback_field, self.bodies,
@@ -112,7 +122,6 @@ class SyncSettings:
     backoff_floor_s: float = 120
     backoff_cap_s: float = 480
     backoff_recover_s: float = 600
-    window_days: int = 7
     timezone: str = "+00:00"
     stale_after_minutes: float = 20
     runs_keep_days: int = 7
@@ -210,6 +219,7 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
     where = str(path)
     raw = _read(path)
     _reject_unknown(raw, _TOP_LEVEL, "the file", where)
+    _refuse_old_window_keys(raw, where)
     sources = _sources(raw.get("sources"), where)
     sync = _sync(raw.get("sync", {}), where)
     for source in sources:
@@ -505,12 +515,6 @@ def _sync(raw: Any, where: str) -> SyncSettings:
         )
         if not ok:
             raise ConfigInvalid(where, f"[sync] {key} must be a {wanted.__name__}")
-    if "window_days" in table:
-        days = table["window_days"]
-        if not isinstance(days, int) or days < 1:
-            # 0 or less puts the window's start at or after today: every dated
-            # row of a windowed collection would be cut.
-            raise ConfigInvalid(where, "[sync] window_days must be a whole number above 0")
     for key, (whole, lowest) in _SYNC_RANGES.items():
         if key in table:
             _in_range(table[key], f"[sync] {key}", whole, lowest, where)
@@ -588,7 +592,7 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
 
 
 _SOURCE_KEYS = {
-    "name", "data_source_id", "coverage", "window_field", "archived_fields",
+    "name", "data_source_id", "window_field", "window_days", "archived_fields",
     "archived_rollup", "status_field", "closed_status", "date_fields", "relations",
     "export", "writeback", "bodies",
 }
@@ -616,6 +620,92 @@ def _writeback(
             "the date is filled on a page its status closes"
         )
     return _text(table, "completed_field", f"{label} [sources.writeback]", where)
+
+
+# How many days a window reached back in 0.2.2 when [sync] window_days was not set.
+_WINDOW_DAYS_0_2_2 = 7
+
+
+def _is_days(value: Any) -> TypeGuard[int]:
+    """A whole number above 0: 0 or less puts the window's start at or after today,
+    and every dated page would be cut."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _refuse_old_window_keys(raw: dict[str, Any], where: str) -> None:
+    """Refuse `coverage` and [sync] `window_days`, the keys of 0.2.2, saying how much
+    each source was kept for and what to write now: taking them for either meaning
+    would change what the database holds without a word.
+
+    Read from the raw tables, before any is checked: what a source was kept for
+    stands in two of them. The windows are named all at once, since the message has
+    [sync] window_days deleted, and a source left for the next start would then be
+    told the default.
+    """
+    sync, sources = raw.get("sync"), raw.get("sources")
+    old_days = sync.get("window_days") if isinstance(sync, dict) else None
+    # The override of `pages` never took these keys: `_sources` refuses them there.
+    covered = [
+        entry for entry in (sources if isinstance(sources, list) else [])
+        if isinstance(entry, dict) and "coverage" in entry and entry.get("name") != PAGES
+    ]
+    windowed = [
+        repr(entry.get("name")) for entry in covered
+        if entry["coverage"] == "window" and "window_days" not in entry
+    ]
+    if windowed:
+        days = old_days if _is_days(old_days) else _WINDOW_DAYS_0_2_2
+        one = len(windowed) == 1
+        raise ConfigInvalid(
+            where,
+            f"source{'' if one else 's'} {', '.join(windowed)}: coverage is not a key any more. "
+            f"{'This source was' if one else 'Each of these was'} kept for the last {days} days; "
+            f"to keep it so, put window_days = {days} beside its window_field and delete "
+            "coverage. To keep the whole database, delete coverage and window_field. "
+            "Delete window_days from [sync] if it is there.",
+        )
+    if covered:
+        entry = covered[0]
+        # A window that has its own days already needs nothing but `coverage` gone.
+        keys = ["coverage"] if entry["coverage"] == "window" else [
+            key for key in ("coverage", "window_field", "window_days") if key in entry
+        ]
+        raise ConfigInvalid(
+            where,
+            f"source {entry.get('name')!r}: coverage is not a key any more: a source is kept "
+            f"whole unless it has window_field and window_days. Delete {_and(keys)}.",
+        )
+    if old_days is not None:
+        raise ConfigInvalid(
+            where,
+            "[sync] window_days is not a key any more: a source is kept whole unless it has "
+            "window_field and window_days of its own. Delete it from [sync].",
+        )
+
+
+def _and(words: list[str]) -> str:
+    return " and ".join(filter(None, [", ".join(words[:-1]), words[-1]]))
+
+
+def _window_days(entry: dict[str, Any], window_field: str | None, label: str, where: str) -> int | None:
+    """`window_days` of a source, checked against its `window_field`: both or neither."""
+    days = entry.get("window_days")
+    if days is not None and not _is_days(days):
+        raise ConfigInvalid(where, f"{label} window_days must be a whole number above 0")
+    if window_field is not None and days is None:
+        raise ConfigInvalid(
+            where,
+            f"{label} has window_field but no window_days: add window_days, how many days "
+            "back to keep, or delete window_field to keep the whole database "
+            "(0.2.2 kept such a source whole)",
+        )
+    if window_field is None and days is not None:
+        raise ConfigInvalid(
+            where,
+            f"{label} has window_days but no window_field: add window_field, the date the "
+            "days are counted by, or delete window_days to keep the whole database",
+        )
+    return days
 
 
 _SOURCE_NAME = re.compile(r"[a-z0-9_]+")
@@ -665,12 +755,8 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                 where,
                 f"{label} has no archived_fields; write [] if it has no archive",
             )
-        coverage = entry.get("coverage", "full")
-        if coverage not in ("full", "window"):
-            raise ConfigInvalid(where, f"{label} coverage must be 'full' or 'window'")
         window_field = _text(entry, "window_field", label, where, optional=True)
-        if coverage == "window" and not window_field:
-            raise ConfigInvalid(where, f"{label} is windowed but has no window_field")
+        window_days = _window_days(entry, window_field, label, where)
         archived_rollup = _text(entry, "archived_rollup", label, where, optional=True)
         status_field = _text(entry, "status_field", label, where, optional=True)
         closed_status = _strings(entry, "closed_status", label, where)
@@ -679,8 +765,8 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
             Source(
                 name=name,
                 data_source_id=_text(entry, "data_source_id", label, where),
-                coverage=coverage,
                 window_field=_prop_id(window_field, "window_field", label, where),
+                window_days=window_days,
                 archived_fields=tuple(
                     _prop_id(p, "archived_fields", label, where)
                     for p in _strings(entry, "archived_fields", label, where)

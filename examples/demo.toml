@@ -60,10 +60,6 @@ archived_fields = ["iShut"]  # Closed down
 name = "reviews"
 data_source_id = "00000000-0000-4000-8000-0000000000d4"
 archived_fields = []
-# Not the whole corpus: the sync keeps a rolling window. The boundary travels
-# with the answer.
-coverage = "window"
-window_field = "rRecv"  # Received
 
 [sources.relations]
 "rMan" = "manuscripts"  # Manuscript

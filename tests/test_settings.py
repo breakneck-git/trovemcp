@@ -75,7 +75,6 @@ def test_defaults_match_spec() -> None:
     assert sync.backoff_floor_s == 120
     assert sync.backoff_cap_s == 480
     assert sync.backoff_recover_s == 600
-    assert sync.window_days == 7
     assert sync.timezone == "+00:00"
     assert sync.stale_after_minutes == 20
     assert sync.runs_keep_days == 7
@@ -148,23 +147,125 @@ def test_source_fields_are_read(tmp_path: Path) -> None:
     assert dict(loans.relations) == {"p_member": "members"}
 
 
-def test_window_requires_field(tmp_path: Path) -> None:
-    window = """
-[[sources]]
-name = "log"
-data_source_id = "00000000-0000-4000-8000-0000000000e3"
-coverage = "window"
-archived_fields = []
-"""
-    path = write(tmp_path, HOSTS, window)
-    with pytest.raises(ConfigInvalid) as caught:
-        settings.load_settings(path, host="example-replica")
-    assert "log" in str(caught.value)
-    assert "window_field" in str(caught.value)
+def log_source(*lines: str, name: str = "example_log", n: int = 3) -> str:
+    """A [[sources]] entry with `lines` added to what every source must have."""
+    return "\n".join([
+        "", "[[sources]]", f'name = "{name}"',
+        f'data_source_id = "00000000-0000-4000-8000-0000000000e{n}"',
+        "archived_fields = []", *lines, "",
+    ])
 
-    path = write(tmp_path, HOSTS, window + 'window_field = "p_start"\n')
+
+def test_a_source_is_kept_whole_unless_it_names_a_window(tmp_path: Path) -> None:
+    loaded = settings.load_settings(write(tmp_path, HOSTS, log_source()), host="example-replica")
+    log = loaded.source("example_log")
+    assert (log.coverage, log.window_field, log.window_days) == ("full", None, None)
+
+
+def test_window_field_and_window_days_make_a_window_of_each_source(tmp_path: Path) -> None:
+    path = write(
+        tmp_path, HOSTS,
+        log_source('window_field = "exStart"', "window_days = 90"),
+        log_source('window_field = "exSeen"', "window_days = 1", name="example_visits", n=4),
+    )
     loaded = settings.load_settings(path, host="example-replica")
-    assert loaded.source("log").window_field == "p_start"
+    log, visits = loaded.source("example_log"), loaded.source("example_visits")
+    assert (log.coverage, log.window_field, log.window_days) == ("window", "exStart", 90)
+    assert (visits.coverage, visits.window_field, visits.window_days) == ("window", "exSeen", 1)
+
+
+@pytest.mark.parametrize(("given", "missing"), [
+    ('window_field = "exStart"', "window_days"),
+    ("window_days = 90", "window_field"),
+])
+def test_half_a_window_is_refused_naming_the_other_half(
+    tmp_path: Path, given: str, missing: str
+) -> None:
+    message = load_error(write(tmp_path, HOSTS, log_source(given)))
+    assert "source 'example_log'" in message and f"no {missing}" in message
+    # Both ways out: finish the window, or keep the database whole.
+    assert f"add {missing}" in message
+    assert f"delete {given.split(' =')[0]}" in message
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "true", '"30"'])
+def test_window_days_must_be_a_whole_number_above_0(tmp_path: Path, value: str) -> None:
+    # 0 or less would cut every dated row.
+    path = write(tmp_path, HOSTS, log_source('window_field = "exStart"', f"window_days = {value}"))
+    message = load_error(path)
+    assert "source 'example_log' window_days must be a whole number above 0" in message
+
+
+# -- the keys of 0.2.2: refused, with what the source held and what to write ---
+
+
+def test_a_window_of_0_2_2_without_days_says_it_was_7(tmp_path: Path) -> None:
+    message = load_error(write(
+        tmp_path, HOSTS, log_source('coverage = "window"', 'window_field = "exStart"')
+    ))
+    assert "source 'example_log': coverage is not a key any more" in message
+    assert "kept for the last 7 days" in message
+    assert "put window_days = 7 beside its window_field and delete coverage" in message
+    assert "To keep the whole database, delete coverage and window_field" in message
+
+
+def test_a_window_of_0_2_2_with_days_says_how_many(tmp_path: Path) -> None:
+    message = load_error(write(
+        tmp_path, "[sync]\nwindow_days = 30\n", HOSTS,
+        log_source('coverage = "window"', 'window_field = "exStart"'),
+    ))
+    assert "source 'example_log'" in message
+    assert "kept for the last 30 days" in message and "put window_days = 30" in message
+    assert "Delete window_days from [sync]" in message
+    assert " 7 " not in message
+
+
+def test_every_window_of_0_2_2_is_named_at_once(tmp_path: Path) -> None:
+    """One at a time, the second would be told 7 once [sync] window_days is deleted,
+    as the first message asks."""
+    message = load_error(write(
+        tmp_path, "[sync]\nwindow_days = 30\n", HOSTS,
+        log_source('coverage = "window"', 'window_field = "exStart"'),
+        log_source('coverage = "window"', 'window_field = "exSeen"', name="example_visits", n=4),
+    ))
+    assert "'example_log', 'example_visits'" in message and "window_days = 30" in message
+
+
+def test_sync_window_days_without_a_window_is_refused(tmp_path: Path) -> None:
+    message = load_error(write(tmp_path, "[sync]\nwindow_days = 30\n", HOSTS, SOURCES))
+    assert "[sync] window_days is not a key any more" in message
+    assert "Delete it" in message
+
+
+@pytest.mark.parametrize(("lines", "leave"), [
+    (['coverage = "full"'], "Delete coverage."),
+    (['coverage = "full"', 'window_field = "exStart"'], "Delete coverage and window_field."),
+])
+def test_full_coverage_of_0_2_2_is_refused(
+    tmp_path: Path, lines: list[str], leave: str
+) -> None:
+    message = load_error(write(tmp_path, HOSTS, log_source(*lines)))
+    assert "source 'example_log': coverage is not a key any more" in message
+    assert leave in message
+
+
+def test_coverage_left_beside_a_whole_window_is_the_only_key_to_delete(tmp_path: Path) -> None:
+    """A file half way through the change: its own days stand, 7 is not offered."""
+    message = load_error(write(tmp_path, HOSTS, log_source(
+        'coverage = "window"', 'window_field = "exStart"', "window_days = 90")))
+    assert "coverage is not a key any more" in message and "Delete coverage." in message
+    assert "7" not in message.split("not usable:")[1]
+
+
+def test_a_window_field_alone_of_0_2_2_says_it_did_nothing(tmp_path: Path) -> None:
+    message = load_error(write(tmp_path, HOSTS, log_source('window_field = "exStart"')))
+    assert "source 'example_log' has window_field but no window_days" in message
+    assert "0.2.2 kept such a source whole" in message
+
+
+def test_a_config_of_0_2_2_without_a_window_loads_as_it_was(tmp_path: Path) -> None:
+    loaded = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-replica")
+    assert [s.coverage for s in loaded.sources] == ["full", "full"]
 
 
 @pytest.mark.parametrize("spelling", [":UPp", "%3AUPp", "%3aUPp"])
@@ -174,8 +275,8 @@ def test_property_ids_take_the_api_form(tmp_path: Path, spelling: str) -> None:
 [[sources]]
 name = "log"
 data_source_id = "00000000-0000-4000-8000-0000000000e3"
-coverage = "window"
 window_field = "{spelling}"
+window_days = 7
 archived_fields = ["{spelling}"]
 archived_rollup = "{spelling}"
 status_field = "{spelling}"
@@ -250,11 +351,11 @@ def test_broken_toml_is_config_error(tmp_path: Path) -> None:
 
 
 def test_sync_table_overrides_defaults_and_rejects_typos(tmp_path: Path) -> None:
-    path = write(tmp_path, "[sync]\nwindow_days = 3\n", HOSTS, SOURCES)
-    assert settings.load_settings(path, host="example-replica").sync.window_days == 3
+    path = write(tmp_path, "[sync]\nruns_keep_days = 3\n", HOSTS, SOURCES)
+    assert settings.load_settings(path, host="example-replica").sync.runs_keep_days == 3
 
-    path = write(tmp_path, "[sync]\nwindow_day = 3\n", HOSTS, SOURCES)
-    with pytest.raises(ConfigInvalid, match="window_day"):
+    path = write(tmp_path, "[sync]\nruns_keep_day = 3\n", HOSTS, SOURCES)
+    with pytest.raises(ConfigInvalid, match="runs_keep_day"):
         settings.load_settings(path, host="example-replica")
 
 
@@ -357,7 +458,7 @@ def test_example_toml_hosts_parse() -> None:
 
 def test_example_toml_sources_parse() -> None:
     """The example's sources: synthetic ids, an archive checkbox, a status that
-    closes, a window, and pages outside databases."""
+    closes, and pages outside databases; every database whole."""
     sources = {s.name: s for s in settings.load_settings(EXAMPLE_TOML, host="laptop").sources}
     assert set(sources) == {"example_db", "example_places", "example_log", "pages"}
     ids = [s.data_source_id for n, s in sources.items() if n != "pages"]
@@ -370,9 +471,17 @@ def test_example_toml_sources_parse() -> None:
     # The writeback writes to Notion outside any profile: the example leaves it
     # for the user to switch on.
     assert sources["example_db"].writeback_field is None
-    assert sources["example_log"].coverage == "window"
-    assert sources["example_log"].window_field in sources["example_log"].date_fields
-    assert all(s.coverage == "full" for n, s in sources.items() if n != "example_log")
+    assert all(s.coverage == "full" for s in sources.values())
+
+
+def test_example_toml_window_works_once_uncommented(tmp_path: Path) -> None:
+    text = EXAMPLE_TOML.read_text(encoding="utf-8")
+    for line in ('window_field = "exStart"', "window_days = 90"):
+        assert text.count(f"\n# {line}") == 1
+        text = text.replace(f"\n# {line}", f"\n{line}")
+    log = settings.load_settings(write(tmp_path, text), host="laptop").source("example_log")
+    assert (log.coverage, log.window_days) == ("window", 90)
+    assert log.window_field in log.date_fields
 
 
 # -- further cases ----------------------------------------------------------
@@ -465,15 +574,9 @@ def test_unknown_role_is_rejected(tmp_path: Path) -> None:
     assert "role" in message and "example-replica" in message
 
 
-def test_unknown_coverage_is_rejected(tmp_path: Path) -> None:
-    bad = SOURCES.replace('archived_rollup = "p_rollup"', 'coverage = "half"')
-    message = load_error(write(tmp_path, HOSTS, bad))
-    assert "loans" in message and "coverage" in message
-
-
 def test_sync_value_of_the_wrong_type_is_rejected(tmp_path: Path) -> None:
-    path = write(tmp_path, '[sync]\nwindow_days = "seven"\n', HOSTS, SOURCES)
-    assert "window_days" in load_error(path)
+    path = write(tmp_path, '[sync]\nruns_keep_days = "seven"\n', HOSTS, SOURCES)
+    assert "runs_keep_days" in load_error(path)
     path = write(tmp_path, '[sync]\ntimezone = 7\n', HOSTS, SOURCES)
     assert "timezone" in load_error(path)
 
@@ -521,11 +624,6 @@ def test_timezone_offset_is_accepted(tmp_path: Path, value: str, hours: float) -
     assert offset is not None and offset.total_seconds() == hours * 3600
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "7.5", "true"])
-def test_window_days_must_be_a_positive_integer(tmp_path: Path, value: str) -> None:
-    # -1 would put the window's start in the future and cut every dated row.
-    path = write(tmp_path, f"[sync]\nwindow_days = {value}\n", HOSTS, SOURCES)
-    assert "window_days" in load_error(path)
 
 
 @pytest.mark.parametrize(
@@ -689,7 +787,7 @@ def test_a_wrongly_encoded_relations_key_names_relations(tmp_path: Path) -> None
 def test_a_wrongly_encoded_window_field_names_window_field(tmp_path: Path) -> None:
     windowed = (
         '[[sources]]\nname = "log"\ndata_source_id = "00000000-0000-4000-8000-0000000000e3"\n'
-        'coverage = "window"\nwindow_field = "%zz"\narchived_fields = []\n'
+        'window_field = "%zz"\nwindow_days = 7\narchived_fields = []\n'
     )
     message = load_error(write(tmp_path, HOSTS, windowed))
     assert "window_field" in message and "source 'log'" in message

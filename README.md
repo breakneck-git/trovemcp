@@ -227,7 +227,7 @@ changes between workspaces**. It holds:
   ```
 - `[sync] timezone` — the fixed offset (`±HH:MM`, default `"+00:00"`, UTC) in
   which `today` and the day words, date buckets (`day`, `hour`, `weekday`, …)
-  and the window of a `coverage = "window"` source are counted. A zone name
+  and the window of a source with `window_days` are counted. A zone name
   such as `Europe/Athens` is refused: there is no summer time, so set the
   offset you want the days cut at.
 - `[briefing]` and `[dossier]` — what the standing briefing is made of and how
@@ -271,7 +271,6 @@ says otherwise.
 | `backoff_floor_s` | `120` | after a 429 the interval between passes doubles, to this many seconds at least |
 | `backoff_cap_s` | `480` | ... and to this many at most; not below `backoff_floor_s` |
 | `backoff_recover_s` | `600` | seconds after the last 429 when the host's own interval is back |
-| `window_days` | `7` | how many days back from today's midnight a `coverage = "window"` source reaches; a whole number above 0 |
 | `timezone` | `"+00:00"` | the fixed offset `±HH:MM` days are counted in (above) |
 | `stale_after_minutes` | `20` | the age of the data past which the server's answers carry a warning |
 | `runs_keep_days` | `7` | days the passes stay in `sync_runs`; a whole number, at least 1 |

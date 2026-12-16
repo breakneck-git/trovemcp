@@ -497,10 +497,10 @@ def test_listing_stopped_after_a_asks_for_no_b(fake, conn, monkeypatch) -> None:
 
 DS_LOG = "00000000-0000-4000-8000-0000000000d3"
 START = "strt"
-ENTRIES = Source(name="checkins", data_source_id=DS_LOG, coverage="window", window_field=START)
+ENTRIES = Source(name="checkins", data_source_id=DS_LOG, window_field=START, window_days=7)
 # 09:01 on 17.10 in +02:00: the window starts at 2026-10-10T00:00+02:00.
 WINDOWED = Settings(
-    sync=SyncSettings(overlap_s=120, window_days=7, timezone="+02:00"),
+    sync=SyncSettings(overlap_s=120, timezone="+02:00"),
     host=SETTINGS.host,
     sources=(LOANS, OTHER, ENTRIES),
 )

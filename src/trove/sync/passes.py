@@ -157,7 +157,7 @@ def incremental_filter(
     cannot be filtered on, only the edit time is asked for.
     """
     edited = {"timestamp": "last_edited_time", "last_edited_time": {"on_or_after": since}}
-    if source.coverage != "window" or source.window_field is None:
+    if source.window_field is None:
         return edited
     if start is None:
         raise ValueError(f"{source.name} is windowed: the window's start is required")
@@ -177,10 +177,10 @@ _Window = tuple[str, datetime, tzinfo]
 
 def _window(settings: Settings, source: Source, now: str) -> _Window | None:
     """The window's date field, start and zone; None for a collection kept whole."""
-    if source.coverage != "window" or source.window_field is None:
+    if source.window_field is None or source.window_days is None:
         return None
     tz = offset_zone(settings.sync.timezone)
-    start = window_start(datetime.fromisoformat(now), tz, settings.sync.window_days)
+    start = window_start(datetime.fromisoformat(now), tz, source.window_days)
     return source.window_field, start, tz
 
 

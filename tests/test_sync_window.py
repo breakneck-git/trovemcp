@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,9 +31,9 @@ WINDOW_UTC = "2026-10-09T22:00:00.000Z"
 # A week earlier: the window then starts at 2026-10-03T00:00+02:00.
 EARLIER = "2026-10-10T07:00:00.000Z"
 
-ENTRIES = Source(name="checkins", data_source_id=DS, coverage="window", window_field=START)
+ENTRIES = Source(name="checkins", data_source_id=DS, window_field=START, window_days=7)
 SETTINGS = Settings(
-    sync=SyncSettings(window_days=7, timezone="+02:00"),
+    sync=SyncSettings(timezone="+02:00"),
     host=Host(
         name="test",
         role="primary",
@@ -163,6 +164,26 @@ def test_old_rows_pruned_not_gone(fake, conn) -> None:
     assert st["data_rev"] == rev + 1
     assert st["pages_live"] == 1
     assert st["window_start"] == WINDOW_UTC
+
+
+def test_each_collection_is_cut_by_its_own_days(fake, conn) -> None:
+    other_ds = "00000000-0000-4000-8000-0000000000e2"
+    fake.add_source(other_ds, {"title": [], "properties": {
+        "Start": {"id": START, "name": "Start", "type": "date", "date": {}}}})
+    longer = Source(name="visits", data_source_id=other_ds, window_field=START, window_days=30)
+    settings = replace(SETTINGS, sources=(ENTRIES, longer))
+    for n, ds in ((1, DS), (11, other_ds)):
+        fake.put_page(ds, make_entry(n, "2026-10-12"))
+        fake.put_page(ds, make_entry(n + 1, "2026-09-20"))
+        fake.put_page(ds, make_entry(n + 2, "2026-08-01"))
+
+    for source in settings.sources:
+        passes.full_pass(conn, client_for(fake), settings, source, NOW)
+
+    assert stored_ids(conn) == {page_id(1), page_id(11), page_id(12)}
+    starts = dict(conn.execute("SELECT collection, window_start FROM sync_state").fetchall())
+    assert starts["checkins"] == WINDOW_UTC
+    assert starts["visits"] == "2026-09-16T22:00:00.000Z"
 
 
 def test_rows_without_start_never_pruned(fake, conn) -> None:

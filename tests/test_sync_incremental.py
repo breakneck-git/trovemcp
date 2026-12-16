@@ -39,10 +39,10 @@ EARLIER = "2026-10-10T07:00:00.000Z"
 OLD_EDIT = "2026-10-16T10:00:00.000Z"
 
 LOANS = Source(name="loans", data_source_id=DS)
-ENTRIES = Source(name="checkins", data_source_id=DS_LOG, coverage="window", window_field=START)
+ENTRIES = Source(name="checkins", data_source_id=DS_LOG, window_field=START, window_days=7)
 OTHER = Source(name="other", data_source_id=DS_OTHER)
 SETTINGS = Settings(
-    sync=SyncSettings(overlap_s=120, window_days=7, timezone="+02:00"),
+    sync=SyncSettings(overlap_s=120, timezone="+02:00"),
     host=Host(
         name="test",
         role="primary",

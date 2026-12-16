@@ -142,6 +142,14 @@ def test_describe_names_where_each_demo_relation_points(demo: Answer) -> None:
     assert all(target in collections for target in targets.values()), targets
 
 
+def test_every_demo_collection_is_kept_whole(demo: Answer) -> None:
+    from trove.describe import describe
+
+    collections = describe(demo)["collections"]
+    assert {block["coverage"] for block in collections.values()} == {"full"}
+    assert collections["reviews"]["count"] == 48
+
+
 def test_the_demo_has_a_schema_of_its_own(demo: Answer) -> None:
     """A publishing house's words, in its collections, fields, stages and briefing:
     the demo shows a workspace, not the one Trove was first written against."""

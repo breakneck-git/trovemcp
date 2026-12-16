@@ -1,9 +1,9 @@
 """Generate a synthetic sync database for the demo.
 
 Everything here is invented: a small publishing house that does not exist. It
-has nested rollups, long relations and a rolling window, so the demo exercises
-those paths of the code. The rows are written through the sync's own `write`
-functions, so the file is what a sync would leave.
+has nested rollups and long relations, so the demo exercises those paths of the
+code. The rows are written through the sync's own `write` functions, so the file
+is what a sync would leave.
 
     python3 examples/make_demo_db.py            # writes examples/demo.db
     TROVE_HOST=demo TROVE_CONFIG=examples/demo.toml uv run trove
@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "src"))
 
 from trove import db
-from trove.settings import Settings, load_settings, offset_zone
+from trove.settings import Settings, load_settings
 from trove.sync import write
 from trove.version import page_version
 from trove.write_values import OPTION_KINDS
@@ -269,8 +269,6 @@ def generate() -> dict[str, list[dict[str, Any]]]:
             {
                 "id": uid("r", i),
                 "Headline": f"{outlet} on {book['Title']}",
-                # The older ones fall before the window's edge and are pruned, as a
-                # rolling window leaves them.
                 "Received": {"start": f"2026-02-{20 + i % 9:02d}", "end": None,
                              "time_zone": None},
                 "Manuscript": [book["id"]],
@@ -301,11 +299,6 @@ def build(path: Path = DEFAULT_PATH, config: Path = HERE / "demo.toml") -> None:
             )
             for row in rows[source.name]:
                 put(conn, source, SCHEMAS[source.name], row, now)
-        # The log keeps a rolling window; the boundary travels with the answer.
-        reviews = next(s for s in settings.sources if s.name == "reviews")
-        zone = offset_zone("+01:00")
-        write.prune_window(conn, reviews, "rRecv",
-                           datetime.fromisoformat("2026-02-26T00:00:00+01:00"), zone)
         for source in settings.sources:
             # Stamped at generation time: a database kept for months really is
             # stale, and the server should say so rather than pretend.

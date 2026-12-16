@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: every database is kept whole unless its `[[sources]]` entry limits
+  it with two keys of its own, `window_field` (the date) and `window_days` (how many
+  days back to keep). `coverage` and `[sync] window_days` are no keys any more, and
+  a window has no default length: before, `coverage = "window"` without
+  `[sync] window_days` kept 7 days. `trove-sync` and the server do not start on a
+  file with the old keys, or with one key of the pair without the other; the
+  message names the sources, how many days each was kept for and what to write.
+  It is said before the database is opened, so nothing in it changes.
 - `delete_blocks`: a block holding a page or a database of its own needs the level
   that trashes it: `delete` for a page, as `trash_page`, `admin` for a database, as
   `trash_database`, whether the block is one or holds it, under however many

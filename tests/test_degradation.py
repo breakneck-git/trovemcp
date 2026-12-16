@@ -571,10 +571,10 @@ def test_a_retyped_ordinary_field_is_not_refused_but_counted(cat: Catalog, sync:
 
 
 def test_a_collection_that_is_not_windowed_has_no_window_to_protect(sync: SyncDb) -> None:
-    """A window_field on a source whose coverage is "full" cuts nothing (as in `resolve`)."""
+    """The same date of a source kept whole is an ordinary field."""
     settings = settings_for(sync.path)
     sources = tuple(
-        dataclasses.replace(s, coverage="full") if s.name == "checkins" else s
+        dataclasses.replace(s, window_field=None, window_days=None) if s.name == "checkins" else s
         for s in settings.sources
     )
     cat = Catalog(dataclasses.replace(settings, sources=sources), now=lambda: NOW_DT)
