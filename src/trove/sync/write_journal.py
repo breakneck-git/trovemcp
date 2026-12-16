@@ -370,16 +370,17 @@ def landed_after(stop: Failed | Unknown, lost: str | None,
     lost, `stop`. Else that request may have landed late, and the last one too:
     `look(lost)` reads once more whether the write is there, and gives what it
     read where it is, the write done, or None, `stop`. A look that cannot be taken
-    leaves the outcome unknown (`look_failed`); a `stop` unknown stays so."""
+    leaves the outcome unknown (`look_failed`); a `stop` unknown stays so. Called as
+    the error `stop` was made of is handled: that one is not shown with it."""
     if lost is None or isinstance(stop, Unknown):
-        raise stop
+        raise stop from None
     try:
         with once_sent():
             found = look(lost)
     except Failed as exc:
         raise look_failed(exc, lost) from None
     if found is None:
-        raise stop
+        raise stop from None
     return found
 
 

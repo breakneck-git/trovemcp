@@ -14,6 +14,7 @@ is invented.
 from __future__ import annotations
 
 import json
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -32,6 +33,9 @@ from test_write_place_repeat import (
 )
 from test_write_trash_window import break_reads
 from test_write_update_window import OURS, crowd, name, owner
+
+from trove.notion import RateLimited
+from trove.sync.write_journal import Failed, landed_after
 
 
 @dataclass
@@ -254,6 +258,21 @@ def test_a_field_that_landed_by_the_first_429_is_not_a_conflict_with_itself(
     _assert_done(daemon, answer)
     assert name(fake) == "Ours"
     assert _sends(daemon, fake, path) == 2
+
+
+def test_what_stops_a_write_does_not_carry_the_error_it_was_made_of() -> None:
+    """Shown with its traceback, it is one error, not two: `landed_after` is called as
+    Notion's own is handled, whose words the stop already says."""
+    for lost in (None, "HTTP 502"):
+        stop = Failed("notion_error", "rate_limited")
+        with pytest.raises(Failed) as caught:
+            try:
+                raise RateLimited(30.0)
+            except RateLimited:
+                landed_after(stop, lost, lambda _lost: None)
+        assert caught.value is stop
+        shown = "".join(traceback.format_exception(caught.value))
+        assert "RateLimited" not in shown and "During handling" not in shown, shown
 
 
 def test_a_block_in_the_trash_by_the_last_429_leaves_the_body_version_it_has(
