@@ -7,6 +7,7 @@ database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -1316,6 +1317,30 @@ def test_a_lost_answer_and_nothing_changed_is_a_write_that_did_not_land(
 
     answer = write(daemon)
 
+    assert answer.get("code") == "notion_error", answer
+    assert "did not land" in answer["error"]
+    assert daemon.writes()[0]["state"] == "failed"
+
+
+def test_an_icon_notion_hosts_read_under_another_link_is_the_one_before(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion signs the link of a file it hosts anew for each read: the icon is as it
+    was, and the write whose answer was lost did not land."""
+    held = fake.source(DS_MAIN)
+    links = itertools.count()
+
+    def signed() -> None:
+        held["icon"] = {"type": "file", "file": {
+            "url": f"https://files.example.com/a.png?sig={next(links)}",
+            "expiry_time": "2026-10-17T08:00:00.000Z"}}
+
+    fake.slow("GET", signed)
+    fake.fail(SOURCE, 502, 1, method="PATCH")
+
+    answer = schema_call(daemon, [{"op": "set_icon", "icon": "🌱"}])
+
+    assert next(links) > 1  # read before the write and after it
     assert answer.get("code") == "notion_error", answer
     assert "did not land" in answer["error"]
     assert daemon.writes()[0]["state"] == "failed"
