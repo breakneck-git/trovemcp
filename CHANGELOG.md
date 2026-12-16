@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `delete_blocks`: a block holding a page or a database of its own needs the level
+  that trashes it: `delete` for a page, as `trash_page`, `admin` for a database, as
+  `trash_database`, whether the block is one or holds it at any depth. Any other
+  block takes `write`, as before. A profile without the level is `forbidden`,
+  with `dry_run` too, and nothing is sent. The row of a `delete_blocks` keeps the
+  types found, `own` in `after_json`.
+
 ### Fixed
 
 - Every tool in `tools/list` now sets all four hints, `readOnlyHint`,

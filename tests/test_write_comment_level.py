@@ -236,3 +236,10 @@ def test_reverses_whose_own_levels_miss_one_offered_revert_stop_the_import() -> 
 
     assert done.returncode != 0
     assert "the levels with a reverse and REVERT_LEVELS differ: ['admin']" in done.stderr
+
+
+def test_a_block_that_is_a_page_or_a_database_without_a_level_stops_the_import() -> None:
+    done = _import_with("p.TRASH_LEVEL = {'child_page': 'delete'}")
+
+    assert done.returncode != 0
+    assert "TRASH_LEVEL differ: ['child_database']" in done.stderr

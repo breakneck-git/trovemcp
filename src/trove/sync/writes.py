@@ -129,7 +129,14 @@ from trove.notion import (
     WriteUncertain,
     next_cursor,
 )
-from trove.profiles import ALL, OP_LEVEL, REVERT_LEVELS, Profile, ProfileStore
+from trove.profiles import (
+    ALL,
+    OP_LEVEL,
+    REVERT_LEVELS,
+    TRASH_LEVEL,
+    Profile,
+    ProfileStore,
+)
 from trove.settings import Settings, Source, bare, is_id
 from trove.sync import (
     body_read,
@@ -268,6 +275,9 @@ def _check_tables() -> None:
             "the levels with a reverse and REVERT_LEVELS differ: "
             f"{sorted(reverted ^ set(REVERT_LEVELS))}"
         )
+    if set(TRASH_LEVEL) != body_read.OWN_CONTENT:
+        raise RuntimeError("the blocks that are a page or a database and TRASH_LEVEL differ: "
+                           f"{sorted(set(TRASH_LEVEL) ^ body_read.OWN_CONTENT)}")
 
 
 _check_tables()
@@ -521,7 +531,7 @@ class WriteService:
                                              "add_comment", "apply_template",
                                              "apply_template_destructive"))
             journal.note(collection=source.name)
-            with self._held(profile, LEVEL[op], source, page_id) as live:
+            with self._held(profile, LEVEL[op], source, page_id) as (live, admit):
                 if op in ("update_page", "update_page_destructive"):
                     return self._update_page(journal, profile, request, page_id, source, stored,
                                              live)
@@ -538,7 +548,7 @@ class WriteService:
                 if op == "delete_blocks":
                     return body_write.delete_blocks(self._conn, self._client, journal, page_id,
                                                     _block_ids(request.get("block_ids")), request,
-                                                    arrived=arrived)
+                                                    admit=admit, arrived=arrived)
                 if op == "add_comment":
                     return comments.add_comment(self._conn, self._client, journal, page_id,
                                                 request, self._bot)
@@ -909,14 +919,29 @@ class WriteService:
 
     @contextmanager
     def _held(self, profile: Profile, level: str, source: Source,
-              page_id: str) -> Iterator[dict]:
+              page_id: str) -> Iterator[tuple[dict, Callable[[str], None]]]:
         """The page as `_allow_held` reads it, for a write sent inside: its place is
         looked at again, the page read anew, before each time a request of the write
-        is sent again after a 429."""
+        is sent again after a 429. With it, `admit`: a write that finds it needs
+        another level too asks for it there, `forbidden` where the profile does not
+        hold it, and from then on the look holds the page to that level as well."""
         live = self._allow_held(profile, level, source, page_id)
-        with before_repeat(self._client,
-                           lambda: self._at_place(profile, level, page_id, source)):
-            yield live
+        levels = [level]
+
+        def admit(needed: str) -> None:
+            if needed not in levels:
+                self._allow_live(profile, needed, page_id, live)
+                levels.append(needed)
+
+        def look() -> None:
+            # Every level is asked for before whether the page was moved.
+            page = self._get(page_id)
+            for held in levels[1:]:
+                self._allow_live(profile, held, page_id, page)
+            self._at_place(profile, level, page_id, source, page)
+
+        with before_repeat(self._client, look):
+            yield live, admit
 
     def _at_place(self, profile: Profile, level: str, page_id: str, source: Source,
                   seen: dict | None = None, *, under: dict | None = None) -> dict:
@@ -1706,7 +1731,7 @@ class WriteService:
                               dry_run=bool(request.get("dry_run")))
         source, stored = self._stored(page_id, gone_too=True)
         journal.note(collection=source.name)
-        with self._held(profile, LEVEL[reverse], source, page_id) as live:
+        with self._held(profile, LEVEL[reverse], source, page_id) as (live, _admit):
             journal.reverts = write_id
             dry_run = bool(request.get("dry_run"))
             progress = json.loads(row["after_json"] or "{}")

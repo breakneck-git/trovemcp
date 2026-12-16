@@ -67,7 +67,10 @@ request keeps it in one call.
 
 `delete_blocks` keeps in `after_json` the requests reading the children of
 each block it trashes takes (`"reads"`, by id); its revert counts them in
-the read of the body after.
+the read of the body after. A block takes to the trash the pages and databases in
+it: the call needs the level that trashes them (`profiles.trash_level`), asked of
+its caller (`admit`) before any request but the reads. `"own"` keeps their types,
+in the row with where the blocks stood (`"siblings"`) before the first DELETE.
 """
 
 from __future__ import annotations
@@ -89,6 +92,7 @@ from trove.notion import (
     Stopped,
     WriteUncertain,
 )
+from trove.profiles import TRASH_LEVEL, trash_level
 from trove.settings import bare
 from trove.sync import body_queue, body_read
 from trove.sync.write_journal import (
@@ -185,11 +189,12 @@ def _update_open(
 
 def delete_blocks(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    block_ids: list[str], request: dict, *, arrived: float,
+    block_ids: list[str], request: dict, *, admit: Callable[[str], None], arrived: float,
 ) -> dict:
     """Blocks of the body, at any depth, to Notion's trash by
     `DELETE /v1/blocks/{id}`, their children with them, in order. `block_ids`
-    are ids as the API spells them, none twice."""
+    are ids as the API spells them, none twice. `admit` refuses `forbidden` a
+    level the call may not have on the page."""
     expected = _expected(request)
     journal.open("pending")
     writer = _Writer(client, 0)
@@ -197,12 +202,13 @@ def delete_blocks(
     writer.until = arrived + write_access.CALL_SECONDS_MAX
     return _guarded(conn, journal, page_id, writer, partial(
         _delete_open, conn, client, journal, page_id, block_ids, expected, writer,
-        dry_run=bool(request.get("dry_run")), arrived=arrived))
+        admit=admit, dry_run=bool(request.get("dry_run")), arrived=arrived))
 
 
 def _delete_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    block_ids: list[str], expected: str, writer: _Writer, *, dry_run: bool, arrived: float,
+    block_ids: list[str], expected: str, writer: _Writer, *, admit: Callable[[str], None],
+    dry_run: bool, arrived: float,
 ) -> dict:
     waited = time.monotonic() - arrived
     live = read_before(conn, client, journal, page_id, expected)
@@ -220,6 +226,10 @@ def _delete_open(
                 raise Refused("invalid_value", f"block {inner['id']} is inside block "
                               f"{outer['id']}, which goes to the trash with its children: "
                               "name only the outer one")
+    asked = time.monotonic()
+    _admit_trash(targets, admit)
+    waited += time.monotonic() - asked  # it may read the parents of the page
+    writer.own = sorted(body_read.own_content(targets))
     writer.old = [t["id"] for t in targets]
     gone = set(map(bare, writer.old))
     # The children of the parent of each block as they stand, from the first
@@ -245,6 +255,7 @@ def _delete_open(
         write_id = journal.end("dry_run")
         return {"ok": True, "dry_run": True, "write_id": write_id, "trash": len(writer.old),
                 "revertible": back}
+    journal.update(after_json=canonical_json(writer.kept()))
     try:
         writer.trash_old()
     except (Failed, Unknown) as exc:
@@ -257,6 +268,32 @@ def _delete_open(
             "left": writer.old[writer.trashed:],
             "body_version": None if version == "unknown" else version,
             "revertible": revertible(writer.old[:writer.trashed], writer.siblings)}
+
+
+# What a block that is a page or a database of its own is called, and the tool
+# that trashes one.
+_TRASHED_AS = {"child_page": ("a page", "trash_page"),
+               "child_database": ("a database", "trash_database")}
+
+
+def _admit_trash(targets: list[dict[str, Any]], admit: Callable[[str], None]) -> None:
+    """The level the trash of `targets` needs for the pages and databases that go
+    with them, asked of `admit`; its refusal names the block that needs it."""
+    own = body_read.own_content(targets)
+    if not own:
+        return
+    level = trash_level(own)
+    try:
+        admit(level)
+    except Refused as exc:
+        target, kind = next((t, k) for t in targets for k in body_read.own_content([t])
+                            if TRASH_LEVEL[k] == level)
+        what, tool = _TRASHED_AS[kind]
+        raise Refused(exc.code, f"block {target['id']} "
+                      f"{'is' if target['type'] == kind else 'holds'} {what}: to send it to the "
+                      f"trash takes level {level}, as {tool} does; {exc.message}; nothing was "
+                      "written: leave the block out, or call by a profile that holds the "
+                      "level") from None
 
 
 def revertible(trashed: list[str], siblings: dict[str, list[str]]) -> bool:
@@ -894,6 +931,8 @@ class _Writer:
         # parent (the page's id at the top level), as they stood.
         self.reads: dict[str, int] = {}
         self.siblings: dict[str, list[str]] = {}
+        # delete_blocks: the types of the pages and databases in its blocks.
+        self.own: list[str] | None = None
         # The moment (`time.monotonic`) by which the call's last request ends:
         # one that would end past it is not sent, the blocks from it on are
         # left for a call again. None for replace_body: stopped in the middle,
@@ -915,8 +954,7 @@ class _Writer:
         if self.mode is not None:
             done = "trashed_ids" if self.mode == "delete" else "restored_ids"
             return {done: self.old[:self.trashed], "left": self.old[self.trashed:],
-                    **({"reads": self.reads} if self.reads else {}),
-                    **({"siblings": self.siblings} if self.siblings else {})}
+                    **self.kept()}
         out: dict[str, Any] = {"written": self.written, "of": self.of}
         if self.made is not None:
             out["made"] = self.made
@@ -924,6 +962,13 @@ class _Writer:
         if self.rest is not None:
             out["left"] = self.left()
         return {**out, "trashed": self.trashed, "of_old": len(self.old)} if self.old else out
+
+    def kept(self) -> dict[str, Any]:
+        """Of `after_json`, what a delete_blocks knows of its blocks before the
+        first is sent to the trash."""
+        return {**({"reads": self.reads} if self.reads else {}),
+                **({"siblings": self.siblings} if self.siblings else {}),
+                **({"own": self.own} if self.own is not None else {})}
 
     def left(self) -> list[str]:
         """The revert of an append: its blocks not trashed yet, in order."""

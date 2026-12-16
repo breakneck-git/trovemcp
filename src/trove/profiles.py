@@ -57,7 +57,8 @@ INCLUDED_BY: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "admin": (),
 })
 # The level each operation on Notion needs. `revert` is not here: it takes the
-# level of the reverse it carries out.
+# level of the reverse it carries out. `delete_blocks` needs more where the blocks
+# hold a page or a database (`TRASH_LEVEL`).
 OP_LEVEL: Mapping[str, str] = MappingProxyType({
     "add_comment": "comment",
     "update_page": "write", "update_page_destructive": "write", "create_page": "write", "append_body": "write",
@@ -70,6 +71,12 @@ OP_LEVEL: Mapping[str, str] = MappingProxyType({
         "delete_view", "move_page",
     )},
 })
+# The level that trashes each kind of block that is a page or a database of its
+# own, as `trash_page` and `trash_database` do: a block sent to the trash takes
+# with it those it holds.
+TRASH_LEVEL: Mapping[str, str] = MappingProxyType({
+    "child_page": "delete", "child_database": "admin",
+})
 # The levels whose operations have a reverse: `revert` is offered at them. A
 # comment has none. The daemon checks it against its table of reverses.
 REVERT_LEVELS = ("write", "delete", "admin")
@@ -77,6 +84,12 @@ ALL = "*"
 PAGE_PREFIX = "page:"
 ROOTS = "roots"
 CREATE_OPTIONS = "create_options"
+
+
+def trash_level(kinds: Collection[str]) -> str:
+    """The level a trash of blocks needs that takes with it blocks of `kinds`
+    (keys of `TRASH_LEVEL`): the strongest of theirs; with none, `write`."""
+    return max(("write", *(TRASH_LEVEL[kind] for kind in kinds)), key=LEVELS.index)
 
 
 @dataclass(frozen=True)

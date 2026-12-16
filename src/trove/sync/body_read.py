@@ -45,6 +45,17 @@ def holds_body(block: dict) -> bool:
     return bool(block.get("has_children")) and block.get("type") not in OWN_CONTENT
 
 
+def own_content(blocks: list[dict]) -> frozenset[str]:
+    """The types of `OWN_CONTENT` among `blocks` and the blocks in them, at any
+    depth: the pages and databases that go where the blocks go."""
+    found: set[str] = set()
+    for block in blocks:
+        if block.get("type") in OWN_CONTENT:
+            found.add(block["type"])
+        found |= own_content(block.get("children") or [])
+    return frozenset(found)
+
+
 class Reader:
     """The requests of one read of Notion, counted: at most `gets_max`
     (`CALL_GETS_MAX` by default, a client's call), the blocks read at most
