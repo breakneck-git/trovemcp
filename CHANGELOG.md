@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   types found, `own` in `after_json`, and its `revert` needs the same level to
   bring them back, as `restore_page` and `restore_database` do. A `delete_blocks`
   journaled before `own` was kept is reverted at `admin` alone: what it took is
-  not known.
+  not known. The `revert` of an `append_body` needs the level too where a page or
+  a database was put into the blocks it appended.
 
 ### Fixed
 

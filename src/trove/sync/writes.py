@@ -542,7 +542,7 @@ class WriteService:
                                                   request, arrived=arrived)
                 if op == "replace_body":
                     return body_write.replace_body(self._conn, self._client, journal, page_id,
-                                                   request, arrived=arrived)
+                                                   request, admit=admit, arrived=arrived)
                 if op == "update_block":
                     return body_write.update_block(self._conn, self._client, journal, page_id,
                                                    _block_id(request.get("block_id")), request,
@@ -1755,7 +1755,8 @@ class WriteService:
                     write_id, page_id, made, row["version_after"],
                     "send what is left of the append to the trash by hand", in_body=True)
                 return body_write.unappend(self._conn, self._client, journal, page_id, left,
-                                           version, dry_run=dry_run, arrived=arrived)
+                                           version, admit=admit, dry_run=dry_run,
+                                           arrived=arrived)
             if done == "delete_blocks":
                 if row["op"] == "revert":
                     raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
@@ -1806,7 +1807,7 @@ class WriteService:
                     return body_write.replace_body(self._conn, self._client, journal, page_id, {
                         "markdown": json.loads(row["before_json"]),
                         "expected_body_version": row["version_after"], "dry_run": dry_run},
-                        arrived=arrived)
+                        admit=admit, arrived=arrived)
                 except Refused as exc:
                     if done != "append_body" or exc.code != "invalid_value":
                         raise
