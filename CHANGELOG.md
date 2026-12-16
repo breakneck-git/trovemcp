@@ -298,7 +298,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page all the same.
 - A `revert` of an `update_schema` that set the title or the icon of a collection no
   longer writes over one edited in Notion since: it is `version_conflict`, and nothing
-  is sent, with `dry_run` too. Before, the answer was `ok` and the edit was lost.
+  is sent, with `dry_run` too. Before, the answer was `ok` and the edit was lost. This
+  holds for an edit made right after the write too, before Trove read the collection
+  again: the journal keeps the title and the icon the write left, not those that read
+  found.
 
 ## [0.2.2] - 2026-12-11
 

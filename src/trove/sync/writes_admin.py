@@ -366,7 +366,7 @@ class AdminWrites:
             result = write.stored_schema(self._conn, source) if fresh else patched
             after_props = result.get("properties") or {}
             after_hash = schema_hash(after_props)
-            after = _record(plan, result)
+            after = _record(plan, result, patched)
             answer = {
                 "ok": True, "write_id": journal.id, "collection": source.name,
                 "schema": after_props, "schema_hash": after_hash, "version": after_hash,
@@ -1304,9 +1304,23 @@ def _unchanged(what: str, expect: Mapping[str, Any] | None,
 def _unchanged_flat(what: str, expect: Mapping[str, Any] | None,
                     held: Mapping[str, Any]) -> None:
     """`_unchanged` of a database or a data source read as `held`: its fields
-    compare as an answer shows them."""
-    _unchanged(what, expect, lambda key, value: (
-        _database_flat(key, held.get(key)) == _database_flat(key, value)))
+    compare as an answer shows them, an icon by what tells it from another."""
+    def same(key: str, value: Any) -> bool:
+        now, left = _database_flat(key, held.get(key)), _database_flat(key, value)
+        return now == left or (key == "icon" and _icon_told(now) == _icon_told(left))
+
+    _unchanged(what, expect, same)
+
+
+def _icon_told(icon: Any) -> Any:
+    """What tells an icon from another: the id or the link in it, with its type. The
+    answer to a write may give it other fields than a read does."""
+    if not isinstance(icon, dict):
+        return icon
+    kind = icon.get("type")
+    held = icon.get(kind) if isinstance(kind, str) else None
+    told = (held.get("id") or held.get("url")) if isinstance(held, dict) else None
+    return (kind, told) if told else icon
 
 
 def _database_back(key: str, raw: Any) -> Any:
@@ -1409,9 +1423,11 @@ def _loses_hosted(lost: Mapping[str, list[dict]]) -> str:
     )
 
 
-def _record(plan: _Plan, result: dict) -> dict[str, Any]:
-    """`after_json` of a schema change: the changes, and what each property, the
-    title and the icon it touched hold now."""
+def _record(plan: _Plan, result: dict, patched: dict) -> dict[str, Any]:
+    """`after_json` of a schema change: the changes, what each property it touched
+    holds now, and the title and the icon it left. Those two are of the answer to the
+    write (`patched`), or as sent where it gives none: the read after it (`result`) may
+    hold an edit made meanwhile, which no hash would show a revert."""
     after: dict[str, Any] = {"changes": plan.changes, "properties": {
         pid: _by_id(result, pid) for pid in plan.before["properties"]
     }}
@@ -1422,7 +1438,7 @@ def _record(plan: _Plan, result: dict) -> dict[str, Any]:
             )
     for key in ("title", "icon"):
         if key in plan.before:
-            after[key] = strip_file(result.get(key))
+            after[key] = strip_file(patched[key] if key in patched else plan.body[key])
     return after
 
 

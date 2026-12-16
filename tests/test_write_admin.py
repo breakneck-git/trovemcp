@@ -452,6 +452,117 @@ def test_revert_of_a_schema_leaves_a_title_or_an_icon_edited_since(
     assert rows[-1]["state"] == "refused" and rows[0]["reverted_by"] is None
 
 
+def words(*parts: str, **annotations: bool) -> list[dict]:
+    """A title as Notion gives it, a chunk to each of `parts`."""
+    return [{"type": "text", "text": {"content": part, "link": None}, "plain_text": part,
+             "annotations": annotations, "href": None} for part in parts]
+
+
+def edit_after_patch(fake: FakeNotion, held: dict, key: str, edited: object) -> None:
+    """Someone edits `key` of `held` in Notion once a PATCH is answered, before the
+    first read after it."""
+    made: list[bool] = []
+
+    def edit() -> None:
+        if fake.patches() and not made:
+            made.append(True)
+            held[key] = edited
+
+    fake.slow("GET", edit)
+
+
+def answer_patch_as(fake: FakeNotion, shown: dict) -> None:
+    """The next PATCH of the data source is carried out and answered with `shown`."""
+    fake.fail(rf"/data_sources/{DS_MAIN}$", 200, times=1, method="PATCH", applied=True,
+              raw=json.dumps(shown).encode())
+
+
+@pytest.mark.parametrize(("change", "key", "edited"), [
+    ({"op": "set_title", "title": "Ours"}, "title", words("Edited")),
+    ({"op": "set_icon", "icon": "🌱"}, "icon", {"type": "emoji", "emoji": "🌵"}),
+    ({"op": "set_icon", "icon": "🌱"}, "icon", None),
+], ids=["title", "icon", "icon cleared"])
+def test_revert_of_a_schema_leaves_an_edit_made_before_the_write_was_read_back(
+    daemon: Daemon, fake: FakeNotion, change: dict, key: str, edited: object
+) -> None:
+    """The row keeps what the write left, not what the read after it found."""
+    edit_after_patch(fake, fake.source(DS_MAIN), key, edited)
+    first = schema_call(daemon, [change])
+    assert first["ok"] is True, first
+    assert fake.source(DS_MAIN)[key] == edited
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer.get("code") == "version_conflict", answer
+    assert key in answer["error"]
+    assert len(source_patches(fake)) == 1
+    assert fake.source(DS_MAIN)[key] == edited
+
+
+def test_a_title_only_formatted_before_it_was_read_back_is_reverted(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    edit_after_patch(fake, fake.source(DS_MAIN), "title", words("Ou", "rs", bold=True))
+    first = schema_call(daemon, [{"op": "set_title", "title": "Ours"}])
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.source(DS_MAIN)["title"] == []
+
+
+@pytest.mark.parametrize("shown", [
+    {"title": words("Ou", "rs"), "icon": {"type": "emoji", "emoji": "🌱", "more": 1}},
+    {},
+], ids=["another form", "neither of them"])
+def test_the_form_of_the_answer_to_a_schema_write_is_no_conflict(
+    daemon: Daemon, fake: FakeNotion, shown: dict
+) -> None:
+    """Nobody edited: what the answer shows otherwise than a read, or leaves out, is
+    still what the write left."""
+    answer_patch_as(fake, {"object": "data_source", "id": DS_MAIN,
+                           "properties": fake.source(DS_MAIN)["properties"], **shown})
+    first = schema_call(daemon, [{"op": "set_title", "title": "Ours"},
+                                 {"op": "set_icon", "icon": "🌱"}])
+    assert first["ok"] is True, first
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.source(DS_MAIN)["title"] == [] and fake.source(DS_MAIN)["icon"] is None
+
+
+@pytest.mark.parametrize(("icon", "more"), [
+    ({"type": "external", "external": {"url": "https://example.com/a.png"}}, {"name": "a"}),
+    ({"type": "custom_emoji", "custom_emoji": {"id": "00000000-0000-4000-8000-0000000000e1"}},
+     {"name": "a", "url": "https://example.com/e.png"}),
+], ids=["external", "custom emoji"])
+@pytest.mark.parametrize("edited", [False, True])
+def test_an_icon_put_back_compares_by_its_link_or_its_id(
+    daemon: Daemon, fake: FakeNotion, icon: dict, more: dict, edited: bool
+) -> None:
+    """The revert of a revert: the icon the first one put back came in its answer with
+    fields a read does not give."""
+    kind = icon["type"]
+    fake.source(DS_MAIN)["icon"] = icon
+    first = schema_call(daemon, [{"op": "set_icon", "icon": "🌱"}])
+    answer_patch_as(fake, {**fake.source(DS_MAIN),
+                           "icon": {"type": kind, kind: {**icon[kind], **more}}})
+    back = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+    assert back["ok"] is True and fake.source(DS_MAIN)["icon"] == icon, back
+    if edited:
+        fake.source(DS_MAIN)["icon"] = {"type": kind, kind: {"url": "https://example.com/b.png",
+                                                              "id": "another"}}
+
+    answer = daemon.call(op="revert", profile="owner", write_id=back["write_id"])
+
+    if edited:
+        assert answer.get("code") == "version_conflict", answer
+    else:
+        assert answer.get("ok") is True, answer
+        assert fake.source(DS_MAIN)["icon"] == {"type": "emoji", "emoji": "🌱"}
+
+
 def test_revert_of_a_schema_change_needs_admin(daemon: Daemon, fake: FakeNotion) -> None:
     first = schema_call(daemon, [{"op": "rename_property", "property": "Notes",
                                   "name": "Remarks"}])
@@ -655,6 +766,26 @@ def test_revert_of_a_database_changed_since_is_a_version_conflict(
     assert answer["code"] == "version_conflict", answer
     assert "is_locked" in answer["error"]
     assert len(db_patches(fake)) == 1
+
+
+@pytest.mark.parametrize(("key", "ours", "edited"), [
+    ("title", "Ours", words("Edited")),
+    ("icon", "🌱", {"type": "emoji", "emoji": "🌵"}),
+])
+def test_revert_of_a_database_leaves_an_edit_made_right_after_the_write(
+    daemon: Daemon, fake: FakeNotion, key: str, ours: str, edited: object
+) -> None:
+    edit_after_patch(fake, fake.database(DB_MAIN), key, edited)
+    first = daemon.call(op="update_database", profile="owner", collection="example_db",
+                        **{key: ours})
+    assert first["ok"] is True, first
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer.get("code") == "version_conflict", answer
+    assert key in answer["error"]
+    assert len(db_patches(fake)) == 1
+    assert fake.database(DB_MAIN)[key] == edited
 
 
 # -- views ------------------------------------------------------
