@@ -244,7 +244,7 @@ changes between workspaces**. It holds:
   name such as `"Europe/Athens"`. With a name each date is read by the offset
   there on that date, summer time included; with an offset it is the same all
   year. Names come from the system's time zone database. Where there is none
-  (Windows, some minimal container images) a name is refused at start until the
+  (some minimal container images) a name is refused at start until the
   Python package `tzdata` is installed beside Trove; an offset needs neither.
 - `[briefing]` and `[dossier]` — what the standing briefing is made of and how
   long a dossier's lists get. Both are optional: the tool `briefing` is offered
