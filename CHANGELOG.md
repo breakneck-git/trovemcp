@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A database of more than 10,000 rows is read whole. Notion gives no more than that to
+  one query and marks every page of the answer incomplete; before, the first 100 rows
+  were written and the pass failed, and so did an incremental pass of more than 10,000
+  edits. Now the rows are asked for in the order they were created, and where Notion
+  cut the answer the next query goes on from the last row. A smaller database takes no
+  request more. The search for the page of a `create_page` whose answer was lost and the
+  check for files a schema change would lose read past the limit too. Where more
+  than 10,000 rows were created in one minute (an import), Notion gives no way to the rest
+  of them: the other rows are read, and the pass fails naming the minute.
 - A database whose listing Notion does not give whole no longer holds up the others:
   before, each tick read every database whole until it went through, which it never
   did. Now the others keep their rhythm, and the failed pass of that one is tried

@@ -70,14 +70,18 @@ def make_entry(n: int, start: str | None) -> dict:
     }
 
 
+def window_schema() -> dict:
+    return {
+        "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
+        "Start": {"id": START, "name": "Start", "type": "date", "date": {}},
+    }
+
+
 @pytest.fixture
 def fake():
     with FakeNotion() as fake:
         # The window field must be in the schema as a date, or nothing is cut.
-        fake.add_source(DS, {"title": [], "properties": {
-            "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
-            "Start": {"id": START, "name": "Start", "type": "date", "date": {}},
-        }})
+        fake.add_source(DS, {"title": [], "properties": window_schema()})
         yield fake
 
 

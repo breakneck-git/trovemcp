@@ -89,6 +89,33 @@ def _matches(page: dict, flt: dict) -> bool:
     raise _Rejected(400, "validation_error", "unsupported filter")
 
 
+def _incomplete(reason: str | None) -> dict:
+    """The `request_status` of a cut answer; with no reason, none is named."""
+    status = {"type": "incomplete"}
+    return status if reason is None else {**status, "incomplete_reason": reason}
+
+
+def _sorted(rows: list[dict], sorts: Any) -> list[dict]:
+    """The rows in the order `sorts` asks, those equal by it by the edit time; with
+    none, by the edit time: Notion promises no order then. The timestamps are the
+    sorts known here; any other is refused, not passed over."""
+    if not isinstance(sorts, list):
+        raise _Rejected(400, "validation_error", "sorts should be an array")
+    rows = sorted(rows, key=lambda p: (p["last_edited_time"], p["id"]))
+    for sort in reversed(sorts):
+        if (
+            not isinstance(sort, dict) or set(sort) != {"timestamp", "direction"}
+            or sort["timestamp"] not in ("created_time", "last_edited_time")
+            or sort["direction"] not in ("ascending", "descending")
+        ):
+            raise _Rejected(400, "validation_error", f"unsupported sort {sort!r}")
+        by = sort["timestamp"]
+        # A page served without the time (`drop_key`) counts as the oldest.
+        rows = sorted(rows, key=lambda p: p.get(by) or "",
+                      reverse=sort["direction"] == "descending")
+    return rows
+
+
 def _check_filter(flt: dict, schema: dict) -> None:
     """Refuse a filter on a property the schema lacks or types otherwise, as Notion does."""
     for part in flt.get("and", []) + flt.get("or", []):
@@ -144,7 +171,10 @@ class FakeNotion:
         self._block_seq = 0
         self._items: dict[tuple[str, str], list[dict]] = {}
         self._failures: list[dict] = []
-        self._limits: dict[str, int] = {}
+        # Data source -> the most rows a query of it gives, and the reason it says.
+        self._limits: dict[str, tuple[int, str | None]] = {}
+        # Data sources whose queries come in an order of their own, whatever is asked.
+        self._unsorted: set[str] = set()
         self._cursorless = False
         self._flagless = False
         self._resultless = False
@@ -338,9 +368,16 @@ class FakeNotion:
         lists them: each as Notion gives it, `has_children` its own to set."""
         self._children[parent_id] = list(blocks)
 
-    def limit_results(self, ds_id: str, limit: int) -> None:
-        """Cut every listing of the source at `limit` rows and say it is incomplete."""
-        self._limits[ds_id] = limit
+    def limit_results(
+        self, ds_id: str, limit: int, reason: str | None = "query_result_limit_reached"
+    ) -> None:
+        """Cut the answer to every query of the source, filtered and sorted, at `limit`
+        rows and say it is incomplete, for `reason`; None: with none named."""
+        self._limits[ds_id] = (limit, reason)
+
+    def ignore_sorts(self, ds_id: str) -> None:
+        """Answer the queries of the source newest first, whatever order they ask."""
+        self._unsorted.add(ds_id)
 
     def drop_next_cursor(self) -> None:
         """Answer every listing that has more rows with has_more=true and next_cursor=null."""
@@ -1326,7 +1363,7 @@ class FakeNotion:
         cursor: str | None,
         page_size: Any,
         object_type: str,
-        incomplete: bool = False,
+        incomplete: dict | None = None,
     ) -> dict:
         if not isinstance(page_size, int) or not 1 <= page_size <= MAX_PAGE_SIZE:
             raise _Rejected(400, "validation_error", "page_size must be 1..100")
@@ -1343,12 +1380,9 @@ class FakeNotion:
             "has_more": more,
             "next_cursor": f"cursor-{start + page_size}" if more else None,
         }
-        if incomplete:
+        if incomplete is not None:
             # Notion marks every page of a cut result, not only the last one.
-            answer["request_status"] = {
-                "type": "incomplete",
-                "incomplete_reason": "query_result_limit_reached",
-            }
+            answer["request_status"] = incomplete
         return answer
 
     def _without_cursor(self, answer: dict) -> dict:
@@ -1373,16 +1407,12 @@ class FakeNotion:
             if schema:
                 _check_filter(body["filter"], schema)
             rows = [page for page in rows if _matches(page, body["filter"])]
-        descending = any(
-            sort.get("timestamp") == "last_edited_time"
-            and sort.get("direction") == "descending"
-            for sort in body.get("sorts", [])
-        )
-        rows.sort(key=lambda p: (p["last_edited_time"], p["id"]), reverse=descending)
-        limit = self._limits.get(ds_id)
-        cut = limit is not None and len(rows) > limit
-        if cut:
-            rows = rows[:limit]
+        rows = _sorted(rows, body.get("sorts", []))
+        if ds_id in self._unsorted:
+            rows.sort(key=lambda p: p["created_time"], reverse=True)
+        limit, reason = self._limits.get(ds_id, (len(rows), None))
+        cut = _incomplete(reason) if len(rows) > limit else None
+        rows = rows[:limit]
         rows = [self._answer(row) for row in rows]
         return self._without_cursor(
             self._paginate(
@@ -1417,7 +1447,8 @@ class FakeNotion:
                 body.get("start_cursor"),
                 body.get("page_size", MAX_PAGE_SIZE),
                 value,
-                incomplete=self._search_cut,
+                incomplete=(
+                    _incomplete("query_result_limit_reached") if self._search_cut else None),
             )
         )
 

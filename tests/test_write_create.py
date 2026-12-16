@@ -685,13 +685,41 @@ def test_a_lost_answer_to_a_post_that_landed_finds_the_page(
     # The look is a query of the collection by creation time, from the row's
     # own time less two minutes.
     (query,) = [b for m, p, b, _h in fake.requests if p == f"/v1/data_sources/{DS_MAIN}/query"
-                and m == "POST" and "created_time" in json.dumps(b)]
+                and m == "POST" and "created_time" in json.dumps(b.get("filter"))]
     (w,) = daemon.writes()
     since = datetime.fromisoformat(w["created_at"]) - timedelta(minutes=2)
     assert query["filter"] == {
         "timestamp": "created_time", "created_time": {"on_or_after": db.stamp(since)},
     }
     assert w["state"] == "done" and w["target_id"] == new
+
+
+def test_a_lost_answer_finds_the_page_once_though_two_parts_of_the_listing_hold_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The look runs past the result limit: the page made is the last of one part and
+    the first of the next, and is still one candidate."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.limit_results(DS_MAIN, 2)
+
+    def neighbours() -> None:
+        made = created_ids(fake)
+        if made:
+            at = datetime.fromisoformat(fake.page(made[0])["created_time"])
+            for n, seconds in ((81, -1), (82, 1)):  # made by people around it
+                fake.put_page(DS_MAIN, {
+                    "id": page_id(n), "last_edited_time": NOW,
+                    "created_time": db.stamp(at + timedelta(seconds=seconds))})
+
+    fake.slow("POST", neighbours)
+
+    answer = create(daemon, properties={"Name": "Once"}, idempotency_key="k-parts")
+
+    assert answer["ok"] is True and answer["created"] is True, answer
+    assert [answer["id"]] == created_ids(fake) and len(fake.posts()) == 1
+    looks = [b for _m, p, b, _h in fake.requests
+             if p == f"/v1/data_sources/{DS_MAIN}/query" and "filter" in b]
+    assert len(looks) == 2
 
 
 def test_a_lost_answer_to_a_post_that_did_not_land_is_unknown_and_never_sent_again(

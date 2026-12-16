@@ -243,7 +243,7 @@ def test_a_cut_search_fails_discovery_and_loses_no_collection(
     run = conn.execute(
         "SELECT ok, error FROM sync_runs WHERE kind = 'discover' ORDER BY id DESC"
     ).fetchone()
-    assert run["ok"] == 0 and "NotionIncomplete" in run["error"]
+    assert run["ok"] == 0 and "incomplete listing" in run["error"]
 
 
 def test_a_search_result_without_a_title_reads_the_data_source(

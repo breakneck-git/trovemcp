@@ -21,6 +21,7 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from http.client import HTTPException
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
@@ -36,6 +37,10 @@ API_URL = "https://api.notion.com/v1"
 PAGE_SIZE = 100
 # Hosts of this machine, as urlsplit gives them: requests to them skip any proxy.
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+# The `incomplete_reason` of an answer Notion cut at its per-query result limit.
+RESULT_LIMIT = "query_result_limit_reached"
 
 
 class NotionHTTPError(TroveError):
@@ -83,12 +88,23 @@ class RateLimited(TroveError):
 
 
 class NotionIncomplete(TroveError):
-    """A listing cannot be trusted to be whole: Notion cut it at its per-query result
-    limit, or said has_more without a next_cursor, or left has_more out."""
+    """A listing cannot be trusted to be whole: Notion marked it incomplete, or said
+    has_more without a next_cursor, or left has_more out; or more rows than a query
+    gives were created in one minute (`NotionClient.iter_query_at`)."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(f"Notion returned an incomplete listing: {reason}")
         self.reason = reason
+
+
+class ResultLimit(NotionIncomplete):
+    """Notion cut a listing at its per-query result limit, and what it gave was read
+    to the end: the rest is there to be asked for another way. A listing incomplete
+    for another reason, or for none named, or not read to its end is a plain
+    NotionIncomplete."""
+
+    def __init__(self) -> None:
+        super().__init__(RESULT_LIMIT)
 
 
 # The error a pass records when the sync is asked to stop under way: a stop,
@@ -166,6 +182,30 @@ def next_cursor(answer: dict) -> str | None:
     return cursor
 
 
+# The order every query of rows asks for: a created_time never changes, so where one
+# query was cut the next goes on, whatever is edited meanwhile.
+_BY_CREATED = [{"timestamp": "created_time", "direction": "ascending"}]
+
+
+def _created(row: dict) -> str | None:
+    """The row's created_time in the database's time format, which sorts as text;
+    None for what is no time with a zone."""
+    try:
+        moment = datetime.fromisoformat(row["created_time"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return db.stamp(moment) if moment.tzinfo is not None else None
+
+
+def _created_from(flt: dict | None, start: str) -> dict:
+    """`flt`, and created at `start` or later. It joins an `and` that is there: Notion
+    takes two levels of a compound filter, and the `or` of a window is one."""
+    bound = {"timestamp": "created_time", "created_time": {"on_or_after": start}}
+    if flt is None:
+        return bound
+    return {"and": [*flt.get("and", [flt]), bound]}
+
+
 class NotionClient:
     def __init__(
         self,
@@ -230,10 +270,13 @@ class NotionClient:
         ds_id: str,
         *,
         filter: dict | None,
+        sorts: list[dict] | None = None,
         start_cursor: str | None = None,
         page_size: int = PAGE_SIZE,
     ) -> dict:
         body: dict[str, Any] = {"page_size": page_size}
+        if sorts is not None:
+            body["sorts"] = sorts
         if filter is not None:
             body["filter"] = filter
         if start_cursor is not None:
@@ -249,21 +292,66 @@ class NotionClient:
         self, ds_id: str, filter: dict | None
     ) -> Iterator[tuple[int, str, dict]]:
         """Every page of a query, each with the number of the request that brought
-        it and when its answer came (`received_at`)."""
-        def send(cursor: str | None) -> dict:
-            return self.query_data_source(ds_id, filter=filter, start_cursor=cursor)
+        it and when its answer came (`received_at`), in the order of created_time.
 
-        yield from self._listing(send)
+        Notion gives so many rows to a query and no more (`ResultLimit`): the rest is
+        asked for by another, from the created_time of the last row on, and the rows
+        of that time, which come again, are handed over once. A created_time is known
+        to the minute. More rows in one minute than a query gives cannot be had: the
+        listing goes on past that minute, and ends with NotionIncomplete. So does a
+        cut one whose rows are not in order, where going on could pass some over."""
+        flt = filter
+        start: str | None = None  # the created_time `flt` begins at
+        shared: set[str] = set()  # the rows of that time handed over already
+        crowded: str | None = None
+        while True:
+            def send(cursor: str | None, flt: dict | None = flt) -> dict:
+                return self.query_data_source(
+                    ds_id, filter=flt, sorts=_BY_CREATED, start_cursor=cursor)
+
+            first: str | None = None
+            last: str | None = None
+            at_last: set[str] = set()
+            ordered = True
+            try:
+                for seq, at, page in self._listing(send):
+                    created = _created(page)
+                    if created is None or created < (last or start or ""):
+                        ordered = False
+                    elif created != last:
+                        first, last, at_last = first or created, created, set()
+                    at_last.add(page["id"])
+                    if page["id"] not in shared:
+                        yield seq, at, page
+            except ResultLimit:
+                if last is None or not ordered:
+                    raise NotionIncomplete(
+                        "cut at the result limit, its rows not in the order of created_time"
+                    ) from None
+            else:
+                if crowded is not None:
+                    raise NotionIncomplete(
+                        f"more rows than one query gives were created in the minute {crowded}")
+                return
+            if first == last:
+                crowded = crowded or last
+                start, shared = db.stamp(
+                    datetime.fromisoformat(last) + timedelta(minutes=1)), set()
+            else:
+                start, shared = last, at_last
+            flt = _created_from(filter, start)
 
     def _listing(
         self, send: Callable[[str | None], dict]
     ) -> Iterator[tuple[int, str, dict]]:
         """Every result of a paged listing, each with the number of the request
         that brought it and when its answer came. `send(cursor)` asks for one
-        page. An answer marked incomplete (query and search docs,
-        `request_status`: Notion stops at a result limit) raises NotionIncomplete
-        after its results: a short listing must never pass as whole."""
+        page. A short listing must never pass as whole: one Notion marked incomplete
+        (query and search docs, `request_status`) raises ResultLimit once it is read to
+        its end, where its result limit is the reason; for any other, or for none
+        named, NotionIncomplete after the results of that page."""
         cursor: str | None = None
+        cut = False  # Notion marks every page of a cut listing
         while True:
             answer = send(cursor)
             seq = self._mine.seq
@@ -272,9 +360,14 @@ class NotionClient:
                 yield seq, at, result
             status = answer.get("request_status")
             if isinstance(status, dict) and status.get("type") == "incomplete":
-                raise NotionIncomplete(str(status.get("incomplete_reason") or "result limit"))
+                reason = status.get("incomplete_reason")
+                if reason != RESULT_LIMIT:
+                    raise NotionIncomplete(str(reason or "no reason given"))
+                cut = True
             cursor = next_cursor(answer)
             if cursor is None:
+                if cut:
+                    raise ResultLimit
                 return
 
     def get_page(self, page_id: str) -> dict:

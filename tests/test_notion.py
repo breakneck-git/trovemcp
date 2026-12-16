@@ -25,6 +25,7 @@ from trove.notion import (
     NotionUnavailable,
     RateLimited,
     RequestStats,
+    ResultLimit,
     Stopped,
 )
 
@@ -712,30 +713,56 @@ def test_property_id_as_returned_by_the_api_is_not_encoded_again(
     assert fake.requests[-1][1] == f"/v1/pages/{page_id(1)}/properties/%3AUPp"
 
 
-def test_iter_query_raises_when_the_listing_is_incomplete(
-    fake: FakeNotion, time_: FakeTime
-) -> None:
+def test_iter_query_reads_on_past_the_result_limit(fake: FakeNotion, time_: FakeTime) -> None:
     for n in range(1, 13):
         fake.put_page(DS, make_page(n))
     fake.limit_results(DS, 10)
-    seen = []
-    with pytest.raises(NotionIncomplete):
-        for _, page in client_for(fake, time_).iter_query(DS, None):
-            seen.append(page["id"])
-    assert len(seen) == 10  # what was read is still handed over
+    seen = [page["id"] for _, page in client_for(fake, time_).iter_query(DS, None)]
+    assert seen == [page_id(n) for n in range(1, 13)]
 
 
-def test_iter_query_stops_at_the_first_page_marked_incomplete(
-    fake: FakeNotion, time_: FakeTime
+@pytest.mark.parametrize("reason", ["something_else", None])
+def test_iter_query_stops_at_a_listing_incomplete_for_another_reason(
+    fake: FakeNotion, time_: FakeTime, reason: str | None
 ) -> None:
-    # Notion marks every page of a cut result, not only the last one.
+    """Only the result limit says that a query from the last row on gives the rest."""
     for n in range(1, 201):
         fake.put_page(DS, make_page(n))
+    fake.limit_results(DS, 150, reason)
+    seen = []
+    with pytest.raises(NotionIncomplete) as caught:
+        for _, page in client_for(fake, time_).iter_query(DS, None):
+            seen.append(page["id"])
+    assert not isinstance(caught.value, ResultLimit)
+    assert len(seen) == 100  # what was read is still handed over
+    assert len([r for r in fake.requests if r[1].endswith("/query")]) == 1
+
+
+@pytest.mark.parametrize("broken", ["drop_next_cursor", "drop_has_more"])
+def test_iter_query_past_the_limit_raises_when_a_part_is_not_read_to_its_end(
+    fake: FakeNotion, time_: FakeTime, broken: str
+) -> None:
+    for n in range(1, 301):
+        fake.put_page(DS, make_page(n))
     fake.limit_results(DS, 150)
-    with pytest.raises(NotionIncomplete):
+    getattr(fake, broken)()
+    with pytest.raises(NotionIncomplete) as caught:
         list(client_for(fake, time_).iter_query(DS, None))
-    queries = [r for r in fake.requests if r[1].endswith("/query")]
-    assert len(queries) == 1
+    assert not isinstance(caught.value, ResultLimit)
+    assert len([r for r in fake.requests if r[1].endswith("/query")]) == 1
+
+
+def test_a_cut_search_is_read_to_its_end_and_told_by_its_type(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    for n in range(1, 151):
+        fake.put_page(DS, make_page(n))
+    fake.cut_search()
+    seen = []
+    with pytest.raises(ResultLimit):
+        for _, page in client_for(fake, time_).iter_search_pages():
+            seen.append(page["id"])
+    assert len(seen) == 150
 
 
 def test_iter_query_raises_when_has_more_comes_without_a_cursor(
