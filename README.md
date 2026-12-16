@@ -321,11 +321,15 @@ and the MCP clients, so that they start the server anew. With a longer window, o
 the older pages come with a full pass, the second pass after the start at the latest;
 it does not wait for `full_interval_s`. Until that pass has read the whole collection,
 answers give the old `window_start`. With a shorter window the same pass takes the
-older pages out of the local database.
+older pages out of the local database. With a first window on a database that was kept
+whole, answers say `coverage: window` at once, with a null `window_start` until that
+pass ends: the older pages are still there.
 
 With `[bodies]` on, the bodies of the pages that came back are read little by little,
-between the passes and the last edited first: at two to three requests a page, the
-default `rpm` of 60 makes 20 to 30 pages a minute at most.
+between the passes and the last edited first. A body takes a request for each 100 of
+its blocks, and as much again for every block that has others in it: at the default
+`rpm` of 60 that is up to about 60 short flat bodies a minute, and fewer the more
+nested blocks they have.
 
 ### Large databases, and many pages
 
@@ -337,8 +341,11 @@ Two things to know of one:
   cannot all be had: Notion gives no way to the rest of them. The other rows are
   read, but each full pass of that database ends in an error that names the minute
   (`full_error` in `status`), the heartbeat says `down`, and pages deleted from it are
-  not noticed. A window ([above](#keeping-only-the-recent-part-of-a-database)) that
-  leaves fewer than 10,000 rows of that minute lets the pass through.
+  not noticed. Where no pass of it has gone through yet, as on a new installation,
+  edits to the rows that can be read come with the full passes alone, every
+  `full_interval_s`; one read whole before gets edits as usual. A window
+  ([above](#keeping-only-the-recent-part-of-a-database)) that leaves fewer than 10,000
+  rows of that minute lets the pass through.
 - **A full pass of it takes long**: about 2 minutes for 10,000 rows. That is an
   estimate from the passes of one database, not a promise for yours; `started_at` and
   `finished_at` of its `full` rows in the table `sync_runs` give your own figure
@@ -480,8 +487,9 @@ the `sqlite3` command line tool.
 2. Make `trove.toml` one the older version reads, or it does not start. Before 0.2.0,
    take `[write.accounts]` out, if you added it. Before 0.2.3, take `window_days` out
    of every source that has it, put `coverage = "window"` there beside its
-   `window_field`, and the number into `[sync] window_days`: one for all such sources,
-   7 without it.
+   `window_field`, and the number into `[sync] window_days`. That is one number for all
+   such sources, 7 without it: where theirs differ, take the largest, so that none
+   loses pages it kept.
 3. Put the copy back, as the account that runs `trove-sync`:
 
    ```bash
@@ -650,7 +658,8 @@ the collection, the days it keeps and the date of the page. To write the page th
 Trove, raise `window_days` of that source, or delete `window_days` and `window_field`
 to keep it whole, then restart `trove-sync` and the server and wait for the pass that
 brings the page ([above](#keeping-only-the-recent-part-of-a-database)). A page or a
-database to be made under such a page is refused so too, and a `revert` on it.
+database to be made under such a page is refused so too, and so are a page to be
+moved under it and a `revert` on it.
 `partial_write`: the write stopped part-way: what landed is in the answer and in
 `writes`; read the body before writing the rest. It names the reason, an
 `internal error: <type>` when the daemon itself failed. `outcome_unknown`
