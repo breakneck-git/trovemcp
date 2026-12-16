@@ -70,7 +70,8 @@ each block it trashes takes (`"reads"`, by id); its revert counts them in
 the read of the body after. A block takes to the trash the pages and databases in
 it: the call needs the level that trashes them (`profiles.trash_level`), asked of
 its caller (`admit`) before any request but the reads. `"own"` keeps their types,
-in the row with where the blocks stood (`"siblings"`) before the first DELETE.
+in the row with where the blocks stood (`"siblings"`) before the first DELETE: its
+revert needs the level of those (`Writes.revert`).
 """
 
 from __future__ import annotations
@@ -272,8 +273,8 @@ def _delete_open(
 
 # What a block that is a page or a database of its own is called, and the tool
 # that trashes one.
-_TRASHED_AS = {"child_page": ("a page", "trash_page"),
-               "child_database": ("a database", "trash_database")}
+TRASHED_AS = {"child_page": ("a page", "trash_page"),
+              "child_database": ("a database", "trash_database")}
 
 
 def _admit_trash(targets: list[dict[str, Any]], admit: Callable[[str], None]) -> None:
@@ -288,7 +289,7 @@ def _admit_trash(targets: list[dict[str, Any]], admit: Callable[[str], None]) ->
     except Refused as exc:
         target, kind = next((t, k) for t in targets for k in body_read.own_content([t])
                             if TRASH_LEVEL[k] == level)
-        what, tool = _TRASHED_AS[kind]
+        what, tool = TRASHED_AS[kind]
         raise Refused(exc.code, f"block {target['id']} "
                       f"{'is' if target['type'] == kind else 'holds'} {what}: to send it to the "
                       f"trash takes level {level}, as {tool} does; {exc.message}; nothing was "

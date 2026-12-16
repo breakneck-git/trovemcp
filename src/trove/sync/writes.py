@@ -136,6 +136,7 @@ from trove.profiles import (
     TRASH_LEVEL,
     Profile,
     ProfileStore,
+    trash_level,
 )
 from trove.settings import Settings, Source, bare, is_id
 from trove.sync import (
@@ -251,8 +252,9 @@ REVERSE: Mapping[str, str] = {
     "append_body": "replace_body", "replace_body": "replace_body",
     # A block goes back by its markdown before.
     "update_block": "update_block",
-    # Blocks trashed come out of the trash, an operation of the same level
-    # (`body_write.undelete`); a revert of that is refused once done, and
+    # Blocks trashed come out of the trash, an operation of the same level, raised
+    # alike by the pages and databases among them (`_admit_restore`,
+    # `body_write.undelete`); a revert of that is refused once done, and
     # carried on, as the delete's revert again, after it stopped part way.
     "delete_blocks": "delete_blocks",
     # Back to the parent it left.
@@ -1731,7 +1733,7 @@ class WriteService:
                               dry_run=bool(request.get("dry_run")))
         source, stored = self._stored(page_id, gone_too=True)
         journal.note(collection=source.name)
-        with self._held(profile, LEVEL[reverse], source, page_id) as (live, _admit):
+        with self._held(profile, LEVEL[reverse], source, page_id) as (live, admit):
             journal.reverts = write_id
             dry_run = bool(request.get("dry_run"))
             progress = json.loads(row["after_json"] or "{}")
@@ -1759,6 +1761,7 @@ class WriteService:
                     raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
                                   "that a delete_blocks trashed; to trash them again, "
                                   "delete_blocks them")
+                _admit_restore(write_id, progress.get("own"), admit)
                 siblings = progress.get("siblings")
                 # The blocks it trashed and no revert of it restored yet, at the
                 # version the last write to restore some of them left.
@@ -2554,6 +2557,30 @@ def _with_made(
                 options.append({k: option[k] for k in ("id", "name", "color") if k in option})
                 held.add(option.get("id"))
     return schema
+
+
+def _admit_restore(write_id: int, own: list[str] | None,
+                   admit: Callable[[str], None]) -> None:
+    """The level the revert of delete_blocks `write_id` needs, whether it starts or
+    goes on, asked of `admit`: that which trashes what its blocks took to the trash,
+    the types its row keeps (`own`). A row journaled before they were kept (None) may
+    have taken any of them."""
+    level = trash_level(TRASH_LEVEL if own is None else own)
+    try:
+        admit(level)
+    except Refused as exc:
+        what, trash = next(body_write.TRASHED_AS[k] for k, v in TRASH_LEVEL.items() if v == level)
+        restore = REVERSE[trash]
+        if own is None:
+            why = (f"write {write_id} was journaled before what it took to the trash was kept: "
+                   f"it may have been {what}")
+            out = (f"call by a profile that holds {level}, or bring the blocks back from the "
+                   "page history in Notion")
+        else:
+            why = f"write {write_id} took {what} to the trash"
+            out = "call by a profile that holds the level"
+        raise Refused(exc.code, f"{why}, and to bring it back takes level {level}, as {restore} "
+                      f"does; {exc.message}; nothing was written: {out}") from None
 
 
 def _body_partly_written(row: sqlite3.Row, op: str) -> bool:

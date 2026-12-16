@@ -13,6 +13,7 @@ import pytest
 from fake_notion import FakeNotion
 from test_append_body import gets_after_the_last_delete, priced, stopped_revert
 from test_body import block
+from test_delete_blocks_own_content import FULL
 from test_read_body import _put
 from test_write_daemon import P1, P2, Daemon
 
@@ -585,8 +586,9 @@ def test_the_revert_of_a_delete_journaled_without_the_siblings_is_refused(
     with daemon.conn:  # a row of a delete written before `siblings` was kept
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?", (json.dumps(
             {"trashed_ids": [blocks[3]["id"]], "left": []}), done["write_id"]))
+    daemon.profiles_path.write_text(FULL)  # nor was `own`: its revert is at admin
 
-    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    answer = daemon.call(op="revert", profile="full", write_id=done["write_id"])
 
     assert answer["code"] == "invalid_value", answer
     assert "where its blocks stood" in answer["error"], answer
@@ -734,9 +736,10 @@ def test_the_revert_of_a_delete_journaled_without_its_reads_is_priced_as_before(
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?", (json.dumps(
             {"trashed_ids": [item["id"]], "left": [], "siblings": progress["siblings"]}),
             row["id"]))
+    daemon.profiles_path.write_text(FULL)  # nor was `own`: its revert is at admin
     priced(monkeypatch, 5)
 
-    undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    undone = daemon.call(op="revert", profile="full", write_id=done["write_id"])
 
     assert undone["ok"] is True, undone
     assert _restores(fake) == [item["id"]]

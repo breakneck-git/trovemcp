@@ -14,7 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `trash_database`, whether the block is one or holds it at any depth. Any other
   block takes `write`, as before. A profile without the level is `forbidden`,
   with `dry_run` too, and nothing is sent. The row of a `delete_blocks` keeps the
-  types found, `own` in `after_json`.
+  types found, `own` in `after_json`, and its `revert` needs the same level to
+  bring them back, as `restore_page` and `restore_database` do. A `delete_blocks`
+  journaled before `own` was kept is reverted at `admin` alone: what it took is
+  not known.
 
 ### Fixed
 
