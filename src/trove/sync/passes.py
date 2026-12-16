@@ -193,13 +193,21 @@ def windows_of(conn: sqlite3.Connection, settings: Settings, now: str) -> dict[s
     }
 
 
+@dataclass
+class FullCounters(RunCounters):
+    """The counters of a full pass, and why its window could not cut, if so: such a
+    pass ends without an error, and has listed nothing or not to the end."""
+
+    window_unusable: str | None = None
+
+
 def full_pass(
     conn: sqlite3.Connection,
     client: NotionClient,
     settings: Settings,
     source: Source,
     now: str,
-) -> RunCounters:
+) -> FullCounters:
     """Read the schema, list the whole collection and write it; `now` is the
     start of the pass.
 
@@ -207,11 +215,12 @@ def full_pass(
     `full_error`, a failed run) and raised again; what was read before it stays
     written, `gone_at` is untouched. A window field that cannot cut is no
     exception: the pass stops before listing, or where Notion refused the
-    filter, and records the reason as `full_error` alone.
+    filter, records the reason as `full_error` alone and returns it
+    (`FullCounters.window_unusable`).
     """
     write.ensure_source(conn, source, None)
     write.record_attempt(conn, source.name, "full", now, None)
-    counters = RunCounters()
+    counters = FullCounters()
     before = client.stats()
     error: str | None
     try:
@@ -249,6 +258,7 @@ def full_pass(
         # Not a failure to reach Notion: the attempt stays clean, the full pass
         # did not run.
         error, attempt_failed = exc.reason, False
+        counters.window_unusable = exc.reason
     except BaseException as exc:
         # BaseException too: an interrupted pass must not be left looking clean,
         # since the attempt row was reset to "no error" when the pass began.

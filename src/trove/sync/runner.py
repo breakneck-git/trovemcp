@@ -20,10 +20,12 @@ failure does stop it, and so does running out of memory: they are everyone's,
 and the process exits for its supervisor to restart. An interrupt is no
 Exception and is not caught.
 
-A collection whose listing Notion does not give whole (`NotionIncomplete`) holds up
-no other: each try costs a whole listing, so that kind of pass of it waits for the
-next full tick, and the collection counts as failed until it is read whole
-(`Runner._held`).
+A collection whose pass would fail the same way on every tick holds up no other:
+that kind of pass of it waits for the next full tick, and the collection counts as
+failed until it is read whole (`Runner._held`). So wait a pass whose listing Notion
+does not give whole (`NotionIncomplete`), and a full pass whose request Notion
+refuses as invalid (400) or whose window field cannot cut. A collection with a mark
+still gets its edits while its full pass waits.
 
 A pass is stamped with the time it began, made later by a millisecond while a
 pass of its collection before it holds that stamp (`_pass_stamp`): the stamp is
@@ -60,7 +62,13 @@ from urllib.parse import urlsplit
 from trove import db, sources
 from trove.config import find_config
 from trove.errors import ConfigInvalid, TroveError
-from trove.notion import API_URL, LOOPBACK, NotionClient, NotionIncomplete
+from trove.notion import (
+    API_URL,
+    LOOPBACK,
+    NotionClient,
+    NotionHTTPError,
+    NotionIncomplete,
+)
 from trove.profiles import ProfileStore
 from trove.settings import Settings, Source, load_settings, token
 from trove.sync import (
@@ -123,6 +131,20 @@ class _Incremental:
 
     started: datetime
     ok: bool
+
+
+class _Waiting(TroveError):
+    """The failure of a pass that waits for the next full tick, in the words it was
+    first said in: the log and the heartbeat tell one error from another by them."""
+
+
+def _fails_alike(exc: TroveError) -> bool:
+    """Whether a full pass that failed so would fail the same way at once: its listing
+    is not given whole, or a request of it is invalid (400). The third such failure, a
+    window that cannot cut, is no exception (`passes.FullCounters.window_unusable`)."""
+    return isinstance(exc, NotionIncomplete) or (
+        isinstance(exc, NotionHTTPError) and exc.status == 400
+    )
 
 
 def sync_version() -> str:
@@ -193,9 +215,10 @@ class Runner:
         self._incremental: dict[str, _Incremental] = {}
         # source -> (its error as last logged, failed ticks since then, all failed ticks)
         self._failing: dict[str, tuple[str, int, int]] = {}
-        # (source, kind of pass) -> why Notion did not give its listing whole the last
-        # time: such a pass is not tried again before the next full tick. In memory
-        # alone: after a restart one full tick finds it out anew.
+        # (source, kind of pass) -> the error of its last such pass, one that would come
+        # again at once (`_full_pass`, `_incremental_pass`): the pass is not tried again
+        # before the next full tick. In memory alone: after a restart one full tick
+        # finds it out anew.
         self._held: dict[tuple[str, Kind], str] = {}
         # The last heartbeat sent: when, and whether it said up.
         self._beaten: tuple[datetime, bool] | None = None
@@ -429,8 +452,8 @@ class Runner:
         (403 / 404 on its last attempt: not shared with the integration, or removed)
         aside. Such a source would hold every tick full and never get a mark; it is
         still tried each tick by its own full pass (`NoBaseline`), so sharing it is
-        picked up, and the rest keep their rhythm. So is one whose last full pass Notion
-        did not give whole (`_held`)."""
+        picked up, and the rest keep their rhythm. So is one whose full pass waits for
+        the next full tick (`_held`)."""
         settled = {
             row[0]
             for row in self._conn.execute(
@@ -450,10 +473,14 @@ class Runner:
         # Tried again too, by the next tick: from a new mark if this pass gives one.
         self._held.pop((source.name, "incremental"), None)
         try:
-            passes.full_pass(self._conn, self._client, self._settings, source, at)
-        except NotionIncomplete as exc:
-            self._held[source.name, "full"] = exc.reason
+            done = passes.full_pass(self._conn, self._client, self._settings, source, at)
+        except TroveError as exc:
+            if _fails_alike(exc):
+                self._held[source.name, "full"] = passes.describe(exc)
             raise
+        if done.window_unusable is not None:
+            self._held[source.name, "full"] = done.window_unusable
+            self._raise_held(source, "full")
 
     def _incremental_pass(
         self, source: Source, started: datetime, at: str, in_backoff: bool
@@ -467,7 +494,8 @@ class Runner:
             )
             ok = True
         except NotionIncomplete as exc:
-            self._held[source.name, "incremental"] = exc.reason
+            # A whole listing a try. A 400 costs one request, so it does not wait.
+            self._held[source.name, "incremental"] = passes.describe(exc)
             raise
         except passes.NoBaseline:
             # Not a failure: nothing to go from, so the collection is read whole.
@@ -482,9 +510,9 @@ class Runner:
     def _raise_held(self, source: Source, kind: Kind) -> None:
         """Raise the error of such a pass of the source while it waits: a new
         exception each time, for one raised again gathers a traceback a tick."""
-        reason = self._held.get((source.name, kind))
-        if reason is not None:
-            raise NotionIncomplete(reason)
+        error = self._held.get((source.name, kind))
+        if error is not None:
+            raise _Waiting(error)
 
     def _baseline_ok(self, collection: str, started: datetime, in_backoff: bool) -> bool:
         """Whether the pass runs on the base interval without a gap.

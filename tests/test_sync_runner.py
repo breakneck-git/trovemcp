@@ -796,8 +796,9 @@ def test_one_collection_failure_does_not_stop_full_tick(conn, fake) -> None:
     clock = FakeClock()
     r = make_runner(conn, fake, clock)
     r.start()
-    # A refusal that says nothing of the data source itself (not 403 / 404).
-    fake.fail(rf"/data_sources/{DS_A}$", 400, times=1)
+    # A refusal that says nothing of the data source itself (not 403 / 404) nor of the
+    # request (not 400, which waits for the next full tick).
+    fake.fail(rf"/data_sources/{DS_A}$", 401, times=1)
     assert r.tick() == "full"
     full = {run["collection"]: run for run in runs(conn, "full")}
     assert full["loans"]["ok"] == 0 and full["notices"]["ok"] == 1
@@ -1092,14 +1093,14 @@ def test_an_incremental_pass_is_tried_again_though_the_full_one_fails_too(conn, 
 
 
 def test_a_retry_that_fails_otherwise_is_tried_again_at_once(conn, fake) -> None:
-    """Only a listing not given whole waits: a 400 in its place is tried every tick."""
+    """Only what would fail the same way waits: a 401 in its place is tried every tick."""
     clock = FakeClock()
     _cut_loans(fake)
     r = make_runner(conn, fake, clock)
     r.start()
     _ticks(r, clock, 60)
 
-    fake.fail(rf"/data_sources/{DS_A}/query$", 400, times=2)
+    fake.fail(rf"/data_sources/{DS_A}/query$", 401, times=2)
     assert _ticks(r, clock, 4) == ["full", "full", "full", "incremental"]
 
 
@@ -1120,6 +1121,191 @@ def test_the_error_of_a_source_that_waits_does_not_grow(conn, fake, monkeypatch)
     _ticks(r, clock, 5)
     assert len({id(exc) for exc in seen}) == 5
     assert len({str(exc) for exc in seen}) == 1
+
+
+# -- a source whose full pass fails the same way each time ------------------
+
+EVERY_TICK = replace(SyncSettings(), heartbeat_interval_s=1)  # a heartbeat each tick
+START = "strt"
+DATED = {"Start": {"id": START, "name": "Start", "type": "date", "date": {}}}
+UNDATED = {"Name": {"id": "title", "name": "Name", "type": "title", "title": {}}}
+
+
+def _windowed(field: str = START) -> Settings:
+    """`settings_for`, loans kept by a window on `field`."""
+    loans = replace(LOANS, window_field=field, window_days=7)
+    return replace(settings_for(sync=EVERY_TICK), sources=(loans, NOTES))
+
+
+def _asked(fake, since: int) -> list[str]:
+    """The requests of loans itself from number `since` on."""
+    return [f"{method} {path}" for method, path, *_ in fake.requests[since:] if DS_A in path]
+
+
+def _recovered(caplog) -> list[str]:
+    return [rec.getMessage() for rec in caplog.records if "recovered" in rec.getMessage()]
+
+
+@pytest.mark.parametrize("path", ["$", "/query$"], ids=["schema", "query"])
+def test_a_source_always_refused_as_invalid_waits_for_the_full_tick(
+    conn, fake, caplog, monkeypatch, path
+) -> None:
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    beats = _spy_beats(monkeypatch)
+    clock = FakeClock()
+    r = make_runner(
+        conn, fake, clock, settings_for(sync=EVERY_TICK), heartbeat_url="http://unused")
+    r.start()
+    fake.fail(rf"/data_sources/{DS_A}{path}", 400, times=10_000, code="validation_error")
+
+    assert _ticks(r, clock, 1) == ["full"]
+    mark = len(fake.requests)
+    assert _ticks(r, clock, 59) == ["incremental"] * 59
+    assert _asked(fake, mark) == []
+    assert _ticks(r, clock, 2) == ["full", "incremental"]
+
+    assert [run["ok"] for run in _of(conn, "full", "loans")] == [0, 0]
+    assert len(_of(conn, "full", "notices")) == 2
+    assert state(conn, "notices")["success_at"] == db.stamp(clock.now - timedelta(seconds=15))
+    assert beats == [(False, "loans: Notion answered 400 (validation_error)")] * 62
+    assert len(_failures_logged(caplog, "loans")) == 1
+    assert _recovered(caplog) == []
+
+
+def test_a_source_whose_window_field_is_wrong_waits_for_the_full_tick(
+    conn, fake, caplog, monkeypatch
+) -> None:
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    beats = _spy_beats(monkeypatch)
+    clock = FakeClock()
+    fake.set_schema(DS_A, DATED)
+    r = make_runner(conn, fake, clock, _windowed("wrong"), heartbeat_url="http://unused")
+    r.start()
+
+    assert _ticks(r, clock, 1) == ["full"]
+    mark = len(fake.requests)
+    assert _ticks(r, clock, 59) == ["incremental"] * 59
+    assert _asked(fake, mark) == []
+    assert _ticks(r, clock, 2) == ["full", "incremental"]
+
+    assert len(_of(conn, "full", "notices")) == 2
+    assert beats == [(False, "loans: window field deleted")] * 62
+    assert len(_failures_logged(caplog, "loans")) == 1
+    assert _recovered(caplog) == []
+    loans = state(conn, "loans")
+    assert (loans["attempt_error"], loans["full_error"]) == (None, "window field deleted")
+
+    # The config put right, the sync starts anew: read at once.
+    r = make_runner(conn, fake, clock, _windowed(), heartbeat_url="http://unused")
+    r.start()
+    assert _ticks(r, clock, 2) == ["full", "incremental"]
+    assert beats[62:] == [(True, "")] * 2
+    assert state(conn, "loans")["full_error"] is None
+
+
+def test_a_source_refused_once_is_read_by_the_next_full_tick(
+    conn, fake, caplog, monkeypatch
+) -> None:
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    beats = _spy_beats(monkeypatch)
+    clock = FakeClock()
+    r = make_runner(
+        conn, fake, clock, settings_for(sync=EVERY_TICK), heartbeat_url="http://unused")
+    r.start()
+    fake.fail(rf"/data_sources/{DS_A}/query$", 400, times=1)
+
+    assert _ticks(r, clock, 62) == ["full"] + ["incremental"] * 59 + ["full", "incremental"]
+
+    loans = state(conn, "loans")
+    assert loans["full_success_at"] == db.stamp(T0 + timedelta(seconds=900))
+    assert loans["success_at"] == db.stamp(T0 + timedelta(seconds=915))
+    assert [up for up, _why in beats] == [False] * 60 + [True] * 2
+    assert _recovered(caplog) == ["loans: recovered after 60 failed ticks"]
+
+
+def test_a_source_with_a_mark_whose_full_pass_is_refused_still_gets_its_edits(
+    conn, fake, caplog, monkeypatch
+) -> None:
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    beats = _spy_beats(monkeypatch)
+    clock = FakeClock()
+    r = make_runner(
+        conn, fake, clock, settings_for(sync=EVERY_TICK), heartbeat_url="http://unused")
+    r.start()
+    _ticks(r, clock, 1)
+    clock.advance(900)
+    fake.fail(rf"/data_sources/{DS_A}$", 400, times=10_000)
+
+    assert _ticks(r, clock, 1) == ["full"]
+    fake.put_page(DS_A, loan(99, edited=db.stamp(clock.now)))
+    assert _ticks(r, clock, 3) == ["incremental"] * 3
+
+    assert conn.execute("SELECT 1 FROM pages WHERE id = ?", (page_id(99),)).fetchone()
+    assert [up for up, _why in beats] == [True] + [False] * 4
+    assert len(_failures_logged(caplog, "loans")) == 1
+    assert _recovered(caplog) == []
+
+
+def test_a_source_with_a_mark_whose_window_field_went_is_failed_until_it_is_back(
+    conn, fake, caplog, monkeypatch
+) -> None:
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    beats = _spy_beats(monkeypatch)
+    clock = FakeClock()
+    fake.set_schema(DS_A, DATED)
+    r = make_runner(conn, fake, clock, _windowed(), heartbeat_url="http://unused")
+    r.start()
+    _ticks(r, clock, 2)
+    assert beats == [(True, "")] * 2
+
+    fake.set_schema(DS_A, UNDATED)
+    clock.advance(900)
+    assert _ticks(r, clock, 1) == ["full"]
+    fake.put_page(DS_A, loan(99, edited=db.stamp(clock.now)))
+    assert _ticks(r, clock, 59) == ["incremental"] * 59
+
+    assert conn.execute("SELECT 1 FROM pages WHERE id = ?", (page_id(99),)).fetchone()
+    loans = state(conn, "loans")
+    assert loans["success_at"] == db.stamp(clock.now - timedelta(seconds=15))
+    assert loans["attempt_error"] is None
+    assert beats[2:] == [(False, "loans: window field deleted")] * 60
+    assert len(_failures_logged(caplog, "loans")) == 1
+    assert _recovered(caplog) == []
+
+    fake.set_schema(DS_A, DATED)
+    assert _ticks(r, clock, 2) == ["full", "incremental"]
+    assert beats[62:] == [(True, "")] * 2
+    assert _recovered(caplog) == ["loans: recovered after 60 failed ticks"]
+    assert state(conn, "loans")["full_error"] is None
+
+
+def test_an_incremental_pass_refused_as_invalid_is_tried_again_at_once(conn, fake) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    _ticks(r, clock, 2)
+    fake.fail(rf"/data_sources/{DS_A}/query$", 400, times=3)
+
+    mark = len(fake.requests)
+    assert _ticks(r, clock, 4) == ["incremental"] * 4
+
+    assert len(_asked(fake, mark)) == 4  # one query a tick
+    assert [run["ok"] for run in _of(conn, "incremental", "loans")] == [0, 0, 0]
+    loans = state(conn, "loans")
+    assert loans["attempt_error"] is None
+    assert loans["success_at"] == db.stamp(clock.now - timedelta(seconds=15))
+
+
+@pytest.mark.parametrize("status", [401, 500])
+def test_a_source_that_fails_for_now_is_tried_again_every_tick(conn, fake, status) -> None:
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock)
+    r.start()
+    fake.fail(rf"/data_sources/{DS_A}", status, times=10_000)
+    assert _ticks(r, clock, 3) == ["full"] * 3
+
+    fake.clear_failures()
+    assert _ticks(r, clock, 2) == ["full", "incremental"]
 
 
 # -- the Trove export ----------------------------------------

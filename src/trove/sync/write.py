@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Collection
-from dataclasses import astuple, dataclass, fields
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime, tzinfo
 from typing import Any
 
@@ -536,7 +536,8 @@ def write_run(
     conn.execute(
         f"INSERT INTO sync_runs({', '.join(columns)}) "
         f"VALUES ({', '.join('?' * len(columns))})",
-        (kind, collection, started_at, finished_at, int(ok), error, *astuple(c)),
+        (kind, collection, started_at, finished_at, int(ok), error,
+         *(getattr(c, name) for name in _COUNTERS)),
     )
 
 

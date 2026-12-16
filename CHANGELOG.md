@@ -67,8 +67,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   did. Now the others keep their rhythm, and the failed pass of that one is tried
   again with the next full pass of all (`full_interval_s`), not on every tick; where only its full pass
   fails, its edits are still read. It counts as failed until a pass reads it whole:
-  the heartbeat says `down`, the log does not call it recovered. Any other failure is
-  tried again as before.
+  the heartbeat says `down`, the log does not call it recovered.
+- The same for a database whose full pass fails the same way each time: Notion answers
+  400 to it, or its `window_field` is not a date of the database (a wrong id, a field
+  deleted or of another type). Before, such a database that had never been read had
+  every tick read all of them whole. Now its full pass is tried again with the next
+  full pass of all, so after a single 400 a database not read yet waits up to
+  `full_interval_s`; a sync started anew with the config put right reads it at once.
+  Any other failure (the network, 5xx, 429, 401, 403, 404) is tried again as before.
+- A database whose `window_field` cannot be used counts as failed for as long as that
+  lasts: the heartbeat says `down` with the reason, and the log warns of it once.
+  Before, the heartbeat said `up`, though no full pass of it ran: one never read
+  stayed empty, and in one already read deletions went unnoticed. Edits to one already
+  read still come in.
 - Every tool in `tools/list` now sets all four hints, `readOnlyHint`,
   `destructiveHint`, `idempotentHint` and `openWorldHint`. Before, the tools that
   only read left `idempotentHint` out; it is now `true` on them.
