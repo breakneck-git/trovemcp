@@ -1833,14 +1833,9 @@ class WriteService:
                     raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
                                   "that a delete_blocks trashed; to trash them again, "
                                   "delete_blocks them")
-                _admit_restore(write_id, progress.get("own"), admit)
+                # What no level reverts is said before the level is asked for: the
+                # refusal of a level sends the caller to a profile that holds it.
                 siblings = progress.get("siblings")
-                # The blocks it trashed and no revert of it restored yet, at the
-                # version the last write to restore some of them left.
-                left, version = self._left_by_reverts(
-                    write_id, page_id, progress.get("trashed_ids") or [], row["version_after"],
-                    "bring back from the page history in Notion what is left of the delete",
-                    in_body=False, siblings=siblings)
                 # Notion brings a block out of the trash to the end of its parent:
                 # only blocks that stood there come back where they were.
                 if siblings is None:
@@ -1860,6 +1855,13 @@ class WriteService:
                         "the trash to the end of its parent, not where it stood; they stay in "
                         "the trash: bring back from the page history in Notion what is left "
                         "of the delete")
+                _admit_restore(write_id, progress.get("own"), admit)
+                # The blocks it trashed and no revert of it restored yet, at the
+                # version the last write to restore some of them left.
+                left, version = self._left_by_reverts(
+                    write_id, page_id, trashed, row["version_after"],
+                    "bring back from the page history in Notion what is left of the delete",
+                    in_body=False, siblings=siblings)
                 left = body_write.as_they_stood(left, siblings)
                 return body_write.undelete(self._conn, self._client, journal, page_id, left,
                                            siblings, version, progress.get("reads"),

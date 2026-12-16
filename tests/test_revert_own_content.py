@@ -39,9 +39,14 @@ def _revert(daemon: Daemon, write_id: int, profile: str, **extra: object) -> dic
 
 def _without_own(daemon: Daemon, write_id: int) -> None:
     """The row as one journaled before `own` was kept."""
+    _without(daemon, write_id, "own")
+
+
+def _without(daemon: Daemon, write_id: int, key: str) -> None:
+    """The row as one journaled before `key` was kept in its `after_json`."""
     (row,) = [r for r in daemon.writes() if r["id"] == write_id]
     progress = json.loads(row["after_json"])
-    del progress["own"]
+    del progress[key]
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
                             (json.dumps(progress), write_id))
@@ -112,7 +117,7 @@ def test_the_refusal_is_true_of_a_delete_that_stopped_before_the_page(
     """The sub-page never went to the trash: the refusal says what the delete
     named, not what it took."""
     plain, own = block("paragraph", "p1"), _own("child_page")
-    _put(fake, P1, [plain, own])
+    _put(fake, P1, [own, plain])  # the paragraph, trashed first, stood at the end
     fake.fail(rf"^/v1/blocks/{own['id']}$", 400, 1, method="DELETE", code="validation_error")
     stopped = _delete(daemon, [plain["id"], own["id"]], "full")
     assert stopped["code"] == "partial_write", stopped
@@ -203,6 +208,42 @@ delete = ["example_db"]
 
 
 # -- what is refused whatever the level --------------------------------------------------
+
+
+@pytest.mark.parametrize("why", ["not at the end", "not kept where they stood"])
+@pytest.mark.parametrize("profile", ["editor", "full"])
+def test_a_delete_no_level_reverts_is_refused_for_that_and_not_for_the_level(
+    daemon: Daemon, fake: FakeNotion, profile: str, why: str
+) -> None:
+    """A refusal that names a level sends the caller to a profile refused as well."""
+    own, after = _own("child_page"), block("paragraph", "p1")
+    _put(fake, P1, [own, after] if why == "not at the end" else [after, own])
+    write_id = _delete(daemon, [own["id"]], "full")["write_id"]
+    if why == "not kept where they stood":
+        _without(daemon, write_id, "siblings")
+    daemon.mark = len(fake.requests)
+
+    answer = _revert(daemon, write_id, profile)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "page history in Notion" in answer["error"] and "level" not in answer["error"]
+    assert _sent(daemon) == []
+    row = daemon.writes()[-1]
+    assert (row["op"], row["state"], row["reason"]) == ("revert", "refused", "invalid_value")
+
+
+def test_a_delete_no_level_reverts_is_not_told_to_a_profile_that_does_not_write_there(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    own = _own("child_page")
+    _put(fake, P1, [own, block("paragraph", "p1")])
+    write_id = _delete(daemon, [own["id"]], "full")["write_id"]
+    daemon.mark = len(fake.requests)
+
+    answer = _revert(daemon, write_id, "bystander")
+
+    _assert_refused(daemon, answer)
+    assert own["id"] not in answer["error"] and "history" not in answer["error"], answer
 
 
 def test_the_revert_of_a_restore_is_refused_as_before(daemon: Daemon, fake: FakeNotion) -> None:
