@@ -39,6 +39,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not known. The `revert` of an `append_body` needs the level too where a page or
   a database was put into the blocks it appended. The descriptions of both tools
   name the levels.
+- A write to a page older than the window of its collection (`window_days`) is
+  `outside_window`: before, it was `unknown_collection`, as if Trove did not sync the
+  collection. The message names the collection, how many days it keeps, by which date,
+  the date of the page and what to change. So are a `revert` on such a page, and a page
+  or a database made under it. To tell, the page is read from Notion once, only where
+  some collection has a window; nothing is written. A page in the window that the sync
+  has not read yet, and one that could not be read to tell, stay `unknown_collection`,
+  with a message that says so.
 
 ### Fixed
 

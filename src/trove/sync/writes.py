@@ -150,7 +150,7 @@ from trove.sync import (
     writes_admin,
 )
 from trove.sync.accounts import Accounts
-from trove.sync.pages import by_id, flagged_gone
+from trove.sync.pages import before_window, by_id, flagged_gone
 from trove.sync.write_journal import LANDED_THEN_FAILED as _LANDED_THEN_FAILED
 from trove.sync.write_journal import (
     LIST_DELAY,
@@ -687,8 +687,8 @@ class WriteService:
                                       after_s=TEMPLATE_FILL_S)
 
     def _stored(self, page_id: str, *, gone_too: bool = False) -> tuple[Source, sqlite3.Row]:
-        """The page's collection and row as Trove holds them; unknown_collection when it
-        holds none. A page gone to the trash counts only with `gone_too`."""
+        """The page's collection and row as Trove holds them; when it holds none, refused
+        as `_not_stored` says. A page gone to the trash counts only with `gone_too`."""
         row = self._conn.execute(
             "SELECT p.*, d.collection, d.schema_json FROM pages p "
             "JOIN data_sources d ON d.id = p.data_source_id "
@@ -696,14 +696,45 @@ class WriteService:
             (page_id,),
         ).fetchone()
         if row is None:
-            raise Refused(
-                "unknown_collection",
-                f"page {page_id} is not in Trove: no collection it syncs holds it",
-            )
+            raise self._not_stored(page_id)
         source = sources.named(self._conn, self._settings, row["collection"])
         if source is not None:
             return source, row
         raise Refused("unknown_collection", f"collection {row['collection']!r} is not synced")
+
+    def _not_stored(self, page_id: str, made: str | None = None) -> Refused:
+        """Why Trove holds no row of the page. A window leaves no trace of a page it cut:
+        where a collection has one, the page is read once to tell, `outside_window` for a
+        page older than the window of its collection; else `unknown_collection`. `made`:
+        what to say of a page a write made, unless the read shows why it is not held."""
+        unknown = Refused("unknown_collection",
+                          f"page {page_id} is not in Trove: no collection it syncs holds it")
+        # The id goes into the path of a request to Notion: nothing else may.
+        if not is_id(page_id) or not passes.windows_of(self._conn, self._settings, db.utc_now()):
+            return Refused("unknown_collection", made) if made is not None else unknown
+        try:
+            page = self._read_link("page", page_id)
+        except _Failed as exc:
+            return Refused("unknown_collection", f"page {page_id} is not in Trove, and it could "
+                           f"not be read to tell why ({exc.message})")
+        ds_id = _parent_of(page).get("data_source_id") if page is not None else None
+        source = sources.of_data_source(self._conn, self._settings, ds_id) if ds_id else None
+        if page is None or source is None or flagged_gone(page):
+            return unknown
+        window = passes.window_of(self._settings, source, db.utc_now())
+        if window is None or not before_window(page, *window):
+            return Refused("unknown_collection", made or (
+                f"page {page_id} is in {source.name!r}, but Trove has not read it yet; "
+                "retry after the next sync pass"))
+        name, prop = next((n, p) for n, p in page["properties"].items() if p["id"] == window[0])
+        return Refused(
+            "outside_window",
+            f"page {page_id} is in {source.name!r}, which Trove keeps for the last "
+            f"{source.window_days} days by {name!r} (window_days in trove.toml); its {name} is "
+            f"{prop['date']['start']}. To write it through Trove, raise window_days of this "
+            "source, or delete window_days and window_field to keep it whole, then restart "
+            "trove-sync and the server",
+        )
 
     # -- create_page ------------------------------------------------------
 
@@ -1731,9 +1762,9 @@ class WriteService:
         if done == "create_page" and self._conn.execute(
             "SELECT 1 FROM pages WHERE id = ?", (page_id,)
         ).fetchone() is None:
-            # Made, but its write-through failed (db_fresh: false).
-            raise Refused(
-                "unknown_collection",
+            # Made, but its write-through failed (db_fresh: false), or a window cut it.
+            raise self._not_stored(
+                page_id,
                 f"write {write_id} made page {page_id}, but the page is not in Trove yet; "
                 "retry after the next sync pass",
             )

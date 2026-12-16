@@ -1,0 +1,203 @@
+"""A write to a page its collection's window has cut (`window_days`): the database
+holds no row of it, and the refusal says why, `outside_window`.
+
+The daemon is the one of `test_write_daemon`, its `example_db` kept for the last 90
+days by Due. Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import test_write_daemon
+from fake_notion import FakeNotion
+from test_write_daemon import DS_MAIN, MAIN, NOW, P1, P2, P3, Daemon, main_page, page_id
+
+from trove.sync import passes
+
+PROFILES = """
+[profiles.owner]
+admin = ["*"]
+
+[profiles.reader]
+"""
+WINDOWED = replace(MAIN, window_field="edue", window_days=90)
+OLD = "2020-01-05"
+NOT_SYNCED = "00000000-0000-4000-8000-0000000000e9"
+
+
+def _due(page: dict, start: str | None) -> dict:
+    page["properties"]["Due"]["date"] = start and {"start": start, "end": None,
+                                                   "time_zone": None}
+    return page
+
+
+@pytest.fixture(name="daemon")
+def windowed_daemon(short_dir: Path, fake: FakeNotion,
+                    monkeypatch: pytest.MonkeyPatch) -> Iterator[Daemon]:
+    """P1 is in the window, P2 was cut by it."""
+    monkeypatch.setattr(test_write_daemon, "MAIN", WINDOWED)
+    _due(fake.page(P2), OLD)
+    d = Daemon(short_dir, fake)
+    d.profiles_path.write_text(PROFILES)
+    yield d
+    d.close()
+
+
+def _refused(d: Daemon, answer: dict, code: str) -> str:
+    """The text of a refusal that sent nothing and closed its row with `code`."""
+    assert answer["ok"] is False and answer["code"] == code, answer
+    assert [m for m, _p in d.since_mark() if m != "GET"] == []
+    row = d.writes()[-1]
+    assert (row["id"], row["state"], row["reason"]) == (answer["write_id"], "refused", code)
+    return str(answer["error"]).removeprefix(f"{code}: ")
+
+
+def _update(d: Daemon, pid: str) -> dict:
+    return d.call(profile="owner", page_id=pid, expected_version="x", properties={"Done": True})
+
+
+@pytest.mark.parametrize("request_of", [
+    {"op": "update_page", "page_id": P2, "expected_version": "x", "properties": {"Done": True}},
+    {"op": "append_body", "page_id": P2, "markdown": "x", "expected_body_version": "x"},
+    {"op": "trash_page", "page_id": P2},
+    {"op": "restore_page", "page_id": P2},
+    {"op": "add_comment", "page_id": P2, "text": "x"},
+    {"op": "move_page", "page_id": P2, "parent": {"collection": "other_db"}},
+    {"op": "create_page", "parent": {"page_id": P2}, "properties": {"title": "Under it"}},
+    {"op": "create_database", "parent": {"page_id": P2}, "title": "Under it",
+     "properties": {"Name": {"type": "title"}}},
+], ids=lambda r: r["op"])
+def test_a_write_to_a_page_the_window_cut_says_so(daemon: Daemon, request_of: dict) -> None:
+    said = _refused(daemon, daemon.call(profile="owner", **request_of), "outside_window")
+
+    assert said == (
+        f"page {P2} is in 'example_db', which Trove keeps for the last 90 days by 'Due' "
+        f"(window_days in trove.toml); its Due is {OLD}. To write it through Trove, raise "
+        "window_days of this source, or delete window_days and window_field to keep it "
+        "whole, then restart trove-sync and the server"
+    )
+    assert daemon.since_mark() == [("GET", f"/v1/pages/{P2}")]
+
+
+def test_a_revert_on_a_page_the_window_cut_since_says_so(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = daemon.call(profile="owner", page_id=P1, expected_version=daemon.version(P1),
+                       properties={"Done": True})
+    assert done["ok"] is True, done
+    _due(fake.page(P1), OLD)
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, WINDOWED, NOW)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert "its Due is 2020-01-05" in _refused(daemon, answer, "outside_window")
+    assert daemon.since_mark() == [("GET", f"/v1/pages/{P1}")]
+
+
+def _made(d: Daemon) -> dict:
+    made = d.call(op="create_page", profile="owner", parent={"collection": "example_db"},
+                  properties={"Name": "New", "Due": {"start": "2099-01-01"}})
+    assert made["ok"] is True, made
+    return made
+
+
+def test_a_revert_of_a_create_whose_page_the_window_cut_since_says_so(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    made = _made(daemon)
+    _due(fake.page(made["id"]), OLD)
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, WINDOWED, NOW)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"])
+
+    assert "its Due is 2020-01-05" in _refused(daemon, answer, "outside_window")
+    assert daemon.since_mark() == [("GET", f"/v1/pages/{made['id']}")]
+
+
+@pytest.mark.parametrize("trashed", [False, True])
+def test_a_revert_of_a_create_in_the_window_waits_for_a_pass_only_if_one_would_bring_it(
+    daemon: Daemon, fake: FakeNotion, trashed: bool
+) -> None:
+    made = _made(daemon)
+    fake.page(made["id"])["in_trash"] = trashed
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM pages WHERE id = ?", (made["id"],))
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"])
+
+    assert _refused(daemon, answer, "unknown_collection") == (
+        f"page {made['id']} is not in Trove: no collection it syncs holds it" if trashed else
+        f"write {made['write_id']} made page {made['id']}, but the page is not in Trove yet; "
+        "retry after the next sync pass")
+
+
+@pytest.mark.parametrize("due", [None, "2099-01-01"])
+def test_a_page_in_the_window_not_read_yet_is_to_be_tried_again(
+    daemon: Daemon, fake: FakeNotion, due: str | None
+) -> None:
+    fake.put_page(DS_MAIN, _due(main_page(3), due))
+
+    said = _refused(daemon, _update(daemon, P3), "unknown_collection")
+
+    assert "'example_db'" in said and "retry after the next sync pass" in said
+
+
+@pytest.mark.parametrize("why", ["not there", "in the trash", "not synced", "under a page"])
+def test_a_page_trove_would_not_hold_is_unknown_as_before(
+    daemon: Daemon, fake: FakeNotion, why: str
+) -> None:
+    pid = P2
+    if why == "not there":
+        pid = page_id(999)
+    elif why == "in the trash":
+        fake.page(P2)["in_trash"] = True
+    elif why == "not synced":
+        fake.add_source(NOT_SYNCED, {"title": [], "properties": {}})
+        fake.page(P2)["parent"] = {"type": "data_source_id", "data_source_id": NOT_SYNCED}
+    else:
+        fake.page(P2)["parent"] = {"type": "page_id", "page_id": P1}
+
+    said = _refused(daemon, _update(daemon, pid), "unknown_collection")
+
+    assert said == f"page {pid} is not in Trove: no collection it syncs holds it"
+    assert daemon.since_mark() == [("GET", f"/v1/pages/{pid}")]
+
+
+@pytest.mark.parametrize("why", ["rate limited", "refused", "stopped"])
+def test_a_page_that_cannot_be_read_is_unknown_and_says_so(
+    daemon: Daemon, fake: FakeNotion, why: str
+) -> None:
+    stop = threading.Event()
+    daemon.client._stop = stop
+    fake.fail(f"^/v1/pages/{P2}$", 500 if why == "refused" else 429, times=99, method="GET",
+              then=stop.set if why == "stopped" else None)
+
+    said = _refused(daemon, _update(daemon, P2), "unknown_collection")
+
+    assert said.startswith(f"page {P2} is not in Trove, and it could not be read to tell why (")
+
+
+def test_what_is_no_id_is_not_asked_of_notion(daemon: Daemon) -> None:
+    """The id goes into the path of the request."""
+    _refused(daemon, _update(daemon, "../users/me"), "unknown_collection")
+
+    assert daemon.since_mark() == []
+
+
+def test_with_no_window_anywhere_notion_is_not_asked(short_dir: Path, fake: FakeNotion) -> None:
+    d = Daemon(short_dir, fake)
+    d.profiles_path.write_text(PROFILES)
+    try:
+        said = _refused(d, _update(d, page_id(999)), "unknown_collection")
+        assert said == f"page {page_id(999)} is not in Trove: no collection it syncs holds it"
+        assert d.since_mark() == []
+    finally:
+        d.close()

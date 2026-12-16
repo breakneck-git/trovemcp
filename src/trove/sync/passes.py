@@ -175,7 +175,7 @@ class _WindowUnusable(Exception):
 _Window = tuple[str, datetime, tzinfo]
 
 
-def _window(settings: Settings, source: Source, now: str) -> _Window | None:
+def window_of(settings: Settings, source: Source, now: str) -> _Window | None:
     """The window's date field, start and zone; None for a collection kept whole."""
     if source.window_field is None or source.window_days is None:
         return None
@@ -189,7 +189,7 @@ def windows_of(conn: sqlite3.Connection, settings: Settings, now: str) -> dict[s
     return {
         s.name: w
         for s in sources.known(conn, settings)
-        if (w := _window(settings, s, now)) is not None
+        if (w := window_of(settings, s, now)) is not None
     }
 
 
@@ -225,7 +225,7 @@ def full_pass(
     error: str | None
     try:
         refresh_schema(conn, client, source, now)
-        window = _window(settings, source, now)
+        window = window_of(settings, source, now)
         if window is not None:
             _check_window(conn, source, window[0])
         try:
@@ -390,7 +390,7 @@ def _incremental_listing(
     lag_from: datetime | None,
 ) -> None:
     """List and write the pages edited from `since` on, as incremental_pass says."""
-    window = _window(settings, source, started_at)
+    window = window_of(settings, source, started_at)
     start = window[1] if window is not None else None
     flt = incremental_filter(source, write.stored_schema(conn, source), since, start)
     read_before = counters.pages_read
