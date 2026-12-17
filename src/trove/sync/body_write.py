@@ -130,6 +130,7 @@ from trove.sync import body_queue, body_read, write_area
 from trove.sync.write_journal import (
     Failed,
     Journal,
+    LookBroke,
     Unknown,
     before_repeat,
     failure,
@@ -897,8 +898,10 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
     A body changed by someone else (`BodyChanged`) is not read: its version is
     `unknown` when not given, and the next step is to read it, not a revert. Nor is
     the body of a page whose place stopped the write with nothing landed: there is
-    nothing of it to revert."""
-    changed = isinstance(exc, BodyChanged)
+    nothing of it to revert. Nor is any after a bug of ours in a look (`LookBroke`), as
+    after any other (`_guarded`)."""
+    broke = isinstance(exc, LookBroke)
+    changed = isinstance(exc, BodyChanged) or broke
     away = found_changed(exc) and not writer.landed
     after = version or (
         "unknown" if changed or away else _read_after(conn, client, page_id, left)[0])
@@ -907,27 +910,29 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
         progress = {**progress, "versions": versions}
     done = {"after_json": canonical_json(progress), "version_after": after}
     said = writer.told(journal, lost=isinstance(exc, Unknown),
-                       known=(after != "unknown" or away) and not changed) if told else ""
+                       known=(after != "unknown" or away) and not changed) if told else (
+                           "; nothing was written" if broke else "")
     if isinstance(exc, Unknown):
         return then_queued(conn, journal, page_id, partial(
             _closed, journal, reason="outcome_unknown", message=f"{exc}{said}",
             landed=writer.landed, unknown=True, **done))
     return then_queued(conn, journal, page_id, partial(
-        _closed, journal, reason=exc.code, message=f"{exc.message}{said}",
+        _closed, journal, code=exc.code, message=f"{exc.message}{said}",
+        reason=landed_then_failed(exc) if broke and writer.landed else exc.reason,
         landed=writer.landed, unknown=False, **done))
 
 
 def _closed(journal: Journal, *, reason: str, message: str, landed: bool, unknown: bool,
-            **done: str) -> dict:
+            code: str | None = None, **done: str) -> dict:
     """The row and the refusal of a write that ended once under way, `reason`
     its own: `outcome_unknown` when whether it landed is not known (`unknown`),
-    else `partial_write` once part of it `landed`, else `reason` itself. The
+    else `partial_write` once part of it `landed`, else `code`, or `reason` itself. The
     one rule for a failure of Notion (`_ended`) and a bug of ours (`_guarded`)."""
     if unknown:
         write_id = journal.end("unknown", reason="outcome_unknown", **done)
         return refusal("outcome_unknown", message, write_id)
     write_id = journal.end("failed", reason=reason, **done)
-    return refusal("partial_write" if landed else reason, message, write_id)
+    return refusal("partial_write" if landed else code or reason, message, write_id)
 
 
 def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
@@ -1025,8 +1030,8 @@ def _reckoned(kept: list[dict[str, Any]] | None, writer: _Writer,
     """The version of the body after a write that only trashes: `kept`, the
     body read before, without the blocks it trashed (and the `more` after
     them). None, to read the body, with none kept or the outcome of a trash
-    not known."""
-    if kept is None or isinstance(exc, Unknown):
+    not known, and after a bug of ours in a look."""
+    if kept is None or isinstance(exc, (Unknown, LookBroke)):
         return None
     return body.render(_without_trashed(kept, writer, more=more)).version
 

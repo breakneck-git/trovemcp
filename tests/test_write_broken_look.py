@@ -1,0 +1,155 @@
+"""A bug of ours in the look a write takes before its request is sent again.
+
+After a 429 the request did not land: the caller is answered, and told that nothing was
+written. After a lost answer it may have: `outcome_unknown`. The error is in the log with
+its traceback, and its type in the row.
+
+The writes are those of `test_write_place_repeat`. Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import pytest
+from fake_notion import FakeNotion
+from test_write_daemon import P2, Daemon
+from test_write_move import move_daemon  # noqa: F401 - fixtures
+from test_write_place_repeat import (
+    TWICE,
+    WRITES,
+    _assert_unknown,
+    _holds,
+    _ready,
+    _sent,
+    _times,
+    _wait_out,
+)
+
+from trove import body
+from trove.sync.writes import WriteService
+
+# The writes whose look reads the body.
+READS_THE_BODY = [
+    "revert of a restore_page", "revert of a create_page", "apply_template_destructive",
+    "replace_body", "revert of a replace_body", "revert of an append_body",
+    "update_block", "revert of an update_block", "delete_blocks",
+]
+CASES = [*((what, "place") for what in WRITES), *((what, "body") for what in READS_THE_BODY)]
+
+
+@pytest.fixture(name="breaks")
+def _breaks(monkeypatch: pytest.MonkeyPatch):
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("a bug of ours")
+
+    def breaks(where: str) -> None:
+        """The look breaks from now on: where the page is, or what its body holds."""
+        if where == "place":
+            monkeypatch.setattr(WriteService, "_at_place", broken)
+        else:
+            monkeypatch.setattr(body, "render", broken)
+
+    return breaks
+
+
+def _logged(caplog: pytest.LogCaptureFixture) -> int:
+    return sum(r.exc_info is not None and r.exc_info[0] is RuntimeError
+               for r in caplog.records if r.name == "trove.sync.write")
+
+
+@pytest.mark.parametrize("what, where", CASES)
+def test_after_a_429_the_caller_is_told_that_nothing_was_written(
+    daemon: Daemon, fake: FakeNotion, breaks, caplog: pytest.LogCaptureFixture,
+    what: str, where: str,
+) -> None:
+    case = _ready(daemon, fake, what)
+    _first, send, method, _reads = WRITES[what]
+    before = _holds(fake, case.page_id)
+    _wait_out(fake, method, lambda: breaks(where))
+
+    with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
+        answer = send(case)
+
+    assert answer.get("code") == "internal_error", answer
+    error = answer["error"]
+    assert error.startswith("internal_error: internal error: RuntimeError"), error
+    assert "nothing was written" in error or "; 0 of " in error, error
+    assert "may have landed" not in error and "at least" not in error, error
+    last = daemon.writes()[-1]
+    assert (last["id"], last["state"], last["reason"]) == \
+        (answer["write_id"], "failed", "RuntimeError"), last
+    assert _logged(caplog) == 1
+    assert len(_sent(daemon, fake)) == 1
+    assert _holds(fake, case.page_id) == before
+
+
+LOST = [*TWICE, "trash_page", "restore_page", "revert of a trash_page",
+        "revert of a restore_page", "revert of a create_page"]
+
+
+@pytest.mark.parametrize("then", ["at once", "after a 429"])
+@pytest.mark.parametrize("what", LOST)
+def test_after_a_lost_answer_the_outcome_is_unknown(
+    daemon: Daemon, fake: FakeNotion, breaks, caplog: pytest.LogCaptureFixture,
+    what: str, then: str,
+) -> None:
+    case = _ready(daemon, fake, what)
+    _first, send, method, _reads = WRITES[what]
+    method = TWICE[what][0] if what in TWICE else method
+    if then == "at once":
+        _wait_out(fake, method, lambda: breaks("place"), status=502)
+    else:
+        _wait_out(fake, method, status=502)
+        _wait_out(fake, method, lambda: breaks("place"))
+
+    with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
+        answer = send(case)
+
+    _assert_unknown(daemon, answer)
+    assert "internal error: RuntimeError" in answer["error"], answer
+    assert "nothing was written" not in answer["error"], answer
+    assert _logged(caplog) == 1
+    assert _times(daemon, fake, method) == (1 if then == "at once" else 2)
+
+
+@pytest.mark.parametrize("where", ["place", "body"])
+def test_once_part_of_the_write_landed_it_is_partial(
+    daemon: Daemon, fake: FakeNotion, breaks, where: str
+) -> None:
+    case = _ready(daemon, fake, "delete_blocks")
+    ids = [b["id"] for b in case.blocks]
+    _wait_out(fake, "DELETE", lambda: breaks(where), after=1)
+
+    answer = case.body("delete_blocks", block_ids=ids)
+
+    assert answer.get("code") == "partial_write", answer
+    assert "internal error: RuntimeError" in answer["error"], answer
+    assert "nothing was written" not in answer["error"], answer
+    assert "1 of the 2 blocks were trashed" in answer["error"], answer
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"], row["version_after"]) == \
+        ("failed", "after the write landed: RuntimeError", "unknown"), row
+    assert json.loads(row["after_json"])["trashed_ids"] == ids[:1]
+    assert fake.deletes() == ids  # the second once, and not again
+
+
+def test_the_key_of_a_comment_not_sent_again_is_free(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _ready(daemon, fake, "add_comment")
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("a bug of ours")
+
+    with monkeypatch.context() as patch:
+        _wait_out(fake, "POST", lambda: patch.setattr(WriteService, "_at_place", broken))
+        failed = case.call("add_comment", text="note", idempotency_key="note-1")
+
+    answer = case.call("add_comment", text="note", idempotency_key="note-1")
+
+    assert failed["code"] == "internal_error", failed
+    assert answer["ok"] is True, answer
+    assert [c["id"] for c in fake.comments()] == [answer["comment_id"]]
+    assert case.page_id == P2

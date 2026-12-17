@@ -5,6 +5,7 @@ refusal, and the check of a profile's level on a collection."""
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -12,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
 from trove import db
+from trove.errors import TroveError
 from trove.flatten import strip_record
 from trove.notion import (
     GONE_STATUSES,
@@ -26,6 +28,8 @@ from trove.profiles import PAGE_PREFIX, Profile
 from trove.sync import write
 from trove.version import canonical_json
 from trove.write_values import Refused
+
+log = logging.getLogger("trove.sync.write")
 
 T = TypeVar("T")
 
@@ -51,15 +55,27 @@ class Failed(Exception):
     """The call ends as `failed`: Notion refused or could not be reached.
     `status` is the HTTP status of a refusal, None for any other failure.
     `answered`: Notion's answer came — a refusal, or a listing it left
-    incomplete — rather than none at all (network, 429, a stop)."""
+    incomplete — rather than none at all (network, 429, a stop).
+    `reason`: what its row says, the code."""
 
     def __init__(self, code: str, message: str, status: int | None = None,
                  *, answered: bool | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.reason = code
         self.message = message
         self.status = status
         self.answered = status is not None if answered is None else answered
+
+
+class LookBroke(Failed):
+    """A bug of ours in a look taken once the write was under way (`once_sent`): the
+    request it was taken for is not sent. The row says the type of the error, its
+    traceback is in the log."""
+
+    def __init__(self, exc: Exception) -> None:
+        super().__init__("internal_error", f"internal error: {type(exc).__name__}")
+        self.reason = type(exc).__name__
 
 
 class Unknown(Exception):
@@ -83,7 +99,8 @@ class Ambiguous(Exception):
 def landed_then_failed(exc: BaseException) -> str:
     """The reason of a row whose write was sent, and whose daemon then broke
     on `exc`: `LANDED_THEN_FAILED` and the type of `exc`."""
-    return f"{LANDED_THEN_FAILED}: {type(exc).__name__}"
+    broke = exc.reason if isinstance(exc, LookBroke) else type(exc).__name__
+    return f"{LANDED_THEN_FAILED}: {broke}"
 
 
 def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
@@ -324,11 +341,19 @@ def failure(
 @contextmanager
 def once_sent() -> Iterator[None]:
     """A look taken once a request of the write has gone: what it refuses ends the
-    call `failed`, never `refused`, which says that nothing was sent."""
+    call `failed`, never `refused`, which says that nothing was sent. A bug of ours in
+    it is logged and ends the call too (`LookBroke`): the caller knows what became of
+    the request before."""
     try:
         yield
     except Refused as exc:
         raise Failed(exc.code, exc.message) from None
+    except (Failed, Unknown, Ambiguous, TroveError):
+        raise
+    except Exception as exc:
+        log.exception("a write's look before its request, or after a lost answer, failed "
+                      "in the daemon")
+        raise LookBroke(exc) from exc
 
 
 @contextmanager
@@ -347,9 +372,10 @@ def before_repeat(client: NotionClient, look: Callable[[], object], *,
 
 def found_changed(exc: Failed | Unknown) -> bool:
     """Whether what ended a write once a request had gone is what a look at the page
-    found: the page not where it was, or not as it was read. Not a failure of Notion's
-    or a stop."""
-    return isinstance(exc, Failed) and exc.code not in ("notion_error", "sync_down")
+    found: the page not where it was, or not as it was read. Not a failure of Notion's,
+    a stop or a bug of ours."""
+    return isinstance(exc, Failed) and not isinstance(exc, LookBroke) \
+        and exc.code not in ("notion_error", "sync_down")
 
 
 def look_failed(exc: Failed, lost: str | None) -> Failed | Unknown:

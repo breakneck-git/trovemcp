@@ -173,6 +173,7 @@ from trove.sync.write_journal import STOPPED as _STOPPED
 from trove.sync.write_journal import Ambiguous as _Ambiguous
 from trove.sync.write_journal import Failed as _Failed
 from trove.sync.write_journal import Journal as _Journal
+from trove.sync.write_journal import LookBroke as _LookBroke
 from trove.sync.write_journal import Unknown as _Unknown
 from trove.sync.write_journal import allow as _allow
 from trove.sync.write_journal import failure as _failure
@@ -572,9 +573,12 @@ class WriteService:
         except (Refused, _Failed) as exc:
             if op == writes_admin.READ_ONLY:
                 return refusal(exc.code, exc.message)
-            write_id = journal.end("refused" if isinstance(exc, Refused) else "failed",
-                                   reason=exc.code)
-            return refusal(exc.code, exc.message, write_id)
+            if isinstance(exc, Refused):
+                return refusal(exc.code, exc.message, journal.end("refused", reason=exc.code))
+            # Raised to here only where no answer was lost (`look_failed`).
+            said = "; nothing was written" if isinstance(exc, _LookBroke) else ""
+            return refusal(exc.code, f"{exc.message}{said}",
+                           journal.end("failed", reason=exc.reason))
         except _Ambiguous as exc:
             write_id = journal.end("unknown", reason="ambiguous_retry")
             if exc.other is not None:
