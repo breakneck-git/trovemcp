@@ -250,6 +250,25 @@ def test_a_block_moved_to_another_page_while_a_read_waited_gets_no_comment(
     assert fake.comments() == []
 
 
+def test_a_block_moved_where_the_integration_cannot_read_it_gets_no_comment(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    at, toggle = (b["id"] for b in _blocks(daemon, fake))
+
+    def away() -> None:
+        _to_another_page(fake)
+        fake.fail(f"^/v1/blocks/{at}$", 404, times=10, code="object_not_found",
+                  method="GET")
+
+    _pause(fake, f"^/v1/blocks/{toggle}/children", away)
+
+    answer = _note(daemon)
+
+    _assert_not_sent(daemon, fake, answer, "version_conflict")
+    assert "no longer in the body" in answer["error"], answer
+    assert fake.comments() == []
+
+
 def test_a_block_moved_while_its_comments_were_read_gets_no_reply(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

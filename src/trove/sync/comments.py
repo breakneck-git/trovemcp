@@ -157,10 +157,12 @@ class _Post(NamedTuple):
 
     def _on_page(self) -> None:
         """Refused unless the block the comment is on, where it is on one, is in the body
-        of the page now: the profile may hold nothing where it was moved to."""
+        of the page now: the profile may hold nothing where it was moved to, and the
+        integration may not read it there (404, 403)."""
         block_id = self.where.get("block_id")
         if block_id is not None and not write_area.in_body(
-                self.page_id, block_id, partial(read, self.client.get_block)):
+                self.page_id, block_id,
+                partial(read, self.client.get_block, unreadable_none=True)):
             raise Refused("version_conflict", f"block {block_id} is no longer in the body of "
                           f"page {self.page_id}: it was moved or deleted since")
 

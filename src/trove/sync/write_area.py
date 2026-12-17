@@ -71,13 +71,14 @@ def refusal(
     raise AssertionError("unreachable")
 
 
-def in_body(page_id: str, block_id: str, read: Callable[[str], dict]) -> bool:
+def in_body(page_id: str, block_id: str, read: Callable[[str], dict | None]) -> bool:
     """Whether the block is in the body of the page, at any depth: followed up its
-    parents, one read each, to what is no block. One in the trash is not."""
+    parents, one read each, to what is no block. One in the trash is not, nor one
+    `read` gives None for: the integration cannot read it there."""
     step: tuple[str, str] | None = ("block", block_id)
     while step is not None and step[0] == "block":
         seen = read(step[1])
-        if seen.get("in_trash"):
+        if seen is None or seen.get("in_trash"):
             return False
         step = _parent(seen.get("parent") or {})
     return step is not None and step[0] == "page" and bare(step[1]) == bare(page_id)
