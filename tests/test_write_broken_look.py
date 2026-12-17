@@ -16,9 +16,11 @@ import pytest
 from fake_notion import FakeNotion
 from test_write_daemon import P2, Daemon
 from test_write_move import move_daemon  # noqa: F401 - fixtures
+from test_write_nested_place import _pause
 from test_write_place_repeat import (
     TWICE,
     WRITES,
+    Case,
     _assert_unknown,
     _holds,
     _ready,
@@ -112,6 +114,58 @@ def test_after_a_lost_answer_the_outcome_is_unknown(
     assert "nothing was written" not in answer["error"], answer
     assert _logged(caplog) == 1
     assert _times(daemon, fake, method) == (1 if then == "at once" else 2)
+
+
+@pytest.mark.parametrize("what, where, waits", [
+    ("revert of an append_body", "place", "a read"),
+    ("revert of an append_body", "place", "the request"),
+    ("revert of an append_body", "body", "the request"),  # the one that reads the body
+    ("revert of a delete_blocks", "place", "a read"),
+    ("revert of a delete_blocks", "place", "the request"),
+])
+@pytest.mark.parametrize("part", [False, True], ids=["whole", "the rest"])
+def test_the_same_revert_goes_through_once_the_bug_is_gone(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, what: str,
+    part: bool, where: str, waits: str,
+) -> None:
+    """Nothing was written by the one that broke: it is passed over, and what an earlier
+    revert left (`part`) is taken up from where that one left it."""
+    case = Case(daemon, fake)
+    method = WRITES[what][2]
+    ids = [b["id"] for b in case.blocks]
+    if what == "revert of an append_body":
+        case.first = case.body("append_body", markdown="one\n\ntwo")
+    else:
+        case.first = case.body("delete_blocks", block_ids=ids)
+    if part:
+        fake.fail("^/v1/blocks/", 400, times=1, method=method, code="validation_error", after=1)
+        assert case.revert()["code"] == "partial_write"
+    daemon.mark = len(fake.requests)
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("a bug of ours")
+
+    with monkeypatch.context() as patch:
+        def breaks() -> None:
+            if where == "place":
+                patch.setattr(WriteService, "_at_place", broken)
+            else:
+                patch.setattr(body, "render", broken)
+
+        if waits == "a read":
+            _pause(fake, f"^/v1/blocks/{P2}/children", breaks)
+        else:
+            _wait_out(fake, method, breaks)
+        failed = case.revert()
+
+    assert failed["code"] == "internal_error", failed
+    assert daemon.writes()[-1]["version_after"] is None
+    assert len(_sent(daemon, fake)) == (waits == "the request")
+
+    answer = case.revert()
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert sorted(fake.block_ids(P2)) == sorted(ids)
 
 
 @pytest.mark.parametrize("where", ["place", "body"])

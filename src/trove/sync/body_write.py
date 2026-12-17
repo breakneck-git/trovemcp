@@ -908,7 +908,9 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
     `unknown` when not given, and the next step is to read it, not a revert. Nor is
     the body of a page whose place stopped the write with nothing landed: there is
     nothing of it to revert. Nor is any after a bug of ours in a look (`LookBroke`), as
-    after any other (`_guarded`)."""
+    after any other (`_guarded`); with nothing landed the row says nothing of the body
+    after, as that of a write stopped before its first request: a revert called again
+    passes it over (`writes._last_revert`)."""
     broke = isinstance(exc, LookBroke)
     changed = isinstance(exc, BodyChanged) or broke
     away = found_changed(exc) and not writer.landed
@@ -917,7 +919,8 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
     if versions and after not in versions:
         after = "unknown"
         progress = {**progress, "versions": versions}
-    done = {"after_json": canonical_json(progress), "version_after": after}
+    done = {"after_json": canonical_json(progress),
+            **({} if broke and not writer.landed else {"version_after": after})}
     said = writer.told(journal, lost=isinstance(exc, Unknown),
                        known=(after != "unknown" or away) and not changed) if told else (
                            "; nothing was written" if broke else "")
