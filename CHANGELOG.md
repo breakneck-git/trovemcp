@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sent twice: the pieces Notion cuts a text in, the form it keeps an address in and the
   new name of a page a mention shows are no difference. Where someone formatted the words
   sent before Trove looked, the answer is `outcome_unknown` and their formatting is kept.
+- So it is with the title of a collection (`update_schema`, `set_title`), the title and
+  the description of a database (`update_database`), and the `revert` of either: a change
+  of the formatting or the links alone, whose answer was lost and which did not land, was
+  `ok`. Now it is `notion_error`, the write did not land, as for any other change.
 - A `move_page`, or the `revert` of one, whose answer was lost and whose page someone
   moved to a third place before Trove looked, is `outcome_unknown`, its row `unknown`: it
   may have landed before. The answer says where the page is now. Before, it was

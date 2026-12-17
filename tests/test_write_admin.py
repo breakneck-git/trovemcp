@@ -1354,6 +1354,106 @@ def test_a_lost_answer_and_nothing_changed_is_a_write_that_did_not_land(
     assert daemon.writes()[0]["state"] == "failed"
 
 
+def set_title(d: Daemon, text: str) -> dict:
+    return schema_call(d, [{"op": "set_title", "title": text}])
+
+
+def linked(text: str, url: str) -> list[dict]:
+    return [{**part, "text": {"content": text, "link": {"url": url}}, "href": url}
+            for part in words(text)]
+
+
+# A text of a collection or a database: its path, where Notion holds it, its write.
+TEXTS: dict[str, tuple[str, Callable[[FakeNotion], dict], str,
+                       Callable[[Daemon, str], dict]]] = {
+    "the title of a collection": (
+        SOURCE, lambda fake: fake.source(DS_MAIN), "title", set_title),
+    "the title of a database": (
+        DATABASE, lambda fake: fake.database(DB_MAIN), "title",
+        lambda d, text: database_call(d, title=text)),
+    "the description of a database": (
+        DATABASE, lambda fake: fake.database(DB_MAIN), "description",
+        lambda d, text: database_call(d, description=text)),
+}
+FORMATTED = {"bold": words("same", bold=True), "a link": linked("same", "https://example.com/a")}
+
+
+@pytest.mark.parametrize("how", FORMATTED)
+@pytest.mark.parametrize("what", TEXTS)
+def test_formatting_not_taken_off_after_a_lost_answer_did_not_land(
+    daemon: Daemon, fake: FakeNotion, what: str, how: str
+) -> None:
+    path, holder, key, write = TEXTS[what]
+    holder(fake)[key] = FORMATTED[how]
+    fake.fail(path, 502, 1, method="PATCH")
+
+    answer = write(daemon, "same")
+
+    assert answer.get("code") == "notion_error", answer
+    assert "did not land" in answer["error"]
+    assert daemon.writes()[-1]["state"] == "failed"
+    assert holder(fake)[key] == FORMATTED[how]
+
+
+@pytest.mark.parametrize("how", FORMATTED)
+@pytest.mark.parametrize("what", TEXTS)
+def test_formatting_not_put_back_after_a_lost_answer_did_not_land(
+    daemon: Daemon, fake: FakeNotion, what: str, how: str
+) -> None:
+    path, holder, key, write = TEXTS[what]
+    holder(fake)[key] = FORMATTED[how]
+    first = write(daemon, "same")
+    assert first["ok"] is True, first
+    fake.fail(path, 502, 1, method="PATCH")
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer.get("code") == "notion_error", answer
+    assert "did not land" in answer["error"]
+    assert daemon.writes()[-1]["state"] == "failed"
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["taken off", "put back"])
+@pytest.mark.parametrize("what", TEXTS)
+def test_a_text_that_landed_though_its_answer_was_lost_is_done_in_the_form_notion_keeps(
+    daemon: Daemon, fake: FakeNotion, what: str, back: bool
+) -> None:
+    """Cut in other pieces, its address in another form."""
+    path, holder, key, write = TEXTS[what]
+    holder(fake)[key] = linked("same", "HTTPS://Example.com")
+    first = write(daemon, "same") if back else {}
+    sent = len(fake.patches()) + 1
+    kept = linked("same", "https://example.com/") if back else words("sa", "me")
+
+    def keep() -> None:
+        if len(fake.patches()) == sent:
+            holder(fake)[key] = kept
+
+    fake.slow("GET", keep)
+    fake.fail(path, 502, 1, method="PATCH", applied=True)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"]) \
+        if back else write(daemon, "same")
+
+    assert answer["ok"] is True, answer
+    assert daemon.writes()[-1]["state"] == "done"
+    assert len(fake.patches()) == sent
+
+
+@pytest.mark.parametrize("what", TEXTS)
+def test_the_words_sent_formatted_by_someone_after_a_lost_answer_are_unknown(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    path, holder, key, write = TEXTS[what]
+    edit_after_patch(fake, holder(fake), key, words("Ours", bold=True))
+    fake.fail(path, 502, 1, method="PATCH", applied=True)
+
+    answer = write(daemon, "Ours")
+
+    assert answer.get("code") == "outcome_unknown", answer
+    assert holder(fake)[key] == words("Ours", bold=True)
+
+
 def test_an_icon_notion_hosts_read_under_another_link_is_the_one_before(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

@@ -485,10 +485,10 @@ def holds(block: Mapping[str, Any], sent: Mapping[str, Any]) -> bool:
 
 
 def same_text(sent: Sequence[Mapping[str, Any]], read: Sequence[Mapping[str, Any]]) -> bool:
-    """Whether the text `read` from Notion, of a property, is the one `sent` to it, with
-    its marks and links: but for the pieces it is cut in and the forms Notion keeps an
-    address in (`_kept_runs`). A mention is what it names, not what it shows: a page
-    renamed since is the same one."""
+    """Whether the text `read` from Notion, of a property, a collection or a database,
+    is the one `sent` to it, with its marks and links: but for the pieces it is cut in and
+    the forms Notion keeps an address in (`_kept_runs`). A mention is what it names, not
+    what it shows: a page renamed since is the same one."""
     return _told(sent) == _told(read)
 
 

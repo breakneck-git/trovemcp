@@ -57,6 +57,7 @@ from typing import Any, NamedTuple
 
 from trove import db, sources
 from trove.api_limits import check_change, check_new_status
+from trove.body import same_text
 from trove.flatten import hosted, strip_file
 from trove.notion import (
     NotionClient,
@@ -665,7 +666,7 @@ class AdminWrites:
                     "notion_request": notion_request}
 
         check = _Check(lambda: _read(self._client.get_database, db_id), lambda seen: all(
-            _database_flat(k, seen.get(k)) == _database_flat(k, v) for k, v in body.items()
+            _database_holds(k, seen.get(k), v) for k, v in body.items()
         ), before.untouched)
         patched = _send(self._client, lambda: self._client.patch_database(db_id, body),
                         before.again, look.since, check, "the database").target
@@ -937,8 +938,8 @@ def _by_id(source: Mapping[str, Any], pid: str) -> dict | None:
 
 # The checks of a plan on the schema as read after its PATCH, each bound to its
 # own values when made: a lambda made in a loop would see the loop's last.
-def _titled(title: str) -> Callable[[dict], bool]:
-    return lambda s: _plain(s.get("title")) == title
+def _titled(sent: list[dict]) -> Callable[[dict], bool]:
+    return lambda s: same_text(sent, s.get("title") or [])
 
 
 def _with_icon(icon: Any) -> Callable[[dict], bool]:
@@ -1220,7 +1221,7 @@ def _plan_page_level(plan: _Plan, op: str, change: dict, live: dict) -> None:
             raise Refused("invalid_value", "set_title takes the title as text")
         plan.body["title"] = rich_text("title", title)
         plan.before["title"] = _page_level(live, "title")
-        plan.checks.append(_titled(title))
+        plan.checks.append(_titled(plan.body["title"]))
     else:
         icon = change.get("icon")
         written = None if icon is None else emoji_icon(icon)
@@ -1245,8 +1246,7 @@ def _plan_back(after: dict, before: dict, live: dict) -> _Plan:
             plan.before[key] = _page_level(live, key)
             if key == "title":
                 plan.body["title"] = restore("title", "title", {"type": "title", "title": raw}).api
-                text = _plain(raw)
-                plan.checks.append(_titled(text))
+                plan.checks.append(_titled(plan.body["title"]))
             else:
                 plan.body["icon"] = raw
                 plan.checks.append(_with_icon(raw))
@@ -1424,6 +1424,14 @@ def _database_flat(key: str, raw: Any) -> Any:
         kind = raw.get("type")
         return (raw.get(kind) or {}).get("url") if isinstance(kind, str) else raw
     return raw
+
+
+def _database_holds(key: str, now: Any, sent: Any) -> bool:
+    """Whether a field of a database as read holds what was sent: a text with its
+    formatting, any other as an answer shows it."""
+    if key in ("title", "description"):
+        return same_text(sent, now or [])
+    return bool(_database_flat(key, now) == _database_flat(key, sent))
 
 
 def _database_shown(database: dict) -> dict[str, Any]:
