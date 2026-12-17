@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a body landed, `partial_write`. The type of the error is in the row in `writes`, the
   error itself in the log of `trove-sync`. A failure in the first look of a call, before
   any wait, still closes the connection, and the client is told `outcome_unknown`.
+- `append_body`, `replace_body` and the `revert` of a `replace_body` count the reads that
+  find the new blocks to write under, for text nested deeper than one request carries, in
+  what the call takes: one past its 100 s is `body_too_large` before anything is written.
+  Before, it began, and the client could be told `outcome_unknown` while it went on.
+- The `busy` refusal of a write of a body whose wait was too short to name has no gap in
+  its text.
 
 ## [Unreleased]
 

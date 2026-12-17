@@ -674,9 +674,10 @@ def _after_open(
     # here, its requests with those of the whole call.
     body_read.readable(blocks if replace else [*live, *blocks],
                        "replace" if replace else "append", count_gets=False)
-    _within_one_call(live, blocks if replace else [*live, *blocks], _appends(blocks),
+    patches, finds = _appends(blocks)
+    _within_one_call(live, blocks if replace else [*live, *blocks], patches,
                      len(live) if replace else 0, "replace" if replace else "append", waited,
-                     above=above)
+                     more=finds, above=above)
     anchor = _anchor(position, live)
     writer.there = {bare(b["id"]) for b in live}
     if replace:
@@ -715,9 +716,10 @@ def _within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | N
             (waited, "waiting for its turn and reading where the page is"),
             (above, "reading the pages above it, for the level the pages and databases in the "
                     + "blocks need")) if took >= 0.05]
+        left = (f"of the call's {whole:.0f} s went {' and '.join(spent)}" if spent
+                else f"less than that is left of the call's {whole:.0f} s")
         raise Refused("busy", f"this {op} takes about {seconds:.1f} s of requests to "
-                      f"Notion, and of the call's {whole:.0f} s went {' and '.join(spent)}; "
-                      "nothing was written: call again")
+                      f"Notion, and {left}; nothing was written: call again")
     writing = "writing the markdown, " if patches else ""
     trash = f"trashing {trashed} blocks, " if trashed else ""
     back = "reading it back" if after is not None else ""
@@ -743,15 +745,22 @@ def _priced(live: list[dict[str, Any]], after: list[dict[str, Any]] | None, patc
     return gets, write_access.call_seconds(gets, patches, trashed)
 
 
-def _appends(blocks: list[dict[str, Any]]) -> int:
-    """The requests `_Writer.append` makes to write `blocks`."""
-    count = 0
+def _appends(blocks: list[dict[str, Any]]) -> tuple[int, int]:
+    """The requests `_Writer.append` makes to write `blocks`: the appends, and the reads
+    that find the blocks to write under, one of the children of each block above them
+    (`_Writer._id_of`)."""
+    patches = finds = 0
     while blocks:
         request = body.next_request(blocks)
-        count += 1
         blocks = blocks[request.taken:]
-        count += sum(_appends(children) for _path, children in request.later)
-    return count
+        patches += 1
+        finds += len({path[:n] for path, _children in request.later
+                      for n in range(1, len(path))})
+        for _path, children in request.later:
+            under = _appends(children)
+            patches += under[0]
+            finds += under[1]
+    return patches, finds
 
 
 def read_before(
