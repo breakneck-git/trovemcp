@@ -131,8 +131,11 @@ left for a few hours it is stale, and the answers will say so.
 
 1. **Make an integration.** In Notion, *Settings → Connections → Develop or
    manage integrations → New integration*, internal. To only read, it needs
-   *Read content*. Copy its secret. Give each installation an integration of its
-   own: to Notion two programs on one token are one and the same.
+   *Read content*, and *Read user information without email addresses*:
+   without it Notion gives a mention of a person as `@Anonymous`, and the
+   bodies Trove keeps say so. Copy its secret. Give each installation an
+   integration of its own: to Notion two programs on one token are one and the
+   same.
 2. **Share your databases with it.** On each database (or a page above them):
    *⋯ → Connections → your integration*. The sync reads every data source the
    integration can see.

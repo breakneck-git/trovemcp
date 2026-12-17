@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- README: the integration needs *Read user information without email addresses*
+  as well, or Notion gives a mention of a person as `@Anonymous`. A body kept
+  before the capability was given says so until the page is edited or the
+  weekly sweep reads it again.
+
 ## [0.2.3] - 2026-12-17
 
 ### Changed
