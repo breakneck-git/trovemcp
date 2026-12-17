@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.4] - Unreleased
+## [Unreleased]
 
 ### Fixed
 
@@ -64,11 +64,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `delete_blocks` stopped before its first request says what stopped
   it, as the other writes of a body do, and no longer adds that "0 of the 1 blocks were
   taken out of the trash".
-
-## [Unreleased]
-
-### Fixed
-
 - README: the integration needs *Read user information without email addresses*
   as well, or Notion gives a mention of a person as `@Anonymous`. A body kept
   before the capability was given says so until the page is edited or the
