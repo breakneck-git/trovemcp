@@ -42,6 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, it began, and the client could be told `outcome_unknown` while it went on.
 - The `busy` refusal of a write of a body whose wait was too short to name has no gap in
   its text.
+- An `update_page`, or the `revert` of one, that changes only the formatting or the
+  links of a title or a text, whose answer was lost and which did not land, was `ok` and
+  its row `done`: Trove compared the words alone. Now the marks, the colour and the links
+  are compared too, so such a write is sent again. One that landed is `ok` as before, not
+  sent twice: the pieces Notion cuts a text in, the form it keeps an address in and the
+  new name of a page a mention shows are no difference. Where someone formatted the words
+  sent before Trove looked, the answer is `outcome_unknown` and their formatting is kept.
 
 ## [Unreleased]
 

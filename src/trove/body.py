@@ -48,7 +48,7 @@ from typing import Any, NamedTuple
 from urllib.parse import quote
 
 from trove.flatten import file_url, hosted, strip_file
-from trove.version import canonical_json
+from trove.version import canonical_json, normalize_writable
 from trove.write_values import Refused, Span, rich_text
 
 # The version of `render` the sync's stored bodies were made by: raised when
@@ -482,6 +482,27 @@ def holds(block: Mapping[str, Any], sent: Mapping[str, Any]) -> bool:
         return _kept_runs((b.get(b.get("type", "")) or {}).get("rich_text") or [])
 
     return alike([sent], [block]) and text(sent) == text(block)
+
+
+def same_text(sent: Sequence[Mapping[str, Any]], read: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the text `read` from Notion, of a property, is the one `sent` to it, with
+    its marks and links: but for the pieces it is cut in and the forms Notion keeps an
+    address in (`_kept_runs`). A mention is what it names, not what it shows: a page
+    renamed since is the same one."""
+    return _told(sent) == _told(read)
+
+
+def _told(rich: Sequence[Mapping[str, Any]]) -> list[Any]:
+    items = []
+    for item in rich:
+        # The link of a text is in both; `href` and the words of a mention, in one read.
+        item = {**item, "href": None}
+        kind = item.get("type") or "text"
+        if kind != "text":
+            (named,) = normalize_writable({"type": "rich_text", "rich_text": [item]})
+            item = {**item, "plain_text": "", kind: named.get(kind)}
+        items.append(item)
+    return _kept_runs(items)
 
 
 def _as_kept(block: Mapping[str, Any]) -> dict[str, Any]:

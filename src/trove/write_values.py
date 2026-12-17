@@ -248,6 +248,11 @@ def landed(planned: Planned, prop: Mapping[str, Any] | None) -> bool:
     """Whether a property as read from a page holds what `planned` writes."""
     if not isinstance(prop, Mapping) or prop.get("type") != planned.kind:
         return False
+    if planned.kind in ("title", "rich_text"):
+        # body reads this module: imported here, not at the top.
+        from trove.body import same_text
+
+        return same_text(planned.api, prop.get(planned.kind) or [])
     now = flatten_value(prop)
     if planned.kind == "date":
         return _same_date(now, planned.flat)
