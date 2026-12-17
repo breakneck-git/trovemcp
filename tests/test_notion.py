@@ -419,6 +419,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "before_repeat",
         "look_before_repeat",
         "look_if_paused",
+        "looked_at",
         "pauses",
         "waiting_priority",
     }
@@ -631,6 +632,29 @@ def test_a_look_declared_with_the_pauses_before_it_is_taken_whole_once_one_came(
         assert len(looks) == 3 + 3
     with client.before_repeat(look), pytest.raises(RuntimeError):
         client.look_if_paused()
+
+
+@pytest.mark.parametrize("since", [True, False])
+def test_a_write_sent_the_first_time_takes_the_look_a_pause_made_due(
+    fake: FakeNotion, time_: FakeTime, since: bool
+) -> None:
+    """Only a look declared with the pauses before it is due; once taken, no more."""
+    fake.put_page(DS, make_page(1))
+    client = client_for(fake, time_)
+    looks: list[int] = []
+    before = client.pauses()
+
+    def look() -> None:
+        looks.append(len(fake.patches()))
+
+    with client.before_repeat(look, since=before if since else None):
+        client.patch_page(page_id(1), {"in_trash": False})
+        assert looks == []
+        fake.fail("/v1/pages/", 429, times=1, method="GET")
+        client.get_page(page_id(1))
+        client.patch_page(page_id(1), {"in_trash": False})
+        client.patch_page(page_id(1), {"in_trash": False})
+    assert looks == ([1] if since else [])
 
 
 @pytest.mark.parametrize("raises", [False, True])

@@ -985,8 +985,8 @@ class WriteService:
               page_id: str) -> Iterator[tuple[dict, Callable[[str], None]]]:
         """The page as `_allow_held` reads it, for a write sent inside: its place is
         looked at again, the page read anew, before each time a request of the write
-        is sent again after a 429, and by a write of the body before any request once the
-        client paused since (`NotionClient.look_if_paused`). With it, `admit`: a write
+        is sent again after a 429, and before any request once the client paused
+        since (`NotionClient.look_if_paused`). With it, `admit`: a write
         that finds it needs another level too asks for it there, `forbidden` where the
         profile does not hold it, and from then on the look holds the page to that level
         as well."""
@@ -1502,9 +1502,11 @@ class WriteService:
         the row before the POST. `expected` is the Notion parent a revert finds it
         under; otherwise it must be where Trove holds it. A revert takes the level
         where Notion has the page: Trove may hold it where it was before. Both
-        places are looked at again before the POST is sent again after a 429, the
-        page under the very parent it was found under."""
+        places are looked at again before the POST is sent again after a 429, or sent
+        the first time once the client paused since, the page under the very parent it
+        was found under."""
         level = LEVEL["move_page"]
+        since = self._client.pauses()
         source, stored = self._stored(page_id)
         journal.note(collection=source.name)
         held = None if expected is not None else self._allow_held(profile, level, source,
@@ -1535,7 +1537,7 @@ class WriteService:
             self._move_target(profile, parent, missing, level)
 
         try:
-            with before_repeat(self._client, look):
+            with before_repeat(self._client, look, since=since):
                 self._client.move_page(page_id, body)
         except WriteUncertain as exc:
             self._move_landed(page_id, was, to, exc.reason)
@@ -2378,9 +2380,10 @@ class WriteService:
         asked); with neither the outcome is unknown (`whether_landed`).
         `holds` may read more of the page, and raise as `still` does.
         `still` is called before the PATCH goes again, after a 429 too (in place of
-        the look of `_held`), and raises to stop it; it is given the page where it was
-        just read, and whether an answer was lost. A request has gone by then: what
-        stops it is `failed`, not `refused`. Once an answer was lost, a look that fails
+        the look of `_held`), and before it goes the first time once the client paused
+        since the page was read (`look_if_paused`), and raises to stop it; it is given
+        the page where it was just read, and whether an answer was lost. What stops it
+        is `failed`, not `refused`. Once an answer was lost, a look that fails
         or is stopped leaves the outcome unknown (`look_failed`), and after a send again
         that ends otherwise than answered the page is read once more, by the same rule
         (`landed_after`)."""
@@ -2416,19 +2419,21 @@ class WriteService:
             with looking():
                 still(seen, lost is not None)
 
+        since = self._client.looked_at()
         for attempt in (1, 2):
             try:
-                with before_repeat(self._client, look_again):
+                with before_repeat(self._client, look_again, since=since):
                     return self._client.patch_page(page_id, body)
             except WriteUncertain as exc:
                 lost = exc.reason
             except Stopped as exc:
                 # Before the look, or before any PATCH.
                 raise look_failed(_failure(exc), lost) from None
-            except (NotionHTTPError, RateLimited) as exc:
-                return after(_failure(exc))
-            except _Failed as exc:  # the look before a send again after a 429
+            except (NotionHTTPError, RateLimited, NotionUnavailable) as exc:
+                return after(_failure(exc))  # NotionUnavailable: each look waited itself
+            except _Failed as exc:  # the look before it was sent, or sent again
                 return after(exc)
+            since = self._client.pauses()
             with looking():
                 page = self._get(page_id)
                 landed_there = there(page)

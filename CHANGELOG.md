@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - Unreleased
+
+### Fixed
+
+- `update_page`, `add_comment`, `apply_template_destructive`, `move_page`, `trash_page`,
+  `restore_page` and the `revert` of a write of a page look at the page again before their
+  first request where a read of the call had to be sent again (a 429, a 5xx, a network
+  error), as the writes of a body do. A page that was moved meanwhile, or no longer at
+  the version the write names, ends the write `forbidden` or `version_conflict`, and
+  nothing is sent. `move_page` looks at the place the page goes to as well. A look that
+  had to wait itself is taken again, three times at most, then the write ends
+  `notion_error`; so it is now before a request sent again too. With no such wait the
+  requests are those there were.
+
 ## [Unreleased]
 
 ### Fixed

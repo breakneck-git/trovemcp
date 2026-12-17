@@ -526,7 +526,7 @@ class NotionClient:
         `since`: the count of `pauses` before what `look` looks at was first read. With
         it the look holds for the moment after it only where no pause came inside: else
         it is taken anew, whole, `LOOKS_MAX` times in all, then NotionUnavailable; and
-        the caller takes it before a first request too, where one may be due
+        a write sent inside the first time waits for it too, where one is due
         (`look_if_paused`)."""
         before = getattr(self._mine, "look", None)
         looked_at = getattr(self._mine, "looked_at", None)
@@ -572,12 +572,19 @@ class NotionClient:
 
     def look_if_paused(self) -> None:
         """Take the look declared with `since` where this thread paused since it was last
-        taken whole, or since `since`: for a caller about to send a write the first
-        time. RuntimeError with none declared so."""
-        if getattr(self._mine, "looked_at", None) is None:
+        taken whole, or since `since`. Every write sent the first time takes it
+        (`_call`); a caller that must know whether a request went takes it sooner.
+        RuntimeError with none declared so."""
+        if self.looked_at() is None:
             raise RuntimeError("no look is declared with the pauses before it")
-        if self.pauses() != self._mine.looked_at:
+        if self.pauses() != self.looked_at():
             self.look_before_repeat()
+
+    def looked_at(self) -> int | None:
+        """The count of `pauses` the look this thread declared holds from: `since`, or
+        the last one taken whole; None with none declared so. The `since` of a look
+        that takes its place."""
+        return getattr(self._mine, "looked_at", None)
 
     def pauses(self) -> int:
         """How many times this thread has waited to send a request again, a read or a
@@ -680,10 +687,13 @@ class NotionClient:
     ) -> dict:
         """The answer to a request, sent again as the module says: a write only after
         a 429, and only with a look declared (`before_repeat`), taken before each
-        repeat, so no write goes again without a look at what it writes to."""
+        repeat, so no write goes again without a look at what it writes to. One declared
+        with `since` is taken before the first request too, where it is due."""
         attempts = self._attempts
         if write and getattr(self._mine, "look", None) is None:
             attempts = min(attempts, 1)
+        if write and self.looked_at() is not None:
+            self.look_if_paused()
         for attempt in range(attempts):
             try:
                 return self._send(method, path, body, attempt, write)
