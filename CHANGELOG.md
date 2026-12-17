@@ -18,13 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   had to wait itself is taken again, three times at most, then the write ends
   `notion_error`; so it is now before a request sent again too. With no such wait the
   requests are those there were.
-- A write whose look before its request is sent again fails in the daemon itself is
-  answered. After a 429 alone, or before the first request, the answer is
-  `internal_error`, a new code: nothing was written. Before, the daemon closed the
-  connection, or said `outcome_unknown`, and the write seemed one that may have landed.
+- A write is answered where the daemon itself fails as it looks at the page again, before
+  a request is sent again, or sent the first time once a read of the call had to wait.
+  With no answer lost it is `internal_error`, a new code: nothing was written. Before, the
+  daemon closed the connection, or said `outcome_unknown`, and the write seemed one that
+  may have landed.
   After a lost answer it is `outcome_unknown`, as it may have; once part of a write of
   a body landed, `partial_write`. The type of the error is in the row in `writes`, the
-  error itself in the log of `trove-sync`.
+  error itself in the log of `trove-sync`. A failure in the first look of a call, before
+  any wait, still closes the connection, and the client is told `outcome_unknown`.
 
 ## [Unreleased]
 

@@ -670,8 +670,9 @@ moved under it and a `revert` on it.
 `partial_write`: the write stopped part-way: what landed is in the answer and in
 `writes`; read the body before writing the rest. It names the reason, an
 `internal error: <type>` when the daemon itself failed. `internal_error`: the daemon
-failed as it looked at the page before a request, and nothing was written; the error is
-in its log. `outcome_unknown`
+itself failed as it looked at the page again, before a request was sent again after a 429
+or sent the first time once a read of the call had to wait; nothing was written, and the
+error is in its log. `outcome_unknown`
 says an answer was lost after the write was sent — Notion's to the daemon, or
 the daemon's to the server (it closed the connection, the answer did not come
 in time or is not one) — or the daemon failed after a request of a body write
