@@ -141,7 +141,7 @@ left for a few hours it is stale, and the answers will say so.
 
    ```toml
    [hosts.laptop]
-   role = "primary"                 # this machine writes the database from Notion
+   role = "primary"                 # one per workspace; any other machine is a "replica"
    db_path = "/absolute/path/to/trove.db"
    incremental_interval_s = 30      # seconds between incremental passes
    ```
@@ -175,10 +175,12 @@ One TOML file describes the workspace, and **that file is the only thing that
 changes between workspaces**. It holds:
 
 - `[hosts.<name>]` — a machine that holds a copy of the database: its `role`
-  (`primary` writes it from Notion, `replica` follows), its `db_path`,
-  `integration` (optional, a label kept in the database) and `token_env`, the
-  **name** of the environment variable that holds the integration token. The
-  token itself is never written in the file.
+  (`primary` or `replica`), its `db_path`, `integration` (optional, a label kept
+  in the database) and `token_env`, the **name** of the environment variable
+  that holds the integration token. The token itself is never written in the
+  file. Every host runs its own `trove-sync` and reads Notion itself; only a
+  `primary` fills the date of `[sources.writeback]`, so use one `primary` per
+  workspace.
 - nothing about which databases to read: the sync reads every data source
   shared with its integration, whole. Each one found is a collection named after
   its title (`Task list` → `task_list`), kept under that name if the database is

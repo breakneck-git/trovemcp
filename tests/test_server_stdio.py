@@ -275,22 +275,6 @@ def test_the_dossier_is_offered_only_where_the_config_names_its_collection(
     assert "project_dossier" in _names(config)
 
 
-def test_the_dossier_tool_says_it_needs_the_projects_collection_key(server_config: Path) -> None:
-    async def run():
-        params = StdioServerParameters(
-            command=sys.executable, args=["-m", "trove.server"], env=_env(server_config)
-        )
-        async with (
-            stdio_client(params) as (read, write_),
-            ClientSession(read, write_) as session,
-        ):
-            await session.initialize()
-            return (await session.list_tools()).tools
-
-    (tool,) = [t for t in asyncio.run(run()) if t.name == "project_dossier"]
-    assert "[dossier] projects_collection" in (tool.description or "")
-
-
 def test_an_answer_says_when_the_field_it_read_may_be_truncated(
     server_config: Path, sync_db: SyncDb
 ) -> None:

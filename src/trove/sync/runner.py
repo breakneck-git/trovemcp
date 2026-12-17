@@ -633,7 +633,8 @@ def _stop_on_signals(stop: threading.Event) -> None:
 
 
 def main() -> None:
-    """`trove-sync`: run the sync of the host TROVE_HOST names until SIGTERM or SIGINT.
+    """`trove-sync`: run the sync of one host of trove.toml until SIGTERM or SIGINT:
+    the one TROVE_HOST names, or the only one there is.
 
     A signal cuts short the pause a 429 asked for and sends no more requests:
     the pass under way ends as failed, its attempt with the error, and the

@@ -1173,8 +1173,7 @@ def build_server(tools: Tools) -> MCPServer:
             description=(
                 "Everything pointing at one project, named by id or by title. Built "
                 "from the items that point back to it; a field the sync could not "
-                "read whole is named in 'truncated'. Works only when trove.toml names "
-                "the collection that holds projects in [dossier] projects_collection."
+                "read whole is named in 'truncated'."
             ),
             annotations=READ_ONLY,
         )
