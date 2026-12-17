@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Next, after 0.2.3]
+## [Unreleased]
 
 ### Added
 
@@ -31,8 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `archived_fields` of a `[[sources]]` entry is optional: without it the source has
   no archive, as with `[]`.
 - `trove.example.toml` shows `[dossier]` and `[[briefing.sections]]` commented out.
-
-## [Unreleased]
 
 ### Fixed
 
