@@ -242,6 +242,33 @@ def test_a_lost_answer_and_a_failed_look_are_unknown(
     assert daemon.writes()[-1]["state"] == "unknown"
 
 
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "not landed"])
+@pytest.mark.parametrize("what", ["move_page", "revert"])
+def test_a_page_moved_on_by_someone_after_a_lost_answer_is_unknown(
+    daemon: Daemon, fake: FakeNotion, what: str, landed: bool
+) -> None:
+    """Neither where it was nor where it went: the move may have landed before."""
+    done = to_other(daemon) if what == "revert" else {}
+    sends = len(moves(fake)) + 1
+    folder = {"type": "page_id", "page_id": FOLDER}
+    fake.fail(f"{MOVE}$", 503, times=1, method="POST", applied=landed)
+
+    def moved_on() -> None:
+        if len(moves(fake)) == sends:
+            fake.set_parent(P2, folder)
+
+    fake.slow("GET", moved_on)
+
+    answer = daemon.call(op="revert", profile="mover", write_id=done["write_id"]) \
+        if done else to_other(daemon)
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert FOLDER in answer["error"] and "did not land" not in answer["error"], answer
+    assert daemon.writes()[-1]["state"] == "unknown"
+    assert fake.page(P2)["parent"] == folder
+    assert len(moves(fake)) == sends
+
+
 # -- revert ------------------------------------------------------------------------
 
 

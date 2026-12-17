@@ -407,15 +407,19 @@ def landed_after(stop: Failed | Unknown, lost: str | None,
     `look(lost)` reads once more whether the write is there, and gives what it
     read where it is, the write done, or None, `stop`. A look that cannot be taken
     leaves the outcome unknown (`look_failed`), and so does one that raises Unknown
-    (`whether_landed`); a `stop` unknown stays so. Called as the error `stop` was made
-    of is handled: that one is not shown with it."""
+    (`whether_landed`), and the answer names `stop` too; a `stop` unknown stays so.
+    Called as the error `stop` was made of is handled: that one is not shown with it."""
     if lost is None or isinstance(stop, Unknown):
         raise stop from None
     try:
         with once_sent():
             found = look(lost)
-    except Failed as exc:
-        raise look_failed(exc, lost) from None
+    except (Failed, Unknown) as exc:
+        ended = look_failed(exc, lost) if isinstance(exc, Failed) else exc
+        if isinstance(ended, Unknown):
+            ended = Unknown(f"{ended}; what stopped the write when it was to be sent again: "
+                            f"{stop.code}: {stop.message}")
+        raise ended from None
     if found is None:
         raise stop from None
     return found

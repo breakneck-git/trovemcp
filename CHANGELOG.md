@@ -49,6 +49,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sent twice: the pieces Notion cuts a text in, the form it keeps an address in and the
   new name of a page a mention shows are no difference. Where someone formatted the words
   sent before Trove looked, the answer is `outcome_unknown` and their formatting is kept.
+- A `move_page`, or the `revert` of one, whose answer was lost and whose page someone
+  moved to a third place before Trove looked, is `outcome_unknown`, its row `unknown`: it
+  may have landed before. The answer says where the page is now. Before, it was
+  `version_conflict`, its row `failed`, as if it had not landed.
+- A write whose answer was lost, which was then stopped when it was to be sent again (a
+  400, the last 429), and whose target could not be read to see whether it landed, names
+  what stopped it in its `outcome_unknown`. Before, it named the lost answer and the read
+  alone.
+- The `revert` of a `delete_blocks` stopped before its first request says what stopped
+  it, as the other writes of a body do, and no longer adds that "0 of the 1 blocks were
+  taken out of the trash".
 
 ## [Unreleased]
 

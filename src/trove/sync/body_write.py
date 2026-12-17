@@ -433,7 +433,7 @@ def _undelete_open(
         # No `left`: what the blocks back hold is not known here. A version with an
         # edit in it erases nothing: the revert again only takes blocks out of the trash.
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
-                      told=True)
+                      told=writer.sent or isinstance(exc, Unknown))
     after = _finished(conn, client, journal, page_id, writer.progress(), left=live,
                       back=_by_parent(writer.old[:writer.trashed], siblings))
     return {"ok": True, "write_id": journal.id, "restored": writer.trashed,

@@ -481,6 +481,21 @@ def test_a_page_is_not_looked_at_again_once_the_second_answer_is_lost(
     assert _reads(daemon, fake, P2) == reads + 1
 
 
+def test_a_page_moved_before_the_first_block_is_restored_counts_no_blocks(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Nothing was sent: the refusal says what stopped it, and that alone, as that of
+    any other write of a body does."""
+    case = _ready(daemon, fake, "revert of a delete_blocks")
+    _wait_out(fake, "GET", lambda: fake.set_parent(P2, AWAY), after=1)
+
+    answer = case.revert()
+
+    _assert_failed(daemon, answer, "forbidden")
+    assert _sent(daemon, fake) == []
+    assert answer["error"] == "forbidden: profile 'old_only' has no write on 'other_db'"
+
+
 def test_a_page_moved_before_the_second_block_is_restored_is_a_partial_write(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

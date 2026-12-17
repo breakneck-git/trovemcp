@@ -187,6 +187,23 @@ def test_a_write_not_read_after_the_last_429_is_unknown(
     _going_on(daemon, fake)
 
     _assert_unknown(daemon, answer)
+    assert "rate_limited" in answer["error"], answer
+
+
+@pytest.mark.parametrize("stop", ["429", "400"])
+def test_a_list_not_read_after_the_write_was_stopped_is_unknown_for_what_stopped_it(
+        daemon: Daemon, fake: FakeNotion, stop: str) -> None:
+    """The number is as it was, which tells nothing with the list of 30 not read."""
+    crowd(daemon, fake)
+    _lost_then_stopped(daemon, fake, P4, stop, then=lambda: fake.fail(
+        f"^/v1/pages/{P4}/properties/", 500, times=99, method="GET"))
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=daemon.version(P4),
+                         properties={"Amount": 7, "Owner": OURS})
+    fake.clear_failures()
+
+    _assert_unknown(daemon, answer)
+    assert STOPS[stop] in answer["error"] and "Owner" in answer["error"], answer
 
 
 @pytest.mark.parametrize("what", PATHS)

@@ -1607,21 +1607,21 @@ class WriteService:
         return source, {"type": "page_id", "page_id": under["page_id"]}
 
     def _move_landed(self, page_id: str, was: dict, to: dict, lost: str) -> None:
-        """After a lost answer: the page read to see where it is. Where it went,
-        the move is done; anywhere else it is not sent again."""
+        """After a lost answer: the page read to see where it is. Where it went, the
+        move is done; where it was, it did not land; anywhere else, someone moved it
+        meanwhile and nobody can tell (`whether_landed`). It is not sent again."""
         try:
             now = _parent_of(self._get(page_id))
         except _Failed as exc:
             raise _Unknown(f"the answer to the move was lost ({lost}) and the page could "
                            f"not be read to see where it is ({exc.message})") from None
-        if _same_parent(now, to):
+        if whether_landed(_same_parent(now, to), _same_parent(now, was),
+                          f"the answer to the move was lost ({lost})",
+                          f"the page, now {_place_text(self._place(now))},"):
             log.info("%s: the move landed though its answer was lost (%s)", page_id, lost)
             return
-        if _same_parent(now, was):
-            raise _Failed("notion_error", f"the answer to the move was lost ({lost}) and the "
-                          "page is where it was: the move did not land; call again")
-        raise _Failed("version_conflict", f"the answer to the move was lost ({lost}) and "
-                      f"the page is now {_place_text(self._place(now))}: {_READ_AGAIN}")
+        raise _Failed("notion_error", f"the answer to the move was lost ({lost}) and the "
+                      "page is where it was: the move did not land; call again")
 
     def _place(self, parent: dict) -> dict:
         """A Notion parent as the answers name it: a collection by its name."""
@@ -2401,13 +2401,10 @@ class WriteService:
         (`landed_after`)."""
         lost: str | None = None
 
-        def there(page: dict, stop: _Failed | None = None) -> bool:
-            """Whether the write, its answer lost, is in the page read since. `stop`:
-            what ended it when it was sent again, if it was."""
-            said = f"the answer to the write was lost ({lost})"
-            if stop is not None:
-                said += f", and sent again it was stopped ({stop.code}: {stop.message})"
-            if not whether_landed(*holds(page), said, "the page"):
+        def there(page: dict) -> bool:
+            """Whether the write, its answer lost, is in the page read since."""
+            if not whether_landed(*holds(page), f"the answer to the write was lost ({lost})",
+                                  "the page"):
                 return False
             log.info("%s: the write landed though its answer was lost (%s)", page_id, lost)
             return True
@@ -2415,7 +2412,7 @@ class WriteService:
         def after(stop: _Failed) -> dict:
             def look(_lost: str) -> dict | None:
                 page = self._get(page_id)
-                return page if there(page, stop) else None
+                return page if there(page) else None
 
             return landed_after(stop, lost, look)
 
