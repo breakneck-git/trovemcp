@@ -7,6 +7,7 @@ icon the call writes: after a 429, which the client waits out, and after a lost 
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable
 
@@ -294,6 +295,103 @@ def test_a_list_grown_past_what_is_read_before_the_update_is_sent_again(
     assert len(owner(fake)) == long
 
 
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "not landed"])
+@pytest.mark.parametrize(("held", "sent_ids"), [
+    (MANY[:3], MANY[:25]), (MANY[:25], OURS)], ids=["as sent", "as before"])
+def test_a_list_grown_past_what_is_read_is_not_told_by_the_25_its_page_shows(
+        daemon: Daemon, fake: FakeNotion, held: list[str], sent_ids: list[str],  # noqa: F811
+        landed: bool) -> None:
+    """The first 25 are those sent, or those it held: the rest was not read."""
+    long = daemon.settings.sync.relation_page_limit * PROPERTY_PAGE_SIZE + 1
+    crowd(daemon, fake, held)
+    lose(fake, landed=landed)
+
+    def grow() -> None:
+        if fake.patches():
+            set_owner(fake, [*MANY[:25], *(page_id(1000 + i) for i in range(long - 25))])
+
+    fake.slow("GET", grow)
+
+    answer = update(daemon, P4, Owner=sent_ids)
+
+    assert_unknown(daemon, answer)
+    assert len(owner(fake)) == long
+    assert len(fake.patches()) == 1
+
+
+def people(fake: FakeNotion) -> list[str]:
+    return [x["id"] for x in fake.page(P4)["properties"]["Who"]["people"]]
+
+
+def set_people(fake: FakeNotion, ids: list[str]) -> None:
+    fake.page(P4)["properties"]["Who"]["people"] = [{"object": "user", "id": i} for i in ids]
+
+
+def test_a_long_list_of_people_edited_after_a_lost_answer_is_kept(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """The version marks both lists as cut, which does not make them one."""
+    theirs = [*MANY[:29], page_id(200)]
+    crowd(daemon, fake, [])
+    set_people(fake, MANY)
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, NOW)
+    lose(fake, landed=False, then=lambda: set_people(fake, theirs))
+
+    answer = update(daemon, P4, Who=OURS)
+
+    assert_unknown(daemon, answer)
+    assert people(fake) == theirs
+    assert len(fake.patches()) == 1
+
+
+@pytest.mark.parametrize("count", [3, 31])
+@pytest.mark.parametrize("prop", ["Owner", "Who"])
+def test_a_list_that_landed_is_told_in_any_order_and_spelling_of_its_ids(
+        daemon: Daemon, fake: FakeNotion, prop: str, count: int) -> None:  # noqa: F811
+    """Sent last first and every other id without dashes; Notion answers with them."""
+    ids = OURS[:count]
+    crowd(daemon, fake, [])
+    lose(fake, landed=True)
+
+    def as_notion_spells() -> None:
+        if fake.patches():
+            (set_owner if prop == "Owner" else set_people)(fake, ids)
+
+    fake.slow("GET", as_notion_spells)
+
+    answer = update(daemon, P4, **{prop: [
+        i.replace("-", "") if n % 2 else i for n, i in enumerate(reversed(ids))]})
+
+    assert answer["ok"], answer
+    assert len(fake.patches()) == 1
+
+
+def test_an_option_given_another_colour_meanwhile_is_as_it_was(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """No edit of the page: the write that did not land is sent again."""
+    option = fake.page(P1)["properties"]["Status"]["select"]
+    fail_the_patch(fake, P1, "502", lambda: option.update(color="blue"))
+
+    answer = update(daemon, Status="Beta")
+
+    assert answer["ok"], answer
+    assert fake.page(P1)["properties"]["Status"]["select"]["name"] == "Beta"
+    assert len(fake.patches()) == 2
+
+
+def test_the_words_it_held_formatted_meanwhile_are_not_as_they_were(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    def bold() -> None:
+        fake.page(P1)["properties"]["Name"]["title"][0]["annotations"]["bold"] = True
+
+    fail_the_patch(fake, P1, "502", bold)
+
+    answer = update(daemon)
+
+    assert_unknown(daemon, answer)
+    assert fake.page(P1)["properties"]["Name"]["title"][0]["annotations"]["bold"] is True
+    assert len(fake.patches()) == 1
+
+
 # The code and the row of a list that could not be read before the repeat: after a
 # 429 the write did not land, after a lost answer nobody can tell.
 UNREAD = {"429": ("notion_error", "failed"), "502": ("outcome_unknown", "unknown")}
@@ -448,6 +546,22 @@ def test_an_icon_put_there_meanwhile_does_not_stop_an_update_that_writes_none(
     assert update(daemon)["ok"]
 
     assert fake.page(P1)["icon"] == HOSTED_IMAGE
+
+
+def test_an_icon_put_there_before_a_429_is_what_was_there_before_the_lost_answer(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """The look after the 429 found it: the second send, its answer lost, left it."""
+    theirs = {"type": "emoji", "emoji": "🌵"}
+    fail_the_patch(fake, P1, "429", lambda: put_icon(fake, theirs))
+    fail_the_patch(fake, P1, "502")
+
+    answer = write_icon(daemon)
+
+    assert answer["ok"], answer
+    assert fake.page(P1)["icon"] == {"type": "emoji", "emoji": "🌱"}
+    assert len(fake.patches()) == 3
+    before = json.loads(daemon.writes()[-1]["before_json"])
+    assert before["icon"] == theirs
 
 
 @pytest.mark.parametrize("how", FAILURES)
