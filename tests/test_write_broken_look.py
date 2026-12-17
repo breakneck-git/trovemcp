@@ -30,6 +30,7 @@ from test_write_place_repeat import (
 )
 
 from trove import body
+from trove.errors import TroveError
 from trove.sync.writes import WriteService
 
 # The writes whose look reads the body.
@@ -85,6 +86,27 @@ def test_after_a_429_the_caller_is_told_that_nothing_was_written(
     assert _logged(caplog) == 1
     assert len(_sent(daemon, fake)) == 1
     assert _holds(fake, case.page_id) == before
+
+
+def test_an_error_of_ours_no_look_is_to_raise_is_a_bug_too(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A TroveError the look did not turn into how the write ends: nothing above it
+    would answer the caller."""
+    case = _ready(daemon, fake, "trash_page")
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise TroveError("not for the caller")
+
+    _wait_out(fake, "PATCH", lambda: monkeypatch.setattr(WriteService, "_at_place", broken))
+
+    answer = case.call("trash_page")
+
+    assert answer.get("code") == "internal_error", answer
+    assert "nothing was written" in answer["error"], answer
+    last = daemon.writes()[-1]
+    assert (last["state"], last["reason"]) == ("failed", "TroveError"), last
+    assert len(_sent(daemon, fake)) == 1
 
 
 LOST = [*TWICE, "trash_page", "restore_page", "revert of a trash_page",

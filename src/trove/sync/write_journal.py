@@ -13,7 +13,6 @@ from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
 from trove import db
-from trove.errors import TroveError
 from trove.flatten import strip_record
 from trove.notion import (
     GONE_STATUSES,
@@ -348,7 +347,7 @@ def once_sent() -> Iterator[None]:
         yield
     except Refused as exc:
         raise Failed(exc.code, exc.message) from None
-    except (Failed, Unknown, Ambiguous, TroveError):
+    except (Failed, Unknown, Ambiguous):
         raise
     except Exception as exc:
         log.exception("a write's look before its request, or after a lost answer, failed "
