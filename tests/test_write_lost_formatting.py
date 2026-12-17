@@ -37,6 +37,18 @@ def mention(shown: str) -> list[dict]:
              "mention": {"type": "page", "page": {"id": page_id(300)}}}]
 
 
+def page_link(shown: str) -> list[dict]:
+    """A mention of a page as Notion answers: the address beside what was sent."""
+    return [{**item, "href": "https://www.example.com/" + page_id(300).replace("-", "")}
+            for item in mention(shown)]
+
+
+def person(name: str) -> list[dict]:
+    """A mention of a person: Notion gives the name in the object too."""
+    return [{**item, "mention": {"type": "user", "user": {
+        "object": "user", "id": page_id(301), "name": name}}} for item in mention(f"@{name}")]
+
+
 FORMATTED = {
     "bold": text("same", bold=True),
     "code": text("same", code=True),
@@ -136,6 +148,10 @@ KEPT: dict[str, tuple[list[dict], list[dict] | None]] = {
     "pieces made one": ([*text("sa"), *text("me")], text("same")),
     "a mention of a page renamed since": (
         [*text("by "), *mention("Old name")], [*text("by "), *mention("New name")]),
+    "a mention with the address of a page renamed since": (
+        [*text("by "), *page_link("Old name")], [*text("by "), *page_link("New name")]),
+    "a mention of a person renamed since": (
+        [*text("by "), *person("Old Name")], [*text("by "), *person("New Name")]),
 }
 
 
