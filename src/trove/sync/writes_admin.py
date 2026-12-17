@@ -32,10 +32,11 @@ After a 429, which says the write did not land, the client sends it again, and t
 check made before the first request is made anew first: of the page a database is
 made under, of the hash of the schema, of the database of the collection and every
 data source in it, of the collection a view shows, and for a revert of the fields
-the write it reverts left. What stops the repeat is `failed`, a request having gone.
-With it a write takes anew what the row keeps from before it, and the answer gives as
-`diff`, `deleted` and `lost_files`: all are as the last look before a request found
-them. What is sent stays as it was first made.
+the write it reverts left. So it is before the first request where the client had to
+wait on a read since that check (a 429, a 5xx, a network error). What stops the write
+then is `failed`. With it a write takes anew what the row keeps from before it, and
+the answer gives as `diff`, `deleted` and `lost_files`: all are as the last look before
+a request found them. What is sent stays as it was first made.
 
 A revert of a schema change writes back what the row holds from before: a
 rename, a configuration, the title, the icon. An added property or option is
@@ -227,18 +228,20 @@ class _Check:
 @dataclass(frozen=True)
 class _Look:
     """What a write found at its target before the first request (`first`), and the
-    same check made anew before a repeat (`again`): the target as it is then."""
+    same check made anew (`again`): the target as it is then. `since`: the count of the
+    client's pauses before the first was taken."""
 
     first: dict
     again: Callable[[], dict]
+    since: int
 
 
 class _Before:
     """What a write keeps from its target before it: `take` of the target as the
-    first look found it, then as each look before a repeat finds it. A 429 is a
-    request that did not land, so the target that look reads is what is before the
-    write: the row keeps the last (`held`) and the answer shows it. `check` is made of
-    each target first: what it refuses stops the write."""
+    first look found it, then as each later look, all before a request that lands,
+    finds it: the target that look reads is what is before the write: the row keeps the
+    last (`held`) and the answer shows it. `check` is made of each target first: what it
+    refuses stops the write."""
 
     def __init__(self, journal: Journal, look: _Look, take: Callable[[dict], Any],
                  check: Callable[[dict], None] = lambda _seen: None) -> None:
@@ -251,7 +254,7 @@ class _Before:
         self._journal.update(before_json=canonical_json(self.held))
 
     def again(self) -> None:
-        """The look before a repeat."""
+        """The look taken again."""
         self._of(self._look.again())
 
     def untouched(self, seen: dict) -> bool:
@@ -363,10 +366,11 @@ class AdminWrites:
     ) -> dict:
         """GET, the hash, the plan, PATCH, the write-through of a change of a
         data source's schema. The PATCH holds the complete list of a select's
-        options: the hash is looked at again before each repeat, and what was
-        before the write is taken again as before the first request: the title, the
-        icon and the files a change loses are in no hash."""
+        options: the hash is looked at again before each repeat, and before the first
+        request once the client paused, and what was before the write is taken again
+        with it: the title, the icon and the files a change loses are in no hash."""
         ds_id = source.data_source_id
+        since = self._client.pauses()
 
         def look() -> dict:
             live = _read(self._client.get_data_source, ds_id)
@@ -403,7 +407,7 @@ class AdminWrites:
         check = _Check(lambda: _read(self._client.get_data_source, ds_id),
                        lambda seen: all(holds(seen) for holds in plan.checks), untouched)
         sent = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
-                     look_again, check, "the data source")
+                     look_again, since, check, "the data source")
         try:
             fresh = self._refresh(source)
             result = write.stored_schema(self._conn, source) if fresh else sent.target
@@ -534,8 +538,8 @@ class AdminWrites:
         as the API takes it, by one POST; its collection taken into Trove at
         once under the name discovery would give it.
         `parent_of` checks the parent page and the profile's area over it, before the
-        POST and before it is sent again after a 429. No idempotency: a lost answer
-        is not looked for."""
+        POST, again once the client paused since, and before it is sent again after a
+        429. No idempotency: a lost answer is not looked for."""
         parent, title = request.get("parent"), request.get("title")
         properties = request.get("properties")
         if not isinstance(parent, dict) or set(parent) != {"page_id"}:
@@ -558,6 +562,7 @@ class AdminWrites:
         for name, config in properties.items():
             check_new_status(name, config.get("status"))
         journal.note(target_kind="database", target_id=None)
+        since = self._client.pauses()
         parent_id = parent_of(parent["page_id"])
         body = {
             "parent": {"type": "page_id", "page_id": parent_id},
@@ -571,7 +576,7 @@ class AdminWrites:
             return {"ok": True, "dry_run": True, "write_id": write_id,
                     "notion_request": notion_request}
         made = _send(self._client, lambda: self._client.create_database(body),
-                     lambda: parent_of(parent_id), None, f"page {parent_id}").target
+                     lambda: parent_of(parent_id), since, None, f"page {parent_id}").target
         try:
             db_id = made["id"]
             journal.update(target_id=db_id)
@@ -596,6 +601,7 @@ class AdminWrites:
         """The look at the database that holds the collection, its first one taken."""
         source = self._collection(journal, profile, op, name)
         journal.open("pending")
+        since = self._client.pauses()
         db_id = self._database_id(source)
         journal.note(target_kind="database", target_id=db_id)
         journal.update(target_kind="database", target_id=db_id)
@@ -604,7 +610,7 @@ class AdminWrites:
             self._database_id(source, db_id)
             return self._database_held(profile, op, db_id)
 
-        return _Look(self._database_held(profile, op, db_id), again)
+        return _Look(self._database_held(profile, op, db_id), again, since)
 
     def _database_held(self, profile: Profile, op: str, db_id: str) -> dict:
         """The database read now; the level of `op` on every data source in it, for a
@@ -662,7 +668,7 @@ class AdminWrites:
             _database_flat(k, seen.get(k)) == _database_flat(k, v) for k, v in body.items()
         ), before.untouched)
         patched = _send(self._client, lambda: self._client.patch_database(db_id, body),
-                        before.again, check, "the database").target
+                        before.again, look.since, check, "the database").target
         try:
             after = {key: strip_file(patched.get(key)) for key in body}
             answer = {
@@ -705,6 +711,7 @@ class AdminWrites:
         if position is not None and not isinstance(position, dict):
             raise Refused("invalid_value", "position must be {type: start|end|after_view}")
         journal.open("pending")
+        since = self._client.pauses()
         db_id = self._database_id(source)
         body: dict[str, Any] = {"data_source_id": source.data_source_id, "database_id": db_id,
                                 **fields, "type": kind}
@@ -715,7 +722,7 @@ class AdminWrites:
             return {"ok": True, "dry_run": True, "write_id": write_id,
                     "notion_request": {"method": "POST", "path": "/v1/views", "body": body}}
         made = _send(self._client, lambda: self._client.create_view(body),
-                     lambda: self._database_id(source, db_id), None,
+                     lambda: self._database_id(source, db_id), since, None,
                      "the views; see list_views for whether the view was made").target
         try:
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(made)}
@@ -733,6 +740,7 @@ class AdminWrites:
                           "gives it")
         journal.note(target_kind="view", target_id=view_id)
         journal.open("pending")
+        since = self._client.pauses()
         view, source = self._view_shows(view_id)
         journal.note(collection=source.name)
         journal.update(collection=source.name)
@@ -746,7 +754,7 @@ class AdminWrites:
                               f"shows {now.name!r}, not {source.name!r}")
             return seen
 
-        return _Look(view, again)
+        return _Look(view, again, since)
 
     def _view_shows(self, view_id: str) -> tuple[dict, Source]:
         """The view read now and the collection it shows, one Trove syncs."""
@@ -784,7 +792,7 @@ class AdminWrites:
                        lambda seen: all(seen.get(k) == v for k, v in body.items()),
                        before.untouched)
         patched = _send(self._client, lambda: self._client.patch_view(view_id, body),
-                        before.again, check, "the view").target
+                        before.again, look.since, check, "the view").target
         try:
             after = {key: patched.get(key) for key in body}
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(patched),
@@ -816,8 +824,8 @@ class AdminWrites:
 
         # A view still there was not deleted, whoever edited it since.
         check = _Check(read, lambda seen: not seen, lambda _seen: True)
-        _send(self._client, lambda: self._client.delete_view(view_id), before.again, check,
-              "the view")
+        _send(self._client, lambda: self._client.delete_view(view_id), before.again, look.since,
+              check, "the view")
         journal.end("done")
         return {"ok": True, "write_id": journal.id, "deleted": _view_shown(before.held)}
 
@@ -1569,18 +1577,20 @@ def _schema_conflict(stored: Mapping[str, Any], live: Mapping[str, Any]) -> str:
 
 
 def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[], object],
-          check: _Check | None, what: str) -> _Sent:
-    """An admin write. After a 429 the client sends it again once `look`, the check
-    made before the first request, passes anew (`before_repeat`). After a lost answer
-    it is not sent again: `check` reads the target. Holding what was sent, the write is
-    done; as it was before, it did not land; neither, for someone edited it meanwhile,
-    or a read that fails, or no way to read, leaves the outcome unknown."""
+          since: int, check: _Check | None, what: str) -> _Sent:
+    """An admin write. `look`, the check made before the first request, must pass anew
+    (`before_repeat`) before the client sends it again after a 429, and before it is sent
+    the first time where the client paused since `since`, its count of pauses before
+    that check was first made. After a lost answer it is not sent again: `check` reads
+    the target. Holding what was sent, the write is done; as it was before, it did not
+    land; neither, for someone edited it meanwhile, or a read that fails, or no way to
+    read, leaves the outcome unknown."""
     try:
-        with before_repeat(client, look):
+        with before_repeat(client, look, since=since):
             return _Sent(write_call())
     except WriteUncertain as exc:
         lost = f"the answer to the write was lost ({exc.reason})"
-    except (NotionHTTPError, RateLimited, Stopped) as exc:
+    except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
         raise failure(exc) from None
     if check is None:
         raise Unknown(f"{lost}; nothing tells whether it landed: read {what}")

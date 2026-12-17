@@ -1,0 +1,307 @@
+"""What a write makes or changes, moved or edited while a read of the write waits, before
+its first request: a page made under a page, every write of level `admin`, a comment on
+a block.
+
+As for the writes of a page (`test_write_first_request`), what was looked at before the
+first request is looked at again where the client had to wait on a read since, and with
+no wait the requests are those there were. The admin writes are those of
+`test_write_admin_repeat`. Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import pytest
+from fake_notion import FakeNotion
+from test_body import block
+from test_create_database import make
+from test_read_body import _put
+from test_write_admin import schema_call
+from test_write_admin_repeat import (
+    DATABASES,
+    DB_OTHER,
+    Ready,
+    Write,
+    _done,
+    _plain,
+    _put_into,
+    _read_by_look,
+    _state,
+)
+from test_write_admin_repeat import PROFILES as ADMIN_PROFILES
+from test_write_admin_repeat import WRITES as ADMIN_WRITES
+from test_write_create import create
+from test_write_daemon import DS_MAIN, O21, P2, Daemon
+from test_write_first_request import (
+    OF_PAGE,
+    PAGE,
+    PROFILES,
+    UNDER_STRAY,
+    _assert_not_sent,
+)
+from test_write_nested_place import _pause
+from test_write_outside import outside_daemon  # noqa: F401
+from test_write_place_repeat import _assert_failed, _wait_out
+
+from trove.notion import LOOKS_MAX
+
+# Writes whose look reads more than one thing, so that a change can come after it is read.
+UNDER_PAGE = {
+    "create_page": Write("POST", _plain(
+        lambda d, profile: create(d, profile, parent={"page_id": PAGE},
+                                  properties={"title": "New"}), PAGE), "area"),
+    "create_database in a page in a page": Write("POST", _plain(
+        lambda d, profile: make(d, profile, parent=PAGE), PAGE), "root_admin"),
+}
+LOSING = {
+    "delete_property": {"op": "delete_property", "property": "Files"},
+    "change_type": {"op": "change_type", "property": "Files", "type": "rich_text"},
+}
+
+
+def _losing(change: dict) -> Write:
+    return Write("PATCH", _plain(lambda d, profile: schema_call(
+        d, [change], profile=profile, op="update_schema_destructive"), DS_MAIN))
+
+
+WITH_FILES = {f"{op} of files": _losing(change) for op, change in LOSING.items()}
+WRITES = UNDER_PAGE | WITH_FILES | ADMIN_WRITES
+
+
+def _ready(d: Daemon, fake: FakeNotion, what: str, profile: str | None = None) -> Ready:
+    d.profiles_path.write_text(ADMIN_PROFILES + PROFILES.replace("[profiles.both]",
+                                                                 "[profiles.area_both]"))
+    write = WRITES[what]
+    ready = write.ready(d, profile or write.profile)
+    d.mark = len(fake.requests)
+    return ready
+
+
+def _is_read(method: str, path: str) -> bool:
+    return method == "GET" or path.endswith("/query")
+
+
+def _asked(d: Daemon, fake: FakeNotion) -> list[str]:
+    """What was read before the first request that writes, by id; a query is `query`."""
+    out: list[str] = []
+    for method, path, _body, _headers in fake.requests[d.mark:]:
+        if not _is_read(method, path):
+            break
+        out.append(path.rpartition("/")[2])
+    return out
+
+
+def _writes(d: Daemon, fake: FakeNotion) -> list[str]:
+    return [p for m, p, _b, _h in fake.requests[d.mark:] if not _is_read(m, p)]
+
+
+def _look(fake: FakeNotion, what: str, target: str) -> list[str]:
+    """What one look of the write reads."""
+    if what in UNDER_PAGE:
+        return [PAGE, OF_PAGE.removesuffix("$").rpartition("/")[2]]
+    if what in WITH_FILES:
+        return [DS_MAIN, "query"]
+    look = _read_by_look(what, target)
+    if look[0] == "":  # the data source of the database made by the test
+        look[0] = fake.database(target)["data_sources"][0]["id"]
+    return look
+
+
+def _wait_on(fake: FakeNotion, read: str, then: Callable[[], object] = lambda: None, *,
+             status: int = 429, after: int = 0) -> None:
+    """The read of `read` is answered `status` once, and `then` runs meanwhile."""
+    fake.fail(f"/{read}$", status, 1, code="rate_limited", retry_after="30", then=then,
+              method="POST" if read == "query" else "GET", after=after)
+
+
+def _refused(d: Daemon, fake: FakeNotion, ready: Ready, code: str) -> dict:
+    answer = ready.send()
+    _assert_failed(d, answer, code)
+    assert _writes(d, fake) == []
+    return answer
+
+
+# -- what changed while a read waited -------------------------------------------------
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("what", UNDER_PAGE)
+def test_nothing_is_made_under_a_page_that_left_the_area_while_a_read_waited(
+    daemon: Daemon, fake: FakeNotion, what: str, status: int
+) -> None:
+    ready = _ready(daemon, fake, what)
+    _wait_on(fake, _look(fake, what, PAGE)[-1], lambda: fake.set_parent(PAGE, UNDER_STRAY),
+             status=status)
+
+    _refused(daemon, fake, ready, "forbidden")
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("what", DATABASES)
+def test_a_database_the_collection_left_while_a_read_waited_is_not_written(
+    daemon: Daemon, fake: FakeNotion, what: str, status: int
+) -> None:
+    ready = _ready(daemon, fake, what)
+    ds_id = _look(fake, what, ready.target)[0]
+    held: list[object] = []
+
+    def leave() -> None:
+        _put_into(fake, ds_id, DB_OTHER)
+        held.append(_state(fake))
+
+    _wait_on(fake, ready.target, leave, status=status)
+
+    answer = _refused(daemon, fake, ready, "version_conflict")
+
+    assert DB_OTHER in answer["error"]
+    assert [_state(fake)] == held
+
+
+@pytest.mark.parametrize("what", WITH_FILES)
+def test_a_schema_edited_while_the_read_of_the_files_waited_is_not_written(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    ready = _ready(daemon, fake, what)
+    extra = {"id": "eext", "name": "Extra", "type": "checkbox", "checkbox": {}}
+    _wait_on(fake, "query", lambda: fake.source(DS_MAIN)["properties"].update(Extra=extra))
+
+    answer = _refused(daemon, fake, ready, "version_conflict")
+
+    assert "Extra" in answer["error"]
+
+
+# -- a wait with nothing changed, and no wait -----------------------------------------
+
+
+@pytest.mark.parametrize("what", WRITES)
+def test_a_write_nothing_stands_against_goes_after_one_more_look(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    ready = _ready(daemon, fake, what)
+    look = _look(fake, what, ready.target)
+    _wait_on(fake, look[-1])
+
+    _done(ready.send())
+
+    assert _asked(daemon, fake) == [*look, look[-1], *look]
+    assert len(_writes(daemon, fake)) == 1
+
+
+@pytest.mark.parametrize("what", WRITES)
+def test_with_no_wait_the_requests_are_those_there_were(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    ready = _ready(daemon, fake, what)
+    look = _look(fake, what, ready.target)
+
+    _done(ready.send())
+
+    assert _asked(daemon, fake) == look
+    assert len(_writes(daemon, fake)) == 1
+
+
+@pytest.mark.parametrize("what", WRITES)
+def test_a_look_that_waits_every_time_stops_the_write_before_it_is_sent(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    ready = _ready(daemon, fake, what)
+    look = _look(fake, what, ready.target)
+    for n in range(1 + LOOKS_MAX):
+        _wait_on(fake, look[-1], after=n)
+
+    answer = _refused(daemon, fake, ready, "notion_error")
+
+    assert "waited" in answer["error"], answer
+    assert len(_asked(daemon, fake)) == (1 + LOOKS_MAX) * (len(look) + 1)
+
+
+# -- a comment on a block --------------------------------------------------------------
+
+
+def _blocks(d: Daemon, fake: FakeNotion) -> list[dict]:
+    """The body of P2: `a`, and after it a toggle, whose children are read after `a`."""
+    d.profiles_path.write_text(PROFILES)
+    blocks = [block("paragraph", "a"), block("toggle", "b", children=[block("paragraph", "c")])]
+    _put(fake, P2, blocks)
+    d.mark = len(fake.requests)
+    return fake._children[P2]
+
+
+def _note(d: Daemon, **asked: object) -> dict:
+    return d.call(op="add_comment", profile="area", page_id=P2, text="note", anchor="a",
+                  **asked)
+
+
+def _to_another_page(fake: FakeNotion) -> None:
+    fake._children.setdefault(O21, []).append(fake._children[P2].pop(0))
+
+
+def test_a_block_moved_to_another_page_while_a_read_waited_gets_no_comment(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    toggle = _blocks(daemon, fake)[1]["id"]
+    _pause(fake, f"^/v1/blocks/{toggle}/children", lambda: _to_another_page(fake))
+
+    answer = _note(daemon)
+
+    _assert_not_sent(daemon, fake, answer, "version_conflict")
+    assert "no longer in the body" in answer["error"], answer
+    assert fake.comments() == []
+
+
+def test_a_block_moved_while_its_comments_were_read_gets_no_reply(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _blocks(daemon, fake)
+    first = _done(_note(daemon))
+    daemon.mark = len(fake.requests)
+    _pause(fake, "^/v1/comments", lambda: _to_another_page(fake))
+
+    answer = _note(daemon, discussion_id=first["discussion_id"])
+
+    _assert_not_sent(daemon, fake, answer, "version_conflict")
+    assert len(fake.comments()) == 1
+
+
+def test_a_block_moved_while_the_comment_waits_to_be_sent_again_gets_none(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _blocks(daemon, fake)
+    _wait_out(fake, "POST", lambda: _to_another_page(fake))
+
+    answer = _note(daemon)
+
+    _assert_failed(daemon, answer, "version_conflict")
+    assert len(_writes(daemon, fake)) == 1
+    assert fake.comments() == []
+
+
+def test_the_key_of_a_comment_on_a_block_that_moved_is_free(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    toggle = _blocks(daemon, fake)[1]["id"]
+    _pause(fake, f"^/v1/blocks/{toggle}/children", lambda: _to_another_page(fake))
+    refused = _note(daemon, idempotency_key="note-1")
+    fake._children[P2].insert(0, fake._children[O21].pop())
+
+    answer = _done(_note(daemon, idempotency_key="note-1"))
+
+    assert refused["code"] == "version_conflict", refused
+    assert [c["id"] for c in fake.comments()] == [answer["comment_id"]]
+
+
+@pytest.mark.parametrize("waits", [False, True])
+def test_the_block_is_looked_at_again_only_after_a_wait(
+    daemon: Daemon, fake: FakeNotion, waits: bool
+) -> None:
+    at, toggle = (b["id"] for b in _blocks(daemon, fake))
+    if waits:
+        _pause(fake, f"^/v1/blocks/{toggle}/children")
+
+    _done(_note(daemon))
+
+    asked = [p for _m, p, _b, _h in fake.requests[daemon.mark:]]
+    assert asked.count(f"/v1/blocks/{at}") == waits
+    assert asked.count(f"/v1/pages/{P2}") == 1 + waits
+    assert len(_writes(daemon, fake)) == 1

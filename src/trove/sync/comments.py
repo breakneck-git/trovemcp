@@ -7,9 +7,10 @@ The text is markdown of one paragraph, read by the body's converter into the
 `rich_text` of `POST /v1/comments` (`trove.body.inline`), and written back by
 it when read; Notion's own `markdown` is not sent: its reading changes with
 `markdown_version`. The rights are the page's, checked by the caller as
-for `update_page`. A reply's discussion is looked for among the comments
-Notion lists on that page: the page it is on is Notion's word, not the
-caller's.
+for `update_page`; where they are looked at again before the POST, so is a block the
+comment is on: it must be in the body of the page still. A reply's discussion is
+looked for among the comments Notion lists on that page: the page it is on is
+Notion's word, not the caller's.
 
 The caller reads a body as markdown and never sees its blocks: a block is named
 by `anchor`, a fragment of its text as the caller sees it: the line read_body
@@ -55,18 +56,20 @@ from trove.notion import (
     next_cursor,
 )
 from trove.settings import bare, is_id
-from trove.sync import body_read
+from trove.sync import body_read, write_area
 from trove.sync.write_journal import (
     LOOK_BACK,
     Ambiguous,
     Failed,
     Journal,
     Unknown,
+    before_repeat,
     failure,
     key_checked,
     landed_then_failed,
     listing_wait,
     open_before,
+    read,
 )
 from trove.version import canonical_json
 from trove.write_values import Refused
@@ -103,7 +106,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
         "discussion_id": payload.get("discussion_id"), "text": text,
     }).encode()).hexdigest()
     journal.note(request_hash=request_hash)
-    post = _Post(client, journal, payload, where, text, keyed=key is not None)
+    post = _Post(client, journal, page_id, payload, where, text, keyed=key is not None)
     if request.get("dry_run"):
         journal.open("pending", after_json=canonical_json({**where, "text": text}))
         write_id = journal.end("dry_run")
@@ -124,16 +127,20 @@ class _Post(NamedTuple):
 
     client: NotionClient
     journal: Journal
+    page_id: str
     payload: dict
     where: dict
     text: str
     keyed: bool
 
     def send(self) -> dict:
-        """POST the comment into the open row, never twice on its own."""
+        """POST the comment into the open row, never twice on its own. The look at the
+        page declared around the call takes in the block the comment is on
+        (`_on_page`)."""
         self.journal.keeps_lost_at = False
         try:
-            made = self.client.create_comment(self.payload)
+            with before_repeat(self.client, self._on_page, also=True):
+                made = self.client.create_comment(self.payload)
         except WriteUncertain as exc:
             retry = ("a retry with the same idempotency_key looks for it before adding it"
                      if self.keyed else "a retry without idempotency_key adds a second one")
@@ -141,12 +148,21 @@ class _Post(NamedTuple):
                 from None
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped, Failed) as exc:
             # Notion refused, it was never sent, or the look before it was sent
-            # again after a 429 stopped it (Failed), or waited itself each time it was
-            # taken (NotionUnavailable): the key is free again.
+            # stopped it (Failed), or waited itself each time it was taken
+            # (NotionUnavailable): the key is free again.
             if self.keyed:
                 self.journal.update(idempotency_key=None)
             raise (exc if isinstance(exc, Failed) else failure(exc)) from None
         return self.took(made, created=None)
+
+    def _on_page(self) -> None:
+        """Refused unless the block the comment is on, where it is on one, is in the body
+        of the page now: the profile may hold nothing where it was moved to."""
+        block_id = self.where.get("block_id")
+        if block_id is not None and not write_area.in_body(
+                self.page_id, block_id, partial(read, self.client.get_block)):
+            raise Refused("version_conflict", f"block {block_id} is no longer in the body of "
+                          f"page {self.page_id}: it was moved or deleted since")
 
     def took(self, made: dict, *, created: bool | None) -> dict:
         """The row of the comment `made` done, and the answer: `created` False

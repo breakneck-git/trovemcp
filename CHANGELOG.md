@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   had to wait itself is taken again, three times at most, then the write ends
   `notion_error`; so it is now before a request sent again too. With no such wait the
   requests are those there were.
+- So do `create_page`, `create_database`, `update_database`, `trash_database`,
+  `restore_database`, `update_schema`, `update_schema_destructive`, `create_view`,
+  `update_view`, `delete_view` and the `revert` of a write of a schema, a database or a
+  view, at what they looked at before their first request: the place of the page the new
+  one goes under, the database of the collection and every data source in it, the schema,
+  the view.
+- `add_comment` on a block looks at the block as well, where it looks at the page again
+  before the comment is sent: one no longer in the body of the page gets no comment, and
+  the write ends `version_conflict`.
 - A write is answered where the daemon itself fails as it looks at the page again, before
   a request is sent again, or sent the first time once a read of the call had to wait.
   With no answer lost it is `internal_error`, a new code: nothing was written. Before, the

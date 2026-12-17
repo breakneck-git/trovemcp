@@ -79,6 +79,8 @@ to; a new page, while the profile holds the page or the collection it is made in
 request passes anew (`writes_admin`). What stops it is `failed`, a request having
 gone: `forbidden`, `unknown_collection`, `version_conflict`, or `notion_error` or
 `sync_down` for a look that fails or is stopped, unless an answer was lost before.
+The same look is taken before the first request of each of these writes where a read of
+the call had to wait since (`NotionClient.look_if_paused`).
 
 After the write the page is read again and written into the database with the
 time of that answer (`fetched_at`), so the next read is fresh without a pass of
@@ -311,6 +313,8 @@ class _Create:
     # The request as asked, but its body: what its request_hash and a retry
     # with its key and another request look for.
     asked: dict
+    # The client's count of pauses before its place was first looked at.
+    since: int
 
 
 def _unknown(journal: _Journal, exc: _Unknown) -> dict:
@@ -813,6 +817,7 @@ class WriteService:
     ) -> _Create:
         """The page a create request asks for, checked against the collection's
         schema and the profile's level on it."""
+        since = self._client.pauses()
         parent = request.get("parent")
         template = _template(request.get("template"))
         if template is not None and not (isinstance(parent, dict) and "collection" in parent):
@@ -875,6 +880,7 @@ class WriteService:
             asked={"parent": parent, "properties": properties, "icon": icon,
                    **({"template": template.get("template_id", "default")}
                       if template is not None else {})},
+            since=since,
         )
 
     def _in_collection(self, journal: _Journal | None, profile: Profile, parent: Any,
@@ -1161,13 +1167,14 @@ class WriteService:
 
     def _post(self, journal: _Journal, profile: Profile, create: _Create) -> dict:
         """POST the page, its place looked at again before it is sent again after a
-        429 (`_allow_parent`), and never twice on its own: after a lost answer the
-        collection is looked through; no page there leaves the outcome unknown,
-        for a page just made may not be listed yet — a retry with the key looks
-        again before it makes one."""
+        429, or sent the first time once the client paused since (`_allow_parent`), and
+        never twice on its own: after a lost answer the collection is looked through; no
+        page there leaves the outcome unknown, for a page just made may not be listed yet
+        — a retry with the key looks again before it makes one."""
         journal.keeps_lost_at = False
         try:
-            with before_repeat(self._client, lambda: self._allow_parent(profile, create)):
+            with before_repeat(self._client, lambda: self._allow_parent(profile, create),
+                               since=create.since):
                 page = self._client.create_page(create.api)
             fetched_at = self._client.received_at()
         except WriteUncertain as exc:
@@ -1196,9 +1203,10 @@ class WriteService:
                     f"makes one only {LIST_DELAY.seconds} s after this"
                 ) from None
             page, fetched_at = found
-        except (NotionHTTPError, RateLimited, Stopped, _Failed) as exc:
+        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped, _Failed) as exc:
             # Notion refused, it was never sent, or the look before it was sent
-            # again after a 429 stopped it (_Failed): the key is free again.
+            # stopped it (_Failed), or waited itself each time it was taken
+            # (NotionUnavailable): the key is free again.
             journal.update(idempotency_key=None)
             raise (exc if isinstance(exc, _Failed) else _failure(exc)) from None
         return self._take_made(journal, create, page, fetched_at, created=True)

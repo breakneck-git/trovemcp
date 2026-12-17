@@ -786,8 +786,11 @@ the place of the page and the rights there before their first request, and again
 request is sent again, or sent the first time once a read of the call had to wait (a 429,
 a 5xx, a network error). With the place they look at what else the write goes by: the
 version of the page, where the write names one, the body to erase, the place a page is
-moved to. What changed meanwhile stops the write. A look that had to wait itself is taken
-again, three times at most, then the write stops.
+moved to, the block a comment is on. What changed meanwhile stops the write. A look that
+had to wait itself is taken again, three times at most, then the write stops. So it is for
+`create_page`, with the place the page is made in, and for the writes of level `admin`,
+with the schema, the database and every data source in it, the view, or the place a
+database is made in.
 
 The way to the trash is not a lock either. The icon, the cover and comments are
 not compared (nor is the body, by `trash_page` with `expected_version`), and an
