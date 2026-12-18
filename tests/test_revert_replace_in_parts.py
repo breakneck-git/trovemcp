@@ -357,11 +357,14 @@ def test_the_revert_of_the_revert_of_an_append_made_in_two_calls_brings_all_of_i
     parts = _to_the_end(daemon, done["write_id"])
     assert [a["trashed"] for a in parts] == [3, 2]
     assert _read(daemon)["markdown"] == "kept\n"
+    kept = fake.block_ids(P1)
     priced(monkeypatch, 100)
 
     again = _revert(daemon, parts[-1]["write_id"])
 
-    assert again["ok"] is True and again["left"] == [], again
+    # The blocks both calls took out come back, by one append; "kept" stays.
+    assert again["ok"] is True and again["written"] == 5, again
+    assert "trashed" not in again and fake.block_ids(P1)[:1] == kept
     assert _read(daemon)["markdown"] == after == "kept\n\na\n\nb\n\nc\n\nd\n\ne\n"
 
 
@@ -386,7 +389,7 @@ def test_the_revert_of_the_revert_of_an_append_goes_back_past_a_call_that_kept_n
 
     again = _revert(daemon, parts[-1]["write_id"])
 
-    assert again["ok"] is True and again["left"] == [], again
+    assert again["ok"] is True and again["written"] == 5, again
     assert _read(daemon)["markdown"] == after == "kept\n\na\n\nb\n\nc\n\nd\n\ne\n"
 
 

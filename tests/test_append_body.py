@@ -528,20 +528,22 @@ def test_the_revert_of_an_append_trashes_its_top_level_not_the_children_written_
     assert _read(daemon)["markdown"] == "old\n"
 
 
-def test_the_revert_of_a_revert_of_an_append_on_a_lossy_body_is_refused_as_any_replace(
+def test_the_revert_of_a_revert_of_an_append_on_a_lossy_body_puts_its_block_back(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "old"), _table()])
+    stood = fake.block_ids(P1)
     done = _append(daemon, "new")
     undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
     assert undone["ok"] is True, undone
 
     answer = daemon.call(op="revert", profile="editor", write_id=undone["write_id"])
 
-    # Its row keeps the ids it trashed of no block: it goes back by markdown, which
-    # the table refuses; only an append journaled before the ids is to revert by hand.
-    assert answer["code"] == "invalid_value", answer
-    assert "journaled before" not in answer["error"]
+    # Only the block it took out goes back, after the table, which stays as it is:
+    # no markdown of the table is written.
+    assert answer["ok"] is True and answer["written"] == 1, answer
+    assert fake.block_ids(P1)[:2] == stood and len(fake.block_ids(P1)) == 3
+    assert answer["body_version"] == done["body_version"]
 
 
 # -- a revert over several calls: what is left of it -----------------------------

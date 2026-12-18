@@ -1781,7 +1781,7 @@ class WriteService:
             # An edit of someone else's, a trash of its own that landed late, or a body
             # not read after: the row does not tell.
             progress = json.loads(row["after_json"] or "{}")
-            if self._done_op(row) != "append_body" or "made" not in progress:
+            if "made" not in progress:
                 then = ("read_body, then replace_body with this row's before_json, any edit "
                         "of the body carried over into it")
             elif progress.get("made_whole"):
@@ -1864,7 +1864,9 @@ class WriteService:
             made: list[str] | None = progress.get("made")
             # A revert of a part of its revert wrote the body anew: the blocks it
             # made are others now, and it goes back by the body before it, below.
-            if done == "append_body" and made is not None and not self._begun_anew(write_id):
+            # The blocks it made are kept by an append, and by the revert that put
+            # back the row a revert of one took out (`body_write.unreplace`).
+            if made is not None and not self._begun_anew(write_id):
                 if not progress.get("made_whole", row["state"] == "done"):
                     # A row that failed before `made_whole` was kept may list blocks
                     # after the new ones: the answer to a put not at the end names them.
@@ -1967,7 +1969,9 @@ class WriteService:
                 try:
                     return body_write.unreplace(
                         self._conn, self._client, journal, page_id, back, stood, admit=admit,
-                        arrived=arrived, began=began["id"], whose=whose, part_by=part_by)
+                        arrived=arrived, began=began["id"], whose=whose, part_by=part_by,
+                        row_out=began["version_before"] if self._took_a_row(row, progress)
+                        else None)
                 except Refused as exc:
                     if done != "append_body" or made is not None or exc.code != "invalid_value":
                         raise
@@ -2409,13 +2413,34 @@ class WriteService:
         after it read a body the ones before had moved already."""
         first = row
         if row["op"] == "revert" and row["reverts"] is not None:
-            undone = self._conn.execute(
-                "SELECT after_json FROM writes WHERE id = ?", (row["reverts"],)).fetchone()
-            kept = json.loads(undone["after_json"] or "{}") if undone is not None else {}
             for earlier, _progress in self._moved_by_reverts(
-                    row["reverts"], isinstance(kept, dict) and "made" in kept, row["id"]):
+                    row["reverts"], self._made_by(row["reverts"]), row["id"]):
                 first = earlier
         return first
+
+    def _made_by(self, write_id: int) -> bool:
+        """Whether the row of write `write_id` keeps the blocks it made by their
+        ids (`made`): an append, or the revert that put back a row of them."""
+        undone = self._conn.execute(
+            "SELECT after_json FROM writes WHERE id = ?", (write_id,)).fetchone()
+        kept = json.loads(undone["after_json"] or "{}") if undone is not None else {}
+        return isinstance(kept, dict) and "made" in kept
+
+    def _took_a_row(self, row: sqlite3.Row, progress: dict[str, Any]) -> bool:
+        """Whether `row` is the revert that took the last of the blocks the write
+        it reverts made (kept by their ids, `made`) out of the body, and did only
+        that: it trashed some, wrote none, and wrote no body back (`copied`). Its
+        revert puts back those the reverts of the write took (`_began`), where
+        they stood (`body_write.unreplace`). One that left blocks of the write
+        standing is reverted as before: the write is not reverted yet, and its
+        revert goes on by its blocks."""
+        if row["op"] != "revert" or row["reverts"] is None or not progress.get("trashed") \
+                or progress.get("written") or "copied" in progress:
+            return False
+        undone = self._conn.execute(
+            "SELECT reverted_by FROM writes WHERE id = ?", (row["reverts"],)).fetchone()
+        return undone is not None and undone["reverted_by"] == row["id"] \
+            and self._made_by(row["reverts"])
 
     def _begun_anew(self, write_id: int) -> bool:
         """Whether a revert of write `write_id` was itself reverted by calls that

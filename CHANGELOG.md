@@ -125,6 +125,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `replace_body`, `update_block` and `delete_blocks` refuse the page with
   `body_too_large`, and the body is edited in Notion. Nothing is checked anew:
   the tools only say it.
+- The `revert` of the `revert` of an `append_body` puts back only the blocks that
+  revert took out, where they stood (at the start, at the end or after the block the
+  append named), by one append: the blocks around them keep their ids, and with them
+  their comments and the links to them, and a body that holds what markdown does not
+  carry (a callout, a colour, a mention) is no longer refused `invalid_value`. Before,
+  it wrote the whole body anew, as new blocks. Its row keeps the blocks it made
+  (`made`), as an append's does, and its own `revert` sends those to the trash. The
+  `revert` of a revert that wrote a body back (`copied`) still writes the body before
+  it whole.
 
 ## [0.2.4] - 2026-12-18
 

@@ -1,0 +1,137 @@
+"""The revert of the revert of an `append_body`: that revert only took the row
+of blocks the append made out of the body, and its revert puts that row back
+where it stood, by one append at that place, the blocks around it left as they
+are, their ids too. It is journaled as an append (`made`), and its own revert
+trashes the blocks it made, by their ids. A revert that wrote a body back
+(`copied`) is reverted as before: by the body before it, written whole.
+Notion is the fake on 127.0.0.1; every id and text is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from fake_notion import FakeNotion
+from test_append_body import _append, _read
+from test_body import block
+from test_read_body import _put
+from test_revert_replace_in_place import _replace, _revert, _row
+from test_write_daemon import P1, Daemon
+
+_RUN = "a\n\nb\n\nc\n"
+
+# Where the append put its row, by the blocks that stood: the place to give it.
+_PLACES: dict[str, Callable[[list[str]], Any]] = {
+    "end": lambda stood: "end",
+    "start": lambda stood: "start",
+    "after_block": lambda stood: {"after_block": stood[0]},
+}
+
+
+def _sent(fake: FakeNotion, since: int) -> list[tuple[str, str, Any]]:
+    """(method, path, body) of the requests about blocks sent since request `since`."""
+    return [(method, path, body) for method, path, body, _ in fake.requests[since:]
+            if path.startswith("/v1/blocks/") and method in ("PATCH", "DELETE")]
+
+
+def _undone(daemon: Daemon, fake: FakeNotion, stood: list[dict], place: str,
+            ) -> tuple[dict, dict, list[str]]:
+    """`stood` put, the row appended at `place` and that append reverted: the
+    append's answer, its revert's, and the ids of the blocks that stood."""
+    _put(fake, P1, stood)
+    ids = fake.block_ids(P1)
+    done = _append(daemon, _RUN, position=_PLACES[place](ids))
+    assert done["ok"] is True, done
+    undone = _revert(daemon, done["write_id"])
+    assert undone["ok"] is True and undone["trashed"] == 3, undone
+    assert fake.block_ids(P1) == ids
+    return done, undone, ids
+
+
+@pytest.mark.parametrize("place", list(_PLACES))
+def test_the_revert_of_the_revert_of_an_append_puts_the_row_back_where_it_stood(
+    daemon: Daemon, fake: FakeNotion, place: str
+) -> None:
+    done, undone, ids = _undone(
+        daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], place)
+    since = len(fake.requests)
+
+    again = _revert(daemon, undone["write_id"])
+
+    assert again["ok"] is True, again
+    assert again["written"] == 3 and again.get("trashed", 0) == 0, again
+    sent = _sent(fake, since)
+    assert [(method, path) for method, path, _ in sent] == [
+        ("PATCH", f"/v1/blocks/{P1}/children")]
+    assert len(sent[0][2]["children"]) == 3
+    assert again["body_version"] == done["body_version"]
+    now = fake.block_ids(P1)
+    assert [i for i in now if i in ids] == ids  # the blocks that stood, their ids kept
+    at = {"end": 2, "start": 0, "after_block": 1}[place]
+    assert now[:at] + now[at + 3:] == ids
+    progress = json.loads(_row(daemon, again["write_id"])["after_json"])
+    assert progress["made"] == now[at:at + 3] and progress["made_whole"] is True
+    assert (progress["written"], progress.get("trashed", 0)) == (3, 0)
+
+
+def test_the_row_is_put_back_on_a_body_that_markdown_does_not_carry_all_of(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    callout = block("callout", "Note this",
+                    icon={"type": "emoji", "emoji": "\N{ELECTRIC LIGHT BULB}"})
+    done, undone, ids = _undone(daemon, fake, [callout], "end")
+    assert _read(daemon)["lossless"] is False
+
+    again = _revert(daemon, undone["write_id"])
+
+    assert again["ok"] is True, again
+    assert again["written"] == 3 and fake.deletes()[3:] == []
+    assert fake.block_ids(P1)[0] == ids[0]
+    assert again["body_version"] == done["body_version"]
+
+
+@pytest.mark.parametrize("place", list(_PLACES))
+def test_the_revert_of_the_row_put_back_trashes_the_blocks_it_made_and_only_those(
+    daemon: Daemon, fake: FakeNotion, place: str
+) -> None:
+    done, undone, ids = _undone(
+        daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], place)
+    before = _read(daemon)["markdown"]
+    again = _revert(daemon, undone["write_id"])
+    assert again["ok"] is True, again
+    made = [i for i in fake.block_ids(P1) if i not in ids]
+    since = len(fake.requests)
+
+    back = _revert(daemon, again["write_id"])
+
+    assert back["ok"] is True and back["trashed"] == 3, back
+    assert _sent(fake, since) == [("DELETE", f"/v1/blocks/{i}", None) for i in made]
+    assert fake.block_ids(P1) == ids
+    assert _read(daemon)["markdown"] == before
+    refused = _revert(daemon, done["write_id"])
+    assert refused["ok"] is False, refused
+    assert (f"write {done['write_id']} is already reverted by write "
+            f"{undone['write_id']}") in refused["error"]
+
+
+def test_the_revert_of_a_revert_that_wrote_the_body_before_back_writes_it_whole_as_before(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+    done = _replace(daemon, "new\n")
+    assert done["ok"] is True, done
+    undone = _revert(daemon, done["write_id"])
+    assert undone["ok"] is True, undone
+    assert json.loads(_row(daemon, undone["write_id"])["after_json"])["copied"] is True
+    standing = fake.block_ids(P1)
+
+    again = _revert(daemon, undone["write_id"])
+
+    assert again["ok"] is True, again
+    assert (again["written"], again["trashed"]) == (1, 1), again
+    assert "made" not in json.loads(_row(daemon, again["write_id"])["after_json"])
+    assert fake.deletes()[-1:] == standing
+    assert _read(daemon)["markdown"] == "new\n"

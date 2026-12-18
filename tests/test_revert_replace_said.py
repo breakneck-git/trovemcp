@@ -218,28 +218,27 @@ def test_a_revert_of_a_revert_too_large_names_no_row_of_a_revert_journaled_witho
     _the_way_by_hand(answer["error"], first)
 
 
-def test_a_revert_of_a_revert_of_too_many_blocks_names_the_row_of_the_first_of_its_calls(
+def test_a_revert_of_a_revert_of_an_append_to_too_many_blocks_puts_back_only_its_own(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An append to a body of more blocks than a call writes, reverted in two
-    calls: the body before that revert is too many blocks for its revert, and it
-    is in the row of the first of the two."""
+    calls: the body before that revert is too many blocks for one call to write,
+    but its revert writes only the blocks the two calls took out."""
     priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
     _put(fake, P1, [block("bulleted_list_item", f"old {n}", children=[
         block("bulleted_list_item", f"old {n}.{m}") for m in range(100)]) for n in range(11)])
     done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
     assert done["ok"] is True, done
     priced(monkeypatch, 16)  # the read before (13) and three trashes
-    first, last = (a["write_id"] for a in _to_the_end(daemon, done["write_id"]))
+    _first, last = (a["write_id"] for a in _to_the_end(daemon, done["write_id"]))
     priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
     sent = len(fake.requests)
 
     answer = _revert(daemon, last)
 
-    assert answer["code"] == "body_too_large", answer
-    assert "the body before makes 1116 blocks; a revert writes at most" in answer["error"]
-    _the_way_by_hand(answer["error"], first)
-    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+    assert answer["ok"] is True and answer["written"] == 5, answer
+    assert answer["body_version"] == done["body_version"]
+    assert [method for method, _path in _sent(fake, sent) if method != "GET"] == ["PATCH"]
 
 
 def test_a_revert_of_a_revert_broken_off_names_the_row_of_the_first_of_its_calls(

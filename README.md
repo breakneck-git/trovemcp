@@ -825,7 +825,10 @@ block was made this is not looked at, and a block moved to another page meanwhil
 the rest there.
 
 The `revert` of an `append_body` or a `replace_body` goes in parts where one call does
-not hold it. That of an append sends its blocks to the trash. That of a replace brings
+not hold it. That of an append sends its blocks to the trash; the `revert` of that
+revert puts back only those blocks, where they stood, by one append, the blocks around
+them left as they are, and its own `revert` sends to the trash the blocks it made. That
+of a replace brings
 back the body before it: where the replace stopped before it trashed an old block, only
 its own blocks go to the trash and the old ones keep their ids; otherwise the body before
 is written anew at the end, as new blocks, and read back, and only then the blocks that

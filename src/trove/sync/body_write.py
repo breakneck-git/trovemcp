@@ -96,7 +96,11 @@ body it left known, the next writes the body before whole anew, the part among
 the blocks it then trashes; else none goes on from it
 (`writes._left_by_reverts`). The call stopped says which itself
 (`_Writer.then`). The revert of such a revert brings back the body
-the first of its calls found (`writes._began`).
+the first of its calls found (`writes._began`). The revert of a revert that
+only trashed blocks an append made, by their ids, puts that row back where it
+stood by one append, journaled as one (`made`), where the body before is the
+body found with that row in it at one place (`_row_out`): no block around it is
+touched.
 
 Where a revert does not put the body back, its refusal says what does. A body
 before that one call does not write back, and a revert stopped with the body it
@@ -717,7 +721,7 @@ def unreplace(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int | None, str] | None, *, admit: Callable[[str], None],
     arrived: float, began: int, whose: str = "replace",
-    part_by: tuple[int, bool] | None = None,
+    part_by: tuple[int, bool] | None = None, row_out: str | None = None,
 ) -> dict:
     """The revert of a write by the body before it: a replace, an append
     journaled without its blocks, or a revert of either (`whose`). `request`:
@@ -741,10 +745,18 @@ def unreplace(
     Else the body before is written whole at the end of the body, the blocks
     there left alone, and read back; only then those blocks go to the trash, as
     many as the call still holds (`_copy_then_trash`). What either way leaves, a
-    revert of the same write again takes up (`unappend`)."""
+    revert of the same write again takes up (`unappend`).
+
+    `row_out`: the version of the body before, where the write only took out of
+    it a row of blocks another had made (the revert of an append, by their ids).
+    The body read now, with one row in it at one place, making that very body
+    (`_row_out`), the row is put back there by one append, as `append_body`
+    puts it, nothing sent to the trash, no block around it touched; the call is
+    journaled as an append, the blocks it made kept (`made`), and its revert
+    trashes those. Not so, it goes the way above."""
     return _trashing(conn, client, journal, page_id, whose, partial(
         _unreplace_open, conn, client, journal, page_id, request, stood,
-        admit=admit, arrived=arrived, began=began, part_by=part_by))
+        admit=admit, arrived=arrived, began=began, part_by=part_by, row_out=row_out))
 
 
 def _trashing(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
@@ -781,7 +793,7 @@ def _unreplace_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int | None, str] | None, writer: _Writer, *,
     admit: Callable[[str], None], arrived: float, began: int,
-    part_by: tuple[int, bool] | None,
+    part_by: tuple[int, bool] | None, row_out: str | None,
 ) -> dict:
     waited = time.monotonic() - arrived
     expected = _expected(request)
@@ -797,6 +809,15 @@ def _unreplace_open(
             f"{exc.message}; write {by}, a revert of write {journal.reverts} broken "
             f"off, left {'all' if whole else 'a part'} of the body before at the end of the "
             f"page, to trash with the blocks that stood before it: {by_hand(began)}")) from None
+    put_back = None if row_out is None else _row_out(live, request["markdown"], row_out)
+    if put_back is not None:
+        row, position = put_back
+        writer.made = []
+        with _else(by_hand(began)):
+            writer.of = _sized(row, "a revert", "the blocks it puts back")
+        return _after_read(conn, client, journal, page_id, request, row, position, expected,
+                           writer, live, replace=False, admit=None, waited=waited,
+                           way=by_hand(began))
     found = len(live) if stood is None or stood[0] is None else stood[0]
     if stood is not None and body.render(live[:found]).version == stood[1]:
         return _trash_some(conn, client, journal, page_id, live,
@@ -810,6 +831,53 @@ def _unreplace_open(
     return _copy_then_trash(conn, client, journal, page_id, live, blocks, expected, writer,
                             admit=admit, dry_run=dry_run, arrived=arrived, waited=waited,
                             began=began)
+
+
+def _row_out(live: list[dict[str, Any]], markdown: str, version: str,
+             ) -> tuple[list[dict[str, Any]], Any] | None:
+    """The body before a write (`markdown`, at `version`) as the body `live` with
+    one row of blocks put in it at one place: that row, parsed, and the
+    `position` an append puts it at; None where no row does that. Blocks are
+    joined by an empty line (`body.render`): the markdown before is that of the
+    blocks of `live` before the place, the row's, and that of those after. The
+    version, which keeps what markdown does not carry of a block, decides: a
+    row that reads the same but is not the same body is no answer. Each block
+    is rendered once: the places looked at are those where the markdown of the
+    blocks before and after them is still that of `live`."""
+    parts = [body.render([b]).markdown for b in live]
+    # Where the markdown of the first `at` blocks ends, while it is theirs.
+    heads = [0]
+    for part in parts:
+        at = heads[-1] + (len(heads) > 1)
+        if not (markdown.startswith("\n" * (len(heads) > 1), heads[-1])
+                and markdown.startswith(part, at)):
+            break
+        heads.append(at + len(part))
+    # Where the markdown of the blocks from `at` on begins, while it is theirs.
+    tails = {len(live): len(markdown)}
+    for at in range(len(live) - 1, -1, -1):
+        end = tails[at + 1] - (at + 1 < len(live))
+        if not (markdown.endswith("\n" * (at + 1 < len(live)), 0, tails[at + 1])
+                and markdown.endswith(parts[at], 0, end)):
+            break
+        tails[at] = end - len(parts[at])
+    for at in range(len(heads)):
+        if at not in tails:
+            continue
+        middle = markdown[heads[at] + (at > 0):tails[at] - (at < len(live))]
+        if heads[at] + (at > 0) > tails[at] - (at < len(live)) or not middle.strip():
+            continue
+        try:
+            row = body.parse(middle)
+        except Refused:
+            continue
+        if not row or body.render(
+                [*live[:at], *map(_as_sent, row), *live[at:]]).version != version:
+            continue
+        if at == len(live):
+            return row, "end"
+        return row, "start" if at == 0 else {"after_block": live[at - 1]["id"]}
+    return None
 
 
 def _copy_then_trash(
@@ -1023,9 +1091,11 @@ def _after_read(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, blocks: list[dict[str, Any]], position: Any, expected: str,
     writer: _Writer, live: list[dict[str, Any]], *, replace: bool,
-    admit: Callable[[str], None] | None, waited: float,
+    admit: Callable[[str], None] | None, waited: float, way: str | None = None,
 ) -> dict:
-    """The write of `blocks` to the body `live`, read at `expected` (`read_before`)."""
+    """The write of `blocks` to the body `live`, read at `expected` (`read_before`).
+    `way`: what a refusal `body_too_large` says is next; None, that of an append
+    (`_less`)."""
     above = 0.0
     if admit is not None:
         # No body read_before lets through holds one (it is not lossless): the level
@@ -1033,7 +1103,7 @@ def _after_read(
         above = _admit_trash(live, admit)
     # A body read_body cannot read after is one no write can follow: its
     # requests are counted with those of the whole call.
-    with nullcontext() if replace else _else(partial(_less, live, blocks)):
+    with nullcontext() if replace else _else(way or partial(_less, live, blocks)):
         patches, finds = _appends(blocks)
         _within_one_call(live, blocks if replace else [*live, *blocks], patches,
                          len(live) if replace else 0, "replace" if replace else "append",
