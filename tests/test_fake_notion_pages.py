@@ -1,0 +1,58 @@
+"""The fake Notion refuses a page request as Notion does (API 2026-03-11).
+
+The fake stands in for Notion in every write test, so what it lets through is
+what those tests cannot catch: a body key Notion refuses, a page kept after the
+request that made it was refused, more blocks in one request than Notion takes.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from fake_notion import FakeNotion
+from test_write_daemon import DS_MAIN, P1
+
+from trove.notion import NotionClient, NotionHTTPError
+
+FIRST_MADE = "00000000-0000-4000-9000-000000000001"
+NAME = {"Name": {"title": [{"type": "text", "text": {"content": "New"}}]}}
+
+
+@pytest.fixture(name="client")
+def notion_client(fake: FakeNotion) -> NotionClient:
+    return NotionClient("secret-xyz", version="2026-03-11", base_url=fake.base_url)
+
+
+def refused(call: Any) -> NotionHTTPError:
+    with pytest.raises(NotionHTTPError) as caught:
+        call()
+    return caught.value
+
+
+def create(client: NotionClient, **body: Any) -> dict:
+    return client.create_page({"parent": {"data_source_id": DS_MAIN}, **body})
+
+
+def test_a_key_notion_does_not_take_when_a_page_is_made_is_a_validation_error(
+    client: NotionClient,
+) -> None:
+    error = refused(lambda: create(client, properties=NAME, is_locked=True))
+
+    assert (error.status, error.code) == (400, "validation_error")
+    assert "is_locked" in str(error.message)
+
+
+def test_a_key_notion_does_not_take_when_a_page_is_patched_is_a_validation_error(
+    client: NotionClient,
+) -> None:
+    error = refused(lambda: client.patch_page(P1, {"parent": {"page_id": P1}}))
+
+    assert (error.status, error.code) == (400, "validation_error")
+    assert "parent" in str(error.message)
+
+
+def test_the_keys_notion_takes_are_taken(client: NotionClient) -> None:
+    made = create(client, properties=NAME, icon={"type": "emoji", "emoji": "🌱"},
+                  notifications={"mode": "silent"})
+    client.patch_page(made["id"], {"is_locked": True, "notifications": {"mode": "silent"}})

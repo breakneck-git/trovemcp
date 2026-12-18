@@ -717,6 +717,7 @@ class FakeNotion:
             raise _Rejected(404, "object_not_found", "no such page")
         if not isinstance(body, dict):
             raise _invalid("body failed validation")
+        _only_keys(body, _PATCH_PAGE_KEYS)
         if "in_trash" in body and not isinstance(body["in_trash"], bool):
             raise _invalid("body.in_trash should be a boolean")
         page = self._pages[page_id]
@@ -840,6 +841,7 @@ class FakeNotion:
         and paragraphs as its body (at most 100)."""
         if not isinstance(body, dict) or not isinstance(body.get("parent"), dict):
             raise _invalid("body.parent should be defined")
+        _only_keys(body, _POST_PAGE_KEYS)
         under = body["parent"].get("page_id")
         ds_id = body["parent"].get("data_source_id")
         if under is not None:
@@ -1691,6 +1693,22 @@ def _listed(results: list[dict], query: dict[str, list[str]]) -> dict:
 
 def _invalid(message: str) -> _Rejected:
     return _Rejected(400, "validation_error", message)
+
+
+# The top-level body parameters Notion documents for POST /v1/pages and PATCH
+# /v1/pages/{id} (API 2026-03-11: `additionalProperties: false`): a key outside
+# them is a 400, whether or not the fake does anything with it.
+_POST_PAGE_KEYS = frozenset({
+    "parent", "custom_page", "properties", "icon", "cover", "content", "children", "markdown",
+    "allow_async", "markdown_version", "template", "position", "notifications"})
+_PATCH_PAGE_KEYS = frozenset({
+    "properties", "custom_page", "icon", "cover", "is_locked", "template", "erase_content",
+    "notifications", "in_trash", "is_archived"})
+def _only_keys(body: dict, allowed: frozenset[str]) -> None:
+    for key in body:
+        if key not in allowed:
+            raise _invalid(f"body.{key} should be not present")
+
 
 
 def _rich_text(value: Any, name: str) -> list[dict]:
