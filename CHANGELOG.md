@@ -98,6 +98,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as well, or Notion gives a mention of a person as `@Anonymous`. A body kept
   before the capability was given says so until the page is edited or the
   weekly sweep reads it again.
+- The `revert` of a `replace_body` that stopped before it trashed any of the old
+  blocks sends only the blocks it wrote to the trash and writes nothing: the old
+  blocks keep their ids, and a body it refused before as `body_too_large` is
+  reverted. It trashes as many as one call holds and names the rest in `left`, as
+  the `revert` of an `append_body` does: call `revert` on the same write again until
+  `left` is empty. Either `revert` now stops with `version_conflict`, nothing
+  trashed, where a block it has still to trash is no longer in the body though the
+  body reads the same (the block moved to another page, one like it left in its
+  place); before, the `revert` of an `append_body` passed over such a block and
+  called itself done.
 
 ## [0.2.3] - 2026-12-17
 
