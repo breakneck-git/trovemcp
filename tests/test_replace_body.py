@@ -98,6 +98,18 @@ def test_a_replace_of_an_empty_body_by_none_says_that_it_trashed_none(
     assert fake.appends() == [] and fake.deletes() == []
 
 
+def test_a_replace_of_an_empty_body_by_text_says_that_it_trashed_none(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    assert _read(daemon)["markdown"] == ""
+
+    answer = _replace(daemon, "new")
+
+    assert answer["ok"] is True, answer
+    assert (answer["written"], answer["trashed"]) == (1, 0), answer
+    assert fake.deletes() == []
+
+
 def test_a_body_markdown_does_not_carry_all_of_is_refused(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
