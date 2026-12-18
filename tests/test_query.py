@@ -27,6 +27,14 @@ def test_the_count_is_of_everything_that_matched_not_of_what_was_returned() -> N
     assert [i["id"] for i in result.items] == ["a"]
 
 
+def test_a_limit_of_zero_returns_no_rows_and_still_counts_all_that_matched() -> None:
+    result = run_query(ITEMS, where={"Stage": {"in": ["Done", "In progress"]}}, limit=0)
+
+    assert result.items == []
+    assert result.count == 2
+    assert result.returned == 0
+
+
 def test_in_matches_any_of_several_values() -> None:
     result = run_query(ITEMS, where={"Stage": {"in": ["Done", "In progress"]}})
 
