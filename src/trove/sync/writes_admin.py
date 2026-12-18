@@ -325,6 +325,7 @@ class AdminWrites:
                 check_change(change, held)
         def planner(live: dict) -> _Plan:
             plan = _plan(changes, live, destructive=destructive)
+            self._other_sides(profile, op, plan.body.get("properties") or {}, live, source)
             lost = self._lost_files(source, plan.losing)
             if lost and not destructive:
                 raise Refused("invalid_value", _loses_hosted(lost))
@@ -526,15 +527,20 @@ class AdminWrites:
                 "back by update_schema what should be as it was (the row's before_json)",
             )
         journal.reverts = row["id"]
+
+        def back(live: dict) -> _Plan:
+            plan = _plan_back(after, before, live)
+            self._other_sides(profile, reverse, plan.body.get("properties") or {}, live, source)
+            return plan
+
         return self._write_schema(
-            journal, source, row["version_after"],
-            lambda live: _plan_back(after, before, live),
+            journal, source, row["version_after"], back,
             dry_run=dry_run,
         )
 
     # -- the database -------------------------------------------------------
 
-    def create_database(self, journal: Journal, request: dict,
+    def create_database(self, journal: Journal, profile: Profile, request: dict,
                         parent_of: Callable[[Any], str]) -> dict:
         """A database under a page, with its first data source of the schema given
         as the API takes it, by one POST; its collection taken into Trove at
@@ -563,6 +569,7 @@ class AdminWrites:
             )
         for name, config in properties.items():
             check_new_status(name, config.get("status"))
+        self._other_sides(profile, "create_database", properties, None, None)
         journal.note(target_kind="database", target_id=None)
         since = self._client.pauses()
         parent_id = parent_of(parent["page_id"])
@@ -846,6 +853,31 @@ class AdminWrites:
         allow(profile, OP_LEVEL[op], name)
         return source
 
+    def _other_sides(self, profile: Profile, op: str, props: Mapping[str, Any],
+                     live: Mapping[str, Any] | None, own: Source | None) -> None:
+        """The level of `op` on each collection a two-way relation in `props` adds
+        its other side to, `own` aside; a target that is no synced collection is
+        refused."""
+        for target in sorted(_two_way_targets(props, live)):
+            if own is not None and bare(target) == bare(own.data_source_id):
+                continue
+            other = sources.of_data_source(self._conn, self._settings, target)
+            if other is None:
+                raise Refused(
+                    "forbidden",
+                    f"a two-way relation adds its other side to the schema of data source "
+                    f"{target}, which is not a collection Trove syncs: a one-way relation "
+                    "(single_property) changes no other schema",
+                )
+            try:
+                allow(profile, OP_LEVEL[op], other.name)
+            except Refused as exc:
+                raise Refused(
+                    exc.code,
+                    f"a two-way relation adds its other side to the schema of collection "
+                    f"{other.name!r}: {exc.message}",
+                ) from None
+
 
 # -- planning a change of the schema -------------------------------------------
 
@@ -1036,6 +1068,27 @@ def _plan_config(plan: _Plan, name: str, prop: dict, config: Any, *,
     plan.checks.append(lambda s: all(
         ((_by_id(s, prop["id"]) or {}).get(kind) or {}).get(k) == v for k, v in config.items()
     ))
+
+
+def _two_way_targets(props: Mapping[str, Any], live: Mapping[str, Any] | None) -> set[str]:
+    """The data sources the relations of a schema's `props` point at two-way:
+    Notion adds the property of the other side to each of them. A relation is
+    two-way unless its config says one-way; one that names no target points where
+    the property in `live` (the schema read) points now."""
+    targets: set[str] = set()
+    for key, value in props.items():
+        config = value.get("relation") if isinstance(value, dict) else None
+        if not isinstance(config, dict):
+            continue
+        modes = _relation_modes(config)
+        if modes & {"single_property"} and not modes & {"dual_property"}:
+            continue
+        target = config.get("data_source_id")
+        if target is None and live is not None:
+            target = ((_by_id(live, key) or {}).get("relation") or {}).get("data_source_id")
+        if isinstance(target, str):
+            targets.add(target)
+    return targets
 
 
 def _relation_modes(config: Mapping[str, Any]) -> set[Any]:

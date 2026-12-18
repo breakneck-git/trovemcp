@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A two-way relation asked for by `update_schema`, `update_schema_destructive`,
+  the `revert` of a schema change or `create_database` needs the level `admin` on
+  its target collection as well, for Notion adds the property of its other side
+  to the target's schema; a target that is not a collection Trove syncs is refused
+  (`forbidden`) before anything is written. A relation is taken for two-way unless
+  its config says `single_property`; one with no `data_source_id` in its config is
+  checked against the target it points at now. A one-way relation, and a two-way
+  one into its own collection, need the level on that collection only, as before.
 - `create_page`, `apply_template` and `apply_template_destructive` take a template
   named by its id only when it is one of the templates of the page's collection, as
   `list_templates` lists them; another id is refused (`invalid_value`) before

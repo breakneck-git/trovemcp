@@ -764,6 +764,14 @@ collections or their windows is not read. A revert of the write moves them
 back. A profile that may write a two-way relation may change its other side
 that way.
 
+The schema is the exception: a two-way relation that `update_schema`,
+`update_schema_destructive`, its `revert` or `create_database` asks for adds the
+property of its other side to the target's schema, so the profile needs the
+level `admin` on the target collection as well, and a target that is not a
+collection Trove syncs is refused (`forbidden`). A relation is taken for two-way
+unless its config says `single_property`; one into its own collection needs
+the level on that collection only.
+
 Every write tool takes `dry_run`: it checks everything and returns the request
 it would send, without sending it. The check is the daemon's, so a dry run needs
 `trove-sync` running too; without it the answer is `sync_down`. The socket path

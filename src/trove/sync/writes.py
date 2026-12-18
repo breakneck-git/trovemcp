@@ -598,7 +598,7 @@ class WriteService:
                 return self._create(journal, profile, request)
             if op == "create_database":
                 return self._admin.create_database(
-                    journal, request, lambda parent_id: self._database_parent(profile, parent_id)
+                    journal, profile, request, lambda parent_id:self._database_parent(profile, parent_id)
                 )
             if op in writes_admin.KEYS:
                 return self._admin.call(journal, profile, op, request)

@@ -1931,6 +1931,9 @@ def build_server(tools: Tools) -> MCPServer:
         "version_conflict and nothing is written. What describe lists in api_limits "
         "is refused (api_unsupported). Up to 100 options; Notion's own "
         "limits (a schema of 50 KB) come back as notion_error. "
+        "A relation not single_property is two-way: Notion adds its other side to the "
+        "target's schema, so the profile needs admin on the target collection too "
+        "(forbidden otherwise). "
     )
 
     @tool(
@@ -2040,7 +2043,8 @@ def build_server(tools: Tools) -> MCPServer:
             "'parent' is {\"page_id\": \"<id>\"} of a page Trove holds. 'title' "
             "names the database, and its collection is named after it. 'properties' "
             "is the schema in the form of the Notion API, {name: {<type>: "
-            "<configuration>}}, as update_schema's config, with one title property. "
+            "<configuration>}}, as update_schema's config, with one title property; "
+            "a relation not single_property needs admin on its target collection too. "
             "Trove syncs the new collection at once; the answer gives its name: to "
             "write its pages, name it in the profile. A lost answer is not looked "
             "for: outcome_unknown, look in Notion before making it again. revert "
