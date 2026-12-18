@@ -1583,6 +1583,26 @@ def test_an_append_to_a_body_whose_two_reads_take_the_call_says_that_no_piece_go
     assert fake.appends() == []
 
 
+def test_an_append_to_a_body_one_call_does_not_read_says_that_no_piece_goes_and_what_then(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read before the write is refused, not the weighing of the call: the
+    refusal names what is next all the same, as the tool says it does."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)  # the body takes two
+
+    answer = _append(daemon, "x\n", expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith(
+        "no more is read at once: append_body refuses even the smallest piece of this "
+        "markdown, one block of the top level with all under it: add it to the body by "
+        "hand in Notion"), answer
+    assert "smaller piece" not in answer["error"], answer
+    assert fake.appends() == []
+
+
 @pytest.mark.parametrize(("budget", "lands"), [(6, False), (7, True)])
 def test_the_read_after_an_append_counts_the_body_already_there(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,

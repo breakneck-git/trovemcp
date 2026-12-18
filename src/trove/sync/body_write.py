@@ -1009,8 +1009,10 @@ def _after_open(
     writer: _Writer, *, replace: bool, admit: Callable[[str], None] | None, arrived: float,
 ) -> dict:
     waited = time.monotonic() - arrived
-    live = read_before(conn, client, journal, page_id, expected,
-                       erased_by=("replace_body", "append_body") if replace else None)
+    # A body one call does not read takes no piece by append_body, however small.
+    with nullcontext() if replace else _else(_NO_PIECE):
+        live = read_before(conn, client, journal, page_id, expected,
+                           erased_by=("replace_body", "append_body") if replace else None)
     return _after_read(conn, client, journal, page_id, request, blocks, position, expected,
                        writer, live, replace=replace, admit=admit, waited=waited)
 
