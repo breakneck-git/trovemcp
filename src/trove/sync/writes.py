@@ -2287,15 +2287,22 @@ class WriteService:
         moved the body: it is written anew since, by its markdown, and no block of
         it is the one the write made. A revert reverted with nothing written and
         no block sent to the trash (it had trashed none itself, and every block
-        stood) left the blocks of the write as they were: not so."""
+        stood) left the blocks of the write as they were: not so.
+
+        The calls are every revert below the one reverted, however far down: the
+        revert of a revert that moved no block may itself write the body anew."""
         return any(
             (row["reason"] or "").startswith(_LANDED_THEN_FAILED)
             or _moved_blocks(json.loads(row["after_json"] or "{}"))
             for row in self._conn.execute(
-                "SELECT again.reason, again.after_json FROM writes AS undone "
-                "JOIN writes AS again ON again.op = 'revert' AND again.reverts = undone.id "
-                "WHERE undone.op = 'revert' AND undone.reverts = ? "
-                "AND undone.reverted_by IS NOT NULL", (write_id,)))
+                "WITH RECURSIVE undone(id) AS ("
+                "SELECT id FROM writes WHERE op = 'revert' AND reverts = ? "
+                "AND reverted_by IS NOT NULL "
+                "UNION SELECT again.id FROM writes AS again "
+                "JOIN undone ON again.op = 'revert' AND again.reverts = undone.id) "
+                "SELECT again.reason, again.after_json FROM writes AS again "
+                "JOIN undone ON again.op = 'revert' AND again.reverts = undone.id",
+                (write_id,)))
 
     def _done_op(self, row: sqlite3.Row) -> str:
         """What a row did to its page: its own op, or for a revert the reverse of

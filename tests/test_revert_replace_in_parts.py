@@ -398,6 +398,42 @@ def test_an_append_whose_revert_was_reverted_with_no_block_moved_is_still_revert
     assert fake.block_ids(P1) == [made[0], other, made[2]]
 
 
+def test_an_append_written_anew_by_a_revert_further_down_is_reverted_by_the_body_before(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The revert of the append trashed none, and the revert of that one moved no
+    block; the revert of that last one then wrote the body anew, and the blocks
+    of the append are gone with their ids. The revert of the append goes by the
+    body before it, and trashes the blocks that stand for them now."""
+    _put(fake, P1, [])
+    done = _append(daemon, "a\n\nb\n\nc\n")
+    made = fake.block_ids(P1)
+    clock = priced(monkeypatch, 5)
+    gets: list[float] = []
+
+    def get_takes() -> None:
+        gets.append(clock.now)
+        clock.now += 5 if len(gets) == 2 else 0
+
+    fake.slow("GET", get_takes)
+    first = _revert(daemon, done["write_id"])
+    assert first["ok"] is True and (first["trashed"], first["left"]) == (0, made), first
+    fake.slow("GET", lambda: None)
+    priced(monkeypatch, 60)
+    second = _revert(daemon, first["write_id"])
+    assert second["ok"] is True and (second["written"], second["trashed"]) == (0, 0), second
+    third = _revert(daemon, second["write_id"])
+    assert third["ok"] is True and (third["written"], third["trashed"]) == (3, 3), third
+    anew = fake.block_ids(P1)
+    assert len(anew) == 3 and not set(anew) & set(made)
+
+    again = _revert(daemon, done["write_id"])
+
+    assert again["ok"] is True, again
+    assert (again["written"], again["trashed"], again["left"]) == (0, 3, [])
+    assert fake.block_ids(P1) == []
+
+
 # -- what one call holds --------------------------------------------------------------
 
 
