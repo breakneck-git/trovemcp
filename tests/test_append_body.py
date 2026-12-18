@@ -1055,6 +1055,22 @@ def test_a_stopped_revert_that_read_a_body_at_another_version_is_not_passed(
     refused_past_a_stopped_revert(daemon, fake, write_id, stopped, answer, trashed)
 
 
+def test_a_stopped_revert_that_trashed_all_whose_row_keeps_no_body_before_is_not_passed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The version it read at is the one the append left, but the row holds no
+    body before it: a revert of the one after would have none to bring back."""
+    write_id, stopped, _after = _all_trashed_by_a_stopped_revert(daemon, fake, monkeypatch)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = NULL WHERE id = ?", (stopped,))
+    trashed = fake.deletes()
+    assert _read(daemon)["markdown"] == "kept\n"
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    refused_past_a_stopped_revert(daemon, fake, write_id, stopped, answer, trashed)
+
+
 def test_a_revert_stopped_with_none_left_then_an_edit_is_not_said_to_have_blocks_in_the_trash(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
