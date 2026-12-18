@@ -695,7 +695,7 @@ def _else(way: str | Callable[[], str]) -> Iterator[None]:
 
 def unreplace(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    request: dict, stood: tuple[int, str] | None, *, admit: Callable[[str], None],
+    request: dict, stood: tuple[int | None, str] | None, *, admit: Callable[[str], None],
     arrived: float, began: int, whose: str = "replace", part_by: int | None = None,
 ) -> dict:
     """The revert of a write by the body before it: a replace, an append
@@ -712,7 +712,9 @@ def unreplace(
     were: all after them is the write's and goes to the trash, as many as one call
     holds (`_trash_some`), nothing written, no id of the blocks before changed.
     The version is compared, not the count alone: a row that keeps no count (an
-    append's) would give every block of the body for the write's.
+    append's) would give every block of the body for the write's. No count
+    (None) is every block of the body: the write was a revert that moved none,
+    and the body it left is the one it found, so nothing is the write's.
 
     Else the body before is written whole at the end of the body, the blocks
     there left alone, and read back; only then those blocks go to the trash, as
@@ -754,7 +756,7 @@ def _unappend_open(
 
 def _unreplace_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    request: dict, stood: tuple[int, str] | None, writer: _Writer, *,
+    request: dict, stood: tuple[int | None, str] | None, writer: _Writer, *,
     admit: Callable[[str], None], arrived: float, began: int, part_by: int | None,
 ) -> dict:
     waited = time.monotonic() - arrived
@@ -770,9 +772,10 @@ def _unreplace_open(
             f"{exc.message}; write {part_by}, a revert of write {journal.reverts} broken "
             "off, left a part of the body before at the end of the page, to trash with "
             f"the blocks that stood before it: {by_hand(began)}")) from None
-    if stood is not None and body.render(live[:stood[0]]).version == stood[1]:
+    found = len(live) if stood is None or stood[0] is None else stood[0]
+    if stood is not None and body.render(live[:found]).version == stood[1]:
         return _trash_some(conn, client, journal, page_id, live,
-                           [b["id"] for b in live[stood[0]:]], expected, writer, admit=admit,
+                           [b["id"] for b in live[found:]], expected, writer, admit=admit,
                            dry_run=dry_run, arrived=arrived, waited=waited, written=0)
     blocks, _position, expected = _asked(request, replace=True)
     with _else(by_hand(began)):

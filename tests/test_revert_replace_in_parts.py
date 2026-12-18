@@ -402,36 +402,95 @@ def test_an_append_written_anew_by_a_revert_further_down_is_reverted_by_the_body
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The revert of the append trashed none, and the revert of that one moved no
-    block; the revert of that last one then wrote the body anew, and the blocks
-    of the append are gone with their ids. The revert of the append goes by the
-    body before it, and trashes the blocks that stand for them now."""
+    block; the revert of that last one, made by a version that wrote the body
+    anew there, left a row that says so, and the blocks of the append are gone
+    with their ids. The revert of the append goes by the body before it, and
+    trashes the blocks that stand for them now."""
     _put(fake, P1, [])
     done = _append(daemon, "a\n\nb\n\nc\n")
     made = fake.block_ids(P1)
-    clock = priced(monkeypatch, 5)
-    gets: list[float] = []
-
-    def get_takes() -> None:
-        gets.append(clock.now)
-        clock.now += 5 if len(gets) == 2 else 0
-
-    fake.slow("GET", get_takes)
-    first = _revert(daemon, done["write_id"])
-    assert first["ok"] is True and (first["trashed"], first["left"]) == (0, made), first
-    fake.slow("GET", lambda: None)
-    priced(monkeypatch, 60)
+    first = _unappend_out_of_time(daemon, fake, monkeypatch, done["write_id"])
+    assert first["left"] == made
     second = _revert(daemon, first["write_id"])
     assert second["ok"] is True and (second["written"], second["trashed"]) == (0, 0), second
     third = _revert(daemon, second["write_id"])
-    assert third["ok"] is True and (third["written"], third["trashed"]) == (3, 3), third
+    assert third["ok"] is True, third
+    # As that version left the page and the row: the same body in other blocks.
+    _put(fake, P1, [block("paragraph", text) for text in "abc"])
     anew = fake.block_ids(P1)
     assert len(anew) == 3 and not set(anew) & set(made)
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET after_json = ? WHERE id = ?",
+            (json.dumps({"written": 3, "of": 3, "copied": True, "left": [], "trashed": 3,
+                         "of_old": 3}), third["write_id"]))
 
     again = _revert(daemon, done["write_id"])
 
     assert again["ok"] is True, again
     assert (again["written"], again["trashed"], again["left"]) == (0, 3, [])
     assert fake.block_ids(P1) == []
+
+
+def _unappend_out_of_time(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+                          write_id: int) -> dict:
+    """The answer of a revert of append `write_id` that ran out of its seconds
+    before its first trash; the calls after it have all the time they need."""
+    clock = priced(monkeypatch, 5)
+    gets: list[float] = []
+
+    def get_takes() -> None:
+        # The page is read where it is, in time; the read of the body takes all.
+        gets.append(clock.now)
+        clock.now += 5 if len(gets) == 2 else 0
+
+    fake.slow("GET", get_takes)
+    first = _revert(daemon, write_id)
+    assert first["ok"] is True and first["trashed"] == 0, first
+    fake.slow("GET", lambda: None)
+    priced(monkeypatch, 60)
+    return first
+
+
+def test_the_reverts_of_a_revert_that_moved_no_block_move_none_however_far_down(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The revert of the append trashed none. Each revert down the chain from it
+    undoes a call that left the body as it found it: nothing is written, nothing
+    goes to the trash, and the blocks of the append keep their ids."""
+    _put(fake, P1, [])
+    done = _append(daemon, "a\n\nb\n\nc\n")
+    made = fake.block_ids(P1)
+    last = _unappend_out_of_time(daemon, fake, monkeypatch, done["write_id"])
+    assert last["left"] == made
+    since = len(fake.requests)
+
+    for _ in range(4):
+        last = _revert(daemon, last["write_id"])
+        assert last["ok"] is True, last
+        assert (last["written"], last["trashed"], last["left"]) == (0, 0, [])
+
+    assert fake.block_ids(P1) == made and fake.deletes() == []
+    assert "PATCH" not in {method for method, _path in _sent(fake, since)}
+
+
+def test_the_revert_of_a_revert_of_an_append_that_trashed_none_leaves_the_blocks_before_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A block stood before the append, and the revert of the append trashed
+    none: its revert finds the body as that call left it, the block before the
+    append and the append's, and moves none of them."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n\nc\n")
+    there = fake.block_ids(P1)
+    first = _unappend_out_of_time(daemon, fake, monkeypatch, done["write_id"])
+    assert first["left"] == there[1:]
+
+    undone = _revert(daemon, first["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert (undone["written"], undone["trashed"], undone["left"]) == (0, 0, [])
+    assert fake.block_ids(P1) == there and fake.deletes() == []
 
 
 # -- what one call holds --------------------------------------------------------------

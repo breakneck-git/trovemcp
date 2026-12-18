@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first trash). A block of the append moved away meanwhile, an equal one in its
   place, was then not noticed, and the one in its place went to the trash. Such
   a `revert` now goes by the ids, as one with no revert before it does.
+- A `revert` of a `revert` that had moved no block wrote the whole body anew, as
+  new blocks, and sent the blocks that stood to the trash: that of a revert of an
+  `append_body` that had run out of time before its first trash, where a block
+  stood before the append, and that of a revert that had itself written nothing
+  and trashed nothing. The text was the same, the ids of the blocks were not.
+  Such a `revert` now writes nothing and trashes nothing (`written` 0, `trashed`
+  0), and the blocks keep their ids.
 - A `revert` of a `replace_body` broken off while it wrote the body before back
   leaves a part of that body at the end of the page. Where the body was edited
   after that, a `revert` again answered `version_conflict` with no word of the

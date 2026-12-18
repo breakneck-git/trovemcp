@@ -1927,8 +1927,11 @@ class WriteService:
                 # None of the blocks before it went to the trash: where they still
                 # stand, only what it wrote goes there, and they keep their ids. A
                 # revert that wrote the body before back found all it left to trash.
+                # One that moved no block found the body it left, all of it: its
+                # `of_old`, where it keeps one, counts what it was to trash.
                 stood = None if progress.get("trashed") else (
                     len(progress.get("left") or []) if "copied" in progress
+                    else None if row["op"] == "revert" and not _moved_blocks(progress)
                     else progress.get("of_old", 0), began["version_before"])
                 # The last revert of it, broken off with a part of the body before
                 # written: that part stands at the end, at the version it left.
