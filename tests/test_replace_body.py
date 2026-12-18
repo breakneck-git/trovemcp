@@ -393,6 +393,8 @@ def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
         assert answer["ok"] is True, answer
         return
     assert answer["code"] == "body_too_large" and "8 requests" in answer["error"], answer
+    # A replace is not told to append less, or that append_body refuses a piece.
+    assert answer["error"].endswith("one call has 7 s; nothing was written"), answer
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 
@@ -403,7 +405,10 @@ def test_a_replace_counts_only_the_new_body_against_what_read_body_reads(
     _old(fake)
     monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 3)
 
-    assert _replace(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n")["code"] == "body_too_large"
+    refused = _replace(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n")
+    assert refused["code"] == "body_too_large", refused
+    # No word of a smaller piece: what a replace does not write is not appended.
+    assert refused["error"].endswith("and no write could follow it"), refused
     answer = _replace(daemon, "a\n\nb\n")
 
     assert answer["ok"] is True, answer
