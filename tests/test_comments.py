@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -315,6 +316,189 @@ def test_a_key_that_is_no_text_is_refused_and_nothing_sent(
 
     assert answer["code"] == "invalid_value" and "idempotency_key" in answer["error"], answer
     assert fake.comments() == []
+
+
+# A bug of the daemon in an add_comment with a key before its POST went ends its row
+# `failed`, saying that no request of it went (`write_journal.UNSENT`): the same
+# request with the key posts the comment at once, with no look and no wait, since
+# no POST of it could have made one. One after its POST went is a lost answer:
+# the retry looks for the comment first, as before.
+
+
+def _broken_comment(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *,
+                    lands: bool) -> dict:
+    """An add_comment with a key that a bug of the daemon breaks, once its POST went
+    (`lands`) or before it: then nothing was sent, and the answer says so."""
+    real = daemon.client.create_comment
+
+    def broken(body: dict) -> dict:
+        if lands:
+            real(body)
+        raise RuntimeError("a bug of the daemon")
+
+    monkeypatch.setattr(daemon.client, "create_comment", broken)
+    answer: dict = {}
+    if lands:
+        call = {"op": "add_comment", "profile": "editor", "caller": "t", "page_id": P1,
+                "text": "a **note**", "idempotency_key": "note-bug"}
+        with pytest.raises(RuntimeError):
+            daemon.service.handle(call, os.getuid())
+    else:
+        answer = _comment(daemon, idempotency_key="note-bug")
+    monkeypatch.setattr(daemon.client, "create_comment", real)
+    return answer
+
+
+def _sent_none(row: dict) -> bool:
+    return bool(json.loads(row["after_json"] or "{}").get("unsent"))
+
+
+def test_the_same_comment_right_after_one_broken_before_its_post_is_posted_at_once(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = _broken_comment(daemon, monkeypatch, lands=False)
+    assert broken["code"] == "internal_error" and "nothing was written" in broken["error"]
+    (first,) = _rows(daemon)
+    assert (first["state"], first["reason"], first["idempotency_key"]) == (
+        "failed", "RuntimeError", "note-bug")
+    assert _sent_none(first) and fake.comments() == []
+    looks = len(fake.requests)
+
+    again = _comment(daemon, idempotency_key="note-bug")
+
+    assert again["ok"] is True and again["write_id"] == broken["write_id"], again
+    (made,) = fake.comments()
+    assert again["comment_id"] == made["id"] and _comment_posts(fake) == 1
+    # No look at the comments of the page before it: the POST is the first request
+    # to /v1/comments since.
+    to_comments = [(m, urlsplit(path).path) for m, path, _b, _h in fake.requests[looks:]
+                   if urlsplit(path).path == "/v1/comments"]
+    assert to_comments == [("POST", "/v1/comments")], fake.requests[looks:]
+    (row,) = _rows(daemon)
+    assert row["state"] == "done" and not _sent_none(row)
+    assert json.loads(row["after_json"])["comment_id"] == made["id"]
+
+    # The key is done now: the same request answers that comment, no second one.
+    third = _comment(daemon, idempotency_key="note-bug")
+    assert third["ok"] is True and third["created"] is False
+    assert third["comment_id"] == made["id"] and _comment_posts(fake) == 1
+
+
+def test_a_comment_broken_twice_before_its_post_is_still_posted_at_once(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _broken_comment(daemon, monkeypatch, lands=False)
+    second = _broken_comment(daemon, monkeypatch, lands=False)
+    assert second["code"] == "internal_error" and "nothing was written" in second["error"]
+    (row,) = _rows(daemon)
+    assert row["state"] == "failed" and _sent_none(row)
+
+    again = _comment(daemon, idempotency_key="note-bug")
+
+    assert again["ok"] is True, again
+    assert len(fake.comments()) == 1 and _comment_posts(fake) == 1
+
+
+def test_a_lost_answer_to_the_post_after_an_unsent_comment_waits_for_the_listing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _broken_comment(daemon, monkeypatch, lands=False)
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+
+    lost = _comment(daemon, idempotency_key="note-bug")
+    assert lost["code"] == "outcome_unknown", lost
+    (row,) = _rows(daemon)
+    assert row["state"] == "unknown" and not _sent_none(row)
+
+    soon = _comment(daemon, idempotency_key="note-bug")
+
+    assert soon["code"] == "outcome_unknown" and "retry not before" in soon["error"], soon
+    assert _comment_posts(fake) == 1 and fake.comments() == []
+
+
+def test_a_comment_stopped_after_its_unsent_row_was_taken_up_is_made_once(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Broken before its POST, then stopped once its row is pending again and before
+    the POST goes, then a POST whose answer is lost, then the same request once more:
+    one comment."""
+    _broken_comment(daemon, monkeypatch, lands=False)
+    real = daemon.client.create_comment
+
+    def stopped(body: dict) -> dict:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(daemon.client, "create_comment", stopped)
+    call = {"op": "add_comment", "profile": "editor", "caller": "t", "page_id": P1,
+            "text": "a **note**", "idempotency_key": "note-bug"}
+    with pytest.raises(KeyboardInterrupt):
+        daemon.service.handle(call, os.getuid())
+    monkeypatch.setattr(daemon.client, "create_comment", real)
+    (row,) = _rows(daemon)
+    assert row["state"] == "unknown" and not _sent_none(row), row
+    assert _comment_posts(fake) == 0
+    age(daemon, row["id"], 61)
+
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    lost = _comment(daemon, idempotency_key="note-bug")
+    assert lost["code"] == "outcome_unknown", lost
+    (made,) = fake.comments()
+
+    again = _comment(daemon, idempotency_key="note-bug")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["comment_id"] == made["id"] and again["write_id"] == row["id"]
+    assert len(fake.comments()) == 1 and _comment_posts(fake) == 1
+    (done,) = _rows(daemon)
+    assert done["state"] == "done" and not _sent_none(done)
+
+
+def test_a_retry_broken_after_a_lost_post_does_not_say_none_went_and_waits(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lost answer, then a retry with the key that a bug breaks before its own POST:
+    a POST of the row went before, so its row does not say that none did, and the
+    next retry waits for the listing as after any lost answer, posting nothing."""
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, idempotency_key="note-bug")
+    assert lost["code"] == "outcome_unknown", lost
+    age(daemon, lost["write_id"], 61)
+
+    broken = _broken_comment(daemon, monkeypatch, lands=False)
+
+    assert broken["code"] == "internal_error", broken
+    (row,) = _rows(daemon)
+    assert (row["state"], row["idempotency_key"]) == ("failed", "note-bug"), row
+    assert not _sent_none(row)
+    soon = _comment(daemon, idempotency_key="note-bug")
+    assert soon["code"] == "outcome_unknown" and "retry not before" in soon["error"], soon
+    assert _comment_posts(fake) == 1 and fake.comments() == []
+
+
+def test_the_same_comment_right_after_one_broken_after_its_post_looks_for_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _broken_comment(daemon, monkeypatch, lands=True)
+    (row,) = _rows(daemon)
+    assert row["state"] == "unknown" and not _sent_none(row)
+    (made,) = fake.comments()
+
+    soon = _comment(daemon, idempotency_key="note-bug")
+
+    # The look of a lost answer, not a second POST: it finds the comment the POST made.
+    assert soon["ok"] is True and soon["created"] is False, soon
+    assert soon["comment_id"] == made["id"] and _comment_posts(fake) == 1
+
+
+def test_another_comment_with_the_key_of_one_broken_before_its_post_is_a_mismatch(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _broken_comment(daemon, monkeypatch, lands=False)
+
+    other = _comment(daemon, "another text", idempotency_key="note-bug")
+
+    assert other["code"] == "idempotency_mismatch", other
+    assert _comment_posts(fake) == 0 and fake.comments() == []
 
 
 # -- a reply in a discussion ----------------------------------------------------------

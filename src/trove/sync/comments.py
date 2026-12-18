@@ -138,6 +138,9 @@ class _Post(NamedTuple):
         page declared around the call takes in the block the comment is on
         (`_on_page`)."""
         self.journal.keeps_lost_at = False
+        if self.keyed:
+            # Its row stops saying that no POST went (`UNSENT`) before one goes.
+            self.journal.sending()
         try:
             with before_repeat(self.client, self._on_page, also=True):
                 made = self.client.create_comment(self.payload)
@@ -185,7 +188,8 @@ class _Post(NamedTuple):
 def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
            request_hash: str, on: str, bot: Callable[[], str], post: _Post) -> dict:
     """A call with the key of an earlier write. The same request: done, its
-    comment from the journal, no request to Notion; left without an outcome, the
+    comment from the journal, no request to Notion; failed before its POST went
+    (`UNSENT`), posted at once; left without an outcome, the
     comment its lost POST may have made looked for (`_look`), and posted only
     when none is there once Notion lists one that fresh. Another request, or the
     key of a write of something else, is refused."""
@@ -198,6 +202,10 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
         done = {k: after[k] for k in ("comment_id", "discussion_id", "block_id") if k in after}
         return {"ok": True, "write_id": earlier["id"], **done, "created": False}
     post.journal.take(earlier)
+    made = (json.loads(earlier["after_json"] or "{}") or {}).get("comment_id")
+    if made is None and post.journal.again_unsent(earlier):
+        # No POST of it went: none made a comment to look for.
+        return post.send()
     found = _look(conn, client, post.journal, on, post.payload.get("discussion_id"), bot)
     if found is not None:
         return post.took(found, created=False)
