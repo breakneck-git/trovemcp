@@ -827,9 +827,7 @@ def _copy_then_trash(
     taken = _trashes_in_one_call(live, ours, waited, above, after=after, patches=patches,
                                  more=finds, known=known)
     if dry_run:
-        write_id = journal.end("dry_run")
-        return {"ok": True, "dry_run": True, "write_id": write_id, "blocks": writer.of,
-                "trash": taken, "left": len(ours) - taken}
+        return _dry_trashing(journal, writer.of, taken, len(ours) - taken)
     writer.there = set(map(bare, ours))
     writer.copied, writer.began = False, began
     # All of them are still to erase: before a request is sent again each must be
@@ -900,11 +898,17 @@ def _trash_some(
         taken = _trashes_in_one_call(live, ours, waited, above)
     writer.old, writer.rest = ours[:taken], ours[taken:]
     if dry_run:
-        write_id = journal.end("dry_run")
-        return {"ok": True, "dry_run": True, "write_id": write_id,
-                **({} if written is None else {"blocks": written}), "trash": taken,
-                "left": len(writer.rest)}
+        return _dry_trashing(journal, written, taken, len(writer.rest))
     return _trash_taken(conn, client, journal, page_id, live, expected, writer, arrived)
+
+
+def _dry_trashing(journal: Journal, written: int | None, taken: int, left: int) -> dict:
+    """The answer of a dry run of a revert that sends blocks to the trash, its
+    row ended: the blocks the call would write (`written`; None: it says nothing
+    of it), those it would trash (`taken`) and those it would leave (`left`)."""
+    write_id = journal.end("dry_run")
+    return {"ok": True, "dry_run": True, "write_id": write_id,
+            **({} if written is None else {"blocks": written}), "trash": taken, "left": left}
 
 
 def _trash_taken(

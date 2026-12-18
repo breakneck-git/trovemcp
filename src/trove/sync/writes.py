@@ -253,6 +253,9 @@ _READ_AGAIN = "read it again"
 # their PATCH is sent (`_carry_out`, `_flip`): a page that still holds it shows the
 # write did not land.
 _BEFORE_SENT = frozenset({"update_page", "trash_page", "restore_page"})
+# Where a delete_blocks has no revert, or its revert no way on, for the blocks
+# it sent to the trash: the one wording of every refusal that says so.
+_DELETE_FROM_HISTORY = "bring back from the page history in Notion what is left of the delete"
 # What undoes each operation.
 REVERSE: Mapping[str, str] = {
     "update_page": "update_page", "trash_page": "restore_page", "restore_page": "trash_page",
@@ -1872,8 +1875,7 @@ class WriteService:
                         f"write {write_id} was journaled before where its blocks stood was "
                         "kept: Notion brings a block out of the trash to the end of its "
                         "parent, and whether that is where they stood is not known; they stay "
-                        "in the trash: bring back from the page history in Notion what is "
-                        "left of the delete")
+                        f"in the trash: {_DELETE_FROM_HISTORY}")
                 trashed = progress.get("trashed_ids") or []
                 if not body_write.revertible(trashed, siblings):
                     raise Refused(
@@ -1881,15 +1883,13 @@ class WriteService:
                         f"write {write_id} trashed blocks that did not stand at the end of "
                         f"their parent ({', '.join(trashed)}): Notion brings a block out of "
                         "the trash to the end of its parent, not where it stood; they stay in "
-                        "the trash: bring back from the page history in Notion what is left "
-                        "of the delete")
+                        f"the trash: {_DELETE_FROM_HISTORY}")
                 _admit_restore(write_id, progress.get("own"), admit)
                 # The blocks it trashed and no revert of it restored yet, at the
                 # version the last write to restore some of them left.
                 left, version, _gone = self._left_by_reverts(
                     write_id, page_id, trashed, row["version_after"],
-                    lambda left: ("read_body, then bring back from the page history in Notion "
-                                  f"what is left of the delete: {', '.join(left)}"),
+                    lambda left: f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}",
                     in_body=False, siblings=siblings)
                 left = body_write.as_they_stood(left, siblings)
                 return body_write.undelete(self._conn, self._client, journal, page_id, left,
@@ -2098,33 +2098,23 @@ class WriteService:
             "AND reverts = ? AND (state = 'pending' OR (state = 'unknown' AND reason = ?)) "
             "ORDER BY id", (write_id, _STOPPED)
         ).fetchall():
-            stopped = _Journal(self._conn)
-            stopped.id = row["id"]
             own = json.loads(row["after_json"] or "{}")
             if isinstance(own, dict) and own.get("copied"):
-                unmoved, there = body_write.still_there(
-                    self._conn, self._client, page_id, own["left"], row["version_after"],
-                    in_body=True)
-                if unmoved:
-                    stopped.close("failed", reason=_STOPPED)
-                else:
-                    stopped.close("unknown", reason="outcome_unknown", version_after="unknown")
-                    in_the_body[row["id"]] = there
-                continue
-            earlier = self._last_revert(write_id, made is not None, below=row["id"])
-            left = made if earlier is None or earlier[1].get("left") is None \
-                else earlier[1]["left"]
-            before = version if earlier is None else earlier[0]["version_after"]
-            unmoved, there = body_write.still_there(
-                self._conn, self._client, page_id, left or [], before, in_body=in_body)
-            if unmoved:
-                stopped.close("failed", reason="not_landed", **(
-                    {} if left is None else {"after_json": canonical_json({"left": left})}))
-                continue
-            stopped.close("unknown", reason="outcome_unknown", version_after="unknown",
-                          after_json=canonical_json(
-                              {"copied": False} if left is None else {"left": left}))
-            if in_body and left is not None:
+                moved, there = self._close_stopped(
+                    row["id"], page_id, own["left"], row["version_after"], in_body=True,
+                    unmoved=_STOPPED)
+            else:
+                earlier = self._last_revert(write_id, made is not None, below=row["id"])
+                left = made if earlier is None or earlier[1].get("left") is None \
+                    else earlier[1]["left"]
+                moved, there = self._close_stopped(
+                    row["id"], page_id, left or [],
+                    version if earlier is None else earlier[0]["version_after"],
+                    in_body=in_body, unmoved="not_landed",
+                    kept_unmoved=None if left is None else {"left": left},
+                    kept_moved={"copied": False} if left is None else {"left": left})
+                moved = moved and in_body and left is not None
+            if moved:
                 in_the_body[row["id"]] = there
         last = self._last_revert(write_id, made is not None)
         if last is None:
@@ -2170,6 +2160,30 @@ class WriteService:
                    f"and {_NOT_KNOWN}: {by_hand(left)}"),
             )
         return left, after, self._gone(by, after, left)
+
+    def _close_stopped(self, row_id: int, page_id: str, blocks: list[str],
+                       version: str | None, *, in_body: bool, unmoved: str,
+                       kept_unmoved: dict[str, Any] | None = None,
+                       kept_moved: dict[str, Any] | None = None,
+                       ) -> tuple[bool, list[str] | None]:
+        """The row of a revert under way when its daemon stopped, closed by the
+        body as read now (`body_write.still_there`): at `version` with each of
+        `blocks` in it (`in_body`) or none, the revert moved nothing, and the row
+        is `failed`, its reason `unmoved`; else `unknown`, its body after not
+        known. `kept_unmoved`, `kept_moved`: the `after_json` either leaves it
+        (None: its own stays). Whether it may have moved the body, and those of
+        `blocks` in the body now, where it was read."""
+        stopped = _Journal(self._conn)
+        stopped.id = row_id
+        still, there = body_write.still_there(
+            self._conn, self._client, page_id, blocks, version, in_body=in_body)
+        kept = kept_unmoved if still else kept_moved
+        after = {} if kept is None else {"after_json": canonical_json(kept)}
+        if still:
+            stopped.close("failed", reason=unmoved, **after)
+        else:
+            stopped.close("unknown", reason="outcome_unknown", version_after="unknown", **after)
+        return not still, there
 
     @staticmethod
     def _stopped_trashing(left: list[str], there: list[str] | None,
