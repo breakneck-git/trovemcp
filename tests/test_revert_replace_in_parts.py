@@ -493,6 +493,32 @@ def test_the_revert_of_a_revert_of_an_append_that_trashed_none_leaves_the_blocks
     assert fake.block_ids(P1) == there and fake.deletes() == []
 
 
+def test_the_revert_of_a_call_that_trashed_none_after_one_that_did_brings_the_body_back(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first call of the revert of an append trashed one of its blocks, the
+    second ran out of time before its first trash. The second moved no block, but
+    the body it found is not the one before the revert: its revert writes that
+    body back and trashes what stands, and does not answer that nothing is to do."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n\nc\n")
+    before = _read(daemon)["markdown"]
+    there = fake.block_ids(P1)
+    # The read (2) and one trash: the read after is not counted with the trashes.
+    priced(monkeypatch, 3)
+    first = _revert(daemon, done["write_id"])
+    assert first["ok"] is True and (first["trashed"], first["left"]) == (1, there[2:]), first
+    second = _unappend_out_of_time(daemon, fake, monkeypatch, done["write_id"])
+    assert second["left"] == there[2:] and fake.deletes() == there[1:2]
+
+    undone = _revert(daemon, second["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert (undone["written"], undone["trashed"], undone["left"]) == (4, 3, [])
+    assert _read(daemon)["markdown"] == before == "kept\n\na\n\nb\n\nc\n"
+    assert not set(fake.block_ids(P1)) & set(there)
+
+
 # -- what one call holds --------------------------------------------------------------
 
 
