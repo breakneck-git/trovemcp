@@ -2067,7 +2067,18 @@ class WriteService:
         first trash (`copied`, its own `left`, the version of that body), and these
         stay its own. The body at that version with each of those blocks in it, it
         trashed none: it is closed `failed`, and the next revert goes on from it.
-        Else it is closed `unknown`, and that revert is refused with those blocks."""
+        Else it is closed `unknown`, and that revert is refused with those blocks:
+        it was stopped among its trashes. The call that closes it has read the body
+        and names those of them still in it; one after reads no body, and names all
+        of them, of which the first may be in the trash (`_stopped_trashing`).
+
+        One closed `unknown` with `copied` false and nothing else kept nothing of
+        its own: it may have been writing the body before back, or, the blocks
+        before the write all standing, only trashing those of the write
+        (`body_write.unreplace`). The refusal says of it no more than that."""
+        # Of the reverts closed here as stopped among their trashes, the blocks
+        # each had left that are in the body as just read; None, that body not read.
+        in_the_body: dict[int, list[str] | None] = {}
         for row in self._conn.execute(
             "SELECT id, after_json, version_after FROM writes WHERE op = 'revert' "
             "AND reverts = ? AND (state = 'pending' OR (state = 'unknown' AND reason = ?)) "
@@ -2077,12 +2088,16 @@ class WriteService:
             stopped.id = row["id"]
             own = json.loads(row["after_json"] or "{}")
             if isinstance(own, dict) and own.get("copied"):
-                if row["version_after"] not in (None, "unknown") and body_write.unmoved(
+                unmoved, there = False, None
+                if row["version_after"] not in (None, "unknown"):
+                    unmoved, there = body_write.still_there(
                         self._conn, self._client, page_id, own["left"], row["version_after"],
-                        in_body=True):
+                        in_body=True)
+                if unmoved:
                     stopped.close("failed", reason=_STOPPED)
                 else:
                     stopped.close("unknown", reason="outcome_unknown", version_after="unknown")
+                    in_the_body[row["id"]] = there
                 continue
             earlier = self._last_revert(write_id, made is not None, below=row["id"])
             left = made if earlier is None or earlier[1].get("left") is None \
@@ -2104,11 +2119,17 @@ class WriteService:
             if after not in (None, "unknown"):
                 assert made is None  # only the revert of a replace writes a body back
                 return None, after, 0
+            # A row that ended by itself says what it wrote; one closed for a daemon
+            # stopped keeps nothing, and may have written none: it only trashed.
+            how = ("stopped before it had the body before written back and read"
+                   if "written" in last[1] else
+                   "was stopped under way (its row keeps nothing of what it did: blocks "
+                   "sent to the trash, or a part of the body before written back)")
             raise Refused(
                 "invalid_value",
-                f"write {write_id} was reverted in part by write {by}, which stopped before "
-                "it had the body before written back and read, and the body it left is not "
-                f"known: {body_write.by_hand(write_id if began is None else began)}",
+                f"write {write_id} was reverted in part by write {by}, which {how}, and "
+                "the body it left is not known: "
+                f"{body_write.by_hand(write_id if began is None else began)}",
             )
         if left is None:  # journaled before `left` was kept: all the append made
             assert made is not None
@@ -2121,10 +2142,31 @@ class WriteService:
         if after is None or after == "unknown":
             raise Refused(
                 "invalid_value",
-                f"write {write_id} was reverted in part by write {by}, and the "
-                f"body it left could not be read: {by_hand(left)}",
+                f"write {write_id} was reverted in part by write {by}, "
+                + (self._stopped_trashing(left, in_the_body.get(by), by_hand)
+                   if last[1].get("copied") else
+                   f"and the body it left could not be read: {by_hand(left)}"),
             )
         return left, after, self._gone(by, after, left)
+
+    @staticmethod
+    def _stopped_trashing(left: list[str], there: list[str] | None,
+                          by_hand: Callable[[list[str]], str]) -> str:
+        """What the refusal says of a revert that had the body before written
+        back (`copied`) and whose body after is not known: it ended among its
+        trashes, of `left`, with no telling which of them landed. `there`: those
+        of `left` in the body, where this call has read it (`_left_by_reverts`);
+        None: it has not, and any of `left` from the first on may be in the trash
+        already, where `delete_blocks` refuses it."""
+        said = ("which was stopped while it sent to the trash the blocks that stood before "
+                "the body before, written back whole: ")
+        if there is None:
+            return (f"{said}the first of these may be in the trash already, and delete_blocks "
+                    f"refuses a block that is not in the body; {by_hand(left)}")
+        if not there:
+            return (f"{said}none of the blocks it had left to trash is in the body now, and "
+                    "nothing of them is left to trash")
+        return said + by_hand(there)
 
     def _gone(self, by: int, version: str, left: list[str]) -> int:
         """How many of the first of `left`, the blocks revert `by` left to trash,

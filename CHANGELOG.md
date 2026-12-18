@@ -119,7 +119,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was lost and the append landed, the body was edited meanwhile, the daemon
   stopped among its appends, or after a trash), a `revert` again is refused, and
   nothing is sent. The call broken off while it wrote the body before says which
-  it is: to call `revert` again, or the way by hand.
+  it is: to call `revert` again, or the way by hand. One whose daemon stopped
+  among its trashes, the body before written back, is refused with the blocks it
+  had left to trash: those still in the body, where the refusal comes from the
+  call that found it stopped, which reads the body; all of them after, with the
+  word that the first may be in the trash already. One that had only the blocks
+  of the replace to trash, the old ones in place, and whose daemon stopped after
+  a trash keeps nothing in its row: it is refused with the way by hand, and is
+  not said to have been writing the body before.
 - A `revert` of a `replace_body` or an `append_body` that is refused says what
   to do instead. A body before that one call does not write back (more than 1000
   blocks, or appends past the seconds of a call) is `body_too_large`; its refusal
@@ -127,8 +134,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   left not known: the body before is in `before` of the write in `writes`, to
   `append_body` at the end in pieces, then `delete_blocks` the blocks that stood
   before it. Blocks a `revert` left in `left` that a `revert` again refuses (the
-  body was edited between the calls, or the body the last call left could not be
-  read) are named with how to trash them: `read_body`, then `delete_blocks` those
+  body was edited between the calls, the body the last call left could not be
+  read, or its daemon stopped among its trashes) are named with how to trash them: `read_body`, then `delete_blocks` those
   nobody edited. A body one call does not read is left to the page history in
   Notion.
 - The `revert` of an `append_body` or a `replace_body` stops with
