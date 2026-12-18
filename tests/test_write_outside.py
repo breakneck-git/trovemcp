@@ -155,6 +155,32 @@ def test_the_area_of_a_collection_gives_no_right_to_pages_under_its_rows(
     assert asked_after_setup(daemon) == []
 
 
+@pytest.mark.parametrize("pid, link", [
+    (UNDER_ROW, "database"),   # the page:<id> names the database the row is in
+    (DEEP, "block"),           # … or the block the page is under
+])
+def test_a_page_scope_naming_a_link_that_is_no_page_gives_no_right_below_it(
+    daemon: Daemon, pid: str, link: str,
+) -> None:
+    """`page:<id>` is for pages outside databases: an id of a database or a block up
+    the chain is no root, though it is met on the way up."""
+    link_id = (
+        daemon.fake.source(DS_MAIN)["parent"]["database_id"] if link == "database" else BLOCK
+    )
+    daemon.profiles_path.write_text(
+        daemon.profiles_path.read_text() + f'\n[profiles.link]\nwrite = ["page:{link_id}"]\n'
+    )
+
+    answer = retitle(daemon, pid, "link")
+
+    assert answer["code"] == "forbidden", answer
+    assert answer["error"] == (
+        f"forbidden: profile 'link' has no write on page {pid}: it is not under "
+        f"page:{link_id}"
+    )
+    assert daemon.fake.patches() == []
+
+
 def test_a_chain_longer_than_16_parents_is_not_covered(daemon: Daemon) -> None:
     """The chain is followed no deeper than 16 levels: _id(115) is 16 parents
     below ROOT, _id(116) is 17."""
