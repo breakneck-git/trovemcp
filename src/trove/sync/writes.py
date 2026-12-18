@@ -2249,7 +2249,7 @@ class WriteService:
                     and not (progress.get("trashed") or progress.get("restored_ids")):
                 continue
             if "copied" in progress and row["state"] == "failed" and not landed \
-                    and not (progress.get("written") or progress.get("trashed")):
+                    and not _moved_blocks(progress):
                 continue
             yield row, progress
 
@@ -2269,12 +2269,19 @@ class WriteService:
         return first
 
     def _begun_anew(self, write_id: int) -> bool:
-        """Whether a revert of write `write_id` was itself reverted: the body is
-        written anew since, by its markdown, and no block of it is the one the
-        write made."""
-        return self._conn.execute(
-            "SELECT 1 FROM writes WHERE op = 'revert' AND reverts = ? "
-            "AND reverted_by IS NOT NULL", (write_id,)).fetchone() is not None
+        """Whether a revert of write `write_id` was itself reverted by calls that
+        moved the body: it is written anew since, by its markdown, and no block of
+        it is the one the write made. A revert reverted with nothing written and
+        no block sent to the trash (it had trashed none itself, and every block
+        stood) left the blocks of the write as they were: not so."""
+        return any(
+            (row["reason"] or "").startswith(_LANDED_THEN_FAILED)
+            or _moved_blocks(json.loads(row["after_json"] or "{}"))
+            for row in self._conn.execute(
+                "SELECT again.reason, again.after_json FROM writes AS undone "
+                "JOIN writes AS again ON again.op = 'revert' AND again.reverts = undone.id "
+                "WHERE undone.op = 'revert' AND undone.reverts = ? "
+                "AND undone.reverted_by IS NOT NULL", (write_id,)))
 
     def _done_op(self, row: sqlite3.Row) -> str:
         """What a row did to its page: its own op, or for a revert the reverse of
@@ -2961,8 +2968,14 @@ def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
     if (row["reason"] or "").startswith(_LANDED_THEN_FAILED):
         return True
     progress = json.loads(row["after_json"]) if row["after_json"] else {}
-    return bool(progress.get("written") or progress.get("trashed")
-                or progress.get("trashed_ids"))
+    return _moved_blocks(progress) or bool(progress.get("trashed_ids"))
+
+
+def _moved_blocks(progress: Any) -> bool:
+    """Whether the `after_json` of a write of a body says that a block of it
+    landed: one written, or one sent to the trash."""
+    return isinstance(progress, dict) and bool(
+        progress.get("written") or progress.get("trashed"))
 
 
 def _lost(row: sqlite3.Row) -> str:

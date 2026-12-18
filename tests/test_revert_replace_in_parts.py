@@ -361,6 +361,43 @@ def test_the_revert_of_the_revert_of_an_append_made_in_two_calls_brings_all_of_i
     assert _read(daemon)["markdown"] == after == "kept\n\na\n\nb\n\nc\n\nd\n\ne\n"
 
 
+def test_an_append_whose_revert_was_reverted_with_no_block_moved_is_still_reverted_by_its_ids(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The revert of the append ran out of its seconds before its first trash,
+    and the revert of that one found every block standing: it wrote none and
+    trashed none. The blocks of the append are the ones it made, so its revert
+    still goes by their ids: one moved away, an equal one in its place, stops
+    it, and the one in its place is not sent to the trash."""
+    _put(fake, P1, [])
+    done = _append(daemon, "a\n\nb\n\nc\n")
+    made = fake.block_ids(P1)
+    clock = priced(monkeypatch, 5)
+    gets: list[float] = []
+
+    def get_takes() -> None:
+        # The page is read where it is, in time; the read of the body takes all.
+        gets.append(clock.now)
+        clock.now += 5 if len(gets) == 2 else 0
+
+    fake.slow("GET", get_takes)
+    first = _revert(daemon, done["write_id"])
+    assert first["ok"] is True and (first["trashed"], first["left"]) == (0, made), first
+    undone = _revert(daemon, first["write_id"])
+    assert undone["ok"] is True, undone
+    assert (undone["written"], undone["trashed"], undone["left"]) == (0, 0, [])
+    assert _row(daemon, first["write_id"])["reverted_by"] == undone["write_id"]
+    assert fake.block_ids(P1) == made and fake.deletes() == []
+    other = _moved_away(fake, made[1])
+
+    again = _revert(daemon, done["write_id"])
+
+    assert again["ok"] is False and again["code"] == "version_conflict", again
+    assert f"block {made[1]} is no longer in the body" in again["error"]
+    assert fake.deletes() == []
+    assert fake.block_ids(P1) == [made[0], other, made[2]]
+
+
 # -- what one call holds --------------------------------------------------------------
 
 

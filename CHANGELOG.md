@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `revert` of an `append_body` went by the body before it, not by the ids of
+  its blocks, once a revert of it had itself been reverted, also where that
+  wrote nothing and trashed nothing (the first had run out of time before its
+  first trash). A block of the append moved away meanwhile, an equal one in its
+  place, was then not noticed, and the one in its place went to the trash. Such
+  a `revert` now goes by the ids, as one with no revert before it does.
 - A `revert` of a `replace_body` broken off while it wrote the body before back
   leaves a part of that body at the end of the page. Where the body was edited
   after that, a `revert` again answered `version_conflict` with no word of the
