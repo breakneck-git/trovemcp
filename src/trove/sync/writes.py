@@ -2144,7 +2144,6 @@ class WriteService:
                     in_body=in_body, unmoved="not_landed", before=before,
                     kept_unmoved=None if left is None else {"left": left},
                     kept_moved={"copied": False} if left is None else {"left": left})
-                moved = moved and in_body and left is not None
             if moved:
                 in_the_body[row["id"]] = there
         last = self._last_revert(write_id, made is not None)
