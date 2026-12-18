@@ -107,6 +107,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Any, overload
 
 from trove import body as body_blocks
@@ -1847,7 +1848,7 @@ class WriteService:
                 # the version the last write to take some of them left.
                 left, version, gone = self._left_by_reverts(
                     write_id, page_id, made, row["version_after"],
-                    "send what is left of the append to the trash by hand", in_body=True)
+                    partial(body_write.left_by_hand, "append"), in_body=True)
                 return body_write.unappend(self._conn, self._client, journal, page_id, left,
                                            version, admit=admit, dry_run=dry_run,
                                            arrived=arrived, gone=gone)
@@ -1883,7 +1884,8 @@ class WriteService:
                 # version the last write to restore some of them left.
                 left, version, _gone = self._left_by_reverts(
                     write_id, page_id, trashed, row["version_after"],
-                    "bring back from the page history in Notion what is left of the delete",
+                    lambda left: ("read_body, then bring back from the page history in Notion "
+                                  f"what is left of the delete: {', '.join(left)}"),
                     in_body=False, siblings=siblings)
                 left = body_write.as_they_stood(left, siblings)
                 return body_write.undelete(self._conn, self._client, journal, page_id, left,
@@ -1906,7 +1908,7 @@ class WriteService:
                 # one left: this one goes on with it, as that of an append does.
                 rest, version, gone = self._left_by_reverts(
                     write_id, page_id, None, row["version_after"],
-                    f"send what is left of the {whose} to the trash by hand", in_body=True,
+                    partial(body_write.left_by_hand, whose), in_body=True,
                     whose=whose, began=began["id"])
                 if rest is not None:
                     return body_write.unappend(self._conn, self._client, journal, page_id, rest,
@@ -1927,7 +1929,7 @@ class WriteService:
                 try:
                     return body_write.unreplace(
                         self._conn, self._client, journal, page_id, back, stood, admit=admit,
-                        arrived=arrived, whose=whose)
+                        arrived=arrived, began=began["id"], whose=whose)
                 except Refused as exc:
                     if done != "append_body" or made is not None or exc.code != "invalid_value":
                         raise
@@ -1991,8 +1993,8 @@ class WriteService:
             now = body_write.unappended_at(self._conn, self._client, page_id, versions)
             if now is not None:
                 return left, now
-            still = left
-            what = f"the {whose}'s blocks"
+            still = f"the first of these may be in the trash already; " \
+                    f"{body_write.left_by_hand(whose, left)}"
         elif siblings is None:
             return None  # journaled before where its blocks stood was kept
         else:
@@ -2000,29 +2002,29 @@ class WriteService:
                                             siblings, version)
             if taken is not None:
                 return taken
-            still = [block_id for block_id in made if block_id in left]
-            what = "the delete's blocks"
+            still = ("the delete's blocks to carry back (the first may have landed already): "
+                     + ", ".join(block_id for block_id in made if block_id in left))
         raise _Failed(
             "version_conflict",
             f"the body has changed since write {by}, a revert of write {write_id} whose "
-            "outcome is not known: read it again with read_body; nothing was written; "
-            f"{what} to carry back (the first may have landed already): {', '.join(still)}")
+            f"outcome is not known: read it again with read_body; nothing was written; {still}")
 
     @overload
     def _left_by_reverts(self, write_id: int, page_id: str, made: list[str], version: str,
-                         by_hand: str, *, in_body: bool,
+                         by_hand: Callable[[list[str]], str], *, in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
                          whose: str = "append") -> tuple[list[str], str, int]: ...
 
     @overload
     def _left_by_reverts(self, write_id: int, page_id: str, made: None, version: str,
-                         by_hand: str, *, in_body: bool,
+                         by_hand: Callable[[list[str]], str], *, in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
                          whose: str = "append",
                          began: int | None = None) -> tuple[list[str] | None, str, int]: ...
 
     def _left_by_reverts(self, write_id: int, page_id: str, made: list[str] | None,
-                         version: str, by_hand: str, *, in_body: bool,
+                         version: str, by_hand: Callable[[list[str]], str], *,
+                         in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
                          whose: str = "append",
                          began: int | None = None) -> tuple[list[str] | None, str, int]:
@@ -2037,8 +2039,8 @@ class WriteService:
         failed after one was sent; one that did none of these stopped before any,
         and is passed over. Its body after `unknown`, the body is read now and
         taken up from where that revert can have left it (`_taken_up`); else, or
-        its body after not known otherwise, refused: the caller is told to
-        `by_hand`. Last, how many of the first of the blocks to trash may be in the
+        its body after not known otherwise, refused: the caller is told what to do
+        by hand with the blocks left (`by_hand`). Last, how many of the first of the blocks to trash may be in the
         trash already (`_gone`).
 
         The last such revert of a replace may have stopped before the body before
@@ -2120,8 +2122,7 @@ class WriteService:
             raise Refused(
                 "invalid_value",
                 f"write {write_id} was reverted in part by write {by}, and the "
-                f"body it left could not be read: read_body, then {by_hand}: "
-                f"{', '.join(left)}",
+                f"body it left could not be read: {by_hand(left)}",
             )
         return left, after, self._gone(by, after, left)
 

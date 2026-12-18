@@ -1,0 +1,200 @@
+"""What the `revert` of a `replace_body` or an `append_body` says where it does
+not put the body back itself, and that the way it names leads there.
+
+A body before that one call does not write back (more blocks than a call
+writes, or requests past its seconds) is left to the caller with the one way by
+hand: the body before from the row, appended in pieces, then the blocks that
+stood before it trashed. A body one call does not read has no such way: the
+page history in Notion. Blocks a revert left to trash that a revert again
+refuses are trashed by `delete_blocks`.
+Notion is the fake on 127.0.0.1; every id and text is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+from fake_notion import FakeNotion
+from test_append_body import _append, _read, priced
+from test_body import block
+from test_delete_blocks import _delete
+from test_read_body import _put
+from test_revert_replace_in_parts import _replaced, _sent
+from test_revert_replace_in_place import (
+    _moved_away,
+    _replace,
+    _revert,
+    _row,
+    _stopped_before_the_trash,
+)
+from test_write_daemon import P1, Daemon
+
+from trove.sync import body_read
+
+
+def _names_the_way_by_hand(answer: dict, write_id: int) -> None:
+    assert answer["code"] == "body_too_large", answer
+    assert f"'before' of write {write_id} (tool writes)" in answer["error"], answer
+    assert "append_body it at the end, in pieces" in answer["error"], answer
+    assert "then delete_blocks the blocks that stood before it" in answer["error"], answer
+
+
+def _ids(daemon: Daemon) -> list[str]:
+    """The ids `read_body` with_ids names, in the order of the body."""
+    answer = daemon.call(op="read_body", page_id=P1, with_ids=True)
+    assert answer["ok"] is True, answer
+    return re.findall(r"<!-- b:([0-9a-f-]+) -->", answer["markdown"])
+
+
+# -- the body before is not written back in one call -----------------------------------
+
+
+def test_a_body_before_of_more_blocks_than_a_call_writes_is_put_back_by_the_way_named(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The prices of a live workspace, on a clock that stands still.
+    priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
+    _put(fake, P1, [block("bulleted_list_item", f"old {n}", children=[
+        block("bulleted_list_item", f"old {n}.{m}") for m in range(100)]) for n in range(11)])
+    before = _read(daemon)
+    done = _replace(daemon, "new\n")
+    assert done["ok"] is True, done
+    sent = len(fake.requests)
+
+    answer = _revert(daemon, done["write_id"])
+
+    _names_the_way_by_hand(answer, done["write_id"])
+    assert "1111 blocks" in answer["error"], answer
+    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+    # The way it names: the body before from the row, in two pieces at the end,
+    # then the block that stood before them to the trash.
+    kept = json.loads(_row(daemon, done["write_id"])["before_json"])
+    stood = _ids(daemon)
+    items = [item for item in re.split(r"(?m)^(?=- )", kept) if item]
+    assert len(stood) == 1 and len(items) == 11
+    for piece in ("".join(items[:6]), "".join(items[6:])):
+        appended = _append(daemon, piece)
+        assert appended["ok"] is True, appended
+    trashed = _delete(daemon, stood)
+    assert trashed["ok"] is True, trashed
+
+    now = _read(daemon)
+    assert (now["markdown"], now["body_version"]) == (before["markdown"], before["body_version"])
+
+
+def test_a_body_before_whose_appends_pass_the_seconds_of_a_call_is_left_with_the_way_by_hand(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The replace: two reads, an append, 102 trashes, a read. Its revert: a read,
+    # two appends of 49 s, two reads.
+    priced(monkeypatch, 100, patch=49, delete=0.1)
+    write_id, _before, _after = _replaced(daemon, fake, old=102, new=1)
+    sent = len(fake.requests)
+
+    answer = _revert(daemon, write_id)
+
+    _names_the_way_by_hand(answer, write_id)
+    assert "nothing was written" in answer["error"], answer
+    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+
+# -- the body is not read in one call --------------------------------------------------
+
+
+def test_a_replace_whose_body_one_call_does_not_read_is_left_to_the_page_history(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+    done = _replace(daemon, "- new\n  - under it\n")
+    assert done["ok"] is True, done
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)  # the body takes two
+    sent = len(fake.requests)
+
+    answer = _revert(daemon, done["write_id"])
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith("from the page history in Notion"), answer
+    assert "append_body" not in answer["error"], answer
+    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+
+def test_an_append_whose_body_one_call_does_not_read_is_left_to_the_page_history(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "- new\n  - under it\n")
+    assert done["ok"] is True, done
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)
+    sent = len(fake.requests)
+
+    answer = _revert(daemon, done["write_id"])
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith("from the page history in Notion"), answer
+    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+
+# -- blocks left to trash that a revert again refuses ----------------------------------
+
+
+def _left_to_trash(answer: dict, whose: str, left: list[str]) -> None:
+    """The refusal names the blocks still to trash and how they are trashed by
+    hand."""
+    assert answer["code"] == "version_conflict", answer
+    assert answer["error"].endswith(
+        "read_body, then delete_blocks, with its body_version, those nobody edited since "
+        f"of the {whose}'s blocks not yet trashed: {', '.join(left)}"), answer
+
+
+def test_a_block_left_gone_from_the_body_leaves_the_rest_to_delete_blocks(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
+    priced(monkeypatch, 5)
+    first = _revert(daemon, write_id)
+    assert first["ok"] is True and first["left"] == new[3:], first
+    copy = _moved_away(fake, new[4])
+
+    answer = _revert(daemon, write_id)
+
+    _left_to_trash(answer, "replace", new[3:])
+    # The way it names: those of them read_body still names.
+    there = [block_id for block_id in new[3:] if block_id in _ids(daemon)]
+    assert there == [new[3]]
+    trashed = _delete(daemon, there)
+    assert trashed["ok"] is True, trashed
+    assert fake.block_ids(P1) == [*stood, copy]
+
+
+def test_an_edit_between_the_parts_of_a_revert_leaves_the_rest_to_delete_blocks(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, before, _after = _replaced(daemon, fake, old=2, new=5)
+    new = fake.block_ids(P1)
+    priced(monkeypatch, 8)  # the read (2), an append, the read after (2), three trashes
+    first = _revert(daemon, write_id)
+    assert first["ok"] is True and first["left"] == new[3:], first
+    assert _append(daemon, "later")["ok"] is True
+
+    answer = _revert(daemon, write_id)
+
+    _left_to_trash(answer, "replace", new[3:])
+    trashed = _delete(daemon, new[3:])
+    assert trashed["ok"] is True, trashed
+    assert _read(daemon)["markdown"] == before + "\nlater\n"
+
+
+def test_a_block_of_an_append_gone_from_the_body_leaves_the_rest_to_delete_blocks(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "x\n\ny\n\nz\n")
+    made = fake.block_ids(P1)[1:]
+    _moved_away(fake, made[1])
+
+    answer = _revert(daemon, done["write_id"])
+
+    _left_to_trash(answer, "append", made)

@@ -700,7 +700,8 @@ def test_the_rest_of_a_revert_that_trashed_some_and_left_no_body_after_is_refuse
 
     assert answer["code"] == "invalid_value", answer
     # The blocks left, and not those trashed already.
-    assert answer["error"].endswith(f"by hand: {', '.join(made[3:])}"), answer
+    assert answer["error"].endswith(
+        f"of the append's blocks not yet trashed: {', '.join(made[3:])}"), answer
     assert fake.deletes() == made[:3]
 
 
@@ -787,7 +788,8 @@ def test_the_rest_of_a_revert_whose_body_after_is_unknown_is_refused_with_its_bl
 
     assert answer["code"] == "invalid_value", answer
     # The blocks left, and not those trashed already.
-    assert answer["error"].endswith(f"by hand: {', '.join(made[3:])}"), answer
+    assert answer["error"].endswith(
+        f"of the append's blocks not yet trashed: {', '.join(made[3:])}"), answer
     assert fake.deletes() == made[:3]
 
 
@@ -815,7 +817,8 @@ def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its
 
         assert answer["code"] == "invalid_value", answer
         assert f"by write {stopped['write_id']}" in answer["error"], answer
-        assert answer["error"].endswith(f"by hand: {', '.join(made[3:])}"), answer
+        assert answer["error"].endswith(
+        f"of the append's blocks not yet trashed: {', '.join(made[3:])}"), answer
     row = next(r for r in daemon.writes() if r["id"] == stopped["write_id"])
     assert (row["state"], row["version_after"]) == ("unknown", "unknown")
     assert fake.deletes() == made  # the second of the stopped revert's, refused

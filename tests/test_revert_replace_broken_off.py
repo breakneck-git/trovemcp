@@ -276,7 +276,7 @@ def test_a_revert_stopped_after_its_first_trash_is_refused_with_the_blocks_it_le
         assert answer["code"] == "invalid_value", answer
         assert f"by write {stopped}" in answer["error"], answer
         assert answer["error"].endswith(
-            f"send what is left of the replace to the trash by hand: {', '.join(new)}"), answer
+            f"of the replace's blocks not yet trashed: {', '.join(new)}"), answer
         assert {method for method, _path in _sent(fake, since)} <= {"GET"}
         row = _row(daemon, stopped)
         assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row

@@ -556,11 +556,12 @@ def _write(
         writer, replace=replace, admit=admit, arrived=arrived))
 
 
-def _sized(blocks: list[dict[str, Any]], op: str) -> int:
-    """The blocks the markdown makes; Refused when one call does not write as many."""
+def _sized(blocks: list[dict[str, Any]], op: str, what: str = "the markdown") -> int:
+    """The blocks the markdown makes (`what` it is, for `op`); Refused when one
+    call does not write as many."""
     of = body.size(blocks)
     if of > body.REQUEST_BLOCKS_MAX:
-        raise Refused("body_too_large", f"the markdown makes {of} blocks; {op} "
+        raise Refused("body_too_large", f"{what} makes {of} blocks; {op} "
                       f"writes at most {body.REQUEST_BLOCKS_MAX} in one call")
     return of
 
@@ -592,15 +593,41 @@ def by_hand(write_id: int) -> str:
             "before it (read_body with_ids names them), in several calls if there are many")
 
 
+# Where one call does not read the body, no write of it follows, by hand either.
+FROM_HISTORY = "put the body back by hand from the page history in Notion"
+
+
+def left_by_hand(whose: str, left: list[str]) -> str:
+    """How the blocks a revert of an append or a replace (`whose`) left to trash
+    (`left`) are trashed by hand, where a revert again does not take them up: the
+    one text of every refusal that names them."""
+    return ("to trash by hand what the revert left: read_body, then delete_blocks, with its "
+            f"body_version, those nobody edited since of the {whose}'s blocks not yet "
+            f"trashed: {', '.join(left)}")
+
+
+@contextmanager
+def _else(way: str) -> Iterator[None]:
+    """A `body_too_large` raised inside says after its reason the `way` by hand to
+    what the revert does not do: one call holding no more is no end of the road."""
+    try:
+        yield
+    except Refused as exc:
+        if exc.code != "body_too_large":
+            raise
+        raise type(exc)(exc.code, f"{exc.message}: {way}") from None
+
+
 def unreplace(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int, str] | None, *, admit: Callable[[str], None],
-    arrived: float, whose: str = "replace",
+    arrived: float, began: int, whose: str = "replace",
 ) -> dict:
     """The revert of a write by the body before it: a replace, an append
     journaled without its blocks, or a revert of either (`whose`). `request`:
     the markdown of that body, and the version the write left, as for
-    `replace_body`.
+    `replace_body`. `began`: the row that holds that body, named where the call
+    does not write it back (`by_hand`).
 
     `stood`: how many blocks of the top level the write found, and the version of
     the body they made; None where it sent some of them to the trash. The first
@@ -616,7 +643,7 @@ def unreplace(
     revert of the same write again takes up (`unappend`)."""
     return _trashing(conn, client, journal, page_id, whose, partial(
         _unreplace_open, conn, client, journal, page_id, request, stood,
-        admit=admit, arrived=arrived))
+        admit=admit, arrived=arrived, began=began))
 
 
 def _trashing(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
@@ -636,13 +663,13 @@ def _unappend_open(
 ) -> dict:
     waited = time.monotonic() - arrived
     try:
-        live = read_before(conn, client, journal, page_id, expected)
+        with _else(FROM_HISTORY):
+            live = read_before(conn, client, journal, page_id, expected)
         ours = _to_trash(live, left, gone)
     except Failed as exc:
         if exc.code != "version_conflict":
             raise
-        raise Failed(exc.code, f"{exc.message}; the {writer.whose}'s blocks not yet trashed: "
-                     f"{', '.join(left)}") from None
+        raise Failed(exc.code, f"{exc.message}; {left_by_hand(writer.whose, left)}") from None
     return _trash_some(conn, client, journal, page_id, live, ours, expected, writer,
                        admit=admit, dry_run=dry_run, arrived=arrived, waited=waited,
                        written=written)
@@ -651,33 +678,36 @@ def _unappend_open(
 def _unreplace_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int, str] | None, writer: _Writer, *,
-    admit: Callable[[str], None], arrived: float,
+    admit: Callable[[str], None], arrived: float, began: int,
 ) -> dict:
     waited = time.monotonic() - arrived
     expected = _expected(request)
     dry_run = bool(request.get("dry_run"))
-    live = read_before(conn, client, journal, page_id, expected)
+    with _else(FROM_HISTORY):
+        live = read_before(conn, client, journal, page_id, expected)
     if stood is not None and body.render(live[:stood[0]]).version == stood[1]:
         return _trash_some(conn, client, journal, page_id, live,
                            [b["id"] for b in live[stood[0]:]], expected, writer, admit=admit,
                            dry_run=dry_run, arrived=arrived, waited=waited, written=0)
     blocks, _position, expected = _asked(request, replace=True)
-    writer.of = _sized(blocks, "replace_body")
+    with _else(by_hand(began)):
+        writer.of = _sized(blocks, "a revert", "the body before")
     # The markdown of this body is what a revert of this one writes back.
     _carries_all(body.render(live), ("replace_body", "append_body"))
     return _copy_then_trash(conn, client, journal, page_id, live, blocks, expected, writer,
-                            admit=admit, dry_run=dry_run, arrived=arrived, waited=waited)
+                            admit=admit, dry_run=dry_run, arrived=arrived, waited=waited,
+                            began=began)
 
 
 def _copy_then_trash(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     live: list[dict[str, Any]], blocks: list[dict[str, Any]], expected: str,
     writer: _Writer, *, admit: Callable[[str], None], dry_run: bool, arrived: float,
-    waited: float,
+    waited: float, began: int,
 ) -> dict:
     """`blocks`, the body before a write, written at the end of the body `live`,
     read at `expected`, then the blocks of the top level of `live` to the trash,
-    from the first.
+    from the first. `began`: the row that holds that body (`unreplace`).
 
     None of them is sent there before the body before stands written after them
     and is read back as that (`body.alike`), and the row says so (`copied`) with
@@ -689,7 +719,9 @@ def _copy_then_trash(
     is between the read before a replace and its trashes.
 
     The write of the body before and that read must fit in the call, each
-    request at its price, or nothing is written; the trashes do not: as many as
+    request at its price, or nothing is written and the refusal names the way by
+    hand (`by_hand`; a body with it that no call reads, the page history:
+    `FROM_HISTORY`); the trashes do not: as many as
     the call still holds are sent, by the price and then by the clock, and the
     rest is left for a call again (`unappend`). A stop while the body before is
     being written leaves a part of it at the end: its row says `copied` false.
@@ -698,11 +730,13 @@ def _copy_then_trash(
     (`writes._left_by_reverts`)."""
     above = _admit_trash(live, admit)
     after = [*live, *blocks]
-    body_read.readable(after, "revert", count_gets=False)
+    with _else(FROM_HISTORY):
+        body_read.readable(after, "revert", count_gets=False)
     patches, finds = _appends(blocks)
     known = {b["id"]: b["children"] for b in live if "children" in b}
-    _within_one_call(live, after, patches, 0, "revert", waited, more=finds, above=above,
-                     known=known)
+    with _else(by_hand(began)):
+        _within_one_call(live, after, patches, 0, "revert", waited, more=finds, above=above,
+                         known=known)
     ours = [b["id"] for b in live]
     taken = _trashes_in_one_call(live, ours, waited, above, after=after, patches=patches,
                                  more=finds, known=known)
@@ -772,7 +806,9 @@ def _trash_some(
     a revert that may write (`unreplace`); None: it says nothing of it."""
     there = {bare(b["id"]): b for b in live}
     above = _admit_trash([there[bare(block_id)] for block_id in ours], admit)
-    taken = _trashes_in_one_call(live, ours, waited, above)
+    # Not one fits: the read of the body alone takes the call.
+    with _else(FROM_HISTORY):
+        taken = _trashes_in_one_call(live, ours, waited, above)
     writer.old, writer.rest = ours[:taken], ours[taken:]
     if dry_run:
         write_id = journal.end("dry_run")
