@@ -1,0 +1,261 @@
+"""What the `revert` of a `replace_body` answers and says: `trashed` in every
+answer of it, the next step after a call broken off while it wrote the body
+before back (a revert again where the body it left is known, the way by hand
+where it is not), the row a way by hand names for the revert of a revert, and
+what a refusal says of the body read once the body before stood written.
+Notion is the fake on 127.0.0.1; every id and text is invented.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fake_notion import FakeNotion
+from test_append_body import _append, _read, priced
+from test_body import block
+from test_read_body import _put
+from test_revert_replace_broken_off import APPENDS
+from test_revert_replace_in_parts import _replaced, _sent
+from test_revert_replace_in_place import (
+    _moved_away,
+    _replace,
+    _revert,
+    _row,
+    _stopped_before_the_trash,
+    _to_the_end,
+)
+from test_write_daemon import P1, Daemon
+
+ANSWER = {"ok", "write_id", "written", "trashed", "left", "body_version"}
+AGAIN = "revert write {} again to write the body before back anew"
+
+
+def _the_way_by_hand(error: str, write_id: int) -> None:
+    assert f"the body before is in 'before' of write {write_id} (tool writes): " in error, error
+    assert error.endswith("in several calls if there are many"), error
+
+
+# -- the answer ------------------------------------------------------------------------
+
+
+def test_a_revert_with_no_block_to_trash_answers_with_none_trashed(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """An empty body replaced by an empty one: the blocks before stand, all none
+    of them, and the replace made none."""
+    _put(fake, P1, [])
+    done = _replace(daemon, "")
+    assert done["ok"] is True, done
+
+    answer = _revert(daemon, done["write_id"])
+
+    assert answer["ok"] is True and set(answer) == ANSWER, answer
+    assert (answer["written"], answer["trashed"], answer["left"]) == (0, 0, [])
+    assert _row(daemon, done["write_id"])["reverted_by"] == answer["write_id"]
+
+
+def test_every_answer_of_the_revert_of_a_replace_has_the_same_fields(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, _stood, _new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
+    priced(monkeypatch, 5)  # the read before (2) and three trashes
+    in_place = _to_the_end(daemon, write_id)
+    priced(monkeypatch, 100)
+    written_back = _replaced(daemon, fake, old=2, new=3)[0]
+    priced(monkeypatch, 5)  # the read (2), an append, the read after (2): no trash
+
+    answers = [*in_place, *_to_the_end(daemon, written_back)]
+
+    assert [(a["written"], a["trashed"]) for a in answers] == [(0, 3), (0, 2), (2, 0), (0, 3)]
+    assert all(set(a) == ANSWER for a in answers), answers
+
+
+# -- broken off while the body before is written ---------------------------------------
+
+
+def test_a_revert_refused_among_its_appends_says_to_revert_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
+    done = _replace(daemon, "new\n")
+    assert done["ok"] is True, done
+    fake.fail(APPENDS, 400, 1, method="PATCH", after=1)
+
+    stopped = _revert(daemon, done["write_id"])
+
+    assert stopped["code"] == "partial_write", stopped
+    assert "100 of 102 blocks were written: " + AGAIN.format(done["write_id"]) \
+        in stopped["error"], stopped
+    assert "read the body before writing it again" not in stopped["error"], stopped
+    assert "append_body" not in stopped["error"], stopped
+    # The step it names is taken: a revert again brings the body before back.
+    assert _to_the_end(daemon, done["write_id"])[-1]["left"] == []
+
+
+def test_an_append_of_the_body_before_lost_and_not_landed_says_to_revert_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, before, _after = _replaced(daemon, fake, old=3, new=2)
+    fake.fail(APPENDS, 502, 1, method="PATCH")
+
+    lost = _revert(daemon, write_id)
+
+    assert lost["code"] == "outcome_unknown", lost
+    assert AGAIN.format(write_id) in lost["error"], lost
+    assert "append_body" not in lost["error"], lost
+    assert _revert(daemon, write_id)["ok"] is True
+    assert _read(daemon)["markdown"] == before
+
+
+def test_an_append_of_the_body_before_lost_and_landed_says_the_way_by_hand(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The body it left is not known: a revert again is refused, and the call
+    broken off says at once what that refusal will."""
+    write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
+    fake.fail(APPENDS, 502, 1, method="PATCH", applied=True)
+
+    lost = _revert(daemon, write_id)
+
+    assert lost["code"] == "outcome_unknown", lost
+    _the_way_by_hand(lost["error"], write_id)
+    assert "revert write" not in lost["error"], lost
+    assert "read the body before writing it again" not in lost["error"], lost
+    again = _revert(daemon, write_id)
+    assert again["code"] == "invalid_value", again
+    _the_way_by_hand(again["error"], write_id)
+
+
+def test_an_edit_before_anything_of_the_body_before_was_written_says_to_read_the_body(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Nothing of it landed and its row holds back no revert: the body is not
+    the one the replace left, and that is all there is to say."""
+    from test_revert_replace_in_parts import _edited
+    from test_write_place_repeat import _wait_out
+
+    write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
+    new = fake.block_ids(P1)
+    _wait_out(fake, "PATCH", lambda: _edited(fake, new[1]))
+
+    changed = _revert(daemon, write_id)
+
+    assert changed["code"] == "version_conflict", changed
+    assert changed["error"].endswith("read the body before writing it again"), changed
+    assert "append_body" not in changed["error"], changed
+
+
+# -- the revert of a revert: the row that holds the body before ------------------------
+
+
+def _reverted_in_two_calls(daemon: Daemon, fake: FakeNotion,
+                           monkeypatch: pytest.MonkeyPatch) -> tuple[int, int]:
+    """A replace reverted in two calls: the ids of the rows of the two."""
+    write_id, _before, _after = _replaced(daemon, fake, old=2, new=5)
+    priced(monkeypatch, 8)  # the read (2), an append, the read after (2), three trashes
+    first, last = (a["write_id"] for a in _to_the_end(daemon, write_id))
+    return first, last
+
+
+def test_a_revert_of_a_revert_too_large_names_the_row_of_the_first_of_its_calls(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body before the revert is in the row of the first of its calls: the
+    last read a body the first had moved already."""
+    first, last = _reverted_in_two_calls(daemon, fake, monkeypatch)
+    priced(monkeypatch, 100, patch=97)  # the read (2), the append, the read after (2)
+    sent = len(fake.requests)
+
+    answer = _revert(daemon, last)
+
+    assert answer["code"] == "body_too_large", answer
+    _the_way_by_hand(answer["error"], first)
+    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+
+def test_a_revert_of_a_revert_broken_off_names_the_row_of_the_first_of_its_calls(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, last = _reverted_in_two_calls(daemon, fake, monkeypatch)
+    priced(monkeypatch, 100)
+    fake.fail(APPENDS, 502, 1, method="PATCH", applied=True)
+
+    lost = _revert(daemon, last)
+
+    assert lost["code"] == "outcome_unknown", lost
+    _the_way_by_hand(lost["error"], first)
+    again = _revert(daemon, last)
+    assert again["code"] == "invalid_value", again
+    _the_way_by_hand(again["error"], first)
+
+
+# -- an append reverted by the body before it ------------------------------------------
+
+
+def test_an_append_whose_blocks_were_kept_is_not_said_to_be_journaled_without_them(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part of its revert reverted, the append goes back by the body before it,
+    as one journaled before its blocks were kept by id does. Refused there for the
+    body it would erase, it is not told to be such a row: its row keeps them.
+
+    The row of the append is set to the version of a body with a colour in it: the
+    revert of the part wrote the body from markdown, and no call leaves one that
+    markdown does not carry at the version the append left."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
+    priced(monkeypatch, 5)  # the read before (2) and three trashes
+    part = _revert(daemon, done["write_id"])
+    assert part["ok"] is True and len(part["left"]) == 2, part
+    priced(monkeypatch, 100)
+    _to_the_end(daemon, part["write_id"])
+    fake._children[P1][0]["paragraph"]["color"] = "red"
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET version_after = ? WHERE id = ?",
+                            (_read(daemon)["body_version"], done["write_id"]))
+    sent = len(fake.requests)
+
+    answer = _revert(daemon, done["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert answer["error"].endswith("or edit it in Notion"), answer
+    assert "journaled before" not in answer["error"], answer
+    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+
+# -- a block gone once the body before stood written -----------------------------------
+
+
+def test_a_block_moved_away_while_the_body_before_is_written_is_said_of_the_body_as_read(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The body read then is the blocks that stood and the body before after
+    them, not one the write left as it was."""
+    write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
+    new = fake.block_ids(P1)
+    fake.slow("PATCH", lambda: _moved_away(fake, new[1]))
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["code"] == "partial_write", answer
+    assert (f"block {new[1]} is no longer in the body, though the body reads as the blocks "
+            "that stood in it with the body before written after them: the block was moved "
+            "or trashed, and one like it may stand in its place; 3 of 3 blocks were written"
+            ) in answer["error"], answer
+    assert "as it was left" not in answer["error"], answer
+    _the_way_by_hand(answer["error"], write_id)
+
+
+def test_a_block_left_gone_before_a_revert_again_is_said_of_the_body_as_it_was_left(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
+    priced(monkeypatch, 5)
+    assert _revert(daemon, write_id)["left"] == new[3:]
+    _moved_away(fake, new[4])
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["code"] == "version_conflict", answer
+    assert (f"block {new[4]} is no longer in the body, though the body reads as it was left: "
+            "the block was moved or trashed, and one like it may stand in its place; nothing "
+            "was written") in answer["error"], answer

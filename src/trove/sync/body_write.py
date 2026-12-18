@@ -94,7 +94,8 @@ write again takes up, and between the calls the page holds both bodies. A
 revert stopped while it wrote the body before keeps `copied` false: with the
 body it left known, the next writes the body before whole anew, the part among
 the blocks it then trashes; else none goes on from it
-(`writes._left_by_reverts`). The revert of such a revert brings back the body
+(`writes._left_by_reverts`). The call stopped says which itself
+(`_Writer.then`). The revert of such a revert brings back the body
 the first of its calls found (`writes._began`).
 
 Where a revert does not put the body back, its refusal says what does. A body
@@ -773,7 +774,7 @@ def _copy_then_trash(
         return {"ok": True, "dry_run": True, "write_id": write_id, "blocks": writer.of,
                 "trash": taken, "left": len(ours) - taken}
     writer.there = set(map(bare, ours))
-    writer.copied = False
+    writer.copied, writer.began = False, began
     # All of them are still to erase: before a request is sent again each must be
     # in the body as it was read (`body_kept`), as for a replace.
     writer.old = ours
@@ -811,13 +812,16 @@ def _to_trash(live: list[dict[str, Any]], left: list[str], gone: int, *,
     holds no id of a block: one moved to another page, an equal one left in its
     place, leaves it as it was, and a revert passing over the id would call itself
     done with that block standing. `told`: the write says itself what of it landed
-    (`_Writer.told`), the body before written back before this read."""
+    (`_Writer.told`), the body before written back before this read: `live` is
+    the blocks that stood and that body after them, not a body a write left."""
     there = {bare(b["id"]) for b in live}
+    reads = ("the blocks that stood in it with the body before written after them" if told
+             else "it was left")
     for n, block_id in enumerate(left):
         if bare(block_id) not in there and n >= gone:
             raise BodyChanged(
-                f"block {block_id} is no longer in the body, though the body reads as it was "
-                "left: the block was moved or trashed, and one like it may stand in its "
+                f"block {block_id} is no longer in the body, though the body reads as {reads}: "
+                "the block was moved or trashed, and one like it may stand in its "
                 "place" + ("" if told else "; nothing was written"))
     return [block_id for block_id in left if bare(block_id) in there]
 
@@ -898,7 +902,7 @@ def _guarded(conn: sqlite3.Connection, journal: Journal, page_id: str, writer: _
         # The journal holds no body after a bug: a revert has nothing to check.
         said = writer.told(journal, lost=True, known=False) if writer.landed else (
             "; a request was sent, whether it landed is not known: "
-            f"{writer.then(journal, known=False)}")
+            f"{writer.then(journal, known=False, lost=True)}")
         return then_queued(conn, journal, page_id, partial(
             _closed, journal, reason=landed_then_failed(exc),
             message=f"internal error: {type(exc).__name__}{said}",
@@ -1166,8 +1170,8 @@ def _carried_out(
     after = _finished(conn, client, journal, page_id, writer.progress(),
                       _reckoned(kept, writer), left=left and left())
     return {"ok": True, "write_id": journal.id, "written": writer.written,
-            **({"trashed": writer.trashed}
-               if writer.old or writer.copied is not None else {}),
+            # A revert that trashes says how many and what it left, none too.
+            **({"trashed": writer.trashed} if writer.old or writer.rest is not None else {}),
             **({"left": writer.left()} if writer.rest is not None else {}), **after}
 
 
@@ -1439,6 +1443,8 @@ class _Writer:
         # The revert that writes the body before back first (`_copy_then_trash`):
         # whether that body stands written whole and read back; None for any other.
         self.copied: bool | None = None
+        # That revert: the row that holds the body before (`unreplace`).
+        self.began: int | None = None
         # False once an answer did not say which blocks it made: `made` is not all.
         self.made_whole = True
         self.page = ""  # the page the blocks go to (`append`)
@@ -1536,16 +1542,32 @@ class _Writer:
         """What the refusal says after its reason: what landed, when the answer
         of the request that failed was `lost` at least that, and the next step
         (`then`)."""
-        then = self.then(journal, known=known)
+        then = self.then(journal, known=known, lost=lost)
         if self.updated is not None:
             return f"; {then}"
         return f"; {self.said(lost)}: {then}"
 
-    def then(self, journal: Journal, *, known: bool) -> str:
+    def then(self, journal: Journal, *, known: bool, lost: bool = False) -> str:
         """What to do next once part of the call may have landed: the revert
         that takes up what it left, while the body it left is `known` (a revert
         reads the body first at that version) and the revert goes through,
-        else read the body before writing again."""
+        else read the body before writing again.
+
+        A revert stopped while it wrote the body before back (`copied` false): a
+        revert of the same write again writes that body whole anew, with the
+        body it left known. That body not known, with a part of it written or
+        the answer to a request of it `lost`, a revert again is refused
+        (`writes._left_by_reverts`), and this says at once what that refusal
+        will: the way by hand. With nothing of it sent that may have landed its
+        row holds back no revert, and the body is someone else's to read."""
+        if self.copied is False:
+            if known:
+                return (f"revert write {journal.reverts} again to write the body before back "
+                        "anew: what of it stands written goes to the trash with the blocks "
+                        "before it")
+            if self.landed or lost:
+                assert self.began is not None
+                return by_hand(self.began)
         if not known or (self.mode == "delete" and not (
                 self.trashed and revertible(self.old[:self.trashed], self.siblings))):
             return "read the body before writing it again"

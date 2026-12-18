@@ -103,8 +103,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused as `body_too_large` for the number of its blocks is reverted. A call
   sends as many blocks to the trash as it has time for and names the rest in
   `left`: call `revert` on the same write again until `left` is empty. Its answer
-  has `written`, `trashed` and `left`, and a `dry_run` of it `blocks`, `trash` and
-  `left`. Where the replace stopped before it trashed any of the old blocks, only
+  always has `written`, `trashed` and `left`, and a `dry_run` of it `blocks`,
+  `trash` and `left`. Where the replace stopped before it trashed any of the old blocks, only
   the blocks it wrote go to the trash and nothing is written: the old blocks keep
   their ids. Otherwise the body before is written at the end of the body and read
   back, and only then the blocks that stood before it go to the trash; the blocks
@@ -118,7 +118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Where the body such a `revert` left is not known (the answer to an append of it
   was lost and the append landed, the body was edited meanwhile, the daemon
   stopped among its appends, or after a trash), a `revert` again is refused, and
-  nothing is sent.
+  nothing is sent. The call broken off while it wrote the body before says which
+  it is: to call `revert` again, or the way by hand.
 - A `revert` of a `replace_body` or an `append_body` that is refused says what
   to do instead. A body before that one call does not write back (more than 1000
   blocks, or appends past the seconds of a call) is `body_too_large`; its refusal

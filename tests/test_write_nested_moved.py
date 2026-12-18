@@ -130,7 +130,11 @@ def test_the_children_of_a_block_moved_where_the_profile_may_not_write_are_not_w
     assert len(fake.deletes()) == fake_deletes
     assert answer["ok"] is False and answer["code"] == "partial_write", answer
     assert "is no longer in the body" in answer["error"], answer
-    assert "read the body before writing it again" in answer["error"], answer
+    # The revert of a replace wrote a part of the body before, and no revert goes on
+    # from a body it cannot tell: the way by hand.
+    then = ("then delete_blocks the blocks that stood before it"
+            if what == "revert of a replace_body" else "read the body before writing it again")
+    assert then in answer["error"], answer
     written = _count(there[0])
     assert _under_new(daemon) == 1
     assert [_say(b) for b in fake._children[P2]] == ["a", "b"]

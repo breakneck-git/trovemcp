@@ -218,7 +218,11 @@ def test_a_block_put_where_the_new_one_was_gets_no_children(
     assert _under_new(daemon) == (2 if waits else 1)
     _assert_stopped(daemon, answer, deletes, "version_conflict")
     assert "another stands in its place" in answer["error"], answer
-    assert "read the body before writing it again" in answer["error"], answer
+    # The revert of a replace wrote a part of the body before, and no revert goes on
+    # from a body it cannot tell: the way by hand.
+    then = ("then delete_blocks the blocks that stood before it"
+            if what == "revert of a replace_body" else "read the body before writing it again")
+    assert then in answer["error"], answer
 
 
 @EACH_WRITE
