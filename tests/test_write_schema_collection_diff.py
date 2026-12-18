@@ -183,6 +183,21 @@ def test_what_an_answer_does_not_give_is_shown_as_sent(
     assert answer["collection_diff"] == {"title": ["", "Ours"], "icon": [None, "🌱"]}
 
 
+def test_what_an_answer_gives_otherwise_than_sent_is_shown_as_the_answer_gives_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer_patch_as(fake, {"object": "data_source", "id": DS_MAIN,
+                           "properties": fake.source(DS_MAIN)["properties"],
+                           "title": words("Theirs"), "icon": CACTUS})
+
+    answer = done(schema_call(daemon, [TITLE, ICON]))
+
+    assert answer["collection_diff"] == {"title": ["", "Theirs"], "icon": [None, "🌵"]}
+    assert source_patches(fake) == [{
+        "title": [{"type": "text", "text": {"content": "Ours"}}],
+        "icon": {"type": "emoji", "emoji": "🌱"}}]
+
+
 def test_a_change_found_by_a_read_after_a_lost_answer_is_shown_beside_its_warning(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

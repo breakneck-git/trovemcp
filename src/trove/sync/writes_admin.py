@@ -51,7 +51,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -675,8 +675,7 @@ class AdminWrites:
             after = {key: strip_file(patched.get(key)) for key in body}
             answer = {
                 "ok": True, "write_id": journal.id, "database": _database_shown(patched),
-                "diff": {key: [_database_flat(key, before.held[key]),
-                               _database_flat(key, after[key])] for key in body},
+                "diff": _flat_diff(body, before.held, after),
             }
             journal.end("done", after_json=canonical_json(after))
             return answer
@@ -1427,6 +1426,13 @@ def _database_flat(key: str, raw: Any) -> Any:
     return raw
 
 
+def _flat_diff(keys: Iterable[str], before: Mapping[str, Any],
+               after: Mapping[str, Any]) -> dict[str, list[Any]]:
+    """{field: [before, after]} for `keys`, each as an answer shows it."""
+    return {key: [_database_flat(key, before[key]), _database_flat(key, after[key])]
+            for key in keys}
+
+
 def _database_holds(key: str, now: Any, sent: Any) -> bool:
     """Whether a field of a database as read holds what was sent: a text with its
     formatting, any other as an answer shows it."""
@@ -1562,8 +1568,7 @@ def _schema_diff(before: dict, after: dict) -> dict[str, list[Any]]:
 def _collection_diff(before: dict, after: dict) -> dict[str, list[Any]]:
     """{"title" or "icon": [before, after]} for those a schema change set, as an
     answer shows them. Apart from `diff`: a property may bear either name."""
-    return {key: [_database_flat(key, before[key]), _database_flat(key, after[key])]
-            for key in ("title", "icon") if key in before}
+    return _flat_diff((key for key in ("title", "icon") if key in before), before, after)
 
 
 def _moved(was: Mapping[str, Any], now: Mapping[str, Any]) -> str:
