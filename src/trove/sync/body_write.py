@@ -579,7 +579,8 @@ def _write(
 ) -> dict:
     """The call, its row opened here and closed by any way out."""
     blocks, position, expected = _asked(request, replace=replace)
-    of = _sized(blocks, "replace_body" if replace else "append_body")
+    with nullcontext() if replace else _else(partial(_fewer, blocks)):
+        of = _sized(blocks, "replace_body" if replace else "append_body")
     journal.open("pending")
     writer = _Writer(client, of)
     if not replace:
@@ -626,6 +627,24 @@ FROM_HISTORY = "put the body back by hand from the page history in Notion"
 # hand that goes through it (`by_hand`) says of that end: the one wording.
 _REFUSES_ANY = "append_body refuses even the smallest piece"
 
+# What an `append_body` refused `body_too_large` says is next, whichever of its
+# limits refused it (`_fewer`, `_less`): less, while a piece goes, and then no
+# piece at all. A piece is blocks of the top level, each whole with what is
+# under it.
+_APPEND_LESS = "append less in one call, a smaller piece of it"
+_NO_PIECE = (f"{_REFUSES_ANY} of this markdown, one block of the top level with all under "
+             "it: add it to the body by hand in Notion")
+
+
+def _fewer(blocks: list[dict[str, Any]]) -> str:
+    """What to do next where `blocks` are more than one call of `append_body`
+    writes (`_sized`): less in one call, where one block of the top level with
+    all under it is no more than that. The body is not read for it: whether
+    that piece fits the call is said when it is appended (`_less`)."""
+    if any(body.size([block]) <= body.REQUEST_BLOCKS_MAX for block in blocks):
+        return f"{_APPEND_LESS} makes no more than that"
+    return _NO_PIECE
+
 
 def by_hand(write_id: int, *, both: bool = True) -> str:
     """How the body before a write is put back by hand, where its revert does not
@@ -671,10 +690,9 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> str:
         after = [*live, block]
         if body_read.reads(after)[1] <= body_read.TREE_BLOCKS_MAX \
                 and _fits_one_call(live, after, patches, 0, 0.0, more=finds):
-            return "append less in one call, a smaller piece of it still fits"
+            return f"{_APPEND_LESS} still fits"
     # Markdown that makes no block is no piece: the two reads alone are too many.
-    return (f"{_REFUSES_ANY} of this markdown, one block of the top level with all under "
-            "it: add it to the body by hand in Notion")
+    return _NO_PIECE
 
 
 def left_by_hand(whose: str, left: list[str]) -> str:

@@ -45,6 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   piece only, the one with the fewest reads, and not by all its requests (the
   appends, and the reads that find the blocks to write under). It now says to
   append less wherever one block of the top level, with all under it, fits.
+- An `append_body` of more blocks than one call writes (1000) was refused
+  `body_too_large` with no word of what is next, which its description promises
+  of every such refusal. It now says to append less in one call, where a block
+  of the top level with all under it makes no more than that, or that
+  `append_body` refuses even the smallest piece, which is then added by hand in
+  Notion.
 - A `revert` of a `delete_blocks` that failed part way, the body it left not
   known, was refused with "the body it left could not be read", also where no
   read of it had failed. It now says that the body it left is not known, as the

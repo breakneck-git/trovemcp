@@ -363,6 +363,26 @@ def test_more_than_a_thousand_blocks_is_body_too_large(
     answer = _append(daemon, "\n\n".join(f"p{n}" for n in range(1001)))
 
     assert answer["code"] == "body_too_large" and "1001" in answer["error"], answer
+    # What is next: a piece of it, blocks of the top level, makes no more than that.
+    assert answer["error"].endswith(
+        "append_body writes at most 1000 in one call: append less in one call, a smaller "
+        "piece of it makes no more than that"), answer
+    assert fake.appends() == []
+
+
+def test_one_block_with_more_than_a_thousand_under_it_is_told_to_be_the_smallest_piece(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A block of the top level goes whole, with what is under it: no smaller
+    piece of this markdown makes fewer blocks."""
+    answer = _append(daemon, "- a\n\n" + "".join(f"  - a{n}\n" for n in range(1000)))
+
+    assert answer["code"] == "body_too_large" and "1001" in answer["error"], answer
+    assert answer["error"].endswith(
+        "append_body writes at most 1000 in one call: append_body refuses even the smallest "
+        "piece of this markdown, one block of the top level with all under it: add it to "
+        "the body by hand in Notion"), answer
+    assert "smaller piece" not in answer["error"], answer
     assert fake.appends() == []
 
 

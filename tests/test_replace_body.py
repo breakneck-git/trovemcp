@@ -398,6 +398,19 @@ def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 
+def test_a_replace_by_more_than_a_thousand_blocks_is_told_nothing_of_a_smaller_piece(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _old(fake)
+
+    answer = _replace(daemon, "\n\n".join(f"p{n}" for n in range(1001)))
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith(
+        "the markdown makes 1001 blocks; replace_body writes at most 1000 in one call"), answer
+    assert (fake.appends(), fake.deletes()) == ([], [])
+
+
 def test_a_replace_counts_only_the_new_body_against_what_read_body_reads(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
