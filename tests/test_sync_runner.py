@@ -562,6 +562,7 @@ def test_a_restarted_runner_takes_no_stamp_of_the_database(conn, fake) -> None:
     r.start()
     r.tick()
     before = _attempts(conn)
+    assert before and all(before.values()), before  # a stamp for every collection to compare
 
     clock.now = T0  # the clock is back at the first pass's start
     again = make_runner(conn, fake, clock)
@@ -569,6 +570,7 @@ def test_a_restarted_runner_takes_no_stamp_of_the_database(conn, fake) -> None:
     again.tick()
 
     after = _attempts(conn)
+    assert set(after) == set(before)
     assert all(after[name] != before[name] for name in before), (before, after)
 
 
