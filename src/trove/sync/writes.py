@@ -2074,10 +2074,10 @@ class WriteService:
         have moved the body: it is closed `unknown`, its body after not known,
         with what the reverts before it left, or, none of them having left blocks
         to trash (a replace), with `copied` false; so it is refused, now and after.
-        But for one that trashed all it had to, told by the body read being the
-        one before the write (below, and `_close_stopped`): the blocks it had to
-        trash not known (a replace, none left by a revert before), that is told
-        with no block to look for.
+        But for one that left nothing to carry back, told by the body read being
+        the one before the write (below, and `_close_stopped`): the blocks it had
+        to trash not known (a replace, none left by a revert before), that is
+        told with no block to look for.
         A read of the body Notion fails leaves it as it was, looked at again.
 
         One that had written the body before back kept that in its row before its
@@ -2107,9 +2107,14 @@ class WriteService:
         (`body_write.unreplace`). The refusal says of it no more than that.
         Such a one is not closed so where the body read is the one before the
         write and its row keeps the body it read, at the version it went on
-        from: it only trashed, and trashed all the write made. It is closed
-        `failed` with none left and no `copied`, and the next revert is done
-        with nothing to trash (`_close_stopped`)."""
+        from: nothing is left to carry back, whichever way the body came to be
+        so, and the row does not tell which. It only trashed, and trashed all
+        the write made; or it wrote the body before back whole with no block to
+        trash after it (the write had left an empty body) and stopped before
+        its row kept that; or the body was brought to the one before the write
+        by hand since. It is closed `failed` with none left and no `copied`,
+        and the next revert is done with nothing to write and nothing to trash
+        (`_close_stopped`)."""
         # Of the reverts closed here as stopped among their trashes, the blocks
         # each had left that are in the body as just read; None, that body not read.
         in_the_body: dict[int, list[str] | None] = {}
@@ -2226,9 +2231,13 @@ class WriteService:
         replace whose row and whose reverts before keep none (the blocks before
         the replace all standing, its revert only trashes what the replace
         wrote, and keeps nothing in its row before it ends:
-        `body_write.unreplace`). The same end is told with no block to look
-        for, by the rest: the body is at `before`, and the row keeps the body
-        before it, read at `version`. Its row is then left with no block and
+        `body_write.unreplace`; or it was stopped while it wrote the body
+        before back, its row not yet keeping that). The same end is told with
+        no block to look for, by the rest: the body is at `before`, and the row
+        keeps the body before it, read at `version`; so it is where that revert
+        only trashed and trashed all, where it wrote the body before back whole
+        and had no block to trash after it, and where the body was brought to
+        the one before the write by hand. Its row is then left with no block and
         nothing else (`left` empty, and no `copied`, which `kept_moved` holds
         for a row closed `unknown`: one that failed with `copied` and no block
         moved is passed over, `_moved_by_reverts`, and the revert after would
