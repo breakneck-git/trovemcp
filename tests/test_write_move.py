@@ -7,6 +7,7 @@ database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -29,7 +30,8 @@ from test_write_daemon import (
 )
 
 from trove import db, sources
-from trove.sync import outside, passes
+from trove.sync import outside, passes, writes
+from trove.sync.write_journal import LANDED_THEN_FAILED
 
 FOLDER = page_id(500)  # a page outside databases, under the workspace
 MOVE = f"/v1/pages/{P2}/move"
@@ -130,6 +132,32 @@ def test_a_move_changes_the_state_of_both_collections(daemon: Daemon) -> None:
 
     assert state_of(daemon, "example_db") == (old_rev + 1, old_live - 1)
     assert state_of(daemon, "other_db") == (new_rev + 1, new_live + 1)
+
+
+@pytest.mark.parametrize("op", ["move_page", "trash_page", "restore_page"])
+def test_a_write_that_landed_and_then_broke_in_the_daemon_is_a_failed_row_that_says_so(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The request went and Notion did it; the daemon broke making the answer. The
+    journal, which `writes` and `revert` read, must not say it did not land."""
+    if op == "restore_page":
+        assert daemon.call(op="trash_page", profile="mover", page_id=P2)["ok"] is True
+    request: dict[str, object] = {"op": op, "profile": "mover", "caller": "t", "page_id": P2}
+    if op == "move_page":
+        request["parent"] = {"collection": "other_db"}
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("the answer could not be made")
+
+    monkeypatch.setattr(writes, "_shown", broken)
+    with pytest.raises(RuntimeError):
+        daemon.service.handle(request, os.getuid())
+
+    row = daemon.writes()[-1]
+    assert (row["op"], row["state"]) == (op, "failed")
+    assert row["reason"] == f"{LANDED_THEN_FAILED}: RuntimeError"
+    landed = [(m, p) for m, p, _b, _h in fake.requests if m != "GET" and p.startswith("/v1/pages")]
+    assert len(landed) == (2 if op == "restore_page" else 1), landed
 
 
 def test_missing_properties_omit_is_passed_on(daemon: Daemon, fake: FakeNotion) -> None:
