@@ -19,8 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sent and again for the `version` of its answer. A list that cannot be read whole
   counts as the same on both sides; one whose reading waits each time stops the write
   before it is sent (`notion_error`). A `version` of such a page read before this
-  release is refused once (`version_conflict`): read the page again. So is the
-  `revert` of a write journaled before it, on such a page.
+  release is refused (`version_conflict`): read the page again, and the version read
+  then is taken. A write of such a page journaled before this release keeps the
+  version it was made at, so its `revert` is refused every time (`version_conflict`),
+  and one whose daemon stopped before its request went is taken for landed or
+  edited (`invalid_value`): look at the page and write what it should hold.
 - `update_block` and `delete_blocks` refuse blocks inside a copy of a synced block
   (`invalid_value`, naming the copy and its original): they belong to the page of the
   original. The copy itself is still a block of its page.

@@ -103,7 +103,7 @@ import math
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -2767,8 +2767,7 @@ class WriteService:
         cut = _cut(by_id(page["properties"]), planned)
         whole, incomplete = self._read_whole(page)
         over = _over(incomplete)
-        unread = [p.name for p in planned
-                  if p.pid in cut and p.pid in incomplete and p.pid not in over]
+        unread = _not_read(((p.pid, p.name) for p in planned if p.pid in cut), incomplete)
         return {pid: whole[pid] for pid in cut}, unread, over & cut
 
     def _read_whole(self, page: dict) -> _Read:
@@ -3047,12 +3046,19 @@ def _moved(page: dict, read: _Read, expected: str) -> bool:
     is CAPPED on both sides) tells no edit: failed `notion_error`."""
     if _version_of(read) == expected:
         return False
-    incomplete = read[1]
-    unread = [name for name, prop in page["properties"].items()
-              if prop.get("id") in incomplete and prop.get("id") not in _over(incomplete)]
+    unread = _not_read(((prop.get("id"), name) for name, prop in page["properties"].items()),
+                       read[1])
     if unread:
         raise _Failed("notion_error", _unread(unread))
     return True
+
+
+def _not_read(fields: Iterable[tuple[str | None, str]],
+              incomplete: Mapping[str, Mapping[str, int]]) -> list[str]:
+    """The names of `fields` (id, name) that could not be read whole, by
+    `incomplete`: not one longer than Trove reads (`_over`), which is no failure."""
+    over = _over(incomplete)
+    return [name for pid, name in fields if pid in incomplete and pid not in over]
 
 
 def _at_version(page: dict, read: _Read, expected: str, conflict: Callable[[], str],
@@ -3075,8 +3081,7 @@ def _check_cut(page: dict, planned: list[Planned], read: _Read,
     whole, incomplete = read
     over = _over(incomplete)
     held_cut = set(json.loads(stored_cut)) if stored_cut else set()
-    unread = [p.name for p in planned
-              if p.pid in cut_now and p.pid in incomplete and p.pid not in over]
+    unread = _not_read(((p.pid, p.name) for p in planned if p.pid in cut_now), incomplete)
     moved = [p.name for p in planned if p.pid in cut_now and p.name not in unread
              and (p.pid in over or p.pid in held_cut)]
     if moved:
