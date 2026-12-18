@@ -2379,8 +2379,9 @@ class WriteService:
         over where it is a replace, whose revert then wrote the body before again
         in one call, another way that leaves nothing to take up. One that keeps
         `copied` was to write the body before back first: failed with nothing of it
-        written and no block trashed, it moved nothing, and is passed over. So is
-        one whose row says that no request of it went (`UNSENT`)."""
+        written and no block trashed, it moved nothing, and is passed over: so
+        is one that sent no request (`UNSENT`), which has neither `left` nor a
+        version after."""
         for row in self._conn.execute(
             "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND id < ? "
             "AND state IN ('done', 'failed', 'unknown') AND id > COALESCE(("
@@ -2389,7 +2390,7 @@ class WriteService:
             (write_id, below if below is not None else 2**63 - 1, write_id),
         ):
             progress = json.loads(row["after_json"]) if row["after_json"] else {}
-            if not isinstance(progress, dict) or progress.get(UNSENT) \
+            if not isinstance(progress, dict) \
                     or not (unkept or "left" in progress or "copied" in progress):
                 continue
             landed = _failed_once_sent(row)
