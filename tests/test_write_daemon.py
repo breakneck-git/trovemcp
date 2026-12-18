@@ -379,6 +379,33 @@ def test_edit_after_the_read_is_a_version_conflict(daemon: Daemon, fake: FakeNot
     assert row["state"] == "refused" and row["reason"] == "version_conflict"
 
 
+@pytest.mark.parametrize("parent", [
+    {"type": "database_id", "database_id": "00000000-0000-4000-8000-00000000d0d0"},
+    {"type": "something_new", "something_new": True},
+    None,
+], ids=["a database without its data source", "a kind of parent not known", "no parent"])
+def test_a_page_whose_place_cannot_be_told_is_not_written(
+    daemon: Daemon, fake: FakeNotion, parent: dict | None
+) -> None:
+    """Notion's `parent` of the row says neither that it is still in the data source
+    Trove holds it in nor that it left: the write waits for the sync."""
+    daemon.profiles_path.write_text(PROFILES + '\n[profiles.anywhere]\nwrite = ["example_db", "pages"]\n')
+    version = daemon.version(P1)
+    if parent is None:
+        fake.drop_key(P1, "parent")
+    else:
+        fake.set_parent(P1, parent)
+
+    answer = daemon.call(profile="anywhere", page_id=P1, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "is not where Trove holds it" in answer["error"]
+    assert fake.patches() == []
+    (row,) = daemon.writes()
+    assert row["state"] == "refused" and row["reason"] == "version_conflict"
+
+
 def test_a_cut_relation_is_read_whole_and_checked(daemon: Daemon, fake: FakeNotion) -> None:
     """A relation of 25 or more comes cut: `expected_version` cannot cover it
     (CAPPED), so the daemon reads it whole and compares it with what Trove holds."""
