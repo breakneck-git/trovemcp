@@ -1171,6 +1171,8 @@ def test_apply_template_destructive_erases_the_body_read_and_has_no_revert(
 
     fake.put_loose_page({"id": TEMPLATE, "last_edited_time": "2026-11-01T00:00:00.000Z",
                          "properties": {}})
+    fake.put_templates(MAIN.data_source_id, [{"id": TEMPLATE, "name": "Template",
+                                              "is_default": False}])
     tools, done, refused = _session(_config(daemon), body, TROVE_PROFILE="editor")
 
     tool = tools["apply_template_destructive"]

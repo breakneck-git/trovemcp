@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `create_page`, `apply_template` and `apply_template_destructive` take a template
+  named by its id only when it is one of the templates of the page's collection, as
+  `list_templates` lists them; another id is refused (`invalid_value`) before
+  anything is written. Before, any template page the integration could read was
+  applied. The id is looked for through the templates endpoint, up to 100 a request.
 - The `version` of a page with a relation or people list of 25 or more, or a title or
   text of 25 or more page or user mentions, covers the whole value, not the 25 a page
   object shows. A write with an `expected_version` read before someone changed such a

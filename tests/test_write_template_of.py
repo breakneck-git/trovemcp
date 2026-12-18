@@ -1,0 +1,89 @@
+"""A template named by its id is one of the collection the page is in.
+
+`create_page` and `apply_template` take `template`: "default" or the id of a
+template page. The id is looked for among the templates of the page's own
+collection, as `list_templates` lists them, before anything is written; an id
+that is not one of them is refused and nothing goes to Notion. Every name and
+id is invented.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fake_notion import FakeNotion
+from test_write_daemon import DS_MAIN, DS_OTHER, P1, Daemon
+
+OWN = "00000000-0000-4000-8000-0000000000f1"
+ELSEWHERE = "00000000-0000-4000-8000-0000000000f2"
+
+
+@pytest.fixture
+def templates(fake: FakeNotion) -> FakeNotion:
+    for template in (OWN, ELSEWHERE):
+        fake.put_loose_page({"id": template, "last_edited_time": "2026-11-01T00:00:00.000Z",
+                             "properties": {}})
+    fake.put_templates(DS_MAIN, [{"id": OWN, "name": "Own", "is_default": True}])
+    fake.put_templates(DS_OTHER, [{"id": ELSEWHERE, "name": "Elsewhere",
+                                   "is_default": True}])
+    return fake
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_create_page_refuses_a_template_of_another_collection(
+    daemon: Daemon, templates: FakeNotion, dry_run: bool
+) -> None:
+    answer = daemon.call(op="create_page", profile="wide", parent={"collection": "example_db"},
+                         properties={"Name": "Made"}, template=ELSEWHERE.replace("-", ""),
+                         dry_run=dry_run)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "example_db" in answer["error"], answer
+    assert templates.posts() == []
+    assert [r["state"] for r in daemon.writes()] == ["refused"]
+
+
+def test_create_page_takes_a_template_of_its_collection(
+    daemon: Daemon, templates: FakeNotion
+) -> None:
+    answer = daemon.call(op="create_page", profile="wide", parent={"collection": "example_db"},
+                         properties={"Name": "Made"}, template=OWN)
+
+    assert answer["ok"] is True, answer
+    (post,) = templates.posts()
+    assert post["template"] == {"type": "template_id", "template_id": OWN}
+
+
+@pytest.mark.parametrize("op", ["apply_template", "apply_template_destructive"])
+def test_apply_template_refuses_a_template_of_another_collection(
+    daemon: Daemon, templates: FakeNotion, op: str
+) -> None:
+    version = {}
+    if op == "apply_template_destructive":
+        read = daemon.call(op="read_body", page_id=P1)
+        version = {"expected_body_version": read["body_version"]}
+    answer = daemon.call(op=op, profile="wide", page_id=P1, template=ELSEWHERE, **version)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert templates.patches() == []
+
+
+def test_apply_template_takes_a_template_of_the_pages_collection(
+    daemon: Daemon, templates: FakeNotion
+) -> None:
+    answer = daemon.call(op="apply_template", profile="wide", page_id=P1, template=OWN)
+
+    assert answer["ok"] is True, answer
+    assert templates.patches() == [
+        (f"/v1/pages/{P1}", {"template": {"type": "template_id", "template_id": OWN}})]
+
+
+def test_a_template_found_past_the_first_hundred_is_taken(
+    daemon: Daemon, templates: FakeNotion
+) -> None:
+    many = [{"id": f"00000000-0000-4000-8000-0000001{i:05d}", "name": f"T{i}",
+             "is_default": False} for i in range(100)]
+    templates.put_templates(DS_MAIN, [*many, {"id": OWN, "name": "Own", "is_default": True}])
+
+    answer = daemon.call(op="apply_template", profile="wide", page_id=P1, template=OWN)
+
+    assert answer["ok"] is True, answer

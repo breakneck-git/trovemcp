@@ -516,6 +516,33 @@ class WriteService:
         return {"ok": True, "collection": name, "templates": templates,
                 **({"next": cursor} if cursor is not None else {})}
 
+    def _of_collection(self, source: Source, template: dict | None) -> None:
+        """A template named by its id is one of the templates of `source`, as
+        list_templates lists them; another is refused before anything is written."""
+        if template is None or template.get("type") != "template_id":
+            return
+        wanted = template["template_id"]
+        cursor: str | None = None
+        while True:
+            try:
+                answer = self._client.list_templates(source.data_source_id, cursor)
+                cursor = next_cursor(answer)
+            except (NotionHTTPError, RateLimited, NotionUnavailable, NotionIncomplete,
+                    Stopped) as exc:
+                raise _failure(exc) from None
+            listed = answer.get("templates")
+            if not isinstance(listed, list) or not all(isinstance(t, dict) for t in listed):
+                raise _Failed("notion_error", "the templates answer holds no list of templates")
+            if any(isinstance(t.get("id"), str) and is_id(t["id"])
+                   and _hyphenated(t["id"]) == wanted for t in listed):
+                return
+            if cursor is None:
+                raise Refused(
+                    "invalid_value",
+                    f"template {wanted} is not one of the templates of collection "
+                    f"{source.name!r}: list_templates gives them",
+                )
+
     def _call(self, op: str, request: dict, peer_uid: int | None) -> dict:
         """One write, in its turn: the profile is read once the turn is taken."""
         # The client waits from here: what goes before the write's first request
@@ -702,6 +729,7 @@ class WriteService:
         if template is None:
             raise Refused("invalid_value", 'template is required: "default" or the id of a '
                           "template page of the collection")
+        self._of_collection(source, template)
         api: dict[str, Any] = {"template": template}
         expected: str | None = None
         if erase:
@@ -884,6 +912,7 @@ class WriteService:
             source = self._in_collection(journal, profile, parent)
             api_parent = {"data_source_id": source.data_source_id}
         name = source.name
+        self._of_collection(source, template)
         properties = request.get("properties") or {}
         icon, body = request.get("icon"), request.get("body")
         if not isinstance(properties, dict):

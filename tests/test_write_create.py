@@ -1235,7 +1235,13 @@ def test_a_default_template_goes_in_the_post_and_the_answer_says_notion_fills_th
     assert answer["template"] == {"type": "default", "body": "filled by Notion after this answer"}
 
 
+def _p2_a_template(fake: FakeNotion) -> None:
+    """P2 stands for a template page of example_db, as list_templates lists it."""
+    fake.put_templates(DS_MAIN, [{"id": P2, "name": "Template", "is_default": False}])
+
+
 def test_a_template_by_id_is_sent_hyphenated(daemon: Daemon, fake: FakeNotion) -> None:
+    _p2_a_template(fake)
     answer = create(daemon, properties={"Name": "From one"}, template=P2.replace("-", "").upper())
 
     assert answer["ok"] is True, answer
@@ -1282,19 +1288,24 @@ def test_a_template_is_default_or_a_page_id(
     assert fake.posts() == []
 
 
-def test_a_template_notion_does_not_have_is_its_refusal(daemon: Daemon, fake: FakeNotion) -> None:
-    """An unknown template id is 404 object_not_found; nothing is made."""
+def test_a_template_the_collection_does_not_list_is_refused_before_the_post(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A template id that is not one of the collection's templates; nothing is made."""
+    _p2_a_template(fake)
     answer = create(daemon, properties={"Name": "Lost"},
                     template="0000000000004000a000000000000099")
 
-    assert answer["code"] == "notion_error", answer
+    assert answer["code"] == "invalid_value" and "list_templates" in answer["error"], answer
+    assert fake.posts() == []
     (w,) = daemon.writes()
-    assert w["state"] == "failed"
+    assert w["state"] == "refused"
 
 
 def test_the_same_key_with_another_template_is_a_mismatch(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
+    _p2_a_template(fake)
     first = create(daemon, properties={"Name": "Keyed"}, template="default", idempotency_key="t1")
     assert first["ok"] is True, first
 
@@ -1321,6 +1332,7 @@ def test_a_request_without_a_template_hashes_as_before_templates(
 def test_the_same_key_with_the_same_template_returns_the_same_page(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
+    _p2_a_template(fake)
     first = create(daemon, properties={"Name": "Keyed"}, template=P2, idempotency_key="t2")
     again = create(daemon, properties={"Name": "Keyed"}, template=P2.replace("-", ""),
                    idempotency_key="t2")
