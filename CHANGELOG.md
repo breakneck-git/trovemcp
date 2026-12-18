@@ -97,6 +97,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The way by hand a refused `revert` names says "where `append_body` refuses even
   the smallest piece" of the body before, not "even one block": the words the
   refusal of `append_body` has there.
+- `create_page`, `apply_template` and `apply_template_destructive` say that the
+  content of a template is not weighed: Notion applies it after it answers, so
+  the body it leaves may be more than one call reads. `read_body` then answers
+  only from the sync's copy (`body_too_large` without one), `append_body`,
+  `replace_body`, `update_block` and `delete_blocks` refuse the page with
+  `body_too_large`, and the body is edited in Notion. Nothing is checked anew:
+  the tools only say it.
 
 ## [0.2.4] - 2026-12-18
 

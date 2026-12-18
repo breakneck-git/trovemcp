@@ -1431,6 +1431,16 @@ def build_server(tools: Tools) -> MCPServer:
             properties=properties, icon=icon, dry_run=dry_run, allow_flatten=allow_flatten,
         ))
 
+    # Said by each tool that takes a template: Notion applies it after it answers,
+    # so no check of the write sees the body it leaves.
+    _template_unweighed = (
+        "The template's content is not weighed: the body it leaves may take more than "
+        f"{CALL_GETS_MAX} requests to Notion to read, more than one call makes. read_body "
+        "then answers only from the sync's copy (body_too_large without one), and "
+        "append_body, replace_body, update_block and delete_blocks refuse the page with "
+        "body_too_large: such a body is edited in Notion."
+    )
+
     @tool(
         name="create_page",
         description=(
@@ -1467,7 +1477,8 @@ def build_server(tools: Tools) -> MCPServer:
             "parent and without 'body', for the template provides the content. "
             "Notion applies it after it answers: the body is empty at first and "
             "filled within seconds, so read_body or append_body after that; the "
-            "answer's 'template' says so. A collection without a default template, "
+            "answer's 'template' says so. " + _template_unweighed + " A collection "
+            "without a default template, "
             "or an id Notion does not have, is Notion's refusal. "
             "'dry_run' checks "
             "everything and returns the request it would send. The answer carries "
@@ -1690,7 +1701,8 @@ def build_server(tools: Tools) -> MCPServer:
         "'template' is \"default\" (the collection's default template) or the id of a "
         "template page of the collection (list_templates gives them). Notion applies it "
         "after it answers, its content and its properties, within seconds to a minute; "
-        "nothing says when: read_body to see it. A lost answer is not sent again "
+        "nothing says when: read_body to see it. " + _template_unweighed + " A lost "
+        "answer is not sent again "
         "(outcome_unknown: read the page). 'dry_run' checks everything and returns the "
         "request it would send. A refusal starts with its code."
     )
