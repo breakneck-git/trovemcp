@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   daemon closed the connection, and the client was told `outcome_unknown`, as if the
   write may have landed. A failure once a request of the write was sent is still
   `outcome_unknown`, and `partial_write` once part of a write of a body landed.
+- A `create_page` with an `idempotency_key` answered `internal_error` "nothing was
+  written" was answered `outcome_unknown` when called again with the same request
+  and key within 60 seconds, as if its POST had been sent and its answer lost. Its
+  row now says that no request of it went (`unsent` in `after_json`), and the same
+  request again makes the page at once, one page. Another request with that key is
+  still `idempotency_mismatch`.
 - An `append_body` to a body one call no longer reads was refused
   `body_too_large` by the read before the write, with no word of what is next,
   though the tool says such a refusal names it. It now says that `append_body`

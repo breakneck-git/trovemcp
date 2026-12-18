@@ -385,10 +385,15 @@ _NOT_KNOWN = "the body it left is not known"
 def _broke(journal: _Journal, exc: Exception) -> dict:
     """The answer to a call a bug of ours ended before any request of it was sent:
     `internal_error`, nothing written. Its row, unless a way out ended it already,
-    says the type of the error; the error is in the log."""
+    says the type of the error, and the row of a write with a key that no request
+    of it went (`UNSENT`): a create_page that asks the same again makes the page
+    at once (`_create_again`). The error is in the log."""
     log.exception("a write failed in the daemon before any request of it was sent")
-    write_id = journal.end("failed", reason=type(exc).__name__) \
-        if journal.id is None or journal.pending() else journal.id
+    if journal.id is None or journal.pending():
+        sent_none = {"after_json": journal.sent_none()} if journal.keyed() else {}
+        write_id = journal.end("failed", reason=type(exc).__name__, **sent_none)
+    else:
+        write_id = journal.id
     return refusal("internal_error", f"internal error: {type(exc).__name__}; "
                    "nothing was written", write_id)
 
@@ -1090,13 +1095,21 @@ class WriteService:
     ) -> dict:
         """A key seen before: the same request goes on with the row that has
         the key — done, it answers that page; with the page's id known, it takes
-        that page; otherwise it looks for the page in the collection and makes it
-        only when there is none."""
+        that page; one that failed before its POST went (`UNSENT`) made none, and
+        makes it at once; otherwise it looks for the page in the collection and
+        makes it only when there is none."""
         if earlier["request_hash"] != request_hash:
             return self._create_instead(journal, profile, earlier, create)
         if earlier["state"] == "done":
             return self._made_before(earlier, create)
         journal.take(earlier)
+        if earlier["state"] == "failed" \
+                and (json.loads(earlier["after_json"] or "{}") or {}).get(UNSENT):
+            # No POST of it went: no lost answer whose time a later one keeps.
+            journal.keeps_lost_at = False
+            journal.update(state="pending", reason=None)
+            journal.sending()
+            return self._post(journal, profile, create)
         if earlier["target_id"]:
             try:
                 page = self._get(earlier["target_id"])

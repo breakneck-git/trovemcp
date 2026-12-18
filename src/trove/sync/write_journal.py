@@ -39,7 +39,9 @@ LANDED_THEN_FAILED = "after the write landed"
 STOPPED = "daemon_stopped"
 # The key of `after_json` a revert of a body opens its row with: no request of
 # it has gone to Notion yet. Taken off before the first goes (`Journal.sending`):
-# a row stopped with it moved nothing, whatever the body reads since.
+# a row stopped with it moved nothing, whatever the body reads since. A create
+# with a key that a bug ends before its POST has its `failed` row say it too
+# (`Journal.sent_none`): the same request again makes the page at once.
 UNSENT = "unsent"
 # The most of Notion's own words a refusal passes on.
 _WORDS_MAX = 500
@@ -269,6 +271,14 @@ class Journal:
             self._conn.execute(
                 "UPDATE writes SET after_json = json_remove(after_json, ?) "
                 "WHERE id = ? AND after_json IS NOT NULL", (f"$.{UNSENT}", self.id))
+
+    def sent_none(self) -> str:
+        """The open row's `after_json` saying that no request of it went (`UNSENT`),
+        whatever else it keeps: to end the row with."""
+        row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
+                                 (self.id,)).fetchone()
+        kept = json.loads(row[0]) if row is not None and row[0] else {}
+        return canonical_json({**kept, UNSENT: True})
 
     def pending(self) -> bool:
         """Whether the row is open and still `pending`: no way out has ended it."""

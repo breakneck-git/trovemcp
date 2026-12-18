@@ -1393,3 +1393,99 @@ def test_a_key_a_broken_create_left_with_a_page_answers_that_page(
     assert again["ok"] is True and again["created"] is False, again
     assert again["id"] == made and again["input_differed"] is True
     assert len(fake.posts()) == 1 and created_ids(fake) == [made]
+
+
+# A row a bug ended before any request of it went says so (`write_journal.UNSENT`):
+# the same request with its key makes the page at once, with no look and no wait,
+# since no POST of it could have made one; once that POST goes, the row no longer
+# says so, and a lost answer to it waits for the listing as any other does.
+
+
+def _unsent(daemon: Daemon, write_id: int) -> bool:
+    row = daemon.conn.execute("SELECT after_json FROM writes WHERE id = ?",
+                              (write_id,)).fetchone()
+    return bool(json.loads(row["after_json"] or "{}").get("unsent"))
+
+
+def test_the_same_request_right_after_a_create_broken_before_its_post_makes_the_page(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = _broken_create(daemon, monkeypatch, lands=False)
+    (first,) = daemon.writes()
+    assert _unsent(daemon, first["id"])
+    looks = len(fake.requests)
+
+    again = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
+
+    assert again["ok"] is True and again["created"] is True, again
+    assert again["write_id"] == answer["write_id"]
+    (made,) = created_ids(fake)
+    assert again["id"] == made and len(fake.posts()) == 1
+    assert fake.requests[looks][:2] == ("POST", "/v1/pages"), fake.requests[looks:]
+    (row,) = daemon.writes()
+    assert (row["state"], row["target_id"]) == ("done", made)
+    assert not _unsent(daemon, row["id"])
+
+    # The key is done now: the same request answers that page, no second one.
+    third = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
+    assert third["ok"] is True and third["created"] is False and third["id"] == made
+    assert len(fake.posts()) == 1
+
+
+def test_a_create_broken_twice_before_its_post_still_makes_the_page_at_once(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _broken_create(daemon, monkeypatch, lands=False)
+    second = _broken_create(daemon, monkeypatch, lands=False)
+    assert second["code"] == "internal_error" and "nothing was written" in second["error"]
+    (row,) = daemon.writes()
+    assert row["state"] == "failed" and _unsent(daemon, row["id"])
+
+    again = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
+
+    assert again["ok"] is True and again["created"] is True, again
+    assert len(fake.posts()) == 1 and len(created_ids(fake)) == 1
+
+
+def test_a_lost_answer_to_the_post_after_an_unsent_row_waits_for_the_listing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _broken_create(daemon, monkeypatch, lands=False)
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    lost = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
+    assert lost["code"] == "outcome_unknown", lost
+    (row,) = daemon.writes()
+    assert row["state"] == "unknown" and not _unsent(daemon, row["id"])
+
+    soon = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
+
+    assert soon["code"] == "outcome_unknown" and "retry not before" in soon["error"], soon
+    assert len(fake.posts()) == 1
+
+
+def test_the_same_request_right_after_a_create_broken_after_its_post_looks_for_its_page(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _broken_create(daemon, monkeypatch, lands=True)
+    (row,) = daemon.writes()
+    assert row["state"] == "unknown" and not _unsent(daemon, row["id"])
+
+    (made,) = created_ids(fake)
+
+    soon = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
+
+    # The look of a lost answer, not a second POST: it finds the page the POST made.
+    assert soon["ok"] is True and soon["created"] is False and soon["id"] == made, soon
+    assert len(fake.posts()) == 1 and created_ids(fake) == [made]
+
+
+def test_another_request_with_the_key_of_a_create_broken_before_its_post_is_a_mismatch(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _broken_create(daemon, monkeypatch, lands=False)
+
+    other = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-bug")
+
+    assert other["code"] == "idempotency_mismatch", other
+    assert fake.posts() == [] and created_ids(fake) == []
