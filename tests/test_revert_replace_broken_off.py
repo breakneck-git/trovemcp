@@ -714,3 +714,170 @@ def test_an_edit_after_a_revert_broken_off_that_wrote_nothing_names_no_part(
 
     assert answer["code"] == "version_conflict", answer
     assert "a part of the body before" not in answer["error"], answer
+
+
+# -- stopped once it had only trashed, the blocks before the replace all standing ------
+
+
+def _only_trashed_them_all(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+                           how: str) -> tuple[int, int, list[str], str, str]:
+    """A replace whose old blocks all stand and a revert of it, which had only
+    the new ones to trash, stopped after the last of them, its row keeping
+    nothing of what it did: the ids of the two writes, those of the old blocks,
+    the markdown before the replace and the one it left."""
+    from test_append_body import priced
+
+    write_id, stood, new, before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
+    after = _read(daemon)["markdown"]
+    priced(monkeypatch, 5)  # the read before (2) and three DELETEs
+    first = _revert(daemon, write_id)
+    assert first["ok"] is True and first["left"] == new[3:], first
+    priced(monkeypatch, 100)
+    _left_open(daemon, first["write_id"], how, journaled=False)
+    for block_id in new[3:]:  # the trashes that landed before the daemon stopped
+        fake._trash_block(block_id)
+    assert fake.block_ids(P1) == stood
+    return write_id, first["write_id"], stood, before, after
+
+
+def _left_to_the_caller(daemon: Daemon, write_id: int, stopped: int, answer: dict) -> None:
+    """Revert `stopped` of replace `write_id`, stopped with nothing kept in its
+    row, is not passed: `answer`, that of the revert after it, is the refusal
+    with the way by hand, the row is closed with its body after not known, and
+    the replace is not reverted."""
+    _by_hand(answer, write_id, stopped)
+    assert "stopped under way" in answer["error"], answer
+    row = _row(daemon, stopped)
+    assert (row["state"], row["reason"], row["version_after"]) == (
+        "unknown", "outcome_unknown", "unknown"), row
+    assert json.loads(row["after_json"]) == {"copied": False}, row
+    assert _row(daemon, write_id)["reverted_by"] is None
+
+
+@HOW
+def test_a_revert_that_only_trashed_stopped_after_its_last_trash_is_closed_and_the_replace_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The old blocks all stood, the revert had only the new ones to trash and
+    was killed after the last: its row keeps nothing, and the body tells, being
+    the one before the replace. The revert after it closes that row, with no
+    block left and no word of a body written back, and is done itself with
+    nothing to trash."""
+    write_id, stopped, stood, before, _after_it = _only_trashed_them_all(
+        daemon, fake, monkeypatch, how)
+    sent = fake.deletes()
+    since = len(fake.requests)
+
+    answer = _revert(daemon, write_id)
+
+    reverted_past_a_stopped_revert(daemon, write_id, stopped, {}, answer)
+    assert {method for method, _path in _sent(fake, since)} == {"GET"}
+    assert fake.deletes() == sent
+    assert fake.block_ids(P1) == stood  # the blocks before, their ids as they were
+    assert _read(daemon)["markdown"] == before
+
+
+def test_a_revert_past_one_that_only_trashed_and_stopped_after_its_last_trash_is_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reverted, the revert that was done with nothing to trash brings back the
+    body the replace left: the one the first revert of the replace read."""
+    write_id, _stopped, stood, _before, after = _only_trashed_them_all(
+        daemon, fake, monkeypatch, "pending")
+    answer = _revert(daemon, write_id)
+    assert answer["ok"] is True, answer
+    sent = fake.deletes()
+
+    back = _revert(daemon, answer["write_id"])
+    assert back["ok"] is True, back
+    gone = back["trashed"]
+    while back["left"]:
+        back = _revert(daemon, answer["write_id"])
+        assert back["ok"] is True, back
+        gone += back["trashed"]
+
+    assert _read(daemon)["markdown"] == after
+    # Only the blocks of the body before the replace, read then, go to the trash.
+    assert gone == len(stood) == 2, (gone, stood)
+    assert fake.deletes() == [*sent, *stood]
+
+
+@HOW
+def test_a_revert_that_only_trashed_stopped_after_its_last_trash_is_refused_once_the_body_was_edited(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """None of the new blocks is in the body, and a paragraph of someone else is:
+    the body is not the one before the replace, and nothing in the row tells what
+    the revert stopped did. Refused as before, the paragraph where it was."""
+    write_id, stopped, stood, before, _after_it = _only_trashed_them_all(
+        daemon, fake, monkeypatch, how)
+    theirs = someone_adds_a_paragraph(fake)
+    sent = fake.deletes()
+    since = len(fake.requests)
+
+    answer = _revert(daemon, write_id)
+
+    _left_to_the_caller(daemon, write_id, stopped, answer)
+    assert {method for method, _path in _sent(fake, since)} <= {"GET"}
+    assert fake.deletes() == sent
+    assert fake.block_ids(P1) == [*stood, theirs]
+    assert _read(daemon)["markdown"] == before + "\ntheirs\n"
+
+
+def test_a_revert_of_a_replace_stopped_before_it_read_is_not_passed_with_the_blocks_gone_by_hand(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row of the revert stopped keeps no body before it: it read none. The
+    new blocks trashed by hand, the body is the one before the replace; the
+    revert after is refused all the same, for a revert of it would have no body
+    to bring back."""
+    write_id, stood, new, before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
+    stopped = stopped_revert(daemon, write_id)
+    for block_id in new:
+        fake._trash_block(block_id)
+    assert _read(daemon)["markdown"] == before
+    sent = fake.deletes()
+
+    answer = _revert(daemon, write_id)
+
+    _left_to_the_caller(daemon, write_id, stopped, answer)
+    assert fake.deletes() == sent and fake.block_ids(P1) == stood
+
+
+def test_a_revert_that_only_trashed_stopped_after_its_last_trash_with_no_body_before_is_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The version it read at is the one the replace left, but the row holds no
+    body before it: a revert of the one after would have none to bring back."""
+    write_id, stopped, stood, before, _after_it = _only_trashed_them_all(
+        daemon, fake, monkeypatch, "pending")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = NULL WHERE id = ?", (stopped,))
+    sent = fake.deletes()
+
+    answer = _revert(daemon, write_id)
+
+    _left_to_the_caller(daemon, write_id, stopped, answer)
+    assert fake.deletes() == sent and fake.block_ids(P1) == stood
+    assert _read(daemon)["markdown"] == before
+
+
+def test_a_revert_that_only_trashed_and_read_a_body_at_another_version_is_not_passed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body before is kept in the row before its version is looked at: the
+    revert stopped read a body that was not the one the replace left. That body
+    is not what a revert of the revert after would bring back: refused."""
+    write_id, stopped, stood, before, _after_it = _only_trashed_them_all(
+        daemon, fake, monkeypatch, "pending")
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET before_json = ?, version_before = 'of another body' "
+            "WHERE id = ?", (json.dumps(before + "\nelse\n"), stopped))
+    sent = fake.deletes()
+
+    answer = _revert(daemon, write_id)
+
+    _left_to_the_caller(daemon, write_id, stopped, answer)
+    assert fake.deletes() == sent and fake.block_ids(P1) == stood
+    assert _read(daemon)["markdown"] == before

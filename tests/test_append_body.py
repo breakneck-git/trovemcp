@@ -894,7 +894,8 @@ def test_a_revert_left_pending_after_one_whose_body_after_is_not_known_is_not_lo
     assert ("any number of the first of these in a row, from none to all of them, may be in "
             "the trash already, and how many is not known without a read of the body: "
             "read_body with_ids first, and trash only those that stand in the body "
-            "(delete_blocks refuses a block that is not in the body); to trash by hand "
+            "(delete_blocks refuses a block that is not in the body), and with none of them "
+            "in the body nothing is left to trash; to trash by hand "
             ) in answer["error"], answer
     assert answer["error"].endswith(
         f"of the append's blocks not yet trashed: {', '.join(made[3:])}"), answer

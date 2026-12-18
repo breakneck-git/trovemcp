@@ -44,7 +44,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the blocks still in it; a call after names all of them, with the word that any
   number of the first of them in a row, from none to all, may be in the trash
   already, and that only a read of the body tells how many: `read_body` with ids
-  first, then `delete_blocks` those that stand in the body.
+  first, then `delete_blocks` those that stand in the body, and nothing is left
+  to trash where none of them does.
+- A `revert` of a `replace_body` whose old blocks all stood (it had only the new
+  ones to trash, and keeps nothing in its row before it ends), stopped with its
+  daemon after the last of them, left the write not reverted for good: every
+  `revert` of it after was refused with the way by hand, though the body was
+  the one before the write already. The `revert` after it now reads the body,
+  finds it to be the one before the write, and is done itself with nothing to
+  trash (`written` 0, `trashed` 0, `left` empty): the write is reverted by it,
+  and a `revert` of that one brings back what the write had left. Where the
+  body was edited since, or the `revert` stopped kept no body before it or read
+  one at another version than it went on from, it is refused as before.
 - A `revert` whose daemon stopped once it had sent the last of its blocks to the
   trash (those of an `append_body`, or those that stood before the body before a
   `replace_body`, written back) left the write not reverted for good: every
@@ -54,8 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to trash (`written` 0, `trashed` 0, `left` empty): the write is reverted by
   it, and a `revert` of that one brings back what the write had left. Where
   some of the blocks are still in the body, the body was edited since, or the
-  `revert` stopped had not read the body the write left, it is refused as
-  before.
+  `revert` stopped had not read the body it went on from (the one the write
+  left, or the one a `revert` before it left), it is refused as before.
 - A `revert` of a `replace_body` that had the body before written back and ended
   by itself, the body it left not known, was said to have been "stopped while it
   sent" blocks to the trash. Its refusal now says that the body it left is not
