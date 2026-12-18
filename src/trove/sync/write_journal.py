@@ -37,6 +37,10 @@ LANDED_THEN_FAILED = "after the write landed"
 # The reason of a row an earlier daemon left `pending`: stopped in the middle of
 # the write, it may have sent its request and never ended the row.
 STOPPED = "daemon_stopped"
+# The key of `after_json` a revert of a body opens its row with: no request of
+# it has gone to Notion yet. Taken off before the first goes (`Journal.sending`):
+# a row stopped with it moved nothing, whatever the body reads since.
+UNSENT = "unsent"
 # The most of Notion's own words a refusal passes on.
 _WORDS_MAX = 500
 # An idempotency key (of a create_page, of an add_comment) is at most this long.
@@ -251,6 +255,20 @@ class Journal:
             )
         self.id = cursor.lastrowid
         return self.id  # type: ignore[return-value]
+
+    def open_unsent(self) -> int:
+        """Open the row `pending`, saying that no request of it has gone yet
+        (`UNSENT`)."""
+        return self.open("pending", after_json=canonical_json({UNSENT: True}))
+
+    def sending(self) -> None:
+        """A request of the write goes now: the row no longer says none has
+        (`UNSENT`), whatever else its `after_json` keeps. Written before the
+        request, so a row that still says so sent none."""
+        with write.transaction(self._conn):
+            self._conn.execute(
+                "UPDATE writes SET after_json = json_remove(after_json, ?) "
+                "WHERE id = ? AND after_json IS NOT NULL", (f"$.{UNSENT}", self.id))
 
     def pending(self) -> bool:
         """Whether the row is open and still `pending`: no way out has ended it."""

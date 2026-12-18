@@ -432,8 +432,9 @@ def undelete(
     write to it left. `siblings`: where the blocks stood, as the delete kept it.
     `reads`: the requests reading the children of each block takes, by id, as
     the delete kept them (None: it kept none)."""
-    journal.open("pending")
+    journal.open_unsent()
     writer = _Writer(client, 0)
+    writer.unsent = journal
     writer.mode = "restore"
     writer.until = arrived + write_access.CALL_SECONDS_MAX
     return _guarded(conn, journal, page_id, writer, partial(
@@ -750,8 +751,9 @@ def _trashing(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
               page_id: str, whose: str, call: Callable[[_Writer], dict]) -> dict:
     """The row of a revert that sends the blocks of a write (`whose`) to the
     trash, opened, and its writer, which `call` is given."""
-    journal.open("pending")
+    journal.open_unsent()
     writer = _Writer(client, 0)
+    writer.unsent = journal
     writer.whose = whose
     return _guarded(conn, journal, page_id, writer, partial(call, writer))
 
@@ -1555,6 +1557,9 @@ class _Writer:
         self.written = 0
         self.trashed = 0
         self.sent = False
+        # The row of a revert opened saying no request went (`Journal.open_unsent`):
+        # told before the first goes.
+        self.unsent: Journal | None = None
         # What ended a request that landed all the same (`_twice`): the next is
         # not sent.
         self.stopped: Failed | Unknown | None = None
@@ -1577,6 +1582,12 @@ class _Writer:
         # its body is half old, half new, and nothing takes it up; the price
         # before its first request keeps it in one call.
         self.until: float | None = None
+
+    def _going(self) -> None:
+        """A request is sent now: the row that says none went is told first."""
+        if not self.sent and self.unsent is not None:
+            self.unsent.sending()
+        self.sent = True
 
     @property
     def landed(self) -> bool:
@@ -1740,7 +1751,7 @@ class _Writer:
             return landed(why) or None
 
         for attempt in (1, 2):
-            self.sent = True
+            self._going()
             try:
                 if attempt == 2:
                     self._client.look_before_repeat()
@@ -1767,7 +1778,7 @@ class _Writer:
         lost, the block is read: holding what was sent, done; else Unknown."""
         block_id = target["id"]
         self._look_if_paused()
-        self.sent = True
+        self._going()
         try:
             self._client.update_block(block_id, sent)
             return
@@ -1860,7 +1871,7 @@ class _Writer:
         try:
             with before_repeat(self._client, look, also=True):
                 self._look_if_paused(look)
-                self.sent = True
+                self._going()
                 answer = self._client.append_block_children(parent_id, request)
         except WriteUncertain as exc:
             raise Unknown(f"the answer to an append was lost ({exc.reason})") from None

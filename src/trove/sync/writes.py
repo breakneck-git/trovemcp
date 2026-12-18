@@ -161,6 +161,7 @@ from trove.sync.write_journal import LANDED_THEN_FAILED as _LANDED_THEN_FAILED
 from trove.sync.write_journal import (
     LIST_DELAY,
     LOOK_BACK,
+    UNSENT,
     before_repeat,
     close_stopped,
     key_checked,
@@ -2091,7 +2092,13 @@ class WriteService:
 
         A revert left `pending`, or closed `unknown` as its daemon stopped
         (`close_stopped`), was under way when its daemon stopped (a write
-        holds the daemon alone: none of this process is under way now). With the
+        holds the daemon alone: none of this process is under way now). One
+        whose row still says that no request of it went (`UNSENT`) moved
+        nothing: it is closed `failed` with no read of the body, and passed
+        over; the revert goes on from the one before it, and a body changed
+        since is its `version_conflict`. A row that does not say so (one
+        journaled before rows did, or one that sent a request) goes by the rest
+        of this. With the
         body as the reverts before it left it, and each of their `left` in the
         body (`in_body`: the blocks of an append) or none (those of a delete),
         it moved nothing: it is closed `failed` and passed over. Else it may
@@ -2154,6 +2161,12 @@ class WriteService:
             "ORDER BY id", (write_id, _STOPPED)
         ).fetchall():
             own = json.loads(row["after_json"] or "{}")
+            if isinstance(own, dict) and own.get(UNSENT):
+                # It sent no request: it moved nothing, whatever the body reads now.
+                stopped = _Journal(self._conn)
+                stopped.id = row["id"]
+                stopped.close("failed", reason="not_landed")
+                continue
             if isinstance(own, dict) and own.get("copied"):
                 moved, there = self._close_stopped(
                     row["id"], page_id, own["left"], row["version_after"], in_body=True,
@@ -2366,7 +2379,8 @@ class WriteService:
         over where it is a replace, whose revert then wrote the body before again
         in one call, another way that leaves nothing to take up. One that keeps
         `copied` was to write the body before back first: failed with nothing of it
-        written and no block trashed, it moved nothing, and is passed over."""
+        written and no block trashed, it moved nothing, and is passed over. So is
+        one whose row says that no request of it went (`UNSENT`)."""
         for row in self._conn.execute(
             "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND id < ? "
             "AND state IN ('done', 'failed', 'unknown') AND id > COALESCE(("
@@ -2375,7 +2389,7 @@ class WriteService:
             (write_id, below if below is not None else 2**63 - 1, write_id),
         ):
             progress = json.loads(row["after_json"]) if row["after_json"] else {}
-            if not isinstance(progress, dict) \
+            if not isinstance(progress, dict) or progress.get(UNSENT) \
                     or not (unkept or "left" in progress or "copied" in progress):
                 continue
             landed = _failed_once_sent(row)

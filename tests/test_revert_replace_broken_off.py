@@ -682,8 +682,9 @@ def test_the_body_before_written_whole_and_not_read_back_then_an_edit_is_not_cal
 def test_a_revert_of_an_append_stopped_before_its_first_trash_then_an_edit_is_not_said_to_have_sent(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """Its daemon stopped before it sent anything, and someone edited the body:
-    the body is not as the append left it, so the revert may have moved it. The
+    """Its daemon stopped before it sent anything, and someone edited the body;
+    its row, journaled before rows said whether a request went, does not say
+    so: the body is not as the append left it, so the revert may have moved it. The
     refusal does not say that it was stopped while it sent blocks to the trash:
     before it sent the first, or while."""
     _put(fake, P1, [block("paragraph", "kept")])
