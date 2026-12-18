@@ -1746,8 +1746,8 @@ class WriteService:
             progress = json.loads(row["after_json"] or "{}")
             raise Refused(
                 "invalid_value",
-                f"write {write_id} sent blocks to the trash and failed part way, and the "
-                "body it left could not be read: read_body, and bring back from the page "
+                f"write {write_id} sent blocks to the trash and failed part way, and "
+                f"{_NOT_KNOWN}: read_body, and bring back from the page "
                 "history in Notion those it trashed "
                 f"({', '.join(progress.get('trashed_ids') or [])}); "
                 f"it left {', '.join(progress.get('left') or [])}",

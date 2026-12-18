@@ -287,6 +287,9 @@ def test_a_failure_in_the_middle_whose_body_after_is_not_known_is_not_reverted(
 
     assert answer["code"] == "invalid_value", answer
     assert ids[0] in answer["error"] and ids[1] in answer["error"], answer
+    # Whether a read of it failed the row does not tell: only that it is not known.
+    assert "failed part way, and the body it left is not known: " in answer["error"], answer
+    assert "could not be read" not in answer["error"], answer
     # Notion's trash gives a block back to no one by hand: the page's history does.
     assert "page history" in answer["error"] and "trash by hand" not in answer["error"]
     assert _restores(fake) == []

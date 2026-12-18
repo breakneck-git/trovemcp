@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by itself, the body it left not known, was said to have been "stopped while it
   sent" blocks to the trash. Its refusal now says that the body it left is not
   known, and names the blocks its row says it left.
+- A `revert` of a `delete_blocks` that failed part way, the body it left not
+  known, was refused with "the body it left could not be read", also where no
+  read of it had failed. It now says that the body it left is not known, as the
+  other refusals of a revert do.
 
 ### Changed
 
