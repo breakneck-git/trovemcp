@@ -327,6 +327,40 @@ def test_a_revert_stopped_after_its_last_trash_is_told_to_have_left_none_in_the_
     assert _read(daemon)["markdown"] == before
 
 
+def test_a_revert_that_ended_by_itself_with_the_body_it_left_not_known_is_not_said_stopped(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It wrote the body before back, trashed a block and ended: its row says
+    what it left to trash. Only the body it left is not known: no daemon stopped
+    it, and none of the blocks it left is in the trash."""
+    from test_append_body import priced
+
+    write_id, before, _after_it = _replaced(daemon, fake, old=2, new=3)
+    new = fake.block_ids(P1)
+    priced(monkeypatch, 6)  # the read (2), an append, the read after (2), one trash
+    first = _revert(daemon, write_id)
+    assert first["ok"] is True and first["left"] == new[1:], first
+    priced(monkeypatch, 100)
+    with daemon.conn:  # the body after could not be read
+        daemon.conn.execute("UPDATE writes SET version_after = 'unknown' WHERE id = ?",
+                            (first["write_id"],))
+    sent = fake.deletes()
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["code"] == "invalid_value", answer
+    assert (f"by write {first['write_id']}, and the body it left is not known: "
+            ) in answer["error"], answer
+    assert "stopped" not in answer["error"], answer
+    assert "may be in the trash already" not in answer["error"], answer
+    assert answer["error"].endswith(
+        f"of the replace's blocks not yet trashed: {', '.join(new[1:])}"), answer
+    assert fake.deletes() == sent
+    trashed = _delete(daemon, new[1:])
+    assert trashed["ok"] is True, trashed
+    assert _read(daemon)["markdown"] == before
+
+
 @HOW
 def test_a_block_left_by_a_revert_stopped_moved_away_with_one_like_it_in_its_place(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str

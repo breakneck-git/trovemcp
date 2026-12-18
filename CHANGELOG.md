@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names the way by hand: the body before from `before` of the write, appended
   with `append_body`, then the blocks that stood before it, the part among them,
   trashed with `delete_blocks`.
+- A `revert` of an `append_body` whose daemon stopped among its trashes was
+  refused, on a `revert` again, with "the body it left could not be read" and all
+  the blocks it had left, those gone to the trash among them. It is now said to
+  have been stopped while it sent blocks to the trash, as that of a
+  `replace_body` is: the call that finds it stopped reads the body and names only
+  the blocks still in it; a call after names all of them, with the word that the
+  first may be in the trash already.
+- A `revert` of a `replace_body` that had the body before written back and ended
+  by itself, the body it left not known, was said to have been "stopped while it
+  sent" blocks to the trash. Its refusal now says that the body it left is not
+  known, and names the blocks its row says it left.
 
 ## [0.2.4] - 2026-12-18
 

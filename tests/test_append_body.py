@@ -798,7 +798,10 @@ def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its
 ) -> None:
     """A revert whose daemon stopped under way leaves its row pending, the body
     maybe moved: the next revert names the blocks left instead of a
-    version_conflict at the version before it, this call and every one after."""
+    version_conflict at the version before it, this call and every one after.
+    The call that finds it stopped has read the body, and names those of them
+    still in it; one after reads no body, and names all it had left, of which
+    the first may be in the trash."""
     write_id, made = _five(daemon, fake, monkeypatch)
     first = daemon.call(op="revert", profile="editor", write_id=write_id)
     assert first["ok"] is True, first
@@ -812,16 +815,25 @@ def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its
             "version_after = NULL, finished_at = NULL WHERE id = ?", (stopped["write_id"],))
     assert fake.block_ids(P1)[1:] == made[4:]
 
-    for _ in range(2):
+    for named, maybe in ((made[4:], False), (made[3:], True)):
         answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
         assert answer["code"] == "invalid_value", answer
-        assert f"by write {stopped['write_id']}" in answer["error"], answer
+        assert (f"by write {stopped['write_id']}, which was stopped while it sent to the "
+                "trash the blocks of the append") in answer["error"], answer
+        assert "could not be read" not in answer["error"], answer
         assert answer["error"].endswith(
-        f"of the append's blocks not yet trashed: {', '.join(made[3:])}"), answer
+            f"of the append's blocks not yet trashed: {', '.join(named)}"), answer
+        assert ("may be in the trash already" in answer["error"]) is maybe, answer
     row = next(r for r in daemon.writes() if r["id"] == stopped["write_id"])
     assert (row["state"], row["version_after"]) == ("unknown", "unknown")
     assert fake.deletes() == made  # the second of the stopped revert's, refused
+    # The way the first refusal names leaves the body as before the append.
+    trashed = daemon.call(op="delete_blocks", profile="editor", page_id=P1,
+                          block_ids=made[4:],
+                          expected_body_version=_read(daemon)["body_version"])
+    assert trashed["ok"] is True, trashed
+    assert _read(daemon)["markdown"] == "kept\n"
 
 
 def stopped_revert(daemon: Daemon, write_id: int) -> int:
