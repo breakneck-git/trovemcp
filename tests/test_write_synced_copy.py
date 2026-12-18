@@ -104,6 +104,19 @@ def test_a_synced_block_that_does_not_say_where_it_is_from_is_a_copy(
     assert fake.block_updates() == []
 
 
+def test_a_synced_block_whose_payload_is_not_an_object_is_a_copy(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    unread = other("synced_block")
+    unread["synced_block"] = None
+    unread["has_children"] = True
+    inside, copy = _setup(fake, copy=unread)
+    answer = _update(daemon, inside["id"])
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert inside["id"] in answer["error"] and copy["id"] in answer["error"], answer
+    assert fake.block_updates() == []
+
+
 # -- written as before -----------------------------------------------------------
 
 
@@ -171,6 +184,10 @@ def test_a_revert_of_a_delete_of_a_block_inside_a_copy_is_refused(
     made = daemon.call(op="delete_blocks", page_id=O21, block_ids=[inside["id"]],
                        profile="bystander", expected_body_version=_version(daemon, O21))
     assert made["ok"] is True, made
+    # As Notion has it once the block is gone from the original: the copy on P1 is
+    # empty, and nothing of P1's body says the block was there.
+    copy["has_children"], copy["children"] = False, []
+    _put(fake, P1, [block("paragraph", "mine"), copy])
     row = next(r for r in daemon.writes() if r["id"] == made["write_id"])
     after = json.loads(row["after_json"])
     # Where the block stood as P1's body listed it: under the copy.
@@ -180,6 +197,7 @@ def test_a_revert_of_a_delete_of_a_block_inside_a_copy_is_refused(
 
     answer = daemon.call(op="revert", profile="editor", write_id=made["write_id"])
 
+    # No PATCH in_trash: false: the block would be put back on O21, not P1.
+    assert [r for r in fake.requests if r[0] == "PATCH"] == restores, answer
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
     assert copy["id"] in answer["error"] and ORIGINAL in answer["error"], answer
-    assert [r for r in fake.requests if r[0] == "PATCH"] == restores
