@@ -283,6 +283,7 @@ def test_a_revert_stopped_between_the_body_before_and_its_first_trash_is_gone_on
     assert (row["after_json"], row["version_after"]) == (
         kept["after_json"], kept["version_after"]), row
     assert row["state"] == "failed" and row["finished_at"] is not None, row
+    assert row["reason"] == STOPPED, row
 
 
 @HOW
