@@ -2147,10 +2147,10 @@ class WriteService:
             if taken is not None:
                 return (*taken, self._gone(by, taken[1], left))
         if after is None or after == "unknown":
-            # Closed for a daemon stopped, here or at a call before: `unknown` with
-            # no versions of its own (`_taken_up` has answered for one with them).
-            stopped_at = in_body and last[0]["state"] == "unknown" \
-                and "versions" not in last[1]
+            # Closed for a daemon stopped, here or at a call before: the one `unknown`
+            # left here. `_taken_up` has answered for a row with versions of its
+            # own, and for that of a delete, whose body after is never without one.
+            stopped_at = last[0]["state"] == "unknown"
             raise Refused(
                 "invalid_value",
                 f"write {write_id} was reverted in part by write {by}, "
