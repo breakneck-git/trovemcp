@@ -141,6 +141,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`made`), as an append's does, and its own `revert` sends those to the trash. The
   `revert` of a revert that wrote a body back (`copied`) still writes the body before
   it whole.
+- The `revert` of a `revert` of an `append_body` refused `version_conflict` while a
+  `revert` of it that puts the blocks back is `unknown` (the answer to its append was
+  lost) names that write and what to do: `read_body` and look at the page, where the
+  blocks it was to put back standing means the revert is undone already. Before, it
+  said only that the body had changed. A body changed by anyone else is refused as
+  before.
 
 ## [0.2.4] - 2026-12-18
 

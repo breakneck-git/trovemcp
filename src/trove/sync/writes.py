@@ -1990,6 +1990,17 @@ class WriteService:
                     raise Refused(exc.code, f"{exc.message}; write {write_id} was journaled "
                                   "before the ids of its blocks were kept: revert it by hand") \
                         from None
+                except _Failed as exc:
+                    unsure = self._put_back_unknown(write_id) \
+                        if exc.code == "version_conflict" else None
+                    if unsure is None:
+                        raise
+                    raise _Failed(exc.code, (
+                        f"{exc.message}; the body may have been changed by write {unsure}, "
+                        f"a revert of write {write_id} whose outcome is not known (it was to "
+                        f"put back the blocks write {write_id} took out): read_body and look "
+                        f"at the page; where those blocks stand, write {write_id} is undone "
+                        "already"), exc.status, answered=exc.answered) from None
             journal.open("pending")
             if reverse != "update_page":
                 # A page goes to the trash only as the write left it, fields and body;
@@ -2437,6 +2448,22 @@ class WriteService:
             "SELECT after_json FROM writes WHERE id = ?", (write_id,)).fetchone()
         kept = json.loads(undone["after_json"] or "{}") if undone is not None else {}
         return isinstance(kept, dict) and "made" in kept
+
+    def _put_back_unknown(self, write_id: int) -> int | None:
+        """The last revert of write `write_id` that puts back the blocks it took
+        out (`_took_a_row`, journaled as an append: `made`) and whose outcome is
+        not known (`unknown`), since the last revert of it that was itself
+        reverted: it may have moved the body. None with no such revert."""
+        for row in self._conn.execute(
+            "SELECT id, after_json FROM writes WHERE op = 'revert' AND reverts = ? "
+            "AND state = 'unknown' AND id > COALESCE(("
+            "SELECT MAX(reverted_by) FROM writes WHERE op = 'revert' AND reverts = ?), 0) "
+            "ORDER BY id DESC", (write_id, write_id),
+        ):
+            progress = json.loads(row["after_json"] or "{}")
+            if isinstance(progress, dict) and "made" in progress:
+                return int(row["id"])
+        return None
 
     def _took_a_row(self, row: sqlite3.Row, progress: dict[str, Any]) -> bool:
         """Whether `row` is the revert that took the last of the blocks the write

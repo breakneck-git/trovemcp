@@ -152,3 +152,59 @@ def test_the_revert_of_a_revert_that_wrote_the_body_before_back_writes_it_whole_
     assert "made" not in json.loads(_row(daemon, again["write_id"])["after_json"])
     assert fake.deletes()[-1:] == standing
     assert _read(daemon)["markdown"] == "new\n"
+
+
+
+# -- the revert of the revert, its outcome not known ----------------------------------
+
+_BARE = ("the body has changed since it was read: read it again with read_body and "
+         "write against its body_version; nothing was written")
+
+
+def test_a_revert_whose_put_back_is_unknown_is_named_by_the_conflict_of_the_one_it_reverts(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _done, undone, _ids = _undone(
+        daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], "end")
+    fake.fail(rf"^/v1/blocks/{P1}/children$", 502, 1, method="PATCH", applied=True)
+    lost = _revert(daemon, undone["write_id"])
+    assert lost.get("code") == "outcome_unknown", lost
+    assert _row(daemon, lost["write_id"])["state"] == "unknown"
+    since = len(fake.requests)
+
+    answer = _revert(daemon, undone["write_id"])
+
+    assert answer.get("code") == "version_conflict", answer
+    assert answer["error"].startswith(f"version_conflict: {_BARE}; "), answer
+    assert (f"write {lost['write_id']}, a revert of write {undone['write_id']} whose "
+            "outcome is not known") in answer["error"], answer
+    assert "read_body and look at the page" in answer["error"], answer
+    assert [r for r in fake.requests[since:] if r[0] in ("PATCH", "DELETE")] == []
+
+
+def test_a_body_changed_by_someone_else_is_the_conflict_it_was(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _done, undone, _ids = _undone(
+        daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], "end")
+    _put(fake, P1, [block("paragraph", "one"), block("paragraph", "edited")])
+
+    answer = _revert(daemon, undone["write_id"])
+
+    assert answer.get("code") == "version_conflict", answer
+    assert answer["error"] == f"version_conflict: {_BARE}", answer
+
+
+def test_a_revert_whose_put_back_is_done_is_the_one_that_reverted_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _done, undone, _ids = _undone(
+        daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], "end")
+    again = _revert(daemon, undone["write_id"])
+    assert again["ok"] is True, again
+
+    answer = _revert(daemon, undone["write_id"])
+
+    assert answer.get("code") == "invalid_value", answer
+    assert (f"write {undone['write_id']} is already reverted by write "
+            f"{again['write_id']}; revert that one to do it again") in answer["error"], answer
