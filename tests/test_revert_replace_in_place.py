@@ -325,3 +325,19 @@ def test_a_dry_run_with_the_blocks_before_in_place_says_it_writes_none(
 
     assert (rest["blocks"], rest["trash"], rest["left"]) == (0, 2, 0), rest
     assert fake.deletes() == [*sent, *new[:3]]
+
+
+def test_a_dry_run_of_the_revert_of_an_append_says_nothing_of_blocks_written(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The revert of an append by its blocks writes none and never could: its
+    dry run names the trash and what is left, and no count of blocks."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
+    priced(monkeypatch, 5)  # the read before (2) and three trashes
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"], dry_run=True)
+
+    assert answer == {"ok": True, "dry_run": True, "write_id": answer["write_id"],
+                      "trash": 3, "left": 2}, answer
+    assert fake.deletes() == []

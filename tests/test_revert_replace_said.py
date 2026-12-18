@@ -8,13 +8,15 @@ Notion is the fake on 127.0.0.1; every id and text is invented.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fake_notion import FakeNotion
 from test_append_body import _append, _read, priced
 from test_body import block
 from test_read_body import _put
 from test_revert_replace_broken_off import APPENDS
-from test_revert_replace_in_parts import _replaced, _sent
+from test_revert_replace_in_parts import _edited, _replaced, _sent
 from test_revert_replace_in_place import (
     _moved_away,
     _replace,
@@ -131,7 +133,6 @@ def test_an_edit_before_anything_of_the_body_before_was_written_says_to_read_the
 ) -> None:
     """Nothing of it landed and its row holds back no revert: the body is not
     the one the replace left, and that is all there is to say."""
-    from test_revert_replace_in_parts import _edited
     from test_write_place_repeat import _wait_out
 
     write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
@@ -173,6 +174,57 @@ def test_a_revert_of_a_revert_too_large_names_the_row_of_the_first_of_its_calls(
     assert {method for method, _path in _sent(fake, sent)} == {"GET"}
 
 
+def test_a_revert_of_a_revert_too_large_names_no_row_of_a_revert_journaled_without_left(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revert of the replace by a daemon before this one failed part way and
+    kept no `left`, the body since put by hand as the replace left it: the revert
+    made in two calls after it did not go on from that row, and the body before
+    it is in the row of the first of the two."""
+    write_id, _before, after = _replaced(daemon, fake, old=2, new=5)
+    left_by_replace = _row(daemon, write_id)["version_after"]
+    with daemon.conn:
+        daemon.conn.execute(
+            "INSERT INTO writes(created_at, op, target_kind, target_id, state, reason, "
+            "reverts, before_json, version_before, after_json, version_after) VALUES ("
+            "'2026-01-01T00:00:00.000Z', 'revert', 'page', ?, 'failed', 'notion_error', "
+            "?, ?, ?, ?, 'unknown')",
+            (P1, write_id, json.dumps(after), left_by_replace,
+             json.dumps({"written": 2, "of": 2, "trashed": 1, "of_old": 5})))
+    priced(monkeypatch, 8)  # the read (2), an append, the read after (2), three trashes
+    first, last = (a["write_id"] for a in _to_the_end(daemon, write_id))
+    priced(monkeypatch, 100, patch=97)  # the read (2), the append, the read after (2)
+
+    answer = _revert(daemon, last)
+
+    assert answer["code"] == "body_too_large", answer
+    _the_way_by_hand(answer["error"], first)
+
+
+def test_a_revert_of_a_revert_of_too_many_blocks_names_the_row_of_the_first_of_its_calls(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An append to a body of more blocks than a call writes, reverted in two
+    calls: the body before that revert is too many blocks for its revert, and it
+    is in the row of the first of the two."""
+    priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
+    _put(fake, P1, [block("bulleted_list_item", f"old {n}", children=[
+        block("bulleted_list_item", f"old {n}.{m}") for m in range(100)]) for n in range(11)])
+    done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
+    assert done["ok"] is True, done
+    priced(monkeypatch, 16)  # the read before (13) and three trashes
+    first, last = (a["write_id"] for a in _to_the_end(daemon, done["write_id"]))
+    priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
+    sent = len(fake.requests)
+
+    answer = _revert(daemon, last)
+
+    assert answer["code"] == "body_too_large", answer
+    assert "the body before makes 1116 blocks; a revert writes at most" in answer["error"]
+    _the_way_by_hand(answer["error"], first)
+    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+
 def test_a_revert_of_a_revert_broken_off_names_the_row_of_the_first_of_its_calls(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -187,6 +239,28 @@ def test_a_revert_of_a_revert_broken_off_names_the_row_of_the_first_of_its_calls
     again = _revert(daemon, last)
     assert again["code"] == "invalid_value", again
     _the_way_by_hand(again["error"], first)
+
+
+def test_a_revert_of_a_revert_that_left_the_body_before_then_an_edit_names_the_first_row(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The revert of a revert made in two calls wrote the body before back and
+    failed to read it; then someone edits the body. The refusal names the call
+    broken off and the one it reverts, and the body before in the row of the
+    first of the two calls."""
+    first, last = _reverted_in_two_calls(daemon, fake, monkeypatch)
+    priced(monkeypatch, 100)
+    fake.fail(APPENDS, 400, 1, method="GET", after=1)  # the read back
+    stopped = _revert(daemon, last)
+    assert stopped["code"] == "partial_write", stopped
+    _edited(fake, fake.block_ids(P1)[0])
+
+    answer = _revert(daemon, last)
+
+    assert answer["code"] == "version_conflict", answer
+    assert (f"write {stopped['write_id']}, a revert of write {last} broken off, left all "
+            "of the body before at the end of the page") in answer["error"], answer
+    _the_way_by_hand(answer["error"], first)
 
 
 # -- an append reverted by the body before it ------------------------------------------

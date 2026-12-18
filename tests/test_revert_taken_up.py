@@ -25,6 +25,7 @@ from test_append_body import _append
 from test_body import block
 from test_delete_blocks import _body, _delete, _restores
 from test_read_body import _put
+from test_revert_replace_in_place import _stopped_before_the_trash
 from test_write_daemon import P1, Daemon
 from test_write_place_repeat import _going_on
 from test_write_trash_window import break_reads
@@ -127,6 +128,33 @@ def test_the_revert_of_an_append_after_one_unknown_meets_a_body_changed_since(
 
     assert answer.get("code") == "version_conflict", answer
     assert all(block_id in answer["error"] for block_id in made[1:]), answer
+    # And how they are trashed by hand, as every refusal that names them says it.
+    assert answer["error"].endswith(
+        "to trash by hand what the revert left: read_body, then delete_blocks, with its "
+        "body_version, those nobody edited since of the append's blocks not yet trashed: "
+        + ", ".join(made[1:])), answer
+    assert [m for m, _p in daemon.since_mark() if m != "GET"] == []  # nothing sent
+
+
+@LANDS
+def test_the_revert_of_a_replace_after_one_unknown_meets_a_body_changed_since(
+    daemon: Daemon, fake: FakeNotion, landed: bool
+) -> None:
+    """The blocks before the replace all stand, so its revert only trashes those
+    it made, as that of an append does: the refusal names them as the replace's."""
+    write_id, stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=3)
+    _stopped_at(daemon, fake, "DELETE", new[1], landed)
+    _unknown(daemon, _revert(daemon, write_id))
+    _going_on(daemon, fake)
+    daemon.client.delete_block(stood[0])  # someone takes a block away
+    daemon.mark = len(fake.requests)
+
+    answer = _revert(daemon, write_id)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert answer["error"].endswith(
+        "those nobody edited since of the replace's blocks not yet trashed: "
+        + ", ".join(new[1:])), answer
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []  # nothing sent
 
 

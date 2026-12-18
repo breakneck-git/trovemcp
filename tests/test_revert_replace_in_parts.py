@@ -28,6 +28,7 @@ from test_revert_replace_in_place import (
 from test_write_daemon import P1, Daemon
 
 from trove import write_access
+from trove.sync.write_journal import LANDED_THEN_FAILED
 
 
 def _replaced(daemon: Daemon, fake: FakeNotion, old: int, new: int) -> tuple[int, str, str]:
@@ -361,6 +362,31 @@ def test_the_revert_of_the_revert_of_an_append_made_in_two_calls_brings_all_of_i
     assert _read(daemon)["markdown"] == after == "kept\n\na\n\nb\n\nc\n\nd\n\ne\n"
 
 
+def test_the_revert_of_the_revert_of_an_append_goes_back_past_a_call_that_kept_no_left(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first of the two calls was journaled before what a revert leaves was
+    kept in its row. It moved the body all the same: the body before the revert
+    is the one that call found, not the one the last of them did."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
+    after = _read(daemon)["markdown"]
+    priced(monkeypatch, 5)  # the read before (2) and three trashes
+    parts = _to_the_end(daemon, done["write_id"])
+    assert [a["trashed"] for a in parts] == [3, 2]
+    progress = json.loads(_row(daemon, parts[0]["write_id"])["after_json"])
+    del progress["left"]
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(progress), parts[0]["write_id"]))
+    priced(monkeypatch, 100)
+
+    again = _revert(daemon, parts[-1]["write_id"])
+
+    assert again["ok"] is True and again["left"] == [], again
+    assert _read(daemon)["markdown"] == after == "kept\n\na\n\nb\n\nc\n\nd\n\ne\n"
+
+
 def test_an_append_whose_revert_was_reverted_with_no_block_moved_is_still_reverted_by_its_ids(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -424,6 +450,41 @@ def test_an_append_written_anew_by_a_revert_further_down_is_reverted_by_the_body
             "UPDATE writes SET after_json = ? WHERE id = ?",
             (json.dumps({"written": 3, "of": 3, "copied": True, "left": [], "trashed": 3,
                          "of_old": 3}), third["write_id"]))
+
+    again = _revert(daemon, done["write_id"])
+
+    assert again["ok"] is True, again
+    assert (again["written"], again["trashed"], again["left"]) == (0, 3, [])
+    assert fake.block_ids(P1) == []
+
+
+def test_an_append_written_anew_by_a_revert_that_broke_once_sent_is_reverted_by_the_body_before(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As above, but the revert further down, made by a version that wrote the
+    body anew there, broke once it had sent a request: its row says nothing of
+    what it wrote, only that. The blocks of the append may be others all the
+    same, and its revert goes by the body before it."""
+    _put(fake, P1, [])
+    done = _append(daemon, "a\n\nb\n\nc\n")
+    made = fake.block_ids(P1)
+    first = _unappend_out_of_time(daemon, fake, monkeypatch, done["write_id"])
+    assert first["left"] == made
+    second = _revert(daemon, first["write_id"])
+    assert second["ok"] is True and (second["written"], second["trashed"]) == (0, 0), second
+    third = _revert(daemon, second["write_id"])
+    assert third["ok"] is True, third
+    # As that version left the page and the rows: the same body in other blocks.
+    _put(fake, P1, [block("paragraph", text) for text in "abc"])
+    anew = fake.block_ids(P1)
+    assert len(anew) == 3 and not set(anew) & set(made)
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'failed', reason = ?, after_json = ? WHERE id = ?",
+            (f"{LANDED_THEN_FAILED}: RuntimeError", json.dumps({"written": 0, "of": 3}),
+             third["write_id"]))
+        daemon.conn.execute(
+            "UPDATE writes SET reverted_by = NULL WHERE id = ?", (second["write_id"],))
 
     again = _revert(daemon, done["write_id"])
 
@@ -517,6 +578,37 @@ def test_the_revert_of_a_call_that_trashed_none_after_one_that_did_brings_the_bo
     assert (undone["written"], undone["trashed"], undone["left"]) == (4, 3, [])
     assert _read(daemon)["markdown"] == before == "kept\n\na\n\nb\n\nc\n"
     assert not set(fake.block_ids(P1)) & set(there)
+
+
+def test_an_append_whose_revert_was_only_begun_to_be_reverted_is_still_reverted_by_its_ids(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The revert of the append trashed one of its blocks. The revert of that one
+    wrote the body before back and trashed nothing yet, and was reverted itself:
+    the blocks of the append still to trash stand as they were, and the revert of
+    the append was never reverted. It goes on by their ids, and writes none: its
+    dry run says nothing of blocks written."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n\nc\n")
+    there = fake.block_ids(P1)
+    priced(monkeypatch, 3)  # the read (2) and one trash
+    first = _revert(daemon, done["write_id"])
+    assert first["ok"] is True and (first["trashed"], first["left"]) == (1, there[2:]), first
+    priced(monkeypatch, 5)  # the read (2), an append, the read after (2): no trash
+    second = _revert(daemon, first["write_id"])
+    assert second["ok"] is True and (second["written"], second["trashed"]) == (4, 0), second
+    priced(monkeypatch, 100)
+    _to_the_end(daemon, second["write_id"])
+    assert fake.block_ids(P1) == [there[0], *there[2:]]
+    assert _row(daemon, first["write_id"])["reverted_by"] is None
+
+    said = daemon.call(op="revert", profile="editor", write_id=done["write_id"], dry_run=True)
+
+    assert said["ok"] is True and (said["trash"], said["left"]) == (2, 0), said
+    assert "blocks" not in said, said
+    answer = _revert(daemon, done["write_id"])
+    assert answer["ok"] is True and (answer["trashed"], answer["left"]) == (2, []), answer
+    assert _read(daemon)["markdown"] == "kept\n"
 
 
 # -- what one call holds --------------------------------------------------------------

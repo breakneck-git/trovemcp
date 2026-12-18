@@ -359,6 +359,8 @@ def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_
     assert _read(daemon)["markdown"] == before
     row = next(r for r in daemon.writes() if r["id"] == stopped)
     assert (row["state"], row["reason"], row["version_after"]) == ("failed", "not_landed", None)
+    # The row says what it left to restore: all the delete trashed.
+    assert json.loads(row["after_json"]) == {"left": gone}
 
 
 def test_a_dry_run_revert_closes_a_revert_an_earlier_daemon_left_pending_and_sends_nothing(

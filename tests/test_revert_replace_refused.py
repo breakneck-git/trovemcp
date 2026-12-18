@@ -17,7 +17,7 @@ import re
 
 import pytest
 from fake_notion import FakeNotion
-from test_append_body import _append, _read, priced
+from test_append_body import _append, _read, priced, stopped_revert
 from test_body import block
 from test_delete_blocks import _delete
 from test_read_body import _put
@@ -66,7 +66,9 @@ def test_a_body_before_of_more_blocks_than_a_call_writes_is_put_back_by_the_way_
     answer = _revert(daemon, done["write_id"])
 
     _names_the_way_by_hand(answer, done["write_id"])
-    assert "1111 blocks" in answer["error"], answer
+    # It is the body before that is too many blocks, and a revert that writes them.
+    assert "the body before makes 1111 blocks; a revert writes at most 1000 in one call" \
+        in answer["error"], answer
     assert {method for method, _path in _sent(fake, sent)} == {"GET"}
 
     # The way it names: the body before from the row, in two pieces at the end,
@@ -222,6 +224,48 @@ def test_an_append_whose_body_one_call_does_not_read_is_left_to_the_page_history
     done = _append(daemon, "- new\n  - under it\n")
     assert done["ok"] is True, done
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)
+    sent = len(fake.requests)
+
+    answer = _revert(daemon, done["write_id"])
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith("from the page history in Notion"), answer
+    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+
+def test_a_revert_stopped_whose_body_one_call_does_not_read_is_not_said_to_have_trashed_all(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revert of the append was under way when its daemon stopped, and the body
+    is not read in one call now: which of the blocks it had to trash are in the
+    body is not known, and the refusal does not say that none is."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "- new\n  - under it\n")
+    assert done["ok"] is True, done
+    made = fake.block_ids(P1)[1:]
+    stopped = stopped_revert(daemon, done["write_id"])
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)
+
+    answer = _revert(daemon, done["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert (f"by write {stopped}, which was stopped before or while it sent to the trash "
+            "the blocks of the append: any number of the first of these in a row, from none "
+            "to all of them, may be in the trash already") in answer["error"], answer
+    assert "none of the blocks it had left to trash is in the body now" not in answer["error"]
+    assert answer["error"].endswith(f"of the append's blocks not yet trashed: {', '.join(made)}")
+    assert fake.deletes() == []
+
+
+def test_an_append_whose_body_read_leaves_a_call_no_trash_is_left_to_the_page_history(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body is read in one call, and that read takes the call: not one block
+    of the append goes to the trash in it, in this call or in one again."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n")
+    assert done["ok"] is True, done
+    priced(monkeypatch, 2.5)  # the read before (2) fits, a trash besides it does not
     sent = len(fake.requests)
 
     answer = _revert(daemon, done["write_id"])

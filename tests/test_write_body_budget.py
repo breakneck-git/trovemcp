@@ -101,3 +101,54 @@ def test_a_wait_too_short_to_name_leaves_no_gap_in_the_refusal(
         "busy: this append takes about 1.0 s of requests to Notion, and less than that is "
         "left of the call's 1 s; nothing was written: call again")
     assert fake.appends() == []
+
+
+# -- the piece an append past one call is told to make ---------------------------------
+
+DEEP = "- {0}\n\n  - {0}1\n\n    - {0}2\n\n      - {0}3\n"
+
+
+def test_pieces_that_take_the_same_reads_are_each_weighed_by_their_appends(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two items of five blocks, five reads each. The first, four deep, goes in
+    two appends and two reads that find the block to write under (11 requests
+    with the read before); the second, three deep, in one append (8). The second
+    is asked though it reads as the first does."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    priced(monkeypatch, 9)
+    deep = DEEP.format("a") + "\n  - a4\n"
+    wide = "- b\n\n  - b1\n\n    - b11\n\n  - b2\n\n    - b21\n"
+
+    answer = _append(daemon, deep + wide, expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith(
+        "nothing was written: append less in one call, a smaller piece of it still fits"
+    ), answer
+    assert _append(daemon, deep, expected_body_version=version)["code"] == "body_too_large"
+    assert _append(daemon, wide, expected_body_version=version)["ok"] is True
+
+
+def test_a_piece_is_weighed_with_the_reads_that_find_the_blocks_to_write_under(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two items four deep: each alone takes 11 requests, two of them the reads
+    that find the block to write under. A call of 10 holds neither, and the
+    refusal does not say that a smaller piece still fits."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    priced(monkeypatch, 10)
+
+    answer = _append(daemon, DEEP.format("a") + DEEP.format("b"), expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith(
+        "nothing was written: append_body refuses even the smallest piece of this markdown, "
+        "one block of the top level with all under it: add it to the body by hand in Notion"
+    ), answer
+    for item in "ab":
+        alone = _append(daemon, DEEP.format(item), expected_body_version=version)
+        assert alone["code"] == "body_too_large", alone
+    assert fake.appends() == []
