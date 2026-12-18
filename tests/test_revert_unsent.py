@@ -9,7 +9,6 @@ on 127.0.0.1; every id and text is invented.
 
 from __future__ import annotations
 
-import copy
 import json
 from collections.abc import Callable
 
@@ -19,7 +18,7 @@ from test_append_body import _append, _read
 from test_body import block
 from test_delete_blocks import _delete
 from test_read_body import _put
-from test_revert_replace_in_parts import _replaced
+from test_revert_replace_in_parts import _edited, _replaced
 from test_revert_replace_in_place import _revert, _row, _stopped_before_the_trash
 from test_write_daemon import P1, Daemon
 
@@ -91,15 +90,6 @@ def _appended(daemon: Daemon, fake: FakeNotion) -> tuple[int, str, list[str]]:
     return done["write_id"], kept, made
 
 
-def _edit(fake: FakeNotion, block_id: str) -> dict:
-    """Someone writes other words into a block of the top level of the page: the
-    block as it was, to put back."""
-    held = next(b for b in fake._children[P1] if b["id"] == block_id)
-    was = copy.deepcopy(held["paragraph"])
-    held["paragraph"] = block("paragraph", "edited")["paragraph"]
-    return was
-
-
 def _undo(fake: FakeNotion, block_id: str, was: dict) -> None:
     next(b for b in fake._children[P1] if b["id"] == block_id)["paragraph"] = was
 
@@ -122,7 +112,7 @@ def test_a_revert_of_an_append_killed_before_its_first_trash_then_an_edit_is_a_v
 ) -> None:
     write_id, kept, made = _appended(daemon, fake)
     stopped = _killed(daemon, monkeypatch, write_id, "before")
-    _edit(fake, kept)
+    _edited(fake, kept)
 
     _conflict(daemon, fake, write_id, stopped)
 
@@ -138,7 +128,7 @@ def test_the_revert_after_one_killed_before_it_sent_goes_on_once_the_edit_is_tak
     done."""
     write_id, kept, made = _appended(daemon, fake)
     stopped = _killed(daemon, monkeypatch, write_id, "before")
-    was = _edit(fake, kept)
+    was = _edited(fake, kept)
     for _ in range(2):
         _conflict(daemon, fake, write_id, stopped)
     _undo(fake, kept, was)
@@ -157,7 +147,7 @@ def test_a_revert_of_an_append_killed_after_its_first_trash_then_an_edit_is_refu
     write_id, kept, made = _appended(daemon, fake)
     stopped = _killed(daemon, monkeypatch, write_id, "after")
     assert fake.deletes() == made[:1]
-    _edit(fake, kept)
+    _edited(fake, kept)
 
     answer = _revert(daemon, write_id)
 
@@ -194,7 +184,7 @@ def test_a_row_kept_before_it_said_whether_a_request_went_is_refused_as_before(
     stopped = _killed(daemon, monkeypatch, write_id, "before")
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET after_json = NULL WHERE id = ?", (stopped,))
-    _edit(fake, kept)
+    _edited(fake, kept)
 
     answer = _revert(daemon, write_id)
 
@@ -224,7 +214,7 @@ def test_a_revert_of_a_replace_whose_old_blocks_stand_killed_before_it_sent_then
     """The old blocks all stand: the revert only trashes the new ones."""
     write_id, stood, new, before = _stopped_before_the_trash(daemon, fake, old=2, new=3)
     stopped = _killed(daemon, monkeypatch, write_id, "before")
-    was = _edit(fake, stood[0])
+    was = _edited(fake, stood[0])
 
     _conflict(daemon, fake, write_id, stopped)
 
@@ -243,7 +233,7 @@ def test_a_revert_of_a_replace_killed_before_it_wrote_the_body_before_then_an_ed
     write_id, before, _after = _replaced(daemon, fake, old=3, new=2)
     new = fake.block_ids(P1)
     stopped = _killed(daemon, monkeypatch, write_id, "before")
-    was = _edit(fake, new[0])
+    was = _edited(fake, new[0])
 
     _conflict(daemon, fake, write_id, stopped)
 
@@ -265,6 +255,30 @@ def test_a_revert_of_a_delete_killed_before_it_restored_then_an_edit_is_a_versio
     done = _delete(daemon, fake.block_ids(P1)[2:])
     assert done["ok"] is True, done
     stopped = _killed(daemon, monkeypatch, done["write_id"], "before")
-    _edit(fake, first)
+    _edited(fake, first)
 
     _conflict(daemon, fake, done["write_id"], stopped)
+
+
+@pytest.mark.parametrize("sends", ["delete_block", "append_block_children"])
+def test_the_row_of_a_revert_says_a_request_went_before_it_goes(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, sends: str
+) -> None:
+    """A trash for the revert of an append, an append for that of a replace."""
+    if sends == "delete_block":
+        write_id, _kept, _made = _appended(daemon, fake)
+    else:
+        write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
+    kept: list[object] = []
+    send = getattr(daemon.client, sends)
+
+    def sent(*args: object) -> dict:
+        if not kept:
+            row = daemon.conn.execute(
+                "SELECT after_json FROM writes WHERE state = 'pending'").fetchone()
+            kept.append(json.loads(row[0] or "{}"))
+        return send(*args)
+
+    monkeypatch.setattr(daemon.client, sends, sent)
+    assert _revert(daemon, write_id)["ok"] is True
+    assert kept and "unsent" not in kept[0], kept

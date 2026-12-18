@@ -129,10 +129,13 @@ def test_no_block_goes_to_the_trash_before_the_body_before_is_written_read_and_j
     assert with_both is not None and with_both != answer["body_version"]
 
 
-def _edited(fake: FakeNotion, block_id: str) -> None:
-    """Someone writes other words into a block of the top level of the page."""
+def _edited(fake: FakeNotion, block_id: str) -> dict:
+    """Someone writes other words into a block of the top level of the page: the
+    block's paragraph as it was, to put back."""
     held = next(b for b in fake._children[P1] if b["id"] == block_id)
+    was = held["paragraph"]
     held["paragraph"] = block("paragraph", "edited")["paragraph"]
+    return was
 
 
 def test_an_edit_before_the_body_before_is_read_back_sends_no_block_to_the_trash(
