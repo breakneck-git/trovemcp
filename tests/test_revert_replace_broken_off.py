@@ -881,3 +881,41 @@ def test_a_revert_that_only_trashed_and_read_a_body_at_another_version_is_not_pa
     _left_to_the_caller(daemon, write_id, stopped, answer)
     assert fake.deletes() == sent and fake.block_ids(P1) == stood
     assert _read(daemon)["markdown"] == before
+
+
+@HOW
+def test_a_revert_of_a_replace_that_left_no_block_stopped_once_the_body_before_stood_is_passed(
+    daemon: Daemon, fake: FakeNotion, how: str
+) -> None:
+    """The replace left an empty body: its revert had the body before to write
+    back and no block to trash, and was killed once that body stood, before its
+    row kept that it did. The row keeps nothing of what it did, and the body
+    tells, being the one before the replace. The revert after it closes that row
+    and is done itself, nothing written and nothing trashed; reverted, it trashes
+    the blocks the one stopped wrote, and the body is empty again."""
+    write_id, before, after = _replaced(daemon, fake, old=2, new=0)
+    assert after == "" and fake.block_ids(P1) == []
+    first = _revert(daemon, write_id)
+    assert first["ok"] is True and first["written"] == 2, first
+    stopped = first["write_id"]
+    _left_open(daemon, stopped, how, journaled=False)
+    with daemon.conn:  # as the rows stand while that call is under way
+        daemon.conn.execute("UPDATE writes SET reverted_by = NULL WHERE id = ?", (write_id,))
+    stood = fake.block_ids(P1)
+    sent = fake.deletes()
+    since = len(fake.requests)
+
+    answer = _revert(daemon, write_id)
+
+    reverted_past_a_stopped_revert(daemon, write_id, stopped, {}, answer)
+    assert answer["written"] == 0, answer
+    assert {method for method, _path in _sent(fake, since)} == {"GET"}
+    assert fake.deletes() == sent
+    assert fake.block_ids(P1) == stood and len(stood) == 2
+    assert _read(daemon)["markdown"] == before
+    back = _revert(daemon, answer["write_id"])
+    assert back["ok"] is True and back["left"] == [], back
+    assert (back["written"], back["trashed"]) == (0, 2), back
+    # Only the blocks of the body before the replace, written back, go to the trash.
+    assert fake.deletes() == [*sent, *stood]
+    assert fake.block_ids(P1) == [] and _read(daemon)["markdown"] == ""
