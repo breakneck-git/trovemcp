@@ -12,7 +12,7 @@ import json
 
 import pytest
 from fake_notion import FakeNotion
-from test_append_body import _append, _read, priced
+from test_append_body import _append, _read, journaled_revert, priced
 from test_body import block
 from test_partial_write import _broken_append
 from test_read_body import _put
@@ -204,14 +204,10 @@ def test_a_revert_of_a_revert_too_large_names_no_row_of_a_revert_journaled_witho
     it is in the row of the first of the two."""
     write_id, _before, after = _replaced(daemon, fake, old=2, new=5)
     left_by_replace = _row(daemon, write_id)["version_after"]
-    with daemon.conn:
-        daemon.conn.execute(
-            "INSERT INTO writes(created_at, op, target_kind, target_id, state, reason, "
-            "reverts, before_json, version_before, after_json, version_after) VALUES ("
-            "'2026-01-01T00:00:00.000Z', 'revert', 'page', ?, 'failed', 'notion_error', "
-            "?, ?, ?, ?, 'unknown')",
-            (P1, write_id, json.dumps(after), left_by_replace,
-             json.dumps({"written": 2, "of": 2, "trashed": 1, "of_old": 5})))
+    journaled_revert(daemon, write_id, "failed", reason="notion_error",
+                     before_json=json.dumps(after), version_before=left_by_replace,
+                     after_json=json.dumps({"written": 2, "of": 2, "trashed": 1, "of_old": 5}),
+                     version_after="unknown")
     priced(monkeypatch, 8)  # the read (2), an append, the read after (2), three trashes
     first, last = (a["write_id"] for a in _to_the_end(daemon, write_id))
     priced(monkeypatch, 100, patch=97)  # the read (2), the append, the read after (2)

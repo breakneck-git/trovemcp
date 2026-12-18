@@ -856,18 +856,27 @@ def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its
     assert _read(daemon)["markdown"] == "kept\n"
 
 
+def journaled_revert(daemon: Daemon, write_id: int, state: str, **columns: object) -> int:
+    """The row of a revert of write `write_id` journaled by an earlier process, in
+    `state`, by the profile and caller of that write, its other columns `columns`."""
+    reverted = next(r for r in daemon.writes() if r["id"] == write_id)
+    row = {"created_at": "2026-01-01T00:00:00.000Z", "profile": reverted["profile"],
+           "profiles_sha": reverted["profiles_sha"], "caller": reverted["caller"],
+           "op": "revert", "target_kind": "page", "target_id": reverted["target_id"],
+           "state": state, "reverts": write_id, **columns}
+    with daemon.conn:
+        cursor = daemon.conn.execute(
+            f"INSERT INTO writes({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+            tuple(row.values()))
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
+
+
 def stopped_revert(daemon: Daemon, write_id: int) -> int:
     """The row of a revert of write `write_id` whose daemon was stopped before
     its first request to Notion, as it stands: pending, journaled by an earlier
     process."""
-    target = next(r for r in daemon.writes() if r["id"] == write_id)["target_id"]
-    with daemon.conn:
-        cursor = daemon.conn.execute(
-            "INSERT INTO writes(created_at, op, target_kind, target_id, state, reverts) "
-            "VALUES ('2026-01-01T00:00:00.000Z', 'revert', 'page', ?, 'pending', ?)",
-            (target, write_id))
-    assert cursor.lastrowid is not None
-    return cursor.lastrowid
+    return journaled_revert(daemon, write_id, "pending")
 
 
 def test_a_revert_left_pending_after_one_whose_body_after_is_not_known_is_not_looked_at(
