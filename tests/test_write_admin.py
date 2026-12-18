@@ -1150,13 +1150,13 @@ def test_a_dry_run_of_a_view_write_sends_no_write_and_says_what_it_would_send(
     (view,) = views_of(fake)
     path = f"/v1/views/{view['id']}"
     cases = [
-        (dict(op="create_view", collection="example_db", name="Open", type="table"),
+        ({"op": "create_view", "collection": "example_db", "name": "Open", "type": "table"},
          {"method": "POST", "path": "/v1/views", "body": {
              "data_source_id": DS_MAIN, "database_id": DB_MAIN, "name": "Open",
              "type": "table"}}),
-        (dict(op="update_view", view_id=view["id"], name="Everything"),
+        ({"op": "update_view", "view_id": view["id"], "name": "Everything"},
          {"method": "PATCH", "path": path, "body": {"name": "Everything"}}),
-        (dict(op="delete_view", view_id=view["id"]), {"method": "DELETE", "path": path}),
+        ({"op": "delete_view", "view_id": view["id"]}, {"method": "DELETE", "path": path}),
     ]
     for request, shown in cases:
         answer = daemon.call(profile="owner", dry_run=True, **request)
