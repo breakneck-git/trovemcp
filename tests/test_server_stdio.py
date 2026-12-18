@@ -205,13 +205,16 @@ def test_a_source_without_archived_fields_has_no_archive(
 
     with_key, _ = answered(text)
     without, described = answered(re.sub(r"archived_fields = .*\n", "", text))
-    _, as_empty = answered(re.sub(r"archived_fields = .*\n", "archived_fields = []\n", text))
+    empty, as_empty = answered(re.sub(r"archived_fields = .*\n", "archived_fields = []\n", text))
 
     assert "Attic" in with_key[1]
     assert "Attic" in without[0]
     assert without[1] == set()
     assert without[2:] == with_key[2:]
     assert without[3]  # closed by its status
+    # No key is the empty list, in what is found as in what is described: `describe`
+    # does not name the fields, so the rows tell the two apart, not it.
+    assert with_key != without == empty
     assert _ageless(described) == _ageless(as_empty)
 
 
