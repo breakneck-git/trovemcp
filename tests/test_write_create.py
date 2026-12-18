@@ -1524,3 +1524,46 @@ def test_a_row_that_said_unsent_and_then_posted_is_never_posted_again(
 
     assert len(fake.posts()) == 1 and created_ids(fake) == [made]
     assert again["ok"] is True and again["id"] == made, again
+
+
+def test_a_retry_of_a_lost_post_broken_before_its_own_post_still_looks_next_time(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row whose POST lost its answer, taken up by a retry that a bug ends before
+    its own POST: a request of it went, so the row does not say none did, and the
+    next retry looks for the page and waits for the listing rather than posting."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    lost = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
+    assert lost["code"] == "outcome_unknown", lost
+    (row,) = daemon.writes()
+    age(daemon, row["id"], 61)
+
+    broke = _broken_create(daemon, monkeypatch, lands=False)
+
+    assert broke["code"] == "internal_error", broke
+    (row,) = daemon.writes()
+    assert row["state"] == "failed" and not _unsent(daemon, row["id"])
+    third = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
+    assert third["code"] == "outcome_unknown" and "retry not before" in third["error"], third
+    assert len(fake.posts()) == 1
+
+
+def test_another_request_after_a_lost_post_that_breaks_before_its_post_says_none_went(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key moved to another request opens a row of its own: broken before its
+    POST, that row says none of its requests went, though the row it took did send."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-bug")
+    (row,) = daemon.writes()
+    age(daemon, row["id"], 61)
+
+    broke = _broken_create(daemon, monkeypatch, lands=False)
+
+    assert broke["code"] == "internal_error", broke
+    own = daemon.conn.execute("SELECT * FROM writes WHERE idempotency_key = 'k-bug'"
+                              ).fetchone()
+    assert own["id"] != row["id"] and _unsent(daemon, own["id"])
+    again = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
+    assert again["ok"] is True and again["created"] is True, again
+    assert len(fake.posts()) == 2 and len(created_ids(fake)) == 1

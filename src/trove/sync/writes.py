@@ -386,12 +386,13 @@ def _broke(journal: _Journal, exc: Exception) -> dict:
     """The answer to a call a bug of ours ended before any request of it was sent:
     `internal_error`, nothing written. Its row, unless a way out ended it already,
     says the type of the error, and the row of a write with a key that no request
-    of it went (`UNSENT`): a create_page that asks the same again makes the page
-    at once (`_create_again`). The error is in the log."""
+    of it went (`UNSENT`): a create_page or an add_comment that asks the same again
+    makes it at once (`Journal.again_unsent`). The error is in the log."""
     log.exception("a write failed in the daemon before any request of it was sent")
     if journal.id is None or journal.pending():
-        sent_none = {"after_json": journal.sent_none()} if journal.keyed() else {}
-        write_id = journal.end("failed", reason=type(exc).__name__, **sent_none)
+        after = journal.sent_none()
+        write_id = journal.end("failed", reason=type(exc).__name__,
+                               **({"after_json": after} if after is not None else {}))
     else:
         write_id = journal.id
     return refusal("internal_error", f"internal error: {type(exc).__name__}; "
@@ -1103,11 +1104,8 @@ class WriteService:
         if earlier["state"] == "done":
             return self._made_before(earlier, create)
         journal.take(earlier)
-        if earlier["state"] == "failed" and not earlier["target_id"] \
-                and (json.loads(earlier["after_json"] or "{}") or {}).get(UNSENT):
-            # No POST of it went: no lost answer whose time a later one keeps.
-            journal.keeps_lost_at = False
-            journal.update(state="pending", reason=None)
+        if not earlier["target_id"] and journal.again_unsent(earlier):
+            # No POST of it went: none made a page to look for.
             return self._post(journal, profile, create)
         if earlier["target_id"]:
             try:

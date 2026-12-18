@@ -39,9 +39,10 @@ LANDED_THEN_FAILED = "after the write landed"
 STOPPED = "daemon_stopped"
 # The key of `after_json` a revert of a body opens its row with: no request of
 # it has gone to Notion yet. Taken off before the first goes (`Journal.sending`):
-# a row stopped with it moved nothing, whatever the body reads since. A create
-# with a key that a bug ends before its POST has its `failed` row say it too
-# (`Journal.sent_none`): the same request again makes the page at once.
+# a row stopped with it moved nothing, whatever the body reads since. A create or
+# a comment with a key that a bug ends before its POST has its `failed` row say it
+# too (`Journal.sent_none`): the same request again makes it at once
+# (`Journal.again_unsent`).
 UNSENT = "unsent"
 # The most of Notion's own words a refusal passes on.
 _WORDS_MAX = 500
@@ -225,6 +226,9 @@ class Journal:
         # A taken row ended `unknown` keeps the time of its lost POST until this
         # call sends one of its own.
         self.keeps_lost_at = False
+        # Whether a request of the row went before this call took it up: all but
+        # one a bug ended before any went (`UNSENT`).
+        self.sent_before = False
 
     def next_step(self) -> str:
         """What to look at before a write whose outcome is not known is made again: its
@@ -238,6 +242,25 @@ class Journal:
         """Go on with a row an earlier call left open, instead of a row of its own."""
         self.id, self.created_at = row["id"], row["created_at"]
         self.keeps_lost_at = True
+        self.sent_before = not _sent_none(row)
+
+    def again_unsent(self, row: sqlite3.Row) -> bool:
+        """Whether the taken row `row` (`take`) ended `failed` before any request of
+        it went (`UNSENT`, `sent_none`): then it made nothing, and it is `pending`
+        again, no longer saying so, in one UPDATE, so the call sends its request at
+        once, with no look and no wait. No lost answer of it has a time a later one
+        keeps."""
+        if row["state"] != "failed" or not _sent_none(row):
+            return False
+        with write.transaction(self._conn):
+            again = self._conn.execute(
+                "UPDATE writes SET state = 'pending', reason = NULL, "
+                "after_json = json_remove(after_json, ?) WHERE id = ? AND state = 'failed' "
+                "AND json_extract(after_json, ?)", (f"$.{UNSENT}", self.id, f"$.{UNSENT}"),
+            ).rowcount
+        if again:
+            self.keeps_lost_at = False
+        return bool(again)
 
     def note(self, **fields: Any) -> None:
         """Fields of the row learnt along the way, written with it."""
@@ -256,6 +279,7 @@ class Journal:
                 tuple(row.values()),
             )
         self.id = cursor.lastrowid
+        self.sent_before = False
         return self.id  # type: ignore[return-value]
 
     def open_unsent(self) -> int:
@@ -272,9 +296,12 @@ class Journal:
                 "UPDATE writes SET after_json = json_remove(after_json, ?) "
                 "WHERE id = ? AND after_json IS NOT NULL", (f"$.{UNSENT}", self.id))
 
-    def sent_none(self) -> str:
+    def sent_none(self) -> str | None:
         """The open row's `after_json` saying that no request of it went (`UNSENT`),
-        whatever else it keeps: to end the row with."""
+        whatever else it keeps, to end the row with: for a row with a key, none of
+        whose requests went before this call took it up either; else None."""
+        if self.sent_before or not self.keyed():
+            return None
         row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
                                  (self.id,)).fetchone()
         kept = json.loads(row[0]) if row is not None and row[0] else {}
@@ -289,7 +316,8 @@ class Journal:
         return row is not None and row[0] == "pending"
 
     def keyed(self) -> bool:
-        """Whether the open row holds an idempotency key (a create_page's)."""
+        """Whether the open row holds an idempotency key (a create_page's or an
+        add_comment's)."""
         if self.id is None:
             return False
         row = self._conn.execute("SELECT idempotency_key FROM writes WHERE id = ?",
@@ -326,6 +354,12 @@ class Journal:
             return self.open(state, **fields)
         self.close(state, **fields)
         return self.id
+
+
+def _sent_none(row: sqlite3.Row) -> bool:
+    """Whether a row says that no request of it went (`UNSENT`)."""
+    after = json.loads(row["after_json"]) if row["after_json"] else None
+    return isinstance(after, dict) and bool(after.get(UNSENT))
 
 
 def _left(fields: dict[str, Any]) -> bool:
