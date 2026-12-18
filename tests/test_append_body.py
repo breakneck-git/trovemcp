@@ -850,6 +850,35 @@ def stopped_revert(daemon: Daemon, write_id: int) -> int:
     return cursor.lastrowid
 
 
+def test_a_revert_left_pending_after_one_whose_body_after_is_not_known_is_not_looked_at(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The revert before it kept no version of the body it left: whether the one
+    left pending moved the body is not told by a read, and none is made for it.
+    It is closed as one that may have, and the refusal names all that was left."""
+    write_id, made = _five(daemon, fake, monkeypatch)
+    first = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert first["ok"] is True, first
+    with daemon.conn:  # the body after could not be read
+        daemon.conn.execute("UPDATE writes SET version_after = 'unknown' WHERE id = ?",
+                            (first["write_id"],))
+    stopped = stopped_revert(daemon, write_id)
+    sent = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert answer["code"] == "invalid_value", answer
+    assert f"by write {stopped}, which was stopped while it sent" in answer["error"], answer
+    assert "the first of these may be in the trash already" in answer["error"], answer
+    assert answer["error"].endswith(
+        f"of the append's blocks not yet trashed: {', '.join(made[3:])}"), answer
+    assert not [path for _method, path, _body, _ in fake.requests[sent:]
+                if path.endswith("/children")]  # no body was read
+    row = next(r for r in daemon.writes() if r["id"] == stopped)
+    assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
+    assert json.loads(row["after_json"]) == {"left": made[3:]}
+
+
 def gets_after_the_last_delete(daemon: Daemon) -> list[str]:
     """The paths read since the mark after the last DELETE sent."""
     sent = daemon.since_mark()

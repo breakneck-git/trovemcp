@@ -1438,21 +1438,18 @@ def undeleted_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     return order[len(back):], body.render(live).version
 
 
-def unmoved(conn: sqlite3.Connection, client: NotionClient, page_id: str, blocks: list[str],
-            version: str, *, in_body: bool) -> bool:
-    """Whether the body as read now is the one at `version` with each of
-    `blocks` in it (`in_body`) or none of them: as a revert that sent nothing
-    to Notion left it. A body Trove does not read whole is not known to be.
-    A read Notion fails is `Failed`, raised: nothing is known of it."""
-    return still_there(conn, client, page_id, blocks, version, in_body=in_body)[0]
-
-
 def still_there(conn: sqlite3.Connection, client: NotionClient, page_id: str,
-                blocks: list[str], version: str, *, in_body: bool,
+                blocks: list[str], version: str | None, *, in_body: bool,
                 ) -> tuple[bool, list[str] | None]:
-    """`unmoved`, and by the same one read those of `blocks` that are in the body
-    as read now: what a revert stopped among its trashes left of them. None for
-    a body Trove does not read whole."""
+    """Whether the body as read now is the one at `version` with each of
+    `blocks` in it (`in_body`) or none of them, as a revert that sent nothing
+    to Notion left it; and by the same one read those of `blocks` that are in
+    the body now: what a revert stopped among its trashes left of them. With no
+    `version` known (None, `unknown`) nothing is read: not known to be, and
+    None. So for a body Trove does not read whole. A read Notion fails is
+    `Failed`, raised: nothing is known of it."""
+    if version in (None, "unknown"):
+        return False, None
     try:
         live = body_read.tree(conn, client, page_id)
     except Refused:

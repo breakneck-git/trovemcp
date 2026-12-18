@@ -374,6 +374,10 @@ def _hyphenated(page_id: str) -> str:
     return f"{hexes[:8]}-{hexes[8:12]}-{hexes[12:16]}-{hexes[16:20]}-{hexes[20:]}"
 
 
+# What a refusal says of a revert that keeps no version of the body it left.
+_NOT_KNOWN = "the body it left is not known"
+
+
 class WriteService:
     """Carries out the calls of the write socket on the daemon's own connection
     and client."""
@@ -2098,11 +2102,9 @@ class WriteService:
             stopped.id = row["id"]
             own = json.loads(row["after_json"] or "{}")
             if isinstance(own, dict) and own.get("copied"):
-                unmoved, there = False, None
-                if row["version_after"] not in (None, "unknown"):
-                    unmoved, there = body_write.still_there(
-                        self._conn, self._client, page_id, own["left"], row["version_after"],
-                        in_body=True)
+                unmoved, there = body_write.still_there(
+                    self._conn, self._client, page_id, own["left"], row["version_after"],
+                    in_body=True)
                 if unmoved:
                     stopped.close("failed", reason=_STOPPED)
                 else:
@@ -2113,10 +2115,8 @@ class WriteService:
             left = made if earlier is None or earlier[1].get("left") is None \
                 else earlier[1]["left"]
             before = version if earlier is None else earlier[0]["version_after"]
-            unmoved, there = False, None
-            if before not in (None, "unknown"):
-                unmoved, there = body_write.still_there(
-                    self._conn, self._client, page_id, left or [], before, in_body=in_body)
+            unmoved, there = body_write.still_there(
+                self._conn, self._client, page_id, left or [], before, in_body=in_body)
             if unmoved:
                 stopped.close("failed", reason="not_landed", **(
                     {} if left is None else {"after_json": canonical_json({"left": left})}))
@@ -2143,7 +2143,7 @@ class WriteService:
             raise Refused(
                 "invalid_value",
                 f"write {write_id} was reverted in part by write {by}, which {how}, and "
-                "the body it left is not known: "
+                f"{_NOT_KNOWN}: "
                 f"{body_write.by_hand(write_id if began is None else began)}",
             )
         if left is None:  # journaled before `left` was kept: all the append made
@@ -2167,7 +2167,7 @@ class WriteService:
                     "the blocks that stood before the body before, written back whole"
                     if last[1].get("copied") else f"the blocks of the {whose}")
                    if stopped_at else
-                   f"and the body it left is not known: {by_hand(left)}"),
+                   f"and {_NOT_KNOWN}: {by_hand(left)}"),
             )
         return left, after, self._gone(by, after, left)
 
