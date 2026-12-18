@@ -14,6 +14,7 @@ import pytest
 from fake_notion import FakeNotion
 from test_append_body import _append, _read, priced
 from test_body import block
+from test_partial_write import _broken_append
 from test_read_body import _put
 from test_revert_replace_broken_off import APPENDS
 from test_revert_replace_in_parts import _edited, _replaced, _sent
@@ -123,6 +124,26 @@ def test_an_append_of_the_body_before_lost_and_landed_says_the_way_by_hand(
     _the_way_by_hand(lost["error"], write_id)
     assert "revert write" not in lost["error"], lost
     assert "read the body before writing it again" not in lost["error"], lost
+    again = _revert(daemon, write_id)
+    assert again["code"] == "invalid_value", again
+    _the_way_by_hand(again["error"], write_id)
+
+
+def test_a_bug_of_ours_at_the_first_append_of_the_body_before_says_the_way_by_hand(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Sent and not counted: whether it landed the daemon does not know, as with
+    an answer lost, and it says at once what the refusal of a revert again will."""
+    write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
+    _broken_append(daemon, on=1, landed=True)
+
+    broken = _revert(daemon, write_id)
+
+    assert broken["code"] == "outcome_unknown", broken
+    assert "internal error: RuntimeError; a request was sent, whether it landed is not " \
+        "known: the body before is in 'before'" in broken["error"], broken
+    _the_way_by_hand(broken["error"], write_id)
+    assert "read the body before writing it again" not in broken["error"], broken
     again = _revert(daemon, write_id)
     assert again["code"] == "invalid_value", again
     _the_way_by_hand(again["error"], write_id)

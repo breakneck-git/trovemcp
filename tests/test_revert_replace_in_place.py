@@ -284,6 +284,32 @@ def test_a_replace_is_reverted_anew_once_a_part_of_its_revert_was_reverted(
     assert _row(daemon, write_id)["reverted_by"] == answer["write_id"]
 
 
+def test_a_replace_is_reverted_anew_once_a_second_part_of_its_revert_was_reverted_too(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twice a part of the revert, each reverted to the end: what counts is the
+    last revert of one of them, and the part before it is not gone on from."""
+    write_id, _stood, _new, before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
+    with_both = _read(daemon)["markdown"]
+    parts = []
+    for _round in range(2):
+        priced(monkeypatch, 5)
+        part = _revert(daemon, write_id)
+        assert part["ok"] is True and part["left"], part
+        assert _read(daemon)["markdown"] != with_both
+        priced(monkeypatch, 100)
+        _to_the_end(daemon, part["write_id"])
+        assert _read(daemon)["markdown"] == with_both
+        parts.append(part["write_id"])
+    first, second = (_row(daemon, part)["reverted_by"] for part in parts)
+    assert first < parts[1] < second, (parts, first, second)
+
+    answer = _to_the_end(daemon, write_id)[-1]
+
+    assert _read(daemon)["markdown"] == before
+    assert _row(daemon, write_id)["reverted_by"] == answer["write_id"]
+
+
 def test_an_append_is_reverted_anew_once_a_part_of_its_revert_was_reverted(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

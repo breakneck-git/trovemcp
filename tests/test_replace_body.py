@@ -211,6 +211,24 @@ def test_a_body_write_that_failed_part_way_is_reverted_by_its_version_after(
     assert _read(daemon)["markdown"] == OLD
 
 
+def test_a_body_emptied_that_failed_among_its_trashes_is_reverted_by_its_version_after(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """No block written: the row says that it landed by the trash alone."""
+    old = _old(fake)
+    fake.fail(f"/v1/blocks/{old[1]['id']}$", 400, 1, method="DELETE")
+    failed = _replace(daemon, "")
+    assert failed["code"] == "partial_write", failed
+    (row,) = _rows(daemon)
+    assert json.loads(row["after_json"]) == {"written": 0, "of": 0, "trashed": 1, "of_old": 2}
+    assert _read(daemon)["markdown"] == "- item\n\n  - under\n"
+
+    back = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
+
+    assert back["ok"] is True, back
+    assert _read(daemon)["markdown"] == OLD
+
+
 def test_a_revert_that_failed_part_way_is_reverted_to_the_body_before_it(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
