@@ -2411,10 +2411,9 @@ class WriteService:
         version after."""
         for row in self._conn.execute(
             "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND id < ? "
-            "AND state IN ('done', 'failed', 'unknown') AND id > COALESCE(("
-            "SELECT MAX(reverted_by) FROM writes WHERE op = 'revert' AND reverts = ?), 0) "
-            "ORDER BY id DESC",
-            (write_id, below if below is not None else 2**63 - 1, write_id),
+            "AND state IN ('done', 'failed', 'unknown') AND id > ? ORDER BY id DESC",
+            (write_id, below if below is not None else 2**63 - 1,
+             self._since_reverted(write_id)),
         ):
             progress = json.loads(row["after_json"]) if row["after_json"] else {}
             if not isinstance(progress, dict) \
@@ -2428,6 +2427,14 @@ class WriteService:
                     and not _moved_blocks(progress):
                 continue
             yield row, progress
+
+    def _since_reverted(self, write_id: int) -> int:
+        """The row of the last revert of a revert of write `write_id` (0: none):
+        that put the body back as the write left it, and no revert of the write
+        before it counts for one after."""
+        return int(self._conn.execute(
+            "SELECT COALESCE(MAX(reverted_by), 0) FROM writes WHERE op = 'revert' "
+            "AND reverts = ?", (write_id,)).fetchone()[0])
 
     def _began(self, row: sqlite3.Row) -> sqlite3.Row:
         """The row whose `before_json` and `version_before` are the body before
@@ -2456,9 +2463,8 @@ class WriteService:
         reverted: it may have moved the body. None with no such revert."""
         for row in self._conn.execute(
             "SELECT id, after_json FROM writes WHERE op = 'revert' AND reverts = ? "
-            "AND state = 'unknown' AND id > COALESCE(("
-            "SELECT MAX(reverted_by) FROM writes WHERE op = 'revert' AND reverts = ?), 0) "
-            "ORDER BY id DESC", (write_id, write_id),
+            "AND state = 'unknown' AND id > ? ORDER BY id DESC",
+            (write_id, self._since_reverted(write_id)),
         ):
             progress = json.loads(row["after_json"] or "{}")
             if isinstance(progress, dict) and "made" in progress:
