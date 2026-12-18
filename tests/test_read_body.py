@@ -18,6 +18,7 @@ from fake_notion import FakeNotion, database_of
 from test_body import block, other
 from test_write_daemon import DS_MAIN, EDITED, P1, Daemon, page_id
 
+from trove import notion
 from trove.body import REQUEST_BLOCKS_MAX, render
 from trove.notion import PAGE_SIZE, Stopped
 from trove.sync import body_read
@@ -214,10 +215,33 @@ def test_the_requests_of_one_call_are_read(daemon: Daemon, fake: FakeNotion) -> 
     assert len(_gets(daemon)) == body_read.CALL_GETS_MAX
 
 
+def test_the_requests_a_read_is_counted_to_take_are_those_it_makes_at_any_page_size(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count a write is weighed by before it (`body_read.reads`) and the
+    listing go by the one size of a page."""
+    monkeypatch.setattr(notion, "PAGE_SIZE", 2)
+    blocks = [block("paragraph", f"p{n}") for n in range(5)]
+    _put(fake, LOOSE, blocks)
+
+    assert _read(daemon, LOOSE)["ok"] is True
+    # The page, and its five blocks in three pages of two.
+    assert len(_gets(daemon)) == 4
+    assert body_read.reads(blocks)[0] == 4
+
+
 def test_a_body_one_call_reads_and_writes_to_is_fewer_blocks_than_a_read_takes() -> None:
     """No write counts the blocks of the body it leaves: a call reads the page
     and then at most a page of the listing with each request left, and writes
-    at most the blocks of one call after them."""
+    at most the blocks of one call after them.
+
+    The revert of a delete_blocks writes none and still leaves a body of more
+    blocks than it read: the blocks back out of the trash, with all under them
+    (`body_write.undelete`). They are blocks the delete found in the body its
+    own call read whole (`body_write._delete_open`), and the revert reads the
+    body at the version the delete, or a revert of it before, left: the body
+    after is that one body or a part of it, no more than `read` blocks, which
+    the sum below is not less than."""
     read = (body_read.CALL_GETS_MAX - 1) * PAGE_SIZE
 
     assert read + REQUEST_BLOCKS_MAX <= body_read.TREE_BLOCKS_MAX, (

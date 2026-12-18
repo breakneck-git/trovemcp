@@ -4,9 +4,9 @@ Level read: any page the token reads, a row of a collection or a page outside
 databases; no profile decides it and no row of `writes` is made. The
 id is asked of Notion as a block: a page is `child_page`; a database, a
 data source or a block of another type is `invalid_value`. Then the tree,
-one level per request: `GET /v1/blocks/{id}/children` by pages of 100,
-and again for each block that has children — but a sub-page or a database
-inside, whose content is not this page's body. The children of a block go
+one level per request: `GET /v1/blocks/{id}/children` by pages of
+`notion.PAGE_SIZE`, and again for each block that has children — but a
+sub-page or a database inside, whose content is not this page's body. The children of a block go
 under its key `children`, and `trove.body` renders the tree.
 
 A read of a tree takes at most `TREE_BLOCKS_MAX` blocks in at most the
@@ -22,7 +22,7 @@ from collections.abc import Container, Generator, Mapping
 from functools import partial
 from typing import Any
 
-from trove import body
+from trove import body, notion
 from trove.notion import Answer, NotionClient, NotionIncomplete, next_cursor
 from trove.sync.write_journal import Failed, failure, read
 from trove.write_access import CALL_GETS_MAX
@@ -130,13 +130,13 @@ class Reader:
 def reads(tree: list[dict], known: Container[str] = ()) -> tuple[int, int]:
     """(requests, blocks) read_body would take to read a body of `tree`, the
     blocks of its top level each with its children under `children`: the page,
-    each page of 100 of its children, and so of each block that has some, but
-    those of the ids `known`, whose children the reader is given (`Reader`)."""
+    each page of `notion.PAGE_SIZE` of its children, and so of each block that
+    has some, but those of the ids `known`, whose children the reader is given (`Reader`)."""
     gets, blocks = 1, 0
 
     def level(children: list[dict]) -> None:
         nonlocal gets, blocks
-        gets += max(1, -(-len(children) // 100))
+        gets += max(1, -(-len(children) // notion.PAGE_SIZE))
         blocks += len(children)
         for child in children:
             # read_body asks for the children of a block Notion says has some,
