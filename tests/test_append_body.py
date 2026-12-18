@@ -1271,6 +1271,85 @@ def test_an_append_whose_requests_pass_one_call_is_refused_before_any_write(
     assert fake.appends() == []
 
 
+# -- what a refusal for the size of the call says to do next ----------------------------
+
+
+def test_an_append_past_one_call_of_which_a_smaller_piece_fits_says_to_append_less(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two items with one under each take 7 requests; one block alone, 5.
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    priced(monkeypatch, 6)
+
+    answer = _append(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n", expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith(
+        "nothing was written: append less in one call, a smaller piece of it still fits"
+    ), answer
+    assert "smallest" not in answer["error"], answer
+    # The step it names: a piece of that markdown, one item with what is under it.
+    assert _append(daemon, "- a\n\n  - a1\n")["ok"] is True
+    assert _read(daemon)["markdown"] == "kept\n\n- a\n\n  - a1\n"
+
+
+def test_an_append_of_one_block_past_one_call_is_told_to_be_the_smallest_piece(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A block of the top level goes whole, with what is under it: one that does
+    not fit is not told to be appended in smaller pieces, though a block with
+    nothing under it would fit."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    priced(monkeypatch, 5)  # the read (2), an append, the read after: 3 with the item
+
+    answer = _append(daemon, "- a\n\n  - a1\n", expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert "append_body refuses even the smallest piece of this markdown" in answer["error"]
+    assert "smaller piece" not in answer["error"], answer
+    assert _append(daemon, "x\n", expected_body_version=version)["ok"] is True
+
+
+def test_an_append_to_a_body_whose_two_reads_take_the_call_says_that_no_piece_goes_and_what_then(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The read before (2), an append, the read after (2): one block takes 5.
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    priced(monkeypatch, 4)
+
+    answer = _append(daemon, "x\n\ny\n", expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith(
+        "nothing was written: append_body refuses even the smallest piece of this "
+        "markdown, one block of the top level with all under it: add it to the body by "
+        "hand in Notion"), answer
+    assert "smaller piece" not in answer["error"], answer
+    assert fake.appends() == []
+
+
+@pytest.mark.parametrize(("most", "says"), [
+    (3, "append less in one call, a smaller piece of it still fits"),
+    (2, ("append_body refuses even the smallest piece of this markdown, one block of the top "
+         "level with all under it: add it to the body by hand in Notion")),
+])
+def test_an_append_past_the_blocks_read_body_reads_says_whether_a_smaller_piece_goes(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, most: int, says: str
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept"), block("paragraph", "too")])
+    version = _read(daemon)["body_version"]
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", most)
+
+    answer = _append(daemon, "x\n\ny\n", expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith(f"no write could follow it: {says}"), answer
+    assert fake.appends() == []
+
+
 @pytest.mark.parametrize(("budget", "lands"), [(6, False), (7, True)])
 def test_the_read_after_an_append_counts_the_body_already_there(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,

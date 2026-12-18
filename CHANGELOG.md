@@ -28,6 +28,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sent" blocks to the trash. Its refusal now says that the body it left is not
   known, and names the blocks its row says it left.
 
+### Changed
+
+- An `append_body` refused `body_too_large` says what to do next: to append less
+  in one call, where a smaller piece of the markdown still fits (a piece is
+  blocks of the top level, each whole with what is under it), or that
+  `append_body` refuses even the smallest piece of it, which is then added by
+  hand in Notion. Before, the refusal ended with "nothing was written".
+- The way by hand a refused `revert` names says "where `append_body` refuses even
+  the smallest piece" of the body before, not "even one block": the words the
+  refusal of `append_body` has there.
+- A `revert` of a `replace_body` whose body before the page does not hold beside
+  the body (the two are more blocks than `read_body` reads, each alone is not)
+  was left to the page history in Notion. Its refusal now names the way by hand
+  the other way round: `delete_blocks` the blocks of the body first, then
+  `append_body` the body before from `before` of the write.
+
 ## [0.2.4] - 2026-12-18
 
 ### Added

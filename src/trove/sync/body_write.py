@@ -103,7 +103,8 @@ before that one call does not write back, and a revert stopped with the body it
 left not known, name the one way by hand (`by_hand`), and the page history for
 where `append_body` no longer follows it, and so does a revert that finds the
 body edited after one broken off left a part of the body before at its end
-(`_unreplace_open`); a body one call does not
+(`_unreplace_open`); a body before the page does not hold beside the body, that
+way with the trash first; a body one call does not
 read, the page history alone (`FROM_HISTORY`); the blocks left to trash that a revert
 again refuses, `delete_blocks` (`left_by_hand`).
 
@@ -142,7 +143,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable, Container, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from functools import partial
 from typing import Any, TypeVar
@@ -621,19 +622,52 @@ def unappend(
 FROM_HISTORY = "put the body back by hand from the page history in Notion"
 
 
-def by_hand(write_id: int) -> str:
+# What `append_body` says where it writes no piece more, and what the way by
+# hand that goes through it (`by_hand`) says of that end: the one wording.
+_REFUSES_ANY = "append_body refuses even the smallest piece"
+
+
+def by_hand(write_id: int, *, both: bool = True) -> str:
     """How the body before a write is put back by hand, where its revert does not
-    do it: the one text of every refusal that leaves it to the caller.
+    do it: the one text of every refusal that leaves it to the caller. `both`
+    False: the page does not hold the body and the body before at once, and the
+    blocks of the body go to the trash first.
 
     An `append_body` reads the body before it and after it in its one call
     (`_after_read`), so the way ends where those two reads pass a call, however
     small the piece: the text says so, and what is left then (`FROM_HISTORY`).
-    Where that is, `append_body` alone tells, by its refusal."""
-    return (f"the body before is in 'before' of write {write_id} (tool writes): append_body "
-            "it at the end, in pieces if it is long, then delete_blocks the blocks that stood "
-            "before it (read_body with_ids names them), in several calls if there are many; "
-            "where append_body refuses even one block of it with body_too_large (a call no "
-            f"longer reads the body before the write and after it), {FROM_HISTORY}")
+    Where that is, `append_body` alone tells, by its refusal (`_less`)."""
+    where = f"the body before is in 'before' of write {write_id} (tool writes)"
+    names = "read_body with_ids names them"
+    ends = (f"where {_REFUSES_ANY} of it with body_too_large (a call no longer reads the "
+            f"body before the write and after it), {FROM_HISTORY}")
+    if both:
+        return (f"{where}: append_body it at the end, in pieces if it is long, then "
+                f"delete_blocks the blocks that stood before it ({names}), in several calls "
+                f"if there are many; {ends}")
+    return (f"{where}: the page does not hold both bodies at once, so delete_blocks the "
+            f"blocks of the body first ({names}), in several calls if there are many, then "
+            f"append_body the body before, in pieces if it is long; {ends}")
+
+
+def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> str:
+    """What to do next where the append of `blocks` to the body `live` is
+    `body_too_large`: less in one call, while a smaller piece of them still
+    goes. A piece is blocks of the top level, each whole with what is under it,
+    so the smallest is the one of them that takes the fewest reads: where
+    `blocks` is that one alone, or it does not go either (its appends and the
+    two reads of the body in a call, the body after one `read_body` reads),
+    nothing of them goes by `append_body`, and it says so in the words the way
+    by hand names that end by (`by_hand`)."""
+    # Markdown that makes no block is no piece: the two reads alone are too many.
+    least = sorted(blocks, key=lambda block: body_read.reads([block])[0])[:1]
+    after = [*live, *least]
+    patches, finds = _appends(least)
+    if len(blocks) > 1 and body_read.reads(after)[1] <= body_read.TREE_BLOCKS_MAX \
+            and _fits_one_call(live, after, patches, 0, 0.0, more=finds):
+        return "append less in one call, a smaller piece of it still fits"
+    return (f"{_REFUSES_ANY} of this markdown, one block of the top level with all under "
+            "it: add it to the body by hand in Notion")
 
 
 def left_by_hand(whose: str, left: list[str]) -> str:
@@ -646,15 +680,17 @@ def left_by_hand(whose: str, left: list[str]) -> str:
 
 
 @contextmanager
-def _else(way: str) -> Iterator[None]:
-    """A `body_too_large` raised inside says after its reason the `way` by hand to
-    what the revert does not do: one call holding no more is no end of the road."""
+def _else(way: str | Callable[[], str]) -> Iterator[None]:
+    """A `body_too_large` raised inside says after its reason the `way` to what
+    the call does not do (asked for only then, where it is not a text): one call
+    holding no more is no end of the road."""
     try:
         yield
     except Refused as exc:
         if exc.code != "body_too_large":
             raise
-        raise type(exc)(exc.code, f"{exc.message}: {way}") from None
+        said = way if isinstance(way, str) else way()
+        raise type(exc)(exc.code, f"{exc.message}: {said}") from None
 
 
 def unreplace(
@@ -769,8 +805,8 @@ def _copy_then_trash(
 
     The write of the body before and that read must fit in the call, each
     request at its price, or nothing is written and the refusal names the way by
-    hand (`by_hand`; a body with it that no call reads, the page history:
-    `FROM_HISTORY`); the trashes do not: as many as
+    hand (`by_hand`; a body with it of more blocks than `read_body` reads, that
+    way with the trash first); the trashes do not: as many as
     the call still holds are sent, by the price and then by the clock, and the
     rest is left for a call again (`unappend`). A stop while the body before is
     being written leaves a part of it at the end: its row says `copied` false.
@@ -779,7 +815,8 @@ def _copy_then_trash(
     (`writes._left_by_reverts`)."""
     above = _admit_trash(live, admit)
     after = [*live, *blocks]
-    with _else(FROM_HISTORY):
+    # Each is a body that is read, the two at once are not: the other way round.
+    with _else(by_hand(began, both=False)):
         body_read.readable(after, "revert", count_gets=False)
     patches, finds = _appends(blocks)
     known = {b["id"]: b["children"] for b in live if "children" in b}
@@ -966,12 +1003,13 @@ def _after_read(
         above = _admit_trash(live, admit)
     # A body read_body cannot read after is one no write can follow: its blocks
     # here, its requests with those of the whole call.
-    body_read.readable(blocks if replace else [*live, *blocks],
-                       "replace" if replace else "append", count_gets=False)
-    patches, finds = _appends(blocks)
-    _within_one_call(live, blocks if replace else [*live, *blocks], patches,
-                     len(live) if replace else 0, "replace" if replace else "append", waited,
-                     more=finds, above=above)
+    with nullcontext() if replace else _else(partial(_less, live, blocks)):
+        body_read.readable(blocks if replace else [*live, *blocks],
+                           "replace" if replace else "append", count_gets=False)
+        patches, finds = _appends(blocks)
+        _within_one_call(live, blocks if replace else [*live, *blocks], patches,
+                         len(live) if replace else 0, "replace" if replace else "append",
+                         waited, more=finds, above=above)
     anchor = _anchor(position, live)
     writer.there = {bare(b["id"]) for b in live}
     if replace:

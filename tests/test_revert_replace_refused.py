@@ -148,9 +148,12 @@ def test_a_body_before_that_append_body_stops_writing_is_left_to_the_page_histor
     assert "this append takes" in refusal["error"], refusal
     # The refusal of the revert said where the way it names ends so, and what then.
     way = answer["error"]
-    said = way.index("where append_body refuses even one block of it with body_too_large")
+    said = way.index(
+        "where append_body refuses even the smallest piece of it with body_too_large")
     assert way.index("append_body it at the end") < said, answer
     assert way.endswith("from the page history in Notion"), answer
+    # And append_body says there, in the same words, that no piece goes any more.
+    assert "append_body refuses even the smallest piece of this markdown" in refusal["error"]
 
 
 def test_a_body_before_that_append_body_still_writes_is_put_back_by_the_way_named(
@@ -190,6 +193,38 @@ def test_a_revert_whose_wait_took_the_seconds_it_needs_is_busy_and_names_no_way_
     assert answer["error"].endswith("nothing was written: call again"), answer
     assert "append_body" not in answer["error"] and "history" not in answer["error"], answer
     assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+
+# -- the page does not hold both bodies ------------------------------------------------
+
+
+def test_a_body_before_the_page_does_not_hold_beside_the_body_names_the_trash_first(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body and the body before written after it are more blocks than
+    read_body reads, though each alone is not: the way by hand goes the other
+    way round, the blocks of the body to the trash first, and leads there."""
+    write_id, before, _after = _replaced(daemon, fake, old=3, new=2)
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 4)
+    sent = len(fake.requests)
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["code"] == "body_too_large", answer
+    way = answer["error"]
+    assert "the body would hold 5 blocks" in way, answer
+    assert f"'before' of write {write_id} (tool writes)" in way, answer
+    first = way.index("delete_blocks the blocks of the body first")
+    assert first < way.index("then append_body the body before"), answer
+    assert "append_body it at the end" not in way, answer
+    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+    trashed = _delete(daemon, _ids(daemon))
+    assert trashed["ok"] is True, trashed
+    kept = json.loads(_row(daemon, write_id)["before_json"])
+    appended = _append(daemon, kept)
+    assert appended["ok"] is True, appended
+    assert _read(daemon)["markdown"] == before
 
 
 # -- the body is not read in one call --------------------------------------------------
