@@ -1323,6 +1323,31 @@ def test_an_append_past_one_call_of_which_a_smaller_piece_fits_says_to_append_le
     assert _read(daemon)["markdown"] == "kept\n\n- a\n\n  - a1\n"
 
 
+def test_an_append_past_one_call_says_to_append_less_where_any_one_piece_of_it_fits(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A piece is weighed by all its requests, not by its reads alone. Each item
+    takes five reads; the first, four deep, goes in two appends and two reads
+    that find the block to write under (11 requests with the read before), the
+    second, two deep, in one append (8)."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = _read(daemon)["body_version"]
+    priced(monkeypatch, 9)
+    deep = "- a\n\n  - a1\n\n    - a2\n\n      - a3\n"
+    wide = "- b\n\n  - b1\n\n    - b11\n\n  - b2\n\n    - b21\n"
+
+    answer = _append(daemon, deep + wide, expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith(
+        "nothing was written: append less in one call, a smaller piece of it still fits"
+    ), answer
+    # The first piece is not the one: the step it names is the second.
+    assert _append(daemon, deep, expected_body_version=version)["code"] == "body_too_large"
+    assert _append(daemon, wide, expected_body_version=version)["ok"] is True
+    assert _read(daemon)["markdown"] == "kept\n\n" + wide
+
+
 def test_an_append_of_one_block_past_one_call_is_told_to_be_the_smallest_piece(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

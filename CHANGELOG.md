@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by itself, the body it left not known, was said to have been "stopped while it
   sent" blocks to the trash. Its refusal now says that the body it left is not
   known, and names the blocks its row says it left.
+- An `append_body` refused `body_too_large` said that it refuses even the
+  smallest piece of the markdown where a piece of it still fit: it weighed one
+  piece only, the one with the fewest reads, and not by all its requests (the
+  appends, and the reads that find the blocks to write under). It now says to
+  append less wherever one block of the top level, with all under it, fits.
 - A `revert` of a `delete_blocks` that failed part way, the body it left not
   known, was refused with "the body it left could not be read", also where no
   read of it had failed. It now says that the body it left is not known, as the

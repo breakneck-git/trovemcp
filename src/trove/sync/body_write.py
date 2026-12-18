@@ -654,18 +654,25 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> str:
     """What to do next where the append of `blocks` to the body `live` is
     `body_too_large`: less in one call, while a smaller piece of them still
     goes. A piece is blocks of the top level, each whole with what is under it,
-    so the smallest is the one of them that takes the fewest reads: where
-    `blocks` is that one alone, or it does not go either (its appends and the
-    two reads of the body in a call, the body after one `read_body` reads),
-    nothing of them goes by `append_body`, and it says so in the words the way
-    by hand names that end by (`by_hand`)."""
+    so the smallest is one of them alone, weighed by all its requests: its
+    appends, the reads that find the blocks to write under, and the two reads
+    of the body in a call, the body after one `read_body` reads. Where none of
+    them goes so (`blocks` being one alone, it is the append refused), nothing
+    of them goes by `append_body`, and it says so in the words the way by hand
+    names that end by (`by_hand`)."""
+    # Blocks that take the same requests go or do not go together: one is asked.
+    asked: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+    for block in blocks:
+        patches, finds = _appends([block])
+        takes = (body_read.reads([block]), (patches, finds))
+        if takes in asked:
+            continue
+        asked.add(takes)
+        after = [*live, block]
+        if body_read.reads(after)[1] <= body_read.TREE_BLOCKS_MAX \
+                and _fits_one_call(live, after, patches, 0, 0.0, more=finds):
+            return "append less in one call, a smaller piece of it still fits"
     # Markdown that makes no block is no piece: the two reads alone are too many.
-    least = sorted(blocks, key=lambda block: body_read.reads([block])[0])[:1]
-    after = [*live, *least]
-    patches, finds = _appends(least)
-    if len(blocks) > 1 and body_read.reads(after)[1] <= body_read.TREE_BLOCKS_MAX \
-            and _fits_one_call(live, after, patches, 0, 0.0, more=finds):
-        return "append less in one call, a smaller piece of it still fits"
     return (f"{_REFUSES_ANY} of this markdown, one block of the top level with all under "
             "it: add it to the body by hand in Notion")
 
