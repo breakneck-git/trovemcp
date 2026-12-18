@@ -1895,7 +1895,10 @@ def build_server(tools: Tools) -> MCPServer:
             "as the profile allows (level admin): one PATCH of its data source. "
             + _schema_changes
             + "'dry_run' checks everything and returns the request it would send. The "
-            "answer carries the new schema and its schema_hash; 'schema_hash' null with a "
+            "answer carries the new schema and its schema_hash, 'diff' ({property name "
+            "before: [before, after]}) and 'collection_diff' ({title or icon: [before, "
+            "after]} for those the call set, the title as plain text, {} for none); "
+            "'schema_hash' null with a "
             "'warning' is a change that landed while the schema read after it is not "
             "the one it left (someone edited it, or Notion gives it otherwise or late), "
             "or whose answer was lost: read describe before the next change; revert "

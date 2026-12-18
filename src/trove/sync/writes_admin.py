@@ -419,7 +419,8 @@ class AdminWrites:
             answer = {
                 "ok": True, "write_id": journal.id, "collection": source.name,
                 "schema": after_props, "schema_hash": after_hash, "version": after_hash,
-                "diff": _schema_diff(plan.before, after), "db_fresh": fresh,
+                "diff": _schema_diff(plan.before, after),
+                "collection_diff": _collection_diff(plan.before, after), "db_fresh": fresh,
                 **_lost_shown(plan),
             }
             if unsure is not None:
@@ -1556,6 +1557,13 @@ def _schema_diff(before: dict, after: dict) -> dict[str, list[Any]]:
         name = old["name"] if isinstance(old, dict) else key
         diff[name] = [old, now]
     return diff
+
+
+def _collection_diff(before: dict, after: dict) -> dict[str, list[Any]]:
+    """{"title" or "icon": [before, after]} for those a schema change set, as an
+    answer shows them. Apart from `diff`: a property may bear either name."""
+    return {key: [_database_flat(key, before[key]), _database_flat(key, after[key])]
+            for key in ("title", "icon") if key in before}
 
 
 def _moved(was: Mapping[str, Any], now: Mapping[str, Any]) -> str:

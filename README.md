@@ -849,6 +849,16 @@ property or an option: a `revert` takes neither away): read `describe` before th
 change. So it is where Notion's answer was lost and that read found the change there, and
 where the answer did not give the properties.
 
+The answer of an `update_schema`, an `update_schema_destructive` and the `revert` of an
+`update_schema` shows what changed under two keys. `diff` holds the properties, by the
+name each had before: `{"Notes": [before, after]}`. `collection_diff` holds the title and
+the icon of the collection, those the call set and no other: `{"title": ["Old", "New"],
+"icon": [null, "🌱"]}`, and `{}` where it set neither. A property may itself be named
+`title` or `icon`, which is why they are apart. The title is shown as plain text, so
+a title written over the same words in other formatting shows as the same on both sides;
+an icon is an emoji as text, `null`, or another icon as Notion gives it, without the
+signed link of an image Notion hosts. A `dry_run` shows neither key.
+
 ## Four things it refuses to fake
 
 **A truncated relation is not a count.** Notion caps a relation property in a

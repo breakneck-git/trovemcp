@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with an offset answers as before. Names come from the system's time zone database;
   where there is none, a name needs the Python package `tzdata`. An unknown name
   stops `trove-sync` and the server at start.
+- The answer of `update_schema`, `update_schema_destructive` and the `revert` of an
+  `update_schema` has `collection_diff`: the title and the icon of the collection as
+  they were and as the change left them, `{"title": [before, after], "icon": [before,
+  after]}`, with only those the call set and `{}` where it set neither. `diff` holds
+  properties only, as before.
 
 ### Changed
 
