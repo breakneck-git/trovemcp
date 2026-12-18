@@ -164,6 +164,21 @@ def test_a_query_against_an_unknown_collection_lists_the_real_ones(
     assert "loans" in text
 
 
+def _ageless(collections: dict[str, Any]) -> dict[str, Any]:
+    """The collection blocks of `describe` without the age of their data: the server
+    counts it by the real clock, and of two servers the later one may answer a minute
+    older. All else the blocks say is kept, the rest of `freshness` too."""
+
+    def ageless(fresh: dict[str, Any]) -> dict[str, Any]:
+        assert isinstance(fresh["age_minutes"], int)
+        warning = fresh["warning"] and re.sub(r"\bdata is \d+ minutes old\b",
+                                              "data is N minutes old", fresh["warning"])
+        return {**fresh, "age_minutes": "N", "warning": warning}
+
+    return {name: {**block, "freshness": ageless(block["freshness"])}
+            for name, block in collections.items()}
+
+
 def test_aggregate_groups_by_a_relation_under_its_name(server_config: Path) -> None:
     _, result = _call(server_config, "aggregate", {"collection": "loans", "group_by": "Member"})
 
@@ -197,7 +212,7 @@ def test_a_source_without_archived_fields_has_no_archive(
     assert without[1] == set()
     assert without[2:] == with_key[2:]
     assert without[3]  # closed by its status
-    assert described == as_empty
+    assert _ageless(described) == _ageless(as_empty)
 
 
 def test_aggregate_can_count_only_the_live_work(server_config: Path) -> None:
