@@ -869,7 +869,14 @@ class FakeNotion:
         }
         self.children[page_id] = children
         rest = {k: v for k, v in body.items() if k in ("properties", "icon")}
-        page = self._patch_page(page_id, rest)
+        try:
+            page = self._patch_page(page_id, rest)
+        except _Rejected:
+            # Notion makes nothing of a request it refuses.
+            for held in (self._pages, self._children, self.children):
+                held.pop(page_id, None)
+            self._created -= 1
+            raise
         page["created_time"] = page["last_edited_time"] = now
         return page
 

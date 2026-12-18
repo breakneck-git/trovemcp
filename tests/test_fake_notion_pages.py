@@ -56,3 +56,14 @@ def test_the_keys_notion_takes_are_taken(client: NotionClient) -> None:
     made = create(client, properties=NAME, icon={"type": "emoji", "emoji": "🌱"},
                   notifications={"mode": "silent"})
     client.patch_page(made["id"], {"is_locked": True, "notifications": {"mode": "silent"}})
+
+
+def test_a_page_made_by_a_request_notion_refuses_is_not_kept(
+    fake: FakeNotion, client: NotionClient
+) -> None:
+    error = refused(lambda: create(client, properties={"No such property": NAME["Name"]}))
+    assert error.status == 400
+
+    assert refused(lambda: client.get_page(FIRST_MADE)).status == 404
+    assert create(client, properties=NAME)["id"] == FIRST_MADE
+    assert len(fake.posts()) == 2
