@@ -1836,7 +1836,7 @@ class WriteService:
             journal.reverts = write_id
             dry_run = bool(request.get("dry_run"))
             progress = json.loads(row["after_json"] or "{}")
-            made = progress.get("made")
+            made: list[str] | None = progress.get("made")
             # A revert of a part of its revert wrote the body anew: the blocks it
             # made are others now, and it goes back by the body before it, below.
             if done == "append_body" and made is not None and not self._begun_anew(write_id):
