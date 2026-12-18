@@ -130,14 +130,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `revert` of a `replace_body` or an `append_body` that is refused says what
   to do instead. A body before that one call does not write back (more than 1000
   blocks, or appends past the seconds of a call) is `body_too_large`; its refusal
-  names the way by hand, as does that of a `revert` broken off with the body it
-  left not known: the body before is in `before` of the write in `writes`, to
-  `append_body` at the end in pieces, then `delete_blocks` the blocks that stood
-  before it. Blocks a `revert` left in `left` that a `revert` again refuses (the
-  body was edited between the calls, the body the last call left could not be
-  read, or its daemon stopped among its trashes) are named with how to trash them: `read_body`, then `delete_blocks` those
-  nobody edited. A body one call does not read is left to the page history in
-  Notion.
+  names the way by hand, as does that of a `revert` broken off before the body
+  before stood written back, the body it left not known: the body before is in
+  `before` of the write in `writes`, to `append_body` at the end in pieces, then
+  `delete_blocks` the blocks that stood before it. That way has an end, and the
+  refusal names it: an `append_body` reads the body before it writes and after,
+  so where it refuses even one block of the body before with `body_too_large`,
+  what is left is the page history in Notion. Blocks a `revert` left in `left`
+  that a `revert` again refuses (the body was edited between the calls, the body
+  the last call left could not be read, or its daemon stopped among its trashes,
+  the body before written back) are not left to that way: they are named, with
+  how to trash them: `read_body`, then `delete_blocks` those nobody edited. A
+  body one call does not read is left to the page history in Notion.
 - The `revert` of an `append_body` or a `replace_body` stops with
   `version_conflict`, nothing trashed, where a block it has still to trash is no
   longer in the body though the body reads the same (the block moved to another

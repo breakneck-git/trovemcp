@@ -832,7 +832,9 @@ names the rest in `left`: call `revert` on the same `write_id` again until `left
 empty. Between the calls the page holds both bodies. A `revert` that does not go on says
 what to do instead. A body before that one call does not write back (`body_too_large`)
 is in `before` of the write in `writes`: `append_body` it at the end, in pieces, then
-`delete_blocks` the blocks that stood before it. Blocks left after an edit between the
+`delete_blocks` the blocks that stood before it; where `append_body` refuses even one
+block of it with `body_too_large` (a call no longer reads the body before the write and
+after it), only the page history in Notion brings it back. Blocks left after an edit between the
 calls (`version_conflict`) are named in the refusal: `read_body`, then `delete_blocks`
 those nobody edited. A body one call does not read comes back only from the page history
 in Notion.

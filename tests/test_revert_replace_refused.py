@@ -101,6 +101,97 @@ def test_a_body_before_whose_appends_pass_the_seconds_of_a_call_is_left_with_the
     assert {method for method, _path in _sent(fake, sent)} == {"GET"}
 
 
+def _item(n: int, level: int = 1) -> dict:
+    """A list item with one under it, four levels deep: three reads each."""
+    under = [_item(n, level + 1)] if level < 4 else None
+    return block("bulleted_list_item", f"old {n}" + ".1" * (level - 1), children=under)
+
+
+def _refused_with_items(daemon: Daemon, fake: FakeNotion, items: int) -> tuple[dict, dict, dict]:
+    """A body of `items` such items replaced by one block, and the revert of that
+    refused: the body read before, the answer of the replace, the refusal."""
+    _put(fake, P1, [_item(n) for n in range(items)])
+    before = _read(daemon)
+    done = _replace(daemon, "new\n")
+    assert done["ok"] is True, done
+    answer = _revert(daemon, done["write_id"])
+    _names_the_way_by_hand(answer, done["write_id"])
+    return before, done, answer
+
+
+def _appended_by_the_item(daemon: Daemon, write_id: int) -> tuple[int, dict | None]:
+    """The way named, to where it goes: the body before from the row appended an
+    item of the top level at a time. How many landed, and the refusal that
+    stopped them (None: all landed)."""
+    kept = json.loads(_row(daemon, write_id)["before_json"])
+    pieces = [item for item in re.split(r"(?m)^(?=- )", kept) if item]
+    for landed, piece in enumerate(pieces):
+        appended = _append(daemon, piece)
+        if appended["ok"] is not True:
+            return landed, appended
+    return len(pieces), None
+
+
+def test_a_body_before_that_append_body_stops_writing_is_left_to_the_page_history_by_name(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The prices of a live workspace, on a clock that stands still. The body
+    # before takes 67 reads: with 20 of its 22 items written back, an append reads
+    # the body before it and after it for more than a call has, whatever it adds.
+    priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
+    _before, done, answer = _refused_with_items(daemon, fake, 22)
+
+    landed, refusal = _appended_by_the_item(daemon, done["write_id"])
+
+    assert landed == 20 and refusal is not None
+    assert refusal["code"] == "body_too_large", refusal
+    assert "this append takes" in refusal["error"], refusal
+    # The refusal of the revert said where the way it names ends so, and what then.
+    way = answer["error"]
+    said = way.index("where append_body refuses even one block of it with body_too_large")
+    assert way.index("append_body it at the end") < said, answer
+    assert way.endswith("from the page history in Notion"), answer
+
+
+def test_a_body_before_that_append_body_still_writes_is_put_back_by_the_way_named(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
+    before, done, _answer = _refused_with_items(daemon, fake, 15)
+    stood = _ids(daemon)
+
+    landed, refusal = _appended_by_the_item(daemon, done["write_id"])
+
+    assert (landed, refusal) == (15, None)
+    trashed = _delete(daemon, stood)
+    assert trashed["ok"] is True, trashed
+    now = _read(daemon)
+    assert (now["markdown"], now["body_version"]) == (before["markdown"], before["body_version"])
+
+
+def test_a_revert_whose_wait_took_the_seconds_it_needs_is_busy_and_names_no_way_by_hand(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The revert: two reads, an append, two reads. They fill the call; the wait is
+    # past it.
+    write_id, _before, _after = _replaced(daemon, fake, old=2, new=1)
+    clock = priced(monkeypatch, 5)
+    sent = len(fake.requests)
+
+    def reads() -> None:
+        if len(fake.requests) == sent + 1:
+            clock.now += 0.5
+
+    fake.slow("GET", reads)
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["code"] == "busy", answer
+    assert answer["error"].endswith("nothing was written: call again"), answer
+    assert "append_body" not in answer["error"] and "history" not in answer["error"], answer
+    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+
+
 # -- the body is not read in one call --------------------------------------------------
 
 

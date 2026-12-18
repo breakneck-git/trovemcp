@@ -100,8 +100,9 @@ the first of its calls found (`writes._began`).
 
 Where a revert does not put the body back, its refusal says what does. A body
 before that one call does not write back, and a revert stopped with the body it
-left not known, name the one way by hand (`by_hand`); a body one call does not
-read, the page history (`FROM_HISTORY`); the blocks left to trash that a revert
+left not known, name the one way by hand (`by_hand`), and the page history for
+where `append_body` no longer follows it; a body one call does not
+read, the page history alone (`FROM_HISTORY`); the blocks left to trash that a revert
 again refuses, `delete_blocks` (`left_by_hand`).
 
 A write that only sends blocks to the trash (the revert of an append, that of a
@@ -614,16 +615,23 @@ def unappend(
         admit=admit, dry_run=dry_run, arrived=arrived, gone=gone, written=written))
 
 
-def by_hand(write_id: int) -> str:
-    """How the body before a write is put back by hand, where its revert does not
-    do it: the one text of every refusal that leaves it to the caller."""
-    return (f"the body before is in 'before' of write {write_id} (tool writes): append_body "
-            "it at the end, in pieces if it is long, then delete_blocks the blocks that stood "
-            "before it (read_body with_ids names them), in several calls if there are many")
-
-
 # Where one call does not read the body, no write of it follows, by hand either.
 FROM_HISTORY = "put the body back by hand from the page history in Notion"
+
+
+def by_hand(write_id: int) -> str:
+    """How the body before a write is put back by hand, where its revert does not
+    do it: the one text of every refusal that leaves it to the caller.
+
+    An `append_body` reads the body before it and after it in its one call
+    (`_after_read`), so the way ends where those two reads pass a call, however
+    small the piece: the text says so, and what is left then (`FROM_HISTORY`).
+    Where that is, `append_body` alone tells, by its refusal."""
+    return (f"the body before is in 'before' of write {write_id} (tool writes): append_body "
+            "it at the end, in pieces if it is long, then delete_blocks the blocks that stood "
+            "before it (read_body with_ids names them), in several calls if there are many; "
+            "where append_body refuses even one block of it with body_too_large (a call no "
+            f"longer reads the body before the write and after it), {FROM_HISTORY}")
 
 
 def left_by_hand(whose: str, left: list[str]) -> str:
