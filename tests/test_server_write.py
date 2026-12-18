@@ -1006,6 +1006,25 @@ def test_the_revert_tool_says_a_trash_by_revert_checks_the_version(daemon: Daemo
     assert "version_conflict" in text and "trash_page" in text and "expected_version" in text
 
 
+def test_the_tools_say_the_revert_of_a_replace_goes_in_parts(daemon: Daemon) -> None:
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="editor")
+    text = tools["revert"].description or ""
+    assert "A replace_body gets back the body before it" in text
+    of_a_replace = text[text.index("A replace_body gets back the body before it"):]
+    of_a_replace = of_a_replace[:of_a_replace.index("The body is read before")]
+    # What is left, the call again, and what the page holds between the calls.
+    assert "'left' lists the blocks still to trash" in of_a_replace
+    assert "a revert of the same write_id again goes on" in of_a_replace
+    assert "until 'left' is empty" in of_a_replace
+    assert "between the calls the page holds both bodies" in of_a_replace
+    replace = tools["replace_body"].description or ""
+    assert "revert brings back the body before" in replace
+    assert "in parts" in replace and "'left'" in replace
+
+
 def test_update_block_says_how_an_empty_paragraph_is_written(daemon: Daemon) -> None:
     async def body(s: Session) -> dict[str, types.Tool]:
         return await s.tools()

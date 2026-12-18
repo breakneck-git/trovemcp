@@ -27,7 +27,7 @@ back. After a lost answer to a trash the block is read: in the trash, done;
 not, the DELETE once more. `after_json` adds `{"trashed": k, "of_old": n}`.
 Before a request of it is sent again, after a 429 or a lost answer, the body is
 read anew (`body_kept`), as before a DELETE of `delete_blocks` or of the revert of
-an append, and before the PATCH of `apply_template_destructive` or `update_block`:
+an append or a replace, and before the PATCH of `apply_template_destructive` or `update_block`:
 one changed meanwhile is `version_conflict`, not erased. The blocks still to erase
 must be in it as they were read, by their ids, once part of the write landed too.
 The row of a replace stopped so has `version_after` `unknown`: its revert would
@@ -69,22 +69,49 @@ holds, from the first; its row keeps those still to trash (`"left"` in
 same append again takes them up from the last of its reverts that may have
 moved the body (it trashed some, or read the body after), at the version
 that one left; the append counts as reverted
-(`reverted_by`) once nothing is left. A block of `left` gone from the body
-(its trash landed, the answer lost) is not sent again. A revert whose last
+(`reverted_by`) once nothing is left. A block of `left` not in the body, the
+body at the version the last write left, is `version_conflict`, nothing sent:
+one moved to another page with its like left in its place reads the same
+(`_to_trash`). Only the first is passed over, where the answer to its trash was
+lost and the body is as with that trash landed. A revert whose last
 trash has no outcome known and whose body after cannot be read keeps the
 versions of that body with the block in it and without (`"versions"`): the
 next revert goes on from a body at either (`unappended_at`); that of a
 delete_blocks, from the body the delete left with the blocks back the first
 of those to restore (`undeleted_at`).
 
-A write that only sends blocks to the trash (the revert of an append,
-`delete_blocks`) reads no body after: its `version_after` is the version of
+The revert of a replace (`unreplace`) brings back the body before it,
+`before_json`, in parts as well. Where the replace sent none of the old blocks
+to the trash and they still make the body at `version_before`, only the blocks
+after them go to the trash, by the path of the revert of an append: nothing is
+written, and the old blocks keep their ids. Else the body before is written
+whole at the end and read back, and only then the blocks that stood before it
+go to the trash (`_copy_then_trash`); the row says that it stands written
+(`"copied"`), with all of those blocks (`"left"`) and the version of that body,
+before the first DELETE. That write and the read back must fit in one call, at
+their prices; the trashes need not: what a call leaves, a revert of the same
+write again takes up, and between the calls the page holds both bodies. A
+revert stopped while it wrote the body before keeps `copied` false: with the
+body it left known, the next writes the body before whole anew, the part among
+the blocks it then trashes; else none goes on from it
+(`writes._left_by_reverts`). The revert of such a revert brings back the body
+the first of its calls found (`writes._began`).
+
+Where a revert does not put the body back, its refusal says what does. A body
+before that one call does not write back, and a revert stopped with the body it
+left not known, name the one way by hand (`by_hand`); a body one call does not
+read, the page history (`FROM_HISTORY`); the blocks left to trash that a revert
+again refuses, `delete_blocks` (`left_by_hand`).
+
+A write that only sends blocks to the trash (the revert of an append, that of a
+replace once the body before stands, `delete_blocks`) reads no body after: its `version_after` is the version of
 the body read before without the blocks it trashed, done or failed, which
 blocks those were known. With the outcome of a trash not known the body is
 read after. So is it after a `delete_blocks` that trashes the last children
 of a block: whether Notion then says the block has children is not known.
 A write that has a way to leave blocks for a call again (the revert of an
-append, `delete_blocks` and its revert) stops by the clock: no request is
+append or a replace, `delete_blocks` and its revert) stops by the clock, that
+of a replace only once the body before stands written: no request is
 sent that would end, at its price, past `CALL_SECONDS_MAX` from the call's
 arrival; the blocks from it on are `left`. Nor is one sent again (after a 429, or an
 answer lost) where the look before the repeat and the request would end past it
@@ -97,7 +124,8 @@ each block it trashes takes (`"reads"`, by id); its revert counts them in
 the read of the body after.
 
 A block takes to the trash the pages and databases in it: wherever blocks go there
-(`delete_blocks`, `replace_body`, the revert of an append) the call needs the level
+(`delete_blocks`, `replace_body`, the revert of an append or a replace) the call
+needs the level
 that trashes them (`profiles.trash_level`), asked of its caller (`admit`) before any
 request but the reads. `delete_blocks` keeps their types (`"own"`) in its row, with
 where the blocks stood (`"siblings"`), before the first DELETE: its revert needs the
