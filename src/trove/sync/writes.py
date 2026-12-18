@@ -1103,12 +1103,11 @@ class WriteService:
         if earlier["state"] == "done":
             return self._made_before(earlier, create)
         journal.take(earlier)
-        if earlier["state"] == "failed" \
+        if earlier["state"] == "failed" and not earlier["target_id"] \
                 and (json.loads(earlier["after_json"] or "{}") or {}).get(UNSENT):
             # No POST of it went: no lost answer whose time a later one keeps.
             journal.keeps_lost_at = False
             journal.update(state="pending", reason=None)
-            journal.sending()
             return self._post(journal, profile, create)
         if earlier["target_id"]:
             try:
@@ -1216,8 +1215,10 @@ class WriteService:
         429, or sent the first time once the client paused since (`_allow_parent`), and
         never twice on its own: after a lost answer the collection is looked through; no
         page there leaves the outcome unknown, for a page just made may not be listed yet
-        — a retry with the key looks again before it makes one."""
+        — a retry with the key looks again before it makes one. Its row stops saying
+        that no POST went (`UNSENT`) before the first goes."""
         journal.keeps_lost_at = False
+        journal.sending()
         try:
             with before_repeat(self._client, lambda: self._allow_parent(profile, create),
                                since=create.since):

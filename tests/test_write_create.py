@@ -1489,3 +1489,38 @@ def test_another_request_with_the_key_of_a_create_broken_before_its_post_is_a_mi
 
     assert other["code"] == "idempotency_mismatch", other
     assert fake.posts() == [] and created_ids(fake) == []
+
+
+def test_a_row_that_said_unsent_and_then_posted_is_never_posted_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A daemon stopped after its row said no POST went, then a retry whose POST
+    landed and broke after it: the row no longer says so, and the next retry
+    takes the page it made rather than making a second one."""
+    _broken_create(daemon, monkeypatch, lands=False)
+    (row,) = daemon.writes()
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'unknown', reason = 'daemon_stopped' "
+                            "WHERE id = ?", (row["id"],))
+    age(daemon, row["id"], 120)
+    real = daemon.service._learn
+    calls = {"n": 0}
+
+    def learn_once_broken(*args: object, **kwargs: object) -> dict:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("a bug of the daemon")
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(daemon.service, "_learn", learn_once_broken)
+    call = {"op": "create_page", "profile": "editor", "caller": "t", "parent": MAIN_PARENT,
+            "properties": {"Name": "Draft one"}, "idempotency_key": "k-bug"}
+    with pytest.raises(RuntimeError):
+        daemon.service.handle(call, os.getuid())
+    (made,) = created_ids(fake)
+    assert not _unsent(daemon, row["id"])
+
+    again = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
+
+    assert len(fake.posts()) == 1 and created_ids(fake) == [made]
+    assert again["ok"] is True and again["id"] == made, again
