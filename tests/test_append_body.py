@@ -20,7 +20,7 @@ from test_write_daemon import P1, P2, Daemon, _update_in_thread, _wait_for_reque
 
 from trove import body, write_access
 from trove.sync import body_read, body_write, writes
-from trove.sync.write_journal import LANDED_THEN_FAILED
+from trove.sync.write_journal import LANDED_THEN_FAILED, STOPPED
 
 
 class Clock:
@@ -890,7 +890,12 @@ def test_a_revert_left_pending_after_one_whose_body_after_is_not_known_is_not_lo
     assert answer["code"] == "invalid_value", answer
     assert f"by write {stopped}, which was stopped before or while it sent" in answer["error"], \
         answer
-    assert "the first of these may be in the trash already" in answer["error"], answer
+    # Not the first alone: any of the first in a row, which only the body tells.
+    assert ("any number of the first of these in a row, from none to all of them, may be in "
+            "the trash already, and how many is not known without a read of the body: "
+            "read_body with_ids first, and trash only those that stand in the body "
+            "(delete_blocks refuses a block that is not in the body); to trash by hand "
+            ) in answer["error"], answer
     assert answer["error"].endswith(
         f"of the append's blocks not yet trashed: {', '.join(made[3:])}"), answer
     assert not [path for _method, path, _body, _ in fake.requests[sent:]
@@ -898,6 +903,85 @@ def test_a_revert_left_pending_after_one_whose_body_after_is_not_known_is_not_lo
     row = next(r for r in daemon.writes() if r["id"] == stopped)
     assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
     assert json.loads(row["after_json"]) == {"left": made[3:]}
+
+
+def reverted_past_a_stopped_revert(daemon: Daemon, write_id: int, stopped: int, kept: dict,
+                                   answer: dict) -> None:
+    """Revert `stopped` of write `write_id` was under way when its daemon stopped,
+    and had trashed all it had to: `answer`, that of the revert after it, is done
+    with nothing sent to the trash, and the write is reverted by it; the row of
+    the one stopped is closed by the body as read, `kept` of its own beside
+    nothing left, and it is no revert of the write."""
+    assert answer["ok"] is True, answer
+    assert (answer.get("written", 0), answer["trashed"], answer["left"]) == (0, 0, []), answer
+    assert answer["body_version"] == _read(daemon)["body_version"], answer
+    rows = {r["id"]: r for r in daemon.writes()}
+    row = rows[stopped]
+    assert (row["state"], row["reason"]) == ("failed", STOPPED), row
+    assert json.loads(row["after_json"]) == {**kept, "left": []}, row
+    assert row["version_after"] == answer["body_version"], row
+    assert row["reverted_by"] is None and row["finished_at"] is not None, row
+    assert rows[write_id]["reverted_by"] == answer["write_id"], rows[write_id]
+    again = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert again["code"] == "invalid_value", again
+    assert f"is already reverted by write {answer['write_id']}" in again["error"], again
+
+
+def _all_trashed_by_a_stopped_revert(daemon: Daemon, fake: FakeNotion,
+                                     monkeypatch: pytest.MonkeyPatch) -> tuple[int, int, str]:
+    """An append of five blocks and a revert of it left pending by a daemon
+    stopped after the last of its trashes: the ids of the two writes, and the
+    markdown the append left."""
+    write_id, made = _five(daemon, fake, monkeypatch)
+    after = _read(daemon)["markdown"]
+    first = daemon.call(op="revert", profile="editor", write_id=write_id)
+    assert first["ok"] is True and first["left"] == made[3:], first
+    priced(monkeypatch, 100)
+    with daemon.conn:  # as the row stands while the call is under way
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'pending', reason = NULL, after_json = NULL, "
+            "version_after = NULL, finished_at = NULL WHERE id = ?", (first["write_id"],))
+    for block_id in made[3:]:
+        fake._trash_block(block_id)
+    return write_id, first["write_id"], after
+
+
+def test_a_revert_of_an_append_stopped_after_its_last_trash_is_closed_and_the_append_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daemon stopped once the revert had trashed all the append made: the
+    body tells so, none of them being in it. The revert after it closes that row
+    and is done itself, with nothing to trash; reverted, it brings the append back."""
+    write_id, stopped, after = _all_trashed_by_a_stopped_revert(daemon, fake, monkeypatch)
+    trashed = fake.deletes()
+    since = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    reverted_past_a_stopped_revert(daemon, write_id, stopped, {}, answer)
+    assert {method for method, _path, _body, _ in fake.requests[since:]} == {"GET"}
+    assert fake.deletes() == trashed
+    assert _read(daemon)["markdown"] == "kept\n"
+    back = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
+    assert back["ok"] is True, back
+    assert _read(daemon)["markdown"] == after
+
+
+def test_a_revert_of_an_append_stopped_after_some_of_its_trashes_is_refused_as_before(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, made = _five(daemon, fake, monkeypatch)
+    stopped = stopped_revert(daemon, write_id)
+    for block_id in made[:4]:
+        fake._trash_block(block_id)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert answer["code"] == "invalid_value", answer
+    assert answer["error"].endswith(f"of the append's blocks not yet trashed: {made[4]}"), answer
+    row = next(r for r in daemon.writes() if r["id"] == stopped)
+    assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
+    assert next(r for r in daemon.writes() if r["id"] == write_id)["reverted_by"] is None
 
 
 def gets_after_the_last_delete(daemon: Daemon) -> list[str]:

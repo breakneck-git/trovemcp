@@ -689,7 +689,10 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> str:
 def left_by_hand(whose: str, left: list[str]) -> str:
     """How the blocks a revert of an append or a replace (`whose`) left to trash
     (`left`) are trashed by hand, where a revert again does not take them up: the
-    one text of every refusal that names them."""
+    one text of every refusal that names them. It left none: nothing is."""
+    if not left:
+        return (f"the revert left none of the {whose}'s blocks to trash: nothing is to "
+                "trash by hand")
     return ("to trash by hand what the revert left: read_body, then delete_blocks, with its "
             f"body_version, those nobody edited since of the {whose}'s blocks not yet "
             f"trashed: {', '.join(left)}")
@@ -1461,23 +1464,24 @@ def undeleted_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
 
 def still_there(conn: sqlite3.Connection, client: NotionClient, page_id: str,
                 blocks: list[str], version: str | None, *, in_body: bool,
-                ) -> tuple[bool, list[str] | None]:
+                ) -> tuple[bool, list[str] | None, str | None]:
     """Whether the body as read now is the one at `version` with each of
     `blocks` in it (`in_body`) or none of them, as a revert that sent nothing
     to Notion left it; and by the same one read those of `blocks` that are in
-    the body now: what a revert stopped among its trashes left of them. With no
-    `version` known (None, `unknown`) nothing is read: not known to be, and
-    None. So for a body Trove does not read whole. A read Notion fails is
-    `Failed`, raised: nothing is known of it."""
+    the body now, what a revert stopped before or among its trashes left of
+    them, and the version of the body read. With no `version` known (None,
+    `unknown`) nothing is read: not known to be, and None for both. So for a
+    body Trove does not read whole. A read Notion fails is `Failed`, raised:
+    nothing is known of it."""
     if version in (None, "unknown"):
-        return False, None
+        return False, None, None
     try:
         live = body_read.tree(conn, client, page_id)
     except Refused:
-        return False, None
+        return False, None, None
     there = [block_id for block_id in blocks if _found(live, block_id, None) is not None]
-    return body.render(live).version == version \
-        and len(there) == (len(blocks) if in_body else 0), there
+    now = body.render(live).version
+    return now == version and len(there) == (len(blocks) if in_body else 0), there, now
 
 
 def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> str:

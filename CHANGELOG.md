@@ -36,8 +36,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   have been stopped before or while it sent blocks to the trash (one stopped
   before its first trash is said so too, where the body was edited since), as
   that of a `replace_body` is: the call that finds it stopped reads the body and names only
-  the blocks still in it; a call after names all of them, with the word that the
-  first may be in the trash already.
+  the blocks still in it; a call after names all of them, with the word that any
+  number of the first of them in a row, from none to all, may be in the trash
+  already, and that only a read of the body tells how many: `read_body` with ids
+  first, then `delete_blocks` those that stand in the body.
+- A `revert` whose daemon stopped once it had sent the last of its blocks to the
+  trash (those of an `append_body`, or those that stood before the body before a
+  `replace_body`, written back) left the write not reverted for good: every
+  `revert` of it after was refused, with the word that nothing was left to
+  trash. The `revert` after it now reads the body, finds none of those blocks in
+  it, and is done itself with nothing to trash (`written` 0, `trashed` 0, `left`
+  empty): the write is reverted by it, and a `revert` of that one brings back
+  what the write had left. Where some of the blocks are still in the body, it is
+  refused as before.
 - A `revert` of a `replace_body` that had the body before written back and ended
   by itself, the body it left not known, was said to have been "stopped while it
   sent" blocks to the trash. Its refusal now says that the body it left is not

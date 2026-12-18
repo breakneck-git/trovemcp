@@ -2080,13 +2080,17 @@ class WriteService:
         first trash (`copied`, its own `left`, the version of that body), and these
         stay its own. The body at that version with each of those blocks in it, it
         trashed none: it is closed `failed`, and the next revert goes on from it.
-        Else it is closed `unknown`, and that revert is refused with those blocks:
-        it was stopped among its trashes. The call that closes it has read the body
-        and names those of them still in it; one after reads no body, and names all
-        of them, of which the first may be in the trash (`_stopped_trashing`). The
-        same is said of a revert stopped while it trashed the blocks of an append,
-        or those of a replace whose old blocks all stood, with the blocks the
-        reverts before it had left. A revert that ended by itself, the body it
+        The body with none of those blocks in it, it trashed them all: it is closed
+        `failed` too, with none left at the version of the body read, and the next
+        revert is done with nothing to trash (`_close_stopped`). Else it is closed
+        `unknown`, and that revert is refused with those blocks: it was stopped
+        before or while it sent them to the trash. The call that closes it has
+        read the body and names those of them still in it; one after reads no
+        body, and names all of them, of which any number of the first may be in
+        the trash (`_stopped_trashing`). The same holds, and is said, of a revert
+        stopped before or while it trashed the blocks of an append, or those of a
+        replace whose old blocks all stood, with the blocks the reverts before it
+        had left. A revert that ended by itself, the body it
         left not known, is not said to have been stopped: its row tells what it
         left, and the refusal names that.
 
@@ -2176,15 +2180,31 @@ class WriteService:
         is `failed`, its reason `unmoved`; else `unknown`, its body after not
         known. `kept_unmoved`, `kept_moved`: the `after_json` either leaves it
         (None: its own stays). Whether it may have moved the body, and those of
-        `blocks` in the body now, where it was read."""
+        `blocks` in the body now, where it was read.
+
+        Between the two: it had blocks of the body to trash (`in_body`), and
+        the body as read holds none of them. It trashed them all, or someone
+        did since, and nothing of them is left: the row is `failed`, its reason
+        that its daemon stopped, with no block left (`left` empty, beside what
+        `kept_moved` or its own keeps) at the version of the body read, whatever
+        that is: the call sends nothing for it. The revert after it goes on from
+        there, with nothing to trash, and it is that one that reverts the write."""
         stopped = _Journal(self._conn)
         stopped.id = row_id
-        still, there = body_write.still_there(
+        still, there, now = body_write.still_there(
             self._conn, self._client, page_id, blocks, version, in_body=in_body)
         kept = kept_unmoved if still else kept_moved
         after = {} if kept is None else {"after_json": canonical_json(kept)}
         if still:
             stopped.close("failed", reason=unmoved, **after)
+        elif in_body and blocks and there == []:
+            if kept is None:
+                own = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
+                                         (row_id,)).fetchone()
+                kept = json.loads(own["after_json"] or "{}")
+            stopped.close("failed", reason=_STOPPED, version_after=now,
+                          after_json=canonical_json({**kept, "left": []}))
+            return False, there
         else:
             stopped.close("unknown", reason="outcome_unknown", version_after="unknown", **after)
         return not still, there
@@ -2199,15 +2219,19 @@ class WriteService:
         with no telling which of them landed (one stopped before the first is
         said so too where the body was edited since: the row does not tell an
         edit from a trash). `there`: those of `left` in the body, where this call has
-        read it (`_left_by_reverts`); None: it has not, and any of `left` from the
-        first on may be in the trash already, where `delete_blocks` refuses it.
+        read it (`_left_by_reverts`); None: it has not, and of `left` any number
+        of the first in a row, from none to all, may be in the trash already,
+        where `delete_blocks` refuses them: how many, only a read of the body tells.
 
         A revert that ended by itself is not said so: its row tells what it
         trashed, and only the body it left is not known."""
         said = f"which was stopped before or while it sent to the trash {what}: "
         if there is None:
-            return (f"{said}the first of these may be in the trash already, and delete_blocks "
-                    f"refuses a block that is not in the body; {by_hand(left)}")
+            return (f"{said}any number of the first of these in a row, from none to all "
+                    "of them, may be in the trash already, and how many is not known "
+                    "without a read of the body: read_body with_ids first, and trash only "
+                    "those that stand in the body (delete_blocks refuses a block that is "
+                    f"not in the body); {by_hand(left)}")
         if not there:
             return (f"{said}none of the blocks it had left to trash is in the body now, and "
                     "nothing of them is left to trash")

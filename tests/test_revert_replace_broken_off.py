@@ -12,7 +12,12 @@ import json
 
 import pytest
 from fake_notion import FakeNotion
-from test_append_body import _append, _read, stopped_revert
+from test_append_body import (
+    _append,
+    _read,
+    reverted_past_a_stopped_revert,
+    stopped_revert,
+)
 from test_body import block
 from test_delete_blocks import _delete
 from test_read_body import _put
@@ -308,23 +313,110 @@ def test_a_revert_stopped_after_its_first_trash_is_refused_with_the_blocks_it_le
     assert _read(daemon)["markdown"] == before
 
 
-@HOW
-def test_a_revert_stopped_after_its_last_trash_is_told_to_have_left_none_in_the_body(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
-) -> None:
+def _stopped_after_its_last_trash(daemon: Daemon, fake: FakeNotion,
+                                  monkeypatch: pytest.MonkeyPatch, how: str,
+                                  ) -> tuple[int, int, dict, str, str]:
+    """A replace and a revert of it stopped once it had the body before written
+    back and the last of the blocks before it trashed: the ids of the two writes,
+    what the row of the revert kept, the markdown before the replace and after."""
+    after = "".join(f"new {n}\n\n" for n in range(3)).rstrip("\n") + "\n"
     write_id, stopped, new, before = _written_back(daemon, fake, monkeypatch)
-    _left_open(daemon, stopped, how)
+    kept = json.loads(_left_open(daemon, stopped, how)["after_json"])
     for block_id in new:
         fake._trash_block(block_id)
+    return write_id, stopped, kept, before, after
+
+
+@HOW
+def test_a_revert_stopped_after_its_last_trash_is_closed_and_the_replace_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The daemon stopped once the revert had trashed all it had to: the body
+    tells so, none of those blocks being in it. The revert after it closes that
+    row and is done itself, with nothing to trash; reverted, it brings back the
+    body the replace left."""
+    write_id, stopped, kept, before, after = _stopped_after_its_last_trash(
+        daemon, fake, monkeypatch, how)
     sent = fake.deletes()
+    since = len(fake.requests)
 
     answer = _revert(daemon, write_id)
 
-    _stopped_among_its_trashes(answer, stopped)
-    assert "none of the blocks it had left to trash is in the body" in answer["error"], answer
-    assert "delete_blocks" not in answer["error"] and new[0] not in answer["error"], answer
+    reverted_past_a_stopped_revert(daemon, write_id, stopped, kept, answer)
+    assert kept["copied"] is True and kept["left"], kept
+    assert {method for method, _path in _sent(fake, since)} == {"GET"}
     assert fake.deletes() == sent
     assert _read(daemon)["markdown"] == before
+    back = _revert(daemon, answer["write_id"])
+    assert back["ok"] is True, back
+    while back["left"]:
+        back = _revert(daemon, answer["write_id"])
+        assert back["ok"] is True, back
+    assert _read(daemon)["markdown"] == after
+
+
+@HOW
+def test_a_dry_run_past_a_revert_stopped_after_its_last_trash_reverts_nothing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    write_id, stopped, kept, before, _after_it = _stopped_after_its_last_trash(
+        daemon, fake, monkeypatch, how)
+
+    dry = daemon.call(op="revert", profile="editor", write_id=write_id, dry_run=True)
+
+    assert dry["ok"] is True and dry["dry_run"] is True, dry
+    assert (dry["blocks"], dry["trash"], dry["left"]) == (0, 0, 0), dry
+    assert _row(daemon, write_id)["reverted_by"] is None
+    answer = _revert(daemon, write_id)
+    reverted_past_a_stopped_revert(daemon, write_id, stopped, kept, answer)
+    assert _read(daemon)["markdown"] == before
+
+
+@HOW
+def test_a_revert_that_fails_once_it_closed_the_one_stopped_is_done_by_the_call_after(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The row of the revert stopped is closed by the first read of the body, and
+    the call fails at its own read: the call after finds the row closed, reads
+    nothing for it, and comes to the same."""
+    write_id, stopped, kept, before, _after_it = _stopped_after_its_last_trash(
+        daemon, fake, monkeypatch, how)
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 1, method="GET", after=1)
+
+    failed = _revert(daemon, write_id)
+
+    assert failed["code"] == "notion_error", failed
+    closed = _row(daemon, stopped)
+    assert (closed["state"], closed["reason"]) == ("failed", STOPPED), closed
+    assert _row(daemon, write_id)["reverted_by"] is None
+    answer = _revert(daemon, write_id)
+    reverted_past_a_stopped_revert(daemon, write_id, stopped, kept, answer)
+    assert _row(daemon, stopped)["version_after"] == closed["version_after"]
+    assert _read(daemon)["markdown"] == before
+
+
+def test_an_edit_after_a_revert_stopped_after_its_last_trash_was_closed_names_no_block(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body changed between the call that closed the row and the one after:
+    a version_conflict as any, which says that nothing is left to trash, and not
+    a list of no blocks."""
+    write_id, stopped, _kept, _before, _after_it = _stopped_after_its_last_trash(
+        daemon, fake, monkeypatch, "closed")
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 1, method="GET", after=1)
+    assert _revert(daemon, write_id)["code"] == "notion_error"
+    assert _row(daemon, stopped)["state"] == "failed"
+    _edited(fake, fake.block_ids(P1)[0])
+    since = len(fake.requests)
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["code"] == "version_conflict", answer
+    assert answer["error"].endswith("the revert left none of the replace's blocks to trash: "
+                                    "nothing is to trash by hand"), answer
+    assert "not yet trashed" not in answer["error"], answer
+    assert {method for method, _path in _sent(fake, since)} == {"GET"}
+    assert _row(daemon, write_id)["reverted_by"] is None
 
 
 def test_a_revert_that_ended_by_itself_with_the_body_it_left_not_known_is_not_said_stopped(
