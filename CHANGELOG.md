@@ -108,6 +108,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   body reads the same (the block moved to another page, one like it left in its
   place); before, the `revert` of an `append_body` passed over such a block and
   called itself done.
+- The `revert` of any other `replace_body` no longer has to fit in one call with
+  all its trashes, and a body it refused as `body_too_large` for the number of its
+  blocks is reverted. It writes the body before at the end of the body, reads it
+  back, and only then sends the blocks that stood before it to the trash, as many
+  as the call still holds; the rest is in `left`, and `revert` of the same write
+  again goes on. Between the calls the page holds both bodies. Its answer has
+  `written`, `trashed` and `left`, and a `dry_run` of it `blocks`, `trash` and
+  `left`. A `revert` that stopped while it wrote the body before leaves a part of
+  it at the end of the body: a `revert` again is refused and says how to go on by
+  hand.
+- The `revert` of a `revert` that took several calls brings back the body the
+  first of those calls found. Before, it wrote back what the last call had read,
+  so the `revert` of the `revert` of an `append_body` trashed in two calls
+  brought back only the blocks the second call trashed.
+- Once a `revert` that left blocks in `left` was itself reverted, the write is
+  reverted from its own row again. Before, its `revert` went on from that
+  `left` and ended `version_conflict` every time.
 
 ## [0.2.3] - 2026-12-17
 

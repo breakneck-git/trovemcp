@@ -172,3 +172,156 @@ def test_an_append_journaled_without_its_blocks_is_not_reverted_by_the_trash_alo
     methods = [method for method, path, _body, _ in fake.requests
                if method in ("PATCH", "DELETE") and path.startswith("/v1/blocks/")]
     assert methods[-4:] == ["PATCH", "DELETE", "DELETE", "DELETE"], methods
+
+
+# -- a block still to trash that is not in the body: where the rule ends -----------
+
+
+def test_the_first_block_left_moved_away_with_the_body_at_the_version_left_stops_the_revert(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
+    priced(monkeypatch, 5)
+    first = _revert(daemon, write_id)
+    assert first["ok"] is True and first["left"] == new[3:], first
+    version = _read(daemon)["body_version"]
+    copy = _moved_away(fake, new[3])
+    assert _read(daemon)["body_version"] == version
+    sent = fake.deletes()
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["code"] == "version_conflict", answer
+    assert new[3] in answer["error"], answer
+    assert fake.deletes() == sent
+    assert fake.block_ids(P1)[2:] == [copy, new[4]]
+
+
+def test_a_first_block_gone_is_passed_over_only_at_the_version_with_its_trash_landed(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The answer to a trash is lost and the block cannot be read: the row keeps
+    the version of the body with the trash landed and without. It did not land.
+    The block then moved away, one like it in its place, the body reads as
+    without the trash: the block is not taken for trashed by that request."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "x\n\ny\n\nz\n")
+    made = fake.block_ids(P1)[1:]
+    fake.fail(f"/v1/blocks/{made[1]}$", 502, 2, method="DELETE")
+    fake.fail(f"/v1/blocks/{made[1]}$", 500, 9, method="GET")
+    lost = _revert(daemon, done["write_id"])
+    assert lost["code"] == "outcome_unknown", lost
+    row = _row(daemon, lost["write_id"])
+    versions = json.loads(row["after_json"])["versions"]
+    assert row["version_after"] == versions[0] == _read(daemon)["body_version"]
+    fake.clear_failures()
+    copy = _moved_away(fake, made[1])
+    assert _read(daemon)["body_version"] == versions[0]
+    sent = fake.deletes()
+
+    answer = _revert(daemon, done["write_id"])
+
+    assert answer["code"] == "version_conflict", answer
+    assert made[1] in answer["error"], answer
+    assert fake.deletes() == sent
+    assert fake.block_ids(P1)[1:] == [copy, made[2]]
+
+
+def test_a_revert_journaled_without_what_it_left_does_not_hold_back_the_next(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A revert of a replace by a daemon before this one wrote the body before
+    again in one call and kept no `left`. One that failed part way, the body
+    since put by hand as the replace left it: a revert again starts from the
+    replace, not from that row."""
+    write_id, stood, _new, before = _stopped_before_the_trash(daemon, fake, old=2, new=3)
+    with daemon.conn:
+        daemon.conn.execute(
+            "INSERT INTO writes(created_at, op, target_kind, target_id, state, reason, "
+            "reverts, after_json, version_after) VALUES ('2026-01-01T00:00:00.000Z', "
+            "'revert', 'page', ?, 'failed', 'notion_error', ?, ?, 'unknown')",
+            (P1, write_id, json.dumps({"written": 2, "of": 2, "trashed": 1, "of_old": 5})))
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert fake.block_ids(P1) == stood
+    assert _read(daemon)["markdown"] == before
+
+
+# -- a part of a revert reverted: the write is reverted from its own row again -------
+
+
+def _to_the_end(daemon: Daemon, write_id: int) -> dict:
+    """Reverts of one write until nothing of it is left: the answer of the last."""
+    answer = _revert(daemon, write_id)
+    for _ in range(20):
+        assert answer["ok"] is True, answer
+        if not answer["left"]:
+            break
+        answer = _revert(daemon, write_id)
+    assert answer["left"] == [], answer
+    return answer
+
+
+def test_a_replace_is_reverted_anew_once_a_part_of_its_revert_was_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, _stood, new, before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
+    with_both = _read(daemon)["markdown"]
+    priced(monkeypatch, 5)
+    part = _revert(daemon, write_id)
+    assert part["ok"] is True and part["left"] == new[3:], part
+    priced(monkeypatch, 100)
+    _to_the_end(daemon, part["write_id"])
+    assert _read(daemon)["markdown"] == with_both
+    assert _row(daemon, part["write_id"])["reverted_by"] is not None
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert _read(daemon)["markdown"] == before
+    assert _row(daemon, write_id)["reverted_by"] == answer["write_id"]
+
+
+def test_an_append_is_reverted_anew_once_a_part_of_its_revert_was_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The revert of the part writes the body anew: the blocks of the append
+    are others now, and its revert goes by the body before it, not by their ids."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
+    with_all = _read(daemon)["markdown"]
+    priced(monkeypatch, 5)  # the read before (2) and three trashes
+    part = _revert(daemon, done["write_id"])
+    assert part["ok"] is True and len(part["left"]) == 2, part
+    priced(monkeypatch, 100)
+    _to_the_end(daemon, part["write_id"])
+    assert _read(daemon)["markdown"] == with_all
+
+    answer = _to_the_end(daemon, done["write_id"])
+
+    assert _read(daemon)["markdown"] == "kept\n"
+    assert _row(daemon, done["write_id"])["reverted_by"] == answer["write_id"]
+
+
+# -- dry_run ---------------------------------------------------------------------------
+
+
+def test_a_dry_run_with_the_blocks_before_in_place_says_it_writes_none(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
+    priced(monkeypatch, 5)
+    sent = fake.deletes()
+
+    first = daemon.call(op="revert", profile="editor", write_id=write_id, dry_run=True)
+
+    assert first["ok"] is True and first["dry_run"] is True, first
+    assert (first["blocks"], first["trash"], first["left"]) == (0, 3, 2)
+    assert _revert(daemon, write_id)["left"] == new[3:]
+
+    rest = daemon.call(op="revert", profile="editor", write_id=write_id, dry_run=True)
+
+    assert (rest["blocks"], rest["trash"], rest["left"]) == (0, 2, 0), rest
+    assert fake.deletes() == [*sent, *new[:3]]

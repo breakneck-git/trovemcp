@@ -18,7 +18,7 @@ stops at once with `body_too_large`.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Container, Generator, Mapping
 from functools import partial
 from typing import Any
 
@@ -61,10 +61,15 @@ class Reader:
     """The requests of one read of Notion, counted: at most `gets_max`
     (`CALL_GETS_MAX` by default, a client's call), the blocks read at most
     `TREE_BLOCKS_MAX`. One call that reads more than a body (`comments`) passes
-    its reader to `tree` and spends the rest itself."""
+    its reader to `tree` and spends the rest itself. `known`: the children of
+    blocks, by id, as a read before gave them: a block of those that still has
+    children is given them, with no request, and a change under it since is not
+    seen."""
 
-    def __init__(self, client: NotionClient, gets_max: int | None = None) -> None:
+    def __init__(self, client: NotionClient, gets_max: int | None = None, *,
+                 known: Mapping[str, list[dict]] | None = None) -> None:
         self._client = client
+        self._known = known or {}
         self.gets_max = CALL_GETS_MAX if gets_max is None else gets_max
         self.gets = 0
         self.blocks = 0
@@ -116,14 +121,17 @@ class Reader:
                 break
         for child in out:
             if holds_body(child):
-                child["children"] = yield from self.steps(child["id"])
+                kept = self._known.get(child["id"])
+                child["children"] = (yield from self.steps(child["id"])) if kept is None \
+                    else kept
         return out
 
 
-def reads(tree: list[dict]) -> tuple[int, int]:
+def reads(tree: list[dict], known: Container[str] = ()) -> tuple[int, int]:
     """(requests, blocks) read_body would take to read a body of `tree`, the
     blocks of its top level each with its children under `children`: the page,
-    each page of 100 of its children, and so of each block that has some."""
+    each page of 100 of its children, and so of each block that has some, but
+    those of the ids `known`, whose children the reader is given (`Reader`)."""
     gets, blocks = 1, 0
 
     def level(children: list[dict]) -> None:
@@ -134,7 +142,8 @@ def reads(tree: list[dict]) -> tuple[int, int]:
             # read_body asks for the children of a block Notion says has some,
             # even when the listing comes back empty; a new block has them listed.
             if (child.get("has_children") or child.get("children")) \
-                    and child.get("type") not in OWN_CONTENT:
+                    and child.get("type") not in OWN_CONTENT \
+                    and child.get("id") not in known:
                 level(child.get("children") or [])
 
     level(tree)

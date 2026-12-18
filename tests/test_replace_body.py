@@ -1,9 +1,9 @@
 """`replace_body` through the sync daemon:
 the markdown appended at the end, then each block of the top level before it
 to the trash by `DELETE /v1/blocks/{id}`, its children with it.
-Its revert, and that of `append_body`, is `replace_body` with the markdown
-before, at the version the write left. Notion is the fake on 127.0.0.1; every
-id and text is invented.
+Its revert writes the markdown before back at the end, at the version the
+write left, then trashes the blocks before it (`test_revert_replace_in_parts`).
+Notion is the fake on 127.0.0.1; every id and text is invented.
 """
 
 from __future__ import annotations
