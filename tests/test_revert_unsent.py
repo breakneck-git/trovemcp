@@ -269,7 +269,7 @@ def test_the_row_of_a_revert_says_a_request_went_before_it_goes(
         write_id, _kept, _made = _appended(daemon, fake)
     else:
         write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
-    kept: list[object] = []
+    kept: list[dict[str, object]] = []
     send = getattr(daemon.client, sends)
 
     def sent(*args: object) -> dict:
