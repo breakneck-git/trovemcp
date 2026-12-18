@@ -233,17 +233,21 @@ def test_a_long_list_edited_while_the_second_answer_was_lost(
 
 def test_a_long_list_edited_between_the_two_reads_after_a_lost_answer(
         daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
-    """As it was when looked at for the write, another by the look before the repeat."""
+    """As it was when looked at for the write, and at the version asked; another by
+    the look before the repeat."""
     theirs = [*MANY[:29], page_id(200)]
     crowd(daemon, fake)
     lose(fake, landed=False)
     mark = len(fake.requests)
+    # Owner read whole once to tell whether the write landed, then for the version;
+    # the edit is in the read of the look before the repeat, the third.
+    whole = -(-len(MANY) // PROPERTY_PAGE_SIZE)
 
     def edited() -> None:
         sent_at = [i for i, r in enumerate(fake.requests) if i >= mark and r[0] == "PATCH"]
         reads = [r for r in fake.requests[sent_at[0]:] if "/properties/" in r[1]] \
             if sent_at else []
-        if len(reads) == 2:
+        if len(reads) == 2 * whole + 1:  # the request is counted as it is asked
             set_owner(fake, theirs)
 
     fake.slow("GET", edited)
@@ -251,6 +255,33 @@ def test_a_long_list_edited_between_the_two_reads_after_a_lost_answer(
     answer = update(daemon, P4, Owner=OURS)
 
     assert_unknown(daemon, answer)
+    assert owner(fake) == theirs
+    assert len(fake.patches()) == 1
+
+
+def test_a_long_list_edited_after_a_lost_answer_is_seen_by_the_version(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """As it was when looked at for the write, another by the version read next: the
+    version covers the whole list, so the page has changed since, as for any field."""
+    theirs = [*MANY[:29], page_id(200)]
+    crowd(daemon, fake)
+    lose(fake, landed=False)
+    mark = len(fake.requests)
+    whole = -(-len(MANY) // PROPERTY_PAGE_SIZE)
+
+    def edited() -> None:
+        sent_at = [i for i, r in enumerate(fake.requests) if i >= mark and r[0] == "PATCH"]
+        reads = [r for r in fake.requests[sent_at[0]:] if "/properties/" in r[1]] \
+            if sent_at else []
+        if len(reads) == whole + 1:  # the request is counted as it is asked
+            set_owner(fake, theirs)
+
+    fake.slow("GET", edited)
+
+    answer = update(daemon, P4, Owner=OURS)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert "has changed since" in answer["error"]
     assert owner(fake) == theirs
     assert len(fake.patches()) == 1
 

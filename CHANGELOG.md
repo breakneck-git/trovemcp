@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `version` of a page with a relation or people list of 25 or more, or a title or
+  text of 25 or more page or user mentions, covers the whole value, not the 25 a page
+  object shows. A write with an `expected_version` read before someone changed such a
+  list past its 25th member is now a `version_conflict` even once the sync has stored
+  that change; before, the write went through and the change was lost. Every read
+  that shows `version` and every write that checks it read the value whole; a write
+  to such a page reads its long lists through the property item endpoint before it is
+  sent and again for the `version` of its answer. A list that cannot be read whole
+  counts as the same on both sides; one whose reading waits each time stops the write
+  before it is sent (`notion_error`). A `version` of such a page read before this
+  release is refused once (`version_conflict`): read the page again. So is the
+  `revert` of a write journaled before it, on such a page.
 - `update_block` and `delete_blocks` refuse blocks inside a copy of a synced block
   (`invalid_value`, naming the copy and its original): they belong to the page of the
   original. The copy itself is still a block of its page.

@@ -37,6 +37,7 @@ from trove.settings import Host, Settings, Source, SyncSettings, WriteSettings
 from trove.sync import accounts, discover, passes, relations, write
 from trove.sync.write_socket import CALL_THREAD, WriteServer
 from trove.sync.writes import WriteService
+from trove.version import stored_version
 
 DS_MAIN = "00000000-0000-4000-8000-0000000000e1"
 DS_PEOPLE = "00000000-0000-4000-8000-0000000000e2"
@@ -210,6 +211,16 @@ class Daemon:
         return ask(self.socket_path, request)
 
     def version(self, pid: str) -> str:
+        """The version a caller reads for the page, as `query` shows it: its lists of
+        25 or more whole (`stored_version`), not the sync's column."""
+        row = self.conn.execute(
+            "SELECT props_json, incomplete_json, version FROM pages WHERE id = ?", (pid,)
+        ).fetchone()
+        return stored_version(json.loads(row[0]), row[1], row[2])
+
+    def column(self, pid: str) -> str:
+        """The sync's `version` column of the page: the page as listed, its long
+        lists CAPPED."""
         return self.conn.execute("SELECT version FROM pages WHERE id = ?", (pid,)).fetchone()[0]
 
     def props(self, pid: str) -> dict:
@@ -993,7 +1004,12 @@ def test_a_failure_after_the_patch_leaves_the_before_in_the_journal(
     it: the journal holds no state after the write to check the page against."""
     version = daemon.version(P1)
 
-    def stopped(*_args: Any, **_kwargs: Any) -> Any:
+    complete = relations.complete
+
+    def stopped(*args: Any, **kwargs: Any) -> Any:
+        # A page is read whole for its version before the PATCH too.
+        if not fake.patches():
+            return complete(*args, **kwargs)
         raise Stopped()
 
     monkeypatch.setattr(relations, "complete", stopped)

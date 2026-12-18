@@ -184,7 +184,14 @@ from trove.sync.write_journal import failure as _failure
 from trove.sync.write_journal import open_before as _open_before
 from trove.sync.write_journal import read as _read
 from trove.sync.write_socket import refusal
-from trove.version import canonical_json, normalize_writable, page_version
+from trove.version import (
+    CAPPED,
+    canonical_json,
+    normalize_whole,
+    normalize_writable,
+    page_version,
+    stored_version,
+)
 from trove.write_values import (
     REQUEST_BYTES_MAX,
     Planned,
@@ -1194,9 +1201,10 @@ class WriteService:
         row = self._conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
         if row is None:
             page = self._get(page_id)
-            shown, version = _shown(page_id, page, create.names)
+            shown, version = _shown(page_id, page, create.names, self._version(page))
         else:
-            version = row["version"]
+            version = stored_version(json.loads(row["props_json"]), row["incomplete_json"],
+                                     row["version"])
             meta = PageMeta(
                 id=page_id, url=page_url(page_id), created_time=row["created_time"],
                 last_edited_time=row["last_edited_time"], in_trash=row["gone_at"] is not None,
@@ -1361,7 +1369,7 @@ class WriteService:
         try:
             schema = self._learn(create.source, create.schema, create.planned, page)
             fresh = self._write_through(create.source, schema, page, fetched_at, None)
-            shown, version = _shown(page_id, page, create.names)
+            shown, version = _shown(page_id, page, create.names, self._version(page))
             live = strip_volatile(by_id(page["properties"]))
             after: dict[str, Any] = {"properties": {p.pid: live.get(p.pid)
                                                     for p in create.planned}}
@@ -1433,12 +1441,12 @@ class WriteService:
         check."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
-        live = by_id(page["properties"])
-        version = page_version(strip_volatile(live))
+        read = self._read_whole(page)
+        version = _version_of(read)
         if body_since is not None and body_since[1] in (None, "unknown"):
             raise Refused("version_conflict", "cannot tell whether the body changed since "
                           f"write {body_since[0]}; {then}")
-        moved = expected is not None and version != expected
+        moved = expected is not None and _moved(page, read, expected)
 
         def body_edited(since: tuple[int, Any]) -> bool:
             # Not `version_after`, which answers `unknown` for any failure: a body
@@ -1451,28 +1459,32 @@ class WriteService:
             # The page was read before its body: a move, or a field changed, while
             # the body was read is seen only by reading the page again.
             page = self._at_place(profile, level, page_id, source)
-            live = by_id(page["properties"])
-            version = page_version(strip_volatile(live))
-            moved = expected is not None and version != expected
+            read = self._read_whole(page)
+            version = _version_of(read)
+            moved = expected is not None and _moved(page, read, expected)
 
-        def conflict(live: dict, moved: bool, edited: bool) -> str:
-            changed = _changed(live, json.loads(stored["props_json"]), names) if moved else []
+        def conflict(read: _Read, moved: bool, edited: bool) -> str:
+            changed = _changed(read, json.loads(stored["props_json"]), _held_cut(stored),
+                               names) if moved else []
             if moved and reverts is not None:
                 since, held = reverts
+                live = read[0]
                 changed = sorted(set(changed).union(
-                    _changed({pid: live.get(pid) for pid in held}, held, names)))
+                    _changed(({pid: live.get(pid) for pid in held}, read[1]), held, None,
+                             names)))
                 # Moved, yet no field it holds was seen to differ: one it does not
-                # hold did, or one `_changed` left out as cut in the page.
+                # hold did, or one `_changed` left out as not whole.
                 if not changed:
-                    cut = sorted(names.get(pid, pid) for pid in held
-                                 if capped(live.get(pid) or {}))
+                    cut = sorted(names.get(pid, pid) for pid in held if CAPPED in (
+                        normalize_whole(pid, live.get(pid) or {}, read[1]),
+                        normalize_whole(pid, held[pid] or {}, None)))
                     other = f"a field the row of write {since} does not hold"
                     changed = [f"{', '.join(cut)} (cut in the page, so not compared) or {other}"
                                if cut else other]
             return _conflict(changed + ["body"] * edited, then)
 
         if moved or edited:
-            raise Refused("version_conflict", conflict(live, moved, edited))
+            raise Refused("version_conflict", conflict(read, moved, edited))
         was = flagged_gone(page)
         body = {"in_trash": trash}
         journal.update(before_json=canonical_json({"in_trash": was}), version_before=version)
@@ -1492,17 +1504,17 @@ class WriteService:
             page as just read, if it was."""
             if body_since is not None:
                 if body_edited(body_since):
-                    raise _Failed("version_conflict", conflict(live, False, True))
+                    raise _Failed("version_conflict", conflict(read, False, True))
                 seen = None  # reading the body took time: look at the page after it
             self._still_at(profile, level, page_id, source, expected, seen,
-                           lambda fields: conflict(fields, True, False))
+                           lambda now: conflict(now, True, False))
 
         patched = self._send(page_id, body, holds, expected, still=still)
         # The time of the answer the page is taken from, before any other request.
         fetched_at = self._client.received_at()
         try:
             fresh = self._take_flipped(source, schema, patched, stored, trash, fetched_at)
-            shown, version_after = _shown(page_id, patched, names)
+            shown, version_after = _shown(page_id, patched, names, self._version(patched))
             answer = {
                 "ok": True,
                 "write_id": journal.id,
@@ -1581,7 +1593,7 @@ class WriteService:
         if missing is not None:
             body["missing_properties"] = missing
         journal.update(before_json=canonical_json({"parent": was}),
-                       version_before=page_version(strip_volatile(by_id(page["properties"]))))
+                       version_before=self._version(page))
         moved = {"from": self._place(was), "to": self._place(to)}
         if dry_run:
             write_id = journal.end("dry_run")
@@ -1610,7 +1622,8 @@ class WriteService:
                 names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
                 answer["db_fresh"] = self._write_through(target, schema, after, fetched_at,
                                                          stored)
-                answer["page"], version_after = _shown(page_id, after, names)
+                answer["page"], version_after = _shown(page_id, after, names,
+                                                       self._version(after))
                 answer["version"] = version_after
             journal.end("done", after_json=canonical_json({"parent": to}), version_after=version_after)
             return answer
@@ -1697,7 +1710,9 @@ class WriteService:
         page = self._allow_held(profile, LEVEL[REVERSE[done]], source, page_id)
         try:
             as_before = row["version_before"] is None or (
-                _holds_before(row, done, page) and self._holds_lists_before(row, stored, page))
+                not _moved(page, self._read_whole(page), row["version_before"])
+                and _holds_before(row, done, page)
+                and self._holds_lists_before(row, stored, page))
         except _Failed as exc:
             if exc.code != "notion_error":
                 raise
@@ -1720,7 +1735,7 @@ class WriteService:
     def _holds_lists_before(self, row: sqlite3.Row, stored: sqlite3.Row, page: dict) -> bool:
         """Whether the lists of 25 or more in `page` that the row's write changes are
         as the row kept them, whole: the version `_holds_before` goes by does not
-        cover them. Fails as `_check_cut` where one cannot be read."""
+        cover them. Fails `notion_error` where one cannot be read."""
         record = _read_record(row["before_json"])
         before = {} if record is None else {
             pid: raw for pid, raw in record[0].items() if isinstance(raw, dict)}
@@ -1731,10 +1746,14 @@ class WriteService:
         # and nothing is put back here.
         lists = [Planned(pid, names.get(pid, pid), raw["type"], api=None, flat=None)
                  for pid, raw in before.items() if raw.get("type") in ("relation", "people")]
-        try:
-            self._check_cut(page, lists, before, None)
-        except Refused:
+        if not _cut(by_id(page["properties"]), lists):
+            return True
+        whole, unread, over = self._lists(page, lists)
+        if over or any(flatten_value(whole[p.pid]) != flatten_value(before[p.pid])
+                       for p in lists if p.pid in whole and p.name not in unread):
             return False
+        if unread:
+            raise _Failed("notion_error", _unread(unread))
         return True
 
     def _parent_asked(self, parent: dict, write_id: int) -> dict:
@@ -2550,15 +2569,17 @@ class WriteService:
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
         live = by_id(page["properties"])
-        version = page_version(strip_volatile(live))
+        read = self._read_whole(page)
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
-        if version != expected:
-            raise Refused("version_conflict", _conflict(_changed(live, stored_props, names)))
+        _at_version(page, read, expected,
+                    lambda: _conflict(_changed(read, stored_props, _held_cut(stored), names)),
+                    Refused)
+        version = expected
 
         planned = planner(schema, live, page.get("icon"))
         if refuse_lost is not None:
             refuse_lost(_icon_lost(icon, page.get("icon")))
-        whole = self._check_cut(page, planned, stored_props, stored["incomplete_json"])
+        whole = _check_cut(page, planned, read, stored["incomplete_json"])
         body: dict[str, Any] = {}
         if planned:
             body["properties"] = {p.pid: {p.kind: p.api} for p in planned}
@@ -2619,13 +2640,12 @@ class WriteService:
             request whose answer was `lost` may have left. After such a request
             another icon stops the write: it may have been put over the one sent."""
             nonlocal icon_before
-            seen = self._still_at(
+            seen, read = self._still_at(
                 profile, level, page_id, source, expected, seen,
-                lambda fields: _conflict(_changed(fields, stored_props, names)))
+                lambda now: _conflict(_changed(now, stored_props, _held_cut(stored), names)))
             if refuse_lost is not None:
                 refuse_lost(_icon_lost(icon, seen.get("icon")))
-            self._check_cut(seen, planned, stored_props, stored["incomplete_json"],
-                            again=True)
+            _check_cut(seen, planned, read, stored["incomplete_json"])
             if not _icon_landed(seen, body):
                 now = strip_file(seen.get("icon"))
                 if lost and now != icon_before:
@@ -2665,7 +2685,7 @@ class WriteService:
         written = fresh is not None and self._write_through(
             source, schema, fresh, fetched_at, stored)
         diff = {p.name: [diff[p.name][0], _flat(after_live.get(p.pid))] for p in planned}
-        shown, version_after = _shown(page_id, result, names)
+        shown, version_after = _shown(page_id, result, names, self._version(result))
         answer = {
             "ok": True,
             "write_id": journal.id,
@@ -2738,47 +2758,6 @@ class WriteService:
             )
         return planned
 
-    def _check_cut(
-        self,
-        page: dict,
-        planned: list[Planned],
-        stored_props: dict,
-        stored_cut: str | None,
-        *,
-        again: bool = False,
-    ) -> dict[str, Any]:
-        """A relation or people list of 25 or more comes cut in the page and its
-        version is CAPPED: read it whole and compare it with what Trove holds,
-        which is what the caller saw. One that could not be read is no edit:
-        `notion_error`. `again`: the PATCH was sent before; a list that holds what it
-        writes is then no edit either: it may have landed. The whole values, by
-        property id."""
-        cut_now = _cut(by_id(page["properties"]), planned)
-        if not cut_now:
-            return {}
-        whole, unread, over = self._lists(page, planned)
-        held_cut = set(json.loads(stored_cut)) if stored_cut else set()
-        moved = []
-        for p in planned:
-            if p.pid not in cut_now or p.name in unread:
-                continue
-            if p.pid in over or p.pid in held_cut:
-                moved.append(p.name)
-                continue
-            now = flatten_value(whole[p.pid])
-            held = flatten_value(stored_props[p.pid]) if p.pid in stored_props else None
-            if now != held and not (again and landed(p, whole[p.pid])):
-                moved.append(p.name)
-        if moved:
-            raise Refused(
-                "version_conflict",
-                _conflict(sorted(moved))
-                + " (a list of 25 or more, read whole; or Trove holds it cut)",
-            )
-        if unread:
-            raise _Failed("notion_error", _unread(unread))
-        return whole
-
     def _lists(
         self, page: dict, planned: list[Planned]
     ) -> tuple[dict[str, Any], list[str], set[str]]:
@@ -2786,16 +2765,27 @@ class WriteService:
         whole, by property id; the names of those that could not be read; the ids of
         those longer than Trove reads."""
         cut = _cut(by_id(page["properties"]), planned)
+        whole, incomplete = self._read_whole(page)
+        over = _over(incomplete)
+        unread = [p.name for p in planned
+                  if p.pid in cut and p.pid in incomplete and p.pid not in over]
+        return {pid: whole[pid] for pid in cut}, unread, over & cut
+
+    def _read_whole(self, page: dict) -> _Read:
+        """The page's properties by id, each relation and people list of 25 or more
+        read whole (`relations.complete`), and those that could not be, by id."""
         try:
             whole, incomplete = relations.complete(
                 self._client, page, self._settings.sync.relation_page_limit
             )
         except Stopped as exc:
             raise _failure(exc) from None
-        over = {pid for pid, why in (incomplete or {}).items() if "limit" in why}
-        unread = [p.name for p in planned
-                  if p.pid in cut and p.pid in (incomplete or {}) and p.pid not in over]
-        return {pid: whole[pid] for pid in cut}, unread, over & cut
+        return whole, incomplete or {}
+
+    def _version(self, page: dict) -> str:
+        """The version of the page as read now, its lists whole: the one `query`
+        shows and a write checks (`stored_version`)."""
+        return _version_of(self._read_whole(page))
 
     # -- Notion --------------------------------------------------------------
 
@@ -2811,18 +2801,18 @@ class WriteService:
         source: Source,
         expected: str | None,
         seen: dict | None,
-        conflict: Callable[[dict], str],
-    ) -> dict:
+        conflict: Callable[[_Read], str],
+    ) -> tuple[dict, _Read]:
         """The page, where Trove holds it and at `expected` (None: at any version),
         before its PATCH goes again: its place (`_at_place`), then the version, else
-        `version_conflict`, in the words `conflict` has for its fields as they are
-        now. `seen`: the page as just read, if it was. A look that cannot be taken
+        `version_conflict`, in the words `conflict` has for the page as read now,
+        its lists whole. `seen`: the page as just read, if it was. A look that cannot be taken
         fails as that (`notion_error`, `sync_down`), not as an edit."""
         seen = self._at_place(profile, level, page_id, source, seen)
-        fields = by_id(seen["properties"])
-        if expected is not None and page_version(strip_volatile(fields)) != expected:
-            raise _Failed("version_conflict", conflict(fields))
-        return seen
+        read = self._read_whole(seen)
+        if expected is not None:
+            _at_version(seen, read, expected, lambda: conflict(read), _Failed)
+        return seen, read
 
     def _send(
         self,
@@ -2894,10 +2884,11 @@ class WriteService:
             with looking():
                 page = self._get(page_id)
                 landed_there = there(page)
+                moved = not landed_there and expected is not None and _moved(
+                    page, self._read_whole(page), expected)
             if landed_there:
                 return page
-            version = page_version(strip_volatile(by_id(page["properties"])))
-            if expected is not None and version != expected:
+            if moved:
                 raise _Failed(
                     "version_conflict",
                     f"the answer to the write was lost ({lost}) and the page has changed "
@@ -2982,24 +2973,37 @@ def _place_text(place: dict) -> str:
     return f"under {kind} {value}"
 
 
-def _changed(live: dict, stored: dict, names: Mapping[str, str]) -> list[str]:
-    """The properties whose writable value differs between the page as read now and
-    as Trove holds it: what the caller did not see. A field of 25 or more, cut in
-    the page, cannot be told apart and is left out."""
+def _changed(read: _Read, held: Mapping[str, Any], held_cut: Mapping[str, Any] | None,
+             names: Mapping[str, str]) -> list[str]:
+    """The properties whose writable value differs between the page as `read` now,
+    its lists whole, and `held`: what the caller did not see. `held_cut`: the
+    lists of `held` that could not be read whole, as `page_version` takes them;
+    None for `held` as a page object gives it, its lists of 25 or more cut. A list
+    not whole on either side cannot be told apart and is left out, unless it is
+    longer than Trove reads on one side alone."""
+    live, cut_now = read
+    over = _over(cut_now) ^ _over(held_cut or {})
     changed = []
-    for pid in set(live) | set(stored):
-        now, held = live.get(pid) or {}, stored.get(pid) or {}
-        if (now.get("type") or held.get("type")) in READ_ONLY_TYPES or capped(now):
+    for pid in set(live) | set(held):
+        now, was = live.get(pid) or {}, held.get(pid) or {}
+        if (now.get("type") or was.get("type")) in READ_ONLY_TYPES:
             continue
-        if normalize_writable(now) != normalize_writable(held):
+        both = (normalize_whole(pid, now, cut_now), normalize_whole(pid, was, held_cut))
+        # Longer than Trove reads on one side alone: not the same list.
+        if pid in over or (CAPPED not in both and both[0] != both[1]):
             changed.append(names.get(pid, pid))
     return sorted(changed)
 
 
-def _shown(page_id: str, page: dict, names: Mapping[str, str]) -> tuple[dict, str]:
-    """A page object as `query` shows it, and its version: the answer of a write."""
+def _held_cut(stored: sqlite3.Row) -> dict[str, Any]:
+    """The lists of a stored page that the sync could not read whole."""
+    return json.loads(stored["incomplete_json"]) if stored["incomplete_json"] else {}
+
+
+def _shown(page_id: str, page: dict, names: Mapping[str, str], version: str) -> tuple[dict, str]:
+    """A page object as `query` shows it, and its `version` (`WriteService._version`):
+    the answer of a write."""
     props = strip_volatile(by_id(page["properties"]))
-    version = page_version(props)
     meta = PageMeta(
         id=page_id, url=page_url(page_id), created_time=page.get("created_time", ""),
         last_edited_time=page.get("last_edited_time", ""), in_trash=flagged_gone(page),
@@ -3019,6 +3023,71 @@ def _readable(props: dict) -> dict:
             continue
         readable[pid] = prop
     return readable
+
+
+# A page's properties by id with its lists of 25 or more read whole, and the ids of
+# those that could not be, with why (`relations.complete`): `WriteService._read_whole`.
+_Read = tuple[dict[str, Any], dict[str, dict[str, int]]]
+
+
+def _version_of(read: _Read) -> str:
+    whole, incomplete = read
+    return page_version(strip_volatile(whole), incomplete)
+
+
+def _over(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:
+    """The ids of the lists longer than Trove reads."""
+    return {pid for pid, why in incomplete.items() if "limit" in why}
+
+
+def _moved(page: dict, read: _Read, expected: str) -> bool:
+    """Whether `page`, `read` whole, is at another version than `expected`: every
+    check of a page against a version a caller or a row holds. Not at it with a
+    list that could not be read whole (but for one longer than Trove reads, which
+    is CAPPED on both sides) tells no edit: failed `notion_error`."""
+    if _version_of(read) == expected:
+        return False
+    incomplete = read[1]
+    unread = [name for name, prop in page["properties"].items()
+              if prop.get("id") in incomplete and prop.get("id") not in _over(incomplete)]
+    if unread:
+        raise _Failed("notion_error", _unread(unread))
+    return True
+
+
+def _at_version(page: dict, read: _Read, expected: str, conflict: Callable[[], str],
+                error: Callable[[str, str], Exception]) -> None:
+    """Raise `error` `version_conflict` (in the words of `conflict`) when `page`,
+    `read` whole, is not at `expected` (`_moved`)."""
+    if _moved(page, read, expected):
+        raise error("version_conflict", conflict())
+
+
+def _check_cut(page: dict, planned: list[Planned], read: _Read,
+               stored_cut: str | None) -> dict[str, Any]:
+    """The relation and people lists of `planned` that come cut in the page, as the
+    page at its version read them whole (`read`), by property id. One longer than
+    Trove reads, or one Trove holds cut, is not covered by the version:
+    `version_conflict`; one that could not be read is no edit: `notion_error`."""
+    cut_now = _cut(by_id(page["properties"]), planned)
+    if not cut_now:
+        return {}
+    whole, incomplete = read
+    over = _over(incomplete)
+    held_cut = set(json.loads(stored_cut)) if stored_cut else set()
+    unread = [p.name for p in planned
+              if p.pid in cut_now and p.pid in incomplete and p.pid not in over]
+    moved = [p.name for p in planned if p.pid in cut_now and p.name not in unread
+             and (p.pid in over or p.pid in held_cut)]
+    if moved:
+        raise Refused(
+            "version_conflict",
+            _conflict(sorted(moved)) + " (a list of 25 or more, longer than Trove reads, "
+            "or Trove holds it cut)",
+        )
+    if unread:
+        raise _Failed("notion_error", _unread(unread))
+    return {pid: whole[pid] for pid in cut_now}
 
 
 def _cut(properties: Mapping[str, Any], planned: list[Planned]) -> set[str]:
@@ -3221,11 +3290,9 @@ def _lost(row: sqlite3.Row) -> str:
 
 
 def _holds_before(row: sqlite3.Row, done: str, page: dict) -> bool:
-    """Whether `page` as read now holds what the row of a `_BEFORE_SENT` write kept
-    before its PATCH: the version of its properties, and its trash flag or the
-    icon the write would have changed."""
-    if page_version(strip_volatile(by_id(page["properties"]))) != row["version_before"]:
-        return False
+    """Whether `page` as read now, at the row's `version_before` (`_moved`), holds
+    what the row of a `_BEFORE_SENT` write kept before its PATCH that the version
+    does not cover: its trash flag or the icon the write would have changed."""
     if done in ("trash_page", "restore_page"):
         before = json.loads(row["before_json"] or "null")
         return isinstance(before, dict) and before.get("in_trash") == flagged_gone(page)

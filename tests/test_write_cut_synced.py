@@ -1,0 +1,265 @@
+"""The version of a page with a relation or people list of 25 or more covers the
+whole list: the one `query` shows and the one a write checks are both taken from
+the list read whole. An edit past the 25th member, synced or not, is a
+`version_conflict`. Notion is the fake on 127.0.0.1, answering pages as Notion
+does: such a list cut to its first 25, read whole through the property item
+endpoint. Every id is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+from test_write_daemon import (
+    DS_MAIN,
+    MAIN,
+    NOW,
+    P4,
+    Daemon,
+    FakeNotion,
+    main_page,
+    page_id,
+    passes,
+)
+
+from trove.catalog import Catalog
+from trove.flatten import strip_volatile
+from trove.settings import Settings, SyncSettings
+from trove.sync.pages import by_id
+from trove.version import page_version
+
+LATER = "2026-10-16T11:00:00.000Z"
+LATER_PASS = "2026-10-17T08:00:00.000Z"
+MANY = [page_id(100 + i) for i in range(30)]
+CROWD = [page_id(300 + i) for i in range(30)]
+
+
+def _page(*, link: list[str] = MANY, who: list[str] = CROWD, edited: str = LATER) -> dict:
+    """P4 whole, as the fake keeps it: it answers with the lists cut."""
+    page = main_page(4, link=link, edited=edited)
+    page["properties"]["Who"]["people"] = [{"object": "user", "id": i} for i in who]
+    return page
+
+
+def _synced(daemon: Daemon) -> None:
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, NOW)
+
+
+def _start(daemon: Daemon, fake: FakeNotion, link: list[str] = MANY) -> str:
+    """P4 with its long lists, synced; the version `query` shows for it."""
+    fake.cut_long_lists()
+    fake.put_page(DS_MAIN, _page(link=link, edited="2026-10-16T10:00:00.000Z"))
+    _synced(daemon)
+    return _queried(daemon)
+
+
+def _queried(daemon: Daemon, pid: str = P4) -> str:
+    settings = Settings(sync=SyncSettings(), host=daemon.settings.host,
+                        sources=daemon.settings.sources)
+    items = Catalog(settings, now=lambda: datetime.now(UTC)).answer().load("example_db").items
+    (item,) = [i for i in items if i["id"] == pid]
+    return str(item["version"])
+
+
+def _property_items(daemon: Daemon) -> int:
+    return sum(1 for m, p in daemon.since_mark() if m == "GET" and "/properties/" in p)
+
+
+# -- 1, 2. an edit past the 25th member ------------------------------------------
+
+
+def test_a_relation_edited_past_its_25th_and_synced_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    fake.put_page(DS_MAIN, _page(link=MANY[:29] + [page_id(200)], edited="2026-10-16T12:00:00Z"))
+    _synced(daemon)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Owner": MANY + [page_id(201)]})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert fake.patches() == []
+
+
+def test_people_edited_past_their_25th_and_synced_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    fake.put_page(DS_MAIN, _page(who=CROWD[:29] + [page_id(400)], edited="2026-10-16T12:00:00Z"))
+    _synced(daemon)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Who": CROWD + [page_id(401)]})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert fake.patches() == []
+
+
+def test_people_edited_past_their_25th_and_not_synced_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    fake.put_page(DS_MAIN, _page(who=CROWD[:29] + [page_id(400)], edited="2026-10-16T12:00:00Z"))
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Who": CROWD + [page_id(401)]})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert fake.patches() == []
+
+
+def test_long_lists_not_edited_are_written_whole(daemon: Daemon, fake: FakeNotion) -> None:
+    version = _start(daemon, fake)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Owner": MANY + [page_id(201)],
+                                     "Who": CROWD + [page_id(401)]})
+
+    assert answer["ok"] is True, answer
+    ((_path, body),) = fake.patches()
+    assert body["properties"]["eown"] == {"relation": [{"id": i} for i in MANY + [page_id(201)]]}
+    assert body["properties"]["ewho"] == {"people": [{"id": i} for i in CROWD + [page_id(401)]]}
+    # The version of the answer is the one query shows once the write is through.
+    assert answer["version"] == _queried(daemon)
+
+
+# -- 3. the version query shows is the one a write checks ------------------------
+
+
+def test_the_version_query_shows_is_the_one_a_write_checks(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is True, answer
+    assert answer["version"] == _queried(daemon) != version
+
+
+def test_a_list_that_could_not_be_read_whole_is_the_same_for_both(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail(r"/properties/ewho", 400, times=10_000)
+    version = _start(daemon, fake)
+    assert json.loads(daemon.conn.execute(
+        "SELECT incomplete_json FROM pages WHERE id = ?", (P4,)).fetchone()[0]).keys() == {"ewho"}
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is True, answer
+
+
+def test_a_list_whose_reading_always_waits_stops_the_write_before_it_is_sent(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    # Each read of the list waits before it fails: the look before the PATCH is
+    # taken anew after every wait (`NotionClient.before_repeat`), and none holds.
+    fake.fail(r"/properties/ewho", 503, times=10_000)
+    version = _start(daemon, fake)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert fake.patches() == []
+
+
+def test_a_list_longer_than_trove_reads_is_the_same_for_both(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    pages = daemon.settings.sync.relation_page_limit
+    long = [page_id(10_000 + i) for i in range(100 * pages + 1)]
+    version = _start(daemon, fake, link=long)
+    assert "limit" in json.loads(daemon.conn.execute(
+        "SELECT incomplete_json FROM pages WHERE id = ?", (P4,)).fetchone()[0])["eown"]
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is True, answer
+
+
+def test_a_create_asked_again_answers_the_version_query_shows(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.cut_long_lists()
+    request = {"op": "create_page", "profile": "wide", "parent": {"collection": "example_db"},
+               "properties": {"Name": "Made", "Owner": MANY}, "idempotency_key": "k1"}
+    made = daemon.call(**request)
+    assert made["ok"] is True and made["created"] is True, made
+
+    again = daemon.call(**request)
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["version"] == made["version"] == _queried(daemon, made["id"])
+
+
+# -- 4, 5. what it costs -----------------------------------------------------------
+
+
+def test_a_pass_over_an_unchanged_long_page_reads_no_list(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    # Edited at the last pass: the next one lists it again.
+    fake.cut_long_lists()
+    fake.put_page(DS_MAIN, _page(edited=NOW))
+    _synced(daemon)
+    column = daemon.column(P4)
+    daemon.mark = len(fake.requests)
+
+    # The pass that runs between full ones: a page listed again at the version and
+    # edit time it is stored at is not completed again. The full pass completes
+    # every page it lists, as it did before.
+    counters = passes.incremental_pass(daemon.conn, daemon.client, daemon.settings, MAIN,
+                                       LATER_PASS)
+
+    assert counters.pages_read >= 1
+    assert _property_items(daemon) == 0
+    assert daemon.column(P4) == column
+
+
+def test_the_requests_of_a_write_to_a_page_with_long_lists(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Owner": MANY + [page_id(201)]})
+
+    assert answer["ok"] is True, answer
+    # GET, both lists read whole for the version, PATCH, GET after, both lists for
+    # the database and both again for the version of the answer. Each list takes one
+    # request: 30 members, a property item page holds 100.
+    page = f"/v1/pages/{P4}"
+    lists = [("GET", f"{page}/properties/eown"), ("GET", f"{page}/properties/ewho")]
+    sent = [(m, p.split("?")[0]) for m, p in daemon.since_mark()]
+    assert sent == [("GET", page), *lists, ("PATCH", page), ("GET", page), *lists, *lists]
+
+
+# -- 6. a row of a version before ---------------------------------------------------
+
+
+def test_a_revert_of_a_row_with_a_version_of_the_page_cut_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    made = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                       properties={"Done": True})
+    assert made["ok"] is True, made
+    # The version an earlier Trove kept: the lists of the page as it answers, cut.
+    cut = page_version(strip_volatile(by_id(daemon.client.get_page(P4)["properties"])))
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET version_after = ? WHERE id = ?",
+                            (cut, made["write_id"]))
+    sent = len(fake.patches())
+
+    answer = daemon.call(op="revert", profile="editor", write_id=made["write_id"])
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert len(fake.patches()) == sent

@@ -76,7 +76,7 @@ from trove.schema_map import (
 )
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import merge
-from trove.version import schema_hash
+from trove.version import schema_hash, stored_version
 
 # What SQLite reports on the first query when the file has no -wal / -shm and
 # the reader may not create them: the sync is not holding the database open.
@@ -775,6 +775,7 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
     mismatched: dict[str, set[str]] = {}
     unsupported: dict[str, set[str]] = {}
     for page in pages:
+        props: dict[str, Any] = json.loads(page["props_json"])
         meta = PageMeta(
             id=page["id"],
             url=page_url(page["id"]),
@@ -782,9 +783,9 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
             last_edited_time=page["last_edited_time"],
             # A trashed page is stored with gone_at and is not read here.
             in_trash=False,
-            version=page["version"],
+            # The one a write checks, its lists whole (`stored_version`).
+            version=stored_version(props, page["incomplete_json"], page["version"]),
         )
-        props: dict[str, Any] = json.loads(page["props_json"])
         try:
             item = _flatten(props, meta, names, unsupported)
         except ValueError as exc:

@@ -847,22 +847,23 @@ def test_a_revert_of_a_create_says_a_field_it_did_not_set_changed(
     assert not _in_trash(fake, made)
 
 
-def test_a_revert_of_a_create_says_a_field_it_set_is_cut_in_the_page(
+def test_a_revert_of_a_create_names_a_field_it_set_past_the_25_a_page_shows(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """A field the create set, now of more entries than a page gives: its value
-    cannot be compared with the row's, and the refusal says that of it rather
-    than that the row does not hold it."""
+    """A field the create set, now of more entries than a page gives: it is read
+    whole, as the version is, and compared with the row's: the refusal names it."""
     made = _created(daemon, Owner=[T11])
-    (create,) = [r for r in daemon.writes() if r["op"] == "create_page"]
+    whole = [page_id(i) for i in range(100, 130)]
     fake.page(made)["properties"]["Owner"].update(
-        relation=[{"id": page_id(i)} for i in range(100, 125)], has_more=True)
+        relation=[{"id": i} for i in whole[:25]], has_more=True)
+    fake.put_property_items(made, "eown", [
+        {"object": "property_item", "type": "relation", "relation": {"id": i}}
+        for i in whole])
 
     (text,) = _revert_of(daemon, "create_page")
 
-    _way_out(_refused_naming(
-        text, "Owner (cut in the page, so not compared)",
-        f"or a field the row of write {create['id']} does not hold"), made)
+    _way_out(_refused_naming(text, "changed after it was read: Owner;"), made)
+    assert "so not compared" not in text
     assert not _in_trash(fake, made)
 
 

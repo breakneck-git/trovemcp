@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
 from trove.flatten import READ_ONLY_TYPES, strip_volatile
-from trove.version import page_version
+from trove.version import page_version, stored_version
 
 A = "00000000-0000-4000-8000-0000000000a1"
 B = "00000000-0000-4000-8000-0000000000b1"
@@ -299,3 +300,27 @@ def test_schema_hash_is_canonical() -> None:
     assert len(schema_hash(a)) == 64
     c = {**a, "Size": {"id": "b", "type": "number", "number": {"format": "percent"}}}
     assert schema_hash(c) != schema_hash(a)
+
+
+def _who(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012x}"
+
+
+def test_stored_version_of_a_text_of_more_mentions_than_a_page_shows_is_whole() -> None:
+    # The sync stores the text whole; its column is the version of the page as
+    # listed, the text cut to its first 25 mentions. A write reads the text whole.
+    whole = {"rt": {"id": "rt", "type": "rich_text",
+                    "rich_text": [user_mention(_who(i), "A") for i in range(30)]}}
+    cut = copy.deepcopy(whole)
+    cut["rt"]["rich_text"] = cut["rt"]["rich_text"][:25]
+    column = page_version(cut)
+
+    assert stored_version(whole, None, column) == page_version(whole, {}) != column
+
+
+def test_stored_version_of_a_page_with_no_long_list_is_its_column() -> None:
+    props = {"rel": {"id": "rel", "type": "relation", "relation": [{"id": A}]}}
+
+    assert stored_version(props, None, page_version(props)) == page_version(props, {})
+    assert stored_version(props, json.dumps({"rel": {"known": 1}}), "column") == \
+        page_version(props, {"rel": {"known": 1}})
