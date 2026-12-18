@@ -87,6 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the top level with all under it makes no more than that, or that
   `append_body` refuses even the smallest piece, which is then added by hand in
   Notion.
+- A `replace_body` of an empty body answered with `written` and no `trashed`,
+  though the tool says its answer carries both. It now carries `trashed` 0.
 - A `revert` of a `delete_blocks` that failed part way, the body it left not
   known, was refused with "the body it left could not be read", also where no
   read of it had failed. It now says that the body it left is not known, as the

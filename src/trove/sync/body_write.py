@@ -1052,7 +1052,8 @@ def _after_read(
                             left=lambda: _placed(live, writer.tree, anchor))
     with body_kept(conn, client, page_id, expected, writer, live):
         return _carried_out(conn, client, journal, page_id, blocks, anchor, writer,
-                            left=lambda: [*_without_trashed(live, writer), *writer.tree])
+                            left=lambda: [*_without_trashed(live, writer), *writer.tree],
+                            trashes=True)
 
 
 def _within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
@@ -1239,9 +1240,12 @@ def _carried_out(
     blocks: list[dict[str, Any]], anchor: dict | None, writer: _Writer, *,
     kept: list[dict[str, Any]] | None = None,
     left: Callable[[], list[dict[str, Any]]] | None = None,
+    trashes: bool = False,
 ) -> dict:
     """`kept`: the body read before, of a write that only trashes. `left`: the body
-    any other leaves, by what of it landed, asked once it ended (`_read_after`)."""
+    any other leaves, by what of it landed, asked once it ended (`_read_after`).
+    `trashes`: the write is one that trashes the blocks before it (a replace),
+    and says how many, though the body had none."""
     try:
         writer.append(page_id, blocks, anchor, writer.tree)
         writer.trash_old()
@@ -1254,8 +1258,10 @@ def _carried_out(
     after = _finished(conn, client, journal, page_id, writer.progress(),
                       _reckoned(kept, writer), left=left and left())
     return {"ok": True, "write_id": journal.id, "written": writer.written,
-            # A revert that trashes says how many and what it left, none too.
-            **({"trashed": writer.trashed} if writer.old or writer.rest is not None else {}),
+            # A replace, and a revert that trashes, say how many, none too; that
+            # revert, what it left.
+            **({"trashed": writer.trashed}
+               if trashes or writer.old or writer.rest is not None else {}),
             **({"left": writer.left()} if writer.rest is not None else {}), **after}
 
 
