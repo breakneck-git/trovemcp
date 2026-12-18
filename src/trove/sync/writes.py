@@ -1773,8 +1773,7 @@ class WriteService:
             )
         # A body partly written, with the body it left known, is reverted as a
         # done row is: the version check keeps it safe.
-        if not partly and row["state"] == "failed" \
-                and (row["reason"] or "").startswith(_LANDED_THEN_FAILED):
+        if not partly and row["state"] == "failed" and _failed_once_sent(row):
             raise Refused(
                 "invalid_value",
                 f"write {write_id} landed in Notion, but the daemon failed after it "
@@ -2261,7 +2260,7 @@ class WriteService:
             if not isinstance(progress, dict) \
                     or not (unkept or "left" in progress or "copied" in progress):
                 continue
-            landed = (row["reason"] or "").startswith(_LANDED_THEN_FAILED)
+            landed = _failed_once_sent(row)
             if row["version_after"] is None and not landed \
                     and not (progress.get("trashed") or progress.get("restored_ids")):
                 continue
@@ -2295,7 +2294,7 @@ class WriteService:
         The calls are every revert below the one reverted, however far down: the
         revert of a revert that moved no block may itself write the body anew."""
         return any(
-            (row["reason"] or "").startswith(_LANDED_THEN_FAILED)
+            _failed_once_sent(row)
             or _moved_blocks(json.loads(row["after_json"] or "{}"))
             for row in self._conn.execute(
                 "WITH RECURSIVE undone(id) AS ("
@@ -2989,10 +2988,17 @@ def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
     sent."""
     if op not in ("append_body", "replace_body", "delete_blocks") or row["state"] != "failed":
         return False
-    if (row["reason"] or "").startswith(_LANDED_THEN_FAILED):
+    if _failed_once_sent(row):
         return True
     progress = json.loads(row["after_json"]) if row["after_json"] else {}
     return _moved_blocks(progress) or bool(progress.get("trashed_ids"))
+
+
+def _failed_once_sent(row: sqlite3.Row) -> bool:
+    """Whether the row's reason says that its daemon broke once a request of the
+    write was sent (`write_journal.landed_then_failed`): its `after_json` may
+    say less than landed."""
+    return (row["reason"] or "").startswith(_LANDED_THEN_FAILED)
 
 
 def _moved_blocks(progress: Any) -> bool:
