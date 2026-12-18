@@ -16,6 +16,7 @@ from datetime import UTC, datetime, tzinfo
 from typing import Any
 
 from trove import db
+from trove.flatten import capped, strip_volatile
 from trove.notion import STOPPED
 from trove.schema_map import property_name
 from trove.settings import Source
@@ -291,16 +292,31 @@ def unchanged(
     cut only by the request limit is, unless `limit` is above the one it was cut
     at: another try would meet the same limit."""
     row = conn.execute(
-        "SELECT incomplete_json FROM pages WHERE id = ? AND data_source_id = ? "
+        "SELECT incomplete_json, props_json FROM pages WHERE id = ? AND data_source_id = ? "
         "AND version = ? AND last_edited_time = ? AND gone_at IS NULL",
         (page["id"], source.data_source_id, version, page["last_edited_time"]),
     ).fetchone()
     if row is None:
         return False
-    if row["incomplete_json"] is None:
-        return True
-    cut = json.loads(row["incomplete_json"])
+    cut = json.loads(row["incomplete_json"]) if row["incomplete_json"] else {}
+    if _held_as_listed(page, row["props_json"], cut):
+        return False
     return all(isinstance(c, dict) and c.get("limit", 0) >= limit for c in cut.values())
+
+
+def _held_as_listed(page: dict, props_json: str, cut: dict) -> bool:
+    """Whether the row holds a field the listing gives cut (`capped`) as that slice,
+    though it does not say it is cut: a page outside databases was once written so,
+    not completed. Read only where the listing has such a field."""
+    # pages reads this module: imported here, not at the top.
+    from trove.sync.pages import by_id
+
+    listed = strip_volatile(by_id(page.get("properties") or {}))
+    slices = {pid: prop for pid, prop in listed.items() if capped(prop) and pid not in cut}
+    if not slices:
+        return False
+    held = json.loads(props_json)
+    return any(held.get(pid) == prop for pid, prop in slices.items())
 
 
 def touch_page(conn: sqlite3.Connection, page_id: str, now: str) -> None:

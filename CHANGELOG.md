@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version it was made at, so its `revert` is refused every time (`version_conflict`),
   and one whose daemon stopped before its request went is taken for landed or
   edited (`invalid_value`): look at the page and write what it should hold.
+- The sync reads a page outside databases whole, as it reads a row: a relation or
+  people list of 25 or more, or a title of 25 or more page or user mentions, is no
+  longer stored as the 25 its page object shows, so its `version` is the one a write
+  checks. A page stored so by an earlier release is read again at the next pass.
+  A page that holds such a value of exactly 25 may be read again at every pass, one
+  request for each.
 - `update_block` and `delete_blocks` refuse blocks inside a copy of a synced block
   (`invalid_value`, naming the copy and its original): they belong to the page of the
   original. The copy itself is still a block of its page.

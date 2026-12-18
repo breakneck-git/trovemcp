@@ -109,7 +109,8 @@ def page_version(
     `incomplete`: None for the properties as a page object gives them, where a
     relation or people list of 25 or more may be a slice and hashes as CAPPED. A
     mapping for properties read whole (`relations.complete`): every such list is
-    hashed in full, but those it names, which could not be read whole (CAPPED).
+    hashed in full, but those it names, which could not be read whole (CAPPED, a
+    text cut at its mentions too).
     The two agree on a page with no such list; the version a caller reads and a
     write checks is the whole one, so an edit past the 25th member is seen."""
     writable = {
@@ -127,10 +128,10 @@ def normalize_whole(
     """`normalize_writable` of a property with id `pid`, its list hashed whole by
     `incomplete` as `page_version` says."""
     kind = prop.get("type")
+    if incomplete is not None and pid in incomplete:
+        return CAPPED  # a slice, of a list or of a text's mentions
     if incomplete is None or kind not in ("relation", "people"):
         return normalize_writable(prop)
-    if pid in incomplete:
-        return CAPPED
     return sorted(x.get("id") for x in (prop.get(kind) or []) if x.get("id"))
 
 

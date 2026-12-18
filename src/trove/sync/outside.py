@@ -33,7 +33,7 @@ from trove import db
 from trove.flatten import strip_volatile
 from trove.notion import NotionClient, NotionHTTPError, NotionIncomplete, ResultLimit
 from trove.settings import Settings, Source
-from trove.sync import passes, write
+from trove.sync import passes, relations, write
 from trove.sync.pages import EditTimeRefused, by_id, edited_at, flagged_gone, refused
 from trove.sync.write import RunCounters
 from trove.version import page_version
@@ -252,13 +252,16 @@ def _read(
         if refusal is not None:
             refused(refusal, counters)
             continue
-        props = strip_volatile(by_id(page["properties"]))
-        version = page_version(props)
+        # `version` is taken from the page as listed, before any field is completed,
+        # as a pass over a collection takes it (`passes._write_listing`).
+        version = page_version(strip_volatile(by_id(page["properties"])))
         if write.unchanged(conn, source, page, version, settings.sync.relation_page_limit):
             write.touch_page(conn, page["id"], now)
             continue
+        props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
+        props = strip_volatile(props)
         result = write.upsert_page(
-            conn, source, page, props, version, None, now, fetched_at=fetched_at,
+            conn, source, page, props, version, incomplete, now, fetched_at=fetched_at,
             keep_body=settings.keeps_bodies(source),
         )
         counters.pages_upserted += result.changed

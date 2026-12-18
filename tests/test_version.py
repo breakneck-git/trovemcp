@@ -324,3 +324,14 @@ def test_stored_version_of_a_page_with_no_long_list_is_its_column() -> None:
     assert stored_version(props, None, page_version(props)) == page_version(props, {})
     assert stored_version(props, json.dumps({"rel": {"known": 1}}), "column") == \
         page_version(props, {"rel": {"known": 1}})
+
+
+def test_a_text_that_could_not_be_read_whole_hashes_as_a_slice_of_any_members() -> None:
+    def titled(first: int) -> dict:
+        return {"rt": {"id": "rt", "type": "rich_text",
+                       "rich_text": [user_mention(_who(first + i), "A") for i in range(25)]}}
+
+    unread = {"rt": {"known": 25}}
+
+    assert page_version(titled(0), unread) == page_version(titled(5), unread)
+    assert page_version(titled(0), {}) != page_version(titled(5), {})
