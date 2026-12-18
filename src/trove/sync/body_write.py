@@ -101,7 +101,9 @@ the first of its calls found (`writes._began`).
 Where a revert does not put the body back, its refusal says what does. A body
 before that one call does not write back, and a revert stopped with the body it
 left not known, name the one way by hand (`by_hand`), and the page history for
-where `append_body` no longer follows it; a body one call does not
+where `append_body` no longer follows it, and so does a revert that finds the
+body edited after one broken off left a part of the body before at its end
+(`_unreplace_open`); a body one call does not
 read, the page history alone (`FROM_HISTORY`); the blocks left to trash that a revert
 again refuses, `delete_blocks` (`left_by_hand`).
 
@@ -658,13 +660,15 @@ def _else(way: str) -> Iterator[None]:
 def unreplace(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int, str] | None, *, admit: Callable[[str], None],
-    arrived: float, began: int, whose: str = "replace",
+    arrived: float, began: int, whose: str = "replace", part_by: int | None = None,
 ) -> dict:
     """The revert of a write by the body before it: a replace, an append
     journaled without its blocks, or a revert of either (`whose`). `request`:
     the markdown of that body, and the version the write left, as for
     `replace_body`. `began`: the row that holds that body, named where the call
-    does not write it back (`by_hand`).
+    does not write it back (`by_hand`). `part_by`: the revert of it broken off
+    that left a part of that body at the end, at the version `request` gives;
+    the body changed since, the refusal says of the part and names that way.
 
     `stood`: how many blocks of the top level the write found, and the version of
     the body they made; None where it sent some of them to the trash. The first
@@ -680,7 +684,7 @@ def unreplace(
     revert of the same write again takes up (`unappend`)."""
     return _trashing(conn, client, journal, page_id, whose, partial(
         _unreplace_open, conn, client, journal, page_id, request, stood,
-        admit=admit, arrived=arrived, began=began))
+        admit=admit, arrived=arrived, began=began, part_by=part_by))
 
 
 def _trashing(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
@@ -715,13 +719,21 @@ def _unappend_open(
 def _unreplace_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int, str] | None, writer: _Writer, *,
-    admit: Callable[[str], None], arrived: float, began: int,
+    admit: Callable[[str], None], arrived: float, began: int, part_by: int | None,
 ) -> dict:
     waited = time.monotonic() - arrived
     expected = _expected(request)
     dry_run = bool(request.get("dry_run"))
-    with _else(FROM_HISTORY):
-        live = read_before(conn, client, journal, page_id, expected)
+    try:
+        with _else(FROM_HISTORY):
+            live = read_before(conn, client, journal, page_id, expected)
+    except Failed as exc:
+        if exc.code != "version_conflict" or part_by is None:
+            raise
+        raise Failed(exc.code, (
+            f"{exc.message}; write {part_by}, a revert of write {journal.reverts} broken "
+            "off, left a part of the body before at the end of the page, to trash with "
+            f"the blocks that stood before it: {by_hand(began)}")) from None
     if stood is not None and body.render(live[:stood[0]]).version == stood[1]:
         return _trash_some(conn, client, journal, page_id, live,
                            [b["id"] for b in live[stood[0]:]], expected, writer, admit=admit,

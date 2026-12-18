@@ -436,3 +436,61 @@ def test_a_revert_stopped_before_its_first_request_after_one_broken_off_holds_ba
     assert _read(daemon)["markdown"] == before
     row = _row(daemon, stopped)
     assert (row["state"], row["reason"]) == ("failed", "not_landed"), row
+
+
+# -- a part of the body before at the end, and someone's edit --------------------------
+
+
+def test_a_part_of_the_body_before_left_at_the_end_then_an_edit_names_the_part_and_the_way(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A revert refused at its second append left the first hundred blocks of the
+    body before at the end, at a version its row keeps; then someone edits the
+    body. No revert goes on from it, and the refusal says of the part, and how
+    the body before is put back by hand, the part trashed on the way."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
+    before = _read(daemon)["markdown"]
+    done = _replace(daemon, "new\n")
+    assert done["ok"] is True, done
+    fake.fail(APPENDS, 400, 1, method="PATCH", after=1)
+    stopped = _revert(daemon, done["write_id"])
+    assert stopped["code"] == "partial_write", stopped
+    with_a_part = fake.block_ids(P1)
+    assert len(with_a_part) == 101
+    _edited(fake, with_a_part[0])
+
+    for _ in range(2):
+        since = len(fake.requests)
+        answer = _revert(daemon, done["write_id"])
+
+        assert answer["code"] == "version_conflict", answer
+        assert "nothing was written" in answer["error"], answer
+        assert (f"write {stopped['write_id']}, a revert of write {done['write_id']} broken "
+                "off, left a part of the body before at the end of the page"
+                ) in answer["error"], answer
+        assert f"'before' of write {done['write_id']} (tool writes)" in answer["error"], answer
+        assert "append_body it at the end" in answer["error"], answer
+        assert "then delete_blocks the blocks that stood before it" in answer["error"], answer
+        assert {method for method, _path in _sent(fake, since)} <= {"GET"}
+    assert fake.block_ids(P1) == with_a_part
+    # The way it names leads to the body before, the part gone with the rest.
+    appended = daemon.call(op="append_body", profile="editor", page_id=P1, markdown=before,
+                           expected_body_version=_read(daemon)["body_version"])
+    assert appended["ok"] is True, appended
+    trashed = _delete(daemon, with_a_part)
+    assert trashed["ok"] is True, trashed
+    assert _read(daemon)["markdown"] == before
+
+
+def test_an_edit_after_a_revert_broken_off_that_wrote_nothing_names_no_part(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, _before, _after_it = _replaced(daemon, fake, old=3, new=2)
+    fake.fail(APPENDS, 502, 1, method="PATCH")  # lost, and it did not land
+    assert _revert(daemon, write_id)["code"] == "outcome_unknown"
+    _edited(fake, fake.block_ids(P1)[0])
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["code"] == "version_conflict", answer
+    assert "a part of the body before" not in answer["error"], answer

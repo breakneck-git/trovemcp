@@ -836,7 +836,10 @@ is in `before` of the write in `writes`: `append_body` it at the end, in pieces,
 block of it with `body_too_large` (a call no longer reads the body before the write and
 after it), only the page history in Notion brings it back. Blocks left after an edit between the
 calls (`version_conflict`) are named in the refusal: `read_body`, then `delete_blocks`
-those nobody edited. A body one call does not read comes back only from the page history
+those nobody edited. A `revert` broken off while it wrote the body before back leaves a
+part of it at the end of the page; where the body was edited after that
+(`version_conflict`), the refusal says of the part and names the same way by hand, the
+part trashed with the blocks that stood before. A body one call does not read comes back only from the page history
 in Notion.
 
 After an `append_body`, a `replace_body`, an `update_block`, or a `delete_blocks` that

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A `revert` of a `replace_body` broken off while it wrote the body before back
+  leaves a part of that body at the end of the page. Where the body was edited
+  after that, a `revert` again answered `version_conflict` with no word of the
+  part. Its refusal now says that the part stands at the end of the page, and
+  names the way by hand: the body before from `before` of the write, appended
+  with `append_body`, then the blocks that stood before it, the part among them,
+  trashed with `delete_blocks`.
+
 ## [0.2.4] - 2026-12-18
 
 ### Added

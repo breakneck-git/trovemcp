@@ -1926,10 +1926,15 @@ class WriteService:
                 stood = None if progress.get("trashed") else (
                     len(progress.get("left") or []) if "copied" in progress
                     else progress.get("of_old", 0), began["version_before"])
+                # The last revert of it, broken off with a part of the body before
+                # written: that part stands at the end, at the version it left.
+                last = self._last_revert(write_id, False)
+                part_by = last[0]["id"] if last is not None \
+                    and last[1].get("copied") is False and last[1].get("written") else None
                 try:
                     return body_write.unreplace(
                         self._conn, self._client, journal, page_id, back, stood, admit=admit,
-                        arrived=arrived, began=began["id"], whose=whose)
+                        arrived=arrived, began=began["id"], whose=whose, part_by=part_by)
                 except Refused as exc:
                     if done != "append_body" or made is not None or exc.code != "invalid_value":
                         raise
