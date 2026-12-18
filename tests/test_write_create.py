@@ -1337,7 +1337,9 @@ def test_the_same_key_with_the_same_template_returns_the_same_page(
 # it makes one, instead of a mismatch that a client may take for "made".
 
 
-def _broken_create(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *, lands: bool) -> None:
+def _broken_create(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *, lands: bool) -> dict:
+    """A create with a key that a bug of the daemon breaks, once its request was sent
+    (`lands`) or before: then nothing was sent, and the answer says so."""
     real = daemon.client.create_page
 
     def broken(body: dict) -> dict:
@@ -1346,27 +1348,34 @@ def _broken_create(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *, lands: bo
         raise RuntimeError("a bug of the daemon")
 
     monkeypatch.setattr(daemon.client, "create_page", broken)
-    with pytest.raises(RuntimeError):
-        daemon.service.handle({"op": "create_page", "profile": "editor", "caller": "t",
-                               "parent": MAIN_PARENT, "properties": {"Name": "Draft one"},
-                               "idempotency_key": "k-bug"}, os.getuid())
+    call = {"op": "create_page", "profile": "editor", "caller": "t", "parent": MAIN_PARENT,
+            "properties": {"Name": "Draft one"}, "idempotency_key": "k-bug"}
+    answer: dict = {}
+    if lands:
+        with pytest.raises(RuntimeError):
+            daemon.service.handle(call, os.getuid())
+    else:
+        answer = daemon.service.handle(call, os.getuid())
     monkeypatch.setattr(daemon.client, "create_page", real)
+    return answer
 
 
-def test_a_key_a_broken_create_left_without_a_page_moves_to_another_request(
+def test_a_key_a_create_broken_before_its_request_makes_the_page_when_called_again(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _broken_create(daemon, monkeypatch, lands=False)
+    answer = _broken_create(daemon, monkeypatch, lands=False)
+    assert answer["code"] == "internal_error" and "nothing was written" in answer["error"]
     (first,) = daemon.writes()
     assert (first["state"], first["reason"], first["idempotency_key"]) == (
-        "unknown", "RuntimeError", "k-bug")
+        "failed", "RuntimeError", "k-bug")
+    assert created_ids(fake) == []
     age(daemon, first["id"], 61)
 
-    again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-bug")
+    again = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
 
     assert again["ok"] is True and again["created"] is True, again
     (made,) = created_ids(fake)
-    assert again["id"] == made and again["page"]["Name"] == "Draft two"
+    assert again["id"] == made and again["page"]["Name"] == "Draft one"
 
 
 def test_a_key_a_broken_create_left_with_a_page_answers_that_page(

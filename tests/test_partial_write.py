@@ -195,11 +195,12 @@ def test_a_bug_before_any_request_was_sent_stays_an_internal_error(
         raise RuntimeError("a bug of ours")
 
     monkeypatch.setattr(body_write, "_anchor", broken)
-    with pytest.raises(RuntimeError):
-        daemon.service.handle({"op": "append_body", "profile": "editor", "caller": "t",
-                               "page_id": P1, "markdown": MARKDOWN,
-                               "expected_body_version": before}, os.getuid())
+    answer = daemon.service.handle({"op": "append_body", "profile": "editor", "caller": "t",
+                                    "page_id": P1, "markdown": MARKDOWN,
+                                    "expected_body_version": before}, os.getuid())
 
+    assert answer["code"] == "internal_error", answer
+    assert answer["error"].endswith("internal error: RuntimeError; nothing was written")
     assert _sizes(fake) == []
     row = _row(daemon)
     assert (row["state"], row["reason"]) == ("failed", "RuntimeError"), row

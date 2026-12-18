@@ -247,6 +247,8 @@ class NotionClient:
         self._last_sent: float | None = None
         self._requests = 0
         self._http_429 = 0
+        # Requests that write, sent: never zeroed (`writes_sent`).
+        self._writes_sent = 0
         self._last_429_seq = 0
         # (seq, pause) of the 429s that no later-numbered 429 matches or
         # exceeds in pause: the largest pause after any mark is among them.
@@ -666,6 +668,13 @@ class NotionClient:
             self._requests = 0
             self._http_429 = 0
 
+    def writes_sent(self) -> int:
+        """How many requests that write have gone out, from any thread: counted once
+        past the last point where one can still stop unsent, as its sending begins. The
+        same count before and after a call says that the call wrote nothing."""
+        with self._lock:
+            return self._writes_sent
+
     def saw_429_since(self, mark: int) -> bool:
         """Whether a 429 came back on any request numbered after `mark`."""
         return self._last_429_seq > mark
@@ -763,6 +772,8 @@ class NotionClient:
             with self._lock:
                 self.seq += 1
                 self._requests += 1
+                if write:
+                    self._writes_sent += 1
                 seq = self.seq
         self._mine.seq = seq
         sent = self._clock()

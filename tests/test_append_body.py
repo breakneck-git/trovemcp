@@ -1408,9 +1408,10 @@ def test_nothing_before_the_write_leaves_the_row_pending(
         raise RuntimeError("while reading")
 
     monkeypatch.setattr(daemon.client, "block_children", broken)
-    with pytest.raises(ValueError):
-        _append(daemon, "new", expected_body_version=version)
+    answer = _append(daemon, "new", expected_body_version=version)
 
+    assert answer["code"] == "internal_error", answer
+    assert "nothing was written" in answer["error"], answer
     row = _row(daemon)
     assert (row["state"], row["reason"]) == ("failed", "RuntimeError"), row
     assert fake.appends() == []

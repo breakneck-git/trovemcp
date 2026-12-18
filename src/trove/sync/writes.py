@@ -381,6 +381,29 @@ def _hyphenated(page_id: str) -> str:
 _NOT_KNOWN = "the body it left is not known"
 
 
+def _broke(journal: _Journal, exc: Exception) -> dict:
+    """The answer to a call a bug of ours ended before any request of it was sent:
+    `internal_error`, nothing written. Its row, unless a way out ended it already,
+    says the type of the error; the error is in the log."""
+    log.exception("a write failed in the daemon before any request of it was sent")
+    write_id = journal.end("failed", reason=type(exc).__name__) \
+        if journal.id is None or journal.pending() else journal.id
+    return refusal("internal_error", f"internal error: {type(exc).__name__}; "
+                   "nothing was written", write_id)
+
+
+def _unended(journal: _Journal, exc: BaseException) -> None:
+    """A bug of ours once a request was sent, or a stop: no row is left pending, which
+    would hold the page's body back from the sync (`bodies.Worker._written`)."""
+    if journal.pending():
+        # A create with a key may have made its page: its row is left as
+        # a lost answer leaves it, so a retry with the key looks for the
+        # page before it makes one (`_create_again`, `_create_instead`)
+        # rather than being refused as another request's.
+        journal.end("unknown" if journal.keyed() else "failed",
+                    reason=type(exc).__name__)
+
+
 class WriteService:
     """Carries out the calls of the write socket on the daemon's own connection
     and client."""
@@ -504,6 +527,7 @@ class WriteService:
             target_kind="page",
             target_id=_hyphenated(page_id) if isinstance(page_id, str) else None,
         )
+        sent = self._client.writes_sent()
         try:
             if not held:
                 raise Refused("busy", f"another write held the daemon for "
@@ -604,16 +628,16 @@ class WriteService:
             return refusal("ambiguous_retry", why, write_id)
         except _Unknown as exc:
             return _unknown(journal, exc)
+        except Exception as exc:
+            # A bug of ours before any request of the write went (`writes_sent`), in a
+            # call that takes up no row an earlier one left: nothing was written.
+            if (op != writes_admin.READ_ONLY and not isinstance(exc, Stopped)
+                    and not journal.keeps_lost_at and self._client.writes_sent() == sent):
+                return _broke(journal, exc)
+            _unended(journal, exc)
+            raise
         except BaseException as exc:
-            # A bug of ours, or a stop: no row is left pending, which would hold
-            # the page's body back from the sync (`bodies.Worker._written`).
-            if journal.pending():
-                # A create with a key may have made its page: its row is left as
-                # a lost answer leaves it, so a retry with the key looks for the
-                # page before it makes one (`_create_again`, `_create_instead`)
-                # rather than being refused as another request's.
-                journal.end("unknown" if journal.keyed() else "failed",
-                            reason=type(exc).__name__)
+            _unended(journal, exc)
             raise
 
     # -- update_page ------------------------------------------------------

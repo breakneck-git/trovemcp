@@ -392,6 +392,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "list_comments",
         "create_comment",
         "get_self",
+        "writes_sent",
         "get_property_item",
         "get_data_source",
         "search_data_sources",

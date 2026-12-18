@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A write whose daemon failed before any request of it was sent to Notion — in its
+  first look at the page, its place or what else the write goes by, or anywhere before —
+  is answered `internal_error`: nothing was written. Its row in `writes` is `failed` with
+  the type of the error, the error itself is in the log of `trove-sync`. Before, the
+  daemon closed the connection, and the client was told `outcome_unknown`, as if the
+  write may have landed. A failure once a request of the write was sent is still
+  `outcome_unknown`, and `partial_write` once part of a write of a body landed.
 - An `append_body` to a body one call no longer reads was refused
   `body_too_large` by the read before the write, with no word of what is next,
   though the tool says such a refusal names it. It now says that `append_body`
