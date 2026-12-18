@@ -100,6 +100,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   known, was refused with "the body it left could not be read", also where no
   read of it had failed. It now says that the body it left is not known, as the
   other refusals of a revert do.
+- A `revert` after a revert of a body that its daemon stopped before the first
+  request went to Notion answers `version_conflict` where the body was changed
+  since, not `invalid_value`: the row of the revert stopped says that it sent
+  nothing, so it is closed `failed` (`not_landed`) and the revert goes by the
+  version the write left. Once the body is back at that version, the revert is
+  done. A revert stopped once a request went, and a row journaled before rows
+  said so, are refused as before.
 
 ### Changed
 
@@ -118,13 +125,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `replace_body`, `update_block` and `delete_blocks` refuse the page with
   `body_too_large`, and the body is edited in Notion. Nothing is checked anew:
   the tools only say it.
-- A `revert` after a revert of a body that its daemon stopped before the first
-  request went to Notion answers `version_conflict` where the body was changed
-  since, not `invalid_value`: the row of the revert stopped says that it sent
-  nothing, so it is closed `failed` (`not_landed`) and the revert goes by the
-  version the write left. Once the body is back at that version, the revert is
-  done. A revert stopped once a request went, and a row journaled before rows
-  said so, are refused as before.
 
 ## [0.2.4] - 2026-12-18
 
