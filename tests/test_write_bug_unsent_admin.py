@@ -37,7 +37,7 @@ def _ready(daemon: Daemon, fake: FakeNotion, what: str) -> Callable[[], dict]:
 
 
 def _held(fake: FakeNotion) -> object:
-    return copy.deepcopy((fake._databases, fake._sources, fake._views, fake._pages))
+    return admin._state(fake), copy.deepcopy(fake._pages)
 
 
 @pytest.mark.parametrize("what", EVERY)

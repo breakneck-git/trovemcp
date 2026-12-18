@@ -1332,9 +1332,11 @@ def test_the_same_key_with_the_same_template_returns_the_same_page(
 
 
 # -- a create the daemon broke in ------------------------------------------------
-# A bug of the daemon in a create with a key leaves its row as a lost answer
-# does: a retry with the key, another request too, looks for the page before
-# it makes one, instead of a mismatch that a client may take for "made".
+# A bug of the daemon in a create with a key once its POST was sent leaves its row
+# as a lost answer does: a retry with the key, another request too, looks for the
+# page before it makes one, instead of a mismatch that a client may take for "made".
+# One before its POST was sent leaves its row `failed`, nothing made: the key with
+# another request is a mismatch, the same request made again makes the page.
 
 
 def _broken_create(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *, lands: bool) -> dict:
