@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `body_too_large` by the read before the write, with no word of what is next,
   though the tool says such a refusal names it. It now says that `append_body`
   refuses even the smallest piece and that the markdown is added by hand in
-  Notion, in the words every other refusal of it for size ends with.
+  Notion, as every other refusal of it for size does where no piece goes.
 - A `revert` of an `append_body` went by the body before it, not by the ids of
   its blocks, once a revert of it had itself been reverted, also where that
   wrote nothing and trashed nothing (the first had run out of time before its

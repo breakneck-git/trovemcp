@@ -398,6 +398,21 @@ def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 
+def test_a_replace_of_a_body_one_call_does_not_read_is_told_nothing_of_append_body(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _old(fake)
+    version = _read(daemon)["body_version"]
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)  # the body takes three
+
+    answer = _replace(daemon, "a\n", expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith("no more is read at once"), answer
+    assert "append_body refuses" not in answer["error"], answer
+    assert (fake.appends(), fake.deletes()) == ([], [])
+
+
 def test_a_replace_by_more_than_a_thousand_blocks_is_told_nothing_of_a_smaller_piece(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

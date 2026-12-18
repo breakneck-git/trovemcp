@@ -6,8 +6,9 @@ id is asked of Notion as a block: a page is `child_page`; a database, a
 data source or a block of another type is `invalid_value`. Then the tree,
 one level per request: `GET /v1/blocks/{id}/children` by pages of
 `notion.PAGE_SIZE`, and again for each block that has children — but a
-sub-page or a database inside, whose content is not this page's body. The children of a block go
-under its key `children`, and `trove.body` renders the tree.
+sub-page or a database inside, whose content is not this page's body. The
+children of a block go under its key `children`, and `trove.body` renders the
+tree.
 
 A read of a tree takes at most `TREE_BLOCKS_MAX` blocks in at most the
 requests its reader is given, the first one of the page included: the sync's
@@ -131,7 +132,8 @@ def reads(tree: list[dict], known: Container[str] = ()) -> tuple[int, int]:
     """(requests, blocks) read_body would take to read a body of `tree`, the
     blocks of its top level each with its children under `children`: the page,
     each page of `notion.PAGE_SIZE` of its children, and so of each block that
-    has some, but those of the ids `known`, whose children the reader is given (`Reader`)."""
+    has some, but those of the ids `known`, whose children the reader is given
+    (`Reader`)."""
     gets, blocks = 1, 0
 
     def level(children: list[dict]) -> None:
