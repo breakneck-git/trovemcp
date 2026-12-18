@@ -67,3 +67,27 @@ def test_a_page_made_by_a_request_notion_refuses_is_not_kept(
     assert refused(lambda: client.get_page(FIRST_MADE)).status == 404
     assert create(client, properties=NAME)["id"] == FIRST_MADE
     assert len(fake.posts()) == 2
+
+
+@pytest.mark.parametrize(("per_block", "ok"), [(9, True), (10, False)])
+def test_a_request_of_more_than_1000_blocks_is_a_validation_error(
+    client: NotionClient, per_block: int, ok: bool
+) -> None:
+    """100 blocks, each with `per_block` under it: 1000 blocks are the most."""
+    def block() -> dict:
+        text = [{"type": "text", "text": {"content": "x"}}]
+        return {"type": "bulleted_list_item", "bulleted_list_item": {
+            "rich_text": text, "children": [
+                {"type": "paragraph", "paragraph": {"rich_text": text}}
+                for _ in range(per_block)]}}
+
+    blocks = [block() for _ in range(100)]
+    if ok:
+        create(client, properties=NAME, children=blocks)
+        client.append_block_children(P1, {"children": blocks})
+        return
+    created = refused(lambda: create(client, properties=NAME, children=blocks))
+    appended = refused(lambda: client.append_block_children(P1, {"children": blocks}))
+    for error in (created, appended):
+        assert (error.status, error.code) == (400, "validation_error")
+        assert "1000" in str(error.message)

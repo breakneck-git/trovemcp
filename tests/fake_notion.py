@@ -1024,6 +1024,9 @@ class FakeNotion:
         text as it reads back; their children kept under their own ids."""
         if not isinstance(blocks, list) or len(blocks) > 100:
             raise _invalid("body.children.length should be <= 100")
+        if depth == 0 and _block_count(blocks) > REQUEST_BLOCKS_LIMIT:
+            raise _invalid(f"body.children: a request holds at most {REQUEST_BLOCKS_LIMIT} "
+                           "block elements, nested ones included")
         if depth > 2 and blocks:  # the top is 0: two levels of nesting under it
             raise _invalid("body.children: at most two levels of nesting in one request")
         out = []
@@ -1711,11 +1714,24 @@ _POST_PAGE_KEYS = frozenset({
 _PATCH_PAGE_KEYS = frozenset({
     "properties", "custom_page", "icon", "cover", "is_locked", "template", "erase_content",
     "notifications", "in_trash", "is_archived"})
+# "Payloads have a maximum size of 1000 block elements and 500KB overall."
+REQUEST_BLOCKS_LIMIT = 1000
+
+
 def _only_keys(body: dict, allowed: frozenset[str]) -> None:
     for key in body:
         if key not in allowed:
             raise _invalid(f"body.{key} should be not present")
 
+
+def _block_count(blocks: Any) -> int:
+    """Blocks of a request with the ones nested in them, as Notion counts its limit."""
+    total = 0
+    for block in blocks if isinstance(blocks, list) else []:
+        total += 1
+        if isinstance(block, dict) and isinstance(block.get(block.get("type")), dict):
+            total += _block_count(block[block["type"]].get("children"))
+    return total
 
 
 def _rich_text(value: Any, name: str) -> list[dict]:
