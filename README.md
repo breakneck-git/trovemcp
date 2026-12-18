@@ -803,7 +803,8 @@ the trash with the page.
 `restore_page` brings it back.
 
 A write of a body is not a lock either. `delete_blocks`, `replace_body`,
-`update_block` and the `revert` of an `append_body` read the body once, before
+`update_block` and the `revert` of an `append_body` or a `replace_body` read the body
+once, before
 their first request, and again before a request is sent again (after a 429, or a
 lost answer), or sent the first time once a read had to wait (a 429, a 5xx, a network
 error): blocks changed meanwhile are left as they are, and the write stops. Every write
@@ -820,6 +821,21 @@ told apart. After any such wait each new block still to be written under must al
 the body of the page, and the write stops at one that is not; with no such wait since the
 block was made this is not looked at, and a block moved to another page meanwhile gets
 the rest there.
+
+The `revert` of an `append_body` or a `replace_body` goes in parts where one call does
+not hold it. That of an append sends its blocks to the trash. That of a replace brings
+back the body before it: where the replace stopped before it trashed an old block, only
+its own blocks go to the trash and the old ones keep their ids; otherwise the body before
+is written anew at the end, as new blocks, and read back, and only then the blocks that
+stood before it go to the trash. A call trashes as many blocks as it has time for and
+names the rest in `left`: call `revert` on the same `write_id` again until `left` is
+empty. Between the calls the page holds both bodies. A `revert` that does not go on says
+what to do instead. A body before that one call does not write back (`body_too_large`)
+is in `before` of the write in `writes`: `append_body` it at the end, in pieces, then
+`delete_blocks` the blocks that stood before it. Blocks left after an edit between the
+calls (`version_conflict`) are named in the refusal: `read_body`, then `delete_blocks`
+those nobody edited. A body one call does not read comes back only from the page history
+in Notion.
 
 After an `append_body`, a `replace_body`, an `update_block`, or a `delete_blocks` that
 took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or

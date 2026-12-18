@@ -98,31 +98,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as well, or Notion gives a mention of a person as `@Anonymous`. A body kept
   before the capability was given says so until the page is edited or the
   weekly sweep reads it again.
-- The `revert` of a `replace_body` that stopped before it trashed any of the old
-  blocks sends only the blocks it wrote to the trash and writes nothing: the old
-  blocks keep their ids, and a body it refused before as `body_too_large` is
-  reverted. It trashes as many as one call holds and names the rest in `left`, as
-  the `revert` of an `append_body` does: call `revert` on the same write again until
-  `left` is empty. Either `revert` now stops with `version_conflict`, nothing
-  trashed, where a block it has still to trash is no longer in the body though the
-  body reads the same (the block moved to another page, one like it left in its
-  place); before, the `revert` of an `append_body` passed over such a block and
-  called itself done.
-- The `revert` of any other `replace_body` no longer has to fit in one call with
-  all its trashes, and a body it refused as `body_too_large` for the number of its
-  blocks is reverted. It writes the body before at the end of the body, reads it
-  back, and only then sends the blocks that stood before it to the trash, as many
-  as the call still holds; the rest is in `left`, and `revert` of the same write
-  again goes on. Between the calls the page holds both bodies. Its answer has
-  `written`, `trashed` and `left`, and a `dry_run` of it `blocks`, `trash` and
-  `left`. A `revert` that stopped while it wrote the body before leaves a part of
-  it at the end of the body: a `revert` again writes the body before whole after
-  it and trashes that part with the rest. Where the body such a `revert` left is
-  not known (the answer to an append of it was lost and the append landed, the
-  body was edited meanwhile, the daemon stopped among its appends), a `revert`
-  again is refused and says how to go on by hand. One whose daemon stopped once
-  the body before stood written and before its first trash is gone on with;
-  stopped after a trash, it is refused, with the blocks it had still to trash.
+- The `revert` of a `replace_body` goes in parts, as that of an `append_body` does,
+  and no longer has to fit in one call with a trash for every block: a body it
+  refused as `body_too_large` for the number of its blocks is reverted. A call
+  sends as many blocks to the trash as it has time for and names the rest in
+  `left`: call `revert` on the same write again until `left` is empty. Its answer
+  has `written`, `trashed` and `left`, and a `dry_run` of it `blocks`, `trash` and
+  `left`. Where the replace stopped before it trashed any of the old blocks, only
+  the blocks it wrote go to the trash and nothing is written: the old blocks keep
+  their ids. Otherwise the body before is written at the end of the body and read
+  back, and only then the blocks that stood before it go to the trash; the blocks
+  of the body are then new ones, as before. Between the calls the page holds both
+  bodies.
+- A `revert` of a `replace_body` that was broken off is gone on with by a `revert`
+  of the same write again. One that stopped while it wrote the body before left a
+  part of it at the end of the body: the next writes the body before whole after
+  it and trashes that part with the rest. One whose daemon stopped once the body
+  before stood written and before its first trash is gone on with from there.
+  Where the body such a `revert` left is not known (the answer to an append of it
+  was lost and the append landed, the body was edited meanwhile, the daemon
+  stopped among its appends, or after a trash), a `revert` again is refused, and
+  nothing is sent.
+- A `revert` of a `replace_body` or an `append_body` that is refused says what
+  to do instead. A body before that one call does not write back (more than 1000
+  blocks, or appends past the seconds of a call) is `body_too_large`; its refusal
+  names the way by hand, as does that of a `revert` broken off with the body it
+  left not known: the body before is in `before` of the write in `writes`, to
+  `append_body` at the end in pieces, then `delete_blocks` the blocks that stood
+  before it. Blocks a `revert` left in `left` that a `revert` again refuses (the
+  body was edited between the calls, or the body the last call left could not be
+  read) are named with how to trash them: `read_body`, then `delete_blocks` those
+  nobody edited. A body one call does not read is left to the page history in
+  Notion.
+- The `revert` of an `append_body` or a `replace_body` stops with
+  `version_conflict`, nothing trashed, where a block it has still to trash is no
+  longer in the body though the body reads the same (the block moved to another
+  page, one like it left in its place). Before, the `revert` of an `append_body`
+  passed over such a block and called itself done.
 - The `revert` of a `revert` that took several calls brings back the body the
   first of those calls found. Before, it wrote back what the last call had read,
   so the `revert` of the `revert` of an `append_body` trashed in two calls
