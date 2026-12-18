@@ -239,11 +239,7 @@ def _update_open(
 ) -> dict:
     waited = time.monotonic() - arrived
     live = read_before(conn, client, journal, page_id, expected)
-    found = _found(live, block_id, None)
-    if found is None:
-        raise Refused("invalid_value", f"block {block_id} is not a block of the body of "
-                      f"page {page_id}: read_body with_ids names them")
-    target, parent = found
+    target, parent = _target(live, page_id, block_id)
     sent = _update_of(target, parent, markdown)
     # The block's markdown before is what its revert writes back: lossless (`_update_of`).
     journal.update(before_json=canonical_json(body.own(target)[0]),
@@ -293,10 +289,7 @@ def _delete_open(
     live = read_before(conn, client, journal, page_id, expected)
     targets, parents = [], []
     for block_id in block_ids:
-        found = _found(live, block_id, None)
-        if found is None:
-            raise Refused("invalid_value", f"block {block_id} is not a block of the body of "
-                          f"page {page_id}: read_body with_ids names them")
+        found = _target(live, page_id, block_id)
         targets.append(found[0])
         parents.append(found[1])
     for outer in targets:
@@ -453,6 +446,14 @@ def _undelete_open(
 ) -> dict:
     waited = time.monotonic() - arrived
     live = read_before(conn, client, journal, page_id, expected)
+    # Blocks that stood in a copy of a synced block are brought back on the page of
+    # the original, not here.
+    for parent_id, stood in siblings.items():
+        held = _found(live, parent_id, None)
+        copy = (_copy_holding(live, parent_id) if held is None
+                else held[0] if body_read.is_copy(held[0]) else None)
+        if copy is not None:
+            raise _inside(copy, stood[0])
     # A block whose restore landed with its answer lost is in the body again.
     writer.old = [block_id for block_id in trashed if _found(live, block_id, None) is None]
     # The body after holds the blocks back: priced as the body before and the
@@ -525,14 +526,59 @@ def _without_trashed(live: list[dict[str, Any]], writer: _Writer, *,
 def _found(blocks: list[dict[str, Any]], block_id: str,
            parent: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
     """The block of `block_id` in the tree, at any depth, and the block it is
-    under (None at the top level)."""
+    under (None at the top level). Not inside a copy of a synced block: what is
+    there lives on another page (`body_read.is_copy`)."""
     for b in blocks:
         if bare(b["id"]) == bare(block_id):
             return b, parent
+        if body_read.is_copy(b):
+            continue
         below = _found(b.get("children") or [], block_id, b)
         if below is not None:
             return below
     return None
+
+
+def _copy_holding(blocks: list[dict[str, Any]], block_id: str) -> dict[str, Any] | None:
+    """The copy of a synced block in the tree that `block_id` is inside, at any
+    depth; None when it is in none."""
+    for b in blocks:
+        children = b.get("children") or []
+        if body_read.is_copy(b) and _anywhere(children, block_id):
+            return b
+        held = _copy_holding(children, block_id)
+        if held is not None:
+            return held
+    return None
+
+
+def _anywhere(blocks: list[dict[str, Any]], block_id: str) -> bool:
+    return any(bare(b["id"]) == bare(block_id) or _anywhere(b.get("children") or [], block_id)
+               for b in blocks)
+
+
+def _inside(copy: dict[str, Any], block_id: str) -> Refused:
+    """The refusal of a write to `block_id`, inside `copy` of a synced block: it
+    lives on the page of the original."""
+    source = ((copy.get("synced_block") or {}).get("synced_from") or {}).get("block_id")
+    of = f"synced block {source}" if source else "a synced block"
+    where = f"{source}'s page" if source else "the page of the original"
+    return Refused("invalid_value", f"block {block_id} is inside copy {copy['id']} of {of}, "
+                   f"it lives on {where}: write it there")
+
+
+def _target(live: list[dict[str, Any]], page_id: str,
+            block_id: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The block of `block_id` in the body `live` and the block it is under, or
+    Refused `invalid_value`: inside a copy of a synced block, or not there."""
+    found = _found(live, block_id, None)
+    if found is None:
+        copy = _copy_holding(live, block_id)
+        if copy is not None:
+            raise _inside(copy, block_id)
+        raise Refused("invalid_value", f"block {block_id} is not a block of the body of "
+                      f"page {page_id}: read_body with_ids names them")
+    return found
 
 
 # The blocks update_block writes: those markdown carries as themselves, but the rule.

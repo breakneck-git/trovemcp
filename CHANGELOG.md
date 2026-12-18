@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `update_block` and `delete_blocks` refuse blocks inside a copy of a synced block
+  (`invalid_value`, naming the copy and its original): they belong to the page of the
+  original. The copy itself is still a block of its page.
 - A write whose daemon failed before any request of it was sent to Notion — in its
   first look at the page, its place or what else the write goes by, or anywhere before —
   is answered `internal_error`: nothing was written. Its row in `writes` is `failed` with

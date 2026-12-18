@@ -546,7 +546,7 @@ tools; the rest appear only when you allow them.
 | `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts | profile: `write` |
 | `create_page` | creates a page in a collection, with properties and a body | profile: `write` |
 | `append_body`, `replace_body` | adds to or replaces a page's body from markdown | profile: `write` |
-| `update_block` | makes one block of a page's body, as `read_body` with `with_ids` names it, the given markdown | profile: `write` |
+| `update_block` | makes one block of a page's body, as `read_body` with `with_ids` names it, the given markdown; a block inside a copy of a synced block belongs to the original's page and is refused, by `delete_blocks` too | profile: `write` |
 | `delete_blocks` | sends blocks of a page's body, named as `update_block` names one, to Notion's trash with their children | profile: `write`, and `delete` where a block is or holds a page, `admin` where a block is or holds a database |
 | `apply_template`, `apply_template_destructive` | adds a template's content to a page of a collection; the second erases the body first | profile: `write` |
 | `add_comment` | comments on a page or answers a thread | profile: `comment` (or `write`, `admin`) |

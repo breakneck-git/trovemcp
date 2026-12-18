@@ -354,7 +354,7 @@ def _walk(client: NotionClient, reader: body_read.Reader, page_id: str,
                 if stuck is not None and bare(block["id"]) == bare(stuck):
                     raise _too_many() from None
                 raise
-        if body_read.holds_body(block) and not _is_copy(block):
+        if body_read.holds_body(block) and not body_read.is_copy(block):
             stack.append(_Level(None, None, False))
         else:
             stack[-1] = stack[-1]._replace(done=True)
@@ -514,13 +514,8 @@ def _blocks(tree: list[dict]) -> Iterator[dict]:
     those under a copy of a synced block are not."""
     for b in tree:
         yield b
-        if not _is_copy(b):
+        if not body_read.is_copy(b):
             yield from _blocks(b.get("children") or [])
-
-
-def _is_copy(block: dict) -> bool:
-    return bool(block.get("type") == "synced_block"
-                and (block.get("synced_block") or {}).get("synced_from"))
 
 
 def _texts(block: dict) -> tuple[str, ...]:

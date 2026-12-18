@@ -46,6 +46,16 @@ def holds_body(block: dict) -> bool:
     return bool(block.get("has_children")) and block.get("type") not in OWN_CONTENT
 
 
+def is_copy(block: dict) -> bool:
+    """Whether the block is a copy of a synced block: what Notion lists under it
+    lives on the page of the original, not on this one. An original says so with
+    `synced_from: null`; a synced block that does not say is taken for a copy."""
+    if block.get("type") != "synced_block":
+        return False
+    payload = block.get("synced_block")
+    return not isinstance(payload, dict) or payload.get("synced_from", True) is not None
+
+
 def own_content(blocks: list[dict]) -> frozenset[str]:
     """The types of `OWN_CONTENT` among `blocks` and the blocks in them, at any
     depth: the pages and databases that go where the blocks go. What is inside
