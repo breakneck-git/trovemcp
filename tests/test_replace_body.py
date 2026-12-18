@@ -411,23 +411,6 @@ def test_a_replace_by_more_than_a_thousand_blocks_is_told_nothing_of_a_smaller_p
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 
-def test_a_replace_counts_only_the_new_body_against_what_read_body_reads(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The old blocks go to the trash: three of them and two new ones fit in 3.
-    _old(fake)
-    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 3)
-
-    refused = _replace(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n")
-    assert refused["code"] == "body_too_large", refused
-    # No word of a smaller piece: what a replace does not write is not appended.
-    assert refused["error"].endswith("and no write could follow it"), refused
-    answer = _replace(daemon, "a\n\nb\n")
-
-    assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "a\n\nb\n"
-
-
 @pytest.mark.parametrize(("seconds", "lands"), [(15, False), (16, True)])
 def test_a_replace_weighs_each_request_at_its_price(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,

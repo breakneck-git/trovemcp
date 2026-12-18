@@ -150,18 +150,16 @@ def reads(tree: list[dict], known: Container[str] = ()) -> tuple[int, int]:
     return gets, blocks
 
 
-def readable(tree: list[dict], after: str, *, count_gets: bool = True, more: int = 0) -> None:
+def readable(tree: list[dict], after: str, *, more: int = 0) -> None:
     """Refused `body_too_large` when one call could not read a body of `tree`
     live (`reads`), `more` requests besides: no write could follow it. `after`
-    names the write. `count_gets` False: only its blocks, a write whose read
-    after is counted with all its requests (`body_write._within_one_call`)."""
-    gets, blocks = reads(tree)
-    gets += more
-    if (count_gets and gets > CALL_GETS_MAX) or blocks > TREE_BLOCKS_MAX:
-        raise Refused("body_too_large", f"after this {after} the body would hold {blocks} "
-                      f"blocks and take {gets} requests to read; read_body reads at most "
-                      f"{TREE_BLOCKS_MAX} in {CALL_GETS_MAX} in one call, and no write "
-                      "could follow it")
+    names the write. Its blocks are not counted: a body one call reads, with
+    the blocks one call writes, is fewer than `TREE_BLOCKS_MAX`."""
+    gets = reads(tree)[0] + more
+    if gets > CALL_GETS_MAX:
+        raise Refused("body_too_large", f"after this {after} the body would take {gets} "
+                      f"requests to read; read_body makes at most {CALL_GETS_MAX} in one "
+                      "call, and no write could follow it")
 
 
 def _too_large(gets_max: int) -> tuple[str, str]:

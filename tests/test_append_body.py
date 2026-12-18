@@ -1220,19 +1220,6 @@ def test_an_append_after_which_the_body_reads_in_as_many_requests_is_written(
     assert _read(daemon)["markdown"] == "kept\n\n- a\n\n  - a1\n\n- b\n"
 
 
-def test_an_append_after_which_the_body_holds_more_blocks_than_read_body_reads_is_refused(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _put(fake, P1, [block("paragraph", "kept"), block("paragraph", "too")])
-    version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 3)
-
-    answer = _append(daemon, "x\n\ny\n", expected_body_version=version)
-
-    assert answer["code"] == "body_too_large", answer
-    assert fake.appends() == []
-
-
 def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1251,19 +1238,6 @@ def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
                      expected_body_version=version)
     assert answer["ok"] is True, answer
     assert _read(daemon)["markdown"].count("\n\n") == 99
-
-
-def test_an_append_after_which_the_body_holds_as_many_blocks_as_read_body_reads_is_written(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _put(fake, P1, [block("paragraph", "kept"), block("paragraph", "too")])
-    version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 3)
-
-    answer = _append(daemon, "x\n", expected_body_version=version)
-
-    assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "kept\n\ntoo\n\nx\n"
 
 
 def test_a_block_notion_says_has_children_is_counted_as_its_read_even_with_none(
@@ -1403,25 +1377,6 @@ def test_an_append_to_a_body_whose_two_reads_take_the_call_says_that_no_piece_go
         "markdown, one block of the top level with all under it: add it to the body by "
         "hand in Notion"), answer
     assert "smaller piece" not in answer["error"], answer
-    assert fake.appends() == []
-
-
-@pytest.mark.parametrize(("most", "says"), [
-    (3, "append less in one call, a smaller piece of it still fits"),
-    (2, ("append_body refuses even the smallest piece of this markdown, one block of the top "
-         "level with all under it: add it to the body by hand in Notion")),
-])
-def test_an_append_past_the_blocks_read_body_reads_says_whether_a_smaller_piece_goes(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, most: int, says: str
-) -> None:
-    _put(fake, P1, [block("paragraph", "kept"), block("paragraph", "too")])
-    version = _read(daemon)["body_version"]
-    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", most)
-
-    answer = _append(daemon, "x\n\ny\n", expected_body_version=version)
-
-    assert answer["code"] == "body_too_large", answer
-    assert answer["error"].endswith(f"no write could follow it: {says}"), answer
     assert fake.appends() == []
 
 

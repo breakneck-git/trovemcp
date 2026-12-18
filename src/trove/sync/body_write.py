@@ -103,8 +103,7 @@ before that one call does not write back, and a revert stopped with the body it
 left not known, name the one way by hand (`by_hand`), and the page history for
 where `append_body` no longer follows it, and so does a revert that finds the
 body edited after one broken off left a part of the body before at its end, or
-all of it (`_unreplace_open`); a body before the page does not hold beside the body, that
-way with the trash first; a body one call does not
+all of it (`_unreplace_open`); a body one call does not
 read, the page history alone (`FROM_HISTORY`); the blocks left to trash that a revert
 again refuses, `delete_blocks` (`left_by_hand`).
 
@@ -646,11 +645,9 @@ def _fewer(blocks: list[dict[str, Any]]) -> str:
     return _NO_PIECE
 
 
-def by_hand(write_id: int, *, both: bool = True) -> str:
+def by_hand(write_id: int) -> str:
     """How the body before a write is put back by hand, where its revert does not
-    do it: the one text of every refusal that leaves it to the caller. `both`
-    False: the page does not hold the body and the body before at once, and the
-    blocks of the body go to the trash first.
+    do it: the one text of every refusal that leaves it to the caller.
 
     An `append_body` reads the body before it and after it in its one call
     (`_after_read`), so the way ends where those two reads pass a call, however
@@ -660,13 +657,9 @@ def by_hand(write_id: int, *, both: bool = True) -> str:
     names = "read_body with_ids names them"
     ends = (f"where {_REFUSES_ANY} of it with body_too_large (a call no longer reads the "
             f"body before the write and after it), {FROM_HISTORY}")
-    if both:
-        return (f"{where}: append_body it at the end, in pieces if it is long, then "
-                f"delete_blocks the blocks that stood before it ({names}), in several calls "
-                f"if there are many; {ends}")
-    return (f"{where}: the page does not hold both bodies at once, so delete_blocks the "
-            f"blocks of the body first ({names}), in several calls if there are many, then "
-            f"append_body the body before, in pieces if it is long; {ends}")
+    return (f"{where}: append_body it at the end, in pieces if it is long, then "
+            f"delete_blocks the blocks that stood before it ({names}), in several calls "
+            f"if there are many; {ends}")
 
 
 def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> str:
@@ -687,9 +680,7 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> str:
         if takes in asked:
             continue
         asked.add(takes)
-        after = [*live, block]
-        if body_read.reads(after)[1] <= body_read.TREE_BLOCKS_MAX \
-                and _fits_one_call(live, after, patches, 0, 0.0, more=finds):
+        if _fits_one_call(live, [*live, block], patches, 0, 0.0, more=finds):
             return f"{_APPEND_LESS} still fits"
     # Markdown that makes no block is no piece: the two reads alone are too many.
     return _NO_PIECE
@@ -837,8 +828,7 @@ def _copy_then_trash(
 
     The write of the body before and that read must fit in the call, each
     request at its price, or nothing is written and the refusal names the way by
-    hand (`by_hand`; a body with it of more blocks than `read_body` reads, that
-    way with the trash first); the trashes do not: as many as
+    hand (`by_hand`); the trashes do not: as many as
     the call still holds are sent, by the price and then by the clock, and the
     rest is left for a call again (`unappend`). A stop while the body before is
     being written leaves a part of it at the end: its row says `copied` false.
@@ -847,9 +837,6 @@ def _copy_then_trash(
     (`writes._left_by_reverts`)."""
     above = _admit_trash(live, admit)
     after = [*live, *blocks]
-    # Each is a body that is read, the two at once are not: the other way round.
-    with _else(by_hand(began, both=False)):
-        body_read.readable(after, "revert", count_gets=False)
     patches, finds = _appends(blocks)
     known = {b["id"]: b["children"] for b in live if "children" in b}
     with _else(by_hand(began)):
@@ -1037,11 +1024,9 @@ def _after_read(
         # No body read_before lets through holds one (it is not lossless): the level
         # of a trash is asked for wherever blocks go to it all the same.
         above = _admit_trash(live, admit)
-    # A body read_body cannot read after is one no write can follow: its blocks
-    # here, its requests with those of the whole call.
+    # A body read_body cannot read after is one no write can follow: its
+    # requests are counted with those of the whole call.
     with nullcontext() if replace else _else(partial(_less, live, blocks)):
-        body_read.readable(blocks if replace else [*live, *blocks],
-                           "replace" if replace else "append", count_gets=False)
         patches, finds = _appends(blocks)
         _within_one_call(live, blocks if replace else [*live, *blocks], patches,
                          len(live) if replace else 0, "replace" if replace else "append",

@@ -18,8 +18,8 @@ from fake_notion import FakeNotion, database_of
 from test_body import block, other
 from test_write_daemon import DS_MAIN, EDITED, P1, Daemon, page_id
 
-from trove.body import render
-from trove.notion import Stopped
+from trove.body import REQUEST_BLOCKS_MAX, render
+from trove.notion import PAGE_SIZE, Stopped
 from trove.sync import body_read
 from trove.write_access import Access
 from trove.write_values import Refused
@@ -212,6 +212,18 @@ def test_the_requests_of_one_call_are_read(daemon: Daemon, fake: FakeNotion) -> 
 
     assert "leaf" in _read(daemon, LOOSE)["markdown"]
     assert len(_gets(daemon)) == body_read.CALL_GETS_MAX
+
+
+def test_a_body_one_call_reads_and_writes_to_is_fewer_blocks_than_a_read_takes() -> None:
+    """No write counts the blocks of the body it leaves: a call reads the page
+    and then at most a page of the listing with each request left, and writes
+    at most the blocks of one call after them."""
+    read = (body_read.CALL_GETS_MAX - 1) * PAGE_SIZE
+
+    assert read + REQUEST_BLOCKS_MAX <= body_read.TREE_BLOCKS_MAX, (
+        "a write may now leave a body of more blocks than a read takes: bring back "
+        "the count of the blocks of the body after, before anything is written "
+        "(body_read.readable)")
 
 
 def test_read_body_takes_no_other_key(daemon: Daemon) -> None:

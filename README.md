@@ -834,10 +834,8 @@ what to do instead. A body before that one call does not write back (`body_too_l
 is in `before` of the write in `writes`: `append_body` it at the end, in pieces, then
 `delete_blocks` the blocks that stood before it; where `append_body` refuses even the
 smallest piece of it with `body_too_large` (a call no longer reads the body before the
-write and after it), only the page history in Notion brings it back. Where the page does
-not hold both bodies at once (more blocks together than `read_body` reads), the refusal
-names that way the other way round: `delete_blocks` the blocks of the body first, then
-`append_body` the body before. An `append_body` refused `body_too_large` says itself
+write and after it), only the page history in Notion brings it back. An
+`append_body` refused `body_too_large` says itself
 what is next: to append less in one call while a smaller piece still fits (a piece is
 blocks of the top level, each whole with what is under it), or that it refuses even the
 smallest piece, which is then added by hand in Notion. Blocks left after an edit between the
