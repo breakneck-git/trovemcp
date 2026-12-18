@@ -1137,6 +1137,55 @@ def test_a_view_id_that_is_not_an_id_sends_nothing(daemon: Daemon, fake: FakeNot
     assert [p for _m, p, _b, _h in fake.requests if p.startswith("/v1/views")] == []
 
 
+def _sent_writes(fake: FakeNotion) -> list[tuple[str, str]]:
+    return [(m, p) for m, p, _b, _h in fake.requests if m != "GET"]
+
+
+def test_a_dry_run_of_a_view_write_sends_no_write_and_says_what_it_would_send(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    (view,) = views_of(fake)
+    path = f"/v1/views/{view['id']}"
+    cases = [
+        (dict(op="create_view", collection="example_db", name="Open", type="table"),
+         {"method": "POST", "path": "/v1/views", "body": {
+             "data_source_id": DS_MAIN, "database_id": DB_MAIN, "name": "Open",
+             "type": "table"}}),
+        (dict(op="update_view", view_id=view["id"], name="Everything"),
+         {"method": "PATCH", "path": path, "body": {"name": "Everything"}}),
+        (dict(op="delete_view", view_id=view["id"]), {"method": "DELETE", "path": path}),
+    ]
+    for request, shown in cases:
+        answer = daemon.call(profile="owner", dry_run=True, **request)
+
+        assert answer["ok"] is True and answer["dry_run"] is True, answer
+        assert answer["notion_request"] == shown
+        assert daemon.writes()[-1]["state"] == "dry_run"
+    assert view_requests(fake) == []
+    assert [v["name"] for v in views_of(fake)] == ["Default view"]
+
+
+@pytest.mark.parametrize("op", ["apply_template", "apply_template_destructive"])
+def test_a_dry_run_of_a_template_sends_no_write_and_says_what_it_would_send(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    extra: dict[str, object] = {}
+    if op == "apply_template_destructive":
+        extra["expected_body_version"] = daemon.call(op="read_body", page_id=P1)["body_version"]
+    fake.requests.clear()
+
+    answer = daemon.call(op=op, profile="owner", page_id=P1, template="default",
+                         dry_run=True, **extra)
+
+    assert answer["ok"] is True and answer["dry_run"] is True, answer
+    sent = answer["notion_request"]
+    assert (sent["method"], sent["path"]) == ("PATCH", f"/v1/pages/{P1}")
+    assert sent["body"]["template"] == {"type": "default"}
+    assert sent["body"].get("erase_content", False) is (op == "apply_template_destructive")
+    assert daemon.writes()[-1]["state"] == "dry_run"
+    assert _sent_writes(fake) == []
+
+
 def test_delete_view_and_its_row(daemon: Daemon, fake: FakeNotion) -> None:
     made = daemon.call(op="create_view", profile="owner", collection="example_db",
                        name="Open", type="table")
