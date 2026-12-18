@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from fake_notion import FakeNotion, database_of
 from test_server_write import CALLER, _config, _session
 from test_write_daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, P1, PROFILES, Daemon
 
+from trove.sync import writes_admin
+from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import schema_hash
 
 PROFILES_4 = PROFILES + """
@@ -1184,6 +1187,45 @@ def test_a_dry_run_of_a_template_sends_no_write_and_says_what_it_would_send(
     assert sent["body"].get("erase_content", False) is (op == "apply_template_destructive")
     assert daemon.writes()[-1]["state"] == "dry_run"
     assert _sent_writes(fake) == []
+
+
+@pytest.mark.parametrize("op", ["update_schema", "update_database", "create_view", "update_view"])
+def test_a_write_that_landed_and_then_broke_in_the_daemon_is_a_failed_row_that_says_so(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The request went and Notion did it; the daemon broke making the answer. The
+    journal, which `writes` and `revert` read, must not say it did not land."""
+    request: dict[str, object] = {"op": op, "profile": "owner", "caller": "t",
+                                  "collection": "example_db"}
+    if op == "update_schema":
+        request |= {"changes": [{"op": "rename_property", "property": "Notes",
+                                 "name": "Remarks"}],
+                    "expected_schema_hash": stored_hash(daemon)}
+        target: tuple[object, str] = (writes_admin.AdminWrites, "_refresh")
+    elif op == "update_database":
+        request["title"] = "Examples"
+        target = (writes_admin, "_database_shown")
+    elif op == "create_view":
+        request |= {"name": "Open", "type": "table"}
+        target = (writes_admin, "_view_shown")
+    else:
+        (view,) = views_of(fake)
+        request = {"op": op, "profile": "owner", "caller": "t", "view_id": view["id"],
+                   "name": "Everything"}
+        target = (writes_admin, "_view_shown")
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("the answer could not be made")
+
+    monkeypatch.setattr(*target, broken)
+    with pytest.raises(RuntimeError):
+        daemon.service.handle(request, os.getuid())
+
+    row = daemon.writes()[-1]
+    assert (row["op"], row["state"]) == (op, "failed")
+    assert row["reason"] == f"{LANDED_THEN_FAILED}: RuntimeError"
+    assert len([m for m, p, _b, _h in fake.requests if m in ("PATCH", "POST")
+                and not p.endswith("/query")]) == 1
 
 
 def test_delete_view_and_its_row(daemon: Daemon, fake: FakeNotion) -> None:
