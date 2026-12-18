@@ -4,6 +4,7 @@ stood before it go to the trash, as many as one call holds; what a call leaves,
 a revert of the same write again takes up. No block goes to the trash before the
 body before stands written and the row of the revert says so. The revert of
 such a revert, done or not, brings back the body the first of its calls found.
+A revert broken off: `test_revert_replace_broken_off.py`.
 Notion is the fake on 127.0.0.1; every id and text is invented.
 """
 
@@ -157,30 +158,6 @@ def test_an_edit_before_the_body_before_is_read_back_sends_no_block_to_the_trash
     assert (row["state"], row["version_after"]) == ("failed", "unknown")
     assert json.loads(row["after_json"]) == {
         "written": 3, "of": 3, "copied": False, "trashed": 0, "of_old": 2}
-
-
-def test_a_revert_stopped_while_it_wrote_the_body_before_is_not_guessed_at(
-    daemon: Daemon, fake: FakeNotion
-) -> None:
-    """The body before goes in two appends and Notion refuses the second: the
-    blocks of the first stand at the end. A revert again does not take them for
-    the body before, nor for the write's: it says how to go on by hand."""
-    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
-    done = _replace(daemon, "new\n")
-    assert done["ok"] is True, done
-    fake.fail(f"/v1/blocks/{P1}/children", 400, 1, method="PATCH", after=1)
-    stopped = _revert(daemon, done["write_id"])
-    assert stopped["code"] == "partial_write", stopped
-    assert len(fake.block_ids(P1)) == 101
-    sent = len(fake.requests)
-
-    answer = _revert(daemon, done["write_id"])
-
-    assert answer["code"] == "invalid_value", answer
-    assert f"by write {stopped['write_id']}" in answer["error"], answer
-    assert f"'before' of write {done['write_id']}" in answer["error"], answer
-    assert "append_body" in answer["error"] and "delete_blocks" in answer["error"], answer
-    assert _sent(fake, sent) == []
 
 
 def test_a_revert_that_wrote_nothing_of_the_body_before_holds_back_no_revert(

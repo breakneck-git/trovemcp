@@ -116,8 +116,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again goes on. Between the calls the page holds both bodies. Its answer has
   `written`, `trashed` and `left`, and a `dry_run` of it `blocks`, `trash` and
   `left`. A `revert` that stopped while it wrote the body before leaves a part of
-  it at the end of the body: a `revert` again is refused and says how to go on by
-  hand.
+  it at the end of the body: a `revert` again writes the body before whole after
+  it and trashes that part with the rest. Where the body such a `revert` left is
+  not known (the answer to an append of it was lost and the append landed, the
+  body was edited meanwhile, the daemon stopped among its appends), a `revert`
+  again is refused and says how to go on by hand. One whose daemon stopped once
+  the body before stood written and before its first trash is gone on with;
+  stopped after a trash, it is refused, with the blocks it had still to trash.
 - The `revert` of a `revert` that took several calls brings back the body the
   first of those calls found. Before, it wrote back what the last call had read,
   so the `revert` of the `revert` of an `append_body` trashed in two calls

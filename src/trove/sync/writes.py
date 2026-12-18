@@ -1914,9 +1914,10 @@ class WriteService:
                                                arrived=arrived, gone=gone, whose=whose,
                                                written=0)
                 # The markdown before, at the version the write left (an append
-                # journaled before its blocks were kept by id too).
+                # journaled before its blocks were kept by id too), or the one a
+                # revert broken off while it wrote that body back left.
                 back = {"markdown": json.loads(began["before_json"]),
-                        "expected_body_version": row["version_after"], "dry_run": dry_run}
+                        "expected_body_version": version, "dry_run": dry_run}
                 # None of the blocks before it went to the trash: where they still
                 # stand, only what it wrote goes there, and they keep their ids. A
                 # revert that wrote the body before back found all it left to trash.
@@ -2040,11 +2041,14 @@ class WriteService:
         `by_hand`. Last, how many of the first of the blocks to trash may be in the
         trash already (`_gone`).
 
-        The last such revert of a replace may have stopped while it wrote the body
-        before back (`copied` false in its row: `body_write._copy_then_trash`): a
-        part of that body stands at the end, or all of it not read back. No revert
-        takes that up: refused, with the way by hand (`body_write.by_hand`) from
-        the row that holds the body before, `began`.
+        The last such revert of a replace may have stopped before the body before
+        stood written back and read (`copied` false in its row:
+        `body_write._copy_then_trash`): a part of that body stands at the end, or
+        none. With the version of the body it left known, no blocks are left and
+        that version is given: the body before is written whole anew after all
+        that stands there, the part among it (`body_write.unreplace`). Its body
+        after not known, no revert takes it up: refused, with the way by hand
+        (`body_write.by_hand`) from the row that holds the body before, `began`.
 
         A revert left `pending`, or closed `unknown` as its daemon stopped
         (`close_stopped`), was under way when its daemon stopped (a write
@@ -2053,39 +2057,56 @@ class WriteService:
         body (`in_body`: the blocks of an append) or none (those of a delete),
         it moved nothing: it is closed `failed` and passed over. Else it may
         have moved the body: it is closed `unknown`, its body after not known,
-        with what the reverts before it left; so it is refused, now and after.
-        A read of the body Notion fails leaves it as it was, looked at again. So
-        is one of a replace no revert before which left blocks to trash: the
-        version the replace left alone tells whether it moved the body."""
+        with what the reverts before it left, or, none of them having left blocks
+        to trash (a replace), with `copied` false; so it is refused, now and after.
+        A read of the body Notion fails leaves it as it was, looked at again.
+
+        One that had written the body before back kept that in its row before its
+        first trash (`copied`, its own `left`, the version of that body), and these
+        stay its own. The body at that version with each of those blocks in it, it
+        trashed none: it is closed `failed`, and the next revert goes on from it.
+        Else it is closed `unknown`, and that revert is refused with those blocks."""
         for row in self._conn.execute(
-            "SELECT id FROM writes WHERE op = 'revert' AND reverts = ? "
-            "AND (state = 'pending' OR (state = 'unknown' AND reason = ?)) ORDER BY id",
-            (write_id, _STOPPED)
+            "SELECT id, after_json, version_after FROM writes WHERE op = 'revert' "
+            "AND reverts = ? AND (state = 'pending' OR (state = 'unknown' AND reason = ?)) "
+            "ORDER BY id", (write_id, _STOPPED)
         ).fetchall():
+            stopped = _Journal(self._conn)
+            stopped.id = row["id"]
+            own = json.loads(row["after_json"] or "{}")
+            if isinstance(own, dict) and own.get("copied"):
+                if row["version_after"] not in (None, "unknown") and body_write.unmoved(
+                        self._conn, self._client, page_id, own["left"], row["version_after"],
+                        in_body=True):
+                    stopped.close("failed", reason=_STOPPED)
+                else:
+                    stopped.close("unknown", reason="outcome_unknown", version_after="unknown")
+                continue
             earlier = self._last_revert(write_id, made is not None, below=row["id"])
             left = made if earlier is None or earlier[1].get("left") is None \
                 else earlier[1]["left"]
             before = version if earlier is None else earlier[0]["version_after"]
-            if left is None:
-                continue
-            stopped = _Journal(self._conn)
-            stopped.id = row["id"]
             if before not in (None, "unknown") and body_write.unmoved(
-                    self._conn, self._client, page_id, left, before, in_body=in_body):
-                stopped.close("failed", reason="not_landed", after_json=canonical_json({"left": left}))
+                    self._conn, self._client, page_id, left or [], before, in_body=in_body):
+                stopped.close("failed", reason="not_landed", **(
+                    {} if left is None else {"after_json": canonical_json({"left": left})}))
                 continue
             stopped.close("unknown", reason="outcome_unknown", version_after="unknown",
-                          after_json=canonical_json({"left": left}))
+                          after_json=canonical_json(
+                              {"copied": False} if left is None else {"left": left}))
         last = self._last_revert(write_id, made is not None)
         if last is None:
             return made, version, 0
         left, after, by = last[1].get("left"), last[0]["version_after"], last[0]["id"]
         if last[1].get("copied") is False:
+            if after not in (None, "unknown"):
+                assert made is None  # only the revert of a replace writes a body back
+                return None, after, 0
             raise Refused(
                 "invalid_value",
-                f"write {write_id} was reverted in part by write {by}, which stopped as it "
-                f"wrote the body before back, at the end of the body: "
-                f"{body_write.by_hand(write_id if began is None else began)}",
+                f"write {write_id} was reverted in part by write {by}, which stopped before "
+                "it had the body before written back and read, and the body it left is not "
+                f"known: {body_write.by_hand(write_id if began is None else began)}",
             )
         if left is None:  # journaled before `left` was kept: all the append made
             assert made is not None

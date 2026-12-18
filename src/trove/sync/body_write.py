@@ -692,8 +692,10 @@ def _copy_then_trash(
     request at its price, or nothing is written; the trashes do not: as many as
     the call still holds are sent, by the price and then by the clock, and the
     rest is left for a call again (`unappend`). A stop while the body before is
-    being written leaves a part of it at the end: its row says `copied` false,
-    and no revert takes that up."""
+    being written leaves a part of it at the end: its row says `copied` false.
+    With the body it left read as that, a revert again comes here anew, that part
+    among the blocks of `live`; else none takes it up
+    (`writes._left_by_reverts`)."""
     above = _admit_trash(live, admit)
     after = [*live, *blocks]
     body_read.readable(after, "revert", count_gets=False)
