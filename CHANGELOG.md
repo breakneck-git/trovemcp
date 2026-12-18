@@ -45,10 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `replace_body`, written back) left the write not reverted for good: every
   `revert` of it after was refused, with the word that nothing was left to
   trash. The `revert` after it now reads the body, finds none of those blocks in
-  it, and is done itself with nothing to trash (`written` 0, `trashed` 0, `left`
-  empty): the write is reverted by it, and a `revert` of that one brings back
-  what the write had left. Where some of the blocks are still in the body, it is
-  refused as before.
+  it and the body is the one before the write, and is done itself with nothing
+  to trash (`written` 0, `trashed` 0, `left` empty): the write is reverted by
+  it, and a `revert` of that one brings back what the write had left. Where
+  some of the blocks are still in the body, the body was edited since, or the
+  `revert` stopped had not read the body the write left, it is refused as
+  before.
 - A `revert` of a `replace_body` that had the body before written back and ended
   by itself, the body it left not known, was said to have been "stopped while it
   sent" blocks to the trash. Its refusal now says that the body it left is not

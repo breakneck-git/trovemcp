@@ -2080,9 +2080,12 @@ class WriteService:
         first trash (`copied`, its own `left`, the version of that body), and these
         stay its own. The body at that version with each of those blocks in it, it
         trashed none: it is closed `failed`, and the next revert goes on from it.
-        The body with none of those blocks in it, it trashed them all: it is closed
-        `failed` too, with none left at the version of the body read, and the next
-        revert is done with nothing to trash (`_close_stopped`). Else it is closed
+        The body with none of those blocks in it, and the one before the write (at
+        the `version_before` of the row the revert of the write begins from:
+        `began`, else the write), it trashed them all: it is closed `failed` too,
+        with none left at the version of the body read, and the next revert is
+        done with nothing to trash, where the row keeps the body it read
+        (`_close_stopped`). Else it is closed
         `unknown`, and that revert is refused with those blocks: it was stopped
         before or while it sent them to the trash. The call that closes it has
         read the body and names those of them still in it; one after reads no
@@ -2101,6 +2104,12 @@ class WriteService:
         # Of the reverts closed here as stopped among their trashes, the blocks
         # each had left that are in the body as just read; None, that body not read.
         in_the_body: dict[int, list[str] | None] = {}
+        # The version of the body before the write: where its blocks are of the
+        # body, a revert stopped that left none of them left that body.
+        before = self._conn.execute(
+            "SELECT version_before FROM writes WHERE id = ?",
+            (write_id if began is None else began,)).fetchone()["version_before"] \
+            if in_body else None
         for row in self._conn.execute(
             "SELECT id, after_json, version_after FROM writes WHERE op = 'revert' "
             "AND reverts = ? AND (state = 'pending' OR (state = 'unknown' AND reason = ?)) "
@@ -2110,7 +2119,7 @@ class WriteService:
             if isinstance(own, dict) and own.get("copied"):
                 moved, there = self._close_stopped(
                     row["id"], page_id, own["left"], row["version_after"], in_body=True,
-                    unmoved=_STOPPED)
+                    unmoved=_STOPPED, before=before)
             else:
                 earlier = self._last_revert(write_id, made is not None, below=row["id"])
                 left = made if earlier is None or earlier[1].get("left") is None \
@@ -2118,7 +2127,7 @@ class WriteService:
                 moved, there = self._close_stopped(
                     row["id"], page_id, left or [],
                     version if earlier is None else earlier[0]["version_after"],
-                    in_body=in_body, unmoved="not_landed",
+                    in_body=in_body, unmoved="not_landed", before=before,
                     kept_unmoved=None if left is None else {"left": left},
                     kept_moved={"copied": False} if left is None else {"left": left})
                 moved = moved and in_body and left is not None
@@ -2171,6 +2180,7 @@ class WriteService:
 
     def _close_stopped(self, row_id: int, page_id: str, blocks: list[str],
                        version: str | None, *, in_body: bool, unmoved: str,
+                       before: str | None,
                        kept_unmoved: dict[str, Any] | None = None,
                        kept_moved: dict[str, Any] | None = None,
                        ) -> tuple[bool, list[str] | None]:
@@ -2182,13 +2192,24 @@ class WriteService:
         (None: its own stays). Whether it may have moved the body, and those of
         `blocks` in the body now, where it was read.
 
-        Between the two: it had blocks of the body to trash (`in_body`), and
-        the body as read holds none of them. It trashed them all, or someone
-        did since, and nothing of them is left: the row is `failed`, its reason
-        that its daemon stopped, with no block left (`left` empty, beside what
-        `kept_moved` or its own keeps) at the version of the body read, whatever
-        that is: the call sends nothing for it. The revert after it goes on from
-        there, with nothing to trash, and it is that one that reverts the write."""
+        Between the two, a revert that had blocks of the body to trash and
+        trashed them all. `before`: the version of the body before the write it
+        reverts (None: its blocks are not of the body, those of a delete, and
+        there is no such end). It is told by all of these: the body as read
+        holds none of `blocks`; it is at `before`, the body before the write and
+        no other, which no id of a block tells and the version does; and the row
+        keeps the body before it (`before_json`: a revert stopped before its
+        read kept none), read at `version`, the one it went on from. The body
+        before is kept ahead of the look at its version (`body_write.read_before`),
+        so a row may hold another: only one that had written the body before back
+        (`copied`) read at a version of its own, before that. Then the row is
+        `failed`, its reason that its daemon stopped, with no block left (`left`
+        empty, beside what `kept_moved` or its own keeps) at the version read:
+        the call sends nothing for it. The revert after it goes on from there,
+        with nothing to trash, and it is that one that reverts the write; a
+        revert of that one brings back the body this row keeps, the one the
+        write left (`_began`). With any of them not so, none of the blocks
+        being in the body tells nothing of what else was done to it: `unknown`."""
         stopped = _Journal(self._conn)
         stopped.id = row_id
         still, there, now = body_write.still_there(
@@ -2197,17 +2218,21 @@ class WriteService:
         after = {} if kept is None else {"after_json": canonical_json(kept)}
         if still:
             stopped.close("failed", reason=unmoved, **after)
-        elif in_body and blocks and there == []:
-            if kept is None:
-                own = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
-                                         (row_id,)).fetchone()
-                kept = json.loads(own["after_json"] or "{}")
-            stopped.close("failed", reason=_STOPPED, version_after=now,
-                          after_json=canonical_json({**kept, "left": []}))
             return False, there
-        else:
-            stopped.close("unknown", reason="outcome_unknown", version_after="unknown", **after)
-        return not still, there
+        if before is not None and blocks and there == [] and now == before:
+            own = self._conn.execute(
+                "SELECT after_json, before_json, version_before FROM writes WHERE id = ?",
+                (row_id,)).fetchone()
+            progress = json.loads(own["after_json"] or "{}")
+            if not isinstance(progress, dict):
+                progress = {}
+            if own["before_json"] is not None and (
+                    progress.get("copied") or own["version_before"] == version):
+                stopped.close("failed", reason=_STOPPED, version_after=now, after_json=(
+                    canonical_json({**(progress if kept is None else kept), "left": []})))
+                return False, there
+        stopped.close("unknown", reason="outcome_unknown", version_after="unknown", **after)
+        return True, there
 
     @staticmethod
     def _stopped_trashing(left: list[str], there: list[str] | None,
@@ -2222,11 +2247,15 @@ class WriteService:
         read it (`_left_by_reverts`); None: it has not, and of `left` any number
         of the first in a row, from none to all, may be in the trash already,
         where `delete_blocks` refuses them: how many, only a read of the body tells.
+        With `left` empty (the revert before it had left none) there is no block
+        to say that of: only that none is to trash by hand.
 
         A revert that ended by itself is not said so: its row tells what it
         trashed, and only the body it left is not known."""
         said = f"which was stopped before or while it sent to the trash {what}: "
         if there is None:
+            if not left:  # it went on from one that left none: no block to speak of
+                return said + by_hand(left)
             return (f"{said}any number of the first of these in a row, from none to all "
                     "of them, may be in the trash already, and how many is not known "
                     "without a read of the body: read_body with_ids first, and trash only "

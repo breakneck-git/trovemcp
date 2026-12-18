@@ -15,7 +15,9 @@ from fake_notion import FakeNotion
 from test_append_body import (
     _append,
     _read,
+    refused_past_a_stopped_revert,
     reverted_past_a_stopped_revert,
+    someone_adds_a_paragraph,
     stopped_revert,
 )
 from test_body import block
@@ -347,12 +349,53 @@ def test_a_revert_stopped_after_its_last_trash_is_closed_and_the_replace_reverte
     assert {method for method, _path in _sent(fake, since)} == {"GET"}
     assert fake.deletes() == sent
     assert _read(daemon)["markdown"] == before
+    stood = fake.block_ids(P1)
     back = _revert(daemon, answer["write_id"])
     assert back["ok"] is True, back
+    gone = back["trashed"]
     while back["left"]:
         back = _revert(daemon, answer["write_id"])
         assert back["ok"] is True, back
+        gone += back["trashed"]
     assert _read(daemon)["markdown"] == after
+    # Only the blocks of the body before the replace, read then, go to the trash.
+    assert gone == len(stood) == 2, (gone, stood)
+    assert fake.deletes() == [*sent, *stood]
+
+
+@HOW
+def test_a_revert_stopped_after_its_last_trash_is_refused_once_the_body_was_edited(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """None of the blocks it had to trash is in the body, and a paragraph of
+    someone else is: the body is not the one before the replace. The revert
+    after is refused, and the row of the one stopped keeps what was its own."""
+    write_id, stopped, kept, before, _after_it = _stopped_after_its_last_trash(
+        daemon, fake, monkeypatch, how)
+    theirs = someone_adds_a_paragraph(fake)
+    sent = fake.deletes()
+
+    answer = _revert(daemon, write_id)
+
+    refused_past_a_stopped_revert(daemon, fake, write_id, stopped, answer, sent)
+    assert json.loads(_row(daemon, stopped)["after_json"]) == kept
+    assert theirs in fake.block_ids(P1)
+    assert _read(daemon)["markdown"] == before + "\ntheirs\n"
+
+
+def test_a_revert_stopped_after_its_last_trash_whose_row_keeps_no_body_before_is_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, stopped, _kept, before, _after_it = _stopped_after_its_last_trash(
+        daemon, fake, monkeypatch, "pending")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = NULL WHERE id = ?", (stopped,))
+    sent = fake.deletes()
+
+    answer = _revert(daemon, write_id)
+
+    refused_past_a_stopped_revert(daemon, fake, write_id, stopped, answer, sent)
+    assert _read(daemon)["markdown"] == before
 
 
 @HOW

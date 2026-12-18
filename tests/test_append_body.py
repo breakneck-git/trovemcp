@@ -962,9 +962,128 @@ def test_a_revert_of_an_append_stopped_after_its_last_trash_is_closed_and_the_ap
     assert {method for method, _path, _body, _ in fake.requests[since:]} == {"GET"}
     assert fake.deletes() == trashed
     assert _read(daemon)["markdown"] == "kept\n"
+    stood = fake.block_ids(P1)
     back = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
     assert back["ok"] is True, back
     assert _read(daemon)["markdown"] == after
+    # Only the blocks of the body before the append, read then, go to the trash.
+    assert back["trashed"] == len(stood) == 1, back
+    assert fake.deletes() == [*trashed, *stood]
+
+
+def someone_adds_a_paragraph(fake: FakeNotion) -> str:
+    """Someone else writes a paragraph at the end of the page: its id."""
+    added = block("paragraph", "theirs")
+    fake._children[P1].append(added)
+    return added["id"]
+
+
+def refused_past_a_stopped_revert(daemon: Daemon, fake: FakeNotion, write_id: int,
+                                  stopped: int, answer: dict, trashed: list[str]) -> None:
+    """Revert `stopped` of write `write_id` was under way when its daemon stopped,
+    and none of the blocks it had to trash is in the body; but the body is not
+    known to be the one before the write, left by that revert: `answer`, that of
+    the revert after it, is refused, the row of the one stopped is closed with
+    its body after not known, the write is not reverted, and no block went to
+    the trash since `trashed` were."""
+    assert answer["code"] == "invalid_value", answer
+    assert f"by write {stopped}, which was stopped before or while it sent" in answer["error"], \
+        answer
+    assert ("none of the blocks it had left to trash is in the body now, and nothing of them "
+            "is left to trash") in answer["error"], answer
+    rows = {r["id"]: r for r in daemon.writes()}
+    row = rows[stopped]
+    assert (row["state"], row["reason"], row["version_after"]) == (
+        "unknown", "outcome_unknown", "unknown"), row
+    assert rows[write_id]["reverted_by"] is None, rows[write_id]
+    assert fake.deletes() == trashed
+
+
+def test_a_stopped_revert_of_an_append_with_none_of_its_blocks_in_a_body_edited_since_is_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """None of the blocks of the append is in the body, and a paragraph of
+    someone else is: the body is not the one before the append. The revert after
+    is refused as one that does not know what the stopped one left, and a revert
+    of it could not take that paragraph for what the append had replaced."""
+    write_id, stopped, _after = _all_trashed_by_a_stopped_revert(daemon, fake, monkeypatch)
+    theirs = someone_adds_a_paragraph(fake)
+    trashed = fake.deletes()
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    refused_past_a_stopped_revert(daemon, fake, write_id, stopped, answer, trashed)
+    assert theirs in fake.block_ids(P1)
+    assert _read(daemon)["markdown"] == "kept\n\ntheirs\n"
+
+
+def test_a_revert_stopped_before_it_read_the_body_is_not_passed_with_the_blocks_gone_by_hand(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row of the revert stopped keeps no body before it: it read none. The
+    blocks of the append trashed by hand, the body is the one before the append;
+    the revert after is refused all the same, for a revert of it would have no
+    body to bring back."""
+    write_id, made = _five(daemon, fake, monkeypatch)
+    stopped = stopped_revert(daemon, write_id)
+    for block_id in made:
+        fake._trash_block(block_id)
+    assert _read(daemon)["markdown"] == "kept\n"
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    refused_past_a_stopped_revert(daemon, fake, write_id, stopped, answer, [])
+
+
+def test_a_stopped_revert_that_read_a_body_at_another_version_is_not_passed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body before is kept in the row before its version is looked at: the
+    revert stopped read a body that was not the one the append left. That body
+    is not what a revert of the revert after would bring back: refused."""
+    write_id, stopped, _after = _all_trashed_by_a_stopped_revert(daemon, fake, monkeypatch)
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET before_json = ?, version_before = 'of another body' "
+            "WHERE id = ?", (json.dumps("kept\n\nelse\n"), stopped))
+    trashed = fake.deletes()
+    assert _read(daemon)["markdown"] == "kept\n"
+
+    answer = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    refused_past_a_stopped_revert(daemon, fake, write_id, stopped, answer, trashed)
+
+
+def test_a_revert_stopped_with_none_left_then_an_edit_is_not_said_to_have_blocks_in_the_trash(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revert stopped after one that left no block to trash, and an edit: the
+    call that closes it has read the body, and says that none is in it; the call
+    after reads none, and says that none was left, not that any number of the
+    first of no blocks may be in the trash."""
+    write_id, _stopped, _after = _all_trashed_by_a_stopped_revert(daemon, fake, monkeypatch)
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 1, method="GET", after=1)
+    assert daemon.call(op="revert", profile="editor", write_id=write_id)["code"] == "notion_error"
+    stopped = stopped_revert(daemon, write_id)
+    someone_adds_a_paragraph(fake)
+    trashed = fake.deletes()
+
+    first = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    refused_past_a_stopped_revert(daemon, fake, write_id, stopped, first, trashed)
+    row = next(r for r in daemon.writes() if r["id"] == stopped)
+    assert json.loads(row["after_json"]) == {"left": []}, row
+
+    second = daemon.call(op="revert", profile="editor", write_id=write_id)
+
+    assert second["code"] == "invalid_value", second
+    assert f"by write {stopped}, which was stopped before or while it sent" in second["error"], \
+        second
+    assert "any number of the first" not in second["error"], second
+    assert "may be in the trash" not in second["error"], second
+    assert second["error"].endswith("the revert left none of the append's blocks to trash: "
+                                    "nothing is to trash by hand"), second
+    assert fake.deletes() == trashed
 
 
 def test_a_revert_of_an_append_stopped_after_some_of_its_trashes_is_refused_as_before(

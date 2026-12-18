@@ -415,6 +415,44 @@ def test_a_revert_an_earlier_daemon_left_pending_after_a_restore_goes_on(
     assert (row["state"], row["version_after"]) == ("unknown", "unknown")
 
 
+def test_a_stopped_revert_of_a_delete_is_not_passed_where_the_body_reads_as_before_the_delete(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The revert stopped read the body the delete left and restored none; blocks
+    that read as those trashed were typed anew since, and the body reads as the
+    one before the delete. None of the delete's blocks being in the body is
+    where its revert begins, not where it ends: the revert after is no done
+    revert with nothing restored, and the delete is not reverted."""
+    _inner, blocks = _body(fake)
+    before = _read(daemon)
+    gone = [blocks[3]["id"], blocks[4]["id"]]
+    done = _delete(daemon, gone)
+    assert done["ok"] is True, done
+    fake.fail(r"^/v1/blocks/[^/]+$", 400, 1, method="PATCH", code="validation_error")
+    failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert failed["ok"] is False, failed
+    with daemon.conn:  # as the row stands while the call is under way
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'pending', reason = NULL, after_json = NULL, "
+            "version_after = NULL, finished_at = NULL WHERE id = ?", (failed["write_id"],))
+    stopped = next(r for r in daemon.writes() if r["id"] == failed["write_id"])
+    assert stopped["before_json"] is not None, stopped
+    assert stopped["version_before"] == _row(daemon)["version_after"], stopped
+    assert fake.block_ids(P1) == [b["id"] for b in blocks[:3]]  # none came back
+    fake._children[P1].extend([block("paragraph", "p3"), block("paragraph", "p4")])
+    assert _read(daemon)["body_version"] == before["body_version"]
+    sent = len(fake.block_updates())
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "version_conflict", answer
+    row = next(r for r in daemon.writes() if r["id"] == failed["write_id"])
+    assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
+    assert _row(daemon)["reverted_by"] is None
+    assert len(fake.block_updates()) == sent
+    assert all(block_id not in fake.block_ids(P1) for block_id in gone)
+
+
 def test_the_revert_of_a_restore_is_refused(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
