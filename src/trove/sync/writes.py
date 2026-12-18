@@ -2154,9 +2154,10 @@ class WriteService:
         the body, the last first, each row with its `after_json`: those that go
         on from one another (`_left_by_reverts`).
 
-        None from a revert that was itself reverted (`reverted_by`) back: that put
+        None from before the last revert of one of them (`reverted_by`): that put
         the body as the write left it, and the revert of the write starts from the
-        row of the write again, what was done before it counting for nothing.
+        row of the write again, what was done before it counting for nothing, by
+        the revert reverted or by one after it that failed.
 
         A row that keeps no `left` counts where the write is an append or a delete
         (`unkept`), whose row was journaled before `left` was kept; it is passed
@@ -2166,11 +2167,11 @@ class WriteService:
         written and no block trashed, it moved nothing, and is passed over."""
         for row in self._conn.execute(
             "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND id < ? "
-            "AND state IN ('done', 'failed', 'unknown') ORDER BY id DESC",
-            (write_id, below if below is not None else 2**63 - 1),
+            "AND state IN ('done', 'failed', 'unknown') AND id > COALESCE(("
+            "SELECT MAX(reverted_by) FROM writes WHERE op = 'revert' AND reverts = ?), 0) "
+            "ORDER BY id DESC",
+            (write_id, below if below is not None else 2**63 - 1, write_id),
         ):
-            if row["reverted_by"] is not None:
-                return
             progress = json.loads(row["after_json"]) if row["after_json"] else {}
             if not isinstance(progress, dict) \
                     or not (unkept or "left" in progress or "copied" in progress):

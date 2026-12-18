@@ -252,16 +252,16 @@ def test_a_revert_journaled_without_what_it_left_does_not_hold_back_the_next(
 # -- a part of a revert reverted: the write is reverted from its own row again -------
 
 
-def _to_the_end(daemon: Daemon, write_id: int) -> dict:
-    """Reverts of one write until nothing of it is left: the answer of the last."""
-    answer = _revert(daemon, write_id)
-    for _ in range(20):
-        assert answer["ok"] is True, answer
-        if not answer["left"]:
-            break
-        answer = _revert(daemon, write_id)
-    assert answer["left"] == [], answer
-    return answer
+def _to_the_end(daemon: Daemon, write_id: int) -> list[dict]:
+    """The answers of the reverts of one write, called until nothing of it is
+    left; the body after each is at the version its answer gives."""
+    answers: list[dict] = []
+    while not answers or answers[-1]["left"]:
+        assert len(answers) < 20, answers
+        answers.append(_revert(daemon, write_id))
+        assert answers[-1]["ok"] is True, answers[-1]
+        assert answers[-1]["body_version"] == _read(daemon)["body_version"]
+    return answers
 
 
 def test_a_replace_is_reverted_anew_once_a_part_of_its_revert_was_reverted(
@@ -299,7 +299,7 @@ def test_an_append_is_reverted_anew_once_a_part_of_its_revert_was_reverted(
     _to_the_end(daemon, part["write_id"])
     assert _read(daemon)["markdown"] == with_all
 
-    answer = _to_the_end(daemon, done["write_id"])
+    answer = _to_the_end(daemon, done["write_id"])[-1]
 
     assert _read(daemon)["markdown"] == "kept\n"
     assert _row(daemon, done["write_id"])["reverted_by"] == answer["write_id"]

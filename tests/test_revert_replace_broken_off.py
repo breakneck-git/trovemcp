@@ -15,8 +15,8 @@ from fake_notion import FakeNotion
 from test_append_body import _read, stopped_revert
 from test_body import block
 from test_read_body import _put
-from test_revert_replace_in_parts import _edited, _replaced, _sent, _to_the_end
-from test_revert_replace_in_place import _replace, _revert, _row
+from test_revert_replace_in_parts import _edited, _replaced, _sent
+from test_revert_replace_in_place import _replace, _revert, _row, _to_the_end
 from test_revert_taken_up import LANDS, _stopped_at, _unknown
 from test_write_daemon import P1, Daemon
 from test_write_place_repeat import _going_on, _wait_out

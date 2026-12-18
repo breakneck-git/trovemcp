@@ -18,7 +18,13 @@ from fake_notion import FakeNotion
 from test_append_body import _append, _read, priced
 from test_body import block
 from test_read_body import _put
-from test_revert_replace_in_place import _replace, _revert, _row
+from test_revert_replace_in_place import (
+    _moved_away,
+    _replace,
+    _revert,
+    _row,
+    _to_the_end,
+)
 from test_write_daemon import P1, Daemon
 
 from trove import write_access
@@ -32,18 +38,6 @@ def _replaced(daemon: Daemon, fake: FakeNotion, old: int, new: int) -> tuple[int
     done = _replace(daemon, "".join(f"new {n}\n\n" for n in range(new)))
     assert done["ok"] is True, done
     return done["write_id"], before, _read(daemon)["markdown"]
-
-
-def _to_the_end(daemon: Daemon, write_id: int) -> list[dict]:
-    """The answers of the reverts of one write, called until nothing of it is
-    left; the body after each is at the version its answer gives."""
-    answers: list[dict] = []
-    while not answers or answers[-1]["left"]:
-        assert len(answers) < 20, answers
-        answers.append(_revert(daemon, write_id))
-        assert answers[-1]["ok"] is True, answers[-1]
-        assert answers[-1]["body_version"] == _read(daemon)["body_version"]
-    return answers
 
 
 def _sent(fake: FakeNotion, since: int) -> list[tuple[str, str]]:
@@ -158,6 +152,54 @@ def test_an_edit_before_the_body_before_is_read_back_sends_no_block_to_the_trash
     assert (row["state"], row["version_after"]) == ("failed", "unknown")
     assert json.loads(row["after_json"]) == {
         "written": 3, "of": 3, "copied": False, "trashed": 0, "of_old": 2}
+
+
+def test_a_block_moved_away_while_the_body_before_is_written_sends_no_block_to_the_trash(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """One like it stands in its place: the body read back reads as the one that
+    leaves, but the block is not in it, and its id would be trashed on a page the
+    profile may hold nothing of."""
+    write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
+    new = fake.block_ids(P1)
+    trashed = fake.deletes()
+    copies: list[str] = []
+    fake.slow("PATCH", lambda: copies.append(_moved_away(fake, new[1])))
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["code"] == "partial_write", answer
+    assert new[1] in answer["error"] and "nothing was written" not in answer["error"], answer
+    assert fake.deletes() == trashed
+    assert fake.block_ids(P1)[:2] == [new[0], *copies] and len(fake.block_ids(P1)) == 5
+    row = _row(daemon, answer["write_id"])
+    assert (row["state"], row["version_after"]) == ("failed", "unknown")
+    assert json.loads(row["after_json"])["copied"] is False
+
+
+def test_a_replace_is_reverted_anew_though_a_revert_failed_before_its_revert_was_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revert leaves two blocks; the next fails at its first trash; then the
+    first is reverted. The one that failed is as stale as the one reverted: what
+    it left to trash is in the body no more."""
+    write_id, before, after = _replaced(daemon, fake, old=2, new=5)
+    new = fake.block_ids(P1)
+    priced(monkeypatch, 8)
+    first = _revert(daemon, write_id)
+    assert first["ok"] is True and first["left"] == new[3:], first
+    fake.fail(f"/v1/blocks/{new[3]}$", 400, 1, method="DELETE")
+    failed = _revert(daemon, write_id)
+    assert failed["code"] == "notion_error", failed
+    assert _row(daemon, failed["write_id"])["version_after"] == first["body_version"]
+    priced(monkeypatch, 100)
+    _to_the_end(daemon, first["write_id"])
+    assert _read(daemon)["markdown"] == after
+    assert _row(daemon, first["write_id"])["reverted_by"] is not None
+
+    _to_the_end(daemon, write_id)
+
+    assert _read(daemon)["markdown"] == before
 
 
 def test_a_revert_that_wrote_nothing_of_the_body_before_holds_back_no_revert(

@@ -725,6 +725,8 @@ def _copy_then_trash(
                 "the body read once the body before was written at its end is not the one "
                 "that leaves: someone edited it meanwhile, or Notion keeps the text in "
                 "another form; none of the blocks before it was sent to the trash")
+        # Only a block that is in the body just read goes to the trash from it.
+        _to_trash(now, ours, 0, told=True)
     except (Failed, Unknown) as exc:
         return _ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
@@ -736,7 +738,8 @@ def _copy_then_trash(
     return _trash_taken(conn, client, journal, page_id, now, version, writer, arrived)
 
 
-def _to_trash(live: list[dict[str, Any]], left: list[str], gone: int) -> list[str]:
+def _to_trash(live: list[dict[str, Any]], left: list[str], gone: int, *,
+              told: bool = False) -> list[str]:
     """Those of `left`, the blocks of a write its revert has still to trash, that
     are in the body `live`, read at the version the last write to it left: all
     of them, but the first `gone`, which may be in the trash already (a trash
@@ -745,14 +748,15 @@ def _to_trash(live: list[dict[str, Any]], left: list[str], gone: int) -> list[st
     body, though it reads the same, is `BodyChanged`, nothing sent. The version
     holds no id of a block: one moved to another page, an equal one left in its
     place, leaves it as it was, and a revert passing over the id would call itself
-    done with that block standing."""
+    done with that block standing. `told`: the write says itself what of it landed
+    (`_Writer.told`), the body before written back before this read."""
     there = {bare(b["id"]) for b in live}
     for n, block_id in enumerate(left):
         if bare(block_id) not in there and n >= gone:
             raise BodyChanged(
                 f"block {block_id} is no longer in the body, though the body reads as it was "
                 "left: the block was moved or trashed, and one like it may stand in its "
-                "place; nothing was written")
+                "place" + ("" if told else "; nothing was written"))
     return [block_id for block_id in left if bare(block_id) in there]
 
 
