@@ -113,6 +113,25 @@ def test_a_move_to_a_collection_posts_its_parent_and_writes_through(
     assert json.loads(row["after_json"])["parent"]["data_source_id"] == DS_OTHER
 
 
+def state_of(d: Daemon, collection: str) -> tuple[int, int]:
+    """The `data_rev` and `pages_live` of the collection, as the catalog reads them."""
+    row = d.conn.execute("SELECT data_rev, pages_live FROM sync_state WHERE collection = ?",
+                         (collection,)).fetchone()
+    return row[0], row[1]
+
+
+def test_a_move_changes_the_state_of_both_collections(daemon: Daemon) -> None:
+    """The collection the page left is told as changed as well as the one it
+    entered: its data revision moves on and its live count drops."""
+    old_rev, old_live = state_of(daemon, "example_db")
+    new_rev, new_live = state_of(daemon, "other_db")
+
+    assert to_other(daemon)["ok"] is True
+
+    assert state_of(daemon, "example_db") == (old_rev + 1, old_live - 1)
+    assert state_of(daemon, "other_db") == (new_rev + 1, new_live + 1)
+
+
 def test_missing_properties_omit_is_passed_on(daemon: Daemon, fake: FakeNotion) -> None:
     assert to_other(daemon, missing_properties="omit")["ok"] is True
     assert moves(fake)[0][1]["missing_properties"] == "omit"
