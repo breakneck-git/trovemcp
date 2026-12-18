@@ -1859,6 +1859,7 @@ def build_server(tools: Tools) -> MCPServer:
             "body was edited between the calls (version_conflict), the refusal names "
             "the blocks left and how to trash them by delete_blocks; where a revert "
             "broken off had left a part of the body before at the end of the page, "
+            "or all of it, "
             "the refusal says so and names the way to put the body back by hand. "
             "The body is read "
             "before "

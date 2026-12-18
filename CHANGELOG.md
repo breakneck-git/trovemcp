@@ -25,15 +25,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `revert` of a `replace_body` broken off while it wrote the body before back
   leaves a part of that body at the end of the page. Where the body was edited
   after that, a `revert` again answered `version_conflict` with no word of the
-  part. Its refusal now says that the part stands at the end of the page, and
-  names the way by hand: the body before from `before` of the write, appended
-  with `append_body`, then the blocks that stood before it, the part among them,
-  trashed with `delete_blocks`.
+  part. Its refusal now says that the part stands at the end of the page (all
+  of the body before, where it was written whole and only the read of it back
+  failed), and names the way by hand: the body before from `before` of the
+  write, appended with `append_body`, then the blocks that stood before it, the
+  part among them, trashed with `delete_blocks`.
 - A `revert` of an `append_body` whose daemon stopped among its trashes was
   refused, on a `revert` again, with "the body it left could not be read" and all
   the blocks it had left, those gone to the trash among them. It is now said to
-  have been stopped while it sent blocks to the trash, as that of a
-  `replace_body` is: the call that finds it stopped reads the body and names only
+  have been stopped before or while it sent blocks to the trash (one stopped
+  before its first trash is said so too, where the body was edited since), as
+  that of a `replace_body` is: the call that finds it stopped reads the body and names only
   the blocks still in it; a call after names all of them, with the word that the
   first may be in the trash already.
 - A `revert` of a `replace_body` that had the body before written back and ended

@@ -102,8 +102,8 @@ Where a revert does not put the body back, its refusal says what does. A body
 before that one call does not write back, and a revert stopped with the body it
 left not known, name the one way by hand (`by_hand`), and the page history for
 where `append_body` no longer follows it, and so does a revert that finds the
-body edited after one broken off left a part of the body before at its end
-(`_unreplace_open`); a body before the page does not hold beside the body, that
+body edited after one broken off left a part of the body before at its end, or
+all of it (`_unreplace_open`); a body before the page does not hold beside the body, that
 way with the trash first; a body one call does not
 read, the page history alone (`FROM_HISTORY`); the blocks left to trash that a revert
 again refuses, `delete_blocks` (`left_by_hand`).
@@ -721,15 +721,17 @@ def _else(way: str | Callable[[], str]) -> Iterator[None]:
 def unreplace(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int | None, str] | None, *, admit: Callable[[str], None],
-    arrived: float, began: int, whose: str = "replace", part_by: int | None = None,
+    arrived: float, began: int, whose: str = "replace",
+    part_by: tuple[int, bool] | None = None,
 ) -> dict:
     """The revert of a write by the body before it: a replace, an append
     journaled without its blocks, or a revert of either (`whose`). `request`:
     the markdown of that body, and the version the write left, as for
     `replace_body`. `began`: the row that holds that body, named where the call
     does not write it back (`by_hand`). `part_by`: the revert of it broken off
-    that left a part of that body at the end, at the version `request` gives;
-    the body changed since, the refusal says of the part and names that way.
+    that left a part of that body at the end, at the version `request` gives,
+    and whether that is all of it (only its read back was not made); the body
+    changed since, the refusal says of the part and names that way.
 
     `stood`: how many blocks of the top level the write found, and the version of
     the body they made; None where it sent some of them to the trash. The first
@@ -782,7 +784,8 @@ def _unappend_open(
 def _unreplace_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int | None, str] | None, writer: _Writer, *,
-    admit: Callable[[str], None], arrived: float, began: int, part_by: int | None,
+    admit: Callable[[str], None], arrived: float, began: int,
+    part_by: tuple[int, bool] | None,
 ) -> dict:
     waited = time.monotonic() - arrived
     expected = _expected(request)
@@ -793,10 +796,11 @@ def _unreplace_open(
     except Failed as exc:
         if exc.code != "version_conflict" or part_by is None:
             raise
+        by, whole = part_by
         raise Failed(exc.code, (
-            f"{exc.message}; write {part_by}, a revert of write {journal.reverts} broken "
-            "off, left a part of the body before at the end of the page, to trash with "
-            f"the blocks that stood before it: {by_hand(began)}")) from None
+            f"{exc.message}; write {by}, a revert of write {journal.reverts} broken "
+            f"off, left {'all' if whole else 'a part'} of the body before at the end of the "
+            f"page, to trash with the blocks that stood before it: {by_hand(began)}")) from None
     found = len(live) if stood is None or stood[0] is None else stood[0]
     if stood is not None and body.render(live[:found]).version == stood[1]:
         return _trash_some(conn, client, journal, page_id, live,

@@ -12,7 +12,7 @@ import json
 
 import pytest
 from fake_notion import FakeNotion
-from test_append_body import _read, stopped_revert
+from test_append_body import _append, _read, stopped_revert
 from test_body import block
 from test_delete_blocks import _delete
 from test_read_body import _put
@@ -252,7 +252,7 @@ def _stopped_among_its_trashes(answer: dict, by: int) -> None:
     body before written back: it says where that one stopped, and not that a body
     could not be read."""
     assert answer["code"] == "invalid_value", answer
-    assert f"by write {by}, which was stopped while it sent" in answer["error"], answer
+    assert f"by write {by}, which was stopped before or while it sent" in answer["error"], answer
     assert "could not be read" not in answer["error"], answer
 
 
@@ -514,6 +514,57 @@ def test_a_part_of_the_body_before_left_at_the_end_then_an_edit_names_the_part_a
     trashed = _delete(daemon, with_a_part)
     assert trashed["ok"] is True, trashed
     assert _read(daemon)["markdown"] == before
+
+
+def test_the_body_before_written_whole_and_not_read_back_then_an_edit_is_not_called_a_part(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Every append of the body before landed, and the read of it back failed: all
+    of that body stands at the end, at a version the row keeps. The refusal after
+    an edit says so, not that a part of it does."""
+    write_id, _before, _after_it = _replaced(daemon, fake, old=3, new=2)
+    fake.fail(APPENDS, 400, 1, method="GET", after=1)  # the read back
+    stopped = _revert(daemon, write_id)
+    assert stopped["code"] == "partial_write", stopped
+    row = _row(daemon, stopped["write_id"])
+    progress = json.loads(row["after_json"])
+    assert (progress["written"], progress["of"], progress["copied"]) == (3, 3, False)
+    assert row["version_after"] == _read(daemon)["body_version"]
+    there = fake.block_ids(P1)
+    _edited(fake, there[0])
+
+    answer = _revert(daemon, write_id)
+
+    assert answer["code"] == "version_conflict", answer
+    assert (f"write {stopped['write_id']}, a revert of write {write_id} broken off, left "
+            "all of the body before at the end of the page, to trash with the blocks that "
+            "stood before it: ") in answer["error"], answer
+    assert "a part of the body before" not in answer["error"], answer
+    assert fake.block_ids(P1) == there and len(there) == 5
+
+
+def test_a_revert_of_an_append_stopped_before_its_first_trash_then_an_edit_is_not_said_to_have_sent(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its daemon stopped before it sent anything, and someone edited the body:
+    the body is not as the append left it, so the revert may have moved it. The
+    refusal does not say that it was stopped while it sent blocks to the trash:
+    before it sent the first, or while."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n")
+    assert done["ok"] is True, done
+    kept, *made = fake.block_ids(P1)
+    stopped = stopped_revert(daemon, done["write_id"])
+    _edited(fake, kept)
+
+    answer = _revert(daemon, done["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert (f"by write {stopped}, which was stopped before or while it sent to the trash "
+            "the blocks of the append: ") in answer["error"], answer
+    assert answer["error"].endswith(
+        f"of the append's blocks not yet trashed: {', '.join(made)}"), answer
+    assert fake.deletes() == [] and fake.block_ids(P1) == [kept, *made]
 
 
 def test_an_edit_after_a_revert_broken_off_that_wrote_nothing_names_no_part(

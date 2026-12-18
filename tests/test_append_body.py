@@ -839,8 +839,8 @@ def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its
         answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
         assert answer["code"] == "invalid_value", answer
-        assert (f"by write {stopped['write_id']}, which was stopped while it sent to the "
-                "trash the blocks of the append") in answer["error"], answer
+        assert (f"by write {stopped['write_id']}, which was stopped before or while it sent "
+                "to the trash the blocks of the append") in answer["error"], answer
         assert "could not be read" not in answer["error"], answer
         assert answer["error"].endswith(
             f"of the append's blocks not yet trashed: {', '.join(named)}"), answer
@@ -888,7 +888,8 @@ def test_a_revert_left_pending_after_one_whose_body_after_is_not_known_is_not_lo
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
     assert answer["code"] == "invalid_value", answer
-    assert f"by write {stopped}, which was stopped while it sent" in answer["error"], answer
+    assert f"by write {stopped}, which was stopped before or while it sent" in answer["error"], \
+        answer
     assert "the first of these may be in the trash already" in answer["error"], answer
     assert answer["error"].endswith(
         f"of the append's blocks not yet trashed: {', '.join(made[3:])}"), answer

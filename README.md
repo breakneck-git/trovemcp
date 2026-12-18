@@ -843,9 +843,9 @@ blocks of the top level, each whole with what is under it), or that it refuses e
 smallest piece, which is then added by hand in Notion. Blocks left after an edit between the
 calls (`version_conflict`) are named in the refusal: `read_body`, then `delete_blocks`
 those nobody edited. A `revert` broken off while it wrote the body before back leaves a
-part of it at the end of the page; where the body was edited after that
-(`version_conflict`), the refusal says of the part and names the same way by hand, the
-part trashed with the blocks that stood before. A body one call does not read comes back only from the page history
+part of it at the end of the page, or all of it where only the read of it back failed;
+where the body was edited after that (`version_conflict`), the refusal says which and
+names the same way by hand, what was left trashed with the blocks that stood before. A body one call does not read comes back only from the page history
 in Notion.
 
 After an `append_body`, a `replace_body`, an `update_block`, or a `delete_blocks` that

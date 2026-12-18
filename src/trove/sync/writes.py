@@ -1933,10 +1933,12 @@ class WriteService:
                     else None if row["op"] == "revert" and not _moved_blocks(progress)
                     else progress.get("of_old", 0), began["version_before"])
                 # The last revert of it, broken off with a part of the body before
-                # written: that part stands at the end, at the version it left.
+                # written: that part stands at the end, at the version it left. All of
+                # it, where only the read of it back was not made.
                 last = self._last_revert(write_id, False)
-                part_by = last[0]["id"] if last is not None \
-                    and last[1].get("copied") is False and last[1].get("written") else None
+                part_by = (last[0]["id"], last[1]["written"] == last[1].get("of")) \
+                    if last is not None and last[1].get("copied") is False \
+                    and last[1].get("written") else None
                 try:
                     return body_write.unreplace(
                         self._conn, self._client, journal, page_id, back, stood, admit=admit,
@@ -2190,17 +2192,19 @@ class WriteService:
     @staticmethod
     def _stopped_trashing(left: list[str], there: list[str] | None,
                           by_hand: Callable[[list[str]], str], what: str) -> str:
-        """What the refusal says of a revert whose daemon stopped while it sent
-        blocks to the trash (`what` they are: those of an append or a replace, or
+        """What the refusal says of a revert whose daemon stopped with blocks to
+        send to the trash (`what` they are: those of an append or a replace, or
         those that stood before the body before a revert of a replace had written
-        back): it ended among its trashes, of `left`, with no telling which of
-        them landed. `there`: those of `left` in the body, where this call has
+        back): it ended before the first of its trashes or among them, of `left`,
+        with no telling which of them landed (one stopped before the first is
+        said so too where the body was edited since: the row does not tell an
+        edit from a trash). `there`: those of `left` in the body, where this call has
         read it (`_left_by_reverts`); None: it has not, and any of `left` from the
         first on may be in the trash already, where `delete_blocks` refuses it.
 
         A revert that ended by itself is not said so: its row tells what it
         trashed, and only the body it left is not known."""
-        said = f"which was stopped while it sent to the trash {what}: "
+        said = f"which was stopped before or while it sent to the trash {what}: "
         if there is None:
             return (f"{said}the first of these may be in the trash already, and delete_blocks "
                     f"refuses a block that is not in the body; {by_hand(left)}")
