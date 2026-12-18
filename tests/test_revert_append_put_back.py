@@ -18,6 +18,7 @@ from fake_notion import FakeNotion
 from test_append_body import _append, _read
 from test_body import block
 from test_read_body import _put
+from test_revert_replace_in_parts import _sent
 from test_revert_replace_in_place import _replace, _revert, _row
 from test_write_daemon import P1, Daemon
 
@@ -31,22 +32,22 @@ _PLACES: dict[str, Callable[[list[str]], Any]] = {
 }
 
 
-def _sent(fake: FakeNotion, since: int) -> list[tuple[str, str, Any]]:
-    """(method, path, body) of the requests about blocks sent since request `since`."""
-    return [(method, path, body) for method, path, body, _ in fake.requests[since:]
-            if path.startswith("/v1/blocks/") and method in ("PATCH", "DELETE")]
+def _writes(fake: FakeNotion, since: int) -> list[tuple[str, str]]:
+    """(method, path) of the requests that change blocks, sent since request `since`."""
+    return [(method, path) for method, path in _sent(fake, since) if method != "GET"]
 
 
 def _undone(daemon: Daemon, fake: FakeNotion, stood: list[dict], place: str,
-            ) -> tuple[dict, dict, list[str]]:
-    """`stood` put, the row appended at `place` and that append reverted: the
-    append's answer, its revert's, and the ids of the blocks that stood."""
+            markdown: str = _RUN) -> tuple[dict, dict, list[str]]:
+    """`stood` put, the row (`markdown`) appended at `place` and that append
+    reverted: the append's answer, its revert's, and the ids of the blocks that
+    stood."""
     _put(fake, P1, stood)
     ids = fake.block_ids(P1)
-    done = _append(daemon, _RUN, position=_PLACES[place](ids))
+    done = _append(daemon, markdown, position=_PLACES[place](ids))
     assert done["ok"] is True, done
     undone = _revert(daemon, done["write_id"])
-    assert undone["ok"] is True and undone["trashed"] == 3, undone
+    assert undone["ok"] is True and undone["trashed"] == done["written"], undone
     assert fake.block_ids(P1) == ids
     return done, undone, ids
 
@@ -63,10 +64,8 @@ def test_the_revert_of_the_revert_of_an_append_puts_the_row_back_where_it_stood(
 
     assert again["ok"] is True, again
     assert again["written"] == 3 and again.get("trashed", 0) == 0, again
-    sent = _sent(fake, since)
-    assert [(method, path) for method, path, _ in sent] == [
-        ("PATCH", f"/v1/blocks/{P1}/children")]
-    assert len(sent[0][2]["children"]) == 3
+    assert _writes(fake, since) == [("PATCH", f"/v1/blocks/{P1}/children")]
+    assert len(fake.appends()[-1][1]["children"]) == 3
     assert again["body_version"] == done["body_version"]
     now = fake.block_ids(P1)
     assert [i for i in now if i in ids] == ids  # the blocks that stood, their ids kept
@@ -93,6 +92,24 @@ def test_the_row_is_put_back_on_a_body_that_markdown_does_not_carry_all_of(
     assert again["body_version"] == done["body_version"]
 
 
+def test_the_row_goes_back_where_it_stood_not_where_one_that_reads_the_same_would(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Two blocks that read the same, the first with a colour markdown does not
+    carry, and the row appended between them: put at the start, it would read
+    the same, but the colour would be on the second block. The version tells."""
+    done, undone, ids = _undone(
+        daemon, fake, [block("paragraph", "x", color="red_background"),
+                       block("paragraph", "x")], "after_block", "x\n")
+
+    again = _revert(daemon, undone["write_id"])
+
+    assert again["ok"] is True and again["written"] == 1, again
+    assert again["body_version"] == done["body_version"]
+    now = fake.block_ids(P1)
+    assert now[0] == ids[0] and now[2] == ids[1] and now[1] not in ids
+
+
 @pytest.mark.parametrize("place", list(_PLACES))
 def test_the_revert_of_the_row_put_back_trashes_the_blocks_it_made_and_only_those(
     daemon: Daemon, fake: FakeNotion, place: str
@@ -108,7 +125,7 @@ def test_the_revert_of_the_row_put_back_trashes_the_blocks_it_made_and_only_thos
     back = _revert(daemon, again["write_id"])
 
     assert back["ok"] is True and back["trashed"] == 3, back
-    assert _sent(fake, since) == [("DELETE", f"/v1/blocks/{i}", None) for i in made]
+    assert _writes(fake, since) == [("DELETE", f"/v1/blocks/{i}") for i in made]
     assert fake.block_ids(P1) == ids
     assert _read(daemon)["markdown"] == before
     refused = _revert(daemon, done["write_id"])
