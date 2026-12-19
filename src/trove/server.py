@@ -1018,8 +1018,9 @@ def build_server(tools: Tools) -> MCPServer:
         description=(
             "Group a whole collection and measure each group: metric is count, "
             "sum, min, max, avg or median, and anything but count needs a "
-            "value_field (all but count need numbers, count only the numbers a "
-            "group has, and are null for a group with none, sum 0). 'group_by' is a "
+            "value_field of numbers: each of them reads only the items of a group "
+            "that hold a number there, and a group with none gives null, sum 0. "
+            "'group_by' is a "
             "field or a list of two, e.g. [\"Imprint\", \"Stage\"]: with a list "
             "each group is {\"key\": {\"Imprint\": ..., \"Stage\": ...}, \"value\": n}, "
             "a field holding several values (a relation, a multi-select) puts the "

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `aggregate` refuses `sum`, `min` and `max` over a field that holds text or a date,
+  naming the field, as it refused `avg` and `median`: a sum of text was 0 and the
+  least or greatest date null, with no word of why.
+- In `where`, null on a title or a text field found no item with an empty one, and
+  `{"not": null}` kept it; on a relation `{"not": null}` kept the items with none.
+  Null is no value on every field, as `{"exists": false}` reads it.
 - Only a 404 of Notion makes a data source, a page or a body gone. A data source
   Notion answers 403 for (`restricted_resource`: the token lacks a permission, or the
   workspace is past a limit) is no longer refused as gone: `query` and the other
@@ -50,12 +56,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   none of the configured collections in yet refuse saying so, and what to do, where
   they named the first collection as one that `cannot be read`. With only the pages
   outside databases registered they answer, each database named in its own block.
-- In `where`, null on a title or a text field found no item with an empty one, and
-  `{"not": null}` kept it; on a relation `{"not": null}` kept the items with none.
-  Null is no value on every field, as `{"exists": false}` reads it.
-- `aggregate` refuses `sum`, `min` and `max` over a field that holds text or a date,
-  naming the field, as it refused `avg` and `median`: a sum of text was 0 and the
-  least or greatest date null, with no word of why.
 - `project_dossier` finds a project by its id without dashes, in braces or after
   `urn:uuid:`, and `writes` narrows to a page so named, as `read_body` and `query`
   read such an id: the dossier answered `no project matches` and `writes` a count of 0.
@@ -116,10 +116,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trash the body before stays, its `error` says so, and the page stays queued, so
   `read_body` answers the copy as stale. It is read again at once when the page in
   the trash is written back live, else as a failed read is. A page marked gone and
-  written live again, outside databases or a row of a collection, has the next pass
-  of the pages outside databases sweep (or the pass that writes it go on as a sweep),
-  so the pages that went with it come back, their bodies queued, in that pass, not at
-  the next daily sweep.
+  written live again, outside databases or a row of a collection, has the pages
+  outside databases swept within `full_interval_s` (the pass that writes it may go on
+  as a sweep), so the pages that went with it come back, their bodies queued, then,
+  not at the next daily sweep.
 - A write whose request was sent and whose daemon then broke ends its row by one
   rule: `failed`, with a reason that says the write may have landed, so a revert does
   not take it for one that did not. A move whose answer was lost and whose look at
