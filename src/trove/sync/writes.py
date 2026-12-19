@@ -502,6 +502,15 @@ class WriteService:
         source = self._synced(name)
         if sources.is_pages(source):
             raise Refused("unsupported_type", sources.NO_SCHEMA)
+        listed, cursor = self._templates(source, after)
+        templates = [{"id": t.get("id"), "name": t.get("name"),
+                      "is_default": t.get("is_default") is True} for t in listed]
+        return {"ok": True, "collection": name, "templates": templates,
+                **({"next": cursor} if cursor is not None else {})}
+
+    def _templates(self, source: Source, after: str | None) -> tuple[list[dict], str | None]:
+        """One page of the templates of a collection, as Notion answers it, and the
+        cursor of the next one (None after the last)."""
         try:
             answer = self._client.list_templates(source.data_source_id, after)
             cursor = next_cursor(answer)
@@ -511,10 +520,7 @@ class WriteService:
         listed = answer.get("templates")
         if not isinstance(listed, list) or not all(isinstance(t, dict) for t in listed):
             raise _Failed("notion_error", "the templates answer holds no list of templates")
-        templates = [{"id": t.get("id"), "name": t.get("name"),
-                      "is_default": t.get("is_default") is True} for t in listed]
-        return {"ok": True, "collection": name, "templates": templates,
-                **({"next": cursor} if cursor is not None else {})}
+        return listed, cursor
 
     def _of_collection(self, source: Source, template: dict | None) -> None:
         """A template named by its id is one of the templates of `source`, as
@@ -524,15 +530,7 @@ class WriteService:
         wanted = template["template_id"]
         cursor: str | None = None
         while True:
-            try:
-                answer = self._client.list_templates(source.data_source_id, cursor)
-                cursor = next_cursor(answer)
-            except (NotionHTTPError, RateLimited, NotionUnavailable, NotionIncomplete,
-                    Stopped) as exc:
-                raise _failure(exc) from None
-            listed = answer.get("templates")
-            if not isinstance(listed, list) or not all(isinstance(t, dict) for t in listed):
-                raise _Failed("notion_error", "the templates answer holds no list of templates")
+            listed, cursor = self._templates(source, cursor)
             if any(isinstance(t.get("id"), str) and is_id(t["id"])
                    and _hyphenated(t["id"]) == wanted for t in listed):
                 return
@@ -598,7 +596,8 @@ class WriteService:
                 return self._create(journal, profile, request)
             if op == "create_database":
                 return self._admin.create_database(
-                    journal, profile, request, lambda parent_id:self._database_parent(profile, parent_id)
+                    journal, profile, request,
+                    lambda parent_id: self._database_parent(profile, parent_id),
                 )
             if op in writes_admin.KEYS:
                 return self._admin.call(journal, profile, op, request)
@@ -863,6 +862,7 @@ class WriteService:
         }).encode()).hexdigest()
         journal.note(request_hash=request_hash)
         if request.get("dry_run"):
+            self._of_collection(create.source, create.template)
             notion_request = {"method": "POST", "path": "/v1/pages", "body": create.api}
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id,
@@ -879,8 +879,11 @@ class WriteService:
         return self._post(journal, profile, create)
 
     def _open_create(self, journal: _Journal, create: _Create, key: str | None) -> None:
-        """The pending row of a create; with a key it keeps what was asked, for a
-        retry with the key and another request looks for the page as asked."""
+        """The pending row of a create that makes a page; with a key it keeps what was
+        asked, for a retry with the key and another request looks for the page as
+        asked. Its template is looked for in the collection first: a retry that
+        answers a page made before looks at none."""
+        self._of_collection(create.source, create.template)
         fields: dict[str, Any] = {"idempotency_key": key}
         if key is not None:
             fields["after_json"] = canonical_json({"asked": create.asked})
@@ -912,7 +915,6 @@ class WriteService:
             source = self._in_collection(journal, profile, parent)
             api_parent = {"data_source_id": source.data_source_id}
         name = source.name
-        self._of_collection(source, template)
         properties = request.get("properties") or {}
         icon, body = request.get("icon"), request.get("body")
         if not isinstance(properties, dict):

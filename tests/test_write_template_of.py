@@ -53,6 +53,31 @@ def test_create_page_takes_a_template_of_its_collection(
     assert post["template"] == {"type": "template_id", "template_id": OWN}
 
 
+def test_a_retry_with_the_key_answers_the_page_made_without_looking_at_templates(
+    daemon: Daemon, templates: FakeNotion
+) -> None:
+    """The template is looked for before a page is made, not when one was: a retry
+    with the key answers the page even once the template is gone."""
+    asked = {"op": "create_page", "profile": "wide", "parent": {"collection": "example_db"},
+             "properties": {"Name": "Made"}, "template": OWN, "idempotency_key": "k1"}
+    first = daemon.call(**asked)
+    assert first["ok"] is True and first["created"] is True, first
+    templates.put_templates(DS_MAIN, [])
+    listed = len(_template_gets(templates))
+
+    again = daemon.call(**asked)
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == first["id"]
+    assert len(_template_gets(templates)) == listed
+    assert len(templates.posts()) == 1
+
+
+def _template_gets(fake: FakeNotion) -> list[str]:
+    return [p for m, p, *_ in fake.requests if m == "GET" and p.split("?")[0].endswith(
+        "/templates")]
+
+
 @pytest.mark.parametrize("op", ["apply_template", "apply_template_destructive"])
 def test_apply_template_refuses_a_template_of_another_collection(
     daemon: Daemon, templates: FakeNotion, op: str
