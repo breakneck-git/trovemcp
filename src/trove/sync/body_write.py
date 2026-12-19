@@ -1115,8 +1115,7 @@ def _guarded(conn: sqlite3.Connection, journal: Journal, page_id: str, writer: _
 def _failed_row(journal: Journal, writer: _Writer, exc: BaseException) -> None:
     """Nothing leaves the row pending: what was written is said."""
     if journal.pending():
-        journal.end("failed", reason=landed_then_failed(exc) if writer.sent
-                    else type(exc).__name__, after_json=canonical_json(writer.progress()))
+        journal.fail(exc, sent=writer.sent, after_json=canonical_json(writer.progress()))
 
 
 def _after_open(

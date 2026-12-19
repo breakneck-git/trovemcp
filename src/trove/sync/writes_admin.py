@@ -79,7 +79,6 @@ from trove.sync.write_journal import (
     allow,
     before_repeat,
     failure,
-    landed_then_failed,
     whether_landed,
 )
 from trove.sync.write_journal import read as _read
@@ -412,7 +411,7 @@ class AdminWrites:
                        lambda seen: all(holds(seen) for holds in plan.checks), untouched)
         sent = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
                      look_again, since, check, "the data source")
-        try:
+        with journal.failed_once_sent():
             fresh = self._refresh(source)
             result = write.stored_schema(self._conn, source) if fresh else sent.target
             after_props = result.get("properties") or {}
@@ -434,9 +433,6 @@ class AdminWrites:
             journal.end("done", after_json=canonical_json(after),
                         version_after=after_hash or _NO_VERSION)
             return answer
-        except BaseException as exc:
-            journal.end("failed", reason=landed_then_failed(exc))
-            raise
 
     def _refresh(self, source: Source) -> bool:
         """The data source read again into the database; whether it was."""
@@ -588,7 +584,7 @@ class AdminWrites:
                     "notion_request": notion_request}
         made = _send(self._client, lambda: self._client.create_database(body),
                      lambda: parent_of(parent_id), since, None, f"page {parent_id}").target
-        try:
+        with journal.failed_once_sent():
             db_id = made["id"]
             journal.update(target_id=db_id)
             if not made.get("data_sources"):  # a partial answer
@@ -604,9 +600,6 @@ class AdminWrites:
             journal.end("done", collection=name, after_json=canonical_json(
                 {"in_trash": False, "data_source_id": ds_id}))
             return answer
-        except BaseException as exc:
-            journal.end("failed", reason=landed_then_failed(exc))
-            raise
 
     def _database(self, journal: Journal, profile: Profile, op: str, name: Any) -> _Look:
         """The look at the database that holds the collection, its first one taken."""
@@ -741,7 +734,7 @@ class AdminWrites:
         ), before.untouched)
         patched = _send(self._client, lambda: self._client.patch_database(db_id, body),
                         before.again, look.since, check, "the database").target
-        try:
+        with journal.failed_once_sent():
             after = {key: strip_file(patched.get(key)) for key in body}
             answer = {
                 "ok": True, "write_id": journal.id, "database": _database_shown(patched),
@@ -749,9 +742,6 @@ class AdminWrites:
             }
             journal.end("done", after_json=canonical_json(after))
             return answer
-        except BaseException as exc:
-            journal.end("failed", reason=landed_then_failed(exc))
-            raise
 
     # -- views ----------------------------------------------------------------
 
@@ -795,13 +785,10 @@ class AdminWrites:
         made = _send(self._client, lambda: self._client.create_view(body),
                      lambda: self._database_id(source, db_id), since, None,
                      "the views; see list_views for whether the view was made").target
-        try:
+        with journal.failed_once_sent():
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(made)}
             journal.end("done", target_id=made["id"], after_json=canonical_json(made))
             return answer
-        except BaseException as exc:
-            journal.end("failed", reason=landed_then_failed(exc))
-            raise
 
     def _view(self, journal: Journal, profile: Profile, op: str, view_id: Any) -> _Look:
         """The look at the view, its first one taken: the level of `op` on the
@@ -864,15 +851,12 @@ class AdminWrites:
                        before.untouched)
         patched = _send(self._client, lambda: self._client.patch_view(view_id, body),
                         before.again, look.since, check, "the view").target
-        try:
+        with journal.failed_once_sent():
             after = {key: patched.get(key) for key in body}
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(patched),
                       "diff": {key: [before.held[key], after[key]] for key in body}}
             journal.end("done", after_json=canonical_json(after))
             return answer
-        except BaseException as exc:
-            journal.end("failed", reason=landed_then_failed(exc))
-            raise
 
     def _delete_view(self, journal: Journal, look: _Look, *, dry_run: bool) -> dict:
         """DELETE a view; the row keeps the whole view from before it."""

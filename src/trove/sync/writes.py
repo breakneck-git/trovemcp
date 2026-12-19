@@ -166,7 +166,6 @@ from trove.sync.write_journal import (
     close_stopped,
     key_checked,
     landed_after,
-    landed_then_failed,
     listing_wait,
     look_failed,
     once_sent,
@@ -407,16 +406,20 @@ def _broke(journal: _Journal, exc: Exception) -> dict:
                    "nothing was written", write_id)
 
 
-def _unended(journal: _Journal, exc: BaseException) -> None:
+def _unended(journal: _Journal, exc: BaseException, *, sent: bool) -> None:
     """A bug of ours once a request was sent, or a stop: no row is left pending, which
-    would hold the page's body back from the sync (`bodies.Worker._written`)."""
-    if journal.pending():
+    would hold the page's body back from the sync (`bodies.Worker._written`). `sent`:
+    whether a request of the write went (`Journal.fail`)."""
+    if not journal.pending():
+        return
+    if journal.keyed():
         # A create with a key may have made its page: its row is left as
         # a lost answer leaves it, so a retry with the key looks for the
         # page before it makes one (`_create_again`, `_create_instead`)
         # rather than being refused as another request's.
-        journal.end("unknown" if journal.keyed() else "failed",
-                    reason=type(exc).__name__)
+        journal.end("unknown", reason=type(exc).__name__)
+    else:
+        journal.fail(exc, sent=sent)
 
 
 class WriteService:
@@ -568,6 +571,12 @@ class WriteService:
             target_id=_hyphenated(page_id) if isinstance(page_id, str) else None,
         )
         sent = self._client.writes_sent()
+
+        def went() -> bool:
+            """Whether a request of the write went: in this call, or in the one whose
+            row it takes up."""
+            return self._client.writes_sent() != sent or bool(journal.keeps_lost_at)
+
         try:
             if not held:
                 raise Refused("busy", f"another write held the daemon for "
@@ -675,10 +684,10 @@ class WriteService:
             if (op != writes_admin.READ_ONLY and not isinstance(exc, Stopped)
                     and not journal.keeps_lost_at and self._client.writes_sent() == sent):
                 return _broke(journal, exc)
-            _unended(journal, exc)
+            _unended(journal, exc, sent=went())
             raise
         except BaseException as exc:
-            _unended(journal, exc)
+            _unended(journal, exc, sent=went())
             raise
 
     # -- update_page ------------------------------------------------------
@@ -1410,7 +1419,7 @@ class WriteService:
         answer it came in, then the row done."""
         page_id = page["id"]
         journal.update(target_id=page_id)
-        try:
+        with journal.failed_once_sent():
             schema = self._learn(create.source, create.schema, create.planned, page)
             written = self._write_through(create.source, schema, page, fetched_at, None)
             fresh = written is not None
@@ -1448,9 +1457,6 @@ class WriteService:
             journal.end("done", after_json=canonical_json(after), version_after=version,
                         reason="input_differed" if differed else None)
             return answer
-        except BaseException as exc:
-            journal.end("failed", reason=landed_then_failed(exc))
-            raise
 
     # -- trash_page / restore_page -----------------------------------------
 
@@ -1560,7 +1566,7 @@ class WriteService:
                              conflict=lambda now: conflict(now, True, False))
         # The time of the answer the page is taken from, before any other request.
         fetched_at = self._client.received_at()
-        try:
+        with journal.failed_once_sent():
             fresh, version_after = self._take_flipped(source, schema, patched, stored, trash,
                                                       fetched_at, version)
             shown, version_after = _shown(page_id, patched, names, version_after)
@@ -1578,9 +1584,6 @@ class WriteService:
                                                                   page_id)
             journal.end("done", after_json=canonical_json(after), version_after=version_after)
             return answer
-        except BaseException as exc:
-            journal.end("failed", reason=landed_then_failed(exc))
-            raise
 
     def _take_flipped(
         self,
@@ -1672,7 +1675,7 @@ class WriteService:
             self._move_landed(page_id, was, to, exc.reason)
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
             raise _failure(exc) from None
-        try:
+        with journal.failed_once_sent():
             after, fetched_at = self._read_after(page_id)
             answer: dict[str, Any] = {"ok": True, "write_id": journal.id, "moved": moved,
                                       "db_fresh": False}
@@ -1687,9 +1690,6 @@ class WriteService:
                 answer["version"] = version_after
             journal.end("done", after_json=canonical_json({"parent": to}), version_after=version_after)
             return answer
-        except BaseException as exc:
-            journal.end("failed", reason=landed_then_failed(exc))
-            raise
 
     def _allow_live(self, profile: Profile, level: str, page_id: str, page: dict) -> None:
         """Refused `forbidden` unless the profile holds `level` where Notion has the
@@ -1727,15 +1727,23 @@ class WriteService:
     def _move_landed(self, page_id: str, was: dict, to: dict, lost: str) -> None:
         """After a lost answer: the page read to see where it is. Where it went, the
         move is done; where it was, it did not land; anywhere else, someone moved it
-        meanwhile and nobody can tell (`whether_landed`). It is not sent again."""
+        meanwhile and nobody can tell (`whether_landed`). It is not sent again. A bug
+        of ours in the look leaves it unknown too (`once_sent`, `look_failed`): the
+        move may have landed."""
         try:
-            now = _parent_of(self._get(page_id))
+            with once_sent():
+                try:
+                    now = _parent_of(self._get(page_id))
+                except _Failed as exc:
+                    raise _Unknown(f"the answer to the move was lost ({lost}) and the page "
+                                   f"could not be read to see where it is ({exc.message})"
+                                   ) from None
+                landed = whether_landed(_same_parent(now, to), _same_parent(now, was),
+                                        f"the answer to the move was lost ({lost})",
+                                        f"the page, now {_place_text(self._place(now))},")
         except _Failed as exc:
-            raise _Unknown(f"the answer to the move was lost ({lost}) and the page could "
-                           f"not be read to see where it is ({exc.message})") from None
-        if whether_landed(_same_parent(now, to), _same_parent(now, was),
-                          f"the answer to the move was lost ({lost})",
-                          f"the page, now {_place_text(self._place(now))},"):
+            raise look_failed(exc, lost) from None
+        if landed:
             log.info("%s: the move landed though its answer was lost (%s)", page_id, lost)
             return
         raise _Failed("notion_error", f"the answer to the move was lost ({lost}) and the "
@@ -2717,15 +2725,11 @@ class WriteService:
                 journal.update(before_json=canonical_json(_record(before, now)))
 
         patched = self._send(page_id, body, holds, expected, still=still, conflict=conflict)
-        try:
+        with journal.failed_once_sent():
             return self._after_patch(
                 journal, page_id, source, schema, stored, names, planned, diff, patched,
                 "icon" in body,
             )
-        except BaseException as exc:
-            # The write is in Notion; whatever broke after it is recorded and goes on.
-            journal.end("failed", reason=landed_then_failed(exc))
-            raise
 
     def _after_patch(
         self,

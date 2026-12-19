@@ -463,6 +463,61 @@ def test_a_lost_answer_that_did_not_land_is_not_sent_again(
     assert daemon.writes()[-1]["state"] == "failed"
 
 
+def test_a_bug_in_the_look_after_a_lost_answer_leaves_the_move_unknown(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The move landed, its answer was lost, and the look that tells whether it
+    landed broke in the daemon: the call and its row say the move may have landed,
+    and a revert does not say it did not."""
+    fake.fail(f"{MOVE}$", 503, times=1, method="POST", applied=True)
+
+    def broken(*args: object, **kwargs: object) -> bool:
+        raise KeyError("parent")
+
+    monkeypatch.setattr(writes, "whether_landed", broken)
+
+    answer = to_other(daemon)
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert "KeyError" in answer["error"], answer
+    assert len(moves(fake)) == 1
+    row = daemon.writes()[-1]
+    assert (row["op"], row["state"]) == ("move_page", "unknown")
+    monkeypatch.undo()
+    revert = daemon.call(op="revert", profile="mover", write_id=row["id"])
+    assert revert["ok"] is False and "did not land" not in revert["error"], revert
+
+
+def test_a_bug_once_a_lost_move_is_found_landed_keeps_the_row_landed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The look found the move landed, and the daemon broke after it, outside any
+    part of the write that ends its row: the row still says the move landed."""
+    fake.fail(f"{MOVE}$", 503, times=1, method="POST", applied=True)
+
+    real = writes.log
+
+    class Broken:
+        def __getattr__(self, name: str) -> object:
+            return getattr(real, name)
+
+        def info(self, *args: object) -> None:
+            raise RuntimeError("the log broke")
+
+    monkeypatch.setattr(writes, "log", Broken())
+    with pytest.raises(RuntimeError):
+        daemon.service.handle({"op": "move_page", "profile": "mover", "caller": "t",
+                               "page_id": P2, "parent": {"collection": "other_db"}},
+                              os.getuid())
+    monkeypatch.undo()
+
+    row = daemon.writes()[-1]
+    assert (row["op"], row["state"]) == ("move_page", "failed")
+    assert row["reason"] == f"{LANDED_THEN_FAILED}: RuntimeError"
+    revert = daemon.call(op="revert", profile="mover", write_id=row["id"])
+    assert revert["ok"] is False and "did not land" not in revert["error"], revert
+
+
 def test_a_lost_answer_and_a_failed_look_are_unknown(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

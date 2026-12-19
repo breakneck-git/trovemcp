@@ -66,7 +66,6 @@ from trove.sync.write_journal import (
     before_repeat,
     failure,
     key_checked,
-    landed_then_failed,
     listing_wait,
     open_before,
     read,
@@ -172,15 +171,12 @@ class _Post(NamedTuple):
     def took(self, made: dict, *, created: bool | None) -> dict:
         """The row of the comment `made` done, and the answer: `created` False
         when a retry found it, none when this call made it."""
-        try:
+        with self.journal.failed_once_sent():
             done = {"comment_id": made["id"], "discussion_id": made.get("discussion_id")}
             if self.where:
                 done["block_id"] = self.where["block_id"]
             self.journal.end("done", after_json=canonical_json(
                 {**done, **self.where, "text": self.text}))
-        except BaseException as exc:
-            self.journal.end("failed", reason=landed_then_failed(exc))
-            raise
         return {"ok": True, "write_id": self.journal.id, **done,
                 **({} if created is None else {"created": created})}
 

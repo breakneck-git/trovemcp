@@ -355,6 +355,24 @@ class Journal:
         self.close(state, **fields)
         return self.id
 
+    def fail(self, exc: BaseException, *, sent: bool, **fields: Any) -> int:
+        """End the row `failed` by what broke the call in the daemon, the one rule of
+        its reason: once a request of the write was `sent`, `landed_then_failed`, for
+        it may have landed and a revert must not take it for one that did not; before,
+        the type of the error."""
+        return self.end("failed", reason=landed_then_failed(exc) if sent
+                        else type(exc).__name__, **fields)
+
+    @contextmanager
+    def failed_once_sent(self) -> Iterator[None]:
+        """The part of a write after its request landed: whatever breaks it, a bug
+        of ours or a stop, ends the row by `fail` and is raised."""
+        try:
+            yield
+        except BaseException as exc:
+            self.fail(exc, sent=True)
+            raise
+
 
 def _sent_none(row: sqlite3.Row) -> bool:
     """Whether a row says that no request of it went (`UNSENT`)."""

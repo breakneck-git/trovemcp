@@ -38,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the pages outside databases sweep (or the pass that writes it go on as a sweep),
   so the pages that went with it come back, their bodies queued, in that pass, not at
   the next daily sweep.
+- A write whose request was sent and whose daemon then broke ends its row by one
+  rule: `failed`, with a reason that says the write may have landed, so a revert does
+  not take it for one that did not. A move whose answer was lost and whose look at
+  the page then broke in the daemon is `unknown`, as one whose look Notion broke:
+  the daemon no longer drops the call with a `failed` row that said the move did not
+  land. A bug after a lost write was found landed keeps the row saying so.
 - A row of a wiki database is written as a row of its collection: Notion names
   its parent by the database, not the data source, and a write to it (`trash_page`,
   `move_page`, `update_page`, a body or a comment) was refused `forbidden` as a page
