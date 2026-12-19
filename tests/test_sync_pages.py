@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import sqlite3
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -36,9 +37,12 @@ from trove.config import Scenarios
 from trove.errors import ConfigInvalid, TroveError
 from trove.notion import (
     REFUSALS_IN_A_ROW,
+    STOPPED,
+    NotionClient,
     NotionHTTPError,
     NotionUnavailable,
     RateLimited,
+    Stopped,
 )
 from trove.server import Tools
 from trove.settings import Settings, Source, load_settings
@@ -1075,6 +1079,57 @@ def test_a_sweep_the_network_broke_is_tried_again_after_full_interval_s(
             if rec.levelno == logging.INFO and rec.getMessage().startswith("pages: full pass")]
     assert len(done) == 1 and done[0].startswith("pages: full pass done in ")
     assert done[0].endswith(f", {last_run(conn)['requests']} requests")
+
+
+def _sweep_with(conn: sqlite3.Connection, client: NotionClient, path: Path, at: datetime) -> None:
+    settings = settings_for(db_path=path)
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+    outside.outside_pass(conn, client, settings, pages, db.stamp(at))
+
+
+@pytest.mark.parametrize("status", [400, 404])
+def test_a_sweep_notion_refuses_waits_a_day(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int
+) -> None:
+    """A refusal would come again at once: the next sweep is a day after, not
+    `full_interval_s` after, as after a failure of the moment."""
+    put_pages(fake, 3)
+    sweep(conn, fake, path, T0)
+    failed_at = T0 + timedelta(seconds=outside.SWEEP_S)
+    fake.fail(r"/search$", status, times=1)
+    with pytest.raises(NotionHTTPError):
+        sweep(conn, fake, path, failed_at)
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 0)
+
+    interval = settings_for(db_path=path).sync.full_interval_s
+    sweep(conn, fake, path, failed_at + timedelta(seconds=interval))
+    assert last_run(conn)["kind"] != "full"
+    sweep(conn, fake, path, failed_at + timedelta(seconds=outside.SWEEP_S))
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+
+
+def test_a_sweep_a_stop_cut_short_is_tried_again_after_full_interval_s(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A stop read no list: with a restart every day, a sweep waiting a day after
+    one would never come."""
+    put_pages(fake, 3)
+    sweep(conn, fake, path, T0)
+    stopped_at = T0 + timedelta(seconds=outside.SWEEP_S)
+    stop = threading.Event()
+    stop.set()
+    stopping = NotionClient("t", version="2026-03-11", base_url=fake.base_url,
+                            sleep=lambda s: None, stop=stop)
+    with pytest.raises(Stopped):
+        _sweep_with(conn, stopping, path, stopped_at)
+    assert (last_run(conn)["kind"], last_run(conn)["error"]) == ("full", STOPPED)
+
+    interval = settings_for(db_path=path).sync.full_interval_s
+    sweep(conn, fake, path, stopped_at + timedelta(seconds=interval - 1))
+    assert last_run(conn)["kind"] != "full"
+    sweep(conn, fake, path, stopped_at + timedelta(seconds=interval))
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
 
 
 def test_the_journal_names_the_kind_of_the_pages_own_pass(

@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A daily sweep of the pages outside databases that the network, a 5xx or a 429
   broke on its way is tried again `full_interval_s` after it began, not a day after:
   one that failed on the first tick after the host woke left the pages unswept for
-  a day. A sweep that read the list and was not whole still waits a day.
+  a day. So is one a stop of the process cut short. A sweep that read the list and
+  was not whole, or that Notion refused (4xx), still waits a day.
 - The sync's log names the kind of the pass that failed, not the kind of the tick: the
   pages keep a rhythm of their own. A full pass that passed is logged at INFO with its
   duration and requests, one that ended not whole at WARNING with why; a network

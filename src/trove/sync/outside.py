@@ -47,6 +47,7 @@ from typing import Literal
 from trove import db
 from trove.flatten import strip_volatile
 from trove.notion import (
+    STOPPED,
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
@@ -163,7 +164,7 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
     """A day after the last sweep that read the list, whole or not: one that was not
     whole leaves `full_success_at` and shows in `full_error`, and is not tried on every
     tick (it costs a whole listing each time). A sweep that failed on its way for a
-    cause of the moment (the network, 5xx, 429: `_passing`) read no list: the next
+    cause of the moment (the network, 5xx, 429, a stop: `_passing`) read no list: the next
     is due `full_interval_s` after it, as a full pass of a database is.
 
     The last sweep is the last written to the journal (its `full_success_at`
@@ -186,8 +187,11 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
 
 
 def _passing(error: str | None) -> bool:
-    """Whether a pass failed for a cause of the moment, by the error it recorded."""
-    return error is not None and error.startswith((NotionUnavailable.PREFIX, RateLimited.PREFIX))
+    """Whether a pass ended for a cause of the moment, by the error it recorded: the
+    network, 5xx, 429, or a stop of the process (with a restart every day, a sweep a
+    day after a stop would never come)."""
+    return error is not None and (
+        error == STOPPED or error.startswith((NotionUnavailable.PREFIX, RateLimited.PREFIX)))
 
 
 @dataclass
