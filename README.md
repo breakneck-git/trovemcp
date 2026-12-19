@@ -38,7 +38,9 @@ That is the demo below, asked in its own words.
 
 ## Requirements
 
-- Linux or macOS
+- Linux or macOS. Windows is not supported: writes reach `trove-sync` over a Unix
+  domain socket, where the daemon learns who connected from the kernel's peer
+  credentials, and the sync imports modules only Unix has
 - Python 3.11 or newer
 - [uv](https://docs.astral.sh/uv/)
 - for your own data: a Notion workspace where you may add an integration
