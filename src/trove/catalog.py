@@ -442,13 +442,18 @@ class Answer:
         return dict(self._state(name))
 
     def writes(
-        self, since: str | None, page_id: str | None, caller: str | None, limit: int
+        self, since: str | None, page_id: str | None, caller: str | None, limit: int,
+        *, row_id: int | None = None, before_id: int | None = None,
+        value_chars: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Rows of the journal of writes, newest first; `before`
-        and `after` are the raw property objects the row holds as JSON."""
+        """Rows of the journal of writes, newest first; `before` and `after` are the
+        raw property objects the row holds as JSON. `row_id` is that row alone,
+        `before_id` the rows older than that one. A `before` or `after` of more than
+        `value_chars` characters is None, with `<key>_cut` and `<key>_chars`."""
         if isinstance(limit, bool) or not 1 <= limit <= WRITES_MAX:
             raise BadCondition("limit", f"takes 1 to {WRITES_MAX}, got {limit!r}")
-        clauses, args = [], []
+        clauses: list[str] = []
+        args: list[Any] = []
         if since is not None:
             clauses.append("created_at >= ?")
             args.append(self._moment(since))
@@ -458,6 +463,12 @@ class Answer:
         if caller is not None:
             clauses.append("caller = ?")
             args.append(caller)
+        if row_id is not None:
+            clauses.append("id = ?")
+            args.append(row_id)
+        if before_id is not None:
+            clauses.append("id < ?")
+            args.append(before_id)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT * FROM writes {where} ORDER BY id DESC LIMIT ?"
         with self._catalog._lock, self._catalog._reading() as conn:
@@ -467,7 +478,10 @@ class Answer:
             item = dict(row)
             for key in ("before", "after"):
                 raw = item.pop(f"{key}_json")
-                item[key] = None if raw is None else json.loads(raw)
+                if raw is not None and value_chars is not None and len(raw) > value_chars:
+                    item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
+                else:
+                    item[key] = None if raw is None else json.loads(raw)
             out.append(item)
         return out
 

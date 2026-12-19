@@ -584,6 +584,16 @@ on with `offset`). Arguments of the wrong type are refused with
 `invalid_value` too, naming the argument and why. A refusal repeats at most
 the first 100 characters of a text the call sent.
 
+What an answer carries is bounded too, and past a bound it says so rather than
+refusing: the items of `query` and the rows of `writes` stop at 100,000
+characters of JSON, sooner than `limit`, with `cut: "chars"` and where to page
+on (`next_offset` for `query`, `next_before_id` to pass as `before_id` for
+`writes`); the first item comes whatever its size. In the list of `writes` a
+`before` or `after` of more than 2,000 characters is `null`, with
+`before_cut`/`after_cut` and its length in `before_chars`/`after_chars`;
+`writes(id=...)` answers that row with both whole. The export's files are not
+cut.
+
 ## Writing, by profile
 
 By default Trove only reads: a session with no profile offers no write tool at

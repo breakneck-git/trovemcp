@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `writes` takes `id`, one row of the journal with its `before` and `after` whole
+  (no such row: an empty list), and `before_id`, the rows older than that one, to
+  page on; the two together are refused with `invalid_value`.
+- `query` says `next_offset`, the offset to page on with, when it cut its items by
+  characters.
+
 ### Changed
+
+- An answer of `query` stops its items at 100,000 characters of JSON, sooner than
+  `limit`, and says `cut: "chars"` with `next_offset`; the first item comes whatever
+  its size. A thousand long items made an answer of hundreds of thousands of
+  characters. A cut by `limit` reads as before, and the export's files are whole.
+- The list of `writes` leaves out a `before` or `after` of more than 2,000 characters
+  of JSON: it is `null` with `before_cut`/`after_cut` and `before_chars`/
+  `after_chars`, and comes whole with `id`. Its rows stop at 100,000 characters, with
+  `cut: "chars"` and `next_before_id`. Fifty rows of large property objects made an
+  answer of over a million characters.
 
 - `aggregate` refuses `sum`, `min` and `max` over a field that holds text or a date,
   naming the field, as it refused `avg` and `median`: a sum of text was 0 and the

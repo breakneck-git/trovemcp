@@ -94,6 +94,13 @@ LIVE_READ = ToolAnnotations(
 CONFIRM = {"anthropic/requiresUserInteraction": True}
 # The most of a body one answer of read_body carries, in characters.
 PIECE_CHARS_MAX = 40000
+# The most characters of JSON the items of one answer of query, or the rows of one
+# of writes, take: past it the answer stops sooner than its limit and says where
+# to page on. The first item comes whatever its size.
+ANSWER_CHARS_MAX = 100_000
+# The most characters of JSON a `before` or `after` takes in the list of writes;
+# a longer one is left out and named, and comes whole with the row's `id`.
+WRITE_VALUE_CHARS_MAX = 2000
 # What each request of a body write takes, as the tools say it.
 _PRICES = (f"a read of a list of blocks about {GET_COST_S:g} s, a write of up to 100 "
            f"blocks {PATCH_COST_S:g} s, a block to the trash {DELETE_COST_S:g} s")
@@ -160,12 +167,20 @@ class Tools:
         limit: int | None = 50,
         offset: int = 0,
         state: str = "any",
+        answer_chars: int | None = ANSWER_CHARS_MAX,
     ) -> dict[str, Any]:
+        """`answer_chars` None answers every item up to `limit`: the export's
+        file is the whole collection."""
         _check_limit(limit, 0)
         answer = self._catalog.answer()
         found = self._query(answer, collection, where or {}, fields, sort, order, limit,
                             offset, state)
-        return _wrap(answer, found.touched, found.payload)
+        payload = found.payload
+        kept = _within(payload["items"], answer_chars)
+        if kept < len(payload["items"]):
+            payload = {**payload, "items": payload["items"][:kept], "returned": kept,
+                       "cut": "chars", "next_offset": offset + kept}
+        return _wrap(answer, found.touched, payload)
 
     def search(
         self, text: str, collections: list[str] | None = None, limit: int = 20
@@ -283,11 +298,28 @@ class Tools:
         page_id: str | None = None,
         caller: str | None = None,
         limit: int = 50,
+        id: int | None = None,
+        before_id: int | None = None,
     ) -> dict[str, Any]:
-        """The journal of writes, newest first."""
+        """The journal of writes, newest first: in the list a long `before` or
+        `after` is left out (`WRITE_VALUE_CHARS_MAX`), the row asked for by `id`
+        has them whole; the rows stop past `ANSWER_CHARS_MAX`, saying where to
+        page on with `before_id`."""
+        for name, value in (("id", id), ("before_id", before_id)):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int)
+                                      or value < 1):
+                raise Refused("invalid_value",
+                              f"{name} is the id of a row of writes, 1 or more, not {value!r}")
+        if id is not None and before_id is not None:
+            raise Refused("invalid_value", "id names one row: give it without before_id")
         answer = self._catalog.answer()
-        rows = answer.writes(since, page_id, caller, limit)
-        return _wrap(answer, _registered(answer), {"count": len(rows), "writes": rows})
+        rows = answer.writes(since, page_id, caller, limit, row_id=id, before_id=before_id,
+                             value_chars=None if id is not None else WRITE_VALUE_CHARS_MAX)
+        kept = _within(rows, None if id is not None else ANSWER_CHARS_MAX)
+        payload: dict[str, Any] = {"count": kept, "writes": rows[:kept]}
+        if kept < len(rows):
+            payload.update(cut="chars", next_before_id=rows[kept - 1]["id"])
+        return _wrap(answer, _registered(answer), payload)
 
     def read_body(self, page_id: str, offset: int = 0,
                   max_chars: int = PIECE_CHARS_MAX, with_ids: bool = False) -> dict[str, Any]:
@@ -633,6 +665,19 @@ def _wrong_arguments(exc: ValidationError) -> str:
     return "; ".join(named) + (f"; and {more} more" if more else "")
 
 
+def _within(items: list[dict[str, Any]], chars: int | None) -> int:
+    """How many of `items`, from the first, fit in `chars` characters of JSON;
+    the first always does. None: every one."""
+    if chars is None:
+        return len(items)
+    total = 0
+    for n, item in enumerate(items):
+        total += len(_json(item)) + 2
+        if n and total > chars:
+            return n
+    return len(items)
+
+
 def _json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
@@ -967,7 +1012,11 @@ def build_server(tools: Tools) -> MCPServer:
             f"'limit' is 0 to {LIMIT_MAX}; page on with 'offset'. "
             "The answer reports how many items "
             "matched as well as how many were returned, so a truncated result is "
-            "never mistaken for the whole of it. A field in 'fields' of a type "
+            "never mistaken for the whole of it. Items past "
+            f"{ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': "
+            "it then says 'cut': 'chars' and 'next_offset', the offset to page on "
+            "with (the first item comes whatever its size); a result cut by 'limit' "
+            "alone has neither. A field in 'fields' of a type "
             "Trove does not read is left out of the items and named, with why, in "
             "'fields_not_returned'; the other fields are answered. As a condition "
             "or a sort such a field is refused."
@@ -1139,7 +1188,14 @@ def build_server(tools: Tools) -> MCPServer:
             "is the launcher's name, or else the profile's, '@' and the session's "
             "directory as `status` names it. 'since' is a date or a moment (read in the sync "
             "timezone without an offset); 'page_id' and 'caller' narrow the rows, "
-            "'caller' to the exact name; 'limit' is 1 to 100."
+            "'caller' to the exact name; 'limit' is 1 to 100. A 'before' or 'after' "
+            f"of more than {WRITE_VALUE_CHARS_MAX} characters of JSON is null in the "
+            "list, with '<before|after>_cut': true and '<before|after>_chars', its "
+            "length; 'id', the id of a row, answers that row alone with both whole "
+            "(none such: an empty list). Rows past "
+            f"{ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': it "
+            "then says 'cut': 'chars' and 'next_before_id', to pass as 'before_id' "
+            "for the older rows. 'id' and 'before_id' do not go together."
         ),
         annotations=READ_ONLY,
     )
@@ -1148,8 +1204,10 @@ def build_server(tools: Tools) -> MCPServer:
         page_id: str | None = None,
         caller: str | None = None,
         limit: int = 50,
+        id: int | None = None,
+        before_id: int | None = None,
     ) -> str:
-        return _json(tools.writes(since, page_id, caller, limit))
+        return _json(tools.writes(since, page_id, caller, limit, id, before_id))
 
     if tools.offers_read_body:
         @tool(

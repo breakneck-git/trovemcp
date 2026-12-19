@@ -132,7 +132,8 @@ class Exporter:
                     log.warning("export: %s not published: %s", source.name, reason)
                     continue
                 try:
-                    answer = tools.query(source.name, limit=None, state="any")
+                    answer = tools.query(source.name, limit=None, state="any",
+                                         answer_chars=None)
                 except CollectionUnavailable as exc:
                     # One collection that cannot be read does not hold up the rest: its
                     # file says so in the block MCP gives an unreadable collection.

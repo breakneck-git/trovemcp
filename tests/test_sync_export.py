@@ -25,7 +25,7 @@ from trove import db
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.errors import DatabaseBusy
-from trove.server import Tools
+from trove.server import ANSWER_CHARS_MAX, Tools
 from trove.settings import Settings, Source
 from trove.sync import export
 from trove.sync.export import Exporter, exporter_for
@@ -100,9 +100,24 @@ def test_export_file_is_the_query_answer(ex: Exporter, settings: Settings, out: 
     for name in EXPORTED:
         got = json.loads((out / f"{name}.json").read_text("utf-8"))
         got.pop("export_generated_at")
-        assert got == tools.query(name, limit=None, state="any")
+        assert got == tools.query(name, limit=None, state="any", answer_chars=None)
     cat.close()
     assert sorted(files(out)) == sorted(f"{name}.json" for name in EXPORTED)
+
+
+def test_an_export_past_the_bound_of_a_query_answer_is_whole(
+    ex: Exporter, sync_db: SyncDb, out: Path
+) -> None:
+    # The bound of an answer of the query tool is not the export's: its file is the
+    # whole collection.
+    for n in range(8):
+        sync_db.put("loans", 100 + n, Name="w" * (ANSWER_CHARS_MAX // 4), Status="Open")
+
+    assert ex.export() is True
+
+    got = json.loads((out / "loans.json").read_text("utf-8"))
+    assert got["returned"] == got["count"] == len(got["items"]) == 10
+    assert "cut" not in got
 
 
 def test_every_kind_of_value_goes_out_as_the_readers_take_it(ex: Exporter, out: Path) -> None:
