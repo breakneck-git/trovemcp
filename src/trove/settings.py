@@ -311,14 +311,14 @@ _SOCKET_PATH_MAX = 103
 def _write(raw: Any, where: str, config: Path) -> WriteSettings:
     table = as_table(raw, "[write]", where)
     reject_unknown(table, {"socket", "profiles", "accounts"}, "[write]", where)
-    socket = _file_path(_text(table, "socket", "[write]", where), config)
+    socket = _file_path(text_value(table, "socket", "[write]", where), config)
     if len(str(socket).encode()) > _SOCKET_PATH_MAX:
         raise ConfigInvalid(
             where, f"[write] socket is too long for a unix socket: at most {_SOCKET_PATH_MAX} bytes"
         )
     return WriteSettings(
         socket=socket,
-        profiles=_file_path(_text(table, "profiles", "[write]", where), config),
+        profiles=_file_path(text_value(table, "profiles", "[write]", where), config),
         accounts=_accounts(table["accounts"], where) if "accounts" in table else None,
     )
 
@@ -398,7 +398,7 @@ def reject_unknown(entry: dict[str, Any], known: set[str], label: str, where: st
             )
 
 
-def _text(entry: dict[str, Any], key: str, label: str, where: str, *, optional: bool = False) -> Any:
+def text_value(entry: dict[str, Any], key: str, label: str, where: str, *, optional: bool = False) -> Any:
     value = entry.get(key)
     if value is None and optional:
         return None
@@ -588,11 +588,11 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
     for key in ("role", "db_path", "incremental_interval_s"):
         if key not in entry:
             raise ConfigInvalid(where, f"{label} has no {key}")
-    role = _text(entry, "role", label, where)
+    role = text_value(entry, "role", label, where)
     if role not in ("primary", "replica"):
         raise ConfigInvalid(where, f"{label} role must be 'primary' or 'replica'")
-    db_path = _text(entry, "db_path", label, where)
-    token_env = _text({"token_env": entry.get("token_env", "TROVE_NOTION_TOKEN")}, "token_env", label, where)
+    db_path = text_value(entry, "db_path", label, where)
+    token_env = text_value({"token_env": entry.get("token_env", "TROVE_NOTION_TOKEN")}, "token_env", label, where)
     if not _TOKEN_ENV.fullmatch(token_env):
         # The value is not quoted: a token pasted here must not reach the message.
         raise ConfigInvalid(
@@ -602,7 +602,7 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
         )
     interval = _number(entry, "incremental_interval_s", label, where)
     _in_range(interval, f"{label} incremental_interval_s", False, None, where)
-    export_dir = _text(entry, "export_dir", label, where, optional=True)
+    export_dir = text_value(entry, "export_dir", label, where, optional=True)
     return Host(
         name=name,
         role=role,
@@ -611,7 +611,7 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
             else _file_path(db_path, config)
         ),
         incremental_interval_s=interval,
-        integration=_text(entry, "integration", label, where, optional=True) or "",
+        integration=text_value(entry, "integration", label, where, optional=True) or "",
         token_env=token_env,
         export_dir=None if export_dir is None else _file_path(export_dir, config),
     )
@@ -645,7 +645,7 @@ def _writeback(
             where, f"{label} [sources.writeback] needs status_field and closed_status: "
             "the date is filled on a page its status closes"
         )
-    return _text(table, "completed_field", f"{label} [sources.writeback]", where)
+    return text_value(table, "completed_field", f"{label} [sources.writeback]", where)
 
 
 # How many days a window reached back in 0.2.2 when [sync] window_days was not set.
@@ -802,16 +802,16 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                                   bodies=bodies))
             continue
         reject_unknown(entry, _SOURCE_KEYS, label, where)
-        window_field = _text(entry, "window_field", label, where, optional=True)
+        window_field = text_value(entry, "window_field", label, where, optional=True)
         window_days = _window_days(entry, window_field, label, where)
-        archived_rollup = _text(entry, "archived_rollup", label, where, optional=True)
-        status_field = _text(entry, "status_field", label, where, optional=True)
+        archived_rollup = text_value(entry, "archived_rollup", label, where, optional=True)
+        status_field = text_value(entry, "status_field", label, where, optional=True)
         closed_status = _strings(entry, "closed_status", label, where)
         writeback_field = _writeback(entry, status_field, closed_status, label, where)
         sources.append(
             Source(
                 name=name,
-                data_source_id=_text(entry, "data_source_id", label, where),
+                data_source_id=text_value(entry, "data_source_id", label, where),
                 window_field=_prop_id(window_field, "window_field", label, where),
                 window_days=window_days,
                 archived_fields=tuple(

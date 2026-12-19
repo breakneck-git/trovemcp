@@ -157,6 +157,32 @@ def test_a_key_no_scenario_reads_is_refused_with_its_table_and_name(
     assert str(path) in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    "section, key",
+    [
+        ('collection = "loans"\n', "title"),
+        ('title = "open"\n', "collection"),
+        ('title = ""\ncollection = "loans"\n', "title"),
+        ('title = "open"\ncollection = 3\n', "collection"),
+    ],
+)
+def test_a_section_without_its_title_or_collection_is_refused_on_load(
+    tmp_path: Path, section: str, key: str
+) -> None:
+    """Such a section once loaded, and the briefing broke on it with a KeyError."""
+    path = tmp_path / "trove.toml"
+    path.write_text(
+        '[[briefing.sections]]\ntitle = "a"\ncollection = "loans"\n\n'
+        f"[[briefing.sections]]\n{section}"
+    )
+
+    with pytest.raises(ConfigInvalid) as raised:
+        load_scenarios(path)
+
+    assert f"[[briefing.sections]] #2 {key} must be a non-empty string" in str(raised.value)
+    assert str(path) in str(raised.value)
+
+
 def test_every_key_a_scenario_reads_loads(tmp_path: Path) -> None:
     path = tmp_path / "trove.toml"
     path.write_text(

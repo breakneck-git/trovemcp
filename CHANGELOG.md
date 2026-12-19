@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `[[briefing.sections]]` entry without a `title` or a `collection` (or with one
+  that is not a non-empty string) is refused when the MCP server starts, naming the
+  section and the key: it once loaded, and `briefing` failed on it with a KeyError.
 - With `[bodies] rpm` too low for one request in a pause (`rpm × pause < 60 s`, such
   as `rpm = 2` with a 15 s pause), bodies are read: a round carries the part of a
   request it left unspent, up to one request, to the next, where before no body was

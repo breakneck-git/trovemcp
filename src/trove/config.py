@@ -88,9 +88,11 @@ def load_scenarios(path: Path) -> Scenarios:
             where, "briefing sections are written as [[briefing.sections]], one table each"
         )
     for index, section in enumerate(sections, start=1):
-        settings.reject_unknown(
-            section, _SECTION_KEYS, f"[[briefing.sections]] #{index}", where
-        )
+        label = f"[[briefing.sections]] #{index}"
+        settings.reject_unknown(section, _SECTION_KEYS, label, where)
+        # The briefing names each section and reads its collection: neither is optional.
+        settings.text_value(section, "title", label, where)
+        settings.text_value(section, "collection", label, where)
         fields = section.get("fields")
         if fields is not None and (
             not isinstance(fields, list) or not all(isinstance(f, str) for f in fields)
