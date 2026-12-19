@@ -11,12 +11,11 @@ Every candidate is read by GET first, and only one still closed and still
 without the date is written; so a PATCH whose answer was lost, or a date someone
 set meanwhile, is never written over. A PATCH Notion put off with a 429 goes again
 only after the same look. At most `writeback_max_per_pass` pages are
-read a pass; the rest wait for the next. A refusal of one page (400, 404 and
+read a pass; the rest wait for the next. A refusal of one page (400, 403, 404 and
 the other 4xx Notion answers about the page itself) passes that page over and
 the rest are written; any other failure ends the writeback of the pass, of every
-source: 401 and 403 (an integration without Update content) or 429 would answer
-every page alike, and so would a 5xx, a broken connection or a PATCH Notion
-did not say landed; 408 and 409 are of the moment, and wait for the next pass.
+source: 401 or 429 would answer every page alike, and so would a 5xx, a broken
+connection or a PATCH Notion did not say landed; 408 and 409 are of the moment, and wait for the next pass.
 Refusals alike in a row are told from one that answers every page as the other
 reads one by one tell them (`notion.PageRefusals`): by a live page read by GET.
 That probe says a read is served, not a PATCH: a PATCH every page refuses alike

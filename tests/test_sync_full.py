@@ -207,8 +207,7 @@ def test_page_missing_from_listing_gets_gone_at(fake, conn) -> None:
 def test_a_403_marks_no_page_gone(fake, conn) -> None:
     """404 is Notion's answer for a page that is not there or not shared; 403
     (`restricted_resource`) says the token lacks a permission or the workspace is past
-    a limit, of every page alike: the check stops, and the page stays live, unchecked,
-    till the next full pass."""
+    a limit: the page stays live, unchecked, till the next full pass."""
     fill(fake, 3)
     client = client_for(fake)
     passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
@@ -434,8 +433,10 @@ def test_other_get_failure_stops_checks_not_pass(fake, conn, status, code) -> No
     assert state(conn)["full_success_at"] == T1
 
 
+@pytest.mark.parametrize(("status", "code"),
+                         [(400, "validation_error"), (403, "restricted_resource")])
 def test_a_candidate_refused_for_itself_does_not_stop_the_others_and_is_told(
-    fake, conn, caplog
+    fake, conn, caplog, status, code
 ) -> None:
     # A page Notion answers 400 for on every read (one it no longer serves as a page)
     # is not gone; it is said, and the other candidates are still read though it
@@ -447,7 +448,7 @@ def test_a_candidate_refused_for_itself_does_not_stop_the_others_and_is_told(
     for pid in deleted:
         fake.delete(pid)
     first = min(deleted, key=lambda i: hashlib.sha256((T1 + i).encode()).hexdigest())
-    fake.fail(rf"^/v1/pages/{first}$", 400, times=100, code="validation_error")
+    fake.fail(rf"^/v1/pages/{first}$", status, times=100, code=code)
 
     with caplog.at_level(logging.WARNING, logger="trove.sync"):
         counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
@@ -458,10 +459,14 @@ def test_a_candidate_refused_for_itself_does_not_stop_the_others_and_is_told(
     assert counters.pages_gone == 2 and counters.gone_unchecked == 1
     assert runs(conn)[-1]["ok"] == 1
     told = [r.getMessage() for r in caplog.records if first in r.getMessage()]
-    assert len(told) == 1 and "400" in told[0] and "validation_error" in told[0]
+    assert len(told) == 1 and str(status) in told[0] and code in told[0]
 
 
-def test_refusals_alike_on_every_candidate_stop_the_checks_not_the_pass(fake, conn) -> None:
+@pytest.mark.parametrize(("status", "code"),
+                         [(400, "validation_error"), (403, "restricted_resource")])
+def test_refusals_alike_on_every_candidate_stop_the_checks_not_the_pass(
+    fake, conn, status, code
+) -> None:
     # A 400 that answers every read alike (a header Notion no longer takes) is not
     # the pages' own: past a few alike in a row the rest are not asked for.
     fill(fake, 10)
@@ -469,7 +474,7 @@ def test_refusals_alike_on_every_candidate_stop_the_checks_not_the_pass(fake, co
     passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
     for n in range(1, 9):
         fake.delete(page_id(n))
-    fake.fail(r"^/v1/pages/[^/]+$", 400, times=100, code="validation_error")
+    fake.fail(r"^/v1/pages/[^/]+$", status, times=100, code=code)
 
     counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
 
@@ -482,7 +487,11 @@ def test_refusals_alike_on_every_candidate_stop_the_checks_not_the_pass(fake, co
     assert runs(conn)[-1]["ok"] == 1
 
 
-def test_refusals_alike_of_the_pages_own_do_not_stop_the_checks(fake, conn) -> None:
+@pytest.mark.parametrize(("status", "code"),
+                         [(400, "validation_error"), (403, "restricted_resource")])
+def test_refusals_alike_of_the_pages_own_do_not_stop_the_checks(
+    fake, conn, status, code
+) -> None:
     # More than REFUSALS_IN_A_ROW candidates refused in a row, but a live page
     # is read: they are the pages' own, and every candidate is checked.
     fill(fake, 10)
@@ -493,7 +502,7 @@ def test_refusals_alike_of_the_pages_own_do_not_stop_the_checks(fake, conn) -> N
     for pid in refused + deleted:
         fake.delete(pid)
     for pid in refused:
-        fake.fail(rf"^/v1/pages/{pid}$", 400, times=100, code="validation_error")
+        fake.fail(rf"^/v1/pages/{pid}$", status, times=100, code=code)
 
     counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
 

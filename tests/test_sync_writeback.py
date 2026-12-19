@@ -306,12 +306,12 @@ def test_a_lost_answer_is_not_written_again(conn: sqlite3.Connection, fake: Fake
 
 
 @pytest.mark.parametrize(("status", "code"), [
-    (401, "unauthorized"), (403, "restricted_resource"), (429, "public_api_request_blocked"),
+    (401, "unauthorized"), (429, "public_api_request_blocked"),
 ])
 def test_a_refused_write_is_a_failed_row_and_the_export_still_goes(
     conn: sqlite3.Connection, fake: FakeNotion, status: int, code: str
 ) -> None:
-    """401, 403 and 429 would answer every page alike: the first ends the writeback."""
+    """401 and 429 would answer every page alike: the first ends the writeback."""
     fake.put_page(DS, page(1, "Done"))
     fake.put_page(DS, page(2, "Done"))
     fake.fail(r"/v1/pages/", status, times=100, method="PATCH", code=code)
@@ -327,6 +327,24 @@ def test_a_refused_write_is_a_failed_row_and_the_export_still_goes(
     full = conn.execute("SELECT ok FROM sync_runs WHERE kind = 'full' AND collection = ?",
                         ("example_db",)).fetchone()
     assert full["ok"] == 1
+
+
+def test_a_write_refused_403_for_one_page_does_not_stop_the_writeback(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    """A 403 may be the page's own (no permission on that object): the page is
+    refused and named, and the next one is written."""
+    fake.put_page(DS, page(1, "Done"))
+    fake.put_page(DS, page(2, "Done"))
+    fake.fail(rf"/v1/pages/{page_id(1)}$", 403, times=100, method="PATCH",
+              code="restricted_resource")
+
+    runner(conn, fake).tick()
+
+    assert closed_start(fake, 2) == EDITED
+    (row,) = runs(conn)
+    assert row["pages_upserted"] == 1 and "stopped at" not in row["error"]
+    assert page_id(1) in row["error"] and "403" in row["error"]
 
 
 def test_the_quota_leaves_the_rest_for_the_next_full_pass(
@@ -464,8 +482,10 @@ def test_a_page_notion_refuses_is_passed_over_and_the_rest_are_written(
     assert page_id(1) in row["error"] and "HTTP 400 validation_error" in row["error"]
 
 
+@pytest.mark.parametrize(("status", "code"),
+                         [(400, "validation_error"), (403, "restricted_resource")])
 def test_reads_refused_alike_for_every_page_stop_the_writeback(
-    conn: sqlite3.Connection, fake: FakeNotion
+    conn: sqlite3.Connection, fake: FakeNotion, status: int, code: str
 ) -> None:
     # A 400 that answers every GET: past REFUSALS_IN_A_ROW, the live page read
     # to tell is refused as well, and the rest are not asked for.
@@ -473,7 +493,7 @@ def test_reads_refused_alike_for_every_page_stop_the_writeback(
     for n in range(1, count + 1):
         fake.put_page(DS, page(n, "Done"))
     fake.put_page(DS, page(30, "In progress"))  # no candidate: the page read to tell
-    fake.fail(r"^/v1/pages/[^/]+$", 400, times=1000, method="GET", code="validation_error")
+    fake.fail(r"^/v1/pages/[^/]+$", status, times=1000, method="GET", code=code)
 
     runner(conn, fake).tick()
 
@@ -503,16 +523,18 @@ def test_pages_written_between_refusals_start_their_count_anew(
     assert row["pages_upserted"] == count // 2 and "stopped at" not in row["error"]
 
 
+@pytest.mark.parametrize(("status", "code"),
+                         [(400, "validation_error"), (403, "restricted_resource")])
 def test_reads_refused_for_the_pages_own_do_not_stop_the_writeback(
-    conn: sqlite3.Connection, fake: FakeNotion
+    conn: sqlite3.Connection, fake: FakeNotion, status: int, code: str
 ) -> None:
     refused = range(1, REFUSALS_IN_A_ROW + 2)
     for n in [*refused, 20]:
         fake.put_page(DS, page(n, "Done"))
     fake.put_page(DS, page(30, "In progress"))  # no candidate: the page read to tell
     for n in refused:
-        fake.fail(rf"^/v1/pages/{page_id(n)}$", 400, times=100, method="GET",
-                  code="validation_error")
+        fake.fail(rf"^/v1/pages/{page_id(n)}$", status, times=100, method="GET",
+                  code=code)
 
     runner(conn, fake).tick()
 

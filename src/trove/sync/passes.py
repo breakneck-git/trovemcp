@@ -787,16 +787,15 @@ def _confirmed_gone(
     A listing has no guaranteed order and may skip a page, so being absent from
     it proves nothing. Gone: 404, a trash or archive flag, or a parent that
     is not this collection; a parent of unknown shape is not. A 403 is not:
-    Notion gives it when the token lacks a permission or the workspace is past a
-    limit, of every page alike (a wave of them is `PageRefusals`'), and a page
-    not shared is a 404.
+    Notion gives it when the token lacks a permission, on the page or on every
+    page, or the workspace is past a limit, and a page not shared is a 404.
     A live page of a windowed collection whose date, as read by id, is now
     before the window left it: it is cut, not refuted and not gone.
     At most `limit` are read, in an order that changes with the start of the
     pass, so no candidate holds a place for good; the rest, and everything
     after a read that fails for a reason that is not the page's own (5xx, the
     network, 429, a token refused with 401, a 408 or 409 of the moment), wait for
-    the next full pass. A page Notion refuses for itself (another 4xx) is not gone
+    the next full pass. A page Notion refuses for itself (another 4xx, 403 too) is not gone
     either; it stays unchecked, is logged, and the candidates after it are read,
     unless refusals alike come in a row: then they answer every page
     (`PageRefusals`), and the rest wait as well.

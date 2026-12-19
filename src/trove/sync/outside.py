@@ -7,13 +7,13 @@ the last one, less `overlap_s`: one search as a rule. Search gives no complete
 inventory, so being absent from it proves nothing: once a day a sweep reads
 the whole list (one the network or Notion broke on its way is tried again after
 `full_interval_s`, doubled for each such failure in a row, a day at most) and asks Notion by id about each live page it did not meet
-(`passes.mark_confirmed_gone`): gone on 404 / 403, a trash flag, or a parent that is a
+(`passes.mark_confirmed_gone`): gone on 404, a trash flag, or a parent that is a
 data source now.
 
 A page under a page in the trash goes with it: Notion may still list it and serve it
 live by id, its own flags clear. What tells is the trash flag of the page above, as
-read in the pass, not that the page above is marked gone: one Notion refuses (403,
-404) or one moved into a database is marked gone too, and the pages under it stay
+read in the pass, not that the page above is marked gone: one Notion answers 404
+for or one moved into a database is marked gone too, and the pages under it stay
 (`_Trash`). A page met under one marked gone is held to the end of the reads, then
 written if the page above is not in the trash after all (it came back, or went for
 another reason), and is no candidate for the sweep's reads by id. Once the pages

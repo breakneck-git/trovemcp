@@ -14,9 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workspace is past a limit) is no longer refused as gone: `query` and the other
   tools serve its rows as last read, `stale`, with a warning `Notion refused the data
   source (403 restricted_resource) at <attempt>; rows as of <read>`. A 403 on reading
-  a page outside databases by id stops the sweep, where it passed the page over as
-  gone, and a 403 on the page of an empty body fails the read, which is tried again,
-  where the page was held as in the trash. Such a data source is still left out of
+  or writing one page by id (the sweep of pages outside databases, the check of a
+  full pass, the writeback) is that page's refusal: it stays, is named in the log or
+  the run's error, and the pages after it are read, unless such refusals come in a
+  row and a live page read to tell is refused too, which stops the reads as for any
+  refusal of every page; the sweep and the writeback no longer end at the first 403.
+  A 403 on the page of an empty body fails the read, which is tried again after the
+  wait of a failed read, where the page was held as in the trash. Such a data source is still left out of
   the schedule's wait for a mark, as one gone, and tried each tick. Clients that took
   `CollectionUnavailable` for a 403 now get the rows with the warning.
 - A `[[sources]]` `data_source_id`, or a `[sync] exclude` entry other than `pages`,
@@ -35,8 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A page missing from a full pass's listing is marked gone by a 404 of Notion, not a
   403: Notion answers 403 when the token lacks a permission or the workspace is past
-  a limit, of every page alike, and such a wave marked every page it met gone. The
-  check now stops at a 403, and the pages wait, unchecked, for the next full pass.
+  a limit, and such a wave marked every page it met gone. A page answered 403 stays,
+  unchecked, for the next full pass.
 - A condition on the body reads its text search and the list of the bodies kept from
   one snapshot: a body the sync read between the two is counted in `body_unread`, as
   it stood, where its page was taken for one looked into and dropped from the answer.

@@ -274,8 +274,8 @@ def test_a_page_notion_refuses_by_id_is_passed_over_and_the_search_goes_on(
 
 @pytest.mark.parametrize(
     ("status", "raised"),
-    [(401, NotionHTTPError), (403, NotionHTTPError), (408, NotionHTTPError),
-     (409, NotionHTTPError), (429, RateLimited), (500, NotionUnavailable)],
+    [(401, NotionHTTPError), (408, NotionHTTPError), (409, NotionHTTPError),
+     (429, RateLimited), (500, NotionUnavailable)],
 )
 def test_a_read_by_id_that_would_fail_every_page_stops_the_search(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int, raised: type
@@ -293,9 +293,12 @@ def test_a_read_by_id_that_would_fail_every_page_stops_the_search(
     assert last_run(conn)["ok"] == 0
 
 
+@pytest.mark.parametrize(("status", "code"),
+                         [(400, "validation_error"), (403, "restricted_resource")])
 @pytest.mark.parametrize("stored", [False, True])
 def test_refusals_alike_on_every_page_read_by_id_stop_the_search(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, stored: bool
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, stored: bool, status: int,
+    code: str
 ) -> None:
     # A 400 that answers every read alike is not the pages' own: past a few alike
     # in a row, with no live page to read or that one refused as well, the pass
@@ -308,17 +311,20 @@ def test_refusals_alike_on_every_page_read_by_id_stop_the_search(
     for one in made:
         fake.put_loose_page(one)
     fake.partial_search()
-    fake.fail(r"^/v1/pages/[^/]+$", 400, times=100, code="validation_error")
+    fake.fail(r"^/v1/pages/[^/]+$", status, times=100, code=code)
 
     with pytest.raises(NotionHTTPError):
         sweep(conn, fake, path, T0)
 
     assert in_pages(conn) == ([kept["id"]] if stored else [])
     assert last_run(conn)["ok"] == 0
+    assert f"{status}" in (state(conn)["full_error"] or "")
 
 
+@pytest.mark.parametrize(("status", "code"),
+                         [(400, "validation_error"), (403, "restricted_resource")])
 def test_refusals_of_the_pages_own_in_a_row_do_not_stop_the_search(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int, code: str
 ) -> None:
     # The search lists them in the same order every pass: past REFUSALS_IN_A_ROW
     # a stored live page is read to tell, and the pass goes to its end.
@@ -332,7 +338,7 @@ def test_refusals_of_the_pages_own_in_a_row_do_not_stop_the_search(
         fake.put_loose_page(one)
     fake.partial_search()
     for one in broken:
-        fake.fail(rf"^/v1/pages/{one['id']}$", 400, times=100, code="validation_error")
+        fake.fail(rf"^/v1/pages/{one['id']}$", status, times=100, code=code)
 
     sweep(conn, fake, path, later)
 
@@ -389,21 +395,30 @@ def test_a_probe_answered_403_tells_the_refusals_are_not_the_pages_own(
     assert last_run(conn)["ok"] == 0
 
 
-def test_a_page_read_by_id_answered_403_is_not_gone(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+def test_a_page_read_by_id_answered_403_is_not_gone_and_the_search_goes_on(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A 403 may be the page's own (no permission on that object): it is passed over
+    and named, it stays, not gone, and the pages after it are read."""
     made = [loose(n, T0 - timedelta(minutes=n)) for n in range(3)]
     for one in made:
         fake.put_loose_page(one)
     sweep(conn, fake, path, T0)
+    later = T0 + timedelta(seconds=outside.SWEEP_S)
+    newer = loose(10, later - timedelta(seconds=30))
+    fake.put_loose_page(newer)
     fake.partial_search()
-    fake.fail(rf"/pages/{made[1]['id']}$", 403, times=100, code="restricted_resource")
+    refused_id = made[1]["id"]
+    fake.fail(rf"/pages/{refused_id}$", 403, times=100, code="restricted_resource")
+    caplog.set_level(logging.WARNING, logger="trove.sync")
 
-    with pytest.raises(NotionHTTPError):
-        sweep(conn, fake, path, T0 + timedelta(seconds=outside.SWEEP_S))
+    sweep(conn, fake, path, later)
 
-    assert made[1]["id"] in in_pages(conn)
-    assert made[1]["id"] not in gone_at(conn)
+    assert last_run(conn)["ok"] == 1
+    assert in_pages(conn) == sorted([*(one["id"] for one in made), newer["id"]])
+    assert refused_id not in gone_at(conn)
+    assert [rec for rec in caplog.records
+            if rec.levelno == logging.WARNING and refused_id in rec.getMessage()]
 
 
 def test_pages_gone_between_refusals_start_their_count_anew(

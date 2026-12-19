@@ -145,12 +145,14 @@ REFUSALS_IN_A_ROW = 5
 
 
 def refused_for_the_page(exc: BaseException) -> bool:
-    """Whether Notion refused this page alone: a 4xx other than 401, 403 and 429,
+    """Whether Notion refused this page alone: a 4xx other than 401 and 429,
     which would answer every page alike, and 408 and 409, which are of the moment:
     the page is to be read again later. Retrying the page cannot help, and
-    neither does stopping the pages after it."""
+    neither does stopping the pages after it. A 403 may be this page's own (no
+    permission on the object) or every page's (a workspace limit): the refusals in
+    a row and the probe of `PageRefusals` tell which."""
     return isinstance(exc, NotionHTTPError) and 400 <= exc.status < 500 \
-        and exc.status not in (401, 403, 408, 409, 429)
+        and exc.status not in (401, 408, 409, 429)
 
 
 class PageRefusals:
