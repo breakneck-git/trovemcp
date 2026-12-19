@@ -323,6 +323,7 @@ class AdminWrites:
         if schema_hash(held) == expected:
             for change in changes:
                 check_change(change, held)
+                _check_new_key(change, held)
         def planner(live: dict) -> _Plan:
             plan = _plan(changes, live, destructive=destructive)
             self._other_sides(profile, op, plan.body.get("properties") or {}, live, source)
@@ -983,6 +984,7 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
             _plan_page_level(plan, op, change, live)
             continue
         if op == "add_property":
+            _check_new_key(change, props)
             _plan_add(plan, change, names)
             continue
         name, prop = _resolve(props, change.get("property"))
@@ -1049,6 +1051,28 @@ def _named(pid: str, name: Any) -> Callable[[dict], bool]:
 
 def _configured(pid: str, kind: str, config: Any) -> Callable[[dict], bool]:
     return lambda s: ((_by_id(s, pid) or {}).get(kind) or {}) == config
+
+
+# The id Notion gives the title property of every data source.
+_TITLE_ID = "title"
+
+
+def _check_new_key(change: Mapping[str, Any], props: Mapping[str, dict]) -> None:
+    """Refused where an add_property names its property by a key Notion reads as
+    the id of one the schema holds: the PATCH would change that one instead. The
+    title property's id is `title`, whatever its name."""
+    name = change.get("name")
+    if change.get("op") != "add_property" or not isinstance(name, str):
+        return
+    held = next((n for n, p in props.items() if p.get("id") == name), None)
+    if held is None and name != _TITLE_ID:
+        return
+    meant = "the title property" if name == _TITLE_ID else repr(held)
+    raise Refused(
+        "invalid_value",
+        f"add_property {name!r}: Notion reads {name!r} as the id of {meant} and would "
+        "change that one; give the new property another name",
+    )
 
 
 def _plan_add(plan: _Plan, change: dict, names: set[str]) -> None:

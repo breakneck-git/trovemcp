@@ -53,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `update_schema` refuses (`invalid_value`) an `add_property` whose name Notion
+  reads as the id of a property the schema holds — `title`, the id of every title
+  property, or the id of any other — before Notion is asked, `dry_run` too. Before,
+  the dry run answered `ok` and the write reached Notion, which changed that
+  property or refused it.
 - The `revert` of `trash_database`, `restore_database`, `create_database` and
   `update_database` reads the database its row names by id, and checks the level
   on the collections that database holds now. Before, it looked the database up by

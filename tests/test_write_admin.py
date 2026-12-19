@@ -313,6 +313,26 @@ def test_a_change_whose_op_is_not_a_string_is_refused_before_notion_is_asked(
     assert fake.requests[asked:] == []
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("name, meant", [
+    ("title", "the title property"),
+    ("ests", "'Status'"),
+], ids=["title", "an id"])
+def test_a_property_added_under_a_name_notion_reads_as_an_id_is_refused_before_notion(
+    daemon: Daemon, fake: FakeNotion, name: str, meant: str, dry_run: bool
+) -> None:
+    """Notion reads a key of the properties it is sent as a name or an id, and the
+    title property's id is `title`: the new property would change that one."""
+    asked = len(fake.requests)
+
+    answer = schema_call(daemon, [{"op": "add_property", "name": name, "type": "rich_text"}],
+                         dry_run=dry_run)
+
+    assert answer["code"] == "invalid_value", answer
+    assert name in answer["error"] and meant in answer["error"], answer
+    assert fake.requests[asked:] == []
+
+
 @pytest.mark.parametrize("op", ["update_schema", "update_schema_destructive"])
 @pytest.mark.parametrize("config", [
     {"database_id": "00000000-0000-4000-8000-0000000000d9", "single_property": {}},
