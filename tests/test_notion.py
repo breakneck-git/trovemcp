@@ -1148,3 +1148,17 @@ def test_last_answer_gives_the_date_notion_sent_and_the_round_trip() -> None:
         answer = client.last_answer()
         assert answer is not None
         assert (answer.date, answer.rtt_s) == ("Sat, 17 Oct 2026 12:00:50 GMT", 3.5)
+
+
+def test_a_network_error_names_its_cause_and_not_the_address() -> None:
+    """The journal says why the network failed (the OS error), never the URL: its
+    text could carry a query string."""
+    time_ = FakeTime()
+    client = NotionClient(TOKEN, version=VERSION, base_url="http://127.0.0.1:1",
+                          sleep=time_.sleep, clock=time_.clock)
+    with pytest.raises(NotionUnavailable) as raised:
+        client.get_page("00000000-0000-4000-8000-000000000001")
+    text = str(raised.value)
+    assert text.startswith("Notion is unavailable: network error (URLError: ")
+    assert "refused" in text.lower()
+    assert "127.0.0.1" not in text and "/pages" not in text and TOKEN not in text

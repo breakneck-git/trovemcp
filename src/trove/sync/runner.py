@@ -311,7 +311,7 @@ class Runner:
                     self._incremental_pass(source, started, at, in_backoff)
             except TroveError as exc:
                 # The pass has recorded it in sync_state and sync_runs.
-                self._failed(source.name, kind, exc)
+                self._failed(source.name, self._kind_of(source.name, at, kind), exc)
                 failures.append((source.name, str(exc)))
             except (sqlite3.Error, MemoryError):
                 # Everyone's, not the collection's: it ends the process.
@@ -320,10 +320,11 @@ class Runner:
                 # A bug of ours or an answer of a shape we do not expect: the pass
                 # has recorded it as it does any error, `_failed` logs it with its
                 # traceback; the other collections go on.
-                self._failed(source.name, kind, exc)
+                self._failed(source.name, self._kind_of(source.name, at, kind), exc)
                 failures.append((source.name, passes.describe(exc)))
             else:
                 self._passed(source.name)
+                self._journal_full(source.name, at, started)
         self._ticks += 1
         if kind == "full" and whole:
             self._last_full = now
@@ -418,6 +419,34 @@ class Runner:
         else:
             log.error("%s: %s pass failed: %s%s", source, kind, error, repeated, exc_info=exc)
         self._failing[source] = (error, 0, (last[2] if last else 0) + 1)
+
+    def _kind_of(self, source: str, at: str, tick: Kind) -> Kind:
+        """The kind of the pass of `source` stamped `at`, as its journal row says:
+        the pages keep a rhythm of their own, and a pass with no mark is read whole
+        in an incremental tick. The tick's kind for a pass that wrote no row."""
+        row = self._conn.execute(
+            "SELECT kind FROM sync_runs WHERE collection = ? AND started_at = ?"
+            " ORDER BY id DESC LIMIT 1", (source, at)).fetchone()
+        if row is None:
+            return tick
+        return "full" if row[0] == "full" else "incremental"
+
+    def _journal_full(self, source: str, at: str, started: datetime) -> None:
+        """Say that a full pass of `source` stamped `at` ended, if one did: how long it
+        took and the requests it made, or, for one that ended not whole without an
+        error raised (a sweep of the pages with a gap), why."""
+        row = self._conn.execute(
+            "SELECT ok, error, requests FROM sync_runs"
+            " WHERE collection = ? AND started_at = ? AND kind = 'full'"
+            " ORDER BY id DESC LIMIT 1", (source, at)).fetchone()
+        if row is None:
+            return
+        ok, error, requests = row
+        if ok:
+            took = (self._clock() - started).total_seconds()
+            log.info("%s: full pass done in %.1f s, %d requests", source, took, requests)
+        else:
+            log.warning("%s: full pass ended not whole: %s", source, error)
 
     def _passed(self, source: str) -> None:
         last = self._failing.pop(source, None)

@@ -63,8 +63,10 @@ class NotionHTTPError(TroveError):
 class NotionUnavailable(TroveError):
     """The network failed or Notion answered 5xx on every attempt."""
 
+    PREFIX = "Notion is unavailable: "
+
     def __init__(self, reason: str) -> None:
-        super().__init__(f"Notion is unavailable: {reason}")
+        super().__init__(f"{self.PREFIX}{reason}")
         self.reason = reason
 
 
@@ -83,11 +85,23 @@ class RateLimited(TroveError):
     """Notion answered 429 on every attempt: the only one, for a write with no look
     declared (`NotionClient.before_repeat`)."""
 
+    PREFIX = "Notion is rate limiting; "
+
     def __init__(self, retry_after_s: float) -> None:
-        super().__init__(
-            f"Notion is rate limiting; it asked to wait {retry_after_s:g} s"
-        )
+        super().__init__(f"{self.PREFIX}it asked to wait {retry_after_s:g} s")
         self.retry_after_s = retry_after_s
+
+
+def _network_cause(err: Exception) -> str:
+    """A network error named by its type and, where the OS says why, that too
+    ("URLError: ConnectionRefusedError, Connection refused"): never the text of
+    the error itself, which can carry the URL and its query string."""
+    cause = err.reason if isinstance(err, urllib.error.URLError) else err
+    named = type(err).__name__
+    if cause is not err and isinstance(cause, BaseException):
+        named += f": {type(cause).__name__}"
+    why = getattr(cause, "strerror", None)
+    return f"{named}, {why}" if isinstance(why, str) and why else named
 
 
 class NotionIncomplete(TroveError):
@@ -867,8 +881,7 @@ class NotionClient:
                 raise _Retry(f"HTTP {status}", _backoff(attempt), status) from None
             raise NotionHTTPError(status, code, message) from None
         except (urllib.error.URLError, HTTPException, OSError) as err:
-            # Named by type: the text of a URLError can carry the URL.
-            reason = f"network error ({type(err).__name__})"
+            reason = f"network error ({_network_cause(err)})"
             if write:
                 raise WriteUncertain(reason) from None
             raise _Retry(reason, _backoff(attempt)) from None

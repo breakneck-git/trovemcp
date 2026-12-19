@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it live by id. Pages under one Notion refuses (403, 404) or one moved into a database
   stay. A page under a row of a database goes at the next daily sweep; one under a
   block (a column, a toggle) is not followed up to its page.
+- A daily sweep of the pages outside databases that the network, a 5xx or a 429
+  broke on its way is tried again `full_interval_s` after it began, not a day after:
+  one that failed on the first tick after the host woke left the pages unswept for
+  a day. A sweep that read the list and was not whole still waits a day.
+- The sync's log names the kind of the pass that failed, not the kind of the tick: the
+  pages keep a rhythm of their own. A full pass that passed is logged at INFO with its
+  duration and requests, one that ended not whole at WARNING with why; a network
+  error names its OS cause (`URLError: ConnectionRefusedError, Connection refused`),
+  never the URL.
 
 ## [0.2.5] - 2026-12-19
 

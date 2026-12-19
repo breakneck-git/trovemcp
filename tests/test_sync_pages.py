@@ -1036,6 +1036,87 @@ def test_a_first_sweep_that_failed_waits_a_day_and_holds_up_nothing(
     assert last_run(conn)["kind"] == "full"
 
 
+def test_a_sweep_the_network_broke_is_tried_again_after_full_interval_s(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A sweep that failed on its way (the network, 5xx, 429) is no sweep that read
+    the list: it is due again `full_interval_s` after it began, not a day after,
+    and so after a restart too, for the day is counted from the journal."""
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    put_pages(fake, 3)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    clock.advance(outside.SWEEP_S)
+    # The search of the discovery goes through; the pages' sweep finds the network down.
+    fake.fail(r"/search$", 500, times=3, after=1)
+    assert runner.tick() == "full"
+    failed = last_run(conn)
+    assert (failed["kind"], failed["ok"]) == ("full", 0)
+    assert failed["error"].startswith("Notion is unavailable")
+    assert [rec.getMessage() for rec in caplog.records
+            if rec.levelno == logging.WARNING and rec.getMessage().startswith("pages:")] == [
+        "pages: full pass failed: Notion is unavailable: HTTP 500"]
+
+    clock.advance(60)
+    runner.tick()
+    assert last_run(conn)["kind"] != "full"
+
+    interval = settings_for(db_path=path).sync.full_interval_s
+    clock.advance(interval - 60)
+    restarted = runner_for(conn, fake, path, clock)
+    restarted.start()
+    caplog.clear()
+    restarted.tick()
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+    assert state(conn)["full_error"] is None
+    done = [rec.getMessage() for rec in caplog.records
+            if rec.levelno == logging.INFO and rec.getMessage().startswith("pages: full pass")]
+    assert len(done) == 1 and done[0].startswith("pages: full pass done in ")
+    assert done[0].endswith(f", {last_run(conn)['requests']} requests")
+
+
+def test_the_journal_names_the_kind_of_the_pages_own_pass(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The pages keep a rhythm of their own: in a full tick their pass between sweeps
+    is an incremental one, and the journal says so, not the kind of the tick."""
+    put_pages(fake, 3)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    clock.advance(settings_for(db_path=path).sync.full_interval_s)
+    caplog.set_level(logging.WARNING, logger="trove.sync")
+    fake.fail(r"/search$", 500, times=3, after=1)
+    assert runner.tick() == "full"
+    assert last_run(conn)["kind"] == "incremental"
+    assert [rec.getMessage() for rec in caplog.records
+            if rec.getMessage().startswith("pages:")] == [
+        "pages: incremental pass failed: Notion is unavailable: HTTP 500"]
+
+
+def test_a_full_pass_of_a_database_that_passed_is_journaled(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="trove.sync")
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    lines = [rec.getMessage() for rec in caplog.records if " full pass done in " in rec.getMessage()]
+    names = {line.split(":")[0] for line in lines}
+    known = {s.name for s in sources.known(conn, settings_for(db_path=path))}
+    assert names == known
+    for line in lines:
+        name = line.split(":")[0]
+        requests = conn.execute(
+            "SELECT requests FROM sync_runs WHERE collection = ? AND kind = 'full'", (name,)
+        ).fetchone()[0]
+        assert line.endswith(f", {requests} requests")
+
+
 # -- pages that went: a sweep once a day -------------------------------------------
 
 

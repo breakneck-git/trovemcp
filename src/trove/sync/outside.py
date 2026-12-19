@@ -5,7 +5,8 @@ last edited first; a page whose parent is a page, a block or the workspace
 goes into `pages`, its one property the title. A pass reads down to the mark of
 the last one, less `overlap_s`: one search as a rule. Search gives no complete
 inventory, so being absent from it proves nothing: once a day a sweep reads
-the whole list and asks Notion by id about each live page it did not meet
+the whole list (one the network or Notion broke on its way is tried again after
+`full_interval_s`) and asks Notion by id about each live page it did not meet
 (`passes.mark_confirmed_gone`): gone on 404 / 403, a trash flag, or a parent that is a
 data source now.
 
@@ -89,7 +90,7 @@ def outside_pass(
     and raised again, the marks left where they were. A sweep whose two searches did
     not meet moves `success_at` alone, the gap in `full_error` and the journal.
     """
-    sweep = _sweep_due(conn, source, now)
+    sweep = _sweep_due(conn, settings, source, now)
     since: datetime | None = None
     if not sweep:
         try:
@@ -159,26 +160,35 @@ def outside_pass(
     return counters
 
 
-def _sweep_due(conn: sqlite3.Connection, source: Source, now: str) -> bool:
-    """A day after the last sweep, passed or failed: one that was not whole
-    leaves `full_success_at` and shows in `full_error`, and is not tried on every
-    tick (it costs a whole listing each time).
+def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now: str) -> bool:
+    """A day after the last sweep that read the list, whole or not: one that was not
+    whole leaves `full_success_at` and shows in `full_error`, and is not tried on every
+    tick (it costs a whole listing each time). A sweep that failed on its way for a
+    cause of the moment (the network, 5xx, 429: `_passing`) read no list: the next
+    is due `full_interval_s` after it, as a full pass of a database is.
 
     The last sweep is the last written to the journal (its `full_success_at`
     once the journal has dropped it), not the one stamped latest. Stamped after
     `now`, it ran while the clock was ahead: when is not known, and a sweep is
-    due; that one is the last after it, and the day counts from it."""
+    due; that one is the last after it, and the time counts from it."""
     row = conn.execute(
-        "SELECT started_at FROM sync_runs WHERE collection = ? AND kind = 'full'"
+        "SELECT started_at, ok, error FROM sync_runs WHERE collection = ? AND kind = 'full'"
         " ORDER BY id DESC LIMIT 1",
         (source.name,),
     ).fetchone() or conn.execute(
-        "SELECT full_success_at FROM sync_state WHERE collection = ?", (source.name,)
+        "SELECT full_success_at, 1, NULL FROM sync_state WHERE collection = ?", (source.name,)
     ).fetchone()
     if row is None or row[0] is None:
         return True
-    elapsed = (datetime.fromisoformat(now) - datetime.fromisoformat(row[0])).total_seconds()
-    return elapsed >= SWEEP_S or elapsed < 0
+    started, ok, error = row
+    wait = settings.sync.full_interval_s if not ok and _passing(error) else SWEEP_S
+    elapsed = (datetime.fromisoformat(now) - datetime.fromisoformat(started)).total_seconds()
+    return elapsed >= wait or elapsed < 0
+
+
+def _passing(error: str | None) -> bool:
+    """Whether a pass failed for a cause of the moment, by the error it recorded."""
+    return error is not None and error.startswith((NotionUnavailable.PREFIX, RateLimited.PREFIX))
 
 
 @dataclass
