@@ -54,6 +54,9 @@ META_KEYS = frozenset(
         # When the process last stopped on being asked to; "" while it runs, and
         # left as it was when it ended any other way.
         "process_stopped_at",
+        # The `process_stopped_at` the process found at its start: "" when the
+        # one before it ended any other way than on being asked to (or there was none).
+        "previous_stopped_at",
         "integration",
         "timezone",
         # The Trove export: when the last whole set was published, and

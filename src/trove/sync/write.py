@@ -494,7 +494,11 @@ def stamp_taken(conn: sqlite3.Connection, collection: str, stamp: str) -> bool:
 
 
 def record_process_start(conn: sqlite3.Connection, at: str) -> None:
-    """The process started at `at`: it is no longer stopped."""
+    """The process started at `at`: it is no longer stopped. Whether the one before
+    it stopped on being asked to is kept (`previous_stopped_at`)."""
+    row = conn.execute(
+        "SELECT value FROM sync_meta WHERE key = 'process_stopped_at'").fetchone()
+    db.set_meta(conn, "previous_stopped_at", row[0] if row else "", at)
     db.set_meta(conn, "process_started_at", at, at)
     db.set_meta(conn, "process_stopped_at", "", at)
 

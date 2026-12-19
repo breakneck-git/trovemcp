@@ -38,7 +38,7 @@ from trove.catalog import Catalog
 from trove.errors import ConfigInvalid
 from trove.notion import STOPPED, NotionClient
 from trove.settings import Host, Settings, Source, SyncSettings, load_settings
-from trove.sync import passes, runner
+from trove.sync import passes, runner, write
 from trove.sync.runner import Backoff, Runner
 
 DS_A = "00000000-0000-4000-8000-0000000000d1"
@@ -1551,6 +1551,7 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
         "role": "replica",
         "process_started_at": db.stamp(T0),
         "process_stopped_at": "",
+        "previous_stopped_at": "",
         "integration": "Trove test",
         "timezone": "+00:00",
     }
@@ -2084,13 +2085,15 @@ def test_a_restart_after_downtime_names_no_full_pass_overdue_before_it_is_tried(
     conn, fake
 ) -> None:
     """The first tick after a start is incremental, so the edits of the time the host was
-    down come first: the full pass, not tried yet, is no problem until the next tick
-    tries it. One that is tried and fails is."""
+    down come first: after a stop asked for, the full pass, not tried yet, is no problem
+    until the next tick tries it. One that is tried and fails is."""
     clock = FakeClock()
     fake.set_schema(DS_A, {"Name": {"id": "title", "name": "Name", "type": "title"}})
     first = make_runner(conn, fake, clock, settings_for(LOANS))
     first.start()
     assert first.tick() == "full"
+    with write.transaction(conn):
+        write.record_process_stop(conn, db.stamp(clock.now))
 
     clock.advance(3600)  # four times the full pass's period, the host asleep
     again = make_runner(conn, fake, clock, settings_for(LOANS))
@@ -2105,3 +2108,20 @@ def test_a_restart_after_downtime_names_no_full_pass_overdue_before_it_is_tried(
         f"loans: no full pass has passed since {db.stamp(T0)}, one is due every 15 minutes: "
         + state(conn, "loans")["full_error"]
     ]
+
+
+def test_a_restart_after_a_crash_names_the_full_pass_overdue_at_once(conn, fake) -> None:
+    """A process that ended without being asked to may keep ending before its full pass:
+    the next is given no time to get to it."""
+    clock = FakeClock()
+    fake.set_schema(DS_A, {"Name": {"id": "title", "name": "Name", "type": "title"}})
+    first = make_runner(conn, fake, clock, settings_for(LOANS))
+    first.start()
+    assert first.tick() == "full"
+
+    clock.advance(3600)
+    again = make_runner(conn, fake, clock, settings_for(LOANS))
+    again.start()
+    assert again.tick() == "incremental"
+    assert _problems(conn, clock) == [
+        f"loans: no full pass has passed since {db.stamp(T0)}, one is due every 15 minutes"]

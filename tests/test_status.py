@@ -98,7 +98,9 @@ def test_a_full_pass_a_new_process_has_not_got_to_is_named_once_it_is_late(
     sync_db: SyncDb
 ) -> None:
     """A process catches up on the edits first and tries the full pass after; one that
-    has not ended a full pass twice its period after its start is late all the same."""
+    has not ended a full pass twice its period after its start is late all the same.
+    The time is given after a stop asked for: the crash is test_sync_runner's."""
+    write.record_process_stop(sync_db.conn, "2026-10-18T08:10:00.000Z")
     write.record_process_start(sync_db.conn, "2026-10-18T09:00:00.000Z")
     sync_db.succeed("loans", "2026-10-18T09:00:00.000Z")
 

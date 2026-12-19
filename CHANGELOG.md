@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A daily sweep of the pages outside databases that the network, a 5xx or a 429
   broke on its way is tried again `full_interval_s` after it began, not a day after:
   one that failed on the first tick after the host woke left the pages unswept for
-  a day. Each such failure in a row doubles the wait, up to a day, so a listing broken
+  a day. Each such failure in a row doubles the wait, up to a day (or `full_interval_s`
+  where that is longer), so a listing broken
   halfway is not sent every `full_interval_s` while Notion is down; the wait is read
   from the journal, so a restart keeps it. One a stop of the process cut short is tried
   again `full_interval_s` after it too, and ends the row. A sweep that read the list
@@ -31,8 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   twice the time one is due in (`full_interval_s` for a database, a day for the pages
   outside databases) is named in `status` `problems` and in the `freshness` warning,
   with the error of its last full pass. Its data is not marked stale for it. After a
-  restart, whose first tick catches up on the edits before the full pass, it is named
-  only once a full pass has ended since the start, or twice that time after it.
+  restart that followed a stop asked for, whose first tick catches up on the edits
+  before the full pass, it is named only once a full pass has ended since the start, or
+  twice that time after it; after a crash, at once. `sync_meta` keeps whether the
+  process before stopped on being asked to (`previous_stopped_at`).
 
 ## [0.2.5] - 2026-12-19
 

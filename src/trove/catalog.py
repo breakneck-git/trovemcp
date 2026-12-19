@@ -434,7 +434,7 @@ class Answer:
         stopped_at = meta.get("process_stopped_at") or None
         periods = {name: self._full_period(name) for name in names}
         return _freshness(rows, self._catalog._now(), threshold, stopped_at, periods,
-                          meta.get("process_started_at") or None)
+                          _catching_up_since(meta))
 
     def _full_period(self, name: str) -> float:
         """How often a full pass of the collection is due, in seconds: the daily sweep
@@ -635,7 +635,7 @@ class Answer:
         full pass that has not passed for twice the time it is due in (`_full_overdue`)."""
         out: list[str] = []
         now = self._catalog._now()
-        started_at = self.meta().get("process_started_at") or None
+        started_at = _catching_up_since(self.meta())
         for name in self.names:
             try:
                 out.extend(f"{name}: {line}" for line in self.degraded(name))
@@ -947,8 +947,8 @@ def _full_overdue(
     yet and one failed. The edits still come in: what is overdue is the pages that
     went and the values a changed schema left, which a full pass reads.
 
-    A process that started at `started_at` (`process_started_at`) catches up on the
-    edits of the time it was down first, and its full pass comes after: until one
+    A process that started at `started_at` after a stop asked for
+    (`_catching_up_since`) catches up on the edits of the time it was down first, and its full pass comes after: until one
     has ended since the start, passed or failed, none is overdue, for twice
     `period_s` from the start at most (a full pass that never gets to end is)."""
     error = row["full_error"] if row["full_error"] != STOPPED else None
@@ -962,6 +962,16 @@ def _full_overdue(
         return None
     return (f"no full pass has passed since {row['full_success_at']}, one is due every "
             f"{period_s / 60:g} minutes" + (f": {error}" if error else ""))
+
+
+def _catching_up_since(meta: dict[str, str]) -> str | None:
+    """When the process started, if the one before it stopped on being asked to: its
+    first tick catches up on the edits of the time it was down. One that started after
+    a crash is not given the time: a process that keeps crashing before its full pass
+    would hide that pass forever."""
+    if not meta.get("previous_stopped_at"):
+        return None
+    return meta.get("process_started_at") or None
 
 
 def _catching_up(

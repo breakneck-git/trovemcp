@@ -170,7 +170,7 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
     cause of the moment (the network, 5xx, 429, a stop: `_passing`) read no list: the next
     is due `full_interval_s` after it, as a full pass of a database is, and twice as long
     after each one before it in a row that the network, 5xx or 429 broke, up to a day
-    (`_backed_off`): a stop breaks the row.
+    or `full_interval_s`, the longer (`_backed_off`): a stop breaks the row.
 
     The last sweep is the last written to the journal (its `full_success_at`
     once the journal has dropped it), not the one stamped latest. Stamped after
@@ -197,8 +197,9 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
 def _backed_off(interval_s: float, rows: list[tuple[str, int, str | None]]) -> float:
     """The wait after the sweeps of `rows`, the latest first, the first of them failed
     for a cause of the moment: `interval_s`, doubled for each sweep before it in a row
-    that the network, 5xx or 429 broke too, a day at most. A stop is no failure of
-    Notion's: after one the wait is `interval_s`, and the row ends at one."""
+    that the network, 5xx or 429 broke too, a day at most, or `interval_s` where that
+    is longer. A stop is no failure of Notion's: after one the wait is `interval_s`, and
+    the row ends at one."""
     if rows[0][2] == STOPPED:
         return interval_s
     row = 0
@@ -206,7 +207,7 @@ def _backed_off(interval_s: float, rows: list[tuple[str, int, str | None]]) -> f
         if ok or error == STOPPED or not _passing(error):
             break
         row += 1
-    return min(interval_s * 2 ** row, SWEEP_S)
+    return min(interval_s * 2 ** row, max(interval_s, SWEEP_S))
 
 
 def _passing(error: str | None) -> bool:

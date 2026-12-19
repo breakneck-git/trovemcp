@@ -1132,7 +1132,8 @@ def test_a_sweep_that_keeps_failing_for_the_moment_waits_longer_each_time(
     waits_for(at, interval)
     at += timedelta(seconds=interval)
     fails(at)
-    # A stop is no failure of Notion's: the row ends at it.
+    # A stop is no failure of Notion's: the row ends at it, and a failure after it
+    # waits `full_interval_s` again.
     at += timedelta(seconds=2 * interval)
     stop = threading.Event()
     stop.set()
@@ -1140,7 +1141,41 @@ def test_a_sweep_that_keeps_failing_for_the_moment_waits_longer_each_time(
         _sweep_with(conn, NotionClient("t", version="2026-03-11", base_url=fake.base_url,
                                        sleep=lambda s: None, stop=stop), path, at)
     waits_for(at, interval)
+    at += timedelta(seconds=interval)
+    fails(at)
+    waits_for(at, interval)
     sweep(conn, fake, path, at + timedelta(seconds=interval))
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+
+
+def test_a_failed_sweep_waits_full_interval_s_where_that_is_longer_than_a_day(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """The day is a cap on the doubling, not on `full_interval_s` itself."""
+    put_pages(fake, 3)
+    settings = settings_for(db_path=path)
+    interval = 2 * outside.SWEEP_S
+    settings = dataclasses.replace(
+        settings, sync=dataclasses.replace(settings.sync, full_interval_s=interval))
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+
+    def full_rows() -> int:
+        return conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?"
+                            " AND kind = 'full'", (db.PAGES,)).fetchone()[0]
+
+    outside.outside_pass(conn, client_for(fake), settings, pages, db.stamp(T0))
+    failed_at = T0 + timedelta(seconds=outside.SWEEP_S)
+    fake.fail(r"/search$", 500, times=100)
+    with pytest.raises(NotionUnavailable):
+        outside.outside_pass(conn, client_for(fake), settings, pages, db.stamp(failed_at))
+    fake.clear_failures()
+    before = full_rows()
+    outside.outside_pass(conn, client_for(fake), settings, pages,
+                         db.stamp(failed_at + timedelta(seconds=interval - 1)))
+    assert full_rows() == before
+    outside.outside_pass(conn, client_for(fake), settings, pages,
+                         db.stamp(failed_at + timedelta(seconds=interval)))
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
 
 
