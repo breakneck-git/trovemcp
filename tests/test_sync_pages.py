@@ -12,13 +12,14 @@ import dataclasses
 import logging
 import sqlite3
 import threading
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
 from test_sync_discover import (  # noqa: F401 - fixtures
     DS_A,
+    DS_B,
     T0,
     client_for,
     discover_conn,
@@ -1899,7 +1900,8 @@ def test_a_page_under_a_trashed_row_of_a_database_goes_at_the_sweep_after(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
 ) -> None:
     """The pass of `pages` may come before the one that marks the row: the page
-    under it goes at the next sweep, that meets it under a row marked gone."""
+    under it goes at the sweep after, that meets it under a row marked gone (the row
+    gone has the next pass sweep)."""
     row = page(1)  # a row of DS_A
     child = loose(1, T0)
     fake.put_loose_page(child, under(row["id"]))
@@ -1984,6 +1986,101 @@ def test_a_page_back_while_a_sweep_reads_has_the_next_pass_sweep_too(
     sweep(conn, fake, path, T0 + timedelta(seconds=240))
     assert last_run(conn)["kind"].startswith("incremental")
 
+
+
+# -- a row of a collection gone has the next pass sweep ------------------------------
+
+
+def a_row(conn: sqlite3.Connection, path: Path, at: datetime, start: str = "2026-10-01"
+          ) -> Source:
+    """Row 1 of DS_A written live, as a pass of its collection writes it; its date
+    `when` starts at `start`."""
+    rows = Source(name="rows", data_source_id=DS_A, window_field="when", window_days=7)
+    write.ensure_source(conn, rows, None)
+    when = {"when": {"id": "when", "type": "date", "date": {"start": start}}}
+    write.upsert_page(conn, rows, {**page(1), "properties": when}, when, "v-row", None,
+                      db.stamp(at))
+    return rows
+
+
+def test_a_row_gone_has_the_next_pass_sweep_with_one_search(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A row marked gone may have taken pages under it to the trash: the next pass of
+    the pages reads the whole list, one search on a list within the limit, and the
+    pass after it is incremental again."""
+    put_pages(fake, 3)
+    sweep(conn, fake, path, T0)
+    rows = a_row(conn, path, T0)
+    assert write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(T0)) == 1
+    mark = len(fake.requests)
+
+    sweep(conn, fake, path, T0 + timedelta(seconds=60))
+    assert last_run(conn)["kind"] == "full"
+    assert directions(fake, mark) == ["descending"]
+    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    assert last_run(conn)["kind"].startswith("incremental")
+
+
+def test_a_row_marked_gone_twice_or_not_at_all_has_no_sweep(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """Only a row that was live and is marked gone asks for a sweep: one not held, or
+    marked gone before, does not."""
+    put_pages(fake, 3)
+    sweep(conn, fake, path, T0)
+    rows = a_row(conn, path, T0)
+    write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(T0))
+    sweep(conn, fake, path, T0 + timedelta(seconds=60))
+    assert last_run(conn)["kind"] == "full"
+
+    assert write.mark_gone(conn, rows, [page(1)["id"], page(9)["id"]], db.stamp(T0)) == 0
+    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    assert last_run(conn)["kind"].startswith("incremental")
+
+
+def test_a_row_out_of_the_window_has_no_sweep(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A row that left the window is deleted, not gone: nothing went with it."""
+    put_pages(fake, 3)
+    sweep(conn, fake, path, T0)
+    rows = a_row(conn, path, T0)
+    assert write.prune_window(conn, rows, "when", T0, UTC) == 1
+    assert write.prune_ids(conn, a_row(conn, path, T0), [page(1)["id"]]) == 1
+
+    sweep(conn, fake, path, T0 + timedelta(seconds=60))
+    assert last_run(conn)["kind"].startswith("incremental")
+
+
+def test_a_row_gone_while_a_sweep_reads_has_the_next_pass_sweep_too(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A row marked gone while the sweep reads (the writer's lock is held for a
+    transaction, not a pass): the sweep may have read the list before it."""
+    put_pages(fake, 3)
+    sweep(conn, fake, path, T0)
+    rows = a_row(conn, path, T0)
+    write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(T0))
+    rows_b = Source(name="rows_b", data_source_id=DS_B)
+    write.ensure_source(conn, rows_b, None)
+    write.upsert_page(conn, rows_b, page(2), {}, "v-row", None, db.stamp(T0))
+    landed: list[bool] = []
+
+    def gone_while_read() -> None:
+        if not landed:
+            landed.append(True)
+            write.mark_gone(conn, rows_b, [page(2)["id"]], db.stamp(T0))
+
+    fake.slow("POST", gone_while_read)
+    sweep(conn, fake, path, T0 + timedelta(seconds=60))
+    assert landed and last_run(conn)["kind"] == "full"
+    fake.slow("POST", lambda: None)
+
+    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    assert last_run(conn)["kind"] == "full"
+    sweep(conn, fake, path, T0 + timedelta(seconds=180))
+    assert last_run(conn)["kind"].startswith("incremental")
 
 # -- exported as every collection synced ------------------------------------------
 

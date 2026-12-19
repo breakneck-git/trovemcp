@@ -8,6 +8,7 @@ to the pages under its rows. `trash_page`, `restore_page` and `revert` take leve
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -395,6 +396,27 @@ def test_a_page_out_of_the_delete_area_is_not_restored(daemon: Daemon) -> None:
     assert len(daemon.fake.patches()) == 1
     assert gone(daemon, CHILD)
 
+
+def test_a_row_trashed_through_the_daemon_takes_the_page_under_it_in_the_next_pass(
+    daemon: Daemon,
+) -> None:
+    """The row goes to the trash and the page under it with it, in Notion: the next
+    pass of the pages, an hour on, reads the whole list (a sweep), not the edits
+    since its mark alone, and marks that page gone too."""
+    assert trash(daemon, P1, "rows")["ok"] is True
+    assert not gone(daemon, UNDER_ROW)
+
+    pages = sources.named(daemon.conn, daemon.settings, db.PAGES)
+    assert pages is not None
+    later = db.stamp(datetime.fromisoformat(NOW) + timedelta(hours=1))
+    outside.outside_pass(daemon.conn, daemon.client, daemon.settings, pages, later)
+
+    kind = daemon.conn.execute(
+        "SELECT kind FROM sync_runs WHERE collection = ? ORDER BY id DESC", (db.PAGES,)
+    ).fetchone()[0]
+    assert kind == "full"
+    assert gone(daemon, UNDER_ROW)
+    assert not gone(daemon, ROOT)
 
 def test_a_trash_outside_databases_is_reverted(daemon: Daemon) -> None:
     done = trash(daemon, CHILD, "root_delete")

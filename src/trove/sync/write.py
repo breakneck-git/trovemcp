@@ -334,43 +334,48 @@ def _upsert_row(
             # The page moved here: the collection it left changed as well.
             touched.add(old["data_source_id"])
     if revived:
-        note_back(conn)
+        # The pages that went with it, under it, are met only in the whole list.
+        note_sweep(conn)
     return Upsert(changed=changed, revived=revived)
 
 
-# Pages marked gone and written live again since the last sweep of the pages outside
-# databases: a table of the writer's connection alone (TEMP), no part of the file.
-# The pages that went with one, under it, are met only by a sweep
-# (`outside.outside_pass`). Each note is numbered: a sweep takes off only those
-# made before it began to read the whole list, not one a write made while it read
-# (the writer's lock is held for a transaction, not a pass). A process that stops
-# loses them: the daily sweep is left.
-_BACK = "CREATE TEMP TABLE IF NOT EXISTS pages_back(n INTEGER PRIMARY KEY AUTOINCREMENT)"
+# Notes that the next pass of the pages outside databases must read the whole list
+# (sweep): a page was marked gone and written live again, or a row of a collection
+# was marked gone — the pages under a row are in `pages`, and those that went with
+# it (a row in the trash) are met only by a sweep (`outside.outside_pass`), not by
+# the incremental pass: their edit times are as they were. A table of the writer's
+# connection alone (TEMP), no part of the file. Each note is numbered: a sweep takes
+# off only those made before it began to read the whole list, not one a write made
+# while it read (the writer's lock is held for a transaction, not a pass). A process
+# that stops between the note and the pass loses it (a restart of the daemon): the
+# daily sweep is left, a day at most.
+_SWEEP = "CREATE TEMP TABLE IF NOT EXISTS sweep_needed(n INTEGER PRIMARY KEY AUTOINCREMENT)"
 
 
-def note_back(conn: sqlite3.Connection) -> None:
-    """Say that a page marked gone was written live, inside the caller's transaction."""
-    conn.execute(_BACK)
-    conn.execute("INSERT INTO temp.pages_back DEFAULT VALUES")
+def note_sweep(conn: sqlite3.Connection) -> None:
+    """Say that the next pass of the pages outside databases must sweep, inside the
+    caller's transaction."""
+    conn.execute(_SWEEP)
+    conn.execute("INSERT INTO temp.sweep_needed DEFAULT VALUES")
 
 
-def back(conn: sqlite3.Connection) -> int | None:
-    """The number of the last note that a page marked gone was written live, not
-    taken off by a sweep (`swept`); None when there is none."""
-    conn.execute(_BACK)
-    row = conn.execute("SELECT max(n) FROM temp.pages_back").fetchone()
+def sweep_needed(conn: sqlite3.Connection) -> int | None:
+    """The number of the last note that a sweep is needed (`note_sweep`), not taken
+    off by a sweep (`swept`); None when there is none."""
+    conn.execute(_SWEEP)
+    row = conn.execute("SELECT max(n) FROM temp.sweep_needed").fetchone()
     return None if row[0] is None else int(row[0])
 
 
 def swept(conn: sqlite3.Connection, upto: int | None) -> None:
     """A sweep of the pages outside databases that began to read the whole list
-    when `upto` was the last note (`back`) ended: those notes are met. None: no
-    note is taken off."""
+    when `upto` was the last note (`sweep_needed`) ended: those notes are met. None:
+    no note is taken off."""
     if upto is None:
         return
     with transaction(conn):
-        conn.execute(_BACK)
-        conn.execute("DELETE FROM temp.pages_back WHERE n <= ?", (upto,))
+        conn.execute(_SWEEP)
+        conn.execute("DELETE FROM temp.sweep_needed WHERE n <= ?", (upto,))
 
 
 def unchanged(
@@ -423,7 +428,10 @@ def mark_gone(
     With `fetched_at` — when the answer that showed the page gone came — the row
     takes that time too, by the rule of `upsert_page`: an older
     answer, of a pass that read the page live before, cannot bring it back; a
-    row made from a later answer stays as it is."""
+    row made from a later answer stays as it is.
+
+    A row of a collection set gone has the next pass of the pages outside databases
+    sweep (`note_sweep`): the pages under it may have gone with it."""
     with transaction(conn):
         gone = []
         for page_id in ids:
@@ -446,6 +454,10 @@ def mark_gone(
         count = len(gone)
         if count:
             _touch_state(conn, source.data_source_id)
+            if source.data_source_id != db.PAGES:
+                # Rows went: the pages under one in the trash go with it. Those under
+                # pages are met in the pass that marks the pages above.
+                note_sweep(conn)
     return count
 
 

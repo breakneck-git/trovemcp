@@ -526,6 +526,62 @@ def test_the_bodies_under_a_row_back_from_the_trash_are_read_in_the_next_pass(
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
 
 
+def _gone(conn: sqlite3.Connection, n: int) -> bool:
+    row = conn.execute("SELECT gone_at FROM pages WHERE id = ?", (page_id(n),)).fetchone()
+    return row is not None and row[0] is not None
+
+
+def _row_with_a_page_under_it(fake: FakeNotion, conn, clock: FakeClock) -> Runner:
+    fake.put_page(DS_A, loan(1))
+    fake.put_loose_page(loose_page(CHILD), {"type": "page_id", "page_id": page_id(1)})
+    put_body(fake, page_id(CHILD), [block("paragraph", "kept text")])
+    runner = runner_for(conn, fake, clock, settings_for())
+    run_once(runner, clock)
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+    return runner
+
+
+def test_the_page_under_a_row_goes_in_the_pass_after_the_row_went_not_a_day_after(
+    conn, fake
+) -> None:
+    """The full pass of the collection marks the row in the trash gone; the next pass
+    of the pages marks the page under it gone too, its body dropped, as a sweep would,
+    not at the next daily sweep. Back from the trash, the row brings it back, its
+    body read again."""
+    clock = FakeClock()
+    runner = _row_with_a_page_under_it(fake, conn, clock)
+    fake.trash(page_id(1))
+    clock.advance(SyncSettings().full_interval_s + 60)  # a full pass, no daily sweep
+    for _ in range(2):  # the pages may come before the collection in a tick
+        run_once(runner, clock)
+    assert _gone(conn, 1)
+    assert _gone(conn, CHILD)
+    assert stored(conn, CHILD) is None
+
+    clock.advance(60)
+    fake.restore(page_id(1))
+    fake.put_page(DS_A, loan(1, db.stamp(clock.now)))  # restoring edits it
+    for _ in range(2):
+        run_once(runner, clock)
+    assert not _gone(conn, CHILD)
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+
+
+def test_the_page_under_a_row_notion_answers_404_for_stays(conn, fake) -> None:
+    """A row gone by a 404 (unshared, not in the trash): the page under it stays,
+    its body with it."""
+    clock = FakeClock()
+    runner = _row_with_a_page_under_it(fake, conn, clock)
+    fake.hide(page_id(1))
+    fake.fail(rf"^/v1/pages/{page_id(1)}$", 404, times=100, code="object_not_found")
+    clock.advance(SyncSettings().full_interval_s + 60)
+    for _ in range(3):
+        run_once(runner, clock)
+    assert _gone(conn, 1)
+    assert not _gone(conn, CHILD)
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+
+
 def page_gets(fake: FakeNotion, mark: int = 0) -> list[str]:
     return [path for method, path, *_ in fake.requests[mark:]
             if method == "GET" and path.startswith("/v1/pages/")]

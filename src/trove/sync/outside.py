@@ -22,9 +22,10 @@ that went are marked, the live pages read in the pass that stand under a page in
 the trash, at any depth, are marked too, in the same pass; a pass after leaves
 them as they are. A page under a block (a column, a toggle) is not followed up to
 its page. A page marked gone and written live again, here or in a collection (a
-row the pages under it went with), has the next pass sweep (`write.back`), or the
-pass that writes it go on as one: the pages that went with it, their edit times as
-they were, are met only in the whole list.
+row the pages under it went with), and a row of a collection marked gone, have the
+next pass sweep (`write.sweep_needed`), or the pass that writes them go on as one:
+the pages that went or come back with it, their edit times as they were, are met
+only in the whole list.
 
 Search may give so many pages and no more, those of data sources counted
 (`ResultLimit`). A sweep cut there has read the last edited ones, and searches again
@@ -103,8 +104,9 @@ def outside_pass(
     and raised again, the marks left where they were. A sweep whose two searches did
     not meet moves `success_at` alone, the gap in `full_error` and the journal.
     """
-    # The notes of pages back (`write.back`) that the whole list read here meets.
-    noted = write.back(conn)
+    # The notes that a sweep is needed (`write.sweep_needed`) that the whole list read
+    # here meets.
+    noted = write.sweep_needed(conn)
     sweep = _sweep_due(conn, settings, source, now) or noted is not None
     since: datetime | None = None
     if not sweep:
@@ -135,9 +137,9 @@ def outside_pass(
         met = _Met()
         gap: str | None = None
         first = _read(conn, client, settings, source, now, counters, met, until=since)
-        if not sweep and not first.cut and (noted := write.back(conn)) is not None:
-            # A page marked gone is back: those that went with it, under it, are
-            # met only by a read of the whole list. A sweep from here on.
+        if not sweep and not first.cut and (noted := write.sweep_needed(conn)) is not None:
+            # A page marked gone is back, or a row went: the pages under it are met
+            # only by a read of the whole list. A sweep from here on.
             sweep = True
             write.record_attempt(conn, source.name, "full", now, None)
             first = _read(conn, client, settings, source, now, counters, met, until=None)
