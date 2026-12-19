@@ -45,7 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pages` got `version_conflict`. The write reads the database to tell which
   collection the row is in and takes the profile's level there; a database Trove
   syncs none, or more than one, data source of leaves the row's place untold, as
-  before (#71).
+  before; a profile without `pages` refused there is now told where Trove holds the
+  row and where Notion has it (#71).
 - A page outside databases under a page in the trash goes with it, at any depth, in
   the pass that finds the page above in the trash: Notion may still list it and serve
   it live by id. Pages under one Notion refuses (403, 404) or one moved into a database

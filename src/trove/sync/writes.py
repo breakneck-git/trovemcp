@@ -1106,7 +1106,18 @@ class WriteService:
         where Trove holds it: a move names the parent the page leaves, and pages
         outside databases are one collection to Trove."""
         page = self._get(page_id) if seen is None else seen
-        self._allow_live(profile, level, page_id, page)
+        try:
+            self._allow_live(profile, level, page_id, page)
+        except Refused as exc:
+            parent = _parent_of(page)
+            if exc.code != "forbidden" or sources.is_pages(source) \
+                    or parent.get("type") == "data_source_id":
+                raise
+            raise Refused("forbidden", f"page {page_id} is held in collection "
+                          f"{source.name!r}, but Notion has it "
+                          f"{_place_text(self._place(parent))}, in no collection Trove "
+                          f"syncs, so it is taken for a page outside databases: "
+                          f"{exc.message}") from None
         if under is None:
             self._not_moved(page, source, page_id)
         elif not _same_parent(_parent_of(page), under):

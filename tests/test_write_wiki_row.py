@@ -15,7 +15,7 @@ import pytest
 from fake_notion import FakeNotion, database_of
 from test_write_daemon import DS_MAIN, DS_OTHER, P2, Daemon
 from test_write_live_place import _asked, _sent
-from test_write_move import move_daemon  # noqa: F401 - fixtures
+from test_write_move import FOLDER, move_daemon  # noqa: F401 - fixtures
 
 WIKI_ROW = {"type": "database_id", "database_id": database_of(DS_MAIN)}
 
@@ -92,4 +92,26 @@ def test_a_wiki_row_of_another_collection_since_is_not_written(
     answer = daemon.call(op="trash_page", profile="mover", page_id=P2)
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert "wait for the sync" in answer["error"]
+    assert _sent(daemon, fake) == []
+
+
+@pytest.mark.parametrize("parent", [
+    {"type": "page_id", "page_id": FOLDER},
+    {"type": "database_id", "database_id": "00000000-0000-4000-8000-00000000d0d0"},
+], ids=["under a page", "a database Trove syncs nothing of"])
+def test_a_row_notion_puts_outside_the_collections_is_refused_saying_so(
+    daemon: Daemon, fake: FakeNotion, parent: dict
+) -> None:
+    """Notion has the row Trove holds in a collection where Trove tells no
+    collection: a profile that holds that collection alone is refused, and told
+    where Trove holds the row and where Notion has it, not only that it holds no
+    pages outside databases."""
+    fake.set_parent(P2, parent)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="trash_page", profile="old_only", page_id=P2)
+
+    assert answer["ok"] is False and answer["code"] == "forbidden", answer
+    assert "in collection 'example_db'" in answer["error"]
+    assert parent[parent["type"]] in answer["error"]
     assert _sent(daemon, fake) == []
