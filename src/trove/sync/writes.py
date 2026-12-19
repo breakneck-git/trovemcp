@@ -598,9 +598,10 @@ class WriteService:
         sent = self._client.writes_sent()
 
         def went() -> bool:
-            """Whether a request of the write went: in this call, or in the one whose
-            row it takes up."""
-            return self._client.writes_sent() != sent or bool(journal.keeps_lost_at)
+            """Whether a request of the write went in this call. A row taken up from an
+            earlier call holds a key, and ends as a lost answer leaves it whatever
+            this says (`_unended`)."""
+            return self._client.writes_sent() != sent
 
         try:
             if not held:

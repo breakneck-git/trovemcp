@@ -79,7 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A database from before schema 5 with a `[[sources]]` entry named `pages` moves
   that collection's passes aside with it, as its marks: a pass of it no longer
   counts as a sweep of the pages outside databases, which waited up to a day for
-  their first. Passes of that name left without their data source go.
+  their first. Passes of that name left without their data source go, and with
+  them their history in `status`'s `sync_runs`.
 - A fresh install whose first sweep of the pages outside databases failed for a cause
   that is no failure of the moment (a refusal of Notion, an incomplete search) waited a
   day for the next, the pages unread and the heartbeat down all that time. While no
