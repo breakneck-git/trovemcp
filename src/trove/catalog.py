@@ -811,6 +811,13 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
             if fields:
                 incomplete[page["id"]] = fields
     lines = list(degraded)
+    # A property named like a key of the page itself is read as that key: said once
+    # here, where every answer that tells `degraded` takes it from.
+    lines += [
+        f"property '{field_name}' is shadowed by the page's own {field_name}: it cannot be "
+        "read or filtered (writes by name still reach it); rename it in Notion to read it"
+        for field_name in sorted(PAGE_KEYS & set(names.values()))
+    ]
     lines += [
         f"{field_name}: type {kind} is not supported"
         for field_name, kinds in unsupported.items()
