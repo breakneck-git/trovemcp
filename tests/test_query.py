@@ -196,7 +196,7 @@ def test_sorting_a_date_field_with_offsets_orders_by_the_moment_and_not_the_text
 
 def test_sorting_dates_of_every_form_orders_them_by_the_moment_both_ways() -> None:
     loans = Collection(name="loans", date_fields={"target": "start"})
-    rows = [
+    rows: list[dict[str, Any]] = [
         {"id": "none", "target": None},
         {"id": "day", "target": {"start": "2026-10-22"}},  # 00:00Z
         {"id": "zulu", "target": {"start": "2026-10-21T21:30:00Z"}},

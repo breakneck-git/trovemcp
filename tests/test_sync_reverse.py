@@ -614,7 +614,7 @@ def fail_after_a(how: str, fake: FakeNotion, client: NotionClient, monkeypatch) 
         fake.fail(r"/query$", 429, times=3, after=1, retry_after="0", code="rate_limited")
         return RateLimited
     stop = threading.Event()
-    client._stop = stop  # type: ignore[attr-defined]
+    client._stop = stop
     client._opener = _StopAfterFirstQuery(client._opener, stop)  # type: ignore[assignment]
     return Stopped
 
