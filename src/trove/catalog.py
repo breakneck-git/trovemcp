@@ -92,6 +92,12 @@ NOT_HELD = frozenset(
 )
 
 
+# The `degraded` line of a condition on the body in a collection that has a
+# property named body: it stays in the items, and no condition reaches it. The
+# twin of the line `_flat` gives a property a page's own key shadows, said only
+# where the condition asked for the body.
+BODY_SHADOWS = f"field {BODY}: not filterable — {BODY} in where is the page body"
+
 # How the queue of bodies of a collection stands (`sync/body_queue.py` `count`).
 BODY_STATE = ("bodies_pending", "bodies_first_done_at", "bodies_sweep_at")
 _STATE_COLUMNS = (
@@ -514,9 +520,10 @@ class Answer:
         """The collection's properties as the sync stored them, by name."""
         return self._current(name).properties
 
-    def degraded(self, name: str) -> list[str]:
+    def degraded(self, name: str, body_asked: bool = False) -> list[str]:
         """What a schema change takes from this collection's answer: the
-        roles switched off, values of another type, the window that stands still.
+        roles switched off, values of another type, the window that stands still;
+        with `body_asked`, a condition on the page body, the property it hides.
 
         The window line also comes from the sync's `full_error`: a field that is
         back keeps the window frozen until the next full pass.
@@ -528,6 +535,8 @@ class Answer:
             pid = self._source(name).window_field
             if pid is not None and error.startswith(WINDOW_FIELD):
                 lines.append(window_line(cached.schema, pid, gone=error == WINDOW_FIELD_GONE))
+        if body_asked and self.has_field(name, BODY):
+            lines.append(BODY_SHADOWS)
         return lines
 
     def has_field(self, name: str, field_name: str) -> bool:

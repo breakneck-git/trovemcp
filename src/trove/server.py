@@ -252,7 +252,8 @@ class Tools:
         returned = {item.get("id") for item in result.items}
         pages = [item for item in loaded.items if item["id"] in returned]
         conditioned = cut_fields(answer, collection, condition_fields(where))
-        block = about(answer, collection, pages, conditioned, items)
+        block = about(answer, collection, pages, conditioned, items,
+                      body_asked=read is not None)
         annotate(block, narrowed.notes)
         unread = None
         if read is not None:
@@ -261,8 +262,6 @@ class Tools:
                 block["degraded"] = [*block["degraded"], (
                     f"body_unread: {unread} pages with no body text kept (not read yet, or "
                     "past read_body's limits) match no body condition")]
-            if answer.has_field(collection, BODY):
-                block["degraded"].append(BODY_SHADOWS)
         return _Queried(_touched(answer, [block]) + narrowed.read, {
             **_own_freshness(block),
             "count": result.count,
@@ -530,11 +529,6 @@ def _touched(answer: Answer, blocks: Iterable[dict[str, Any]]) -> list[str]:
                   if ids is not None and field in relations]
         names += block.get("joined_with") or []
     return names
-
-
-# The `degraded` line of a condition on the body in a collection that has a
-# property named body: it stays in the items, and no condition reaches it.
-BODY_SHADOWS = f"field {BODY}: not filterable — {BODY} in where is the page body"
 
 
 def _bodies_unread(

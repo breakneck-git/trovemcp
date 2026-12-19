@@ -62,6 +62,7 @@ def about(
     items: list[dict[str, Any]],
     conditioned: Iterable[str] = (),
     candidates: list[dict[str, Any]] | None = None,
+    body_asked: bool = False,
 ) -> dict[str, Any]:
     """What a caller needs in order to judge an answer from this collection.
 
@@ -69,7 +70,7 @@ def about(
     taken through a field the sync could not read whole is wrong in a way that
     looks right, and an agent that never called `describe` has no way to suspect
     it. `items` are the pages the answer is made of; `conditioned` and
-    `candidates` as for `truncation`.
+    `candidates` as for `truncation`, `body_asked` as for `Answer.degraded`.
     """
     answer.load(name)  # reads its state anew if it is behind: coverage comes from it
     coverage = answer.coverage(name)
@@ -77,7 +78,7 @@ def about(
         "collection": name,
         "coverage": coverage,
         "truncated": truncation(answer, name, items, conditioned, candidates),
-        "degraded": answer.degraded(name),
+        "degraded": answer.degraded(name, body_asked),
     }
     if coverage == "window":
         block["window_start"] = answer.window_start(name)

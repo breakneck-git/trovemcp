@@ -433,7 +433,8 @@ def test_a_property_named_body_is_answered_but_a_condition_reads_the_body(
     tools = tools_for(sync_db)
     answer = tools.query("loans", where={"body": {"contains": "the page"}}, fields=["body"])
     assert [item["body"] for item in answer["items"]] == ["in the property"]
-    assert "field body: not filterable — body in where is the page body" in answer["degraded"]
+    line = "field body: not filterable — body in where is the page body"
+    assert answer["degraded"].count(line) == 1
     assert tools.query("loans", where={"body": {"contains": "the property"}})["items"] == []
     # Without a condition on the body, nothing is said of it.
     assert not any(line.startswith("field body")
