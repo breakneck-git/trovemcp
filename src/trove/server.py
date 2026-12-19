@@ -1697,9 +1697,15 @@ def build_server(tools: Tools) -> MCPServer:
             "return the same comment with created: false instead of a second one, "
             "even after a lost answer: the comments the integration made since "
             "on that page or block (in that thread for a reply) that no other "
-            "write made are looked through, by their author, not their text; one "
-            "resolved in the meantime is not listed by Notion and so not found. "
-            "A key used for another request is idempotency_mismatch. Without it "
+            "write made are looked through, by their author; one resolved in the "
+            "meantime is not listed by Notion and so not found. The one found is "
+            "held to the plain text asked: one that differs is still taken, with "
+            "not_as_asked: [\"text\"]; one that differs and was made over two minutes "
+            "after the answer was lost is another's (two installs on one token): "
+            "ambiguous_retry, nothing sent, use a new key. A repeat with the key and "
+            "another text: after a comment made, idempotency_mismatch; after a lost "
+            "answer, the earlier text is looked for — found, that comment with "
+            "input_differed: true; none, the new text is sent. Without it "
             "look before adding it again. A refusal starts with its code."
         ),
         annotations=WRITES,

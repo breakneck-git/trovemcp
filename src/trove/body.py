@@ -498,11 +498,15 @@ def plain_text_of(blocks: Sequence[Mapping[str, Any]]) -> str:
     out, the forms Notion keeps them in apart from those sent."""
     def shape(tree: Sequence[Mapping[str, Any]]) -> list[Any]:
         return [[b.get("type"),
-                 "".join(r.text for r in _runs(
-                     (b.get(b.get("type") or "") or {}).get("rich_text") or [])),
+                 plain_of((b.get(b.get("type") or "") or {}).get("rich_text") or []),
                  shape(b.get("children") or [])] for b in tree]
 
     return hashlib.sha256(canonical_json(shape(blocks)).encode()).hexdigest()
+
+
+def plain_of(rich: Sequence[Mapping[str, Any]]) -> str:
+    """The plain text of a rich text, sent or read: its words without marks or links."""
+    return "".join(r.text for r in _runs(rich))
 
 
 def _told(rich: Sequence[Mapping[str, Any]]) -> list[Any]:

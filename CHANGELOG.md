@@ -40,6 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has no key 'projects_colection'`), as in the sync's own tables: a typo once turned
   the dossier, or a part of a section, off in silence. The sync daemon does not read
   these tables and is not affected. Check a config with such a key before updating.
+- `add_comment` takes another request with the key of a comment left without an
+  outcome as `create_page` does, instead of refusing it `idempotency_mismatch`: a
+  client that retries regenerates its text. Once Notion lists a comment that fresh,
+  the earlier request is looked for as it asked: found, the answer is that comment
+  with `input_differed: true`; none, it did not land, and the key goes to the new
+  request. A key of a comment done or failed, of one on another page, or of a row
+  that keeps no request is still `idempotency_mismatch`.
 
 ### Fixed
 
@@ -128,6 +135,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trash it; one that differs and was made more than two minutes after the answer
   was lost is refused `ambiguous_retry`, and nothing is made. A body that could not
   be read is not named and leaves the body version unknown.
+- An `add_comment` whose answer was lost no longer takes the one comment the token
+  made since without looking at it: the comment is held to the plain text asked.
+  One that differs is taken, the answer and the journal naming it
+  (`not_as_asked: ["text"]`); one that differs and was made more than two minutes
+  after the answer was lost is refused `ambiguous_retry`, and nothing is sent.
 - A write whose request was sent and whose daemon then broke ends its row by one
   rule: `failed`, with a reason that says the write may have landed, so a revert does
   not take it for one that did not. A move whose answer was lost and whose look at

@@ -726,21 +726,29 @@ version that did not keep what its blocks held is reverted at `admin` alone.
 `idempotency_key`: a repeat of the same request with it returns what the first
 made (`created: false`) instead of a second one, even after a lost answer — the
 pages or comments the integration made since that no other write made are
-looked through, by their author, not their values. A comment resolved in the
-meantime is not listed by Notion, so it is not found. A key used for another
-request is refused `idempotency_mismatch`.
+looked through, by their author. A comment resolved in the meantime is not
+listed by Notion, so it is not found.
 
-The one page found is then held to what was asked: its fields, its icon, and the
-type and plain text of each block of its body. One that holds all of it is taken
-as before. One that does not may still be the one made — a person may have edited
-it since — and is taken too, its answer naming what differs (`not_as_asked`, say
-`["Name", "body"]`); its revert does not trash it (`version_conflict`, with
-`trash_page` as the way). One that does not and was made more than two minutes
-after the answer was lost is another's: the call is refused `ambiguous_retry`,
-nothing is made, and a new key makes the page. Two installs that share one token
-and make the same page (same values, same body) in one place within those minutes
-cannot be told apart: the second may answer with the first's page, and its revert
-trash it. Only an integration of its own for each install rules that out.
+The one page or comment found is then held to what was asked: a page's fields, its
+icon, and the type and plain text of each block of its body; a comment's plain
+text. One that holds all of it is taken as before. One that does not may still be
+the one made — a person may have edited it since — and is taken too, its answer
+naming what differs (`not_as_asked`, say `["Name", "body"]`, or `["text"]`); a
+page's revert does not trash it (`version_conflict`, with `trash_page` as the way).
+One that does not and was made more than two minutes after the answer was lost is
+another's: the call is refused `ambiguous_retry`, nothing is made, and a new key
+makes it. Two installs that share one token and make the same page or comment
+(same values, same text) in one place within those minutes cannot be told apart:
+the second may answer with the first's, and a revert of its page trash it. Only an
+integration of its own for each install rules that out.
+
+A key repeated with another request — a client that retries may regenerate its
+text — is taken the same way by both. Its write done or failed: refused
+`idempotency_mismatch`. Left without an outcome: once Notion lists one that fresh,
+what the earlier request asked is looked for; found, the answer is that page or
+comment with `input_differed: true`; none, it did not land, and the key goes to the
+new request. A row that keeps no request, and a comment on another page than the
+earlier one, are refused `idempotency_mismatch`.
 
 **Who may write is decided by the account that connected.** The daemon asks
 the kernel for the uid of the account on the other end of each connection,

@@ -111,7 +111,8 @@ def test_a_refusal_of_notion_is_a_failed_row(daemon: Daemon, fake: FakeNotion) -
 
     assert answer["code"] == "notion_error" and "HTTP 403 restricted_resource" in answer["error"]
     (row,) = _rows(daemon)
-    assert row["state"] == "failed" and json.loads(row["after_json"]) == {"text": "a **note**"}
+    assert row["state"] == "failed" and json.loads(row["after_json"]) == {
+        "discussion_id": None, "text": "a **note**"}
 
 
 def test_a_lost_answer_is_unknown_and_not_sent_again(
@@ -124,8 +125,9 @@ def test_a_lost_answer_is_unknown_and_not_sent_again(
     assert answer["code"] == "outcome_unknown", answer
     assert len(fake.comments()) == 1
     (row,) = _rows(daemon)
-    # What to look for before adding it again.
-    assert row["state"] == "unknown" and json.loads(row["after_json"]) == {"text": "a **note**"}
+    # What to look for before adding it again: a new discussion (None), its text.
+    assert row["state"] == "unknown" and json.loads(row["after_json"]) == {
+        "discussion_id": None, "text": "a **note**"}
 
 
 # -- a retry with an idempotency key ---------------------------------------------------
@@ -191,9 +193,12 @@ def test_a_retry_with_the_key_after_a_lost_answer_finds_the_comment_it_made(
     (made,) = fake.comments()
     assert again["ok"] is True and again["comment_id"] == made["id"], again
     assert again["created"] is False and again["write_id"] == lost["write_id"], again
+    # Its text as asked, marks and all: nothing named as differing.
+    assert "not_as_asked" not in again
     assert _comment_posts(fake) == 1
     (row,) = _rows(daemon)
     assert row["state"] == "done" and json.loads(row["after_json"])["comment_id"] == made["id"]
+    assert "not_as_asked" not in json.loads(row["after_json"])
 
 
 def test_a_retry_with_the_key_of_a_comment_that_did_not_land_posts_once_notion_lists_it(
@@ -307,6 +312,154 @@ def test_the_key_of_another_request_is_an_idempotency_mismatch(
     assert other_text["code"] == "idempotency_mismatch", other_text
     assert page_key["code"] == "idempotency_mismatch", page_key
     assert len(fake.comments()) == 1
+
+
+# -- what the look finds, held to what was asked -------------------------------------
+# The one comment a lost POST may have made is held to its plain text. One that
+# differs may still be the one made: it is taken, the answer naming what differs. One
+# that differs and was made more than the look back after the answer was lost is
+# another's of the same token: nothing is taken and nothing made.
+
+
+def _others_comment(fake: FakeNotion, words: str) -> dict:
+    """A comment on the page by the integration's bot, made outside this daemon: as
+    another install sharing its token makes one."""
+    return fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
+        {"type": "text", "text": {"content": words}}]})
+
+
+def test_a_lost_post_takes_a_comment_of_the_bot_saying_its_text_is_not_as_asked(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, idempotency_key="note-not-as")
+    age(daemon, lost["write_id"], 61)
+    others = _others_comment(fake, "someone else's note")
+
+    again = _comment(daemon, idempotency_key="note-not-as")
+
+    assert again["ok"] is True and again["comment_id"] == others["id"], again
+    assert again["created"] is False and again["not_as_asked"] == ["text"], again
+    assert _comment_posts(fake) == 1 and len(fake.comments()) == 1
+    (row,) = _rows(daemon)
+    assert row["state"] == "done"
+    assert json.loads(row["after_json"])["not_as_asked"] == ["text"]
+    once_more = _comment(daemon, idempotency_key="note-not-as")
+    assert once_more["comment_id"] == others["id"], once_more
+    assert once_more["not_as_asked"] == ["text"], once_more
+
+
+def test_a_comment_of_the_bot_made_after_the_answer_was_lost_and_not_as_asked_is_ambiguous(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, idempotency_key="note-late")
+    age(daemon, lost["write_id"], 600)
+    others = _others_comment(fake, "someone else's note")
+
+    again = _comment(daemon, idempotency_key="note-late")
+
+    assert again["ok"] is False and again["code"] == "ambiguous_retry", again
+    assert f"comment {others['id']}" in again["error"], again
+    assert "(text)" in again["error"] and "new idempotency_key" in again["error"], again
+    assert _comment_posts(fake) == 1 and len(fake.comments()) == 1
+    (row,) = _rows(daemon)
+    assert row["state"] == "unknown" and "comment_id" not in json.loads(row["after_json"])
+
+
+def test_a_comment_as_asked_made_after_the_answer_was_lost_is_taken(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Late but as asked: nothing tells it apart from the one made, as before."""
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, "the same words", idempotency_key="note-late-same")
+    age(daemon, lost["write_id"], 600)
+    others = _others_comment(fake, "the same words")
+
+    again = _comment(daemon, "the same words", idempotency_key="note-late-same")
+
+    assert again["ok"] is True and again["comment_id"] == others["id"], again
+    assert "not_as_asked" not in again
+
+
+# -- another request with the key ----------------------------------------------------
+# A client that retries regenerates its text, as with create_page: another request
+# with the key of a comment left without an outcome is looked for as that one asked,
+# once Notion lists a comment that fresh. Found, it answers that comment; none, it did
+# not land, and the key goes to the new request.
+
+
+def test_another_comment_with_the_key_of_one_that_did_not_land_takes_the_key(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, "the first text", idempotency_key="note-redo")
+    assert lost["code"] == "outcome_unknown", lost
+    age(daemon, lost["write_id"], 61)
+
+    again = _comment(daemon, "the second text", idempotency_key="note-redo")
+
+    assert again["ok"] is True and "input_differed" not in again, again
+    (made,) = fake.comments()
+    assert again["comment_id"] == made["id"] and made["rich_text"][0]["plain_text"] == (
+        "the second text")
+    assert _comment_posts(fake) == 2
+    rows = {r["id"]: r for r in _rows(daemon)}
+    assert (rows[lost["write_id"]]["state"], rows[lost["write_id"]]["reason"],
+            rows[lost["write_id"]]["idempotency_key"]) == ("failed", "not_landed", None)
+    new = rows[again["write_id"]]
+    assert (new["state"], new["idempotency_key"]) == ("done", "note-redo")
+    assert json.loads(new["after_json"])["text"] == "the second text"
+
+
+def test_another_comment_with_the_key_of_one_that_landed_answers_that_comment(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    lost = _comment(daemon, "the first text", idempotency_key="note-landed")
+    (made,) = fake.comments()
+    age(daemon, lost["write_id"], 61)
+
+    again = _comment(daemon, "the second text", idempotency_key="note-landed")
+
+    assert again["ok"] is True and again["comment_id"] == made["id"], again
+    assert again["created"] is False and again["input_differed"] is True, again
+    assert again["write_id"] == lost["write_id"] and "not_as_asked" not in again, again
+    assert _comment_posts(fake) == 1 and len(fake.comments()) == 1
+    (row,) = _rows(daemon)
+    assert (row["state"], row["reason"]) == ("done", "input_differed")
+    assert json.loads(row["after_json"])["text"] == "the first text"
+
+
+def test_another_comment_soon_after_a_lost_post_waits_for_the_listing(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, "the first text", idempotency_key="note-wait")
+
+    soon = _comment(daemon, "the second text", idempotency_key="note-wait")
+
+    assert soon["code"] == "outcome_unknown" and "retry not before" in soon["error"], soon
+    assert soon["write_id"] == lost["write_id"]
+    assert _comment_posts(fake) == 1 and fake.comments() == []
+    (row,) = _rows(daemon)
+    assert (row["state"], row["idempotency_key"]) == ("unknown", "note-wait")
+
+
+def test_a_comment_on_another_page_with_the_key_of_a_lost_one_is_a_mismatch(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The look would be on the earlier comment's page, whose rights this call did not
+    weigh."""
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, idempotency_key="note-page")
+    age(daemon, lost["write_id"], 61)
+
+    elsewhere = daemon.call(op="add_comment", profile="editor", page_id=P2,
+                            text="a **note**", idempotency_key="note-page")
+
+    assert elsewhere["code"] == "idempotency_mismatch", elsewhere
+    assert _comment_posts(fake) == 1 and fake.comments() == []
 
 
 def test_a_key_that_is_no_text_is_refused_and_nothing_sent(

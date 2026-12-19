@@ -29,7 +29,10 @@ The row keeps the text from the start (`after_json`), the ids once it is
 made. The POST is never sent twice on its own: a second one is a second
 comment, so a lost answer is `outcome_unknown`. With `idempotency_key` a retry
 of the same request answers the comment the key's write made, from the journal
-or, after a lost answer, looked for among the comments listed (`_look`).
+or, after a lost answer, looked for among the comments listed (`_look`) and held
+to the text asked (`not_as_asked`). Another request with the key of a comment
+left without an outcome is looked for as the earlier one asked (`_instead`), as
+`create_page` does.
 """
 
 from __future__ import annotations
@@ -59,14 +62,15 @@ from trove.settings import bare, is_id
 from trove.sync import body_read, write_area
 from trove.sync.write_journal import (
     LOOK_BACK,
-    Ambiguous,
     Failed,
     Journal,
     Unknown,
     before_repeat,
     failure,
+    held_to_asked,
     key_checked,
     listing_wait,
+    one_made,
     open_before,
     read,
 )
@@ -107,7 +111,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
     journal.note(request_hash=request_hash)
     post = _Post(client, journal, page_id, payload, where, text, keyed=key is not None)
     if request.get("dry_run"):
-        journal.open("pending", after_json=canonical_json({**where, "text": text}))
+        journal.open("pending", after_json=canonical_json(post.asked()))
         write_id = journal.end("dry_run")
         return {"ok": True, "dry_run": True, "write_id": write_id,
                 "notion_request": {"method": "POST", "path": "/v1/comments", "body": payload}}
@@ -116,8 +120,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
                                (key,)).fetchone()
         if earlier is not None:
             return _again(conn, client, earlier, request_hash, on, bot, post)
-    journal.open("pending", after_json=canonical_json({**where, "text": text}),
-                 idempotency_key=key)
+    journal.open("pending", after_json=canonical_json(post.asked()), idempotency_key=key)
     return post.send()
 
 
@@ -168,17 +171,31 @@ class _Post(NamedTuple):
             raise Refused("version_conflict", f"block {block_id} is no longer in the body of "
                           f"page {self.page_id}: it was moved or deleted since")
 
-    def took(self, made: dict, *, created: bool | None) -> dict:
+    def asked(self) -> dict:
+        """What the open row keeps of the request until the comment is made: where it
+        goes (a reply's discussion too, None when it starts one) and its text, so a
+        lost POST of it is looked for as it asked, by another request with its key
+        too (`_instead`)."""
+        return {**self.where, "discussion_id": self.payload.get("discussion_id"),
+                "text": self.text}
+
+    def took(self, made: dict, *, created: bool | None, not_as_asked: list[str] | None = None,
+             differed: bool = False) -> dict:
         """The row of the comment `made` done, and the answer: `created` False
-        when a retry found it, none when this call made it."""
+        when a retry found it, none when this call made it; `not_as_asked`, what the
+        comment found holds not as asked (`_look`); `differed`, found for another
+        request with the key than this call's."""
         with self.journal.failed_once_sent():
             done = {"comment_id": made["id"], "discussion_id": made.get("discussion_id")}
             if self.where:
                 done["block_id"] = self.where["block_id"]
+            noted: dict[str, Any] = {"not_as_asked": not_as_asked} if not_as_asked else {}
             self.journal.end("done", after_json=canonical_json(
-                {**done, **self.where, "text": self.text}))
+                {**done, **self.where, "text": self.text, **noted}),
+                reason="input_differed" if differed else None)
         return {"ok": True, "write_id": self.journal.id, **done,
-                **({} if created is None else {"created": created})}
+                **({} if created is None else {"created": created}),
+                **({"input_differed": True} if differed else {}), **noted}
 
 
 def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
@@ -187,24 +204,26 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
     comment from the journal, no request to Notion; failed before its POST went
     (`UNSENT`), posted at once; left without an outcome, the
     comment its lost POST may have made looked for (`_look`), and posted only
-    when none is there once Notion lists one that fresh. Another request, or the
-    key of a write of something else, is refused."""
-    if earlier["op"] != "add_comment" or earlier["request_hash"] != request_hash:
-        raise Refused("idempotency_mismatch",
-                      f"idempotency_key was used by write {earlier['id']} for another "
-                      "request; a new comment takes a new key")
+    when none is there once Notion lists one that fresh. Another request goes as
+    `_instead` says; the key of a write of something else is refused."""
+    if earlier["op"] != "add_comment":
+        raise _mismatch(earlier)
+    if earlier["request_hash"] != request_hash:
+        return _instead(conn, client, earlier, bot, post)
     if earlier["state"] == "done":
         after = json.loads(earlier["after_json"])
-        done = {k: after[k] for k in ("comment_id", "discussion_id", "block_id") if k in after}
+        done = {k: after[k] for k in ("comment_id", "discussion_id", "block_id", "not_as_asked")
+                if k in after}
         return {"ok": True, "write_id": earlier["id"], **done, "created": False}
     post.journal.take(earlier)
     made = (json.loads(earlier["after_json"] or "{}") or {}).get("comment_id")
     if made is None and post.journal.again_unsent(earlier):
         # No POST of it went: none made a comment to look for.
         return post.send()
-    found = _look(conn, client, post.journal, on, post.payload.get("discussion_id"), bot)
+    found = _look(conn, client, post.journal, on, post.payload.get("discussion_id"), bot,
+                  post.text)
     if found is not None:
-        return post.took(found, created=False)
+        return post.took(found[0], created=False, not_as_asked=found[1])
     wait = listing_wait(earlier)
     if wait > 0:
         raise Unknown(
@@ -216,16 +235,60 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
     return post.send()
 
 
+def _mismatch(earlier: sqlite3.Row) -> Refused:
+    return Refused("idempotency_mismatch",
+                   f"idempotency_key was used by write {earlier['id']} for another "
+                   "request; a new comment takes a new key")
+
+
+def _instead(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
+             bot: Callable[[], str], post: _Post) -> dict:
+    """Another request with the key of an add_comment, as `create_page` takes one: a
+    client that retries regenerates its text. A write done, or failed, keeps its key. A
+    write left without an outcome is looked for as it asked (`_Post.asked`), once
+    Notion lists a comment that fresh: found, it answers that comment
+    (`input_differed`); none, it did not land, and the key goes to this request. A row
+    that keeps no request, or one on another page, whose rights this call did not
+    weigh, is refused."""
+    asked = json.loads(earlier["after_json"] or "null") or {}
+    if earlier["state"] not in ("pending", "unknown") or "discussion_id" not in asked \
+            or not isinstance(asked.get("text"), str) or earlier["target_id"] != post.page_id:
+        raise _mismatch(earlier)
+    journal = post.journal
+    wait = listing_wait(earlier)
+    if wait > 0:
+        journal.take(earlier)
+        raise Unknown(
+            f"write {earlier['id']} with this idempotency_key, for another request, lost "
+            "the answer to its POST; Notion may not list a comment that fresh yet: retry "
+            f"not before {math.ceil(wait)} s from now with the same idempotency_key"
+        )
+    journal.take(earlier)
+    where = {k: asked[k] for k in ("block_id", "anchor") if k in asked}
+    found = _look(conn, client, journal, where.get("block_id") or post.page_id,
+                  asked["discussion_id"], bot, asked["text"])
+    if found is not None:
+        before = post._replace(where=where, text=asked["text"])
+        return before.took(found[0], created=False, not_as_asked=found[1], differed=True)
+    journal.close("failed", reason="not_landed", idempotency_key=None)
+    journal.id = None
+    journal.keeps_lost_at = False
+    journal.open("pending", after_json=canonical_json(post.asked()),
+                 idempotency_key=earlier["idempotency_key"])
+    return post.send()
+
+
 def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: str,
-          discussion: str | None, bot: Callable[[], str]) -> dict | None:
-    """The comment a lost POST of the row may have made, by its creator, not its
-    text: on the page or block `on` (in `discussion` when it is a reply), made by
-    the token's user since the row (less `LOOK_BACK`), and no other add_comment
-    of the journal's. One is taken, none is None, more is `Ambiguous`. So is one
-    that another add_comment on `on` left without an outcome may have made
-    (`open_before`), else a comment is answered as another's and the text asked
-    is never sent. Notion lists only unresolved comments: one resolved since is
-    not found."""
+          discussion: str | None, bot: Callable[[], str],
+          text: str) -> tuple[dict, list[str]] | None:
+    """The comment a lost POST of the row may have made, by its creator: on the page
+    or block `on` (in `discussion` when it is a reply), made by the token's user since
+    the row (less `LOOK_BACK`), and no other add_comment of the journal's (`one_made`).
+    One that another add_comment on `on` left without an outcome may have made
+    (`open_before`) is `Ambiguous`, else a comment is answered as another's and the
+    text asked is never sent. The one found is then held to the plain text of `text`,
+    the markdown asked (`held_to_asked`): with what it holds not as asked, or None.
+    Notion lists only unresolved comments: one resolved since is not found."""
     assert journal.created_at is not None
     since = datetime.fromisoformat(journal.created_at) - LOOK_BACK
     try:
@@ -246,20 +309,22 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
             "AND json_extract(after_json, '$.comment_id') = ?", (journal.id, c["id"]),
         ).fetchone()
     ]
-    if len(candidates) > 1:
-        raise Ambiguous(sorted(c["id"] for c in candidates), made="comment")
-    if not candidates:
+
+    def open_other(found: dict) -> int | None:
+        return open_before(conn.execute(
+            "SELECT id, created_at, finished_at FROM writes WHERE op = 'add_comment' "
+            "AND id != ? AND state IN ('pending', 'unknown') "
+            "AND COALESCE(json_extract(after_json, '$.block_id'), target_id) = ? "
+            "AND json_extract(after_json, '$.comment_id') IS NULL ORDER BY id",
+            (journal.id, on),
+        ), datetime.fromisoformat(found["created_time"]))
+
+    found = one_made(candidates, open_other, "comment")
+    if found is None:
         return None
-    other = open_before(conn.execute(
-        "SELECT id, created_at, finished_at FROM writes WHERE op = 'add_comment' "
-        "AND id != ? AND state IN ('pending', 'unknown') "
-        "AND COALESCE(json_extract(after_json, '$.block_id'), target_id) = ? "
-        "AND json_extract(after_json, '$.comment_id') IS NULL ORDER BY id",
-        (journal.id, on),
-    ), datetime.fromisoformat(candidates[0]["created_time"]))
-    if other is not None:
-        raise Ambiguous([candidates[0]["id"]], other, made="comment")
-    return candidates[0]
+    differs = [] if body.plain_of(found.get("rich_text") or []) \
+        == body.plain_of(body.inline(text)) else ["text"]
+    return found, held_to_asked(found, differs, journal.lost_at, "comment")
 
 
 def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
