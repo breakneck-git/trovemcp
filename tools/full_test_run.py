@@ -9,8 +9,8 @@ own clone, plus any arguments given, and exits with pytest's exit code.
 * The lock is `fcntl.flock` on a local file outside the repository: a second
   run with the same lock file waits for the first. `TROVE_FULL_RUN_LOCK`
   names it (default `LOCK_PATH`); the holder writes `{pid, cwd, started}`
-  into it. A symlink or non-regular file at that path is refused (rc 125),
-  never followed.
+  into it. A symlink, a directory or another non-regular file at that path is
+  refused (rc 125), never followed.
 * The run inherits the lock's file descriptor. SIGKILL only the wrapper and the
   orphaned run still holds the lock; when both are gone the kernel drops it,
   so there is no stale lock to clean up. On SIGINT/SIGTERM/SIGHUP the wrapper
@@ -81,7 +81,7 @@ def _holder(fd):
 
 
 class BadLockPath(Exception):
-    """The lock path is not a plain file: a symlink, a device, a pipe."""
+    """The lock path is not a plain file: a symlink, a directory, a device, a pipe."""
 
 
 def _open_lock(path):
@@ -93,6 +93,8 @@ def _open_lock(path):
     except OSError as e:
         if e.errno == errno.ELOOP:
             raise BadLockPath(f"{path} is a symlink, the lock must be a plain file")
+        if e.errno == errno.EISDIR:
+            raise BadLockPath(f"{path} is a directory, the lock must be a plain file")
         raise
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)

@@ -246,3 +246,22 @@ def test_workers_that_are_not_a_count_are_refused_before_the_queue(
     assert "REFUSED" in out and "workers" in out
     assert "Traceback" not in out and "the run happened" not in out
     assert not (tmp_path / "lock").exists()  # refused before the lock
+
+
+@pytest.mark.parametrize("by_env", [False, True])
+def test_a_directory_as_the_lock_is_refused(tmp_path, by_env):
+    lock = tmp_path / "a-directory"
+    lock.mkdir()
+    cmd = [sys.executable, str(WRAPPER), "--cmd", py("print('the run happened')")]
+    env = dict(os.environ)
+    if by_env:
+        env["TROVE_FULL_RUN_LOCK"] = str(lock)
+    else:
+        cmd[2:2] = ["--lock-path", str(lock)]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, env=env)
+    out, _ = proc.communicate(timeout=30)
+
+    assert proc.returncode == 125, out
+    assert "REFUSED" in out and "Traceback" not in out
+    assert "the run happened" not in out
