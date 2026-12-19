@@ -1400,7 +1400,7 @@ class WriteService:
         journal.update(target_id=page_id)
         try:
             schema = self._learn(create.source, create.schema, create.planned, page)
-            fresh = self._write_through(create.source, schema, page, fetched_at, None)
+            fresh = self._write_through(create.source, schema, page, fetched_at, None) is not None
             shown, version = _shown(page_id, page, create.names, self._version(page))
             live = strip_volatile(by_id(page["properties"]))
             after: dict[str, Any] = {"properties": {p.pid: live.get(p.pid)
@@ -1580,7 +1580,7 @@ class WriteService:
             write.mark_gone(self._conn, source, [page["id"]], db.utc_now(),
                             fetched_at=fetched_at)
             return True
-        return self._write_through(source, schema, page, fetched_at, stored)
+        return self._write_through(source, schema, page, fetched_at, stored) is not None
 
     # -- move_page -----------------------------------------------------------
 
@@ -1659,7 +1659,7 @@ class WriteService:
                 schema = write.stored_schema(self._conn, target)
                 names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
                 answer["db_fresh"] = self._write_through(target, schema, after, fetched_at,
-                                                         stored)
+                                                         stored) is not None
                 answer["page"], version_after = _shown(page_id, after, names,
                                                        self._version(after))
                 answer["version"] = version_after
@@ -2720,10 +2720,10 @@ class WriteService:
         result = fresh if fresh is not None else patched
         after_live = strip_volatile(by_id(result["properties"]))
         schema = self._learn(source, schema, planned, result)
-        written = fresh is not None and self._write_through(
+        written = None if fresh is None else self._write_through(
             source, schema, fresh, fetched_at, stored)
         diff = {p.name: [diff[p.name][0], _flat(after_live.get(p.pid))] for p in planned}
-        version = self._version_written(page_id, result, written)
+        version = self._version_written(result, written)
         shown, version_after = _shown(page_id, result, names, version)
         answer = {
             "ok": True,
@@ -2731,7 +2731,7 @@ class WriteService:
             "page": shown,
             "version": version_after,
             "diff": diff,
-            "db_fresh": written,
+            "db_fresh": written is not None,
             **_made_key(_to_make(planned)),
         }
         # Last: a row is done only once its answer is made.
@@ -2825,16 +2825,12 @@ class WriteService:
         shows and a write checks (`stored_version`)."""
         return _version_of(self._read_whole(page))
 
-    def _version_written(self, page_id: str, page: dict, written: bool) -> str:
-        """`_version` of a page just written through, taken from its row, which
-        has the lists read whole already. Read anew (`_version`) when there is no
-        such row, or it holds a list cut by a reading that failed."""
-        row = written and self._conn.execute(
-            "SELECT props_json, incomplete_json, version FROM pages WHERE id = ?", (page_id,)
-        ).fetchone()
-        if row and all("limit" in why for why in _held_cut(row).values()):
-            return stored_version(json.loads(row["props_json"]), row["incomplete_json"],
-                                  row["version"])
+    def _version_written(self, page: dict, written: tuple[str, dict] | None) -> str:
+        """`_version` of a page just written through, as `passes.write_through`
+        took it from what it wrote, `written`. Read anew (`_version`) when the
+        page was not written, or a list of it is cut by a reading that failed."""
+        if written is not None and all("limit" in why for why in written[1].values()):
+            return written[0]
         return self._version(page)
 
     # -- Notion --------------------------------------------------------------
@@ -2971,7 +2967,7 @@ class WriteService:
         page: dict,
         fetched_at: str | None,
         stored: sqlite3.Row | None,
-    ) -> bool:
+    ) -> tuple[str, dict] | None:
         """The fresh page into the database (`passes.write_through`)."""
         return passes.write_through(
             self._conn, self._client, self._settings, source, schema, page, fetched_at, stored

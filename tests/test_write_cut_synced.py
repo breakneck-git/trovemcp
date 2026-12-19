@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+import pytest
 from test_write_daemon import (
     DS_MAIN,
     MAIN,
@@ -26,6 +27,7 @@ from test_write_daemon import (
 from trove.catalog import Catalog
 from trove.flatten import strip_volatile
 from trove.settings import Settings, SyncSettings
+from trove.sync import relations
 from trove.sync.pages import by_id
 from trove.version import page_version
 
@@ -302,6 +304,34 @@ def test_members_removed_past_a_list_trove_holds_cut_are_a_version_conflict(
 
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert fake.patches() == []
+
+
+def test_the_version_of_an_answer_is_of_what_the_write_read_not_of_a_later_row(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version = _start(daemon, fake)
+    sent = [*MANY, page_id(201)]
+    real = relations.reread_reverse
+
+    def meanwhile(*args: object, **kwargs: object) -> None:
+        # Between the row the write stored and its answer: someone adds a member
+        # past the 25th and a pass of the sync stores it.
+        monkeypatch.undo()
+        real(*args, **kwargs)  # type: ignore[arg-type]
+        fake.put_page(DS_MAIN, _page(link=[*sent, page_id(202)], edited=NOW))
+        _synced(daemon)
+
+    monkeypatch.setattr(relations, "reread_reverse", meanwhile)
+    first = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                        properties={"Owner": sent})
+    assert first["ok"] is True, first
+    assert first["version"] != _queried(daemon)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=first["version"],
+                         properties={"Owner": [*sent, page_id(203)]})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert len(fake.patches()) == 1
 
 
 # -- 6. a row of a version before ---------------------------------------------------

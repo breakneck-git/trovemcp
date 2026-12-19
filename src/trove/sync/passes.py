@@ -911,17 +911,20 @@ def write_through(
     fetched_at: str | None,
     stored: sqlite3.Row | None,
     counters: RunCounters | None = None,
-) -> bool:
+) -> tuple[str, dict] | None:
     """A page just read back after a write into the database, then the other side
     of each relation that moved: what the daemon and the sync's
     writeback do with a page they wrote. `stored` is the row Trove held before,
-    None for a new page. Whether the row was written: not for a page whose
-    edit time is no time (`pages.edited_at`), counted in `counters` when given."""
+    None for a new page. The version of what was written, its lists whole
+    (`page_version`), and those left cut (`relations.complete`), taken before
+    the other sides are read, so no later row can stand in for them; None for a
+    page not written: its edit time is no time (`pages.edited_at`), counted in
+    `counters` when given."""
     try:
         edited_at(page)
     except EditTimeRefused as exc:
         refused(exc, counters)
-        return False
+        return None
     now = db.utc_now()
     props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
     props = strip_volatile(props)
@@ -939,4 +942,5 @@ def write_through(
             conn, client, settings, {b: 0 for b in moved}, {}, now,
             windows=windows_of(conn, settings, now),
         )
-    return True
+    cut = incomplete or {}
+    return page_version(props, cut), cut
