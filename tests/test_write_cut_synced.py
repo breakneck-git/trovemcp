@@ -404,6 +404,24 @@ def test_a_write_refused_before_its_patch_goes_again_over_a_list_held_cut_says_t
     assert len(fake.patches()) == 1
 
 
+def test_a_write_whose_answer_was_lost_over_a_list_held_cut_says_to_wait(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _held_cut_by_a_failure(daemon, fake)
+    # The first look reads the list cut as the row holds it, so the write goes; its
+    # answer is lost, it did not land, and the look after it reads the list whole.
+    fake.fail(r"/properties/eown", 400, times=1)
+    fake.fail(f"/v1/pages/{P4}$", 503, times=1, method="PATCH")
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "Owner" in answer["error"] and "wait for a pass of the sync" in answer["error"]
+    assert "has changed since" not in answer["error"], answer
+    assert len(fake.patches()) == 1
+
+
 def test_a_list_longer_than_trove_reads_is_no_reason_to_wait_for_the_sync(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

@@ -1544,7 +1544,8 @@ class WriteService:
             self._still_at(profile, level, page_id, source, expected, seen,
                            lambda now: conflict(now, True, False))
 
-        patched = self._send(page_id, body, holds, expected, still=still)
+        patched = self._send(page_id, body, holds, expected, still=still,
+                             conflict=lambda now: conflict(now, True, False))
         # The time of the answer the page is taken from, before any other request.
         fetched_at = self._client.received_at()
         try:
@@ -2618,10 +2619,13 @@ class WriteService:
         live = by_id(page["properties"])
         read = self._read_whole(page)
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
-        _at_version(page, read, expected,
-                    lambda: _conflict(_changed(read, stored_props, _held_cut(stored), names),
-                                      unread=_held_unread(stored, names)),
-                    Refused)
+
+        def conflict(now: _Read) -> str:
+            """The words of a version_conflict, for the page as read `now`."""
+            return _conflict(_changed(now, stored_props, _held_cut(stored), names),
+                             unread=_held_unread(stored, names))
+
+        _at_version(page, read, expected, lambda: conflict(read), Refused)
         version = expected
 
         planned = planner(schema, live, page.get("icon"))
@@ -2688,10 +2692,8 @@ class WriteService:
             request whose answer was `lost` may have left. After such a request
             another icon stops the write: it may have been put over the one sent."""
             nonlocal icon_before
-            seen, read = self._still_at(
-                profile, level, page_id, source, expected, seen,
-                lambda now: _conflict(_changed(now, stored_props, _held_cut(stored), names),
-                                      unread=_held_unread(stored, names)))
+            seen, read = self._still_at(profile, level, page_id, source, expected, seen,
+                                        conflict)
             if refuse_lost is not None:
                 refuse_lost(_icon_lost(icon, seen.get("icon")))
             _check_cut(seen, planned, read)
@@ -2702,7 +2704,7 @@ class WriteService:
                 icon_before = now
                 journal.update(before_json=canonical_json(_record(before, now)))
 
-        patched = self._send(page_id, body, holds, expected, still=still)
+        patched = self._send(page_id, body, holds, expected, still=still, conflict=conflict)
         try:
             return self._after_patch(
                 journal, page_id, source, schema, stored, names, planned, diff, patched,
@@ -2881,6 +2883,7 @@ class WriteService:
         expected: str | None,
         *,
         still: Callable[[dict | None, bool], None],
+        conflict: Callable[[_Read], str],
     ) -> dict:
         """PATCH, and after an answer that leaves it open, look before going again:
         `holds` says whether a page read since has all that was sent, and whether it
@@ -2892,7 +2895,9 @@ class WriteService:
         the look of `_held`), and before it goes the first time once the client paused
         since the page was read (`look_if_paused`), and raises to stop it; it is given
         the page where it was just read, and whether an answer was lost. What stops it
-        is `failed`, not `refused`. Once an answer was lost, a look that fails
+        is `failed`, not `refused`. A page not at `expected` after a lost answer
+        is a version_conflict in the words `conflict` has for it, as read then.
+        Once an answer was lost, a look that fails
         or is stopped leaves the outcome unknown (`look_failed`), and after a send again
         that ends otherwise than answered the page is read once more, by the same rule
         (`landed_after`)."""
@@ -2943,16 +2948,14 @@ class WriteService:
             with looking():
                 page = self._get(page_id)
                 landed_there = there(page)
-                moved = not landed_there and expected is not None and _moved(
-                    page, self._read_whole(page), expected)
+                read = None if landed_there or expected is None else self._read_whole(page)
+                moved = read is not None and expected is not None and _moved(
+                    page, read, expected)
             if landed_there:
                 return page
-            if moved:
-                raise _Failed(
-                    "version_conflict",
-                    f"the answer to the write was lost ({lost}) and the page has changed "
-                    f"since: {_READ_AGAIN}",
-                )
+            if moved and read is not None:
+                raise _Failed("version_conflict",
+                              f"the answer to the write was lost ({lost}) and {conflict(read)}")
             if attempt == 2:
                 raise _Failed(
                     "notion_error",

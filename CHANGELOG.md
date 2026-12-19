@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Such a `version_conflict`, where nothing is seen changed, names the list Trove holds
   cut and says to wait for a pass of the sync to read it whole, instead of only "read
   it again": reading the page again gave the same version, and a client went round.
+  So does one after a write whose answer was lost; where a field is seen changed
+  there, it is named, as in any other `version_conflict`.
 
 ## [0.2.5] - 2026-12-19
 

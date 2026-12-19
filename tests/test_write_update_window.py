@@ -281,7 +281,7 @@ def test_a_long_list_edited_after_a_lost_answer_is_seen_by_the_version(
     answer = update(daemon, P4, Owner=OURS)
 
     assert answer.get("code") == "version_conflict", answer
-    assert "has changed since" in answer["error"]
+    assert "the page changed after it was read: Owner" in answer["error"], answer
     assert owner(fake) == theirs
     assert len(fake.patches()) == 1
 
