@@ -1131,7 +1131,7 @@ def _plan_config(plan: _Plan, name: str, prop: dict, config: Any, *,
     ))
 
 
-def _two_way(config: Mapping[str, Any]) -> bool:
+def two_way(config: Mapping[str, Any]) -> bool:
     """A relation is two-way unless its config says one-way."""
     modes = _relation_modes(config)
     return not (modes & {"single_property"} and not modes & {"dual_property"})
@@ -1147,17 +1147,17 @@ def _two_way_targets(props: Mapping[str, Any], live: Mapping[str, Any] | None) -
     targets: set[str] = set()
     for key, value in props.items():
         held = ((_by_id(live, key) or {}) if live is not None else {}).get("relation")
-        was = held.get("data_source_id") if isinstance(held, dict) and _two_way(held) else None
+        was = held.get("data_source_id") if isinstance(held, dict) and two_way(held) else None
         config = value.get("relation") if isinstance(value, dict) else None
         if isinstance(config, dict):
             target = config.get("data_source_id")
             if target is None and isinstance(held, dict):
                 target = held.get("data_source_id")
-            two_way = _two_way(config)
-            if two_way and isinstance(target, str):
+            both_ways = two_way(config)
+            if both_ways and isinstance(target, str):
                 targets.add(target)
             if isinstance(was, str) and not (
-                two_way and isinstance(target, str) and bare(target) == bare(was)
+                both_ways and isinstance(target, str) and bare(target) == bare(was)
             ):
                 targets.add(was)
         elif isinstance(was, str) and (value is None or set(value) - {"name"}):

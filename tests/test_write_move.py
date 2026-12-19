@@ -194,16 +194,112 @@ def _adds(answer: dict) -> dict[str, dict]:
     return {a["name"]: a for a in answer["adds_to_schema"]}
 
 
-def test_dry_run_lists_what_the_move_adds_to_the_schema_it_goes_into(daemon: Daemon) -> None:
+def _lost(answer: dict) -> dict[str, dict]:
+    return {a["name"]: a for a in answer["values_lost"]}
+
+
+def _give(fake: FakeNotion, **props: dict) -> None:
+    """Properties of the page to move as Notion reads it now, `{type, <type>: value}`."""
+    page = fake.page(P2)["properties"]
+    for name, prop in props.items():
+        page[name] = {"id": (page.get(name) or {}).get("id", name.lower()), **prop}
+
+
+def _pick(*names: str) -> list[dict]:
+    return [{"id": f"tag-{n}", "name": n, "color": "gray"} for n in names]
+
+
+def test_dry_run_lists_what_the_move_adds_to_the_schema_it_goes_into(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _give(fake, Labels={"type": "multi_select", "multi_select": _pick("x")})
+
     answer = to_other(daemon, dry_run=True)
 
-    adds = _adds(answer)
-    # A property the receiving collection lacks, with the options it carries.
-    assert adds["Amount"] == {"name": "Amount", "type": "number"}
-    assert adds["Status"] == {"name": "Status", "type": "select", "options": ["Alpha", "Beta"]}
-    assert adds["Labels"] == {"name": "Labels", "type": "multi_select", "options": ["x", "y"]}
-    # The title it has; a relation is carried only into a property that is there.
-    assert not {"Name", "Owner"} & set(adds)
+    # The properties the receiving collection lacks that hold a value on the
+    # page, with the options their collection gives them, chosen or not.
+    assert _adds(answer) == {
+        "Amount": {"name": "Amount", "type": "number"},
+        "Due": {"name": "Due", "type": "date"},
+        "Done": {"name": "Done", "type": "checkbox"},
+        "Status": {"name": "Status", "type": "select", "options": ["Alpha", "Beta"]},
+        "Labels": {"name": "Labels", "type": "multi_select", "options": ["x", "y"]},
+        "Notes": {"name": "Notes", "type": "rich_text"},
+        "Sum": {"name": "Sum", "type": "rollup"},
+    }
+    # Not the title, not a formula, and not what is empty on the page: the
+    # relation, the files, the url, the people.
+    assert _lost(answer) == {"Total": {"name": "Total", "reason": "not_carried"}}
+
+
+def test_dry_run_lists_what_notion_does_not_carry_as_lost(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _give(fake,
+          Ref={"type": "unique_id", "unique_id": {"prefix": "T", "number": 3}},
+          Checked={"type": "verification",
+                   "verification": {"state": "verified", "verified_by": None, "date": None}},
+          Owner={"type": "relation", "relation": [{"id": T11}], "has_more": False})
+
+    answer = to_other(daemon, dry_run=True)
+
+    assert not {"Ref", "Checked", "Owner", "Total"} & set(_adds(answer))
+    assert _lost(answer) == {
+        "Ref": {"name": "Ref", "reason": "not_carried"},
+        "Checked": {"name": "Checked", "reason": "not_carried"},
+        "Total": {"name": "Total", "reason": "not_carried"},
+        "Owner": {"name": "Owner", "reason": "relation_unpaired"},
+    }
+
+
+@pytest.fixture
+def has_options(fake: FakeNotion) -> None:
+    """The receiving collection given `Status` and `Labels` with fewer options."""
+    fake.source(DS_OTHER)["properties"].update(
+        Status=_p("osts", "Status", "select", {"options": [
+            {"id": "o-b", "name": "Beta", "color": "blue"}]}),
+        Labels=_p("otag", "Labels", "multi_select", {"options": [
+            {"id": "o-y", "name": "y", "color": "gray"}]}))
+
+
+def test_dry_run_lists_an_option_the_receiving_property_lacks_as_lost(
+    has_options: None, daemon: Daemon, fake: FakeNotion
+) -> None:
+    _give(fake, Labels={"type": "multi_select", "multi_select": _pick("x", "y")})
+
+    answer = to_other(daemon, dry_run=True)
+
+    # A property that is there keeps its options: the value goes, the schema stays.
+    assert not {"Status", "Labels"} & set(_adds(answer))
+    assert _lost(answer)["Status"] == {"name": "Status", "reason": "option_missing",
+                                       "options": ["Alpha"]}
+    assert _lost(answer)["Labels"] == {"name": "Labels", "reason": "option_missing",
+                                       "options": ["x"]}
+
+
+@pytest.fixture
+def has_notes_as_number(fake: FakeNotion) -> None:
+    fake.source(DS_OTHER)["properties"]["Notes"] = _p("onot", "Notes", "number")
+
+
+def test_dry_run_lists_a_property_of_the_same_name_and_another_type_as_new(
+    has_notes_as_number: None, daemon: Daemon
+) -> None:
+    answer = to_other(daemon, dry_run=True)
+
+    assert _adds(answer)["Notes"] == {"name": "Notes", "type": "rich_text",
+                                      "as_new_property": True}
+    assert "Notes" not in _lost(answer)
+
+
+def test_dry_run_with_omit_lists_what_the_receiving_collection_lacks_as_lost(
+    daemon: Daemon
+) -> None:
+    answer = to_other(daemon, missing_properties="omit", dry_run=True)
+
+    assert _lost(answer)["Amount"] == {"name": "Amount", "reason": "omitted"}
+    assert _lost(answer)["Total"] == {"name": "Total", "reason": "not_carried"}
+    assert "Site" not in _lost(answer)  # empty on the page
 
 
 @pytest.fixture
@@ -228,17 +324,21 @@ def test_dry_run_with_omit_adds_nothing_to_the_schema(daemon: Daemon) -> None:
 def test_a_move_adds_to_the_schema_what_its_dry_run_said(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    said = set(_adds(to_other(daemon, dry_run=True)))
+    _give(fake, Labels={"type": "multi_select", "multi_select": _pick("x")})
+    said = _adds(to_other(daemon, dry_run=True))
 
     assert to_other(daemon)["ok"] is True
-    assert set(fake.source(DS_OTHER)["properties"]) - {"Name"} == said
+    schema = fake.source(DS_OTHER)["properties"]
+    assert set(schema) - {"Name"} == set(said)
+    assert [o["name"] for o in schema["Labels"]["multi_select"]["options"]] == ["x", "y"]
+    assert fake.page(P2)["properties"]["Labels"]["multi_select"] == _pick("x")
 
 
 def test_dry_run_into_a_page_has_no_schema_to_add_to(daemon: Daemon) -> None:
     answer = daemon.call(op="move_page", profile="mover", page_id=P2,
                          parent={"page_id": FOLDER}, dry_run=True)
 
-    assert "adds_to_schema" not in answer
+    assert "adds_to_schema" not in answer and "values_lost" not in answer
 
 
 @pytest.mark.parametrize(("extra", "says"), [
@@ -516,3 +616,16 @@ def test_move_page_says_what_notion_kept_comes_back_with_the_page(
 
     assert "stays dropped" not in text
     assert "two-way relation" in text and "comes back" in text
+
+
+def test_move_page_says_an_option_is_not_added_to_a_property_that_is_there(
+    daemon: Daemon,
+) -> None:
+    async def body(s):
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="mover", TROVE_CALLER=CALLER)
+    text = tools["move_page"].description or ""
+
+    assert "values_lost" in text and "formula" in text
+    assert "options of a select included" not in text

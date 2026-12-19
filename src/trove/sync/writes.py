@@ -1634,9 +1634,9 @@ class WriteService:
                 "notion_request": {"method": "POST", "path": f"/v1/pages/{page_id}/move",
                                    "body": body}}
             if to["type"] == "data_source_id":
-                planned["adds_to_schema"] = [] if missing == "omit" else _schema_additions(
+                planned["adds_to_schema"], planned["values_lost"] = _move_effects(
                     page, write.stored_schema(self._conn, source),
-                    write.stored_schema(self._conn, target))
+                    write.stored_schema(self._conn, target), add=missing != "omit")
             return planned
 
         def look() -> None:
@@ -2984,31 +2984,94 @@ class WriteService:
         return learnt[0] if learnt else schema
 
 
-_NOT_CARRIED = frozenset({"title", "relation", "unique_id", "verification"})
+_NOT_CARRIED = frozenset({"formula", "unique_id", "verification"})
 
 
-def _schema_additions(page: dict, left: dict, entered: dict) -> list[dict]:
-    """The properties a move into a collection adds to its schema when
-    `missing_properties` is "add" (Notion's default): those of the page that the
-    collection has no property of the name of, with the options the page's collection
-    gives them. What Notion does not carry is not listed: a title, a unique id, a
-    verification, and a relation (it is carried only into a property the collection
-    already has). A computed property (formula, rollup) is listed: whether Notion
-    adds one is not known, and a list that says too much warns where one that says
-    too little does not."""
+def _move_effects(
+    page: dict, left: dict, entered: dict, *, add: bool
+) -> tuple[list[dict], list[dict]]:
+    """What a move into a collection does to it and to the page's values: the
+    properties it adds to the schema, and the values it loses — of the page as
+    read, its properties with a value alone, for Notion adds a property only
+    for a value the page has.
+
+    Added, with `add` (missing_properties "add", Notion's default): a property
+    the collection has no property of the name of, with the options the page's
+    collection gives it, chosen or not; one whose name it has with another type
+    as well, `as_new_property`, for Notion adds it under a new name and leaves the
+    property there empty. A rollup is listed: whether Notion adds one is not
+    known, and a list that says too much warns where one that says too little
+    does not.
+
+    Lost, `reason`: "not_carried", a formula (unless the collection has a formula
+    of the name: it computes its own), a unique id, a verification;
+    "relation_unpaired", a relation but into a one-way relation of the name that
+    points where it points, from a one-way one; "option_missing", with `options`,
+    the chosen options a property of the name and type has not, for Notion does
+    not add them to it; "omitted", without `add`, what the collection has no
+    property of the name and type of. The title is always kept."""
     have = entered.get("properties") or {}
     known = left.get("properties") or {}
     added: list[dict] = []
+    lost: list[dict] = []
     for name, prop in (page.get("properties") or {}).items():
         kind = prop.get("type")
-        if name in have or kind in _NOT_CARRIED:
+        if kind == "title" or not _has_value(prop):
             continue
-        entry: dict[str, Any] = {"name": name, "type": kind}
-        options = ((known.get(name) or {}).get(kind) or {}).get("options")
-        if kind in OPTION_KINDS and options:
-            entry["options"] = [o["name"] for o in options]
-        added.append(entry)
-    return added
+        there = have.get(name)
+        same = there is not None and there.get("type") == kind
+        if kind in _NOT_CARRIED:
+            if not (kind == "formula" and same):
+                lost.append({"name": name, "reason": "not_carried"})
+        elif kind == "relation":
+            if not (same and _one_way_pair(known.get(name), there)):
+                lost.append({"name": name, "reason": "relation_unpaired"})
+        elif same and there is not None:
+            missing = _options_missing(prop, there)
+            if missing:
+                lost.append({"name": name, "reason": "option_missing", "options": missing})
+        elif not add:
+            lost.append({"name": name, "reason": "omitted"})
+        else:
+            entry: dict[str, Any] = {"name": name, "type": kind}
+            options = ((known.get(name) or {}).get(kind) or {}).get("options")
+            if kind in OPTION_KINDS and options:
+                entry["options"] = [o["name"] for o in options]
+            if there is not None:
+                entry["as_new_property"] = True
+            added.append(entry)
+    return added, lost
+
+
+def _has_value(prop: dict) -> bool:
+    """Whether a page property as Notion reads it holds a value: of a formula
+    or a rollup, its result. A checkbox always does."""
+    kind = prop.get("type")
+    value = prop.get(kind) if isinstance(kind, str) else None
+    if kind in ("formula", "rollup") and isinstance(value, dict):
+        inner = value.get("type")
+        value = value.get(inner) if isinstance(inner, str) else None
+    return value not in (None, [], "", {})
+
+
+def _one_way_pair(left: dict | None, entered: dict | None) -> bool:
+    """Two relation properties, both one-way, that point to one collection."""
+    a, b = ((p or {}).get("relation") for p in (left, entered))
+    if not (isinstance(a, dict) and isinstance(b, dict)) \
+            or writes_admin.two_way(a) or writes_admin.two_way(b):
+        return False
+    return bare(str(a.get("data_source_id"))) == bare(str(b.get("data_source_id")))
+
+
+def _options_missing(prop: dict, there: dict) -> list[str]:
+    """The options chosen on the page that the collection's property has not."""
+    kind = prop["type"]
+    if kind not in OPTION_KINDS:
+        return []
+    value = prop.get(kind)
+    chosen = value if isinstance(value, list) else [value]
+    offered = {o.get("name") for o in ((there.get(kind) or {}).get("options") or [])}
+    return [c["name"] for c in chosen if isinstance(c, dict) and c.get("name") not in offered]
 
 
 def _parent_of(page: dict) -> dict:

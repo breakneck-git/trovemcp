@@ -26,13 +26,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page has of its own (`url`, `id`, `version`, `archived`, `created_time`,
   `last_edited_time`): the page's key is what is read and filtered, and the line says
   so, and that a write by the name still reaches the property.
-- `move_page` with `dry_run` into a collection answers `adds_to_schema`: the properties
-  (name, type, and the options of a select, multi-select or status) the move adds to the
-  schema of the collection it goes into. Without `missing_properties`, or with `"add"`,
-  Notion adds a property of the page that the collection has none of the name of; the
-  answer was only `moved`. With `"omit"` the list is empty. A computed property is
-  listed too: whether Notion adds one is not known. The default is unchanged, and the
-  tool's description says that the schema of the receiving collection is extended.
+- `move_page` with `dry_run` into a collection answers `adds_to_schema` and
+  `values_lost`; the answer was only `moved`. `adds_to_schema`: the properties (name,
+  type, and every option of a select, multi-select or status of the collection the page
+  leaves) the move adds to the schema of the collection it goes into — without
+  `missing_properties`, or with `"add"`, a property that holds a value on the page and
+  that the collection has none of the name and type of. One whose name the collection
+  has with another type is marked `as_new_property`: Notion adds it under a new name and
+  leaves the property there empty. An empty property, a formula, a unique id, a
+  verification and a relation are not added; a rollup is listed, for whether Notion adds
+  one is not known. With `"omit"` the list is empty. `values_lost`: the values of the page
+  the move loses, each with a `reason` — `not_carried` (a formula, a unique id, a
+  verification), `relation_unpaired`, `option_missing` with the `options` a select,
+  multi-select or status of the same name lacks (Notion adds no option to a property
+  that is there), `omitted` (with `"omit"`). The default is unchanged, and the tool's
+  description says that the schema of the receiving collection is extended and what is
+  lost.
 
 ### Fixed
 

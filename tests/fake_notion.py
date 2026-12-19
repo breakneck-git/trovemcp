@@ -11,6 +11,7 @@ path fails loudly. Every id and value is invented.
 
 from __future__ import annotations
 
+import copy
 import email.utils
 import json
 import re
@@ -770,9 +771,12 @@ class FakeNotion:
     def _move_page(self, page_id: str, body: Any) -> dict:
         """POST /v1/pages/{id}/move: a page under another page or into another data
         source. Into a data source the page keeps the properties matched by name and
-        type — a unique id and a verification never, a relation only when both sides
-        are one-way to the same data source; `missing_properties` "add" (the
-        default) puts the rest into the schema, "omit" drops them. Under a page it
+        type — a formula, a unique id and a verification never, a relation only when
+        both sides are one-way to the same data source, a select or a multi-select
+        only the options the property there has; `missing_properties` "add" (the
+        default) puts the rest that holds a value into the schema, with the options
+        its old schema gives it — under a new name, "<name> 1", where the name is
+        taken by another type — and "omit" drops them. Under a page it
         keeps its title alone. `last_edited_time` is left as it was. The answer is
         the partial page, `{object, id}`, which the API allows."""
         if page_id in self._databases or page_id in self._sources:
@@ -799,7 +803,7 @@ class FakeNotion:
             kept: dict[str, dict] = {}
             for name, prop in page["properties"].items():
                 kind_of = prop.get("type")
-                if kind_of in ("unique_id", "verification"):
+                if kind_of in ("formula", "unique_id", "verification"):
                     continue
                 spec = schema.get(name)
                 if kind_of == "relation":
@@ -812,11 +816,14 @@ class FakeNotion:
                         kept[name] = {**prop, "id": spec["id"]}
                     continue
                 if spec is not None and spec.get("type") == kind_of:
-                    kept[name] = {**prop, "id": spec["id"]}
-                elif spec is None and missing == "add":
-                    schema[name] = {"id": prop["id"], "name": name, "type": kind_of,
-                                    kind_of: {}}
-                    kept[name] = prop
+                    kept[name] = {**prop, "id": spec["id"],
+                                  kind_of: _offered(prop[kind_of], spec)}
+                elif missing == "add" and _has_value(prop):
+                    new = name if spec is None else f"{name} 1"
+                    config = (old.get(name) or {}).get(kind_of) or {}
+                    schema[new] = {"id": prop["id"], "name": new, "type": kind_of,
+                                   kind_of: copy.deepcopy(config)}
+                    kept[new] = prop
             page["properties"] = kept
             page["parent"] = {"type": "data_source_id", "data_source_id": ds_id}
         elif kind == "page_id":
@@ -1664,6 +1671,24 @@ def _grouped(groups: Any, options: list[dict]) -> list[dict]:
             where["option_ids"].remove(option["id"])
         target["option_ids"].append(option["id"])
     return held
+
+
+def _has_value(prop: dict) -> bool:
+    """Whether a page property holds a value; a checkbox always does."""
+    value = prop.get(prop["type"])
+    if prop["type"] in ("formula", "rollup") and isinstance(value, dict):
+        value = value.get(value.get("type"))
+    return value not in (None, [], "", {})
+
+
+def _offered(value: Any, spec: dict) -> Any:
+    """A select or multi-select value kept to the options `spec` has."""
+    if spec["type"] not in ("select", "multi_select", "status"):
+        return value
+    names = {o["name"] for o in (spec.get(spec["type"]) or {}).get("options") or []}
+    if isinstance(value, list):
+        return [o for o in value if o.get("name") in names]
+    return value if value is None or value.get("name") in names else None
 
 
 def _empty(spec: dict) -> dict:
