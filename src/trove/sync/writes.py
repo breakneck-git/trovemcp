@@ -1123,11 +1123,12 @@ class WriteService:
 
     def _read_link(self, kind: str, oid: str) -> dict | None:
         """One link of a chain of parents; None when the integration cannot read it
-        (404, 403: not shared with it)."""
+        (404, 403: not shared with it). A page as `_as_row` tells it."""
         get = {"page": self._client.get_page, "block": self._client.get_block,
                "data_source": self._client.get_data_source,
                "database": self._client.get_database}[kind]
-        return _read(get, oid, unreadable_none=True)
+        seen: dict | None = _read(get, oid, unreadable_none=True)
+        return self._as_row(seen) if kind == "page" and seen is not None else seen
 
     def _create_again(
         self, journal: _Journal, profile: Profile, earlier: sqlite3.Row, create: _Create,
@@ -2852,7 +2853,30 @@ class WriteService:
 
     def _get(self, page_id: str) -> dict:
         page: dict = _read(self._client.get_page, page_id)
-        return page
+        return self._as_row(page)
+
+    def _as_row(self, page: dict) -> dict:
+        """The page as read, a row of a database named by the data source Trove
+        syncs of it. Notion names the parent of a row of a wiki database by the
+        database (`database_id`), of any other by its data source: such a page is
+        a row of that collection, not a page outside databases. Unchanged when the
+        database cannot be read, or Trove syncs none or more than one of its data
+        sources: its place is then not told."""
+        parent = _parent_of(page)
+        db_id = parent.get("database_id")
+        if parent.get("type") != "database_id" or not isinstance(db_id, str) or not db_id:
+            return page
+        database = self._read_link("database", db_id) or {}
+        held = [
+            source for ds in database.get("data_sources") or [] if isinstance(ds, dict)
+            for source in [sources.of_data_source(self._conn, self._settings,
+                                                  str(ds.get("id")))]
+            if source is not None
+        ]
+        if len(held) != 1:
+            return page
+        return {**page, "parent": {"type": "data_source_id", "database_id": db_id,
+                                   "data_source_id": held[0].data_source_id}}
 
     def _still_at(
         self,

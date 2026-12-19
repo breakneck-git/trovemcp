@@ -38,6 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the pages outside databases sweep (or the pass that writes it go on as a sweep),
   so the pages that went with it come back, their bodies queued, in that pass, not at
   the next daily sweep.
+- A row of a wiki database is written as a row of its collection: Notion names
+  its parent by the database, not the data source, and a write to it (`trash_page`,
+  `move_page`, `update_page`, a body or a comment) was refused `forbidden` as a page
+  outside databases to a profile that holds the collection, and a profile holding
+  `pages` got `version_conflict`. The write reads the database to tell which
+  collection the row is in and takes the profile's level there; a database Trove
+  syncs none, or more than one, data source of leaves the row's place untold, as
+  before (#71).
 - A page outside databases under a page in the trash goes with it, at any depth, in
   the pass that finds the page above in the trash: Notion may still list it and serve
   it live by id. Pages under one Notion refuses (403, 404) or one moved into a database
