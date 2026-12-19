@@ -3012,7 +3012,8 @@ def _move_effects(
     the chosen options a property of the name and type has not, for Notion does
     not add them to it; "option_replaced", of a status, with `options` and
     `becomes`, the option the page takes instead: the status's default option
-    (seen live), None where the schema names none; "omitted", without `add`,
+    (seen live), None where the schema names none (ASSUMPTION, not seen live:
+    what Notion gives then); "omitted", without `add`,
     what the collection has no
     property of the name and type of. The title is always kept."""
     have = entered.get("properties") or {}

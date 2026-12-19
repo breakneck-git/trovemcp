@@ -43,13 +43,17 @@ jobs:
           enable-cache: false
       - name: The tag names the version of the package and of server.json
         run: |
+          set -euo pipefail
           version="$(uv version --short)"
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME, but pyproject.toml has version $version"
             exit 1
           fi
           for field in .version '.packages[].version'; do
-            for found in $(jq -r "$field" server.json); do
+            # Read first: the status of a substitution in `for` is not looked at.
+            # -e: no value, or null, fails too.
+            values="$(jq -e -r "$field" server.json)"
+            for found in $values; do
               if [ "$found" != "$version" ]; then
                 echo "::error::pyproject.toml has version $version, but server.json $field is $found"
                 exit 1
@@ -129,7 +133,8 @@ jobs:
       - run: ./mcp-publisher publish --skip-existing
 
   # A release of the tag: the version's section of CHANGELOG.md, and the files
-  # PyPI has.
+  # built. A run again on the tag adds only the files the release lacks: those
+  # there are the ones of the run that published to PyPI first.
   github-release:
     needs: publish
     runs-on: ubuntu-latest
@@ -150,9 +155,15 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            # Made by a run that broke before its files were all there.
-            echo "release $GITHUB_REF_NAME is there already; its files are put again"
-            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            # Made by a run that may have broken before its files were all there.
+            echo "release $GITHUB_REF_NAME is there already; only files it lacks are added"
+            there="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets[].name')"
+            for file in dist/*; do
+              if ! grep -qxF "$(basename "$file")" <<< "$there"; then
+                gh release upload "$GITHUB_REF_NAME" "$file" --repo "$GITHUB_REPOSITORY"
+              fi
+            done
             exit 0
           fi
           version="${GITHUB_REF_NAME#v}"
