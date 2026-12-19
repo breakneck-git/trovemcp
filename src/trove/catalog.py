@@ -473,7 +473,8 @@ class Answer:
 
     def _moment(self, text: str) -> str:
         """A bound of `since` in the journal's time format; a moment without an
-        offset is read in the sync timezone, as dates in `where` are."""
+        offset is read in the sync timezone, as dates in `where` are. One that falls
+        outside years 1 to 9999 in UTC is refused, as one not read is."""
         try:
             moment = datetime.fromisoformat(text)
         except (TypeError, ValueError):
@@ -482,7 +483,12 @@ class Answer:
             ) from None
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=self.calendar().zone)
-        return db.stamp(moment)
+        try:
+            return db.stamp(moment)
+        except OverflowError:
+            raise BadCondition(
+                "since", f"{text!r} falls outside years 1 to 9999 in UTC"
+            ) from None
 
     def runs(self, limit: int) -> list[dict[str, Any]]:
         """The latest `sync_runs` rows, newest first."""

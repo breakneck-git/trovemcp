@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `writes` with a `since` that falls outside years 1 to 9999 in UTC (`0001-01-01`
+  in a timezone east of UTC, `9999-12-31T23:00-05:00`) failed with an `OverflowError`
+  the client saw as no answer of the tool; it is refused, naming `since`.
 - A fresh install whose first sweep of the pages outside databases failed for a cause
   that is no failure of the moment (a refusal of Notion, an incomplete search) waited a
   day for the next, the pages unread and the heartbeat down all that time. While no
