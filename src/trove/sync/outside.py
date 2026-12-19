@@ -9,13 +9,17 @@ the whole list and asks Notion by id about each live page it did not meet
 (`passes.mark_confirmed_gone`): gone on 404 / 403, a trash flag, or a parent that is a
 data source now.
 
-A page under a page that went goes with it: Notion may still list it and serve it
-live by id, its own flags clear. Every pass takes, for each live page it meets or
-reads by id, the page it stands under (`_Met.parents`); once the pages that went are
-marked, those under one of them, at any depth, are marked too (`_gone_under`). A
-page met under one already marked is not written again, so a pass after leaves it
-as it was; when the page above comes back, the next pass that meets it writes it.
-A page under a block (a column, a toggle) is not followed up to its page.
+A page under a page in the trash goes with it: Notion may still list it and serve it
+live by id, its own flags clear. What tells is the trash flag of the page above, as
+read in the pass, not that the page above is marked gone: one Notion refuses (403,
+404) or one moved into a database is marked gone too, and the pages under it stay
+(`_Trash`). A page met under one marked gone is held to the end of the reads, then
+written if the page above is not in the trash after all (it came back, or went for
+another reason), and is no candidate for the sweep's reads by id. Once the pages
+that went are marked, the live pages read in the pass that stand under a page in
+the trash, at any depth, are marked too, in the same pass; a pass after leaves
+them as they are. A page under a block (a column, a toggle) is not followed up to
+its page.
 
 Search may give so many pages and no more, those of data sources counted
 (`ResultLimit`). A sweep cut there has read the last edited ones, and searches again
@@ -44,7 +48,9 @@ from trove.notion import (
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
+    NotionUnavailable,
     PageRefusals,
+    RateLimited,
     ResultLimit,
 )
 from trove.settings import Settings, Source
@@ -56,6 +62,7 @@ from trove.sync.pages import (
     flagged_gone,
     parent_page,
     refused,
+    seen_of,
 )
 from trove.sync.write import RunCounters
 from trove.version import page_version
@@ -116,6 +123,8 @@ def outside_pass(
             second = _read(conn, client, settings, source, now, counters, met,
                            until=first.last, oldest_first=True)
             gap = _gap(first, second)
+        trash = _Trash(conn, client, met.seen)
+        _write_held(conn, client, settings, source, now, counters, met, trash)
         if sweep:
             live = {
                 row[0] for row in conn.execute(
@@ -123,11 +132,19 @@ def outside_pass(
                     (source.data_source_id,),
                 )
             }
+            candidates = live - met.outside - met.held.keys()
             passes.mark_confirmed_gone(
-                conn, client, source, live - met.outside, now, settings.sync.gone_check_max,
-                counters, parents=met.parents,
+                conn, client, source, candidates, now, settings.sync.gone_check_max,
+                counters, read=met.seen,
             )
-        counters.pages_gone += write.mark_gone(conn, source, _gone_under(conn, met.parents), now)
+            refuted = {i for i in candidates if met.seen.get(i) is not None}
+        else:
+            refuted = set()
+        # `trash` reads by id what it has not seen, and adds it: a copy is walked.
+        under = {i for i, seen in list(met.seen.items())
+                 if seen is not None and not flagged_gone(seen) and trash.under(i)}
+        counters.pages_gone += write.mark_gone(conn, source, under, now)
+        counters.gone_refuted -= len(under & refuted)
     except BaseException as exc:
         finish(passes.describe(exc))
         raise
@@ -167,31 +184,73 @@ class _Met:
     all: set[str] = field(default_factory=set)
     # Those of them that are live and outside databases.
     outside: set[str] = field(default_factory=set)
-    # The page each live one stands under, if it stands under a page.
-    parents: dict[str, str] = field(default_factory=dict)
+    # What the pass read of each page outside databases, listed or by id: its
+    # deletion flags and parent; None for one Notion answered 403 or 404.
+    seen: dict[str, dict | None] = field(default_factory=dict)
+    # The live ones met under a page marked gone, held to the end of the reads:
+    # the page, when it was fetched, and why its edit time cannot be read.
+    held: dict[str, tuple[dict, str, EditTimeRefused | None]] = field(default_factory=dict)
 
 
-def _gone_under(conn: sqlite3.Connection, parents: dict[str, str]) -> set[str]:
-    """The pages of `parents` under a page marked gone, in any collection, at any
-    depth: under one of them in turn."""
-    ids = sorted(set(parents.values()))
-    gone = {
-        row[0]
-        for start in range(0, len(ids), 500)
-        for row in conn.execute(
-            "SELECT id FROM pages WHERE gone_at IS NOT NULL AND id IN "
-            f"({', '.join('?' * len(ids[start:start + 500]))})",
-            ids[start:start + 500],
-        )
-    }
-    under: set[str] = set()
-    grew = True
-    while grew:
-        found = {page for page, parent in parents.items()
-                 if page not in under and (parent in gone or parent in under)}
-        under |= found
-        grew = bool(found)
-    return under
+class _Trash:
+    """Whether a page is in the trash, or under a page that is, by what the pass
+    read (`seen`): a page it did not read is read by id when it is marked gone, at
+    most once a pass; one live in the database is not in the trash. None: not known,
+    the read failed for a reason not the page's own."""
+
+    def __init__(self, conn: sqlite3.Connection, client: NotionClient,
+                 seen: dict[str, dict | None]) -> None:
+        self._conn, self._client, self._seen = conn, client, seen
+        self._known: dict[str, bool | None] = {}
+
+    def under(self, page_id: str) -> bool | None:
+        """Whether a page of `seen` stands under a page in the trash, at any depth."""
+        seen = self._seen.get(page_id)
+        parent = parent_page(seen) if seen is not None else None
+        return False if parent is None else self.trashed(parent)
+
+    def trashed(self, page_id: str) -> bool | None:
+        if page_id in self._known:
+            return self._known[page_id]
+        self._known[page_id] = False  # a loop of parents ends here
+        if page_id not in self._seen:
+            if not _marked_gone(self._conn, page_id):
+                return False
+            try:
+                self._seen[page_id] = seen_of(self._client.get_page(page_id))
+            except NotionHTTPError as exc:
+                if exc.status not in passes.GONE_STATUSES:
+                    self._known[page_id] = None
+                    return None
+                self._seen[page_id] = None
+            except (NotionUnavailable, RateLimited):
+                self._known[page_id] = None
+                return None
+        seen = self._seen[page_id]
+        known = False if seen is None else (flagged_gone(seen) or self.under(page_id))
+        self._known[page_id] = known
+        return known
+
+
+def _write_held(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    source: Source,
+    now: str,
+    counters: RunCounters,
+    met: _Met,
+    trash: _Trash,
+) -> None:
+    """Write the held pages whose page above is not in the trash after all; the
+    others stay held, and those of them that are live are marked gone with the rest."""
+    answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters)
+    for page_id, (page, fetched_at, refusal) in list(met.held.items()):
+        if trash.under(page_id) is not False:
+            continue
+        del met.held[page_id]
+        _take(conn, client, settings, source, counters, met, answer, page, fetched_at, refusal)
+    answer.write()
 
 
 @dataclass
@@ -309,24 +368,41 @@ def _read(
         counters.pages_read += 1
         if (page.get("parent") or {}).get("type") not in passes._ELSEWHERE:
             continue  # a page of a data source is its collection's
+        met.seen[page["id"]] = seen_of(page)
         if flagged_gone(page):
             continue
         parent = parent_page(page)
-        if parent is not None:
-            met.parents[page["id"]] = parent
-            if parent not in met.outside and _marked_gone(conn, parent):
-                continue  # under a page that went: `_gone_under` marks it
-        met.outside.add(page["id"])
-        if refusal is not None:
-            refused(refusal, counters)
+        if parent is not None and parent not in met.outside and _marked_gone(conn, parent):
+            met.held[page["id"]] = (page, fetched_at, refusal)  # `_write_held` decides
             continue
-        # `version` is taken from the page as listed, before any field is completed,
-        # as a pass over a collection takes it (`passes._write_listing`).
-        version = page_version(strip_volatile(by_id(page["properties"])))
-        if write.unchanged(conn, source, page, version, settings.sync.relation_page_limit):
-            continue
-        props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
-        answer.rows.append(write.Row(page, strip_volatile(props), version, incomplete, fetched_at))
+        _take(conn, client, settings, source, counters, met, answer, page, fetched_at, refusal)
+
+
+def _take(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    source: Source,
+    counters: RunCounters,
+    met: _Met,
+    answer: passes.Answer,
+    page: dict,
+    fetched_at: str,
+    refusal: EditTimeRefused | None,
+) -> None:
+    """A live page outside databases: met, and gathered into `answer` unless the
+    collection holds it as it is."""
+    met.outside.add(page["id"])
+    if refusal is not None:
+        refused(refusal, counters)
+        return
+    # `version` is taken from the page as listed, before any field is completed,
+    # as a pass over a collection takes it (`passes._write_listing`).
+    version = page_version(strip_volatile(by_id(page["properties"])))
+    if write.unchanged(conn, source, page, version, settings.sync.relation_page_limit):
+        return
+    props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
+    answer.rows.append(write.Row(page, strip_volatile(props), version, incomplete, fetched_at))
 
 
 def _marked_gone(conn: sqlite3.Connection, page_id: str) -> bool:

@@ -27,6 +27,12 @@ def flagged_gone(page: dict) -> bool:
     return any(page.get(flag) is True for flag in GONE_FLAGS)
 
 
+def seen_of(page: dict) -> dict:
+    """What tells whether a page is in the trash, or under one: its deletion
+    flags and its parent."""
+    return {key: page[key] for key in (*GONE_FLAGS, "parent") if key in page}
+
+
 def parent_page(page: dict) -> str | None:
     """The id of the page the page stands under; None under anything else (a data
     source, a block, the workspace) or a parent that cannot be read."""

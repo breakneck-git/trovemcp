@@ -1190,6 +1190,113 @@ def test_a_page_under_a_trashed_page_that_search_missed_goes_too(
     runner.tick()
     assert in_pages(conn) == [other["id"]]
     assert set(gone_at(conn)) == {top["id"], child["id"], grandchild["id"]}
+    # Read by id live, then marked with the page above: gone, not refuted as well.
+    assert (last_run(conn)["pages_gone"], last_run(conn)["gone_refuted"]) == (3, 0)
+
+
+def test_a_page_under_a_trashed_page_is_counted_gone_once(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    top, child, grandchild, other = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+    assert (last_run(conn)["pages_gone"], last_run(conn)["gone_refuted"]) == (3, 0)
+
+    # As an earlier version left them: the page above gone, those under it live.
+    conn.execute("UPDATE pages SET gone_at = NULL WHERE id IN (?, ?)",
+                 (child["id"], grandchild["id"]))
+    conn.commit()
+    mark = len(fake.requests)
+    clock.advance(86400)
+    runner.tick()
+    assert in_pages(conn) == [other["id"]]
+    assert (last_run(conn)["pages_gone"], last_run(conn)["gone_refuted"]) == (2, 0)
+    # Met under a page marked gone: no candidate to read by id, the page above read once.
+    reads = [p for m, p, _b, _h in fake.requests[mark:] if m == "GET" and "/v1/pages/" in p]
+    assert reads == [f"/v1/pages/{top['id']}"]
+
+
+def test_a_page_search_missed_under_a_page_marked_before_goes(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    """Read by id at the sweep, it stands under a page marked gone a day before,
+    that the pass then reads by id to know it is in the trash."""
+    top, child, grandchild, other = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+    conn.execute("UPDATE pages SET gone_at = NULL WHERE id IN (?, ?)",
+                 (child["id"], grandchild["id"]))
+    conn.commit()
+    fake.unsearchable(child["id"])
+
+    clock.advance(86400)
+    runner.tick()
+    assert last_run(conn)["ok"] == 1
+    assert in_pages(conn) == [other["id"]]
+    assert (last_run(conn)["pages_gone"], last_run(conn)["gone_refuted"]) == (2, 0)
+
+
+def test_the_pages_under_a_page_notion_refuses_stay(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    top, child, grandchild, other = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.hide(top["id"])
+    fake.fail(rf"/v1/pages/{top['id']}$", 403, times=50)
+
+    clock.advance(86400 + 1000)
+    runner.tick()
+    assert set(gone_at(conn)) == {top["id"]}
+    clock.advance(86400)
+    runner.tick()
+    assert in_pages(conn) == sorted([child["id"], grandchild["id"], other["id"]])
+
+
+def test_the_pages_under_a_page_moved_into_a_database_stay(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    top, child, grandchild, other = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.set_parent(top["id"], {"type": "data_source_id", "data_source_id": DS_A})
+
+    clock.advance(86400 + 1000)
+    runner.tick()
+    clock.advance(86400)
+    runner.tick()
+    assert in_pages(conn) == sorted([child["id"], grandchild["id"], other["id"]])
+
+
+def test_a_page_listed_before_the_restored_page_above_it_comes_back_at_once(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    top, child, _, _ = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+
+    fake.restore(top["id"])
+    fake.put_loose_page({**top, "last_edited_time": db.stamp(clock.now)})
+    fake.put_loose_page(  # edited after: search lists it first
+        {**child, "last_edited_time": db.stamp(clock.now + timedelta(seconds=5))},
+        under(top["id"]))
+    clock.advance(1000)  # a pass between sweeps
+    runner.tick()
+    assert child["id"] in in_pages(conn)
 
 
 def test_the_pages_under_a_restored_page_come_back(

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A page outside databases under a page in the trash goes with it, at any depth, in
+  the pass that finds the page above in the trash: Notion may still list it and serve
+  it live by id. Pages under one Notion refuses (403, 404) or one moved into a database
+  stay. A page under a row of a database goes at the next daily sweep; one under a
+  block (a column, a toggle) is not followed up to its page.
+
 ## [0.2.5] - 2026-12-19
 
 ### Added

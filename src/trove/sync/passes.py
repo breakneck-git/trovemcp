@@ -47,8 +47,8 @@ from trove.sync.pages import (
     by_id,
     edited_at,
     flagged_gone,
-    parent_page,
     refused,
+    seen_of,
 )
 from trove.sync.write import RunCounters
 from trove.version import page_version
@@ -747,12 +747,12 @@ def mark_confirmed_gone(
     limit: int,
     counters: RunCounters,
     window: _Window | None = None,
-    parents: dict[str, str] | None = None,
+    read: dict[str, dict | None] | None = None,
 ) -> list[str]:
     """Set `gone_at` on the candidates Notion confirms deleted (`_confirmed_gone`),
     counted in `pages_gone`; the live ones of a windowed collection that left its
-    window are returned for the caller to cut. `parents`, when given, takes the
-    page each candidate Notion shows live stands under (`parent_page`).
+    window are returned for the caller to cut. `read`, when given, takes what
+    was read of each candidate (`seen_of`), None for a 403 or 404.
 
     The marks are dated by the first answer that showed a page gone: a row
     written after it, a page the daemon restored while the check ran, is newer
@@ -760,7 +760,7 @@ def mark_confirmed_gone(
     `fetched_at`)."""
     gone, left_window, answered_at = _confirmed_gone(
         client, source, candidates, now, limit, counters, window,
-        probe=live_page_probe(conn, client, source, exclude=candidates), parents=parents,
+        probe=live_page_probe(conn, client, source, exclude=candidates), read=read,
     )
     counters.pages_gone = write.mark_gone(conn, source, gone, now, fetched_at=answered_at)
     return left_window
@@ -776,7 +776,7 @@ def _confirmed_gone(
     window: _Window | None = None,
     *,
     probe: Callable[[set[str]], bool] | None = None,
-    parents: dict[str, str] | None = None,
+    read: dict[str, dict | None] | None = None,
 ) -> tuple[list[str], list[str], str | None]:
     """The candidates Notion itself confirms deleted from `source`, read by id,
     those of a windowed collection that are live but left its window, and when
@@ -819,11 +819,15 @@ def _confirmed_gone(
             gone.append(page_id)
             answered_at = answered_at or client.received_at()
             counters.gone_unchecked -= 1
+            if read is not None:
+                read[page_id] = None
             continue
         except (NotionUnavailable, RateLimited):
             break
         refusals.read()
         counters.gone_unchecked -= 1
+        if read is not None:
+            read[page_id] = seen_of(page)
         if flagged_gone(page) or left_source(page, source):
             gone.append(page_id)
             answered_at = answered_at or client.received_at()
@@ -831,9 +835,6 @@ def _confirmed_gone(
             left_window.append(page_id)
         else:
             counters.gone_refuted += 1
-            parent = parent_page(page)
-            if parents is not None and parent is not None:
-                parents[page_id] = parent
     return gone, left_window, answered_at
 
 
