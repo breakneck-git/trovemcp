@@ -4,7 +4,9 @@ The sync keeps the HTTP status of Notion's answer to the data source itself — 
 or query — in `sync_state.attempt_http`: 403 / 404 sets it, a successful answer of
 either clears it, nothing else touches it, and a pass does not reset it when it
 begins. The MCP refuses the collection by that status, not by the text of
-`attempt_error`. Notion is the fake on 127.0.0.1; the database is the synthetic
+`attempt_error`, and only for a 404 (removed, or not shared): a 403 (the token lacks
+a permission, or the workspace is past a limit) serves the rows as stale, with a
+warning that names it. Notion is the fake on 127.0.0.1; the database is the synthetic
 one of `db_fixtures`, written further by the sync's own passes. Every id and value
 here is invented.
 """
@@ -85,8 +87,8 @@ def remove_source(sync: SyncDb, fake: FakeNotion, status: int = 404) -> None:
         incremental(sync, client_for(fake), T1)
 
 
-@pytest.mark.parametrize("status", [404, 403])
-def test_query_refused_marks_the_source_gone(sync, fake, cat, status) -> None:
+def test_query_refused_marks_the_source_gone(sync, fake, cat) -> None:
+    status = 404
     mark = len(fake.requests)
     remove_source(sync, fake, status)
 
@@ -211,18 +213,17 @@ def refusal(cat: Catalog) -> str:
     return caught.value.reason
 
 
-@pytest.mark.parametrize("status", [404, 403])
-def test_refusal_quotes_the_refusal_once_with_its_code(sync, fake, cat, status) -> None:
-    remove_source(sync, fake, status)
+def test_refusal_quotes_the_refusal_once_with_its_code(sync, fake, cat) -> None:
+    remove_source(sync, fake, 404)
 
-    assert refusal(cat) == f"the data source is gone: Notion answered {status} (object_not_found)"
+    assert refusal(cat) == "the data source is gone: Notion answered 404 (object_not_found)"
 
 
 @pytest.mark.parametrize(("later", "raised"), [(503, NotionUnavailable), (429, RateLimited)])
-@pytest.mark.parametrize("status", [404, 403])
 def test_a_later_failure_follows_the_cause_of_the_refusal(
-    sync, fake, cat, status, later, raised
+    sync, fake, cat, later, raised
 ) -> None:
+    status = 404
     remove_source(sync, fake, status)
     fake.fail(r"/query$", later, times=10, retry_after="0")
     with pytest.raises(raised):
@@ -236,12 +237,12 @@ def test_a_later_failure_follows_the_cause_of_the_refusal(
 
 
 def test_another_status_in_the_error_is_not_the_cause(sync, fake, cat) -> None:
-    remove_source(sync, fake, 404)
-    write.record_source_http(sync.conn, "members", 403)
+    remove_source(sync, fake, 403)
+    write.record_source_http(sync.conn, "members", 404)
 
     assert refusal(cat) == (
-        "the data source is gone: Notion answered 403; "
-        "the last sync attempt failed: Notion answered 404 (object_not_found)"
+        "the data source is gone: Notion answered 404; "
+        "the last sync attempt failed: Notion answered 403 (object_not_found)"
     )
 
 
@@ -265,6 +266,47 @@ def test_a_stop_after_the_refusal_is_not_called_a_failure(sync, fake, cat) -> No
     write.record_attempt(sync.conn, "members", "incremental", T2, STOPPED)
 
     assert refusal(cat) == f"the data source is gone: Notion answered 404; {STOPPED}"
+
+
+def _served(cat: Catalog) -> dict:
+    return Tools(cat, Scenarios(projects_collection="members")).query("members")
+
+
+def test_a_403_serves_the_rows_stale_with_a_warning(sync, fake, cat) -> None:
+    """403 (`restricted_resource`): the token lacks a permission, or the workspace
+    is past a limit. The data source is not gone; its rows are served as they were
+    last read, stale, and the warning names the refusal and its time."""
+    incremental(sync, client_for(fake), T1)
+    before = _served(cat)
+    fake.fail(r"/query$", 403, times=1, code="restricted_resource")
+    with pytest.raises(NotionHTTPError):
+        incremental(sync, client_for(fake), T2)
+
+    answer = _served(cat)
+
+    assert state(sync)["attempt_http"] == 403
+    assert answer["items"] == before["items"] and answer["items"]
+    freshness = answer["freshness"]
+    assert freshness["stale"] is True
+    assert freshness["warning"] == (
+        f"Notion refused the data source (403 restricted_resource) at {T2}; "
+        f"rows as of {T1}"
+    )
+
+
+def test_a_403_then_another_failure_names_both(sync, fake, cat) -> None:
+    fake.fail(r"/query$", 403, times=1, code="restricted_resource")
+    with pytest.raises(NotionHTTPError):
+        incremental(sync, client_for(fake), T1)
+    fake.fail(r"/query$", 503, times=10, retry_after="0")
+    with pytest.raises(NotionUnavailable):
+        incremental(sync, client_for(fake), T2)
+    error = state(sync)["attempt_error"]
+
+    warning = _served(cat)["freshness"]["warning"]
+
+    assert warning.startswith(f"Notion refused the data source (403) at {T2}; rows as of ")
+    assert f"the last sync attempt failed: members: {error}" in warning
 
 
 def _long_listing(fake: FakeNotion) -> None:

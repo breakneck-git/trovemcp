@@ -66,6 +66,7 @@ from trove.errors import ConfigInvalid, TroveError
 from trove.notion import (
     API_URL,
     LOOPBACK,
+    REFUSED,
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
@@ -482,16 +483,16 @@ class Runner:
         )
 
     def _refused(self) -> set[str]:
-        """The sources Notion refused (403 / 404) on their last attempt."""
+        """The sources Notion refused (`REFUSED`) on their last attempt."""
         return {row[0] for row in self._conn.execute(
             "SELECT collection FROM sync_state "
-            f"WHERE attempt_http IN ({', '.join('?' * len(passes.GONE_STATUSES))})",
-            tuple(passes.GONE_STATUSES))}
+            f"WHERE attempt_http IN ({', '.join('?' * len(REFUSED))})",
+            REFUSED)}
 
     def _every_source_has_a_mark(self) -> bool:
         """Whether every source has a mark to go on from, a source Notion refuses
-        (403 / 404 on its last attempt: not shared with the integration, or removed)
-        aside. Such a source would hold every tick full and never get a mark; it is
+        (`REFUSED` on its last attempt: not shared with the integration, removed, or
+        the token lacks a permission for it) aside. Such a source would hold every tick full and never get a mark; it is
         still tried each tick by its own full pass (`NoBaseline`), so sharing it is
         picked up, and the rest keep their rhythm. So is one whose full pass waits for
         the next full tick (`_held`)."""

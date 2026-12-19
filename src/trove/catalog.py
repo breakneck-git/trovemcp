@@ -67,7 +67,7 @@ from trove.errors import (
 from trove.flatten import PAGE_KEYS, PageMeta, flatten_page, flatten_value, page_url
 from trove.join import Path as JoinPath
 from trove.join import parse_path
-from trove.notion import GONE_STATUSES, STOPPED
+from trove.notion import GONE, STOPPED
 from trove.query import condition_fields
 from trove.schema_map import (
     BODY,
@@ -774,9 +774,9 @@ class Answer:
         state = self._state(name)
         status = state["attempt_http"]
         # The data source itself, GET or query, answered that it is removed or
-        # unshared. A Notion outage or a 429 leaves it alone: its rows are served
-        # as stale.
-        if status in GONE_STATUSES:
+        # unshared. A 403, a Notion outage or a 429 leaves it alone: its rows are
+        # served as stale, and the warning names a 403 (`_freshness`).
+        if status in GONE:
             raise CollectionUnavailable(name, _gone(status, state["attempt_error"]))
         with self._catalog._lock:
             cache = self._catalog._cache
@@ -790,15 +790,21 @@ class Answer:
         return cached
 
 
-def _gone(status: int, error: str | None) -> str:
-    """Why a data source answered with `status` (403 / 404) is refused. The status
-    is the cause and stands while a pass runs or a later attempt ends otherwise;
-    the last attempt's error is quoted in its place only when it is that same
-    answer, with Notion's code, and after it when it is another."""
+def _cause(status: int, error: str | None) -> tuple[str, str | None]:
+    """The refusal `status` of a data source as its cause, and the last attempt's
+    error left to tell. The status stands while a pass runs or a later attempt ends
+    otherwise; the error is quoted in its place only when it is that same answer,
+    with Notion's code, and left to tell after it when it is another."""
     cause = f"Notion answered {status}"
     error = error or None
     if error is not None and (error == cause or error.startswith(f"{cause} (")):
-        cause, error = error, None
+        return error, None
+    return cause, error
+
+
+def _gone(status: int, error: str | None) -> str:
+    """Why a data source answered with `status` (`GONE`) is refused."""
+    cause, error = _cause(status, error)
     reason = f"the data source is gone: {cause}"
     if error is None:
         return reason
@@ -953,6 +959,17 @@ def _read_at(row: dict[str, Any]) -> str | None:
     return max(marks)[1] if marks else None
 
 
+def _refused(row: dict[str, Any], named: bool) -> str:
+    """What the warning tells of a data source Notion refused, not gone (a 403): the
+    refusal, its last attempt and when the rows served were read."""
+    cause, _ = _cause(row["attempt_http"], row["attempt_error"])
+    said = cause.removeprefix("Notion answered ").replace(" (", " ").removesuffix(")")
+    read_at = _read_at(row) or "no successful pass yet"
+    return ((f"{row['collection']}: " if named else "")
+            + f"Notion refused the data source ({said}) at {row['attempt_at']}; "
+            + f"rows as of {read_at}")
+
+
 def _errors(rows: list[dict[str, Any]], key: str) -> str | None:
     found = [f"{row['collection']}: {row[key]}" for row in rows if row[key]]
     return "; ".join(found) or None
@@ -1021,14 +1038,20 @@ def _freshness(
     process that started at `started_at` has not got to it yet."""
     success_at = _oldest([_read_at(row) for row in rows])
     full_success_at = _oldest([row["full_success_at"] for row in rows])
+    refused = {row["collection"]: _refused(row, len(rows) > 1) for row in rows
+               if row["attempt_http"] is not None and row["attempt_http"] not in GONE}
     failed = [row for row in rows if row["attempt_error"] != STOPPED]
     attempt_error = _errors(failed, "attempt_error")
+    # A refusal the warning names already is not told again as the failure.
+    failed = [row for row in failed if row["collection"] not in refused
+              or _cause(row["attempt_http"], row["attempt_error"])[1] is not None]
     full_error = _errors([row for row in rows if row["full_error"] != STOPPED], "full_error")
     moment = _moment(success_at)
     age = None if moment is None else int((now - moment).total_seconds() // 60)
     too_old = age is not None and age > threshold
-    if attempt_error:
-        warning: str | None = f"the last sync attempt failed: {attempt_error}"
+    failure = _errors(failed, "attempt_error")
+    if failure:
+        warning: str | None = f"the last sync attempt failed: {failure}"
     elif age is None:
         missing = [row["collection"] for row in rows if _moment(_read_at(row)) is None]
         warning = f"no successful sync pass yet for {', '.join(missing)}: age unknown"
@@ -1055,11 +1078,13 @@ def _freshness(
         for row in rows
         if periods and row["collection"] in periods
         and (line := _full_overdue(row, periods[row["collection"]], now, started_at)))
-    warning = "; ".join(part for part in (warning, lag, overdue) if part) or None
+    warning = "; ".join(
+        part for part in (*refused.values(), warning, lag, overdue) if part) or None
     return Freshness(
         success_at=success_at,
         age_minutes=age,
-        stale=bool(attempt_error) or age is None or too_old or bool(behind),
+        stale=bool(attempt_error) or bool(refused) or age is None or too_old
+        or bool(behind),
         warning=warning,
         full_success_at=full_success_at,
         attempt_error=attempt_error,

@@ -562,6 +562,26 @@ def test_a_body_read_empty_of_a_page_notion_refuses_keeps_the_body_before(
     assert stored(conn, CHILD)["error"] == body_queue.held(page_id(CHILD))
 
 
+def test_a_body_read_empty_of_a_page_notion_refuses_with_a_403_is_not_held_gone(
+    conn, fake
+) -> None:
+    """A 403 says the token lacks a permission, or the workspace is past a limit:
+    not that the page went. The body before stays, and the read is a failure that
+    names it, to be tried again, not a page held for the trash."""
+    put_family(fake)
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    put_body(fake, page_id(CHILD), [])
+    fake.fail(rf"/v1/pages/{page_id(CHILD)}$", 403, times=5, code="restricted_resource")
+
+    clock.advance(bodies.SWEEP_S + 60)
+    worker_for(conn, fake, clock).drain(60, threading.Event())
+
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+    assert stored(conn, CHILD)["error"] != body_queue.held(page_id(CHILD))
+    assert "403" in stored(conn, CHILD)["error"]
+
+
 def test_a_body_emptied_under_a_page_not_in_the_trash_is_kept_empty(conn, fake) -> None:
     put_family(fake)
     clock = FakeClock()

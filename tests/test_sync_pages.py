@@ -274,8 +274,8 @@ def test_a_page_notion_refuses_by_id_is_passed_over_and_the_search_goes_on(
 
 @pytest.mark.parametrize(
     ("status", "raised"),
-    [(401, NotionHTTPError), (408, NotionHTTPError), (409, NotionHTTPError),
-     (429, RateLimited), (500, NotionUnavailable)],
+    [(401, NotionHTTPError), (403, NotionHTTPError), (408, NotionHTTPError),
+     (409, NotionHTTPError), (429, RateLimited), (500, NotionUnavailable)],
 )
 def test_a_read_by_id_that_would_fail_every_page_stops_the_search(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int, raised: type
@@ -362,6 +362,48 @@ def test_a_probe_answered_gone_tells_the_refusals_are_the_pages_own(
 
     assert good["id"] in in_pages(conn)
     assert last_run(conn)["ok"] == 1
+
+
+def test_a_probe_answered_403_tells_the_refusals_are_not_the_pages_own(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    # A 403 says the token lacks a permission, or the workspace is past a limit:
+    # not an answer about the page the probe reads, so the reading stops.
+    dead = loose(100, T0 - timedelta(days=1))
+    fake.put_loose_page(dead)
+    sweep(conn, fake, path, T0)
+    later = T0 + timedelta(seconds=120)
+    broken = [loose(n, later - timedelta(seconds=n)) for n in range(1, REFUSALS_IN_A_ROW + 3)]
+    good = loose(50, later - timedelta(seconds=60))
+    for one in [*broken, good]:
+        fake.put_loose_page(one)
+    fake.partial_search()
+    for one in broken:
+        fake.fail(rf"^/v1/pages/{one['id']}$", 400, times=100, code="validation_error")
+    fake.fail(rf"^/v1/pages/{dead['id']}$", 403, times=100, code="restricted_resource")
+
+    with pytest.raises(NotionHTTPError):
+        sweep(conn, fake, path, later)
+
+    assert good["id"] not in in_pages(conn)
+    assert last_run(conn)["ok"] == 0
+
+
+def test_a_page_read_by_id_answered_403_is_not_gone(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    made = [loose(n, T0 - timedelta(minutes=n)) for n in range(3)]
+    for one in made:
+        fake.put_loose_page(one)
+    sweep(conn, fake, path, T0)
+    fake.partial_search()
+    fake.fail(rf"/pages/{made[1]['id']}$", 403, times=100, code="restricted_resource")
+
+    with pytest.raises(NotionHTTPError):
+        sweep(conn, fake, path, T0 + timedelta(seconds=outside.SWEEP_S))
+
+    assert made[1]["id"] in in_pages(conn)
+    assert made[1]["id"] not in gone_at(conn)
 
 
 def test_pages_gone_between_refusals_start_their_count_anew(

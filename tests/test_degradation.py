@@ -292,14 +292,24 @@ def test_source_unavailable_isolated(cat: Catalog, sync: SyncDb) -> None:
     assert answer.load("loans").items
     error = answer.freshness(["members"]).attempt_error
     assert error is not None and gone in error
+    assert f"the last sync attempt failed: members: {gone}" in str(
+        answer.freshness(["members"]).warning)
     assert any(line.startswith("members: ") and "404" in line for line in cat.problems())
 
-    # 403 is the same.
+    # A 403 says nothing of the data source being there: its rows are served, stale.
     sync.fail("members", "2026-10-18T08:06:00.000Z", "Notion answered 403 (restricted_resource)",
               http=403)
+    answer = cat.answer()
+    assert answer.load("members").items
+    refused = answer.freshness(["members"])
+    assert refused.stale
+    assert refused.warning is not None and refused.warning.startswith(
+        "Notion refused the data source (403 restricted_resource) at 2026-10-18T08:06:00.000Z; "
+        "rows as of ")
+    # Gone again; an outage after it says nothing of the data source: the refusal stands.
+    sync.fail("members", "2026-10-18T08:06:30.000Z", gone, http=404)
     with pytest.raises(CollectionUnavailable):
         cat.answer().load("members")
-    # An outage after it says nothing of the data source: the refusal stands.
     sync.fail("members", "2026-10-18T08:07:00.000Z", "Notion is unavailable: HTTP 503")
     with pytest.raises(CollectionUnavailable):
         cat.answer().load("members")

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Only a 404 of Notion makes a data source, a page or a body gone. A data source
+  Notion answers 403 for (`restricted_resource`: the token lacks a permission, or the
+  workspace is past a limit) is no longer refused as gone: `query` and the other
+  tools serve its rows as last read, `stale`, with a warning `Notion refused the data
+  source (403 restricted_resource) at <attempt>; rows as of <read>`. A 403 on reading
+  a page outside databases by id stops the sweep, where it passed the page over as
+  gone, and a 403 on the page of an empty body fails the read, which is tried again,
+  where the page was held as in the trash. Such a data source is still left out of
+  the schedule's wait for a mark, as one gone, and tried each tick. Clients that took
+  `CollectionUnavailable` for a 403 now get the rows with the warning.
 - A `[[sources]]` `data_source_id`, or a `[sync] exclude` entry other than `pages`,
   that is not a Notion id (32 hex digits, with dashes or without) is refused when the
   config is read, naming it: `data_source_id = "pages"` made a second, pseudo

@@ -51,6 +51,7 @@ from trove import db
 from trove.errors import TroveError
 from trove.flatten import strip_volatile
 from trove.notion import (
+    GONE,
     STOPPED,
     NotionClient,
     NotionHTTPError,
@@ -256,7 +257,7 @@ class _Met:
     # Those of them that are live and outside databases.
     outside: set[str] = field(default_factory=set)
     # What the pass read of each page outside databases, listed or by id: its
-    # deletion flags and parent; None for one Notion answered 403 or 404.
+    # deletion flags and parent; None for one Notion answered 404 (`GONE`).
     seen: dict[str, dict | None] = field(default_factory=dict)
     # The live ones met under a page marked gone, held to the end of the reads:
     # the page, when it was fetched, and why its edit time cannot be read.
@@ -310,7 +311,7 @@ class _Trash:
         return known
 
     def _read(self, page_id: str) -> dict | None | Literal[False]:
-        """What a read by id tells (`seen_of`), None for a 403 or 404; False when
+        """What a read by id tells (`seen_of`), None for a 404 (`GONE`); False when
         it tells nothing."""
         if self._stopped or self.left <= 0:
             return False
@@ -318,7 +319,7 @@ class _Trash:
         try:
             page = self._client.get_page(page_id)
         except NotionHTTPError as exc:
-            if exc.status in passes.GONE_STATUSES:
+            if exc.status in GONE:
                 self._refusals.read()
                 return None
             if not self._refusals.for_the_page(exc, page_id):
@@ -428,7 +429,7 @@ def _read(
             try:
                 page = client.get_page(found["id"])
             except NotionHTTPError as exc:
-                if exc.status in passes.GONE_STATUSES:
+                if exc.status in GONE:
                     refusals.read()
                     continue  # gone between the search and the read
                 if not refusals.for_the_page(exc, found["id"]):

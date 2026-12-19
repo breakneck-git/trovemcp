@@ -49,7 +49,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from trove import body, body_search, db, sources
-from trove.notion import NotionClient
+from trove.notion import GONE, NotionClient
 from trove.settings import EDIT_TIME_STEP_S, Settings
 from trove.sync import body_queue, body_read, pages, passes, write
 from trove.sync.body_read import Reader
@@ -293,10 +293,10 @@ class Worker:
         read by id up the pages above, at most `ABOVE_MAX`: Notion gives the
         body of a page under one in the trash empty, the page's own flags
         clear. None when none is: up to a parent that is no page (a data
-        source, a block, the workspace) or one Notion refuses (403, 404: not
-        shared, say), which says nothing of the trash. The page itself
-        refused is taken for gone, as the trash. A read that fails otherwise
-        is `Failed`, as the read of the body."""
+        source, a block, the workspace) or one gone (404, `GONE`: not shared,
+        say), which says nothing of the trash. The page itself gone is taken
+        for gone, as the trash. A read that fails otherwise, a 403 too, is
+        `Failed`, as the read of the body."""
         page_id = reading.item[0]
         current: str | None = page_id
         seen: set[str] = set()
@@ -305,7 +305,7 @@ class Worker:
             try:
                 page = reading.reader.get(self._client.get_page, current)
             except Failed as exc:
-                if exc.status in passes.GONE_STATUSES:
+                if exc.status in GONE:
                     return page_id if current == page_id else None
                 raise
             if pages.flagged_gone(page):

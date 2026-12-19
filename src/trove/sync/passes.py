@@ -29,7 +29,8 @@ from trove import db, sources
 from trove.errors import TroveError
 from trove.flatten import strip_volatile
 from trove.notion import (
-    GONE_STATUSES,
+    GONE,
+    REFUSED,
     NotionClient,
     NotionHTTPError,
     NotionUnavailable,
@@ -105,12 +106,13 @@ def title_text(schema: dict) -> str:
 def _mark_source(
     conn: sqlite3.Connection, source: Source, refused: NotionHTTPError | None
 ) -> None:
-    """Keep what the data source itself answered, GET or query: a 403 /
-    404 marks it removed or unshared, a successful answer clears the mark. Any
-    other refusal says nothing of the data source and leaves the mark as it is."""
+    """Keep what the data source itself answered, GET or query: a refusal
+    (`REFUSED`) marks it, a 404 removed or unshared and a 403 refused for now, and a
+    successful answer clears the mark. Any other refusal says nothing of the data
+    source and leaves the mark as it is."""
     if refused is None:
         write.record_source_http(conn, source.name, None)
-    elif refused.status in GONE_STATUSES:
+    elif refused.status in REFUSED:
         write.record_source_http(conn, source.name, refused.status)
 
 
@@ -810,7 +812,7 @@ def _confirmed_gone(
         try:
             page = client.get_page(page_id)
         except NotionHTTPError as exc:
-            if exc.status != PAGE_GONE_STATUS:
+            if exc.status not in GONE:
                 if not refusals.for_the_page(exc, page_id):
                     break
                 # Refused for the page itself, and on every read: not gone, and no
@@ -841,18 +843,14 @@ def _confirmed_gone(
     return gone, left_window, answered_at
 
 
-# What Notion answers a read by id of a page not there or not shared with the
-# integration: the one refusal that says a candidate is gone.
-PAGE_GONE_STATUS = 404
-
-
 def live_page_probe(
     conn: sqlite3.Connection, client: NotionClient, source: Source, exclude: Iterable[str] = ()
 ) -> Callable[[set[str]], bool]:
     """The probe of a `PageRefusals`: read by id the live page of `source` the sync
     wrote last, other than those refused and `exclude`; whether Notion serves
-    requests. A 403 or 404 for it is an answer about that page: served. False when
-    there is none to read, or its read fails for any other reason."""
+    requests. A 404 for it is an answer about that page: served; a 403 is none
+    (`GONE`). False when there is none to read, or its read fails for any other
+    reason."""
     skip = set(exclude)
 
     def probe(refused: set[str]) -> bool:
@@ -868,7 +866,7 @@ def live_page_probe(
         try:
             client.get_page(known)
         except NotionHTTPError as exc:
-            return exc.status in GONE_STATUSES
+            return exc.status in GONE
         except TroveError:
             return False
         return True

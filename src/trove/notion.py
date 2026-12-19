@@ -137,8 +137,6 @@ GONE = (404,)
 # keeps the mark the schedule leaves out (`runner._refused`), and the MCP serves a
 # 403 one as stale.
 REFUSED = (403, 404)
-# The former name of REFUSED, while its readers move to GONE or REFUSED.
-GONE_STATUSES = REFUSED
 
 
 # Refusals for the page, alike (status and code) and in a row, past which they are

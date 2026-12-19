@@ -929,8 +929,11 @@ back, which carry their pointer whole.
 that part off as the whole.
 
 **A missing collection is not an empty one.** If the sync has not registered a
-collection, or its schema cannot be read, the honest answer is "this source is
-unavailable", not `0`. The second one is worse than an error, because every
+collection, its schema cannot be read, or Notion answers 404 for its data source
+(removed, or not shared with the integration), the honest answer is "this source is
+unavailable", not `0`. A 403 (the token lacks a permission, or the workspace is past
+a limit) says nothing of the data source being gone: its rows are served as stale,
+with a warning that names the refusal and when the rows were read. The second one is worse than an error, because every
 other number in the response stays correct.
 
 **A stale database is not fresh data.** A sync can lag or fail. Every answer

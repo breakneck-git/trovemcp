@@ -35,7 +35,7 @@ from test_server_stdio import TOOLS, _calls, _payload
 
 from trove import db
 from trove.catalog import Catalog
-from trove.errors import ConfigInvalid
+from trove.errors import CollectionUnavailable, ConfigInvalid
 from trove.notion import STOPPED, NotionClient
 from trove.settings import Host, Settings, Source, SyncSettings, load_settings
 from trove.sync import passes, runner, write
@@ -812,13 +812,14 @@ def test_one_collection_failure_does_not_stop_full_tick(conn, fake) -> None:
     assert r.tick() == "full"
 
 
-def test_a_source_notion_refuses_does_not_hold_every_tick_full(conn, fake) -> None:
-    """DS_A is not shared with the integration, 404 on every request: notes keeps its
-    own rhythm, and loans is still tried on every tick, so sharing it later is picked
-    up without a restart."""
+@pytest.mark.parametrize("status", [404, 403])
+def test_a_source_notion_refuses_does_not_hold_every_tick_full(conn, fake, status) -> None:
+    """DS_A is not shared with the integration (404), or the token lacks a permission
+    for it (403), on every request: notes keeps its own rhythm, and loans is still
+    tried on every tick, so sharing it later is picked up without a restart."""
     clock = FakeClock()
     r = make_runner(conn, fake, clock)
-    fake.fail(rf"/data_sources/{DS_A}", 404, times=10_000)
+    fake.fail(rf"/data_sources/{DS_A}", status, times=10_000)
     r.start()
 
     kinds = []
@@ -829,9 +830,28 @@ def test_a_source_notion_refuses_does_not_hold_every_tick_full(conn, fake) -> No
     assert kinds == ["full"] + ["incremental"] * 5
     assert [run["collection"] for run in runs(conn, "full")].count("notices") == 1
     refused = state(conn, "loans")
-    assert refused["attempt_http"] == 404 and refused["success_at"] is None
+    assert refused["attempt_http"] == status and refused["success_at"] is None
     assert refused["attempt_at"] == db.stamp(clock.now - timedelta(seconds=15))
-    assert "404" in refused["attempt_error"]
+    assert str(status) in refused["attempt_error"]
+    # The schedule reads both as refused; the MCP tells them apart: 404 is gone, 403
+    # is served as stale, with the refusal named.
+    path = Path(conn.execute("PRAGMA database_list").fetchone()[2])
+    settings = settings_for()
+    catalog = Catalog(replace(settings, host=replace(settings.host, db_path=path)),
+                      now=lambda: clock.now)
+    try:
+        answer = catalog.answer()
+        # Never read, so not served either way: by its refusal (404), or for its
+        # schema not read yet (403, whose rows are served once there are some).
+        with pytest.raises(CollectionUnavailable) as caught:
+            answer.load("loans")
+        assert ("the data source is gone" in caught.value.reason) == (status == 404)
+        if status == 403:
+            fresh = answer.freshness(["loans"])
+            assert fresh.stale
+            assert str(fresh.warning).startswith("Notion refused the data source (403")
+    finally:
+        catalog.close()
 
     fake.clear_failures()
     r.tick()
