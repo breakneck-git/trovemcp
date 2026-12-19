@@ -79,3 +79,30 @@ def test_the_writes_to_a_page_are_found_by_its_id_however_spelled(
     sync_db.conn.commit()
 
     assert tools_for(sync_db).writes(page_id=spelled)["count"] == 1
+
+
+# -- aggregate: a metric of numbers over what is no number ---------------------------
+
+
+@pytest.mark.parametrize("metric", ["sum", "min", "max", "avg", "median"])
+@pytest.mark.parametrize("field", ["Name", "Due"])   # a title, a date
+def test_a_metric_of_numbers_over_text_or_dates_is_refused_alike(
+    sync_db: SyncDb, metric: str, field: str
+) -> None:
+    """sum of text was 0, min and max of a date null, where avg and median refuse."""
+    sync_db.put("loans", 13, Name="Prune", Status="Open", Due="2026-10-20", Fee=2)
+
+    with pytest.raises(BadCondition, match=f"'{field}'.*{metric} needs a number"):
+        tools_for(sync_db).aggregate("loans", "Status", metric=metric, value_field=field)
+
+
+@pytest.mark.parametrize(("metric", "value"), [("sum", 5), ("min", 2), ("max", 3)])
+def test_a_metric_of_numbers_over_numbers_is_answered(
+    sync_db: SyncDb, metric: str, value: int
+) -> None:
+    sync_db.put("loans", 13, Name="Prune", Status="Late", Fee=2)
+    sync_db.put("loans", 14, Name="Plum", Status="Late", Fee=3)
+
+    groups = tools_for(sync_db).aggregate("loans", "Status", metric=metric,
+                                          value_field="Fee")["groups"]
+    assert {g["key"]: g["value"] for g in groups}["Late"] == value

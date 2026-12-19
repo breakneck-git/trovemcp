@@ -63,7 +63,8 @@ class BadAggregate(TroveError):
 
 
 METRICS = ("count", "sum", "min", "max", "avg", "median")
-_MEAN = ("avg", "median")
+# The metrics of numbers: all but count.
+_OF_NUMBERS = ("sum", "min", "max", "avg", "median")
 
 
 def group_fields(group_by: Any) -> list[str]:
@@ -105,7 +106,7 @@ def aggregate(
         raise BadAggregate(f"metric {metric!r} needs a value_field to work on")
     fields = group_fields(group_by)
     cut = _check_bucket(fields, bucket, collection) if bucket is not None else None
-    if metric in _MEAN and value_field is not None:
+    if metric in _OF_NUMBERS and value_field is not None:
         _check_numbers(items, metric, value_field)
     resolvers = [resolve.get(field) if isinstance(resolve, dict) else resolve for field in fields]
 
@@ -202,7 +203,8 @@ def _check_bucket(fields: list[str], bucket: Any, collection: Collection | None)
 
 
 def _check_numbers(items: list[dict[str, Any]], metric: str, value_field: str) -> None:
-    """avg and median of text would be a silent null; refuse it before grouping."""
+    """A metric of numbers over text or a date would be a silent 0 (sum) or null;
+    refuse it before grouping."""
     for item in items:
         value = item.get(value_field)
         if value in (None, "", []):

@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `aggregate` refuses `sum`, `min` and `max` over a field that holds text or a date,
+  naming the field, as it refused `avg` and `median`: a sum of text was 0 and the
+  least or greatest date null, with no word of why.
 - `project_dossier` finds a project by its id without dashes, in braces or after
   `urn:uuid:`, and `writes` narrows to a page so named, as `read_body` and `query`
   read such an id: the dossier answered `no project matches` and `writes` a count of 0.

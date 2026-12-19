@@ -343,7 +343,8 @@ def test_a_retyped_window_field_is_still_answered_as_a_field_and_a_sort(
     _retype(sync_db, "checkins", "Start", "rich_text")
 
     shown = tools.query("checkins", fields=["Visit", "Start"], sort="Start")
-    summed = tools.aggregate("checkins", "Visit", metric="sum", value_field="Start")
+    # Text now: a sum of it is refused, as a metric of numbers over text is.
+    summed = tools.aggregate("checkins", "Visit", metric="count", value_field="Start")
 
     assert "window: type changed" in shown["degraded"]
     assert "window: type changed" in summed["degraded"]
