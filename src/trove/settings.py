@@ -561,6 +561,12 @@ def _sync(raw: Any, where: str) -> SyncSettings:
         excluded = table["exclude"]
         if not isinstance(excluded, list) or not all(isinstance(v, str) and v for v in excluded):
             raise ConfigInvalid(where, "[sync] exclude must be a list of data source ids")
+        for value in excluded:
+            if value != PAGES and not is_id(value):
+                # A typo would leave the data source synced, without a word.
+                raise ConfigInvalid(
+                    where, f"[sync] exclude {value!r} is no Notion id (32 hex digits) "
+                    f"nor {PAGES!r}")
         table = {**table, "exclude": tuple(bare(v) for v in excluded)}
     return SyncSettings(**table)
 
@@ -576,6 +582,8 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
             "no host chosen: set TROVE_HOST to one of: " + ", ".join(sorted(table)),
         )
     if name not in table:
+        if not table:
+            raise ConfigInvalid(where, f"[hosts] has no host: add [hosts.{name}]")
         raise ConfigInvalid(
             where, f"no host {name!r} in [hosts]; available: {', '.join(sorted(table))}"
         )
@@ -804,6 +812,11 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                                   bodies=bodies))
             continue
         reject_unknown(entry, _SOURCE_KEYS, label, where)
+        data_source_id = text_value(entry, "data_source_id", label, where)
+        if not is_id(data_source_id):
+            raise ConfigInvalid(
+                where, f"{label} data_source_id {data_source_id!r} is no Notion id "
+                "(32 hex digits, with dashes or without)")
         window_field = text_value(entry, "window_field", label, where, optional=True)
         window_days = _window_days(entry, window_field, label, where)
         archived_rollup = text_value(entry, "archived_rollup", label, where, optional=True)
@@ -813,7 +826,7 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
         sources.append(
             Source(
                 name=name,
-                data_source_id=text_value(entry, "data_source_id", label, where),
+                data_source_id=data_source_id,
                 window_field=_prop_id(window_field, "window_field", label, where),
                 window_days=window_days,
                 archived_fields=tuple(

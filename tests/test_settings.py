@@ -416,6 +416,29 @@ def test_scenarios_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
         load_scenarios(path)
 
 
+def test_an_empty_hosts_table_says_it_has_no_host(tmp_path: Path) -> None:
+    path = write(tmp_path, "[hosts]\n", SOURCES)
+    with pytest.raises(ConfigInvalid, match=r"\[hosts\] has no host") as caught:
+        settings.load_settings(path, host="example-replica")
+    assert "available: " not in caught.value.reason
+
+
+@pytest.mark.parametrize("value", ["pages", "loans-db", "00000000-0000-4000-8000-0000000000e"])
+def test_a_data_source_id_that_is_no_id_is_refused(tmp_path: Path, value: str) -> None:
+    path = write(tmp_path, HOSTS, f'[[sources]]\nname = "loans"\ndata_source_id = "{value}"\n')
+    with pytest.raises(ConfigInvalid, match=r"source 'loans' data_source_id .* is no Notion id"):
+        settings.load_settings(path, host="example-replica")
+
+
+def test_an_exclude_that_is_no_id_is_refused_but_pages_is_taken(tmp_path: Path) -> None:
+    typo = write(tmp_path, '[sync]\nexclude = ["00000000-0000-4000-8000-0000000000x9"]\n',
+                 HOSTS, SOURCES)
+    with pytest.raises(ConfigInvalid, match="exclude.*0000000000x9"):
+        settings.load_settings(typo, host="example-replica")
+    pages = write(tmp_path, '[sync]\nexclude = ["pages"]\n', HOSTS, SOURCES)
+    assert settings.load_settings(pages, host="example-replica").sync.exclude == ("pages",)
+
+
 def test_sync_table_overrides_defaults_and_rejects_typos(tmp_path: Path) -> None:
     path = write(tmp_path, "[sync]\nruns_keep_days = 3\n", HOSTS, SOURCES)
     assert settings.load_settings(path, host="example-replica").sync.runs_keep_days == 3

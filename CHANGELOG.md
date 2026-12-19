@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `[[sources]]` `data_source_id`, or a `[sync] exclude` entry other than `pages`,
+  that is not a Notion id (32 hex digits, with dashes or without) is refused when the
+  config is read, naming it: `data_source_id = "pages"` made a second, pseudo
+  collection of the pages outside databases, and a typo in `exclude` left the data
+  source synced in silence. An empty `[hosts]` says it has no host, where it listed
+  none as `available: `. Check a config with such a value before updating.
 - A key `[briefing]`, `[dossier]` or a `[[briefing.sections]]` entry does not take is
   refused when the MCP server starts, with the table and the key named (`[dossier]
   has no key 'projects_colection'`), as in the sync's own tables: a typo once turned
