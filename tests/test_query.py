@@ -178,6 +178,22 @@ def test_sorting_a_date_field_uses_the_date_and_not_the_object_around_it() -> No
     assert [i["id"] for i in result.items] == ["soon", "late"]
 
 
+def test_sorting_a_date_field_with_offsets_orders_by_the_moment_and_not_the_text() -> None:
+    loans = Collection(name="loans", date_fields={"target": "start"})
+    rows = [
+        # 22:00Z on the 21st, but its text sorts after the other one
+        {"id": "earlier", "target": {"start": "2026-10-22T01:00:00+03:00"}},
+        # 04:30Z on the 22nd
+        {"id": "later", "target": {"start": "2026-10-21T23:30:00-05:00"}},
+    ]
+
+    result = run_query(rows, sort="target", collection=loans)
+
+    assert [i["id"] for i in result.items] == ["earlier", "later"]
+    reverse = run_query(rows, sort="target", order="desc", collection=loans)
+    assert [i["id"] for i in reverse.items] == ["later", "earlier"]
+
+
 def test_sorting_can_run_the_other_way() -> None:
     result = run_query(ITEMS, sort="Name", order="desc", limit=1)
 

@@ -186,6 +186,16 @@ def resolve_bound(text: str, calendar: Calendar | None) -> date | datetime | Non
     return _instant(moment, _zone(calendar))
 
 
+def instant_of(stored: str, calendar: Calendar | None) -> datetime | None:
+    """The moment a stored date stands for, or None when the text is no date.
+
+    The same reading `compare_date` gives a stored value against a bound with a
+    time: a date alone is the start of that day, a time without an offset is the
+    wall clock of the calendar's zone."""
+    moment = _parse(stored)
+    return None if moment is None else _instant(moment, _zone(calendar))
+
+
 def compare_date(stored: str, bound: date | datetime, calendar: Calendar | None) -> int | None:
     """-1, 0 or 1 for a stored date against a bound; None when the stored text is
     no date, which puts the item outside every range.

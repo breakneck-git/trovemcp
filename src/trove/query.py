@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any, Self
 
 from trove.config import Collection
@@ -21,6 +21,7 @@ from trove.domain import (
     Reading,
     compare_date,
     date_of,
+    instant_of,
     resolve_bound,
 )
 from trove.errors import BadCondition
@@ -76,7 +77,7 @@ def run_query(
     folded_where = _folding(where or {})
     matched = [item for item in items if _matches(item, folded_where, collection, calendar)]
     if sort:
-        matched = _sorted(matched, sort, order, collection)
+        matched = _sorted(matched, sort, order, collection, calendar)
     count = len(matched)
 
     window = matched[offset:] if offset else matched
@@ -720,16 +721,26 @@ def _project(item: dict[str, Any], fields: list[str]) -> dict[str, Any]:
     return kept
 
 
-def _sortable(item: dict[str, Any], field: str, collection: Collection | None) -> Any:
-    """The value to order by, which for a date field is the date itself.
+def _sortable(
+    item: dict[str, Any],
+    field: str,
+    collection: Collection | None,
+    calendar: Calendar | None,
+) -> Any:
+    """The value to order by, which for a date field is the moment it stands for.
 
     A stored date is an object, and comparing those as text orders by whatever
     key happens to serialise first — in one live workspace that is the *end* of
     the range, which puts the furthest-future deadline at the top of a list
-    sorted by deadline.
+    sorted by deadline. The text of a date is no better: 23:30 at -05:00 sorts
+    before 01:00 at +03:00 on the next day, though it is the later moment — the
+    filters compare moments, so the order does too. Text that is no date keeps
+    its place among the texts.
     """
     if collection is not None and field in collection.date_fields:
-        return date_of(item, field, collection)
+        stored = date_of(item, field, collection)
+        moment = instant_of(stored, calendar) if stored else None
+        return stored if moment is None else moment
     return item.get(field)
 
 
@@ -738,13 +749,14 @@ def _sorted(
     field: str,
     order: str,
     collection: Collection | None,
+    calendar: Calendar | None,
 ) -> list[dict[str, Any]]:
     """Order by a field, with the items that have no value after the rest.
 
     `reverse=True` on the whole list would put the empties first; they are set
     apart before the sort so `desc` only reverses the values that exist.
     """
-    keyed = [(_sort_key(_sortable(item, field, collection)), item) for item in items]
+    keyed = [(_sort_key(_sortable(item, field, collection, calendar)), item) for item in items]
     filled = [pair for pair in keyed if pair[0][0] != _EMPTY]
     empty = [pair for pair in keyed if pair[0][0] == _EMPTY]
     filled.sort(key=lambda pair: pair[0], reverse=order == "desc")
@@ -752,6 +764,7 @@ def _sorted(
 
 
 _EMPTY = 2
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _sort_key(value: Any) -> tuple[int, Any]:
@@ -760,4 +773,6 @@ def _sort_key(value: Any) -> tuple[int, Any]:
         return (_EMPTY, "")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return (0, value)
+    if isinstance(value, datetime):
+        return (0, (value - _EPOCH).total_seconds())
     return (1, str(value))
