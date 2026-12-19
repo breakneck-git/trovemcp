@@ -53,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A page outside databases that Notion refuses to read by id for itself (a 4xx
+  other than 401, 403, 404 and 429) is passed over with a warning, and the search
+  reads the pages after it. Before, one such page stopped the pass of pages outside
+  databases at the same place every time. A refusal that would meet every page
+  (401, 429, 5xx, the network) still stops it.
 - A key of `properties` (`update_page`, `create_page`) or the `property` of a
   schema change (`update_schema`, `update_schema_destructive`) that is the name of
   one property and the id of another is refused (`invalid_value`), the answer

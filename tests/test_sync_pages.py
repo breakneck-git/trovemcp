@@ -33,6 +33,7 @@ from trove import db, sources
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.errors import ConfigInvalid, TroveError
+from trove.notion import NotionHTTPError, NotionUnavailable, RateLimited
 from trove.server import Tools
 from trove.settings import Source, load_settings
 from trove.sync import heartbeat, outside, write
@@ -240,6 +241,45 @@ def test_a_partial_page_in_the_search_is_read_by_id(
     props = conn.execute("SELECT props_json FROM pages WHERE id = ?",
                          (loose(1, T0)["id"],)).fetchone()[0]
     assert "Loose 1" in props
+
+
+def test_a_page_notion_refuses_by_id_is_passed_over_and_the_search_goes_on(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    made = [loose(n, T0 - timedelta(minutes=n)) for n in range(3)]
+    for one in made:
+        fake.put_loose_page(one)
+    fake.partial_search()
+    refused_id = made[1]["id"]
+    fake.fail(rf"/pages/{refused_id}$", 400, times=100, code="validation_error")
+    caplog.set_level(logging.WARNING, logger="trove.sync")
+
+    sweep(conn, fake, path, T0)
+
+    assert in_pages(conn) == sorted([made[0]["id"], made[2]["id"]])
+    assert [rec for rec in caplog.records
+            if rec.levelno == logging.WARNING and refused_id in rec.getMessage()]
+    assert last_run(conn)["ok"] == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "raised"),
+    [(401, NotionHTTPError), (429, RateLimited), (500, NotionUnavailable)],
+)
+def test_a_read_by_id_that_would_fail_every_page_stops_the_search(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int, raised: type
+) -> None:
+    made = [loose(n, T0 - timedelta(minutes=n)) for n in range(3)]
+    for one in made:
+        fake.put_loose_page(one)
+    fake.partial_search()
+    fake.fail(rf"/pages/{made[1]['id']}$", status, times=100, retry_after="0")
+
+    with pytest.raises(raised):
+        sweep(conn, fake, path, T0)
+
+    assert made[2]["id"] not in in_pages(conn)
+    assert last_run(conn)["ok"] == 0
 
 
 def last_run(conn: sqlite3.Connection) -> sqlite3.Row:

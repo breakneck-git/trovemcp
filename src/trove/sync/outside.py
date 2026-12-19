@@ -25,18 +25,27 @@ A partial page in the search (an id and no more) is read by id.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from trove import db
 from trove.flatten import strip_volatile
-from trove.notion import NotionClient, NotionHTTPError, NotionIncomplete, ResultLimit
+from trove.notion import (
+    NotionClient,
+    NotionHTTPError,
+    NotionIncomplete,
+    ResultLimit,
+    refused_for_the_page,
+)
 from trove.settings import Settings, Source
 from trove.sync import passes, relations, write
 from trove.sync.pages import EditTimeRefused, by_id, edited_at, flagged_gone, refused
 from trove.sync.write import RunCounters
 from trove.version import page_version
+
+log = logging.getLogger("trove.sync.outside")
 
 # The whole sweep: once a day, not every full pass (the request budget is the sync's).
 SWEEP_S = 86400
@@ -220,7 +229,13 @@ def _read(
             except NotionHTTPError as exc:
                 if exc.status in passes.GONE_STATUSES:
                     continue  # gone between the search and the read
-                raise
+                if not refused_for_the_page(exc):
+                    raise
+                # Refused for the page itself, and on every read: the pages after
+                # it are read all the same. It is passed over, and said.
+                log.warning("%s: %s: page %s is not read: %s",
+                            source.name, now, found["id"], exc)
+                continue
             fetched_at = client.received_at() or fetched_at
         edited: datetime | None = None
         refusal: EditTimeRefused | None = None
