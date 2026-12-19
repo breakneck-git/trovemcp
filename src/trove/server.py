@@ -1932,7 +1932,8 @@ def build_server(tools: Tools) -> MCPServer:
         "is refused (api_unsupported). Up to 100 options; Notion's own "
         "limits (a schema of 50 KB) come back as notion_error. "
         "A relation not single_property is two-way: Notion adds its other side to the "
-        "target's schema, so the profile needs admin on the target collection too "
+        "target's schema, so the profile needs admin on the target collection too, "
+        "and on the collection a two-way relation leaves (retarget, one-way, removal) "
         "(forbidden otherwise). "
     )
 

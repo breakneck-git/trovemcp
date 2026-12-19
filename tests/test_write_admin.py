@@ -26,6 +26,9 @@ PROFILES_4 = PROFILES + """
 [profiles.owner]
 admin = ["example_db"]
 
+[profiles.owner_and_people]
+admin = ["example_db", "example_people"]
+
 [profiles.keeper]
 write = ["example_db"]
 delete = ["example_db"]
@@ -247,13 +250,26 @@ def test_a_relation_points_elsewhere_only_by_the_destructive_change(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     """A relation's target, or two-way into one-way, loses its values
-    or its other side — set_config of update_schema_destructive, a person confirms."""
+    or its other side — set_config of update_schema_destructive, a person confirms.
+    Owner is two-way: its other side leaves example_people, where the level admin
+    is needed too."""
     config = {"data_source_id": DS_OTHER, "type": "single_property", "single_property": {}}
     answer = schema_call(daemon, [{"op": "set_config", "property": "Owner", "config": config}],
-                         op="update_schema_destructive")
+                         op="update_schema_destructive", profile="owner_and_people")
     assert answer["ok"] is True, answer
     assert source_patches(fake) == [{"properties": {"eown": {"relation": config}}}]
     assert fake.source(DS_MAIN)["properties"]["Owner"]["relation"]["data_source_id"] == DS_OTHER
+
+
+def test_a_two_way_relation_points_elsewhere_only_with_admin_on_its_other_side(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    config = {"data_source_id": DS_OTHER, "type": "single_property", "single_property": {}}
+    answer = schema_call(daemon, [{"op": "set_config", "property": "Owner", "config": config}],
+                         op="update_schema_destructive")
+    assert answer["code"] == "forbidden" and "example_people" in answer["error"], answer
+    assert source_patches(fake) == []
+    assert fake.source(DS_MAIN)["properties"]["Owner"]["relation"]["data_source_id"] == DS_PEOPLE
 
 
 # The mode of a relation is the shape of its config: single_property or
@@ -329,7 +345,7 @@ def test_a_two_way_relation_into_one_way_is_the_destructive_change(
     daemon: Daemon, fake: FakeNotion, config: dict
 ) -> None:
     answer = schema_call(daemon, [{"op": "set_config", "property": "Owner", "config": config}],
-                         op="update_schema_destructive")
+                         op="update_schema_destructive", profile="owner_and_people")
     assert answer["ok"] is True, answer
     assert source_patches(fake) == [{"properties": {"eown": {"relation": config}}}]
 

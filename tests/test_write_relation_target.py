@@ -2,12 +2,15 @@
 property of its other side there. A schema change that asks for one — a property
 added, its configuration set, its type changed, a database made with one — needs
 the level admin on the target collection as well; a target that is not a synced
-collection is refused. A one-way relation, and a two-way one into the collection
+collection is refused. So does a change that takes the other side of a two-way
+relation away — the relation pointed elsewhere, made one-way or deleted — on the
+collection it leaves. A one-way relation, and a two-way one into the collection
 itself, need the level on that collection only. Every name and id is invented.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -22,6 +25,12 @@ UNSYNCED = "00000000-0000-4000-8000-0000000000ff"
 BOTH = """
 [profiles.both]
 admin = ["example_db", "other_db"]
+
+[profiles.with_people]
+admin = ["example_db", "example_people"]
+
+[profiles.all_three]
+admin = ["example_db", "example_people", "other_db"]
 """
 
 
@@ -98,7 +107,7 @@ def test_set_config_making_a_one_way_relation_two_way_needs_admin_on_its_target(
     """The config names no target: the one the relation points at now is it."""
     one_way = {"data_source_id": DS_PEOPLE, "type": "single_property", "single_property": {}}
     assert schema_call(admin, [{"op": "set_config", "property": "Owner", "config": one_way}],
-                       op="update_schema_destructive")["ok"] is True
+                       op="update_schema_destructive", profile="with_people")["ok"] is True
 
     answer = schema_call(admin, [{"op": "set_config", "property": "Owner",
                                   "config": {"type": "dual_property", "dual_property": {}}}],
@@ -117,6 +126,102 @@ def test_change_type_into_a_two_way_relation_into_another_collection_is_forbidde
 
     assert answer["code"] == "forbidden", answer
     assert source_patches(fake) == []
+
+
+# -- the collection a two-way relation leaves -----------------------------------
+# Owner is two-way into example_people: pointing it elsewhere, making it one-way
+# or deleting it takes its other side out of example_people's schema.
+
+
+@pytest.mark.parametrize(("profile", "ok"), [("both", False), ("all_three", True)])
+def test_a_two_way_relation_pointed_elsewhere_needs_admin_on_the_collection_it_leaves(
+    admin: Daemon, fake: FakeNotion, profile: str, ok: bool
+) -> None:
+    answer = schema_call(admin, [{"op": "set_config", "property": "Owner",
+                                  "config": _two_way(DS_OTHER)}],
+                         op="update_schema_destructive", profile=profile)
+
+    if ok:
+        assert answer["ok"] is True, answer
+        assert len(source_patches(fake)) == 1
+    else:
+        assert answer["code"] == "forbidden" and "example_people" in answer["error"], answer
+        assert source_patches(fake) == []
+
+
+@pytest.mark.parametrize(("profile", "ok"), [("owner", False), ("with_people", True)])
+def test_a_two_way_relation_made_one_way_needs_admin_on_its_other_side(
+    admin: Daemon, fake: FakeNotion, profile: str, ok: bool
+) -> None:
+    one_way = {"data_source_id": DS_PEOPLE, "type": "single_property", "single_property": {}}
+    answer = schema_call(admin, [{"op": "set_config", "property": "Owner", "config": one_way}],
+                         op="update_schema_destructive", profile=profile)
+
+    assert (answer["ok"] is True) if ok else (answer["code"] == "forbidden"), answer
+    assert len(source_patches(fake)) == (1 if ok else 0)
+
+
+@pytest.mark.parametrize(("profile", "ok"), [("owner", False), ("with_people", True)])
+def test_a_two_way_relation_deleted_needs_admin_on_its_other_side(
+    admin: Daemon, fake: FakeNotion, profile: str, ok: bool
+) -> None:
+    answer = schema_call(admin, [{"op": "delete_property", "property": "Owner"}],
+                         op="update_schema_destructive", profile=profile)
+
+    assert (answer["ok"] is True) if ok else (answer["code"] == "forbidden"), answer
+    assert len(source_patches(fake)) == (1 if ok else 0)
+
+
+def test_a_one_way_relation_deleted_needs_no_level_on_its_target(
+    admin: Daemon, fake: FakeNotion
+) -> None:
+    one_way = {"data_source_id": DS_PEOPLE, "type": "single_property", "single_property": {}}
+    assert schema_call(admin, [{"op": "set_config", "property": "Owner", "config": one_way}],
+                       op="update_schema_destructive", profile="with_people")["ok"] is True
+
+    answer = schema_call(admin, [{"op": "delete_property", "property": "Owner"}],
+                         op="update_schema_destructive")
+
+    assert answer["ok"] is True, answer
+
+
+def test_a_two_way_relation_out_of_the_synced_collections_is_not_left(
+    admin: Daemon, fake: FakeNotion
+) -> None:
+    """Its other side lies in a schema Trove cannot weigh a level on."""
+    owner = fake.source(DS_MAIN)["properties"]["Owner"]
+    owner["relation"] = _two_way(UNSYNCED)
+    with admin.conn:  # the schema Trove holds is the same
+        row = admin.conn.execute("SELECT schema_json FROM data_sources WHERE id = ?",
+                                 (DS_MAIN,)).fetchone()
+        held = json.loads(row[0])
+        held["properties"]["Owner"]["relation"] = dict(owner["relation"])
+        admin.conn.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?",
+                           (json.dumps(held), DS_MAIN))
+
+    answer = schema_call(admin, [{"op": "delete_property", "property": "Owner"}],
+                         op="update_schema_destructive", profile="all_three")
+
+    assert answer["code"] == "forbidden", answer
+    assert "other side" in answer["error"] and "single_property" in answer["error"], answer
+    assert source_patches(fake) == []
+
+
+def test_a_revert_of_a_two_way_relation_needs_admin_on_its_other_side(
+    admin: Daemon, fake: FakeNotion
+) -> None:
+    """A destructive change has no revert; a set_config that keeps the target has,
+    and puts the relation back into its other side's schema."""
+    renamed = {"data_source_id": DS_PEOPLE, "type": "dual_property",
+               "dual_property": {"synced_property_name": "Owners"}}
+    first = schema_call(admin, [{"op": "set_config", "property": "Owner", "config": renamed}],
+                        profile="with_people")
+    assert first["ok"] is True, first
+
+    answer = admin.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["code"] == "forbidden", answer
+    assert len(source_patches(fake)) == 1
 
 
 def _make(d: Daemon, profile: str, properties: dict, **extra: object) -> dict:

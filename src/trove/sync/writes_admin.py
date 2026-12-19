@@ -855,8 +855,8 @@ class AdminWrites:
 
     def _other_sides(self, profile: Profile, op: str, props: Mapping[str, Any],
                      live: Mapping[str, Any] | None, own: Source | None) -> None:
-        """The level of `op` on each collection a two-way relation in `props` adds
-        its other side to, `own` aside; a target that is no synced collection is
+        """The level of `op` on each collection whose schema a two-way relation in
+        `props` changes (`_two_way_targets`), `own` aside; one that is no synced collection is
         refused."""
         for target in sorted(_two_way_targets(props, live)):
             if own is not None and bare(target) == bare(own.data_source_id):
@@ -865,7 +865,7 @@ class AdminWrites:
             if other is None:
                 raise Refused(
                     "forbidden",
-                    f"a two-way relation adds its other side to the schema of data source "
+                    f"a two-way relation changes the schema of its other side, data source "
                     f"{target}, which is not a collection Trove syncs: a one-way relation "
                     "(single_property) changes no other schema",
                 )
@@ -874,7 +874,7 @@ class AdminWrites:
             except Refused as exc:
                 raise Refused(
                     exc.code,
-                    f"a two-way relation adds its other side to the schema of collection "
+                    f"a two-way relation changes the schema of its other side, collection "
                     f"{other.name!r}: {exc.message}",
                 ) from None
 
@@ -1070,24 +1070,38 @@ def _plan_config(plan: _Plan, name: str, prop: dict, config: Any, *,
     ))
 
 
+def _two_way(config: Mapping[str, Any]) -> bool:
+    """A relation is two-way unless its config says one-way."""
+    modes = _relation_modes(config)
+    return not (modes & {"single_property"} and not modes & {"dual_property"})
+
+
 def _two_way_targets(props: Mapping[str, Any], live: Mapping[str, Any] | None) -> set[str]:
-    """The data sources the relations of a schema's `props` point at two-way:
-    Notion adds the property of the other side to each of them. A relation is
-    two-way unless its config says one-way; one that names no target points where
-    the property in `live` (the schema read) points now."""
+    """The data sources whose schema the PATCH of a schema's `props` changes through
+    two-way relations, where Notion keeps the property of their other side: the
+    target of each two-way relation it asks for, and the target a two-way relation
+    of `live` (the schema read) leaves — pointed elsewhere, made one-way, deleted or
+    made another type. A relation that names no target points where the property in
+    `live` points now."""
     targets: set[str] = set()
     for key, value in props.items():
+        held = ((_by_id(live, key) or {}) if live is not None else {}).get("relation")
+        was = held.get("data_source_id") if isinstance(held, dict) and _two_way(held) else None
         config = value.get("relation") if isinstance(value, dict) else None
-        if not isinstance(config, dict):
-            continue
-        modes = _relation_modes(config)
-        if modes & {"single_property"} and not modes & {"dual_property"}:
-            continue
-        target = config.get("data_source_id")
-        if target is None and live is not None:
-            target = ((_by_id(live, key) or {}).get("relation") or {}).get("data_source_id")
-        if isinstance(target, str):
-            targets.add(target)
+        if isinstance(config, dict):
+            target = config.get("data_source_id")
+            if target is None and isinstance(held, dict):
+                target = held.get("data_source_id")
+            two_way = _two_way(config)
+            if two_way and isinstance(target, str):
+                targets.add(target)
+            if isinstance(was, str) and not (
+                two_way and isinstance(target, str) and bare(target) == bare(was)
+            ):
+                targets.add(was)
+        elif isinstance(was, str) and (value is None or set(value) - {"name"}):
+            # Deleted, or made another type; a rename keeps its other side.
+            targets.add(was)
     return targets
 
 

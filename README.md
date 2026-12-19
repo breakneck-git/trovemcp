@@ -768,9 +768,13 @@ The schema is the exception: a two-way relation that `update_schema`,
 `update_schema_destructive`, its `revert` or `create_database` asks for adds the
 property of its other side to the target's schema, so the profile needs the
 level `admin` on the target collection as well, and a target that is not a
-collection Trove syncs is refused (`forbidden`). A relation is taken for two-way
-unless its config says `single_property`; one into its own collection needs
-the level on that collection only.
+collection Trove syncs is refused (`forbidden`). A change that takes the other
+side of a two-way relation away — pointing it elsewhere, making it one-way,
+deleting it or changing its type — needs `admin` on the collection it leaves,
+on the same terms. A relation is taken for two-way unless its config says
+`single_property`; one into its own collection needs the level on that
+collection only, and a one-way relation, which changes no other schema, needs
+no level on its target.
 
 Every write tool takes `dry_run`: it checks everything and returns the request
 it would send, without sending it. The check is the daemon's, so a dry run needs
