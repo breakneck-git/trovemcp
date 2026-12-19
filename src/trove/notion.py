@@ -128,9 +128,17 @@ class ResultLimit(NotionIncomplete):
 # not a failure (`catalog` tells them apart by it).
 STOPPED = "the sync was asked to stop"
 
-# What Notion answers for an object the integration cannot read: removed, or
-# no longer shared with it.
-GONE_STATUSES = (403, 404)
+# What Notion answers for an object removed, or not shared with the integration
+# (`object_not_found`): the page, its body or the data source is gone.
+GONE = (404,)
+# What Notion answers when it refuses an object: GONE, or 403
+# (`restricted_resource`: the token lacks a permission, or the workspace is past a
+# limit), which says nothing of the object being there. A data source answered so
+# keeps the mark the schedule leaves out (`runner._refused`), and the MCP serves a
+# 403 one as stale.
+REFUSED = (403, 404)
+# The former name of REFUSED, while its readers move to GONE or REFUSED.
+GONE_STATUSES = REFUSED
 
 
 # Refusals for the page, alike (status and code) and in a row, past which they are

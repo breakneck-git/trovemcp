@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 from trove import db
 from trove.flatten import strip_record
 from trove.notion import (
-    GONE_STATUSES,
+    REFUSED,
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
@@ -393,7 +393,7 @@ def read(call: Callable[[str], Any], oid: str, *, unreadable_none: bool = False)
     try:
         return call(oid)
     except NotionHTTPError as exc:
-        if unreadable_none and exc.status in GONE_STATUSES:
+        if unreadable_none and exc.status in REFUSED:
             return None
         raise failure(exc) from None
     except (RateLimited, NotionUnavailable, NotionIncomplete, Stopped) as exc:
