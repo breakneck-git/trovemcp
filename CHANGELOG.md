@@ -63,9 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The refusal of a server whose sync database is not there says to run `trove-sync`
   first.
 - A refusal names the parameter at fault: `search` of a text shorter than 3 or longer
-  than 256 characters names `text`, `query` with a name in `fields` the collection
-  lacks says `fields: '<field>'`, and `query` with `sort` on a field that cannot be
-  sorted by says `sort by '<field>'`, not `condition on '<field>'`.
+  than 256 characters names `text`; `query` with a name in `fields` the collection
+  lacks says `fields: '<field>'`, and with `sort` on a field that cannot be sorted by
+  says `sort by '<field>'`, not `condition on '<field>'`; a briefing section names its
+  `fields` and `sort` the same way.
 - When Notion answers 401 or 403 to the discovery of data sources, the warning of
   `trove-sync` says to check the token and that the integration is connected to the
   databases.

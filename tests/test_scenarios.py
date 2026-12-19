@@ -202,11 +202,14 @@ def test_each_collection_in_a_dossier_says_whether_it_arrived_truncated(
 
 
 @pytest.mark.parametrize(
-    "asked",
-    ['fields = ["Name", "Nmae"]', 'sort = "deadlinee"'],
+    ("asked", "said"),
+    [
+        ('fields = ["Name", "Nmae"]', "fields: 'Nmae': "),
+        ('sort = "deadlinee"', "sort by 'deadlinee': "),
+    ],
 )
 def test_a_section_naming_a_field_the_schema_does_not_have_says_so_and_the_rest_answer(
-    cat: Catalog, tmp_path: Path, asked: str
+    cat: Catalog, tmp_path: Path, asked: str, said: str
 ) -> None:
     path = tmp_path / "scenarios.toml"
     path.write_text(
@@ -217,7 +220,7 @@ def test_a_section_naming_a_field_the_schema_does_not_have_says_so_and_the_rest_
 
     typo, grouped = briefing(cat.answer(), load_scenarios(path), today="2026-11-01")["sections"]
 
-    assert "no such field in the schema" in typo["broken"]
+    assert typo["broken"].startswith(f"{said}no such field in the schema")
     assert "Name" in typo["broken"] and "Due" in typo["broken"]
     assert "items" not in typo
     assert grouped["groups"] == [{"key": "Greta", "value": 1}]

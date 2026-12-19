@@ -59,13 +59,10 @@ def _answered(
     if declared.get("bucket") and not group_by:
         # Read only by a grouped section: a bucket here would be dropped without a word.
         raise BadCondition("bucket", "a section's bucket needs a group_by to cut")
-    asked: list[str] = []
-    if not group_by:
-        # Only a plain section reads these; a grouped one answers with its groups.
-        asked += declared.get("fields") or []
-        if declared.get("sort"):
-            asked.append(declared["sort"])
-    answer.check_condition(name, where, asked, grouped=fields)
+    # Only a plain section reads these two; a grouped one answers with its groups.
+    shown = [] if group_by else declared.get("fields") or []
+    sort = None if group_by else declared.get("sort")
+    answer.check_condition(name, where, grouped=fields, shown=shown, sort=sort)
     candidates = select_state(loaded.comparable(where, cut_fields(answer, name, condition_fields(where))), spec, declared.get("state", "any"))
     narrowed = narrow(answer, name, candidates, where, calendar)
     items = narrowed.items

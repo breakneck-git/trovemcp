@@ -40,22 +40,23 @@ class UnknownType(TroveError):
 
 
 class BadCondition(TroveError):
+    # What the refusal opens with; `{!r}` is the field.
+    _LEAD = "condition on {!r}"
+
     def __init__(self, field: str, detail: str) -> None:
-        super().__init__(f"condition on {field!r}: {detail}")
+        super().__init__(f"{self._LEAD.format(field)}: {detail}")
 
 
 class BadSort(BadCondition):
     """A field asked to be sorted by that cannot be."""
 
-    def __init__(self, field: str, detail: str) -> None:
-        TroveError.__init__(self, f"sort by {field!r}: {detail}")
+    _LEAD = "sort by {!r}"
 
 
 class BadShown(BadCondition):
     """A name in `fields`, those asked back, that cannot be."""
 
-    def __init__(self, field: str, detail: str) -> None:
-        TroveError.__init__(self, f"fields: {field!r}: {detail}")
+    _LEAD = "fields: {!r}"
 
 
 class ConfigNotFound(TroveError):
