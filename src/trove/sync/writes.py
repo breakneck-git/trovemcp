@@ -1395,7 +1395,7 @@ class WriteService:
         kept (`body_kept` False)."""
         props = by_id(page.get("properties") or {})
         differs = [p.name for p in create.planned if not landed(p, props.get(p.pid))]
-        if create.icon is not None and strip_file(page.get("icon")) != strip_file(create.icon):
+        if create.icon is not None and not _icon_as(page, create.icon):
             differs.append("icon")
         if not body_kept:
             return False, differs
@@ -3430,8 +3430,14 @@ def _unchanged(before: Any, now: Any) -> bool:
     return bool(normalize_writable(before) == normalize_writable(now))
 
 
+def _icon_as(page: dict, icon: Any) -> bool:
+    """Whether the page's icon is `icon`, as asked: the one rule of an icon, a file's
+    signed link left out (`strip_file`)."""
+    return strip_file(page.get("icon")) == strip_file(icon)
+
+
 def _icon_landed(page: dict, body: dict) -> bool:
-    return "icon" not in body or page.get("icon") == body["icon"]
+    return "icon" not in body or _icon_as(page, body["icon"])
 
 
 def _conflict(changed: list[str], then: str = _READ_AGAIN, unread: Iterable[str] = ()) -> str:
