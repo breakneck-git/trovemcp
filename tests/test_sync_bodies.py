@@ -472,6 +472,33 @@ def test_the_bodies_under_a_page_back_from_the_trash_are_read_in_the_next_pass(
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
 
 
+def test_the_bodies_under_a_row_back_from_the_trash_are_read_in_the_next_pass(
+    conn, fake
+) -> None:
+    """The page under a row went with it at a sweep; the pass of the collection
+    that meets the row back has the next pass of the pages bring it back too."""
+    fake.put_page(DS_A, loan(1))
+    fake.put_loose_page(loose_page(CHILD), {"type": "page_id", "page_id": page_id(1)})
+    put_body(fake, page_id(CHILD), [block("paragraph", "kept text")])
+    clock = FakeClock()
+    runner = runner_for(conn, fake, clock, settings_for())
+    run_once(runner, clock)
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+    fake.trash(page_id(1))
+    for _ in range(2):  # the row goes at one sweep, the page under it at the next
+        clock.advance(db.SWEEP_S + 1000)
+        run_once(runner, clock)
+    assert stored(conn, CHILD) is None
+
+    clock.advance(60)
+    fake.restore(page_id(1))
+    fake.put_page(DS_A, loan(1, db.stamp(clock.now)))  # restoring edits it
+    for _ in range(2):  # the pages may come before the collection in a tick
+        run_once(runner, clock)
+
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+
+
 def test_a_body_emptied_under_a_page_not_in_the_trash_is_kept_empty(conn, fake) -> None:
     put_family(fake)
     clock = FakeClock()

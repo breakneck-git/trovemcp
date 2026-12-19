@@ -330,7 +330,35 @@ def _upsert_row(
         if old is not None and old["data_source_id"] != source.data_source_id:
             # The page moved here: the collection it left changed as well.
             touched.add(old["data_source_id"])
+    if revived:
+        note_back(conn)
     return Upsert(changed=changed, revived=revived)
+
+
+# Pages marked gone and written live again since the last sweep of the pages outside
+# databases: a table of the writer's connection alone (TEMP), no part of the file.
+# The pages that went with one, under it, are met only by a sweep
+# (`outside.outside_pass`). A process that stops loses it: the daily sweep is left.
+_BACK = "CREATE TEMP TABLE IF NOT EXISTS pages_back(one INTEGER PRIMARY KEY CHECK (one = 1))"
+
+
+def note_back(conn: sqlite3.Connection) -> None:
+    """Say that a page marked gone was written live, inside the caller's transaction."""
+    conn.execute(_BACK)
+    conn.execute("INSERT OR IGNORE INTO temp.pages_back(one) VALUES (1)")
+
+
+def back(conn: sqlite3.Connection) -> bool:
+    """Whether a page marked gone was written live since `swept`."""
+    conn.execute(_BACK)
+    return conn.execute("SELECT 1 FROM temp.pages_back").fetchone() is not None
+
+
+def swept(conn: sqlite3.Connection) -> None:
+    """A sweep of the pages outside databases ended: none is back since."""
+    with transaction(conn):
+        conn.execute(_BACK)
+        conn.execute("DELETE FROM temp.pages_back")
 
 
 def unchanged(
