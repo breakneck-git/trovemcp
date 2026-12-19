@@ -6,7 +6,8 @@ goes into `pages`, its one property the title. A pass reads down to the mark of
 the last one, less `overlap_s`: one search as a rule. Search gives no complete
 inventory, so being absent from it proves nothing: once a day a sweep reads
 the whole list (one the network or Notion broke on its way is tried again after
-`full_interval_s`, doubled for each such failure in a row, a day at most) and asks Notion by id about each live page it did not meet
+`full_interval_s`, doubled for each such failure in a row, a day at most; any that
+failed while none has passed yet, an hour at most) and asks Notion by id about each live page it did not meet
 (`passes.mark_confirmed_gone`): gone on 404, a trash flag, or a parent that is a
 data source now.
 
@@ -43,6 +44,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -78,6 +80,9 @@ from trove.version import page_version
 log = logging.getLogger("trove.sync.outside")
 
 SWEEP_S = db.SWEEP_S
+# The longest wait after a failed sweep while none has passed yet: the pages are not
+# read at all till one does, and the heartbeat is down.
+FIRST_SWEEP_MAX_S = 3600
 # The sweeps in a row `_sweep_due` reads at most: as many doublings take
 # `full_interval_s` past a day.
 _ROW_MAX = 24
@@ -107,8 +112,8 @@ def outside_pass(
             since = datetime.fromisoformat(
                 passes._since(conn, source, settings.sync.overlap_s, now))
         except passes.NoBaseline:
-            # No sweep has passed yet and the last failed within a day: nothing to
-            # read from until the next is due. Its error stays in full_error, and is
+            # No sweep has passed yet and the last failed: nothing to read from
+            # until the next is due (`_sweep_due`). Its error stays in full_error, and is
             # this tick's failure too: the pages are not read, the heartbeat is not up.
             raise NoSweepYet(conn, source) from None
     write.ensure_source(conn, source, None)
@@ -202,6 +207,9 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
     is due `full_interval_s` after it, as a full pass of a database is, and twice as long
     after each one before it in a row that the network, 5xx or 429 broke, up to a day
     or `full_interval_s`, the longer (`_backed_off`): a stop breaks the row.
+    While no sweep has passed yet (no mark to read the pages from, `passes._since`),
+    the pages are not read at all: a sweep that failed for any cause, a refusal too,
+    is tried again the same way, up to `FIRST_SWEEP_MAX_S` in place of a day.
 
     The last sweep is the last written to the journal (its `full_success_at`
     once the journal has dropped it), not the one stamped latest. Stamped after
@@ -217,28 +225,33 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
     if not rows or rows[0][0] is None:
         return True
     started, ok, error = rows[0]
-    if not ok and _passing(error):
-        wait = _backed_off(settings.sync.full_interval_s, rows)
+    if not ok and passes._success_mark(conn, source, now) is None:
+        wait = _backed_off(settings.sync.full_interval_s, rows, FIRST_SWEEP_MAX_S,
+                           lambda _error: True)
+    elif not ok and _passing(error):
+        wait = _backed_off(settings.sync.full_interval_s, rows, SWEEP_S, _passing)
     else:
         wait = SWEEP_S
     elapsed = (datetime.fromisoformat(now) - datetime.fromisoformat(started)).total_seconds()
     return elapsed >= wait or elapsed < 0
 
 
-def _backed_off(interval_s: float, rows: list[tuple[str, int, str | None]]) -> float:
-    """The wait after the sweeps of `rows`, the latest first, the first of them failed
-    for a cause of the moment: `interval_s`, doubled for each sweep before it in a row
-    that the network, 5xx or 429 broke too, a day at most, or `interval_s` where that
-    is longer. A stop is no failure of Notion's: after one the wait is `interval_s`, and
-    the row ends at one."""
+def _backed_off(
+    interval_s: float, rows: list[tuple[str, int, str | None]], cap_s: float,
+    counted: Callable[[str | None], bool],
+) -> float:
+    """The wait after the sweeps of `rows`, the latest first, the first of them failed:
+    `interval_s`, doubled for each sweep before it in a row that failed too for a cause
+    `counted` takes, `cap_s` at most, or `interval_s` where that is longer. A stop is no
+    failure of Notion's: after one the wait is `interval_s`, and the row ends at one."""
     if rows[0][2] == STOPPED:
         return interval_s
     row = 0
     for _started, ok, error in rows[1:]:
-        if ok or error == STOPPED or not _passing(error):
+        if ok or error == STOPPED or not counted(error):
             break
         row += 1
-    return min(interval_s * 2 ** row, max(interval_s, SWEEP_S))
+    return min(interval_s * 2 ** row, max(interval_s, cap_s))
 
 
 def _passing(error: str | None) -> bool:

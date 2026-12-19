@@ -1070,12 +1070,12 @@ def test_a_failed_sweep_waits_a_day_like_one_that_passed(
     assert last_run(conn)["kind"] == "full"
 
 
-def test_a_first_sweep_that_failed_waits_a_day_and_holds_up_nothing(
+def test_a_first_sweep_that_failed_waits_and_holds_up_nothing(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
 ) -> None:
     """With no mark at all, the pages have nothing to read from: until the next
-    sweep is due a tick passes them by, without a request and without a sweep, and
-    the databases keep their rhythm."""
+    sweep is due, `full_interval_s` after it, a tick passes them by, without a
+    request and without a sweep, and the databases keep their rhythm."""
     fake.put_loose_page(loose(1, T0))
     runner = runner_for(conn, fake, path, clock)
     runner.start()  # the data sources are found before the cut
@@ -1092,8 +1092,10 @@ def test_a_first_sweep_that_failed_waits_a_day_and_holds_up_nothing(
                         (db.PAGES,)).fetchone()[0] == runs
     assert "incomplete" in state(conn)["full_error"]
 
-    clock.advance(outside.SWEEP_S)
+    clock.advance(settings_for(db_path=path).sync.full_interval_s - 600)
     runner.tick()
+    assert conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?",
+                        (db.PAGES,)).fetchone()[0] == runs + 1
     assert last_run(conn)["kind"] == "full"
 
 
@@ -1101,8 +1103,8 @@ def test_while_no_sweep_has_passed_the_heartbeat_stays_down(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A first sweep that failed leaves the pages unread until the next is due, up to a
-    day: every tick till then the monitor hears down, with why, and not up after the
+    """A first sweep that failed leaves the pages unread until the next is due, up to
+    an hour: every tick till then the monitor hears down, with why, and not up after the
     one tick that failed. The ticks between make no request and write no journal row."""
     beats: list[tuple[bool, str]] = []
 
@@ -1237,6 +1239,61 @@ def test_a_sweep_that_keeps_failing_for_the_moment_waits_longer_each_time(
     fails(at)
     waits_for(at, interval)
     sweep(conn, fake, path, at + timedelta(seconds=interval))
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+
+
+@pytest.mark.parametrize("status", [400, 500])
+def test_while_no_sweep_has_passed_a_failed_one_is_tried_again_within_the_hour(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int
+) -> None:
+    """Before the first sweep passes the pages are not read at all and the heartbeat
+    is down (`NoSweepYet`): whatever broke the last one, a refusal too, the next is
+    due `full_interval_s` after it, twice as long after each failed one before it in a
+    row, an hour at most, not a day. Once one passes, the waits are those of any sweep."""
+    put_pages(fake, 3)
+    interval = settings_for(db_path=path).sync.full_interval_s
+    assert interval * 4 == outside.FIRST_SWEEP_MAX_S == 3600
+
+    def sweeps() -> int:
+        return conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?"
+                            " AND kind = 'full'", (db.PAGES,)).fetchone()[0]
+
+    def fails(at: datetime, with_status: int = status) -> None:
+        before = sweeps()
+        fake.fail(r"/search$", with_status, times=100)
+        with pytest.raises((NotionHTTPError, NotionUnavailable)):
+            sweep(conn, fake, path, at)
+        fake.clear_failures()
+        assert sweeps() == before + 1
+        assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 0)
+
+    def waits_for(at: datetime, wait: float) -> None:
+        before = sweeps()
+        with pytest.raises(outside.NoSweepYet):
+            sweep(conn, fake, path, at + timedelta(seconds=wait - 1))
+        assert sweeps() == before
+
+    at = T0
+    fails(at)
+    waits = []
+    for n in range(5):
+        wait = min(interval * 2 ** n, 3600)
+        waits.append(wait)
+        waits_for(at, wait)
+        at += timedelta(seconds=wait)
+        fails(at)
+    assert waits == [interval, 2 * interval, 3600, 3600, 3600]
+
+    at += timedelta(seconds=3600)
+    sweep(conn, fake, path, at)
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+
+    # A sweep has passed: a refusal waits a day again, the pages read from the mark.
+    at += timedelta(seconds=outside.SWEEP_S)
+    fails(at, 400)
+    sweep(conn, fake, path, at + timedelta(seconds=outside.SWEEP_S - 1))
+    assert last_run(conn)["kind"] != "full"
+    sweep(conn, fake, path, at + timedelta(seconds=outside.SWEEP_S))
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
 
 

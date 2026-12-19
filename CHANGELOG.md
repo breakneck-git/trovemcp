@@ -37,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A fresh install whose first sweep of the pages outside databases failed for a cause
+  that is no failure of the moment (a refusal of Notion, an incomplete search) waited a
+  day for the next, the pages unread and the heartbeat down all that time. While no
+  sweep has passed yet, any failed one is tried again `full_interval_s` after it,
+  twice as long after each failed one before it in a row, an hour at most (or
+  `full_interval_s` where that is longer). Once one has passed the waits are as before.
 - A page missing from a full pass's listing is marked gone by a 404 of Notion, not a
   403: Notion answers 403 when the token lacks a permission or the workspace is past
   a limit, and such a wave marked every page it met gone. A page answered 403 stays,
