@@ -8,6 +8,7 @@ as a rule; once a day a whole sweep notices the pages that went.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import sqlite3
 from datetime import datetime, timedelta
@@ -1272,7 +1273,8 @@ def test_the_pages_under_a_page_moved_into_a_database_stay(
     fake.set_parent(top["id"], {"type": "data_source_id", "data_source_id": DS_A})
 
     clock.advance(86400 + 1000)
-    runner.tick()
+    runner.tick()  # the sweep that marks the page above gone
+    assert in_pages(conn) == sorted([child["id"], grandchild["id"], other["id"]])
     clock.advance(86400)
     runner.tick()
     assert in_pages(conn) == sorted([child["id"], grandchild["id"], other["id"]])
@@ -1297,6 +1299,101 @@ def test_a_page_listed_before_the_restored_page_above_it_comes_back_at_once(
     clock.advance(1000)  # a pass between sweeps
     runner.tick()
     assert child["id"] in in_pages(conn)
+
+
+def page_reads(fake: FakeNotion, mark: int) -> list[str]:
+    """The ids of the pages read by id since `mark`, a retry counted once."""
+    found: list[str] = []
+    for method, path, _body, _headers in fake.requests[mark:]:
+        if method == "GET" and path.startswith("/v1/pages/"):
+            page_id = path.split("?")[0].split("/")[3]
+            if not found or found[-1] != page_id:
+                found.append(page_id)
+    return found
+
+
+def two_trashed_families(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> tuple[Runner, list[dict], list[dict]]:
+    """Two pages, each with a page under it, in the trash and marked gone with them."""
+    tops = [loose(n, T0 - timedelta(minutes=n)) for n in (1, 3)]
+    children = [loose(n, T0 - timedelta(minutes=n)) for n in (2, 4)]
+    for top, child in zip(tops, children, strict=True):
+        fake.put_loose_page(top)
+        fake.put_loose_page(child, under(top["id"]))
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    for top in tops:
+        fake.trash(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+    assert in_pages(conn) == []
+    return runner, tops, children
+
+
+def test_a_page_above_that_cannot_be_read_leaves_the_pages_under_it_as_they_are(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    runner, tops, _ = two_trashed_families(conn, fake, path, clock)
+    fake.fail(rf"/v1/pages/{tops[0]['id']}$", 500, times=50)
+    fake.fail(rf"/v1/pages/{tops[1]['id']}$", 500, times=50)
+
+    clock.advance(86400)
+    runner.tick()
+    assert in_pages(conn) == []  # not known: not written back live
+
+
+def test_a_read_that_fails_for_every_page_stops_the_reads_of_the_pages_above(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    runner, tops, _ = two_trashed_families(conn, fake, path, clock)
+    for top in tops:
+        fake.fail(rf"/v1/pages/{top['id']}$", 500, times=50)
+
+    mark = len(fake.requests)
+    clock.advance(86400)
+    runner.tick()
+    assert len(set(page_reads(fake, mark)) & {top["id"] for top in tops}) == 1
+    assert in_pages(conn) == []
+
+
+def test_the_reads_of_the_pages_above_count_against_gone_check_max(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    _, tops, _ = two_trashed_families(conn, fake, path, clock)
+    settings = settings_for(db_path=path)
+    settings = dataclasses.replace(
+        settings, sync=dataclasses.replace(settings.sync, gone_check_max=1))
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+
+    mark = len(fake.requests)
+    outside.outside_pass(conn, client_for(fake), settings, pages,
+                         db.stamp(T0 + timedelta(days=2, seconds=1000)))
+    assert len(set(page_reads(fake, mark)) & {top["id"] for top in tops}) == 1
+    assert in_pages(conn) == []
+
+
+def test_a_page_above_found_in_the_trash_at_the_sweep_takes_the_pages_held_under_it(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    """The page at the bottom is held under one marked gone, which is read by id
+    live, under the top page, live in the database: only the sweep's read of the
+    top page finds the trash, and the pass marks all three."""
+    top, child, grandchild, other = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    conn.execute("UPDATE pages SET gone_at = ? WHERE id = ?", (db.stamp(T0), child["id"]))
+    conn.commit()
+    fake.unsearchable(child["id"])
+    fake.trash(top["id"])
+
+    clock.advance(86400 + 1000)
+    runner.tick()
+    assert in_pages(conn) == [other["id"]]
+    assert set(gone_at(conn)) == {top["id"], child["id"], grandchild["id"]}
 
 
 def test_the_pages_under_a_restored_page_come_back(

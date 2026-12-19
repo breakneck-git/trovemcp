@@ -41,6 +41,7 @@ import logging
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 
 from trove import db
 from trove.flatten import strip_volatile
@@ -123,7 +124,7 @@ def outside_pass(
             second = _read(conn, client, settings, source, now, counters, met,
                            until=first.last, oldest_first=True)
             gap = _gap(first, second)
-        trash = _Trash(conn, client, met.seen)
+        trash = _Trash(conn, client, source, met.seen, settings.sync.gone_check_max)
         _write_held(conn, client, settings, source, now, counters, met, trash)
         if sweep:
             live = {
@@ -134,9 +135,11 @@ def outside_pass(
             }
             candidates = live - met.outside - met.held.keys()
             passes.mark_confirmed_gone(
-                conn, client, source, candidates, now, settings.sync.gone_check_max,
+                conn, client, source, candidates, now, max(trash.left, 0),
                 counters, read=met.seen,
             )
+            trash.left -= len(candidates & met.seen.keys())  # read by id, answered
+            trash.forget()  # the reads by id may have found a page above in the trash
             refuted = {i for i in candidates if met.seen.get(i) is not None}
         else:
             refuted = set()
@@ -195,13 +198,25 @@ class _Met:
 class _Trash:
     """Whether a page is in the trash, or under a page that is, by what the pass
     read (`seen`): a page it did not read is read by id when it is marked gone, at
-    most once a pass; one live in the database is not in the trash. None: not known,
-    the read failed for a reason not the page's own."""
+    most once a pass; one live in the database is not in the trash. None: not known.
 
-    def __init__(self, conn: sqlite3.Connection, client: NotionClient,
-                 seen: dict[str, dict | None]) -> None:
+    The reads by id share the sweep's `gone_check_max` (`left`); past it a page
+    not read is not known. A read refused for the page alone leaves that page not
+    known; one that fails for a reason not the page's own (5xx, the network, 429,
+    401, refusals alike in a row, as `PageRefusals` tells) leaves every page not
+    read after it in the pass not known too, with no request."""
+
+    def __init__(self, conn: sqlite3.Connection, client: NotionClient, source: Source,
+                 seen: dict[str, dict | None], left: int) -> None:
         self._conn, self._client, self._seen = conn, client, seen
+        self.left = left
+        self._stopped = False
+        self._refusals = PageRefusals(passes.live_page_probe(conn, client, source))
         self._known: dict[str, bool | None] = {}
+
+    def forget(self) -> None:
+        """Answer again from `seen`, which has grown: what was known stays read."""
+        self._known = {}
 
     def under(self, page_id: str) -> bool | None:
         """Whether a page of `seen` stands under a page in the trash, at any depth."""
@@ -216,20 +231,36 @@ class _Trash:
         if page_id not in self._seen:
             if not _marked_gone(self._conn, page_id):
                 return False
-            try:
-                self._seen[page_id] = seen_of(self._client.get_page(page_id))
-            except NotionHTTPError as exc:
-                if exc.status not in passes.GONE_STATUSES:
-                    self._known[page_id] = None
-                    return None
-                self._seen[page_id] = None
-            except (NotionUnavailable, RateLimited):
+            found = self._read(page_id)
+            if found is False:
                 self._known[page_id] = None
                 return None
+            self._seen[page_id] = found
         seen = self._seen[page_id]
         known = False if seen is None else (flagged_gone(seen) or self.under(page_id))
         self._known[page_id] = known
         return known
+
+    def _read(self, page_id: str) -> dict | None | Literal[False]:
+        """What a read by id tells (`seen_of`), None for a 403 or 404; False when
+        it tells nothing."""
+        if self._stopped or self.left <= 0:
+            return False
+        self.left -= 1
+        try:
+            page = self._client.get_page(page_id)
+        except NotionHTTPError as exc:
+            if exc.status in passes.GONE_STATUSES:
+                self._refusals.read()
+                return None
+            if not self._refusals.for_the_page(exc, page_id):
+                self._stopped = True
+            return False
+        except (NotionUnavailable, RateLimited):
+            self._stopped = True
+            return False
+        self._refusals.read()
+        return seen_of(page)
 
 
 def _write_held(
