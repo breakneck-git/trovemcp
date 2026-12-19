@@ -25,6 +25,7 @@ from test_write_daemon import (
     PROFILES,
     T11,
     Daemon,
+    _p,
     page_id,
     text,
 )
@@ -187,6 +188,57 @@ def test_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
         "body": {"parent": {"type": "data_source_id", "data_source_id": DS_OTHER}}}
     assert moves(fake) == []
     assert held(daemon, P2) == (DS_MAIN, None)
+
+
+def _adds(answer: dict) -> dict[str, dict]:
+    return {a["name"]: a for a in answer["adds_to_schema"]}
+
+
+def test_dry_run_lists_what_the_move_adds_to_the_schema_it_goes_into(daemon: Daemon) -> None:
+    answer = to_other(daemon, dry_run=True)
+
+    adds = _adds(answer)
+    # A property the receiving collection lacks, with the options it carries.
+    assert adds["Amount"] == {"name": "Amount", "type": "number"}
+    assert adds["Status"] == {"name": "Status", "type": "select", "options": ["Alpha", "Beta"]}
+    assert adds["Labels"] == {"name": "Labels", "type": "multi_select", "options": ["x", "y"]}
+    # The title it has; a relation is carried only into a property that is there.
+    assert not {"Name", "Owner"} & set(adds)
+
+
+@pytest.fixture
+def has_amount(fake: FakeNotion) -> None:
+    """The receiving collection given `Amount`; asked for before `daemon`, whose first
+    pass reads the schema."""
+    fake.source(DS_OTHER)["properties"]["Amount"] = _p("oamt", "Amount", "number")
+
+
+def test_dry_run_does_not_list_a_property_the_receiving_collection_has(
+    has_amount: None, daemon: Daemon
+) -> None:
+    adds = _adds(to_other(daemon, dry_run=True))
+
+    assert "Amount" not in adds and "Due" in adds
+
+
+def test_dry_run_with_omit_adds_nothing_to_the_schema(daemon: Daemon) -> None:
+    assert to_other(daemon, missing_properties="omit", dry_run=True)["adds_to_schema"] == []
+
+
+def test_a_move_adds_to_the_schema_what_its_dry_run_said(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    said = set(_adds(to_other(daemon, dry_run=True)))
+
+    assert to_other(daemon)["ok"] is True
+    assert set(fake.source(DS_OTHER)["properties"]) - {"Name"} == said
+
+
+def test_dry_run_into_a_page_has_no_schema_to_add_to(daemon: Daemon) -> None:
+    answer = daemon.call(op="move_page", profile="mover", page_id=P2,
+                         parent={"page_id": FOLDER}, dry_run=True)
+
+    assert "adds_to_schema" not in answer
 
 
 @pytest.mark.parametrize(("extra", "says"), [

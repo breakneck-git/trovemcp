@@ -193,6 +193,7 @@ from trove.version import (
     stored_version,
 )
 from trove.write_values import (
+    OPTION_KINDS,
     REQUEST_BYTES_MAX,
     Planned,
     Refused,
@@ -1628,9 +1629,15 @@ class WriteService:
         moved = {"from": self._place(was), "to": self._place(to)}
         if dry_run:
             write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id, "moved": moved,
-                    "notion_request": {"method": "POST", "path": f"/v1/pages/{page_id}/move",
-                                       "body": body}}
+            planned: dict[str, Any] = {
+                "ok": True, "dry_run": True, "write_id": write_id, "moved": moved,
+                "notion_request": {"method": "POST", "path": f"/v1/pages/{page_id}/move",
+                                   "body": body}}
+            if to["type"] == "data_source_id":
+                planned["adds_to_schema"] = [] if missing == "omit" else _schema_additions(
+                    page, write.stored_schema(self._conn, source),
+                    write.stored_schema(self._conn, target))
+            return planned
 
         def look() -> None:
             self._at_place(profile, level, page_id, source, under=was)
@@ -2975,6 +2982,33 @@ class WriteService:
 
         write.change_schema(self._conn, source, add, db.utc_now())
         return learnt[0] if learnt else schema
+
+
+_NOT_CARRIED = frozenset({"title", "relation", "unique_id", "verification"})
+
+
+def _schema_additions(page: dict, left: dict, entered: dict) -> list[dict]:
+    """The properties a move into a collection adds to its schema when
+    `missing_properties` is "add" (Notion's default): those of the page that the
+    collection has no property of the name of, with the options the page's collection
+    gives them. What Notion does not carry is not listed: a title, a unique id, a
+    verification, and a relation (it is carried only into a property the collection
+    already has). A computed property (formula, rollup) is listed: whether Notion
+    adds one is not known, and a list that says too much warns where one that says
+    too little does not."""
+    have = entered.get("properties") or {}
+    known = left.get("properties") or {}
+    added: list[dict] = []
+    for name, prop in (page.get("properties") or {}).items():
+        kind = prop.get("type")
+        if name in have or kind in _NOT_CARRIED:
+            continue
+        entry: dict[str, Any] = {"name": name, "type": kind}
+        options = ((known.get(name) or {}).get(kind) or {}).get("options")
+        if kind in OPTION_KINDS and options:
+            entry["options"] = [o["name"] for o in options]
+        added.append(entry)
+    return added
 
 
 def _parent_of(page: dict) -> dict:

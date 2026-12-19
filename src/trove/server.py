@@ -2097,8 +2097,9 @@ def build_server(tools: Tools) -> MCPServer:
             "'parent' is {\"collection\": \"<name>\"} or {\"page_id\": \"<id>\"}; a "
             "database or a block is not moved. Into a collection Notion keeps the "
             "values of properties matched by name and type; 'missing_properties' "
-            "\"add\" (Notion's default) adds the rest to its schema, \"omit\" leaves "
-            "them out. A unique id and a verification are not carried over, and a "
+            "\"add\" (Notion's default, and what a call without it does) EXTENDS THE "
+            "SCHEMA of the receiving collection with the rest, options of a select "
+            "included; \"omit\" leaves them out. A unique id and a verification are not carried over, and a "
             "relation only when one one-way relation of the same name points to the "
             "same collection. Under a page a page keeps its title alone. revert moves "
             "the page back to the parent it left and writes no value itself: what "
@@ -2106,7 +2107,8 @@ def build_server(tools: Tools) -> MCPServer:
             "two-way relation, empty while the page is away, does), what it did not "
             "keep stays lost. A page moved from the top of the workspace or from under "
             "a block has no revert. 'dry_run' checks everything and returns the "
-            "request it would send."
+            "request it would send, and into a collection 'adds_to_schema', the "
+            "properties the move would add to its schema."
         ),
         annotations=WRITES,
     )

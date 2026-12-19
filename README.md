@@ -555,7 +555,7 @@ tools; the rest appear only when you allow them.
 | `update_schema`, `update_schema_destructive` | changes a collection's properties; the second may lose values, and names the files Notion hosts it loses | profile: `admin` |
 | `update_database`, `create_database`, `trash_database`, `restore_database` | a database's title, description, icon and cover; a new one; to the trash and back | profile: `admin` |
 | `list_views`, `create_view`, `update_view`, `delete_view` | the views of a collection | profile: `admin` |
-| `move_page` | moves a page into another collection or under another page | profile: `admin` where it is and where it goes |
+| `move_page` | moves a page into another collection or under another page. Into a collection the properties it has that the collection lacks are added to that collection's schema unless `missing_properties` is `"omit"`; `dry_run` lists them (`adds_to_schema`, with the options of a select) | profile: `admin` where it is and where it goes |
 
 Every answer carries an envelope: when the sync last succeeded, how old that
 makes the data, and a warning once it has fallen behind.

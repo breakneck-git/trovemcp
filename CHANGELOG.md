@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `move_page` with `dry_run` into a collection answers `adds_to_schema`: the properties
+  (name, type, and the options of a select, multi-select or status) the move adds to the
+  schema of the collection it goes into. Without `missing_properties`, or with `"add"`,
+  Notion adds a property of the page that the collection has none of the name of; the
+  answer was only `moved`. With `"omit"` the list is empty. A computed property is
+  listed too: whether Notion adds one is not known. The default is unchanged, and the
+  tool's description says that the schema of the receiving collection is extended.
+
 ### Fixed
 
 - A two-way relation asked for by `update_schema`, `update_schema_destructive`,
