@@ -329,9 +329,12 @@ def _open_new_database(path: str, barrier, results) -> None:
 
 
 def test_two_processes_can_create_the_same_database(tmp_path: Path) -> None:
-    if "fork" not in multiprocessing.get_all_start_methods():
-        pytest.skip("needs fork for a cheap simultaneous start")
-    ctx = multiprocessing.get_context("fork")
+    # forkserver, not fork: a worker of a parallel run has threads, and a fork
+    # of a process with threads may deadlock. The barrier makes the start
+    # simultaneous whatever starts the processes.
+    if "forkserver" not in multiprocessing.get_all_start_methods():
+        pytest.skip("needs forkserver")
+    ctx = multiprocessing.get_context("forkserver")
     for round_ in range(10):
         path = tmp_path / f"new{round_}.db"
         barrier = ctx.Barrier(2)
