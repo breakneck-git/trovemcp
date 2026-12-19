@@ -20,6 +20,7 @@ from fake_notion import FakeNotion
 from test_sync_discover import (  # noqa: F401 - fixtures
     DS_A,
     DS_B,
+    NOW,
     T0,
     client_for,
     discover_conn,
@@ -124,6 +125,36 @@ def test_a_collection_that_had_the_name_pages_gives_it_up_with_its_marks(
         assert rows == {DS_A: "pages_000000d1", db.PAGES: db.PAGES}
         marks = dict(conn.execute("SELECT collection, full_success_at FROM sync_state"))
         assert marks == {"pages_000000d1": "mark", db.PAGES: None}
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_the_runs_of_a_collection_that_had_the_name_pages_go_with_it(
+    path: Path, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, kept: bool
+) -> None:
+    """Its passes go aside with it, or go where its data source is gone: one that
+    passed just before the migration is no sweep of the pages outside databases,
+    which have none yet and sweep at once."""
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 4)  # before V5, which moves it aside
+    old = db.open_writer(path)
+    if kept:
+        old.execute("INSERT INTO data_sources(id, collection) VALUES (?, 'pages')", (DS_A,))
+    old.execute("INSERT INTO sync_state(collection, full_success_at) VALUES ('pages', ?)",
+                (NOW,))
+    old.execute("INSERT INTO sync_runs(kind, collection, started_at, ok) "
+                "VALUES ('full', 'pages', ?, 1)", (NOW,))
+    old.commit()
+    old.close()
+    monkeypatch.undo()
+    put_pages(fake, 3)
+
+    conn = db.open_writer(path)
+    try:
+        runs = [tuple(r) for r in conn.execute("SELECT collection, ok FROM sync_runs")]
+        assert runs == ([("pages_000000d1", 1)] if kept else [])
+        sweep(conn, fake, path, T0 + timedelta(seconds=1))
+        assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
     finally:
         conn.close()
 

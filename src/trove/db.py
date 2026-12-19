@@ -152,16 +152,22 @@ _PAGES_SCHEMA = json.dumps({
 
 # Pages outside databases are a collection of their own: their
 # rows need a `data_sources` row to point at. One stored under the name before (an
-# override could take any name then) moves aside, its marks with it; a sync_state
-# row of that name left without its data source goes, so the pages start unmarked.
+# override could take any name then) moves aside, its marks and its passes with it:
+# a pass of it is no sweep of the pages. A sync_state row and passes of that name
+# left without their data source go, so the pages start unmarked and unswept.
 _V5 = f"""
 UPDATE sync_state SET collection = 'pages_' || (
+  SELECT substr(replace(id, '-', ''), -8) FROM data_sources WHERE collection = '{PAGES}')
+WHERE collection = '{PAGES}'
+  AND EXISTS (SELECT 1 FROM data_sources WHERE collection = '{PAGES}');
+UPDATE sync_runs SET collection = 'pages_' || (
   SELECT substr(replace(id, '-', ''), -8) FROM data_sources WHERE collection = '{PAGES}')
 WHERE collection = '{PAGES}'
   AND EXISTS (SELECT 1 FROM data_sources WHERE collection = '{PAGES}');
 UPDATE data_sources SET collection = 'pages_' || substr(replace(id, '-', ''), -8)
 WHERE collection = '{PAGES}';
 DELETE FROM sync_state WHERE collection = '{PAGES}';
+DELETE FROM sync_runs WHERE collection = '{PAGES}';
 INSERT INTO data_sources(id, collection, title, schema_json)
   VALUES ('{PAGES}', '{PAGES}', '{_PAGES_TITLE}', '{_PAGES_SCHEMA}');
 INSERT INTO sync_state(collection) VALUES ('{PAGES}');
