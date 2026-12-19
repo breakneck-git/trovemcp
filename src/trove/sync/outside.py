@@ -213,7 +213,7 @@ def _read(
     # Written an answer at a time, as a pass over a collection writes its listing.
     answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters)
     pages = answer.read(client.iter_search_pages(oldest_first=oldest_first))
-    refusals = PageRefusals()
+    refusals = PageRefusals(passes.live_page_probe(conn, client, source))
     while True:
         try:
             _seq, fetched_at, found = next(pages)
@@ -229,8 +229,9 @@ def _read(
                 page = client.get_page(found["id"])
             except NotionHTTPError as exc:
                 if exc.status in passes.GONE_STATUSES:
+                    refusals.read()
                     continue  # gone between the search and the read
-                if not refusals.for_the_page(exc):
+                if not refusals.for_the_page(exc, found["id"]):
                     raise
                 # Refused for the page itself, and on every read: the pages after
                 # it are read all the same. It is passed over, and said.

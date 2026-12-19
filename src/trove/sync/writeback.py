@@ -16,7 +16,11 @@ the other 4xx Notion answers about the page itself) passes that page over and
 the rest are written; any other failure ends the writeback of the pass, of every
 source: 401 and 403 (an integration without Update content) or 429 would answer
 every page alike, and so would a 5xx, a broken connection or a PATCH Notion
-did not say landed.
+did not say landed; 408 and 409 are of the moment, and wait for the next pass.
+Refusals alike in a row are told from one that answers every page as the other
+reads one by one tell them (`notion.PageRefusals`): by a live page read by GET.
+That probe says a read is served, not a PATCH: a PATCH every page refuses alike
+is passed over page by page, each refusal named in the row's `error`.
 
 A page written is read back by GET and into the database before the export,
 as the daemon does with its own writes (`passes.write_through`).
@@ -39,7 +43,7 @@ from typing import Any
 
 from trove import db
 from trove.errors import TroveError
-from trove.notion import NotionClient, NotionHTTPError, refused_for_the_page
+from trove.notion import NotionClient, NotionHTTPError, PageRefusals
 from trove.settings import Settings, Source
 from trove.sources import known
 from trove.sync import pages, passes, write
@@ -64,6 +68,7 @@ def run(
         if source.writeback_field is None:
             continue
         candidates = _candidates(conn, source)
+        refusals = PageRefusals(passes.live_page_probe(conn, client, source, exclude=candidates))
         counters = write.RunCounters()
         before = client.stats()
         refused: list[str] = []  # "page <id>: <what Notion said>", in order
@@ -75,11 +80,12 @@ def run(
             left -= 1
             try:
                 counters.pages_upserted += _fill(conn, client, settings, source, page_id, counters)
+                refusals.read()
             except pages.EditTimeRefused as exc:
                 pages.refused(exc, counters)  # no date to write: the page is passed over
             except TroveError as exc:
                 said = notion_error(exc) if isinstance(exc, NotionHTTPError) else str(exc)
-                if refused_for_the_page(exc):
+                if refusals.for_the_page(exc, page_id):
                     refused.append(f"page {page_id}: {said}")
                     counters.gone_unchecked += 1
                 else:

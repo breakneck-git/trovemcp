@@ -54,17 +54,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A page outside databases that Notion refuses to read by id for itself (a 4xx
-  other than 401, 403, 404 and 429) is passed over with a warning, and the search
-  reads the pages after it. Before, one such page stopped the pass of pages outside
+  other than 401, 403, 404, 408, 409 and 429) is passed over with a warning, and the
+  search reads the pages after it. Before, one such page stopped the pass of pages outside
   databases at the same place every time. A refusal that would meet every page
   (401, 429, 5xx, the network) still stops it.
 - A 408 or a 409 (`conflict_error`) on a page read by id is taken as of the moment,
   not as the page's own: the check of pages gone, the pass of pages outside databases
   and the writeback stop there and the rest wait for the next pass, as after a 429.
-  Before, the page was passed over as one Notion refuses for itself. Refusals for the
-  page alike (status and code) five in a row are taken for one that answers every
-  page (a header Notion no longer takes), and the reading stops there too, where
-  before every page was asked for and passed over.
+  Before, the page was passed over as one Notion refuses for itself. After refusals
+  for the page alike (status and code) five in a row, a live page the database holds
+  is read by id to tell them apart: read, they were the pages' own and the reading
+  goes on; refused too, or no such page, they are taken for one that answers every
+  page (a header Notion no longer takes) and the reading stops there, where before
+  every page was asked for and passed over. In the writeback that read tells only
+  that pages are served: a PATCH refused alike for every page is passed over page by
+  page, each named in the run's error.
 - The other side of a relation is read when the pass that wrote the change failed
   before reading it (the database failed writing a later answer, Notion was out of
   reach or limiting, the sync stopped). The next incremental pass lists the page

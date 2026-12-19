@@ -24,7 +24,7 @@ from fake_notion import FakeNotion
 from trove import db
 from trove.catalog import Catalog
 from trove.config import Scenarios
-from trove.notion import NotionClient
+from trove.notion import REFUSALS_IN_A_ROW, NotionClient
 from trove.server import Tools
 from trove.settings import Host, Settings, Source, SyncSettings
 from trove.sync import heartbeat, outside, writeback
@@ -462,6 +462,45 @@ def test_a_page_notion_refuses_is_passed_over_and_the_rest_are_written(
     (row,) = runs(conn)
     assert row["ok"] == 0 and row["pages_upserted"] == 2 and row["gone_unchecked"] == 1
     assert page_id(1) in row["error"] and "HTTP 400 validation_error" in row["error"]
+
+
+def test_reads_refused_alike_for_every_page_stop_the_writeback(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    # A 400 that answers every GET: past REFUSALS_IN_A_ROW, the live page read
+    # to tell is refused as well, and the rest are not asked for.
+    count = REFUSALS_IN_A_ROW + 3
+    for n in range(1, count + 1):
+        fake.put_page(DS, page(n, "Done"))
+    fake.put_page(DS, page(30, "In progress"))  # no candidate: the page read to tell
+    fake.fail(r"^/v1/pages/[^/]+$", 400, times=1000, method="GET", code="validation_error")
+
+    runner(conn, fake).tick()
+
+    gets = [path for method, path, _b, _h in fake.requests
+            if method == "GET" and path.startswith("/v1/pages/")]
+    assert len(gets) == REFUSALS_IN_A_ROW + 1
+    (row,) = runs(conn)
+    assert row["ok"] == 0 and "stopped at" in row["error"]
+    assert row["gone_unchecked"] == count - 1  # and the one it stopped at, named in error
+
+
+def test_reads_refused_for_the_pages_own_do_not_stop_the_writeback(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    refused = range(1, REFUSALS_IN_A_ROW + 2)
+    for n in [*refused, 20]:
+        fake.put_page(DS, page(n, "Done"))
+    fake.put_page(DS, page(30, "In progress"))  # no candidate: the page read to tell
+    for n in refused:
+        fake.fail(rf"^/v1/pages/{page_id(n)}$", 400, times=100, method="GET",
+                  code="validation_error")
+
+    runner(conn, fake).tick()
+
+    assert closed_start(fake, 20) == EDITED
+    (row,) = runs(conn)
+    assert row["pages_upserted"] == 1 and "stopped at" not in row["error"]
 
 
 def test_a_page_read_with_no_edit_time_is_refused_before_any_write(

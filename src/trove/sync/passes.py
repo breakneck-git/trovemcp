@@ -21,7 +21,7 @@ import hashlib
 import json
 import logging
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 
@@ -739,7 +739,8 @@ def mark_confirmed_gone(
     than what the check knows and stays as it is (`write.mark_gone`'s
     `fetched_at`)."""
     gone, left_window, answered_at = _confirmed_gone(
-        client, source, candidates, now, limit, counters, window
+        client, source, candidates, now, limit, counters, window,
+        probe=live_page_probe(conn, client, source, exclude=candidates),
     )
     counters.pages_gone = write.mark_gone(conn, source, gone, now, fetched_at=answered_at)
     return left_window
@@ -753,6 +754,8 @@ def _confirmed_gone(
     limit: int,
     counters: RunCounters,
     window: _Window | None = None,
+    *,
+    probe: Callable[[set[str]], bool] | None = None,
 ) -> tuple[list[str], list[str], str | None]:
     """The candidates Notion itself confirms deleted from `source`, read by id,
     those of a windowed collection that are live but left its window, and when
@@ -778,19 +781,20 @@ def _confirmed_gone(
     answered_at: str | None = None
     # Counted down as each is read, so an interrupt partway leaves the true count.
     counters.gone_unchecked = len(order)
-    refusals = PageRefusals()
+    refusals = PageRefusals(probe)
     for page_id in order[:limit]:
         try:
             page = client.get_page(page_id)
         except NotionHTTPError as exc:
             if exc.status not in GONE_STATUSES:
-                if not refusals.for_the_page(exc):
+                if not refusals.for_the_page(exc, page_id):
                     break
                 # Refused for the page itself, and on every read: not gone, and no
                 # reason to leave the rest unread. It stays unchecked, and is said.
                 log.warning("%s: %s: page %s is not read to see whether it is gone: %s",
                             source.name, now, page_id, exc)
                 continue
+            refusals.read()
             gone.append(page_id)
             answered_at = answered_at or client.received_at()
             counters.gone_unchecked -= 1
@@ -807,6 +811,33 @@ def _confirmed_gone(
         else:
             counters.gone_refuted += 1
     return gone, left_window, answered_at
+
+
+def live_page_probe(
+    conn: sqlite3.Connection, client: NotionClient, source: Source, exclude: Iterable[str] = ()
+) -> Callable[[set[str]], bool]:
+    """The probe of a `PageRefusals`: read by id the live page of `source` the sync
+    wrote last, other than those refused and `exclude`; whether Notion served it.
+    False when there is none to read, or its read fails for any reason."""
+    skip = set(exclude)
+
+    def probe(refused: set[str]) -> bool:
+        not_these = skip | refused
+        found = conn.execute(
+            "SELECT id FROM pages WHERE data_source_id = ? AND gone_at IS NULL "
+            "ORDER BY synced_at DESC, id LIMIT ?",
+            (source.data_source_id, len(not_these) + 1),
+        ).fetchall()
+        known = next((row[0] for row in found if row[0] not in not_these), None)
+        if known is None:
+            return False
+        try:
+            client.get_page(known)
+        except TroveError:
+            return False
+        return True
+
+    return probe
 
 
 def _finish(

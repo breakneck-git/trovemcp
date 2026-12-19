@@ -136,26 +136,38 @@ def refused_for_the_page(exc: BaseException) -> bool:
 class PageRefusals:
     """The refusals for the page met while reading pages one by one. A refusal is
     the page's own (`refused_for_the_page`) until REFUSALS_IN_A_ROW alike, by
-    status and code, come in a row: then it is taken for one that answers every
-    page (a header Notion no longer takes), and the reading stops. A page read
-    between them starts the count anew."""
+    status and code, come in a row. Then `probe` is asked to read a page known to
+    be there, other than those refused: read, the refusals were the pages' own, and
+    the count starts anew; not read, or no probe, they are taken for one that
+    answers every page (a header Notion no longer takes), and the reading stops. An
+    answer for a page between them (read, or gone) starts the count anew too."""
 
-    def __init__(self) -> None:
+    def __init__(self, probe: Callable[[set[str]], bool] | None = None) -> None:
+        self._probe = probe
         self._last: tuple[int, str | None] | None = None
-        self._run = 0
+        self._refused: set[str] = set()
 
     def read(self) -> None:
-        """A page was read: the refusals before it were not in a row."""
-        self._last, self._run = None, 0
+        """A page was answered for: the refusals before it were not in a row."""
+        self._last = None
+        self._refused = set()
 
-    def for_the_page(self, exc: BaseException) -> bool:
-        """Whether `exc` refused this page alone, and the next pages are to be read."""
+    def for_the_page(self, exc: BaseException, page_id: str) -> bool:
+        """Whether `exc`, met reading `page_id`, refused that page alone, and the
+        next pages are to be read."""
         if not isinstance(exc, NotionHTTPError) or not refused_for_the_page(exc):
             return False
         alike = (exc.status, exc.code)
-        self._run = self._run + 1 if alike == self._last else 1
+        if alike != self._last:
+            self.read()
         self._last = alike
-        return self._run < REFUSALS_IN_A_ROW
+        self._refused.add(page_id)
+        if len(self._refused) < REFUSALS_IN_A_ROW:
+            return True
+        if self._probe is not None and self._probe(set(self._refused)):
+            self.read()
+            return True
+        return False
 
 
 class Stopped(TroveError):

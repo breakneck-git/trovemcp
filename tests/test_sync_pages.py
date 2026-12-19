@@ -288,11 +288,17 @@ def test_a_read_by_id_that_would_fail_every_page_stops_the_search(
     assert last_run(conn)["ok"] == 0
 
 
+@pytest.mark.parametrize("stored", [False, True])
 def test_refusals_alike_on_every_page_read_by_id_stop_the_search(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, stored: bool
 ) -> None:
     # A 400 that answers every read alike is not the pages' own: past a few alike
-    # in a row the pass stops, as for any refusal that would meet every page.
+    # in a row, with no live page to read or that one refused as well, the pass
+    # stops, as for any refusal that would meet every page.
+    kept = loose(100, T0 - timedelta(days=2))
+    if stored:
+        fake.put_loose_page(kept)
+        sweep(conn, fake, path, T0 - timedelta(days=2))
     made = [loose(n, T0 - timedelta(minutes=n)) for n in range(REFUSALS_IN_A_ROW + 2)]
     for one in made:
         fake.put_loose_page(one)
@@ -302,8 +308,31 @@ def test_refusals_alike_on_every_page_read_by_id_stop_the_search(
     with pytest.raises(NotionHTTPError):
         sweep(conn, fake, path, T0)
 
-    assert in_pages(conn) == []
+    assert in_pages(conn) == ([kept["id"]] if stored else [])
     assert last_run(conn)["ok"] == 0
+
+
+def test_refusals_of_the_pages_own_in_a_row_do_not_stop_the_search(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    # The search lists them in the same order every pass: past REFUSALS_IN_A_ROW
+    # a stored live page is read to tell, and the pass goes to its end.
+    kept = loose(100, T0 - timedelta(days=1))
+    fake.put_loose_page(kept)
+    sweep(conn, fake, path, T0)
+    later = T0 + timedelta(days=1, seconds=1000)
+    broken = [loose(n, later - timedelta(minutes=n)) for n in range(1, REFUSALS_IN_A_ROW + 3)]
+    good = loose(50, later - timedelta(minutes=60))
+    for one in [*broken, good]:
+        fake.put_loose_page(one)
+    fake.partial_search()
+    for one in broken:
+        fake.fail(rf"^/v1/pages/{one['id']}$", 400, times=100, code="validation_error")
+
+    sweep(conn, fake, path, later)
+
+    assert in_pages(conn) == sorted([kept["id"], good["id"]])
+    assert last_run(conn)["ok"] == 1
 
 
 def test_refusals_with_pages_read_between_them_do_not_stop_the_search(

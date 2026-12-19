@@ -468,10 +468,61 @@ def test_refusals_alike_on_every_candidate_stop_the_checks_not_the_pass(fake, co
 
     counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
 
-    assert len(page_gets(fake)) == REFUSALS_IN_A_ROW
+    # The refusals, then one live page asked for to tell: refused alike as well.
+    gets = page_gets(fake)
+    assert len(gets) == REFUSALS_IN_A_ROW + 1
+    assert gets[-1] in (page_id(9), page_id(10))
     assert gone_count(conn) == 0
     assert counters.pages_gone == 0 and counters.gone_unchecked == 8
     assert runs(conn)[-1]["ok"] == 1
+
+
+def test_refusals_alike_of_the_pages_own_do_not_stop_the_checks(fake, conn) -> None:
+    # More than REFUSALS_IN_A_ROW candidates refused in a row, but a live page
+    # is read: they are the pages' own, and every candidate is checked.
+    fill(fake, 10)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    refused = [page_id(n) for n in range(1, REFUSALS_IN_A_ROW + 3)]
+    deleted = [page_id(n) for n in range(REFUSALS_IN_A_ROW + 3, 10)]
+    for pid in refused + deleted:
+        fake.delete(pid)
+    for pid in refused:
+        fake.fail(rf"^/v1/pages/{pid}$", 400, times=100, code="validation_error")
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert counters.pages_gone == len(deleted)
+    assert counters.gone_unchecked == len(refused)
+    assert page_id(10) in page_gets(fake)  # the probe
+
+
+@pytest.mark.parametrize("answered", ["gone", "live"])
+def test_a_candidate_answered_between_refusals_starts_their_count_anew(
+    fake, conn, answered
+) -> None:
+    # Refused and answered candidates (gone, or live and missed by the listing)
+    # alternate in the order of the checks: never REFUSALS_IN_A_ROW refusals in a
+    # row, so no live page is asked for.
+    count = 2 * REFUSALS_IN_A_ROW + 2
+    fill(fake, count + 1)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    candidates = [page_id(n) for n in range(1, count + 1)]
+    for pid in candidates:
+        if answered == "gone":
+            fake.delete(pid)
+        else:
+            fake.hide(pid)
+    order = sorted(candidates, key=lambda i: hashlib.sha256((T1 + i).encode()).hexdigest())
+    for pid in order[0::2]:
+        fake.fail(rf"^/v1/pages/{pid}$", 400, times=100, code="validation_error")
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_id(count + 1) not in page_gets(fake)
+    assert counters.pages_gone == (count // 2 if answered == "gone" else 0)
+    assert counters.gone_unchecked == count // 2
 
 
 def test_stuck_candidates_do_not_starve(fake, conn) -> None:
