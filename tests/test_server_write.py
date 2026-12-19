@@ -1061,8 +1061,10 @@ def test_create_page_is_offered_with_its_key_and_goes_through_the_daemon(
     # Without a key a create is not idempotent, and the description says so.
     assert "idempotency_key" in (tool.description or "")
     assert "not idempotent" in (tool.description or "")
-    # The look after a lost answer compares properties and the icon, not the body.
-    assert "values are not compared" in (tool.description or "")
+    # The look after a lost answer holds the page found to what was asked and says
+    # what differs.
+    assert "not_as_asked" in (tool.description or "")
+    assert "values are not compared" not in (tool.description or "")
     # A page under a page is outside databases: its title only, no key.
     assert '{"page_id": "<id>"}' in (tool.description or "")
     assert "outside databases" in (tools["update_page"].description or "")

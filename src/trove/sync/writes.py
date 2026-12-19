@@ -21,7 +21,10 @@ left without an outcome is followed by a look through the collection for the
 pages the token's bot made since that no other row made (by creator, not
 values: a person may edit the page before the retry) — one is taken, none is
 made again, more is `ambiguous_retry`; so is one another create left without an
-outcome may have made. A POST whose answer was lost is never
+outcome may have made. The one taken is held to what was asked: what it holds not
+as asked is named (`not_as_asked`) and leaves its body version unknown, so its
+revert does not trash it; one that holds it and was made too long after the answer
+was lost is another's, `ambiguous_retry` (`held_to_asked`). A POST whose answer was lost is never
 sent again in the same call: a page just made may not be listed yet. Another
 request with the key of a row done is `idempotency_mismatch`; of a row left
 without an outcome, the same look: found, that page, answered as that row asked
@@ -108,7 +111,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from typing import Any, overload
+from typing import Any, NamedTuple, overload
 
 from trove import body as body_blocks
 from trove import db, sources, write_access
@@ -164,11 +167,13 @@ from trove.sync.write_journal import (
     UNSENT,
     before_repeat,
     close_stopped,
+    held_to_asked,
     key_checked,
     landed_after,
     listing_wait,
     look_failed,
     once_sent,
+    one_made,
     target_name,
     whether_landed,
 )
@@ -327,6 +332,25 @@ class _Create:
     asked: dict
     # The client's count of pauses before its place was first looked at.
     since: int
+
+
+class _Found(NamedTuple):
+    """A page a create made, as read, and what it holds not as asked where it was
+    found by a look after a lost answer (`_look`)."""
+
+    page: dict
+    fetched_at: str | None
+    not_as_asked: tuple[str, ...] = ()
+    # False: its body could not be read to be held to what was asked.
+    body_told: bool = True
+
+
+def _body_plain(create: _Create) -> str | None:
+    """The body asked, as a page found is held to it (`body.plain_text_of`); None
+    where a template fills it after Notion answers."""
+    if create.template is not None:
+        return None
+    return body_blocks.plain_text_of(body_blocks.parse(create.body) if create.body else [])
 
 
 def _unknown(journal: _Journal, exc: _Unknown) -> dict:
@@ -667,7 +691,12 @@ class WriteService:
                            journal.end("failed", reason=exc.reason))
         except _Ambiguous as exc:
             write_id = journal.end("unknown", reason="ambiguous_retry")
-            if exc.other is not None:
+            if exc.not_as_asked is not None:
+                why = (f"write {write_id} lost its answer, and {exc.made} {exc}, made by "
+                       f"the same token since, is not what it asked "
+                       f"({', '.join(exc.not_as_asked)}): it was made after the answer was "
+                       f"lost, by another; nothing is made: retry with a new idempotency_key")
+            elif exc.other is not None:
                 why = (f"write {write_id} lost its answer, and {exc.made} {exc} could be "
                        f"the one it made, but another write {exc.other} left without an "
                        f"outcome may have made it; nothing is made: look at the {exc.made}")
@@ -896,7 +925,8 @@ class WriteService:
         self._of_collection(create.source, create.template)
         fields: dict[str, Any] = {"idempotency_key": key}
         if key is not None:
-            fields["after_json"] = canonical_json({"asked": create.asked})
+            fields["after_json"] = canonical_json({"asked": create.asked,
+                                                   "body_plain": _body_plain(create)})
         journal.open("pending", **fields)
 
     def _checked(
@@ -1181,11 +1211,12 @@ class WriteService:
                     f"write {earlier['id']} made page {earlier['target_id']}, which could "
                     f"not be read now ({exc.message})"
                 ) from None
-            return self._take_made(journal, create, page, self._client.received_at(),
+            return self._take_made(journal, create, _Found(page, self._client.received_at()),
                                    created=False)
-        found = self._look(journal, create, f"write {earlier['id']} was left without an outcome")
+        found = self._look(journal, create, f"write {earlier['id']} was left without an outcome",
+                           _body_plain(create))
         if found is not None:
-            return self._take_made(journal, create, *found, created=False)
+            return self._take_made(journal, create, found, created=False)
         wait = listing_wait(earlier)
         if wait > 0:
             raise _Unknown(
@@ -1236,7 +1267,7 @@ class WriteService:
         lost = f"write {earlier['id']} was left without an outcome"
         if earlier["target_id"]:
             try:
-                found: tuple[dict, str | None] | None = (
+                found: _Found | None = _Found(
                     self._get(earlier["target_id"]), self._client.received_at())
             except _Failed as exc:
                 raise _Unknown(
@@ -1244,9 +1275,11 @@ class WriteService:
                     f"not be read now ({exc.message})"
                 ) from None
         else:
-            found = self._look(journal, before, lost)
+            # The earlier request's body, where its row keeps it: not that of this one.
+            found = self._look(journal, before, lost, json.loads(earlier["after_json"]).get(
+                "body_plain"))
         if found is not None:
-            return self._take_made(journal, before, *found, created=False, differed=True)
+            return self._take_made(journal, before, found, created=False, differed=True)
         journal.close("failed", reason="not_landed", idempotency_key=None)
         journal.id = None
         journal.keeps_lost_at = False
@@ -1271,9 +1304,11 @@ class WriteService:
             )
             shown = flatten_page(_readable(json.loads(row["props_json"])), meta,
                                  dict(create.names))
+        not_as_asked = json.loads(earlier["after_json"] or "{}").get("not_as_asked")
         return {"ok": True, "write_id": earlier["id"], "id": page_id, "url": page_url(page_id),
                 "created": False, "page": shown, "version": version, "diff": {},
-                "db_fresh": row is not None}
+                "db_fresh": row is not None,
+                **({"not_as_asked": not_as_asked} if not_as_asked else {})}
 
     def _post(self, journal: _Journal, profile: Profile, create: _Create) -> dict:
         """POST the page, its place looked at again before it is sent again after a
@@ -1283,12 +1318,13 @@ class WriteService:
         — a retry with the key looks again before it makes one. Its row stops saying
         that no POST went (`UNSENT`) before the first goes."""
         journal.keeps_lost_at = False
+        journal.lost_at = None
         journal.sending()
         try:
             with before_repeat(self._client, lambda: self._allow_parent(profile, create),
                                since=create.since):
                 page = self._client.create_page(create.api)
-            fetched_at = self._client.received_at()
+            made = _Found(page, self._client.received_at())
         except WriteUncertain as exc:
             lost = f"the answer to the write was lost ({exc.reason})"
             if sources.is_pages(create.source):
@@ -1298,7 +1334,7 @@ class WriteService:
                 ) from None
             keyed = journal.keyed()
             try:
-                found = self._look(journal, create, lost)
+                found = self._look(journal, create, lost, _body_plain(create))
             except _Unknown as unknown:
                 if keyed:
                     raise
@@ -1314,18 +1350,18 @@ class WriteService:
                     "with the same idempotency_key looks again before making one, and "
                     f"makes one only {LIST_DELAY.seconds} s after this"
                 ) from None
-            page, fetched_at = found
+            made = found
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped, _Failed) as exc:
             # Notion refused, it was never sent, or the look before it was sent
             # stopped it (_Failed), or waited itself each time it was taken
             # (NotionUnavailable): the key is free again.
             journal.update(idempotency_key=None)
             raise (exc if isinstance(exc, _Failed) else _failure(exc)) from None
-        return self._take_made(journal, create, page, fetched_at, created=True)
+        return self._take_made(journal, create, made, created=True)
 
     def _look(
-        self, journal: _Journal, create: _Create, lost: str
-    ) -> tuple[dict, str | None] | None:
+        self, journal: _Journal, create: _Create, lost: str, body_plain: str | None
+    ) -> _Found | None:
         """The page a POST of `create` may have made, by its creator, not its values
         (a person may edit the page before the retry): the
         collection's pages made since the row (less `LOOK_BACK`) by the
@@ -1358,15 +1394,34 @@ class WriteService:
                 f"{lost}, and the collection could not be read to see whether the page "
                 f"was made ({type(exc).__name__}: {exc})"
             ) from None
-        if len(candidates) > 1:
-            raise _Ambiguous(sorted(p["id"] for p in candidates))
-        if not candidates:
+        found = one_made(candidates, partial(self._open_before, journal, create), "page")
+        if found is None:
             return None
         fetched_at = self._client.received_at()
-        other = self._open_before(journal, create, candidates[0])
-        if other is not None:
-            raise _Ambiguous([candidates[0]["id"]], other)
-        return self._whole(candidates[0], create, lost), fetched_at
+        page = self._whole(found, create, lost)
+        body_told, differs = self._not_as_asked(create, page, body_plain)
+        return _Found(page, fetched_at,
+                      tuple(held_to_asked(page, differs, journal.lost_at, "page")), body_told)
+
+    def _not_as_asked(self, create: _Create, page: dict,
+                      body_plain: str | None) -> tuple[bool, list[str]]:
+        """What the page found holds not as `create` asked — its fields by name, its
+        icon, its body as `body_plain` (None: not held to one) — and whether its body
+        was read: one that could not be is not named."""
+        props = by_id(page.get("properties") or {})
+        differs = [p.name for p in create.planned if not landed(p, props.get(p.pid))]
+        if create.icon is not None and strip_file(page.get("icon")) != strip_file(create.icon):
+            differs.append("icon")
+        if body_plain is None:
+            return True, differs
+        try:
+            read = body_read.tree(self._conn, self._client, page["id"])
+        except (_Failed, body_read.OutOfGets, NotionHTTPError, NotionUnavailable, RateLimited,
+                NotionIncomplete, Stopped):
+            return False, differs
+        if body_blocks.plain_text_of(read) != body_plain:
+            differs.append("body")
+        return True, differs
 
     def _open_before(self, journal: _Journal, create: _Create, page: dict) -> int | None:
         """Another create of the collection without an outcome that may have made
@@ -1418,11 +1473,14 @@ class WriteService:
         return bot
 
     def _take_made(
-        self, journal: _Journal, create: _Create, page: dict, fetched_at: str | None,
+        self, journal: _Journal, create: _Create, found: _Found,
         *, created: bool, differed: bool = False,
     ) -> dict:
         """The made page into the row at once, then into the database from the
-        answer it came in, then the row done."""
+        answer it came in, then the row done. One found holding something not as
+        asked, or whose body could not be read, keeps no body version: its revert
+        does not trash what may be another's."""
+        page, fetched_at = found.page, found.fetched_at
         page_id = page["id"]
         journal.update(target_id=page_id)
         with journal.failed_once_sent():
@@ -1441,8 +1499,11 @@ class WriteService:
             if create.template is not None:
                 after["template"] = create.template
             # Notion fills a template's body after it answers: no version to keep.
-            after["body_version"] = "unknown" if create.template is not None else \
-                body_write.version_after(self._conn, self._client, page_id)
+            after["body_version"] = "unknown" if create.template is not None \
+                or found.not_as_asked or not found.body_told \
+                else body_write.version_after(self._conn, self._client, page_id)
+            if found.not_as_asked:
+                after["not_as_asked"] = list(found.not_as_asked)
             made = _to_make(create.planned)
             if made:
                 after["options_created"] = made
@@ -1460,6 +1521,8 @@ class WriteService:
             if differed:
                 # The key's page, made by another request than this one.
                 answer["input_differed"] = True
+            if found.not_as_asked:
+                answer["not_as_asked"] = list(found.not_as_asked)
             journal.end("done", after_json=canonical_json(after), version_after=version,
                         reason="input_differed" if differed else None)
             return answer

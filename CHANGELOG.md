@@ -120,6 +120,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outside databases swept within `full_interval_s` (the pass that writes it may go on
   as a sweep), so the pages that went with it come back, their bodies queued, then,
   not at the next daily sweep.
+- A `create_page` whose answer was lost no longer takes the one page the token
+  made since without looking at it: the page is held to what was asked (fields,
+  icon, the type and plain text of the body's blocks; a retry with the key and
+  another request, to the earlier request). One that differs is taken, the answer
+  and the journal naming what differs (`not_as_asked`), and its revert does not
+  trash it; one that differs and was made more than two minutes after the answer
+  was lost is refused `ambiguous_retry`, and nothing is made. A body that could not
+  be read is not named and leaves the body version unknown.
 - A write whose request was sent and whose daemon then broke ends its row by one
   rule: `failed`, with a reason that says the write may have landed, so a revert does
   not take it for one that did not. A move whose answer was lost and whose look at

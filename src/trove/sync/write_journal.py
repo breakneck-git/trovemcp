@@ -95,11 +95,15 @@ class Ambiguous(Exception):
     or the one page could be `other`'s, another write left without an outcome:
     nothing is made, the row stays `unknown`."""
 
-    def __init__(self, ids: list[str], other: int | None = None, made: str = "page") -> None:
+    def __init__(self, ids: list[str], other: int | None = None, made: str = "page",
+                 not_as_asked: list[str] | None = None) -> None:
         super().__init__(", ".join(ids))
         self.ids = ids
         self.other = other
         self.made = made
+        # The one found holds this not as asked, and was made too late to be the
+        # lost POST's (`held_to_asked`).
+        self.not_as_asked = not_as_asked
 
 
 def landed_then_failed(exc: BaseException) -> str:
@@ -124,6 +128,36 @@ def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
             continue
         return int(row["id"])
     return None
+
+
+def one_made(candidates: list[dict], open_other: Callable[[dict], int | None],
+             made: str) -> dict | None:
+    """The one of `candidates` (pages or comments: `made`) a lost POST may have made,
+    or None when there are none: more than one is `Ambiguous`, and so is one that
+    another write left without an outcome may have made (`open_other`, `open_before`)."""
+    if len(candidates) > 1:
+        raise Ambiguous(sorted(c["id"] for c in candidates), made=made)
+    if not candidates:
+        return None
+    (found,) = candidates
+    other = open_other(found)
+    if other is not None:
+        raise Ambiguous([found["id"]], other, made=made)
+    return found
+
+
+def held_to_asked(found: dict, not_as_asked: list[str], lost_at: datetime | None,
+                  made: str) -> list[str]:
+    """What `found`, the one candidate of a lost POST, holds not as asked, where it
+    may still be the one made: a person may have edited it since. One that holds
+    something not as asked and was made more than `LOOK_BACK` after the POST lost
+    its answer (`lost_at`, of a row left `unknown`; None, not known) is another's
+    of the same token: `Ambiguous`, nothing is taken and nothing made. Notion gives
+    its time cut to the minute, down: it was made no sooner."""
+    if not_as_asked and lost_at is not None \
+            and datetime.fromisoformat(found["created_time"]) > lost_at + LOOK_BACK:
+        raise Ambiguous([found["id"]], made=made, not_as_asked=not_as_asked)
+    return not_as_asked
 
 
 def key_checked(key: Any) -> str | None:
@@ -226,6 +260,9 @@ class Journal:
         # A taken row ended `unknown` keeps the time of its lost POST until this
         # call sends one of its own.
         self.keeps_lost_at = False
+        # When a taken row left `unknown` lost the answer to its POST: what a
+        # candidate made later is held to (`held_to_asked`).
+        self.lost_at: datetime | None = None
         # Whether a request of the row went before this call took it up: all but
         # one a bug ended before any went (`UNSENT`).
         self.sent_before = False
@@ -242,6 +279,8 @@ class Journal:
         """Go on with a row an earlier call left open, instead of a row of its own."""
         self.id, self.created_at = row["id"], row["created_at"]
         self.keeps_lost_at = True
+        self.lost_at = (datetime.fromisoformat(row["finished_at"])
+                        if row["state"] == "unknown" and row["finished_at"] else None)
         self.sent_before = not _sent_none(row)
 
     def again_unsent(self, row: sqlite3.Row) -> bool:

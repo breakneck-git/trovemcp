@@ -730,6 +730,18 @@ looked through, by their author, not their values. A comment resolved in the
 meantime is not listed by Notion, so it is not found. A key used for another
 request is refused `idempotency_mismatch`.
 
+The one page found is then held to what was asked: its fields, its icon, and the
+type and plain text of each block of its body. One that holds all of it is taken
+as before. One that does not may still be the one made — a person may have edited
+it since — and is taken too, its answer naming what differs (`not_as_asked`, say
+`["Name", "body"]`); its revert does not trash it (`version_conflict`, with
+`trash_page` as the way). One that does not and was made more than two minutes
+after the answer was lost is another's: the call is refused `ambiguous_retry`,
+nothing is made, and a new key makes the page. Two installs that share one token
+and make the same page (same values, same body) in one place within those minutes
+cannot be told apart: the second may answer with the first's page, and its revert
+trash it. Only an integration of its own for each install rules that out.
+
 **Who may write is decided by the account that connected.** The daemon asks
 the kernel for the uid of the account on the other end of each connection,
 before it reads the request, and keeps it in the call's row of the journal

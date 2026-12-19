@@ -492,6 +492,19 @@ def same_text(sent: Sequence[Mapping[str, Any]], read: Sequence[Mapping[str, Any
     return _told(sent) == _told(read)
 
 
+def plain_text_of(blocks: Sequence[Mapping[str, Any]]) -> str:
+    """The body as the type and plain text of each block, with its children, as a
+    hash: what a page found after a lost answer is held to. Marks and links are left
+    out, the forms Notion keeps them in apart from those sent."""
+    def shape(tree: Sequence[Mapping[str, Any]]) -> list[Any]:
+        return [[b.get("type"),
+                 "".join(r.text for r in _runs(
+                     (b.get(b.get("type") or "") or {}).get("rich_text") or [])),
+                 shape(b.get("children") or [])] for b in tree]
+
+    return hashlib.sha256(canonical_json(shape(blocks)).encode()).hexdigest()
+
+
 def _told(rich: Sequence[Mapping[str, Any]]) -> list[Any]:
     items = []
     for item in rich:

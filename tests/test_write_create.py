@@ -30,6 +30,7 @@ from test_write_daemon import (
     T11,
     Daemon,
     page_id,
+    text,
 )
 
 from trove import db
@@ -429,6 +430,7 @@ def test_a_landed_page_a_person_edited_is_still_the_one_made(
     title = fake.page(made)["properties"]["Name"]["title"][0]
     title["plain_text"] = title["text"]["content"] = "A edited"
     age(daemon, first["write_id"], 3600)
+    age_page(fake, made, 3600)
 
     again = create(daemon, properties={"Name": "B"}, idempotency_key="k-edit")
 
@@ -448,6 +450,7 @@ def test_the_same_request_takes_its_page_a_person_edited(
     title = fake.page(made)["properties"]["Name"]["title"][0]
     title["plain_text"] = title["text"]["content"] = "A edited"
     age(daemon, first["write_id"], 3600)
+    age_page(fake, made, 3600)
 
     again = create(daemon, properties={"Name": "A"}, idempotency_key="k-edit2")
 
@@ -1106,6 +1109,158 @@ def test_a_paragraph_past_100_text_objects_is_refused(daemon: Daemon, fake: Fake
     answer = create(daemon, properties={"Name": "No"}, body="z" * 200_001)
     assert answer["code"] == "invalid_value", answer
     assert fake.posts() == []
+
+
+# -- 3b. what the look finds, held to what was asked ------------------------------------
+
+OTHERS = "00000000-0000-4000-8000-000000000076"
+
+
+def put_others(fake: FakeNotion, name: str, *, at: datetime | None = None) -> None:
+    """A page the token's bot made, as another install sharing it would: in the
+    window of the look, with no row of this journal."""
+    when = db.stamp(at or datetime.now(UTC))
+    fake.put_page(DS_MAIN, {
+        "id": OTHERS, "created_time": when, "last_edited_time": when,
+        "created_by": {"object": "user", "id": BOT_ID},
+        "properties": {"Name": {"id": "enam", "type": "title", "title": text(name)}},
+    })
+
+
+@pytest.mark.parametrize("key", [None, "k-not-as"], ids=["without a key", "with a key"])
+def test_a_lost_post_takes_a_page_of_the_bot_saying_what_is_not_as_asked(
+    daemon: Daemon, fake: FakeNotion, key: str | None
+) -> None:
+    """The POST did not land, and the one page the look finds holds another name:
+    nothing proves it is not the one made (a person may have edited it), so it is
+    taken, the answer names what differs, and a revert does not trash it."""
+    put_others(fake, "Someone else's")
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    answer = create(daemon, "keeper", properties={"Name": "Mine"}, idempotency_key=key)
+
+    assert answer["ok"] is True and answer["id"] == OTHERS, answer
+    assert answer["not_as_asked"] == ["Name"]
+    assert len(fake.posts()) == 1
+    (w,) = daemon.writes()
+    after = json.loads(w["after_json"])
+    assert after["not_as_asked"] == ["Name"] and after["body_version"] == "unknown"
+    if key is not None:
+        again = create(daemon, "keeper", properties={"Name": "Mine"}, idempotency_key=key)
+        assert again["id"] == OTHERS and again["not_as_asked"] == ["Name"], again
+    reverted = daemon.call(op="revert", profile="keeper", write_id=answer["write_id"])
+    assert reverted["ok"] is False and reverted["code"] == "version_conflict", reverted
+    assert "trash_page" in reverted["error"]
+    assert fake.page(OTHERS)["in_trash"] is False
+
+
+def test_a_page_of_the_bot_made_after_the_answer_was_lost_and_not_as_asked_is_ambiguous(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The page was made more than the look back after the POST lost its answer:
+    not the one it made. Nothing is taken, nothing is made."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Mine"}, idempotency_key="k-late")
+    assert first["code"] == "outcome_unknown", first
+    age(daemon, first["write_id"], 600)
+    put_others(fake, "Someone else's")
+
+    again = create(daemon, properties={"Name": "Mine"}, idempotency_key="k-late")
+
+    assert again["ok"] is False and again["code"] == "ambiguous_retry", again
+    assert "new idempotency_key" in again["error"]
+    assert len(fake.posts()) == 1 and created_ids(fake) == []
+    assert fake.page(OTHERS)["in_trash"] is False
+
+
+def test_a_page_as_asked_made_after_the_answer_was_lost_is_taken(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Late but as asked: nothing tells it apart from the one made, as before."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Mine"}, idempotency_key="k-late-same")
+    age(daemon, first["write_id"], 600)
+    put_others(fake, "Mine")
+
+    again = create(daemon, properties={"Name": "Mine"}, idempotency_key="k-late-same")
+
+    assert again["ok"] is True and again["id"] == OTHERS, again
+    assert "not_as_asked" not in again
+
+
+def test_a_retry_that_found_nothing_keeps_when_the_answer_was_lost(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A retry left without an outcome does not move the time the answer was lost:
+    a page made long after that is still told apart from the one made."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Mine"}, idempotency_key="k-kept")
+    age(daemon, first["write_id"], 600)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    unread = create(daemon, properties={"Name": "Mine"}, idempotency_key="k-kept")
+    assert unread["code"] == "outcome_unknown", unread
+    put_others(fake, "Someone else's")
+
+    again = create(daemon, properties={"Name": "Mine"}, idempotency_key="k-kept")
+
+    assert again["ok"] is False and again["code"] == "ambiguous_retry", again
+    assert len(fake.posts()) == 1
+
+
+def test_a_page_found_as_asked_carries_no_not_as_asked_and_reverts_to_the_trash(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+
+    answer = create(daemon, "keeper", properties={"Name": "Mine"}, body="Hello",
+                    idempotency_key="k-as")
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    reverted = daemon.call(op="revert", profile="keeper", write_id=answer["write_id"])
+    assert reverted["ok"] is True, reverted
+    assert fake.page(answer["id"])["in_trash"] is True
+
+
+def test_a_page_found_without_the_body_asked_names_the_body(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    put_others(fake, "Mine")
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    answer = create(daemon, properties={"Name": "Mine"}, body="Hello", idempotency_key="k-b")
+
+    assert answer["ok"] is True and answer["id"] == OTHERS, answer
+    assert answer["not_as_asked"] == ["body"]
+
+
+def test_a_body_that_could_not_be_read_is_not_named_and_leaves_its_version_unknown(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail("^/v1/blocks/[^/]+/children", 500, times=50, method="GET")
+
+    answer = create(daemon, properties={"Name": "Mine"}, body="Hello", idempotency_key="k-u")
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    (w,) = daemon.writes()
+    assert json.loads(w["after_json"])["body_version"] == "unknown"
+
+
+def test_another_request_with_the_key_holds_the_page_to_the_earlier_body(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The key's earlier request is what the page is held to: its body too."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Draft one"}, body="Earlier",
+                   idempotency_key="k-other")
+    assert first["code"] == "outcome_unknown", first
+    put_others(fake, "Draft one")
+    age(daemon, first["write_id"], 61)
+
+    again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-other")
+
+    assert again["ok"] is True and again["id"] == OTHERS, again
+    assert again["input_differed"] is True and again["not_as_asked"] == ["body"]
 
 
 # -- 4. revert: to the trash ---------------------------------------------------------
