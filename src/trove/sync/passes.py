@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -35,6 +36,7 @@ from trove.notion import (
     RateLimited,
     RequestStats,
     Stopped,
+    refused_for_the_page,
 )
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
 from trove.settings import Settings, Source, bare, zone_of
@@ -49,6 +51,8 @@ from trove.sync.pages import (
 )
 from trove.sync.write import RunCounters
 from trove.version import page_version
+
+log = logging.getLogger("trove.sync.passes")
 
 
 def _before(moment: str | datetime, span: timedelta) -> str:
@@ -691,7 +695,10 @@ def _confirmed_gone(
     before the window left it: it is cut, not refuted and not gone.
     At most `limit` are read, in an order that changes with the start of the
     pass, so no candidate holds a place for good; the rest, and everything
-    after a read that fails, wait for the next full pass.
+    after a read that fails for a reason that is not the page's own (5xx, the
+    network, 429, a token refused with 401), wait for the next full pass. A page
+    Notion refuses for itself (another 4xx) is not gone either; it stays
+    unchecked, is logged, and the candidates after it are read.
     """
     order = sorted(candidates, key=lambda i: hashlib.sha256((now + i).encode()).hexdigest())
     gone: list[str] = []
@@ -704,7 +711,13 @@ def _confirmed_gone(
             page = client.get_page(page_id)
         except NotionHTTPError as exc:
             if exc.status not in GONE_STATUSES:
-                break
+                if not refused_for_the_page(exc):
+                    break
+                # Refused for the page itself, and on every read: not gone, and no
+                # reason to leave the rest unread. It stays unchecked, and is said.
+                log.warning("%s: %s: page %s is not read to see whether it is gone: %s",
+                            source.name, now, page_id, exc)
+                continue
             gone.append(page_id)
             answered_at = answered_at or client.received_at()
             counters.gone_unchecked -= 1

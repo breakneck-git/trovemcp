@@ -46,6 +46,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `list_templates` lists them; another id is refused (`invalid_value`) before
   anything is written. Before, any template page the integration could read was
   applied. The id is looked for through the templates endpoint, up to 100 a request.
+- A full pass no longer stops checking which missing pages are gone at a page Notion
+  refuses for itself on every read (a 4xx other than 401, 403, 404 and 429, such as
+  400): that page is not marked gone, stays counted in `gone_unchecked`, and is named
+  in the daemon's log with the status Notion gave, and the candidates after it are
+  read. Before, a page that came first in the order of the checks kept every other
+  missing page live, with nothing said. A 5xx, the network, a 429 and a 401 still stop
+  the checks for the next full pass, and still mark nothing gone.
 - The `version` of a page with a relation or people list of 25 or more, or a title or
   text of 25 or more page or user mentions, covers the whole value, not the 25 a page
   object shows. A write with an `expected_version` read before someone changed such a

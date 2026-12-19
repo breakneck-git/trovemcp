@@ -39,7 +39,7 @@ from typing import Any
 
 from trove import db
 from trove.errors import TroveError
-from trove.notion import NotionClient, NotionHTTPError
+from trove.notion import NotionClient, NotionHTTPError, refused_for_the_page
 from trove.settings import Settings, Source
 from trove.sources import known
 from trove.sync import pages, passes, write
@@ -79,7 +79,7 @@ def run(
                 pages.refused(exc, counters)  # no date to write: the page is passed over
             except TroveError as exc:
                 said = notion_error(exc) if isinstance(exc, NotionHTTPError) else str(exc)
-                if _of_the_page(exc):
+                if refused_for_the_page(exc):
                     refused.append(f"page {page_id}: {said}")
                     counters.gone_unchecked += 1
                 else:
@@ -96,13 +96,6 @@ def run(
         with write.transaction(conn):
             write.write_run(conn, "writeback", source.name, at, db.utc_now(),
                             error is None, error, counters)
-
-
-def _of_the_page(exc: TroveError) -> bool:
-    """Whether Notion refused this page alone: a 4xx other than 401, 403 and 429,
-    which would answer every page alike."""
-    return isinstance(exc, NotionHTTPError) and 400 <= exc.status < 500 \
-        and exc.status not in (401, 403, 429)
 
 
 def _candidates(conn: sqlite3.Connection, source: Source) -> list[str]:

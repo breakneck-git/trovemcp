@@ -7,6 +7,7 @@ and value is invented.
 from __future__ import annotations
 
 import hashlib
+import logging
 import sqlite3
 import threading
 from dataclasses import replace
@@ -404,7 +405,7 @@ def test_get_error_stops_checks_not_pass(fake, conn) -> None:
     assert st["full_error"] is None and st["attempt_error"] is None
 
 
-@pytest.mark.parametrize("status", [400, 401, 429])
+@pytest.mark.parametrize("status", [401, 429])
 def test_other_get_failure_stops_checks_not_pass(fake, conn, status) -> None:
     fill(fake, 4)
     client = client_for(fake)
@@ -420,6 +421,33 @@ def test_other_get_failure_stops_checks_not_pass(fake, conn, status) -> None:
     assert counters.pages_gone == 0 and counters.gone_unchecked == 3
     assert runs(conn)[-1]["ok"] == 1
     assert state(conn)["full_success_at"] == T1
+
+
+def test_a_candidate_refused_for_itself_does_not_stop_the_others_and_is_told(
+    fake, conn, caplog
+) -> None:
+    # A page Notion answers 400 for on every read (one it no longer serves as a page)
+    # is not gone; it is said, and the other candidates are still read though it
+    # comes first in the order of the checks.
+    fill(fake, 4)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    deleted = [page_id(n) for n in (1, 2, 3)]
+    for pid in deleted:
+        fake.delete(pid)
+    first = min(deleted, key=lambda i: hashlib.sha256((T1 + i).encode()).hexdigest())
+    fake.fail(rf"^/v1/pages/{first}$", 400, times=100, code="validation_error")
+
+    with caplog.at_level(logging.WARNING, logger="trove.sync"):
+        counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    for pid in deleted:
+        row = conn.execute("SELECT gone_at FROM pages WHERE id = ?", (pid,)).fetchone()
+        assert row[0] == (None if pid == first else T1), pid
+    assert counters.pages_gone == 2 and counters.gone_unchecked == 1
+    assert runs(conn)[-1]["ok"] == 1
+    told = [r.getMessage() for r in caplog.records if first in r.getMessage()]
+    assert len(told) == 1 and "400" in told[0] and "validation_error" in told[0]
 
 
 def test_stuck_candidates_do_not_starve(fake, conn) -> None:

@@ -119,6 +119,14 @@ STOPPED = "the sync was asked to stop"
 GONE_STATUSES = (403, 404)
 
 
+def refused_for_the_page(exc: BaseException) -> bool:
+    """Whether Notion refused this page alone: a 4xx other than 401, 403 and 429,
+    which would answer every page alike. Retrying the page cannot help, and
+    neither does stopping the pages after it."""
+    return isinstance(exc, NotionHTTPError) and 400 <= exc.status < 500 \
+        and exc.status not in (401, 403, 429)
+
+
 class Stopped(TroveError):
     """The sync was asked to stop: a pause was cut short, or a request was
     not sent at all."""
