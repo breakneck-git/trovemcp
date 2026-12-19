@@ -106,7 +106,7 @@ _RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
 WRITES_MAX = 100
 
 # A queue row of these says the page was edited or written since its body was
-# read (spec 4 §4.6); `first`, `sweep` and `render` only check a body that may
+# read; `first`, `sweep` and `render` only check a body that may
 # well be current. A body made by another version of `body.render` is not
 # current either (`KeptBody.current`, set in `Answer.kept_body`): its version is
 # not the one a write meets.

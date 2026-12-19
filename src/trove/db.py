@@ -232,7 +232,7 @@ def readable(found: int, needs: int | None) -> bool:
     return MIN_READ_SCHEMA <= found and (found if needs is None else needs) <= SCHEMA_VERSION
 
 
-# A collection is behind its schema (spec 1 §1.8.1) when the schema changed after
+# A collection is behind its schema when the schema changed after
 # the start of its last successful full pass: values read under the schema
 # before (a property added holds nothing, one renamed or retyped the old value)
 # wait for the next full pass. Strict: a full pass that read the change itself

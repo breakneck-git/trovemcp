@@ -85,3 +85,10 @@ def test_a_guard_that_is_named_but_missing_is_an_error(tmp_path: Path) -> None:
 def test_a_missing_input_file_is_an_error(tmp_path: Path) -> None:
     done = run(str(tmp_path / "nowhere.md"))
     assert done.returncode == 2
+
+
+def test_a_reference_to_a_spec_is_found() -> None:
+    sign = chr(0xA7)
+    done = run(stdin=f"As spec 3 {sign}2 says.\n")
+    assert done.returncode == 1
+    assert done.stdout == f"-:1: reference to an unpublished spec: spec 3 {sign}\n"

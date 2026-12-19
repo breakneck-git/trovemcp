@@ -8,6 +8,8 @@ files and the commit messages, and they live here:
 
 * an id shaped like a Notion id (a hyphenated UUID or 32 hex digits) that does
   not start with eight zeros is not synthetic, so probably real;
+* a reference to a spec by its number and a section sign: the specs are
+  not published, so the reader cannot follow it;
 * with `TROVE_DEPLOYMENT_GUARD` naming a TOML file kept outside the
   repository, the ids, hosts, paths and account names of that deployment.
 
@@ -40,6 +42,18 @@ def real_looking_ids(text: str) -> list[tuple[int, str]]:
             if not match.group(1).startswith("00000000"):
                 found.append((number, match.group(1)))
     return found
+
+
+SPEC_REFERENCE = re.compile(r"\bspecs? ?\d+(?:\.\d+)* ?\N{SECTION SIGN}", re.IGNORECASE)
+
+
+def spec_references(text: str) -> list[tuple[int, str]]:
+    """(line number, reference) of every `spec N §` in `text`."""
+    return [
+        (number, match.group(0))
+        for number, line in enumerate(text.splitlines(), start=1)
+        for match in SPEC_REFERENCE.finditer(line)
+    ]
 
 
 GUARD_ENV = "TROVE_DEPLOYMENT_GUARD"
@@ -125,6 +139,9 @@ def deployment_words(text: str, guard: DeploymentGuard) -> list[tuple[int, str]]
 def findings(text: str, guard: DeploymentGuard) -> list[tuple[int, str]]:
     """(line number, what) of everything the rules find in `text`, by line."""
     found = [(n, f"id that is not synthetic: {i}") for n, i in real_looking_ids(text)]
+    found += [
+        (n, f"reference to an unpublished spec: {r}") for n, r in spec_references(text)
+    ]
     found += [(n, "id the deployment guard lists") for n, _ in deployment_ids(text, guard)]
     found += [
         (n, f"name the deployment guard lists: {w}") for n, w in deployment_words(text, guard)

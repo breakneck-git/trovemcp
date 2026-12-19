@@ -571,8 +571,7 @@ def test_b_with_an_unreadable_start_is_written_not_cut(fake, conn) -> None:
 
 
 def test_b_before_window_without_edit_time_is_kept(fake, conn) -> None:
-    # B's answer lacks last_edited_time: it is refused whole (spec 1 §1.7.1),
-    # not cut.
+    # B's answer lacks last_edited_time: it is refused whole, not cut.
     fake.add_source(DS_LOG, {"title": [], "properties": {
         "Name": TITLE, "Start": {"id": START, "name": "Start", "type": "date", "date": {}}}})
     fake.put_page(DS, a_page(1, []))

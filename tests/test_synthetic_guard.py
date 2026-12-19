@@ -32,6 +32,7 @@ from tools.text_guard import (
     id_hash,
     load_deployment_guard,
     real_looking_ids,
+    spec_references,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -156,6 +157,33 @@ def test_an_id_in_the_code_readme_docs_or_a_commit_message_is_found(
     ]
     [(sha, _)] = [c for c in commit_messages(tmp_path) if real in c[1]]
     assert commit_message_ids(tmp_path) == [f"{sha[:12]}: {real}"]
+
+
+def test_no_references_to_specs_outside_the_repository() -> None:
+    """The specs a change was made by are not published: a comment that sends the
+    reader to one points nowhere. Say what it says instead."""
+    violations = [
+        f"{path.relative_to(ROOT)}:{number}: {found}"
+        for path in scanned_files()
+        for number, found in spec_references(
+            path.read_text(encoding="utf-8", errors="replace")
+        )
+    ]
+    assert not violations, "references to unpublished specs:\n" + "\n".join(violations)
+
+
+def test_guard_flags_references_to_specs() -> None:
+    # Assembled from pieces so this file does not trip the guard itself.
+    sign = chr(0xA7)
+    text = (
+        f"# read (spec 4 {sign}4.6); more\n"
+        f"behind (Spec 1 {sign}1.8.1) when\n"
+        f"see specs 12{sign}3\n"
+        "the MCP spec, section 4\nspec 2 says\n"
+    )
+    assert spec_references(text) == [
+        (1, f"spec 4 {sign}"), (2, f"Spec 1 {sign}"), (3, f"specs 12{sign}"),
+    ]
 
 
 def test_guard_reads_every_commit_message() -> None:
