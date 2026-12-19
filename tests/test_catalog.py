@@ -135,10 +135,9 @@ def test_reload_only_changed_collection(cat: Catalog, sync: SyncDb) -> None:
             assert after[name] is before[name], name
 
 
-def test_synced_at_only_commit_does_not_reload(cat: Catalog, sync: SyncDb) -> None:
+def test_a_success_mark_alone_does_not_reload(cat: Catalog, sync: SyncDb) -> None:
     before = cat.answer().load("loans")
     rev = sync.data_rev("loans")
-    write.upsert_pages(sync.conn, sync.sources["loans"], [], LATER, repeats=[page_id(11)])
     sync.succeed("loans", LATER)
     assert sync.data_rev("loans") == rev
     assert cat.answer().load("loans") is before

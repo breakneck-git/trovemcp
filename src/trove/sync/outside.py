@@ -277,7 +277,6 @@ def _read(
         # as a pass over a collection takes it (`passes._write_listing`).
         version = page_version(strip_volatile(by_id(page["properties"])))
         if write.unchanged(conn, source, page, version, settings.sync.relation_page_limit):
-            answer.repeated.append(page["id"])
             continue
         props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
         answer.rows.append(write.Row(page, strip_volatile(props), version, incomplete, fetched_at))

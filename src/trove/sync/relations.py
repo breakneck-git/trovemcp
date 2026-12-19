@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime, tzinfo
 from typing import Any
 
@@ -156,22 +156,29 @@ def diff(
     return moved
 
 
-def sides(
-    conn: sqlite3.Connection, page_id: str, props: dict[str, Any], schema: dict
-) -> set[str]:
-    """Every page on the other side of the page's relations as the database holds
-    them: those its relations point to, and the live pages stored as holding its
-    id, which take in those it left. What an earlier difference would have named
-    when it is no longer there to take."""
-    out: set[str] = set()
-    for pid in _relation_pids(schema, props):
-        out |= relation_ids(props, pid)
-    out |= {
-        found[0] for found in conn.execute(
-            "SELECT id FROM pages WHERE id != ? AND gone_at IS NULL AND instr(props_json, ?) > 0",
-            (page_id, json.dumps(page_id)),
-        )
-    }
+def sides(conn: sqlite3.Connection, page_ids: Iterable[str]) -> dict[str, set[str]]:
+    """Every page on the other side of each page's relations as the database holds
+    them: those its stored relations point to, and the live pages stored as holding
+    its id, which take in those it left. What an earlier difference would have
+    named when it is no longer there to take. One look through the pages for all."""
+    ids = list(page_ids)
+    out: dict[str, set[str]] = {page_id: set() for page_id in ids}
+    if not ids:
+        return out
+    for page_id in ids:
+        found = conn.execute("SELECT props_json FROM pages WHERE id = ?", (page_id,)).fetchone()
+        props = json.loads(found[0]) if found is not None else {}
+        for pid in _relation_pids({}, props):
+            out[page_id] |= relation_ids(props, pid)
+    needles = {page_id: json.dumps(page_id) for page_id in ids}
+    holding = " OR ".join("instr(props_json, ?) > 0" for _ in ids)
+    for other, props_json in conn.execute(
+        f"SELECT id, props_json FROM pages WHERE gone_at IS NULL AND ({holding})",
+        list(needles.values()),
+    ):
+        for page_id, needle in needles.items():
+            if other != page_id and needle in props_json:
+                out[page_id].add(other)
     return out
 
 
@@ -196,6 +203,7 @@ def reread_reverse(
     *,
     windows: Mapping[str, tuple[str, datetime, tzinfo]] | None = None,
     read: bool = True,
+    then: Mapping[str, int] | None = None,
 ) -> RunCounters:
     """Read by id and write the pages on the other side of a changed relation.
 
@@ -205,7 +213,8 @@ def reread_reverse(
     database (out of the window, out of the collections) and a B listed by a
     request sent after A's answer, already read with the new relation. At most
     `reverse_reread_max` are read; the rest wait for the full pass. With
-    `read=False` none is read: every B that would have been waits.
+    `read=False` none is read: every B that would have been waits. `then`, like
+    `pending`, holds Bs to read after those of `pending`, within the same limit.
 
     A B that Notion serves as trashed or archived, answers 404 or 403 for, or
     places outside the configured collections is not written: its row and
@@ -221,8 +230,10 @@ def reread_reverse(
     """
     counters = RunCounters()
     stored: dict[str, str] = {}
-    for b in sorted(pending):
-        if read_at.get(b, 0) > pending[b]:
+    after = {b: seq for b, seq in (then or {}).items() if b not in pending}
+    asked = {**pending, **after}
+    for b in [*sorted(pending), *sorted(after)]:
+        if read_at.get(b, 0) > asked[b]:
             continue
         found = conn.execute("SELECT last_edited_time FROM pages WHERE id = ?", (b,)).fetchone()
         if found is not None:

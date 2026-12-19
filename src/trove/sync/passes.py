@@ -150,7 +150,6 @@ class Answer:
         self._keep_body, self._counters = keep_body, counters
         self._seq: int | None = None
         self.rows: list[write.Row] = []
-        self.repeated: list[str] = []
 
     def read(self, items: Iterator[tuple[int, str, dict]]) -> Iterator[tuple[int, str, dict]]:
         """The items of a listing, `(seq, ...)`, as they come; the answer gathered so
@@ -174,9 +173,9 @@ class Answer:
     def write(self) -> None:
         """Write what is gathered, if anything, and begin anew."""
         results = write.upsert_pages(self._conn, self._source, self.rows, self._now,
-                                     keep_body=self._keep_body, repeats=self.repeated)
+                                     keep_body=self._keep_body)
         self._counters.pages_upserted += sum(result.changed for result in results)
-        self.rows, self.repeated = [], []
+        self.rows = []
 
 
 def window_usable(schema: dict, field_id: str) -> str | None:
@@ -478,15 +477,25 @@ def _other_side(
     *,
     read: bool,
 ) -> None:
-    """Read the other side of the relations the pass changed into `counters`."""
+    """Read the other side of the relations the pass changed into `counters`: the
+    Bs of its own differences first, then, as far as `reverse_reread_max` goes, the
+    Bs of the pages it marked (`_Reverse.mark`), found in one look through the
+    database."""
     windows = windows_of(conn, settings, started_at)
+    then: dict[str, int] = {}
+    if read and reverse.marked:
+        for page_id, others in relations.sides(conn, reverse.marked).items():
+            for b in others:
+                then[b] = max(then.get(b, 0), reverse.marked[page_id])
     other_side = relations.reread_reverse(
         conn, client, settings, reverse.pending, reverse.read_at, started_at,
-        windows=windows, read=read,
+        windows=windows, read=read, then=then,
     )
     counters.rel_reread = other_side.rel_reread
     counters.rel_moved = other_side.rel_moved
-    counters.rel_deferred = other_side.rel_deferred
+    # A page marked but not looked into waits with its Bs, counted once.
+    counters.rel_deferred = other_side.rel_deferred + reverse.over + (
+        0 if read else len(reverse.marked))
     counters.pages_refused += other_side.pages_refused
     counters.pages_pruned = other_side.pages_pruned
 
@@ -614,7 +623,7 @@ def _write_listing(
     """Write every page the query lists; the ids seen.
 
     With `repeats`, a page stored at the same `version` and `last_edited_time`
-    only has `synced_at` moved: its cut fields are not read again.
+    is not written: its cut fields are not read again, its `synced_at` stays.
     With `reverse`, the request that brought each page is noted, and so are the
     pages on the other side of each relation that changed. With `lag_from`, the
     pass's start, `seen_lag_max_s` takes the largest `lag_from − last_edited_time`
@@ -643,13 +652,8 @@ def _write_listing(
             if reverse is not None and _written_since(conn, page["id"], mark, now):
                 # Written by a pass that failed before reading its other side, or
                 # since: there is no difference left to show which B moved, so
-                # every B of the page is read again.
-                stored, _cut = _stored(conn, page["id"])
-                others = relations.sides(conn, page["id"], stored or {}, schema)
-                counters.rel_seen += bool(others)
-                for b in others:
-                    reverse.pending[b] = max(reverse.pending.get(b, 0), seq)
-            answer.repeated.append(page["id"])
+                # every B of the page is to be read again (`_other_side`).
+                reverse.mark(page["id"], seq, settings.sync.reverse_reread_max)
             continue
         if lag_from is not None and _stored_version(conn, page["id"]) != version:
             lag = (lag_from - edited).total_seconds()
@@ -670,11 +674,22 @@ def _write_listing(
 @dataclass
 class _Reverse:
     """What an incremental pass gathers for the other side of a relation:
-    page B → number of the request that brought the latest A pointing at it, and
-    each listed page → number of the request that brought it."""
+    page B → number of the request that brought the latest A pointing at it,
+    each listed page → number of the request that brought it, and each page
+    written since the last pass that ended well and listed as stored → number
+    of the request that brought it, at most `reverse_reread_max` of them; those
+    past it are counted in `over`."""
 
     pending: dict[str, int] = field(default_factory=dict)
     read_at: dict[str, int] = field(default_factory=dict)
+    marked: dict[str, int] = field(default_factory=dict)
+    over: int = 0
+
+    def mark(self, page_id: str, seq: int, limit: int) -> None:
+        if page_id in self.marked or len(self.marked) < limit:
+            self.marked[page_id] = max(self.marked.get(page_id, 0), seq)
+        else:
+            self.over += 1
 
 
 def _stored_version(conn: sqlite3.Connection, page_id: str) -> str | None:

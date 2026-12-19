@@ -2,7 +2,7 @@
 
 It asks Notion for the pages edited since the start of the last successful pass,
 less the overlap; a page already stored with the same `version` and
-`last_edited_time` only has its `synced_at` moved. The success mark moves only
+`last_edited_time` is not written again, its `synced_at` left as it was. The success mark moves only
 after the whole collection was read; a pass that changed nothing adds its
 counters to the hour's `incremental_idle` row. Deletions and the window's cut
 belong to the full pass alone. Notion is the fake on 127.0.0.1 and the
@@ -202,7 +202,7 @@ def test_same_page_in_nine_responses_completes_once(fake, conn) -> None:
     assert item_requests(fake, mark) == 0
     assert len(query_filters(fake, mark)) == 8  # the page was listed every time
     row = conn.execute("SELECT * FROM pages WHERE id=?", (page_id(1),)).fetchone()
-    assert row["synced_at"] == at(135)
+    assert row["synced_at"] == at(15)  # written once, listed as stored since
     assert row["incomplete_json"] is None
     assert '"has_more":false' in row["props_json"]
     assert state(conn)["data_rev"] == rev

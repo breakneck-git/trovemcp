@@ -3,8 +3,8 @@ state and the journal.
 
 Every change to a collection's data moves its `data_rev` and recounts
 `pages_live` in the same transaction, so a reader that takes both in one
-read transaction never sees half a write. Moving only `synced_at` changes no data
-and leaves `data_rev` alone.
+read transaction never sees half a write. A page's `synced_at` is when the sync last
+wrote its row: a page listed as it is stored is not written, and keeps it.
 """
 
 from __future__ import annotations
@@ -240,21 +240,17 @@ def upsert_pages(
     now: str,
     *,
     keep_body: bool = False,
-    repeats: Collection[str] = (),
 ) -> list[Upsert]:
     """Write the pages of one listing answer in one transaction, each as `_upsert_row`
-    writes it, in order: a page given twice is left as the last. The ids in `repeats`,
-    listed as they are stored, only have `synced_at` moved. Each collection whose data
-    changed (this one, and one a page moved here from) has `data_rev` moved once.
+    writes it, in order: a page given twice is left as the last. Each collection whose
+    data changed (this one, and one a page moved here from) has `data_rev` moved once.
     Nothing is read from Notion here: the rows come whole. With nothing to write, no
     transaction is begun."""
-    if not rows and not repeats:
+    if not rows:
         return []
     touched: set[str] = set()
     with transaction(conn):
         results = [_upsert_row(conn, source, row, now, keep_body, touched) for row in rows]
-        conn.executemany("UPDATE pages SET synced_at = ? WHERE id = ?",
-                         [(now, page_id) for page_id in repeats])
         for data_source_id in sorted(touched):
             _touch_state(conn, data_source_id)
     return results

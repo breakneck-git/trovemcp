@@ -400,6 +400,13 @@ def test_unreadable_b_does_not_fail_a(fake, conn) -> None:
     assert back_ids(conn, b_id(2)) == [page_id(1)]
 
 
+def store_fillers(fake: FakeNotion) -> None:
+    """The fillers of `a_then_fillers`, put before the baseline: a later pass lists
+    them as stored, and does not write them."""
+    for n in range(10, 109):
+        fake.put_page(DS, filler(n))
+
+
 def a_then_fillers(fake: FakeNotion) -> None:
     """A with a changed relation fills the first response with 99 fillers."""
     fake.put_page(DS, a_page(1, [b_id(1)], edited="2026-10-17T07:00:20.000Z"))
@@ -622,6 +629,7 @@ def test_a_written_by_a_failed_pass_has_its_other_side_read_by_the_next(
     fake.put_page(DS, a_page(1, [b_id(2)]))
     fake.put_page(DS_OTHER, b_page(1, []))
     fake.put_page(DS_OTHER, b_page(2, [page_id(1)]))
+    store_fillers(fake)
     client = client_for(fake)
     baseline(fake, conn, client)
 
@@ -675,24 +683,99 @@ def test_failed_pass_other_sides_past_the_limit_wait_for_the_full_pass(
     fake.put_page(DS, a_page(1, []))
     for n in (1, 2, 3):
         fake.put_page(DS_OTHER, b_page(n, []))
+    store_fillers(fake)
     client = client_for(fake)
     baseline(fake, conn, client)
     fake.put_page(DS, a_page(1, [b_id(1), b_id(2), b_id(3)], edited=NEW_EDIT))
-    for n in range(10, 109):
-        fake.put_page(DS, filler(n))
     fake.put_page(DS, filler(300))
     fail_after_a("database", fake, client, monkeypatch)
     with pytest.raises(sqlite3.OperationalError):
         passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
     monkeypatch.undo()
 
-    limited = Settings(sync=SyncSettings(overlap_s=120, reverse_reread_max=2),
-                       host=SETTINGS.host, sources=SETTINGS.sources)
     mark = len(fake.requests)
-    counters = passes.incremental_pass(conn, client, limited, LOANS, T2)
+    counters = passes.incremental_pass(conn, client, limited(2), LOANS, T2)
 
     assert len(page_gets(fake, mark)) == 2
     assert (counters.rel_reread, counters.rel_deferred) == (2, 1)
+
+
+def limited(n: int) -> Settings:
+    return Settings(sync=SyncSettings(overlap_s=120, reverse_reread_max=n),
+                    host=SETTINGS.host, sources=SETTINGS.sources)
+
+
+def test_a_failed_pass_of_repeats_alone_marks_nothing(fake, conn) -> None:
+    # Every page the failed pass listed was stored as listed: nothing was written,
+    # so the next pass asks for no B.
+    a_then_fillers(fake)
+    fake.put_page(DS_OTHER, b_page(1, [page_id(1)]))
+    client = client_for(fake)
+    baseline(fake, conn, client)
+    fake.fail(r"/query$", 429, times=3, after=1, retry_after="0", code="rate_limited")
+    with pytest.raises(RateLimited):
+        passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+
+    mark = len(fake.requests)
+    passes.incremental_pass(conn, client, SETTINGS, LOANS, T2)
+
+    assert page_gets(fake, mark) == []
+
+
+def test_the_bs_of_this_passs_own_changes_come_before_those_of_a_failed_pass(
+    fake, conn, monkeypatch
+) -> None:
+    fake.put_page(DS, a_page(1, []))
+    fake.put_page(DS, a_page(2, []))
+    fake.put_page(DS_OTHER, b_page(1, []))
+    fake.put_page(DS_OTHER, b_page(9, []))
+    store_fillers(fake)
+    client = client_for(fake)
+    baseline(fake, conn, client)
+    a_then_fillers(fake)  # A1 takes B1
+    fail_after_a("database", fake, client, monkeypatch)
+    with pytest.raises(sqlite3.OperationalError):
+        passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+    monkeypatch.undo()
+
+    fake.put_page(DS, a_page(2, [b_id(9)], edited="2026-10-17T07:01:30.000Z"))
+    fake.put_page(DS_OTHER, b_page(9, [page_id(2)]))
+    mark = len(fake.requests)
+    counters = passes.incremental_pass(conn, client, limited(1), LOANS, T2)
+
+    assert page_gets(fake, mark) == [b_id(9)]
+    assert back_ids(conn, b_id(9)) == [page_id(2)]
+    assert counters.rel_deferred == 1
+
+
+def test_pages_of_a_failed_pass_past_the_limit_wait_for_the_full_pass(
+    fake, conn, monkeypatch
+) -> None:
+    # Each page of a failed pass costs a look through the database for the pages
+    # pointing at it: at most `reverse_reread_max` are taken a pass, each one
+    # past it counts deferred, and its Bs are not looked for.
+    for n in (1, 2, 3):
+        fake.put_page(DS, a_page(n, []))
+    for n in range(1, 7):
+        fake.put_page(DS_OTHER, b_page(n, []))
+    for n in range(10, 107):
+        fake.put_page(DS, filler(n))
+    client = client_for(fake)
+    baseline(fake, conn, client)
+    for n in (1, 2, 3):
+        fake.put_page(DS, a_page(n, [b_id(2 * n - 1), b_id(2 * n)], edited=NEW_EDIT))
+    fake.put_page(DS, filler(300))
+    fail_after_a("database", fake, client, monkeypatch)
+    with pytest.raises(sqlite3.OperationalError):
+        passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+    monkeypatch.undo()
+
+    mark = len(fake.requests)
+    counters = passes.incremental_pass(conn, client, limited(1), LOANS, T2)
+
+    assert len(page_gets(fake, mark)) == 1
+    # One B of the page taken waits, and so do the two pages past the limit.
+    assert counters.rel_deferred == 1 + 2
 
 
 def test_b_not_stored_is_not_read(fake, conn) -> None:

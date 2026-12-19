@@ -76,7 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the page for a repeat, and the pages on the other side kept the old relation until a
   full pass. Now a page written after the last pass that ended well has every page on
   the other side of its relations read again, those it points to and those stored as
-  pointing to it, within `reverse_reread_max`; the rest wait for the full pass.
+  pointing to it: after the pages on the other side of the pass's own changes, within
+  `reverse_reread_max`, and from at most `reverse_reread_max` such pages a pass; the
+  rest count in `rel_deferred` and wait for the full pass. A page a pass lists as it is
+  stored is no longer written: its `synced_at` stays when the sync last wrote it.
 - A key of `properties` (`update_page`, `create_page`) or the `property` of a
   schema change (`update_schema`, `update_schema_destructive`) that is the name of
   one property and the id of another is refused (`invalid_value`), the answer
