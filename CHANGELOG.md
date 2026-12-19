@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `[bodies] rpm` too low for one request in a pause (`rpm × pause < 60 s`, such
   as `rpm = 2` with a 15 s pause), bodies are read: a round carries the part of a
   request it left unspent, up to one request, to the next, where before no body was
-  ever read.
+  ever read. The pages above a body read empty, read by id past a round's budget,
+  are owed by the rounds after, so `rpm` holds over time.
 - A page renamed is found by its new title in a `body` condition at once, when the
   sync writes its properties, not only once its body is read again: a read that kept
   failing, or a rename in the minute of the read, left the old title in the index.

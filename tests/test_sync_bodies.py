@@ -702,6 +702,55 @@ def test_a_round_with_nothing_to_read_saves_no_more_than_one_request(conn, fake)
     assert len(body_gets(fake)) == 2  # not the thirty unspent
 
 
+def test_requests_up_the_pages_above_an_emptied_body_count_against_rpm(conn, fake) -> None:
+    """The pages above a body read empty are read by id, past the round's
+    budget; what they took over it is owed by the rounds after."""
+    chain = [page_id(n) for n in range(610, 616)]  # the topmost first, CHILD last
+    fake.put_loose_page(loose_page(610))
+    for above, n in zip(chain, range(611, 616), strict=False):
+        fake.put_loose_page(loose_page(n), {"type": "page_id", "page_id": above})
+    for n in range(620, 630):
+        fake.put_loose_page(loose_page(n))
+        put_body(fake, page_id(n), [block("paragraph", f"filler {n}")])
+    put_body(fake, chain[-1], [block("paragraph", "kept text")])
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    put_body(fake, chain[-1], [])
+    clock.advance(bodies.SWEEP_S + 60)  # every body read again by the sweep of bodies
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    mark = len(fake.requests)
+
+    for _ in range(12):  # twelve rounds of a second: twelve requests at 60 a minute
+        worker.drain(1, threading.Event())
+        clock.advance(1)
+
+    assert len(page_gets(fake, mark)) >= 6  # the emptied body was read, its pages above too
+    assert len(body_gets(fake, mark)) + len(page_gets(fake, mark)) <= 12 + 1
+
+
+def test_a_round_that_fails_part_way_carries_nothing(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", "text")])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=2))
+    stop = threading.Event()
+    worker.drain(15, stop)  # half a request, carried
+    real = worker._next
+
+    def failing(keeping: list[str]):
+        monkeypatch.setattr(worker, "_next", real)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(worker, "_next", failing)
+    with pytest.raises(sqlite3.OperationalError):
+        worker.drain(15, stop)  # the half carried and a half of its own, then a failure
+
+    worker.drain(15, stop)  # half a request again: what was carried went with the failure
+    assert body_gets(fake) == []
+
+
 @pytest.mark.parametrize("meanwhile", ["edited", "gone"])
 def test_a_body_left_under_way_is_not_read_on_once_its_queuing_changed(
     conn, fake, meanwhile: str

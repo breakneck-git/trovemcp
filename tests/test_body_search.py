@@ -228,6 +228,21 @@ def test_a_page_written_again_as_it_was_keeps_one_row_in_the_index(
     assert _index_rows(sync_db, "mitre") == 1
 
 
+def test_a_page_written_again_unchanged_leaves_the_index_alone(kept: Bodies, sync_db) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+    sync_db.put("loans", 12, Name="Mitre saw", edited="2026-10-18T07:00:00.000Z")
+    statements: list[str] = []
+    sync_db.conn.set_trace_callback(statements.append)
+    try:
+        sync_db.put("loans", 12, Name="Mitre saw", edited="2026-10-18T07:00:00.000Z")
+    finally:
+        sync_db.conn.set_trace_callback(None)
+
+    assert statements  # the page was written
+    assert not [s for s in statements if body_search.TABLE in s]
+
+
 def test_a_page_gone_or_out_of_the_window_is_found_no_more(kept: Bodies, sync_db) -> None:
     for page in (DRILL, SAW, LADDER):
         kept.put(page, "common text")
