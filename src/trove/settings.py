@@ -2,9 +2,11 @@
 
 The sync's configuration sits beside the briefing's and the dossier's in the same
 file but is read separately: this module reads [sync], [hosts.*], [[sources]]
-and [write], and refuses a table it does not know at the top level, [briefing]
-and [dossier] (`config.py`) aside. Every mistake in them is a ConfigInvalid that names the key and, where
-there is one, the source — a traceback would tell the person who mistyped nothing.
+and [write], and refuses a table it does not know at the top level; [briefing]
+and [dossier] are `config.py`'s, read with the same `read_toml`, `as_table` and
+`reject_unknown`. Every mistake in them is a ConfigInvalid that names the key
+and, where there is one, the source — a traceback would tell the person who
+mistyped nothing.
 """
 
 from __future__ import annotations
@@ -220,8 +222,8 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
     from the environment is the process's own: `~` expanded, relative to the cwd.
     """
     where = str(path)
-    raw = _read(path)
-    _reject_unknown(raw, _TOP_LEVEL, "the file", where)
+    raw = read_toml(path)
+    reject_unknown(raw, _TOP_LEVEL, "the file", where)
     _refuse_old_window_keys(raw, where)
     sources = _sources(raw.get("sources"), where)
     sync = _sync(raw.get("sync", {}), where)
@@ -245,8 +247,8 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
 def load_export_contract(path: Path) -> Mapping[str, Shape]:
     """The [export.contract] of a trove.toml alone, for a check that runs with no
     host chosen (`trove-export-check`)."""
-    raw = _read(path)
-    _reject_unknown(raw, _TOP_LEVEL, "the file", str(path))
+    raw = read_toml(path)
+    reject_unknown(raw, _TOP_LEVEL, "the file", str(path))
     return _export(raw.get("export", {}), str(path))
 
 
@@ -257,7 +259,7 @@ def _file_path(text: str, config: Path) -> Path:
     return (config.parent / Path(text).expanduser()).absolute()
 
 
-def _read(path: Path) -> dict[str, Any]:
+def read_toml(path: Path) -> dict[str, Any]:
     where = str(path)
     try:
         return tomllib.loads(Path(path).read_text(encoding="utf-8"))
@@ -268,14 +270,14 @@ def _read(path: Path) -> dict[str, Any]:
 
 
 def _export(raw: Any, where: str) -> Mapping[str, Shape]:
-    table = _table(raw, "[export]", where)
-    _reject_unknown(table, {"contract"}, "[export]", where)
-    contract = _table(table.get("contract", {}), "[export.contract]", where)
+    table = as_table(raw, "[export]", where)
+    reject_unknown(table, {"contract"}, "[export]", where)
+    contract = as_table(table.get("contract", {}), "[export.contract]", where)
     shapes: dict[str, Shape] = {}
     for collection, entry in contract.items():
         label = f"[export.contract.{collection}]"
-        entry = _table(entry, label, where)
-        _reject_unknown(entry, {"wrapper", "item"}, label, where)
+        entry = as_table(entry, label, where)
+        reject_unknown(entry, {"wrapper", "item"}, label, where)
         shapes[collection] = Shape(
             wrapper=_types(entry.get("wrapper", {}), f"{label} wrapper", where),
             item=_types(entry.get("item", {}), f"{label} item", where),
@@ -284,7 +286,7 @@ def _export(raw: Any, where: str) -> Mapping[str, Shape]:
 
 
 def _types(raw: Any, label: str, where: str) -> Mapping[str, tuple[str, ...]]:
-    table = _table(raw, label, where)
+    table = as_table(raw, label, where)
     keys: dict[str, tuple[str, ...]] = {}
     for key, types in table.items():
         if (
@@ -307,8 +309,8 @@ _SOCKET_PATH_MAX = 103
 
 
 def _write(raw: Any, where: str, config: Path) -> WriteSettings:
-    table = _table(raw, "[write]", where)
-    _reject_unknown(table, {"socket", "profiles", "accounts"}, "[write]", where)
+    table = as_table(raw, "[write]", where)
+    reject_unknown(table, {"socket", "profiles", "accounts"}, "[write]", where)
     socket = _file_path(_text(table, "socket", "[write]", where), config)
     if len(str(socket).encode()) > _SOCKET_PATH_MAX:
         raise ConfigInvalid(
@@ -323,7 +325,7 @@ def _write(raw: Any, where: str, config: Path) -> WriteSettings:
 
 def _accounts(raw: Any, where: str) -> Mapping[str, tuple[str, ...]]:
     """`[write.accounts]`: account name = list of profile names, `["*"]` or `[]`."""
-    table = _table(raw, "[write.accounts]", where)
+    table = as_table(raw, "[write.accounts]", where)
     accounts: dict[str, tuple[str, ...]] = {}
     for name in table:
         if not name:
@@ -382,13 +384,13 @@ def zone_of(text: str) -> tzinfo:
     return zone
 
 
-def _table(value: Any, label: str, where: str) -> dict[str, Any]:
+def as_table(value: Any, label: str, where: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ConfigInvalid(where, f"{label} must be a table")
     return value
 
 
-def _reject_unknown(entry: dict[str, Any], known: set[str], label: str, where: str) -> None:
+def reject_unknown(entry: dict[str, Any], known: set[str], label: str, where: str) -> None:
     for key in entry:
         if key not in known:
             raise ConfigInvalid(
@@ -508,8 +510,8 @@ def _in_range(value: Any, label: str, whole: bool, lowest: float | None, where: 
 
 
 def _bodies(raw: Any, where: str) -> BodySettings:
-    table = _table(raw, "[bodies]", where)
-    _reject_unknown(table, {f.name for f in fields(BodySettings)}, "[bodies]", where)
+    table = as_table(raw, "[bodies]", where)
+    reject_unknown(table, {f.name for f in fields(BodySettings)}, "[bodies]", where)
     enabled = table.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ConfigInvalid(where, "[bodies] enabled must be true or false")
@@ -521,9 +523,9 @@ def _bodies(raw: Any, where: str) -> BodySettings:
 
 
 def _sync(raw: Any, where: str) -> SyncSettings:
-    table = _table(raw, "[sync]", where)
+    table = as_table(raw, "[sync]", where)
     known = {f.name for f in fields(SyncSettings)}
-    _reject_unknown(table, known, "[sync]", where)
+    reject_unknown(table, known, "[sync]", where)
     defaults = SyncSettings()
     for key, value in table.items():
         if key == "exclude":
@@ -562,7 +564,7 @@ def _sync(raw: Any, where: str) -> SyncSettings:
 
 
 def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
-    table = _table(hosts, "[hosts]", where)
+    table = as_table(hosts, "[hosts]", where)
     name = wanted or os.environ.get("TROVE_HOST")
     if not name and len(table) == 1:
         (name,) = table
@@ -576,8 +578,8 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
             where, f"no host {name!r} in [hosts]; available: {', '.join(sorted(table))}"
         )
     label = f"[hosts.{name}]"
-    entry = _table(table[name], label, where)
-    _reject_unknown(
+    entry = as_table(table[name], label, where)
+    reject_unknown(
         entry,
         {"role", "db_path", "incremental_interval_s", "integration", "token_env", "export_dir"},
         label,
@@ -636,8 +638,8 @@ def _writeback(
     source must say which status and which of its values close a page."""
     if "writeback" not in entry:
         return None
-    table = _table(entry["writeback"], f"{label} [sources.writeback]", where)
-    _reject_unknown(table, _WRITEBACK_KEYS, f"{label} [sources.writeback]", where)
+    table = as_table(entry["writeback"], f"{label} [sources.writeback]", where)
+    reject_unknown(table, _WRITEBACK_KEYS, f"{label} [sources.writeback]", where)
     if not status_field or not closed_status:
         raise ConfigInvalid(
             where, f"{label} [sources.writeback] needs status_field and closed_status: "
@@ -772,7 +774,7 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
         raise ConfigInvalid(where, "sources must be written as [[sources]], one block per source")
     sources = []
     for index, entry in enumerate(raw, start=1):
-        entry = _table(entry, f"[[sources]] #{index}", where)
+        entry = as_table(entry, f"[[sources]] #{index}", where)
         name = entry.get("name")
         if not isinstance(name, str) or not name:
             raise ConfigInvalid(where, f"[[sources]] #{index} has no name")
@@ -799,7 +801,7 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
             sources.append(Source(name=PAGES, data_source_id=PAGES, export=export,
                                   bodies=bodies))
             continue
-        _reject_unknown(entry, _SOURCE_KEYS, label, where)
+        reject_unknown(entry, _SOURCE_KEYS, label, where)
         window_field = _text(entry, "window_field", label, where, optional=True)
         window_days = _window_days(entry, window_field, label, where)
         archived_rollup = _text(entry, "archived_rollup", label, where, optional=True)

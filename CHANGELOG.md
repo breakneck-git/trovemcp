@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A key `[briefing]`, `[dossier]` or a `[[briefing.sections]]` entry does not take is
+  refused when the MCP server starts, with the table and the key named (`[dossier]
+  has no key 'projects_colection'`), as in the sync's own tables: a typo once turned
+  the dossier, or a part of a section, off in silence. The sync daemon does not read
+  these tables and is not affected. Check a config with such a key before updating.
+
 ### Fixed
 
 - With `[bodies] rpm` too low for one request in a pause (`rpm × pause < 60 s`, such

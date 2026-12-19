@@ -133,6 +133,47 @@ def test_a_briefing_section_with_bad_fields_or_sort_is_refused_on_load(
     assert "briefing" in str(raised.value) and key in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    "text, label, key",
+    [
+        ("[dossier]\nprojects_colection = \"areas\"\n", "[dossier]", "projects_colection"),
+        ("[briefing]\ntoday_tokn = \"@today\"\n", "[briefing]", "today_tokn"),
+        (('[[briefing.sections]]\ntitle = "a"\ncollection = "loans"\n\n'
+         '[[briefing.sections]]\ntitle = "b"\ncollection = "loans"\nsrot = "Name"\n'),
+         "[[briefing.sections]] #2", "srot"),
+    ],
+)
+def test_a_key_no_scenario_reads_is_refused_with_its_table_and_name(
+    tmp_path: Path, text: str, label: str, key: str
+) -> None:
+    """A typo once turned the dossier or a part of a section off in silence."""
+    path = tmp_path / "trove.toml"
+    path.write_text(text)
+
+    with pytest.raises(ConfigInvalid) as raised:
+        load_scenarios(path)
+
+    assert f"{label} has no key {key!r}" in str(raised.value)
+    assert str(path) in str(raised.value)
+
+
+def test_every_key_a_scenario_reads_loads(tmp_path: Path) -> None:
+    path = tmp_path / "trove.toml"
+    path.write_text(
+        '[briefing]\ntoday_token = "@today"\n\n'
+        '[[briefing.sections]]\ntitle = "open"\ncollection = "loans"\n'
+        'where = { Status = "Open" }\nfields = ["Name"]\nsort = "Name"\nlimit = 5\n'
+        'state = "open"\n\n'
+        '[[briefing.sections]]\ntitle = "by week"\ncollection = "loans"\n'
+        'group_by = "Due"\nbucket = "week"\n\n'
+        '[dossier]\nlimit = 7\nprojects_collection = "areas"\n'
+    )
+
+    scenarios = load_scenarios(path)
+
+    assert [s["title"] for s in scenarios.briefing_sections] == ["open", "by week"]
+
+
 def test_a_config_that_does_not_parse_says_where_and_why(tmp_path: Path) -> None:
     broken = tmp_path / "trove.toml"
     broken.write_text('[dossier]\nlimit "no equals sign"\n')

@@ -10,12 +10,12 @@ schema) and what the server composes beyond single queries (`Scenarios`).
 from __future__ import annotations
 
 import os
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from trove import settings
 from trove.errors import ConfigInvalid, ConfigNotFound, DossierNotConfigured
 
 
@@ -59,43 +59,51 @@ class Scenarios:
         return self.projects_collection
 
 
+# The keys each scenario table takes; any other is refused by name, as in the
+# sync's own tables: a typo must not turn a dossier or a section's part off.
+_BRIEFING_KEYS = {"sections", "today_token"}
+_DOSSIER_KEYS = {"limit", "projects_collection"}
+_SECTION_KEYS = {
+    "title", "collection", "where", "fields", "sort", "limit", "state", "group_by", "bucket",
+}
+
+
 def load_scenarios(path: Path) -> Scenarios:
     """Read [briefing] and [dossier], or say what is wrong with them in a sentence."""
-    try:
-        raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError as exc:
-        raise ConfigInvalid(str(path), str(exc)) from None
-    except OSError as exc:
-        raise ConfigInvalid(str(path), exc.strerror or str(exc)) from None
-    briefing = raw.get("briefing", {})
-    dossier = raw.get("dossier", {})
-    if not isinstance(briefing, Mapping) or not isinstance(dossier, Mapping):
-        raise ConfigInvalid(str(path), "[briefing] and [dossier] must be tables")
-    limit = dossier.get("limit", 25)
+    where = str(path)
+    raw = settings.read_toml(path)
+    briefing = settings.as_table(raw.get("briefing", {}), "[briefing]", where)
+    dossier = settings.as_table(raw.get("dossier", {}), "[dossier]", where)
+    settings.reject_unknown(briefing, _BRIEFING_KEYS, "[briefing]", where)
+    settings.reject_unknown(dossier, _DOSSIER_KEYS, "[dossier]", where)
+    limit = dossier.get("limit", Scenarios.dossier_limit)
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
-        raise ConfigInvalid(str(path), "[dossier] limit must be a whole number, 0 or more")
+        raise ConfigInvalid(where, "[dossier] limit must be a whole number, 0 or more")
     projects = dossier.get("projects_collection")
     if projects is not None and (not isinstance(projects, str) or not projects):
-        raise ConfigInvalid(str(path), "[dossier] projects_collection must be a collection name")
+        raise ConfigInvalid(where, "[dossier] projects_collection must be a collection name")
     sections = briefing.get("sections", [])
     if not isinstance(sections, list) or not all(isinstance(s, Mapping) for s in sections):
         raise ConfigInvalid(
-            str(path), "briefing sections are written as [[briefing.sections]], one table each"
+            where, "briefing sections are written as [[briefing.sections]], one table each"
         )
-    for section in sections:
+    for index, section in enumerate(sections, start=1):
+        settings.reject_unknown(
+            section, _SECTION_KEYS, f"[[briefing.sections]] #{index}", where
+        )
         fields = section.get("fields")
         if fields is not None and (
             not isinstance(fields, list) or not all(isinstance(f, str) for f in fields)
         ):
             raise ConfigInvalid(
-                str(path), "a briefing section's fields are a list of field names"
+                where, "a briefing section's fields are a list of field names"
             )
         sort = section.get("sort")
         if sort is not None and not isinstance(sort, str):
-            raise ConfigInvalid(str(path), "a briefing section's sort is one field name")
+            raise ConfigInvalid(where, "a briefing section's sort is one field name")
     return Scenarios(
         briefing_sections=tuple(sections),
-        today_token=briefing.get("today_token", "$today"),
+        today_token=briefing.get("today_token", Scenarios.today_token),
         dossier_limit=limit,
         projects_collection=projects,
     )
