@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On a new installation the data is fresh once its first full pass has passed:
+  `freshness` takes the later of the last incremental and the last full pass that
+  read the collection whole, where it waited for an incremental one and said `stale`
+  (`no successful sync pass yet`) until then.
 - A `trove.toml` that is not UTF-8 is refused as a config error naming the file (`not
   UTF-8`), where the server and the sync stopped on a UnicodeDecodeError traceback.
 - A `[[briefing.sections]]` entry is answered as `query` (or, with `group_by`,

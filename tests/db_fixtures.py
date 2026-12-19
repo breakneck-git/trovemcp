@@ -294,6 +294,12 @@ class SyncDb:
     def full(self, collection: str, at: str, error: str | None = None) -> None:
         write.record_full(self.conn, collection, at, error)
 
+    def last_read(self, collection: str, at: str) -> None:
+        """The collection last read whole at `at`, by both kinds of pass: its data is
+        as old as that."""
+        self.succeed(collection, at)
+        self.full(collection, at)
+
     def succeed_all(self, at: str = NOW) -> None:
         """Every collection synced at `at`, the pages outside databases with them."""
         for name in (*SCHEMAS, db.PAGES):

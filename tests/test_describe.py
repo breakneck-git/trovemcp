@@ -169,7 +169,7 @@ def test_the_envelope_is_as_old_as_the_window_the_answer_read(
     from trove.config import Scenarios
     from trove.server import Tools
 
-    sync_db.succeed("checkins", "2026-10-18T07:30:00.000Z")
+    sync_db.last_read("checkins", "2026-10-18T07:30:00.000Z")
     tools = Tools(logged, Scenarios())
 
     assert tools.query("loans")["freshness"]["success_at"] == "2026-10-18T07:30:00.000Z"

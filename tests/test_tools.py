@@ -133,7 +133,7 @@ def test_a_grouped_briefing_section_on_a_cut_field_says_so(sync_db: SyncDb) -> N
 def test_query_and_aggregate_carry_the_collections_own_freshness(
     logged: Tools, sync_db: SyncDb
 ) -> None:
-    sync_db.succeed("checkins", EARLIER)
+    sync_db.last_read("checkins", EARLIER)
 
     for answer in (logged.query("loans"), logged.aggregate("loans", "Fee")):
         # The oldest it touched: the window outside_window read.
@@ -258,7 +258,7 @@ def test_a_dossier_passes_a_pointer_of_another_type_by(tools: Tools, sync_db: Sy
 def test_aggregate_by_a_relation_is_as_old_as_what_it_resolved(
     tools: Tools, sync_db: SyncDb
 ) -> None:
-    sync_db.succeed("members", EARLIER)
+    sync_db.last_read("members", EARLIER)
 
     answer = tools.aggregate("loans", "Member")
 

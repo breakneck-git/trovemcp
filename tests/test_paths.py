@@ -95,7 +95,7 @@ def test_a_briefing_section_can_filter_by_a_member_name(sync_db: SyncDb) -> None
 def test_a_briefing_section_that_reads_another_collection_is_as_old_as_it(sync_db: SyncDb) -> None:
     section = {"title": "by member", "collection": "checkins", "group_by": "Loan.Member"}
     cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
-    sync_db.succeed("members", EARLIER)
+    sync_db.last_read("members", EARLIER)
 
     briefing = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-18")
 
@@ -108,7 +108,7 @@ def test_a_briefing_section_filtered_through_another_collection_is_as_old_as_it(
 ) -> None:
     section = {"title": "garden", "collection": "loans", "where": {"Member": "Greta"}}
     cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
-    sync_db.succeed("members", EARLIER)
+    sync_db.last_read("members", EARLIER)
 
     briefing = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-18")
 
@@ -117,7 +117,7 @@ def test_a_briefing_section_filtered_through_another_collection_is_as_old_as_it(
 
 
 def test_a_name_filter_is_as_old_as_the_collection_it_read(tools: Tools, sync_db: SyncDb) -> None:
-    sync_db.succeed("members", EARLIER)
+    sync_db.last_read("members", EARLIER)
 
     assert tools.query("loans", where={"Member": "Greta"})["freshness"]["success_at"] == EARLIER
 
@@ -377,7 +377,7 @@ def test_a_grouped_briefing_section_can_group_by_a_path(sync_db: SyncDb) -> None
 def test_a_path_answer_is_as_old_as_every_collection_on_the_way(
     tools: Tools, sync_db: SyncDb
 ) -> None:
-    sync_db.succeed("members", EARLIER)
+    sync_db.last_read("members", EARLIER)
 
     where = tools.query("checkins", where={"Loan.Member": "Greta"})
     group = tools.aggregate("checkins", "Loan.Member")

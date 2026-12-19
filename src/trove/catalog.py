@@ -932,6 +932,15 @@ def _oldest(stamps: list[str | None]) -> str | None:
     return oldest[1] if oldest else None
 
 
+def _read_at(row: dict[str, Any]) -> str | None:
+    """The start of the last pass of the collection that read it whole: the later of
+    `success_at` (an incremental one) and `full_success_at` (a full one, the only
+    kind a fresh database has had until its first incremental pass)."""
+    marks = [(m, stamp) for stamp in (row["success_at"], row["full_success_at"])
+             if (m := _moment(stamp)) is not None]
+    return max(marks)[1] if marks else None
+
+
 def _errors(rows: list[dict[str, Any]], key: str) -> str | None:
     found = [f"{row['collection']}: {row[key]}" for row in rows if row[key]]
     return "; ".join(found) or None
@@ -998,7 +1007,7 @@ def _freshness(
     whose full pass is overdue by `periods` (its period, in seconds) is named in the
     warning too, though its data is not stale for it (`_full_overdue`), unless the
     process that started at `started_at` has not got to it yet."""
-    success_at = _oldest([row["success_at"] for row in rows])
+    success_at = _oldest([_read_at(row) for row in rows])
     full_success_at = _oldest([row["full_success_at"] for row in rows])
     failed = [row for row in rows if row["attempt_error"] != STOPPED]
     attempt_error = _errors(failed, "attempt_error")
@@ -1009,7 +1018,7 @@ def _freshness(
     if attempt_error:
         warning: str | None = f"the last sync attempt failed: {attempt_error}"
     elif age is None:
-        missing = [row["collection"] for row in rows if _moment(row["success_at"]) is None]
+        missing = [row["collection"] for row in rows if _moment(_read_at(row)) is None]
         warning = f"no successful sync pass yet for {', '.join(missing)}: age unknown"
     else:
         why = None

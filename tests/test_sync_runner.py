@@ -2125,3 +2125,25 @@ def test_a_restart_after_a_crash_names_the_full_pass_overdue_at_once(conn, fake)
     assert again.tick() == "incremental"
     assert _problems(conn, clock) == [
         f"loans: no full pass has passed since {db.stamp(T0)}, one is due every 15 minutes"]
+
+
+def test_a_fresh_install_is_fresh_once_its_first_full_pass_passed(conn, fake) -> None:
+    """The first tick of an empty database is a full pass: it read the whole collection,
+    so the data is as fresh as an incremental pass would make it, before any has run."""
+    clock = FakeClock()
+    r = make_runner(conn, fake, clock, settings_for(LOANS))
+    r.start()
+    assert r.tick() == "full"
+    clock.advance(60)
+
+    path = Path(conn.execute("PRAGMA database_list").fetchone()[2])
+    settings = settings_for(LOANS)
+    settings = replace(settings, host=replace(settings.host, db_path=path))
+    catalog = Catalog(settings, now=lambda: clock.now)
+    try:
+        fresh = catalog.answer().freshness(["loans"])
+    finally:
+        catalog.close()
+    assert fresh.stale is False, fresh
+    assert fresh.age_minutes == 1
+    assert fresh.warning is None
