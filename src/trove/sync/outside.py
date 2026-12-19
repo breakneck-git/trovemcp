@@ -134,11 +134,12 @@ def outside_pass(
                 )
             }
             candidates = live - met.outside - met.held.keys()
+            sent = client.stats().requests
             passes.mark_confirmed_gone(
                 conn, client, source, candidates, now, max(trash.left, 0),
                 counters, read=met.seen,
             )
-            trash.left -= len(candidates & met.seen.keys())  # read by id, answered
+            trash.left -= client.stats().requests - sent  # one budget for both
             trash.forget()  # the reads by id may have found a page above in the trash
             refuted = {i for i in candidates if met.seen.get(i) is not None}
         else:

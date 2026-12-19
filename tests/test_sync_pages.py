@@ -41,7 +41,7 @@ from trove.notion import (
     RateLimited,
 )
 from trove.server import Tools
-from trove.settings import Source, load_settings
+from trove.settings import Settings, Source, load_settings
 from trove.sync import heartbeat, outside, write
 from trove.sync.runner import Runner
 
@@ -1373,6 +1373,78 @@ def test_the_reads_of_the_pages_above_count_against_gone_check_max(
                          db.stamp(T0 + timedelta(days=2, seconds=1000)))
     assert len(set(page_reads(fake, mark)) & {top["id"] for top in tops}) == 1
     assert in_pages(conn) == []
+
+
+def test_a_token_refused_stops_the_reads_of_the_pages_above(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    runner, tops, _ = two_trashed_families(conn, fake, path, clock)
+    for top in tops:
+        fake.fail(rf"/v1/pages/{top['id']}$", 401, times=50)
+
+    mark = len(fake.requests)
+    clock.advance(86400)
+    runner.tick()
+    assert len(set(page_reads(fake, mark)) & {top["id"] for top in tops}) == 1
+    assert in_pages(conn) == []
+
+
+def with_gone_check_max(path: Path, limit: int) -> Settings:
+    settings = settings_for(db_path=path)
+    return dataclasses.replace(
+        settings, sync=dataclasses.replace(settings.sync, gone_check_max=limit))
+
+
+def test_the_reads_of_the_pages_above_leave_the_sweep_the_rest_of_gone_check_max(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    two_trashed_families(conn, fake, path, clock)
+    missed = [loose(n, T0 + timedelta(days=1, seconds=1050)) for n in (5, 6)]
+    for one in missed:
+        fake.put_loose_page(one)
+    sweep(conn, fake, path, T0 + timedelta(days=1, seconds=1100))  # written, not a sweep
+    for one in missed:
+        fake.unsearchable(one["id"])  # candidates of the next sweep, live by id
+    settings = with_gone_check_max(path, 3)
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+
+    counters = outside.outside_pass(conn, client_for(fake), settings, pages,
+                                    db.stamp(T0 + timedelta(days=2, seconds=1000)))
+    # Two reads of the pages above, then one candidate of the two.
+    assert (counters.gone_refuted, counters.gone_unchecked) == (1, 1)
+
+
+def test_the_sweeps_requests_leave_the_reads_of_the_pages_above_the_rest(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    """Every request of the sweep counts, a page refused for itself too: with the
+    budget spent, the page above the page read by id is not known, and the pages
+    under it stay as they are."""
+    top, child, grandchild, other = family(fake)
+    refused = loose(5, T0 - timedelta(minutes=5))
+    fake.put_loose_page(refused)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+    conn.execute("UPDATE pages SET gone_at = NULL WHERE id IN (?, ?)",
+                 (child["id"], grandchild["id"]))
+    conn.commit()
+    fake.unsearchable(child["id"])
+    fake.unsearchable(refused["id"])
+    fake.fail(rf"/v1/pages/{refused['id']}$", 400, times=50)
+    settings = with_gone_check_max(path, 2)
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+
+    mark = len(fake.requests)
+    outside.outside_pass(conn, client_for(fake), settings, pages,
+                         db.stamp(T0 + timedelta(days=2, seconds=1000)))
+    assert top["id"] not in page_reads(fake, mark)
+    assert in_pages(conn) == sorted([child["id"], grandchild["id"], refused["id"], other["id"]])
 
 
 def test_a_page_above_found_in_the_trash_at_the_sweep_takes_the_pages_held_under_it(
