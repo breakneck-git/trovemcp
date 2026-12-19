@@ -265,6 +265,8 @@ def read_toml(path: Path) -> dict[str, Any]:
         return tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
         raise ConfigInvalid(where, str(exc)) from None
+    except UnicodeDecodeError:
+        raise ConfigInvalid(where, "not UTF-8") from None
     except OSError as exc:
         raise ConfigInvalid(where, exc.strerror or str(exc)) from None
 

@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `trove.toml` that is not UTF-8 is refused as a config error naming the file (`not
+  UTF-8`), where the server and the sync stopped on a UnicodeDecodeError traceback.
 - A `[[briefing.sections]]` entry is answered as `query` (or, with `group_by`,
   `aggregate`) answers the same request, by the same code: a `where` on `body` finds
   pages by their body text, with `body_unread`, where it was refused as no such

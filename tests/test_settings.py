@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from trove import settings
+from trove.config import load_scenarios
 from trove.errors import ConfigInvalid, UnknownCollection
 
 EXAMPLE_TOML = Path(__file__).resolve().parent.parent / "trove.example.toml"
@@ -399,6 +400,20 @@ def test_broken_toml_is_config_error(tmp_path: Path) -> None:
     path = write(tmp_path, "[hosts.example-replica\nrole =")
     with pytest.raises(ConfigInvalid):
         settings.load_settings(path, host="example-replica")
+
+
+def test_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
+    path = tmp_path / "trove.toml"
+    path.write_bytes((HOSTS + '\n# r\xe9sum\xe9\n').encode("latin-1"))
+    with pytest.raises(ConfigInvalid, match="UTF-8"):
+        settings.load_settings(path, host="example-replica")
+
+
+def test_scenarios_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
+    path = tmp_path / "trove.toml"
+    path.write_bytes('[dossier]\nprojects_collection = "Caf\xe9"\n'.encode("latin-1"))
+    with pytest.raises(ConfigInvalid, match="UTF-8"):
+        load_scenarios(path)
 
 
 def test_sync_table_overrides_defaults_and_rejects_typos(tmp_path: Path) -> None:
