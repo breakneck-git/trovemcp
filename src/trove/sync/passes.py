@@ -783,8 +783,11 @@ def _confirmed_gone(
     the first answer that showed one gone came (None if none did).
 
     A listing has no guaranteed order and may skip a page, so being absent from
-    it proves nothing. Gone: 404, 403, a trash or archive flag, or a
-    parent that is not this collection; a parent of unknown shape is not.
+    it proves nothing. Gone: 404, a trash or archive flag, or a parent that
+    is not this collection; a parent of unknown shape is not. A 403 is not:
+    Notion gives it when the token lacks a permission or the workspace is past a
+    limit, of every page alike (a wave of them is `PageRefusals`'), and a page
+    not shared is a 404.
     A live page of a windowed collection whose date, as read by id, is now
     before the window left it: it is cut, not refuted and not gone.
     At most `limit` are read, in an order that changes with the start of the
@@ -807,7 +810,7 @@ def _confirmed_gone(
         try:
             page = client.get_page(page_id)
         except NotionHTTPError as exc:
-            if exc.status not in GONE_STATUSES:
+            if exc.status != PAGE_GONE_STATUS:
                 if not refusals.for_the_page(exc, page_id):
                     break
                 # Refused for the page itself, and on every read: not gone, and no
@@ -836,6 +839,11 @@ def _confirmed_gone(
         else:
             counters.gone_refuted += 1
     return gone, left_window, answered_at
+
+
+# What Notion answers a read by id of a page not there or not shared with the
+# integration: the one refusal that says a candidate is gone.
+PAGE_GONE_STATUS = 404
 
 
 def live_page_probe(

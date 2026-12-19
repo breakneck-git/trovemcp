@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A page missing from a full pass's listing is marked gone by a 404 of Notion, not a
+  403: Notion answers 403 when the token lacks a permission or the workspace is past
+  a limit, of every page alike, and such a wave marked every page it met gone. The
+  check now stops at a 403, and the pages wait, unchecked, for the next full pass.
 - A condition on the body reads its text search and the list of the bodies kept from
   one snapshot: a body the sync read between the two is counted in `body_unread`, as
   it stood, where its page was taken for one looked into and dropped from the answer.

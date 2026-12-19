@@ -204,21 +204,26 @@ def test_page_missing_from_listing_gets_gone_at(fake, conn) -> None:
     assert runs(conn)[-1]["pages_gone"] == 1
 
 
-def test_gone_confirmed_by_404_and_403(fake, conn) -> None:
+def test_a_403_marks_no_page_gone(fake, conn) -> None:
+    """404 is Notion's answer for a page that is not there or not shared; 403
+    (`restricted_resource`) says the token lacks a permission or the workspace is past
+    a limit, of every page alike: the check stops, and the page stays live, unchecked,
+    till the next full pass."""
     fill(fake, 3)
     client = client_for(fake)
     passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
 
-    fake.delete(page_id(2))  # 404
     fake.hide(page_id(3))
     fake.fail(rf"/pages/{page_id(3)}$", 403, times=1, code="restricted_resource")
     counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
 
-    assert sorted(page_gets(fake)) == [page_id(2), page_id(3)]
-    assert page_row(conn, 2)["gone_at"] == T1
-    assert page_row(conn, 3)["gone_at"] == T1
-    assert page_row(conn, 1)["gone_at"] is None
-    assert counters.pages_gone == 2 and counters.gone_refuted == 0
+    assert page_gets(fake) == [page_id(3)]
+    assert page_row(conn, 3)["gone_at"] is None
+    assert counters.pages_gone == 0 and counters.gone_unchecked == 1
+
+    fake.delete(page_id(3))  # now a 404
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T2)
+    assert page_row(conn, 3)["gone_at"] == T2
 
 
 @pytest.mark.parametrize("flag", ["in_trash", "is_archived", "archived"])

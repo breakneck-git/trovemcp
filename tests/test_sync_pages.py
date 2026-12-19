@@ -1522,7 +1522,7 @@ def test_the_pages_under_a_page_notion_refuses_stay(
     runner.start()
     runner.tick()
     fake.hide(top["id"])
-    fake.fail(rf"/v1/pages/{top['id']}$", 403, times=50)
+    fake.fail(rf"/v1/pages/{top['id']}$", 404, times=50)
 
     clock.advance(86400 + 1000)
     runner.tick()
