@@ -487,7 +487,7 @@ class AdminWrites:
         if not isinstance(before, dict) or not isinstance(after, dict):
             raise Refused("invalid_value", f"write {row['id']} holds no state to put back")
         if reverse in ("trash_database", "restore_database"):
-            look = self._database(journal, profile, reverse, row["collection"])
+            look = self._database_named(journal, profile, reverse, row)
             journal.reverts = row["id"]
             return self._write_database(journal, look,
                                         {"in_trash": reverse == "trash_database"}, None,
@@ -498,7 +498,7 @@ class AdminWrites:
             return self._write_view(journal, look, before, after, dry_run=dry)
         if reverse == "update_database":
             _no_hosted(row["id"], before)
-            look = self._database(journal, profile, reverse, row["collection"])
+            look = self._database_named(journal, profile, reverse, row)
             body = {key: _database_back(key, value) for key, value in before.items()}
             journal.reverts = row["id"]
             return self._write_database(journal, look, body, after, dry_run=dry)
@@ -620,6 +620,55 @@ class AdminWrites:
             return self._database_held(profile, op, db_id)
 
         return _Look(self._database_held(profile, op, db_id), again, since)
+
+    def _database_named(self, journal: Journal, profile: Profile, op: str,
+                        row: sqlite3.Row) -> _Look:
+        """The look at the database a write's row names by its id, for its revert: the
+        collection it was written under may go by another name since, so the name is
+        not looked at. The level of `op` is the one on its data sources as read now."""
+        db_id = row["target_id"]
+        if row["target_kind"] != "database" or not is_id(db_id):
+            raise Refused("invalid_value",
+                          f"write {row['id']} names no database by its id to put back")
+        journal.note(target_kind="database", target_id=db_id)
+        journal.open("pending")
+        since = self._client.pauses()
+
+        def held() -> tuple[dict, str]:
+            database = self._database_held(profile, op, db_id)
+            return database, self._database_collection(row, database)
+
+        database, name = held()
+        journal.note(collection=name)
+        journal.update(collection=name)
+        # Read again by the same id after a wait: the level on what it holds now.
+        return _Look(database, lambda: held()[0], since)
+
+    def _database_collection(self, row: sqlite3.Row, database: dict) -> str:
+        """The collection a revert of the database is journaled under, among those it
+        holds now (`_database_held` found them all synced): the one the reverted row
+        names, where it is one of them, else the only one. None, or several none of
+        which is the row's, are refused: the database is not taken for another."""
+        synced = {bare(s.data_source_id): s for s in sources.known(self._conn, self._settings)}
+        names = [synced[bare(ds.get("id") or "")].name
+                 for ds in database.get("data_sources") or []
+                 if bare(ds.get("id") or "") in synced]
+        if row["collection"] in names:
+            return str(row["collection"])
+        if len(names) == 1:
+            return names[0]
+        if not names:
+            raise Refused(
+                "version_conflict",
+                f"database {database.get('id')}, which write {row['id']} wrote, holds no "
+                "data source now: nothing to revert under; look at it in Notion",
+            )
+        raise Refused(
+            "invalid_value",
+            f"database {database.get('id')}, which write {row['id']} wrote under "
+            f"{row['collection']!r}, now holds {', '.join(sorted(names))} and not that "
+            "collection: write the database by hand as it should be",
+        )
 
     def _database_held(self, profile: Profile, op: str, db_id: str) -> dict:
         """The database read now; the level of `op` on every data source in it, for a

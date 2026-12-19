@@ -21,8 +21,10 @@ from test_write_admin import schema_call
 from test_write_admin_repeat import (
     DATABASES,
     DB_OTHER,
+    REVERTED_DATABASES,
     Ready,
     Write,
+    _assert_not_sent_again,
     _done,
     _plain,
     _put_into,
@@ -45,6 +47,9 @@ from test_write_outside import outside_daemon  # noqa: F401
 from test_write_place_repeat import _assert_failed, _wait_out
 
 from trove.notion import LOOKS_MAX
+
+# A data source Trove does not sync.
+STRANGER = "00000000-0000-4000-8000-0000000000e9"
 
 # Writes whose look reads more than one thing, so that a change can come after it is read.
 UNDER_PAGE = {
@@ -138,7 +143,58 @@ def test_nothing_is_made_under_a_page_that_left_the_area_while_a_read_waited(
 
 
 @pytest.mark.parametrize("status", [429, 503])
-@pytest.mark.parametrize("what", DATABASES)
+@pytest.mark.parametrize("what", sorted(REVERTED_DATABASES))
+def test_a_database_the_level_left_while_a_read_waited_is_not_reverted(
+    daemon: Daemon, fake: FakeNotion, what: str, status: int
+) -> None:
+    """A revert reads the database by the id its row names, and takes the level on
+    what it holds: a data source Trove does not sync came in while that read waited.
+    The look is that one read, so it sees the change: refused, nothing written."""
+    ready = _ready(daemon, fake, what)
+    _stranger(fake)
+    held: list[object] = []
+
+    def come_in() -> None:
+        _put_into(fake, STRANGER, ready.target)
+        held.append(_state(fake))
+
+    _wait_on(fake, ready.target, come_in, status=status)
+
+    answer = ready.send()
+
+    assert answer["code"] == "forbidden" and STRANGER in answer["error"], answer
+    assert daemon.writes()[-1]["state"] == "refused"
+    assert _writes(daemon, fake) == []
+    assert [_state(fake)] == held
+    assert set(_asked(daemon, fake)) == {ready.target}
+
+
+@pytest.mark.parametrize("what", sorted(REVERTED_DATABASES))
+def test_a_revert_waiting_to_be_sent_again_reads_the_database_by_its_id_again(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """The level is taken anew on what the database holds after the wait: a data
+    source Trove does not sync came in, so it is not sent again."""
+    ready = _ready(daemon, fake, what)
+    _stranger(fake)
+
+    error = _assert_not_sent_again(daemon, fake, what, ready,
+                                   lambda: _put_into(fake, STRANGER, ready.target),
+                                   "forbidden")
+
+    assert STRANGER in error
+    reads = [p.rpartition("/")[2] for m, p, _b, _h in fake.requests[daemon.mark:]
+             if m == "GET"]
+    assert reads == [ready.target, ready.target], reads
+
+
+def _stranger(fake: FakeNotion) -> None:
+    fake.add_source(STRANGER, {"title": [], "properties": {
+        "Name": {"id": "snam", "name": "Name", "type": "title", "title": {}}}})
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("what", sorted(set(DATABASES) - REVERTED_DATABASES))
 def test_a_database_the_collection_left_while_a_read_waited_is_not_written(
     daemon: Daemon, fake: FakeNotion, what: str, status: int
 ) -> None:

@@ -138,7 +138,9 @@ DATABASES = {
     "revert of a restore_database": Write("PATCH", _revert_of(_untrash, DB_MAIN)),
     "revert of a create_database": Write("PATCH", _revert_of(make), "star_admin"),
 }
-NEW_VIEW = {"create_view": Write("POST", _plain(_new_view, DB_MAIN))}
+# A revert of a database write goes to the database its row names by id.
+REVERTED_DATABASES = {what for what in DATABASES if what.startswith("revert of")}
+NEW_VIEW ={"create_view": Write("POST", _plain(_new_view, DB_MAIN))}
 VIEWS = {
     "update_view": Write("PATCH", _of_view("update_view", name="Ours")),
     "delete_view": Write("DELETE", _of_view("delete_view")),
@@ -364,7 +366,10 @@ def test_a_view_changed_meanwhile_is_not_put_back_at_the_repeat(
 
 
 def _read_by_look(what: str, target: str) -> list[str]:
-    """What the look before the repeat reads, by id: that of the first request."""
+    """What the look before the repeat reads, by id: that of the first request. A
+    revert reads the database its row names, by that id, and nothing by name."""
+    if what in REVERTED_DATABASES:
+        return [target]
     if what in DATABASES:
         return [DS_MAIN if target == DB_MAIN else "", target]
     return [DS_MAIN] if what in NEW_VIEW else [target]
