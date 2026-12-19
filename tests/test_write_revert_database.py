@@ -176,3 +176,31 @@ def test_the_revert_of_an_update_of_a_database_in_the_trash(
     assert back["ok"] is True, back
     assert fake.database(DB_MAIN)["is_locked"] is False
     assert fake.database(DB_MAIN)["in_trash"] is True
+
+
+@pytest.mark.parametrize("column, value", [
+    ("target_kind", "view"),
+    ("target_id", "not-an-id"),
+], ids=["not a database", "not an id"])
+@pytest.mark.parametrize("op, fields", [
+    ("update_database", {"is_locked": True}),
+    ("trash_database", {}),
+], ids=["update", "trash"])
+def test_a_row_that_names_no_database_by_its_id_is_refused_before_notion(
+    admin: Daemon, fake: FakeNotion, op: str, fields: dict, column: str, value: str
+) -> None:
+    """A row whose target is not a database, or not by an id, puts nothing back."""
+    done = admin.call(op=op, profile="owner", collection="example_db", **fields)
+    assert done["ok"] is True, done
+    with admin.conn:
+        admin.conn.execute(f"UPDATE writes SET {column} = ? WHERE id = ?",
+                           (value, done["write_id"]))
+    (row,) = [r for r in admin.writes() if r["id"] == done["write_id"]]
+    asked = len(fake.requests)
+
+    back = admin.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert back["code"] == "invalid_value", back
+    assert "names no database" in back["error"], back
+    assert len(fake.requests) == asked
+    assert [r for r in admin.writes() if r["id"] == done["write_id"]] == [row]

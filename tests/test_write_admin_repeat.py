@@ -140,7 +140,7 @@ DATABASES = {
 }
 # A revert of a database write goes to the database its row names by id.
 REVERTED_DATABASES = {what for what in DATABASES if what.startswith("revert of")}
-NEW_VIEW ={"create_view": Write("POST", _plain(_new_view, DB_MAIN))}
+NEW_VIEW = {"create_view": Write("POST", _plain(_new_view, DB_MAIN))}
 VIEWS = {
     "update_view": Write("PATCH", _of_view("update_view", name="Ours")),
     "delete_view": Write("DELETE", _of_view("delete_view")),
@@ -323,6 +323,34 @@ def test_a_database_changed_meanwhile_is_not_put_back_at_the_repeat(
 
     assert "title" in said
     assert fake.database(DB_MAIN)["title"] == edited
+
+
+def _holds_only(fake: FakeNotion, db_id: str, ds_ids: list[str]) -> None:
+    """The database holds `ds_ids` and nothing else, as Notion moves them."""
+    fake.database(db_id)["data_sources"] = [{"id": ds_id, "name": ""} for ds_id in ds_ids]
+    for ds_id in ds_ids:
+        fake.source(ds_id)["parent"] = {"type": "database_id", "database_id": db_id}
+
+
+@pytest.mark.parametrize("holds, said", [
+    ([DS_OTHER], "other_db"),
+    ([], "no data source"),
+], ids=["another collection", "none"])
+@pytest.mark.parametrize("what", REVERTED_DATABASES)
+def test_a_reverted_database_that_holds_another_collection_now_is_not_written_at_the_repeat(
+    daemon: Daemon, fake: FakeNotion, what: str, holds: list[str], said: str
+) -> None:
+    """The revert is journaled under the collection the first look found: one that
+    the database no longer holds after the wait is not written under that name."""
+    ready = _ready(daemon, fake, what, "star_admin")
+    journaled = daemon.writes()[-1]["collection"]
+
+    error = _assert_not_sent_again(daemon, fake, what, ready,
+                                   lambda: _holds_only(fake, ready.target, holds),
+                                   "version_conflict")
+
+    assert said in error
+    assert daemon.writes()[-1]["collection"] == journaled
 
 
 # -- views -------------------------------------------------------------------------

@@ -641,8 +641,20 @@ class AdminWrites:
         database, name = held()
         journal.note(collection=name)
         journal.update(collection=name)
-        # Read again by the same id after a wait: the level on what it holds now.
-        return _Look(database, lambda: held()[0], since)
+
+        def again() -> dict:
+            """Read again by the same id after a wait: the level on what it holds now,
+            and the collection the row is journaled under still among it."""
+            seen, now = held()
+            if now != name:
+                raise Refused(
+                    "version_conflict",
+                    f"database {db_id} was changed since: it now holds {now!r}, "
+                    f"not {name!r}",
+                )
+            return seen
+
+        return _Look(database, again, since)
 
     def _database_collection(self, row: sqlite3.Row, database: dict) -> str:
         """The collection a revert of the database is journaled under, among those it

@@ -45,7 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   revert is journaled under the collection the reverted write names when the
   database still holds it, else under the one it holds; a database that holds no
   data source now is refused (`version_conflict`), and one that holds several,
-  none of them that collection, is refused (`invalid_value`).
+  none of them that collection, is refused (`invalid_value`). A revert that waits
+  out a 429 reads the database again and is refused (`version_conflict`) where the
+  collection it is journaled under is no longer the one found before the wait.
 - A two-way relation asked for by `update_schema`, `update_schema_destructive`,
   the `revert` of a schema change or `create_database` needs the level `admin` on
   its target collection as well, for Notion adds the property of its other side
