@@ -5,8 +5,10 @@ Every id and value here is invented.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import SCENARIOS
@@ -262,3 +264,83 @@ def test_a_section_showing_a_retyped_window_field_is_degraded_not_broken(
     assert "broken" not in shown
     assert "window: type changed" in shown["degraded"]
     assert "Start" in since["broken"] and "window" in since["broken"]
+
+
+def _with_relations(sync: SyncDb, added: dict[str, dict[str, tuple[str, str]]]) -> Catalog:
+    """A catalog over `sync` where each collection of `added` has more relations
+    into `members` (the projects), property name -> (property id, target)."""
+    settings = settings_for(sync.path)
+    srcs = []
+    for source in settings.sources:
+        extra = added.get(source.name, {})
+        srcs.append(
+            dataclasses.replace(
+                source, relations={**source.relations, **{p: t for p, t in extra.values()}}
+            )
+        )
+        if extra:
+            props = {name: (pid, "relation") for name, (pid, _) in extra.items()}
+            write.store_schema(sync.conn, sync.sources[source.name], schema(source.name, props), LATER)
+    return Catalog(dataclasses.replace(settings, sources=tuple(srcs)), now=lambda: NOW_DT)
+
+
+def _pointing(p: str, *members: int) -> dict[str, Any]:
+    return {
+        p: {
+            "id": p, "type": "relation", "relation": [{"id": page_id(n)} for n in members],
+            "has_more": False,
+        }
+    }
+
+
+def test_a_dossier_with_one_relation_into_the_projects_names_it_in_fields(
+    cat: Catalog, scenarios: Scenarios
+) -> None:
+    notices = project_dossier(cat.answer(), scenarios, "Greta")["related"]["notices"]
+
+    assert (notices["field"], notices["fields"]) == ("Member", ["Member"])
+
+
+def test_a_dossier_counts_a_page_that_points_through_any_of_the_relations_once(
+    sync_db: SyncDb, scenarios: Scenarios
+) -> None:
+    cosigned = _with_relations(sync_db, {"notices": {"Cosigner": ("p020", "members")}})
+    sync_db.put("notices", 22, Title="Both", Member=[page_id(1)], raw=_pointing("p020", 1))
+    sync_db.put("notices", 23, Title="Second only", raw=_pointing("p020", 1))
+    sync_db.put("notices", 24, Title="Other member", raw=_pointing("p020", 2))
+
+    notices = project_dossier(cosigned.answer(), scenarios, "Greta")["related"]["notices"]
+
+    assert notices["fields"] == ["Member", "Cosigner"]
+    assert notices["count"] == 3
+    assert sorted(i["Title"] for i in notices["items"]) == ["Both", "Schedule", "Second only"]
+
+
+def test_a_dossier_names_the_cut_field_of_any_relation_into_the_projects(
+    sync_db: SyncDb, scenarios: Scenarios
+) -> None:
+    cosigned = _with_relations(sync_db, {"notices": {"Cosigner": ("p020", "members")}})
+    sync_db.put("notices", 22, Title="Cut", incomplete={"p020": {"known": 1}})
+
+    notices = project_dossier(cosigned.answer(), scenarios, "Greta")["related"]["notices"]
+
+    assert notices["truncated"] == {"fields": ["Cosigner"], "limit": 25}
+
+
+def test_a_dossier_lists_what_points_at_a_project_from_the_projects_own_collection(
+    sync_db: SyncDb, scenarios: Scenarios
+) -> None:
+    parents = _with_relations(sync_db, {"members": {"Parent": ("p021", "members")}})
+    sync_db.put("members", 1, Name="Greta", Status="Active", Loans=[page_id(11), page_id(12)])
+    sync_db.put("members", 3, Name="Sub", Status="Active", raw=_pointing("p021", 1))
+
+    members = project_dossier(parents.answer(), scenarios, "Greta")["related"]["members"]
+
+    assert members["fields"] == ["Parent"]
+    assert [i["Name"] for i in members["items"]] == ["Sub"]
+
+
+def test_a_dossier_has_no_entry_for_the_projects_collection_without_a_relation_to_itself(
+    cat: Catalog, scenarios: Scenarios
+) -> None:
+    assert "members" not in project_dossier(cat.answer(), scenarios, "Greta")["related"]

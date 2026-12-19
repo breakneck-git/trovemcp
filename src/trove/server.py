@@ -1173,7 +1173,9 @@ def build_server(tools: Tools) -> MCPServer:
             description=(
                 "Everything pointing at one project, named by id or by title. Built "
                 "from the items that point back to it; a field the sync could not "
-                "read whole is named in 'truncated'."
+                "read whole is named in 'truncated'. Each collection lists the fields "
+                "that point at the project in 'fields' (one count over all of them; "
+                "'field' is the first of them, kept for compatibility)."
             ),
             annotations=READ_ONLY,
         )

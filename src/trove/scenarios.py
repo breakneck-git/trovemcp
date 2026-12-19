@@ -22,7 +22,7 @@ from trove.errors import (
     UnknownProject,
 )
 from trove.join import annotate, cut_fields, group_view, narrow
-from trove.query import condition_fields, run_query
+from trove.query import ANY_OF, condition_fields, run_query
 from trove.write_values import Refused
 
 
@@ -161,24 +161,28 @@ def project_dossier(
 
     related: dict[str, Any] = {}
     for name in answer.names:
-        if name == projects_name:
-            continue
         try:
             spec = answer.collection(name)
         except CollectionUnavailable as exc:
             related[name] = {"broken": exc.reason}
             continue
-        field = next(
-            (f for f, target in spec.relations.items() if target == projects_name),
-            None,
-        )
-        if field is None:
+        fields = [f for f, target in spec.relations.items() if target == projects_name]
+        if not fields:
             continue
-        where = {field: {"contains": record["id"]}}
+        # One condition over every relation, so the count, the items and the cut
+        # fields the answer names are of the one selection.
+        where: dict[str, Any] = {ANY_OF: [{f: {"contains": record["id"]}} for f in fields]}
         every = answer.load(name).comparable(where)
         pointing = run_query(every, where=where, collection=spec).items
+        if name == projects_name:
+            # A project that points at itself is not thereby related to itself.
+            pointing = [item for item in pointing if item["id"] != record["id"]]
         # A page whose pointer back was cut may point here too: the count says so.
-        entry: dict[str, Any] = {"field": field, **about(answer, name, pointing, where, every)}
+        entry: dict[str, Any] = {
+            "field": fields[0],
+            "fields": fields,
+            **about(answer, name, pointing, condition_fields(where), every),
+        }
         if spec.status_field or spec.archived_rollup:
             listed = select_state(pointing, spec, "active")
             entry["active"] = len(listed)
