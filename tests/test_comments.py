@@ -470,6 +470,29 @@ def test_another_request_looks_for_a_lost_reply_in_the_discussion_it_asked(
         "failed", "not_landed")
 
 
+def test_another_comment_with_the_key_of_a_row_without_its_discussion_is_a_mismatch(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A row that does not say whether its comment was a reply (kept before rows said
+    so) cannot be looked for as it asked: the key is refused by name."""
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, "the first text", idempotency_key="note-old")
+    age(daemon, lost["write_id"], 61)
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET after_json = json_remove(after_json, '$.discussion_id') "
+            "WHERE id = ?", (lost["write_id"],))
+
+    again = _comment(daemon, "the second text", idempotency_key="note-old")
+
+    assert again["code"] == "idempotency_mismatch", again
+    assert f"write {lost['write_id']}" in again["error"], again
+    assert _comment_posts(fake) == 1 and fake.comments() == []
+    rows = {r["id"]: r for r in _rows(daemon)}
+    assert (rows[lost["write_id"]]["state"], rows[lost["write_id"]]["idempotency_key"]) == (
+        "unknown", "note-old")
+
+
 def test_a_comment_on_another_page_with_the_key_of_a_lost_one_is_a_mismatch(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
