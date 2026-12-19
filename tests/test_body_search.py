@@ -42,6 +42,7 @@ from trove.write_values import Refused
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 DRILL, SAW, LADDER = page_id(11), page_id(12), page_id(13)
+HAMMER = page_id(14)
 
 
 def kept_settings(sync_db: SyncDb, *, enabled: bool = True) -> Settings:
@@ -188,6 +189,42 @@ def test_a_briefing_section_finds_pages_by_their_body_as_query_does(
     assert "broken" not in answered
     assert ids(answered) == {SAW}
     assert answered["items"] == asked["items"]
+
+
+def test_a_briefing_for_another_day_reads_its_sections_by_that_day(
+    kept: Bodies, sync_db
+) -> None:
+    """The clock says 2026-10-18, the briefing is for 2026-10-22: every part of a
+    section reads "today" as the 22nd. Due the 20th, the drill (its body read) and
+    the ladder (its body not) are past; the hammer, due the 25th, is coming. So the
+    ladder is no page the body condition misses, and the count by day has the 25th
+    alone."""
+    sync_db.put("loans", 13, Name="Ladder", Status="Open", Due="2026-10-20")
+    sync_db.put("loans", 14, Name="Hammer", Status="Open", Due="2026-10-25")
+    kept.put(DRILL, "spare bits")
+    kept.put(HAMMER, "spare handle")
+    kept.read()
+    with db.transaction(sync_db.conn):  # the ladder's body not read yet
+        body_queue.forget(sync_db.conn, [LADDER])
+        body_queue.edited(sync_db.conn, LADDER, NOW)
+    coming = {"Due": {"on_or_after": "today"}}
+    sections = (
+        {"title": "spare", "collection": "loans",
+         "where": {**coming, "body": {"contains": "spare"}}, "sort": "Due"},
+        {"title": "by day", "collection": "loans", "where": coming,
+         "group_by": "Due", "bucket": "day"},
+    )
+    cat = Catalog(kept_settings(sync_db), now=lambda: NOW_DT)
+    try:
+        listed, counted = Tools(cat, Scenarios(briefing_sections=sections)).briefing(
+            "2026-10-22")["sections"]
+    finally:
+        cat.close()
+
+    assert ids(listed) == {HAMMER}
+    assert not [line for line in listed["degraded"] if line.startswith("body_unread")]
+    assert counted["groups"] == [{"key": "2026-10-25", "value": 1}]
+    assert counted["item_count"] == 1
 
 
 def test_the_items_answered_are_the_pages_as_ever(kept: Bodies, sync_db) -> None:
