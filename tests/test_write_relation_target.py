@@ -172,6 +172,17 @@ def test_a_two_way_relation_deleted_needs_admin_on_its_other_side(
     assert len(source_patches(fake)) == (1 if ok else 0)
 
 
+def test_a_two_way_relation_renamed_needs_no_level_on_its_other_side(
+    admin: Daemon, fake: FakeNotion
+) -> None:
+    """A rename keeps the other side as it is."""
+    answer = schema_call(admin, [{"op": "rename_property", "property": "Owner",
+                                  "name": "Lead"}])
+
+    assert answer["ok"] is True, answer
+    assert source_patches(fake) == [{"properties": {"eown": {"name": "Lead"}}}]
+
+
 def test_a_one_way_relation_deleted_needs_no_level_on_its_target(
     admin: Daemon, fake: FakeNotion
 ) -> None:
