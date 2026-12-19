@@ -1742,6 +1742,74 @@ def test_a_page_under_a_trashed_row_of_a_database_goes_at_the_sweep_after(
     assert in_pages(conn) == []
 
 
+# -- a page back has the next pass sweep -------------------------------------------
+
+
+def bring_back(conn: sqlite3.Connection, path: Path, one: dict, at: datetime) -> None:
+    """The page marked gone, then written live again, as a restore through the
+    daemon writes it."""
+    pages = sources.named(conn, settings_for(db_path=path), db.PAGES)
+    assert pages is not None
+    with db.transaction(conn):
+        conn.execute("UPDATE pages SET gone_at = ? WHERE id = ?", (db.stamp(at), one["id"]))
+    # The answer came after every read of the pass before (stamped by the clock).
+    write.upsert_page(conn, pages, {**one, "created_time": one["last_edited_time"]},
+                      {}, "v-back", None, db.stamp(at), fetched_at=db.utc_now())
+
+
+def test_the_pass_after_a_sweep_for_a_page_back_does_not_sweep(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    made = put_pages(fake, 3)
+    sweep(conn, fake, path, T0)
+    bring_back(conn, path, made[0], T0 + timedelta(seconds=60))
+
+    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    assert last_run(conn)["kind"] == "full"
+    sweep(conn, fake, path, T0 + timedelta(seconds=180))
+    assert last_run(conn)["kind"].startswith("incremental")
+
+
+def test_a_pass_begun_with_a_page_back_reads_the_list_once(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    made = put_pages(fake, 3)
+    sweep(conn, fake, path, T0)
+    bring_back(conn, path, made[0], T0 + timedelta(seconds=60))
+    mark = len(fake.requests)
+
+    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    assert last_run(conn)["kind"] == "full"
+    assert directions(fake, mark) == ["descending"]
+
+
+def test_a_page_back_while_a_sweep_reads_has_the_next_pass_sweep_too(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """The writer's lock is held for a transaction, not a pass: a restore through
+    the daemon lands while the sweep reads. The sweep may have read the list before
+    it, so it is not taken for met."""
+    made = put_pages(fake, 3)
+    sweep(conn, fake, path, T0)
+    bring_back(conn, path, made[0], T0 + timedelta(seconds=60))
+    landed: list[bool] = []
+
+    def restore_while_read() -> None:
+        if not landed:
+            landed.append(True)
+            bring_back(conn, path, made[1], T0 + timedelta(seconds=90))
+
+    fake.slow("POST", restore_while_read)
+    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    assert landed and last_run(conn)["kind"] == "full"
+    fake.slow("POST", lambda: None)
+
+    sweep(conn, fake, path, T0 + timedelta(seconds=180))
+    assert last_run(conn)["kind"] == "full"
+    sweep(conn, fake, path, T0 + timedelta(seconds=240))
+    assert last_run(conn)["kind"].startswith("incremental")
+
+
 # -- exported as every collection synced ------------------------------------------
 
 

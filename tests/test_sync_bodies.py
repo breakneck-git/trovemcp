@@ -499,6 +499,42 @@ def test_the_bodies_under_a_row_back_from_the_trash_are_read_in_the_next_pass(
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
 
 
+def page_gets(fake: FakeNotion, mark: int = 0) -> list[str]:
+    return [path for method, path, *_ in fake.requests[mark:]
+            if method == "GET" and path.startswith("/v1/pages/")]
+
+
+def test_an_empty_body_read_empty_again_asks_for_no_page(conn, fake) -> None:
+    put_family(fake)
+    put_body(fake, page_id(CHILD), [])
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    assert stored(conn, CHILD)["markdown"] == ""
+    mark = len(fake.requests)
+
+    clock.advance(bodies.SWEEP_S + 60)  # read again by the sweep of bodies
+    worker_for(conn, fake, clock).drain(60, threading.Event())
+
+    assert stored(conn, CHILD)["synced_at"] >= db.stamp(T0 + timedelta(seconds=bodies.SWEEP_S))
+    assert page_gets(fake, mark) == []
+
+
+def test_a_body_read_empty_of_a_page_notion_refuses_keeps_the_body_before(
+    conn, fake
+) -> None:
+    put_family(fake)
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    put_body(fake, page_id(CHILD), [])
+    fake.fail(rf"/v1/pages/{page_id(CHILD)}$", 404, times=5)
+
+    clock.advance(bodies.SWEEP_S + 60)
+    worker_for(conn, fake, clock).drain(60, threading.Event())
+
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+    assert stored(conn, CHILD)["error"] == body_queue.held(page_id(CHILD))
+
+
 def test_a_body_emptied_under_a_page_not_in_the_trash_is_kept_empty(conn, fake) -> None:
     put_family(fake)
     clock = FakeClock()

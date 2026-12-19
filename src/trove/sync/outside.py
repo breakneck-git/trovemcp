@@ -96,7 +96,9 @@ def outside_pass(
     and raised again, the marks left where they were. A sweep whose two searches did
     not meet moves `success_at` alone, the gap in `full_error` and the journal.
     """
-    sweep = _sweep_due(conn, settings, source, now) or write.back(conn)
+    # The notes of pages back (`write.back`) that the whole list read here meets.
+    noted = write.back(conn)
+    sweep = _sweep_due(conn, settings, source, now) or noted is not None
     since: datetime | None = None
     if not sweep:
         try:
@@ -115,7 +117,7 @@ def outside_pass(
         if sweep:
             # What came back is met, or the sweep failed and the next is due as
             # after any failed sweep (`_sweep_due`).
-            write.swept(conn)
+            write.swept(conn, noted)
             passes._finish(conn, client, source, now, counters, before, error,
                            attempt_failed=not newest_read, newest_read=newest_read)
         else:
@@ -125,7 +127,7 @@ def outside_pass(
         met = _Met()
         gap: str | None = None
         first = _read(conn, client, settings, source, now, counters, met, until=since)
-        if not sweep and not first.cut and write.back(conn):
+        if not sweep and not first.cut and (noted := write.back(conn)) is not None:
             # A page marked gone is back: those that went with it, under it, are
             # met only by a read of the whole list. A sweep from here on.
             sweep = True
