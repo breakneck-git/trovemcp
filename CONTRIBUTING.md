@@ -18,7 +18,8 @@ uv sync
 
 ```bash
 uv run pytest            # the tests; add a path to run one file
-uv run mypy src          # the types (also run by tests/test_types.py)
+uv run ruff check        # lint, as CI runs it
+uv run mypy              # types of src, tests, tools and examples, as CI runs it
 ```
 
 Tests build their own synthetic databases (`tests/db_fixtures.py`) and never
