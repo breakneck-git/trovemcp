@@ -960,15 +960,16 @@ the API is down is half the point.
 ## Development
 
 ```bash
-uv sync                                  # project + pytest, mypy and ruff, into .venv
+uv sync                                  # project + pytest, pytest-xdist, mypy and ruff, into .venv
 uv run python tools/full_test_run.py     # the full run, behind a local lock: one at a time
 uv run ruff check                        # lint, as CI runs it
 uv run mypy                              # types of src, tests, tools and examples, as CI runs it
 ```
 
-The wrapper runs `uv run pytest -q` and exits with pytest's exit code. If another
-full run holds the lock it prints who holds it and waits;
-extra arguments go straight to pytest. For a quick run of a single file while
+The wrapper runs `uv run pytest -q` in parallel processes (pytest-xdist: `-n 4`, or
+`--workers N`, or `TROVE_TEST_WORKERS=N`; 0 runs it in one process) and exits with
+pytest's exit code. If another full run holds the lock it prints who holds it and
+waits; extra arguments go straight to pytest, and a `-n` among them wins. For a quick run of a single file while
 working, `uv run pytest tests/test_query.py` is fine.
 
 Tests build their own synthetic databases (`tests/db_fixtures.py`) and never

@@ -39,7 +39,25 @@ def test_extra_arguments_reach_the_run(tmp_path):
     proc = run_wrapper(tmp_path / "lock", py("import sys; print(sys.argv[1:])"),
                        "-k", "smoke")
     out, _ = proc.communicate(timeout=30)
-    assert "['-k', 'smoke']" in out
+    assert "'-k', 'smoke']" in out  # after the -n of the workers
+
+
+def test_the_run_goes_to_workers_the_option_or_the_environment_names(tmp_path):
+    echo = py("import sys; print(sys.argv[1:])")
+
+    def args(*extra, env=None):
+        proc = run_wrapper(tmp_path / "lock", echo, *extra,
+                           env={**os.environ, **(env or {})})
+        out, _ = proc.communicate(timeout=30)
+        assert proc.returncode == 0, out
+        return out
+
+    assert "['-n', '3', '-k', 'smoke']" in args("-k", "smoke",
+                                                env={"TROVE_TEST_WORKERS": "3"})
+    assert "['-n', '2']" in args("--workers", "2", env={"TROVE_TEST_WORKERS": "3"})
+    # A -n of the caller's own is passed on alone.
+    assert "['-n0']" in args("-n0", env={"TROVE_TEST_WORKERS": "3"})
+    assert "['-n', '1']" in args("-n", "1")
 
 
 def test_second_run_waits_for_the_first(tmp_path):

@@ -22,6 +22,10 @@ own clone, plus any arguments given, and exits with pytest's exit code.
 * Ceiling `--max-minutes` (default 90): past it the run is killed with all its
   descendants and the wrapper exits 124, as `timeout(1)` does, so a hung run
   cannot hold the lock for ever.
+* Workers: the run goes to `--workers` processes of pytest-xdist (`-n`), by
+  default `TROVE_TEST_WORKERS` or `DEFAULT_WORKERS` - fewer than the cores, for
+  the machine is shared. 0 runs the tests in one process. A `-n` among the
+  pytest arguments wins over it.
 
 For the wrapper's own tests: `--lock-path` swaps the lock file (over
 `TROVE_FULL_RUN_LOCK`), `--cmd` swaps the command (shell syntax). The command
@@ -47,6 +51,8 @@ LOCK_PATH = "/tmp/trove-full-test-run.lock"
 LOCK_ENV = "TROVE_FULL_RUN_LOCK"
 PYTEST_CMD = ["uv", "run", "pytest", "-q"]
 DEFAULT_MAX_MINUTES = 90.0
+WORKERS_ENV = "TROVE_TEST_WORKERS"
+DEFAULT_WORKERS = 4
 TIMEOUT_RC = 124  # like timeout(1)
 BAD_LOCK_RC = 125  # like timeout(1): the wrapper itself could not start
 
@@ -173,13 +179,24 @@ def kill_tree(proc):
         pass
 
 
+def _workers(workers, pytest_args):
+    """The `-n` of the run, unless the pytest arguments give their own."""
+    if any(a in ("-n", "--numprocesses") or a.startswith(("-n", "--numprocesses="))
+           for a in pytest_args):
+        return []
+    return ["-n", str(workers)]
+
+
 def main(argv):
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--max-minutes", type=float, default=DEFAULT_MAX_MINUTES)
     parser.add_argument("--lock-path", default=os.environ.get(LOCK_ENV) or LOCK_PATH)
     parser.add_argument("--cmd")
+    parser.add_argument("--workers", type=int,
+                        default=int(os.environ.get(WORKERS_ENV) or DEFAULT_WORKERS))
     opts, pytest_args = parser.parse_known_args(argv)
-    cmd = (shlex.split(opts.cmd) if opts.cmd else PYTEST_CMD) + pytest_args
+    cmd = (shlex.split(opts.cmd) if opts.cmd else PYTEST_CMD) + _workers(
+        opts.workers, pytest_args) + pytest_args
 
     proc = None
 

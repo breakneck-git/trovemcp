@@ -336,7 +336,7 @@ def _holds_only(fake: FakeNotion, db_id: str, ds_ids: list[str]) -> None:
     ([DS_OTHER], "other_db"),
     ([], "no data source"),
 ], ids=["another collection", "none"])
-@pytest.mark.parametrize("what", REVERTED_DATABASES)
+@pytest.mark.parametrize("what", sorted(REVERTED_DATABASES))
 def test_a_reverted_database_that_holds_another_collection_now_is_not_written_at_the_repeat(
     daemon: Daemon, fake: FakeNotion, what: str, holds: list[str], said: str
 ) -> None:
