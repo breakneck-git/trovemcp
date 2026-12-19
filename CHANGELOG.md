@@ -44,9 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verification and a relation are not added; a rollup is listed, for whether Notion adds
   one is not known. With `"omit"` the list is empty. `values_lost`: the values of the page
   the move loses, each with a `reason` — `not_carried` (a formula, a unique id, a
-  verification), `relation_unpaired`, `option_missing` with the `options` a select,
-  multi-select or status of the same name lacks (Notion adds no option to a property
-  that is there), `omitted` (with `"omit"`). The default is unchanged, and the tool's
+  verification), `relation_unpaired`, `option_missing` with the `options` a select or
+  multi-select of the same name lacks (Notion adds no option to a property that is
+  there), `option_replaced` with those of a status and the default option it `becomes`
+  (`null` where the schema names none), `omitted` (with `"omit"`). The default is unchanged, and the tool's
   description says that the schema of the receiving collection is extended and what is
   lost.
 

@@ -803,6 +803,8 @@ class FakeNotion:
             kept: dict[str, dict] = {}
             for name, prop in page["properties"].items():
                 kind_of = prop.get("type")
+                # A formula: seen live. A unique id and a verification:
+                # ASSUMPTION, not seen live.
                 if kind_of in ("formula", "unique_id", "verification"):
                     continue
                 spec = schema.get(name)
@@ -820,6 +822,7 @@ class FakeNotion:
                                   kind_of: _offered(prop[kind_of], spec)}
                 elif missing == "add" and _has_value(prop):
                     new = name if spec is None else f"{name} 1"
+                    # Every option of the old schema, under a new name too: seen live.
                     config = (old.get(name) or {}).get(kind_of) or {}
                     schema[new] = {"id": prop["id"], "name": new, "type": kind_of,
                                    kind_of: copy.deepcopy(config)}
@@ -1674,7 +1677,8 @@ def _grouped(groups: Any, options: list[dict]) -> list[dict]:
 
 
 def _has_value(prop: dict) -> bool:
-    """Whether a page property holds a value; a checkbox always does."""
+    """Whether a page property holds a value; a checkbox always does, unchecked
+    too (seen live)."""
     value = prop.get(prop["type"])
     if prop["type"] in ("formula", "rollup") and isinstance(value, dict):
         value = value.get(value.get("type"))
@@ -1682,13 +1686,18 @@ def _has_value(prop: dict) -> bool:
 
 
 def _offered(value: Any, spec: dict) -> Any:
-    """A select or multi-select value kept to the options `spec` has."""
-    if spec["type"] not in ("select", "multi_select", "status"):
+    """A select or multi-select value kept to the options `spec` has; a status
+    that names another becomes the default option of `spec` (seen live)."""
+    kind = spec["type"]
+    if kind not in ("select", "multi_select", "status"):
         return value
-    names = {o["name"] for o in (spec.get(spec["type"]) or {}).get("options") or []}
+    config = spec.get(kind) or {}
+    options = {o["name"]: o for o in config.get("options") or []}
     if isinstance(value, list):
-        return [o for o in value if o.get("name") in names]
-    return value if value is None or value.get("name") in names else None
+        return [o for o in value if o.get("name") in options]
+    if value is None or value.get("name") in options:
+        return value
+    return options.get(config.get("default_option")) if kind == "status" else None
 
 
 def _empty(spec: dict) -> dict:

@@ -2098,7 +2098,8 @@ def build_server(tools: Tools) -> MCPServer:
             "database or a block is not moved. Into a collection Notion keeps the "
             "values of properties matched by name and type, of a select only the "
             "options the property there has: it adds none to it, and a value whose "
-            "option it lacks is lost. 'missing_properties' \"add\" (Notion's default, "
+            "option it lacks is lost, of a status replaced by its default option. "
+            "'missing_properties' \"add\" (Notion's default, "
             "and what a call without it does) EXTENDS THE SCHEMA of the receiving "
             "collection with the rest that holds a value on the page (an empty one is "
             "not added), a new select with every option of the one it comes from; a "
@@ -2116,7 +2117,8 @@ def build_server(tools: Tools) -> MCPServer:
             "properties the move would add to its schema (\"as_new_property\": under "
             "a new name), and 'values_lost', the values of the page it would lose "
             "(\"reason\": not_carried, relation_unpaired, option_missing with its "
-            "\"options\", omitted)."
+            "\"options\", option_replaced of a status with its \"options\" and the "
+            "option it \"becomes\", null where the schema names no default, omitted)."
         ),
         annotations=WRITES,
     )

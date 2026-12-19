@@ -221,7 +221,7 @@ def test_dry_run_lists_what_the_move_adds_to_the_schema_it_goes_into(
     assert _adds(answer) == {
         "Amount": {"name": "Amount", "type": "number"},
         "Due": {"name": "Due", "type": "date"},
-        "Done": {"name": "Done", "type": "checkbox"},
+        "Done": {"name": "Done", "type": "checkbox"},  # unchecked: seen live
         "Status": {"name": "Status", "type": "select", "options": ["Alpha", "Beta"]},
         "Labels": {"name": "Labels", "type": "multi_select", "options": ["x", "y"]},
         "Notes": {"name": "Notes", "type": "rich_text"},
@@ -275,6 +275,41 @@ def test_dry_run_lists_an_option_the_receiving_property_lacks_as_lost(
                                        "options": ["Alpha"]}
     assert _lost(answer)["Labels"] == {"name": "Labels", "reason": "option_missing",
                                        "options": ["x"]}
+
+
+def _stage(default: str | None) -> dict:
+    config: dict = {"options": [
+        {"id": "st-t", "name": "Todo", "color": "gray"},
+        {"id": "st-d", "name": "Done", "color": "green"}]}
+    if default is not None:
+        config["default_option"] = default
+    return _p("ostg", "Stage", "status", config)
+
+
+@pytest.fixture(params=["Done", None])
+def stage_default(request: pytest.FixtureRequest, fake: FakeNotion) -> str | None:
+    """The receiving collection given a status `Stage` with this default option,
+    or with none named; asked for before `daemon`."""
+    fake.source(DS_OTHER)["properties"]["Stage"] = _stage(request.param)
+    return request.param
+
+
+def test_a_status_whose_option_the_receiving_property_lacks_becomes_its_default(
+    stage_default: str | None, daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion adds no option to a status that is there; the page takes the
+    status's default option instead of none."""
+    _give(fake, Stage={"type": "status",
+                       "status": {"id": "st-w", "name": "Doing", "color": "blue"}})
+
+    answer = to_other(daemon, dry_run=True)
+
+    assert "Stage" not in _adds(answer)
+    assert _lost(answer)["Stage"] == {"name": "Stage", "reason": "option_replaced",
+                                      "options": ["Doing"], "becomes": stage_default}
+    if stage_default is not None:
+        assert to_other(daemon)["ok"] is True
+        assert fake.page(P2)["properties"]["Stage"]["status"]["name"] == stage_default
 
 
 @pytest.fixture

@@ -2984,6 +2984,8 @@ class WriteService:
         return learnt[0] if learnt else schema
 
 
+# A formula is not carried: seen live. A unique id and a verification:
+# ASSUMPTION, not seen live (Notion's documentation of the move says so).
 _NOT_CARRIED = frozenset({"formula", "unique_id", "verification"})
 
 
@@ -3008,7 +3010,10 @@ def _move_effects(
     "relation_unpaired", a relation but into a one-way relation of the name that
     points where it points, from a one-way one; "option_missing", with `options`,
     the chosen options a property of the name and type has not, for Notion does
-    not add them to it; "omitted", without `add`, what the collection has no
+    not add them to it; "option_replaced", of a status, with `options` and
+    `becomes`, the option the page takes instead: the status's default option
+    (seen live), None where the schema names none; "omitted", without `add`,
+    what the collection has no
     property of the name and type of. The title is always kept."""
     have = entered.get("properties") or {}
     known = left.get("properties") or {}
@@ -3018,26 +3023,31 @@ def _move_effects(
         kind = prop.get("type")
         if kind == "title" or not _has_value(prop):
             continue
-        there = have.get(name)
-        same = there is not None and there.get("type") == kind
+        there: dict = have.get(name) or {}
+        same = there.get("type") == kind
         if kind in _NOT_CARRIED:
             if not (kind == "formula" and same):
                 lost.append({"name": name, "reason": "not_carried"})
         elif kind == "relation":
             if not (same and _one_way_pair(known.get(name), there)):
                 lost.append({"name": name, "reason": "relation_unpaired"})
-        elif same and there is not None:
+        elif same:
             missing = _options_missing(prop, there)
-            if missing:
+            if missing and kind == "status":
+                lost.append({"name": name, "reason": "option_replaced", "options": missing,
+                             "becomes": _default_option(there)})
+            elif missing:
                 lost.append({"name": name, "reason": "option_missing", "options": missing})
         elif not add:
             lost.append({"name": name, "reason": "omitted"})
         else:
             entry: dict[str, Any] = {"name": name, "type": kind}
+            # Every option of the collection it leaves, under a new name as well:
+            # seen live.
             options = ((known.get(name) or {}).get(kind) or {}).get("options")
             if kind in OPTION_KINDS and options:
                 entry["options"] = [o["name"] for o in options]
-            if there is not None:
+            if there:
                 entry["as_new_property"] = True
             added.append(entry)
     return added, lost
@@ -3045,7 +3055,8 @@ def _move_effects(
 
 def _has_value(prop: dict) -> bool:
     """Whether a page property as Notion reads it holds a value: of a formula
-    or a rollup, its result. A checkbox always does."""
+    or a rollup, its result. A checkbox always does, unchecked too: seen live,
+    Notion adds an unchecked one."""
     kind = prop.get("type")
     value = prop.get(kind) if isinstance(kind, str) else None
     if kind in ("formula", "rollup") and isinstance(value, dict):
@@ -3061,6 +3072,13 @@ def _one_way_pair(left: dict | None, entered: dict | None) -> bool:
             or writes_admin.two_way(a) or writes_admin.two_way(b):
         return False
     return bare(str(a.get("data_source_id"))) == bare(str(b.get("data_source_id")))
+
+
+def _default_option(there: dict) -> str | None:
+    """The name of the option a status gives a page that has none of its own:
+    its `default_option`; None where the schema read names none."""
+    default = (there.get("status") or {}).get("default_option")
+    return default if isinstance(default, str) else None
 
 
 def _options_missing(prop: dict, there: dict) -> list[str]:
