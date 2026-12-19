@@ -208,7 +208,13 @@ changes between workspaces**. It holds:
   The export folder (`export_dir`) gets a file for every collection synced,
   `pages` too, and that includes the ones found later: a database shared with
   the integration tomorrow is in the folder after the next full pass, whoever
-  reads the folder. `export = false` on an override keeps that one out. Beside
+  reads the folder. Each file is the answer of `query(<collection>,
+  state="any")` with no limit, plus `export_generated_at`. Its `freshness`
+  (`stale`, `age_minutes`, `warning`) is as it stood at that moment and does not
+  age in the file: the export is written after a whole full pass, so a file
+  read later is older than it says, and one left behind while the sync is down
+  still says `stale: false`. A reader judges the age by `freshness.success_at`
+  and its own clock. `export = false` on an override keeps that one out. Beside
   the files it keeps `trove-export.manifest`, the names it published last: a
   file it published before and no longer does is removed, anything else in the
   folder is left alone, and a `<collection>.json` it did not write is never
