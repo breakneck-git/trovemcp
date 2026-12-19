@@ -194,6 +194,26 @@ def test_sorting_a_date_field_with_offsets_orders_by_the_moment_and_not_the_text
     assert [i["id"] for i in reverse.items] == ["later", "earlier"]
 
 
+def test_sorting_dates_of_every_form_orders_them_by_the_moment_both_ways() -> None:
+    loans = Collection(name="loans", date_fields={"target": "start"})
+    rows = [
+        {"id": "none", "target": None},
+        {"id": "day", "target": {"start": "2026-10-22"}},  # 00:00Z
+        {"id": "zulu", "target": {"start": "2026-10-21T21:30:00Z"}},
+        {"id": "naive", "target": {"start": "2026-10-21T23:30:00"}},  # the calendar is UTC
+        {"id": "east", "target": {"start": "2026-10-22T01:00:00+03:00"}},  # 22:00Z on the 21st
+        {"id": "empty", "target": {"start": ""}},
+        {"id": "nokey"},
+    ]
+
+    asc = [i["id"] for i in run_query(rows, sort="target", collection=loans).items]
+    desc = [i["id"] for i in run_query(rows, sort="target", order="desc", collection=loans).items]
+
+    assert asc[:4] == ["zulu", "east", "naive", "day"]
+    assert desc[:4] == ["day", "naive", "east", "zulu"]
+    assert set(asc[4:]) == set(desc[4:]) == {"none", "empty", "nokey"}
+
+
 def test_sorting_can_run_the_other_way() -> None:
     result = run_query(ITEMS, sort="Name", order="desc", limit=1)
 

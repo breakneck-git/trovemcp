@@ -207,10 +207,9 @@ def compare_date(stored: str, bound: date | datetime, calendar: Calendar | None)
     """
     zone = _zone(calendar)
     if isinstance(bound, datetime):
-        moment = _parse(stored)
-        if moment is None:
+        left: Any = instant_of(stored, calendar)
+        if left is None:
             return None
-        left: Any = _instant(moment, zone)
         right: Any = bound
     else:
         local = _local(stored, zone)
