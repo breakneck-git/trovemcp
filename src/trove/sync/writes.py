@@ -1658,10 +1658,10 @@ class WriteService:
             if after is not None:
                 schema = write.stored_schema(self._conn, target)
                 names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
-                answer["db_fresh"] = self._write_through(target, schema, after, fetched_at,
-                                                         stored) is not None
+                written = self._write_through(target, schema, after, fetched_at, stored)
+                answer["db_fresh"] = written is not None
                 answer["page"], version_after = _shown(page_id, after, names,
-                                                       self._version(after))
+                                                       self._version_written(after, written))
                 answer["version"] = version_after
             journal.end("done", after_json=canonical_json({"parent": to}), version_after=version_after)
             return answer
@@ -2827,9 +2827,11 @@ class WriteService:
 
     def _version_written(self, page: dict, written: tuple[str, dict] | None) -> str:
         """`_version` of a page just written through, as `passes.write_through`
-        took it from what it wrote, `written`. Read anew (`_version`) when the
-        page was not written, or a list of it is cut by a reading that failed."""
-        if written is not None and all("limit" in why for why in written[1].values()):
+        took it from what it wrote, `written`, a list cut by a reading that failed
+        too: it is the one `query` shows for the row (`stored_version`), and a
+        later reading could take in an edit the answer does not show. Read anew
+        (`_version`) only when the page was not written."""
+        if written is not None:
             return written[0]
         return self._version(page)
 

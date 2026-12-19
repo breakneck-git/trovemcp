@@ -270,19 +270,26 @@ def test_a_write_of_a_list_longer_than_trove_reads_is_refused(
     assert fake.patches() == []
 
 
-def test_a_write_with_the_version_of_the_whole_list_goes_through_though_trove_holds_it_cut(
+def test_a_write_after_one_that_left_a_list_cut_waits_for_the_sync_to_read_it_whole(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     version = _start(daemon, fake)
     # The second read of the list is the one for the database: it is refused, so
-    # the row holds the list cut while the answer is of the list read whole.
+    # the row holds the list cut, and so does the version of the answer.
     fake.fail(r"/properties/eown", 400, times=1, after=1)
     first = daemon.call(profile="editor", page_id=P4, expected_version=version,
                         properties={"Owner": MANY + [page_id(201)]})
     assert first["ok"] is True, first
     assert "eown" in _held(daemon)
+    assert first["version"] == _queried(daemon)
 
-    answer = daemon.call(profile="editor", page_id=P4, expected_version=first["version"],
+    # What the list holds past its 25th is not known: no edit can be told from none.
+    refused = daemon.call(profile="editor", page_id=P4, expected_version=first["version"],
+                          properties={"Owner": MANY + [page_id(202)]})
+    assert refused["ok"] is False and refused["code"] == "version_conflict", refused
+
+    _synced(daemon)
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=_queried(daemon),
                          properties={"Owner": MANY + [page_id(202)]})
 
     assert answer["ok"] is True, answer
@@ -326,6 +333,28 @@ def test_the_version_of_an_answer_is_of_what_the_write_read_not_of_a_later_row(
                         properties={"Owner": sent})
     assert first["ok"] is True, first
     assert first["version"] != _queried(daemon)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=first["version"],
+                         properties={"Owner": [*sent, page_id(203)]})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert len(fake.patches()) == 1
+
+
+def test_the_version_of_an_answer_is_of_what_the_write_stored_though_a_list_stayed_cut(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    sent = [*MANY, page_id(201)]
+    # The read of the list for the database is refused; as it is, someone adds a
+    # member past the 25th, which a later reading of the list would take in.
+    fake.fail(r"/properties/eown", 400, times=1, after=1,
+              then=lambda: fake.put_page(DS_MAIN, _page(link=[*sent, page_id(202)], edited=NOW)))
+    first = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                        properties={"Owner": sent})
+    assert first["ok"] is True, first
+    assert "eown" in _held(daemon)
+    assert first["version"] == _queried(daemon)
 
     answer = daemon.call(profile="editor", page_id=P4, expected_version=first["version"],
                          properties={"Owner": [*sent, page_id(203)]})

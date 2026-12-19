@@ -602,6 +602,34 @@ def test_a_move_rereads_the_other_side_of_a_relation_of_the_collection_it_left(
     assert daemon.props(T11)["xbck"]["relation"] == []
 
 
+def test_the_version_of_a_move_is_of_what_the_write_stored_not_of_a_later_reading(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.cut_long_lists()
+    crowd = [{"object": "user", "id": page_id(300 + i)} for i in range(30)]
+    fake.page(P2)["properties"]["Who"]["people"] = crowd
+    real = passes.write_through
+
+    def meanwhile(*args: object, **kwargs: object) -> object:
+        # Between the row the move stored and its answer: someone adds a person
+        # past the 25th, which a later reading of the list would take in.
+        written = real(*args, **kwargs)  # type: ignore[arg-type]
+        fake.page(P2)["properties"]["Who"]["people"] = [
+            *crowd, {"object": "user", "id": page_id(330)}]
+        return written
+
+    monkeypatch.setattr(passes, "write_through", meanwhile)
+    moved = to_other(daemon)
+    assert moved["ok"] is True, moved
+    monkeypatch.undo()
+
+    answer = daemon.call(profile="mover", page_id=P2, expected_version=moved["version"],
+                         properties={"Name": "Item 2 renamed"})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert fake.patches() == []
+
+
 @pytest.mark.parametrize("first", ["left", "joined"])
 def test_the_sync_keeps_a_moved_page_where_it_went(
     daemon: Daemon, fake: FakeNotion, first: str

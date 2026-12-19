@@ -36,6 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the full pass, it is named only once a full pass has ended since the start, or
   twice that time after it; after a crash, at once. `sync_meta` keeps whether the
   process before stopped on being asked to (`previous_stopped_at`).
+- The `version` in the answer of a write and of `move_page` is the version of what the
+  write stored, the one `query` then shows, not of a later reading of the page: an
+  edit made meanwhile by someone else, past the 25th member of a long relation or
+  people list, no longer slips into it, so the next write with that version is a
+  `version_conflict` instead of going over that edit. When a long list could not be
+  read whole for the database, a write with that version is a `version_conflict`
+  until a pass of the sync reads the list whole.
 
 ## [0.2.5] - 2026-12-19
 
