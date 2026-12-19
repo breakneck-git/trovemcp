@@ -15,7 +15,7 @@ import pytest
 from fake_notion import FakeNotion, database_of
 from test_write_daemon import DS_MAIN, DS_OTHER, P2, Daemon
 from test_write_live_place import _asked, _sent
-from test_write_move import FOLDER, move_daemon  # noqa: F401 - fixtures
+from test_write_move import FOLDER, move_daemon, to_other  # noqa: F401 - fixtures
 
 NOT_SYNCED = "00000000-0000-4000-8000-0000000000e9"
 WIKI_ROW = {"type": "database_id", "database_id": database_of(DS_MAIN)}
@@ -115,6 +115,32 @@ def test_a_row_notion_puts_outside_the_collections_is_refused_saying_so(
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
     assert "in collection 'example_db'" in answer["error"]
     assert parent[parent["type"]] in answer["error"]
+    assert _sent(daemon, fake) == []
+
+
+@pytest.mark.parametrize("two", [False, True], ids=["under a page",
+                                               "a database of two data sources"])
+def test_a_revert_of_a_move_names_no_collection_the_profile_does_not_hold(
+    daemon: Daemon, fake: FakeNotion, two: bool
+) -> None:
+    """A revert of a move takes the level where Notion has the page, not where
+    Trove holds it: a profile refused there is not told the collection Trove holds
+    the row in, nor where Notion has it, unless it holds that collection."""
+    moved = to_other(daemon)
+    assert moved["ok"] is True, moved
+    if two:
+        fake.add_source(NOT_SYNCED, {"properties": {}}, database_id=database_of(DS_OTHER))
+        parent = {"type": "database_id", "database_id": database_of(DS_OTHER)}
+    else:
+        parent = {"type": "page_id", "page_id": FOLDER}
+    fake.set_parent(P2, parent)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="old_only", write_id=moved["write_id"])
+
+    assert answer["ok"] is False and answer["code"] == "forbidden", answer
+    assert "other_db" not in answer["error"], answer
+    assert parent[parent["type"]] not in answer["error"], answer
     assert _sent(daemon, fake) == []
 
 

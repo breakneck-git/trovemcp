@@ -1122,6 +1122,12 @@ class WriteService:
             if exc.code != "forbidden" or sources.is_pages(source) \
                     or parent.get("type") == "data_source_id":
                 raise
+            # The collection and the place are told only to a profile that holds the
+            # collection: a revert of a move takes no look at it first (`_move`).
+            try:
+                _allow(profile, level, source.name)
+            except Refused:
+                raise exc from None
             raise Refused("forbidden", f"page {page_id} is held in collection "
                           f"{source.name!r}, but Notion has it "
                           f"{_place_text(self._place(parent))}, in no collection Trove "

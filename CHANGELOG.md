@@ -52,7 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collection the row is in and takes the profile's level there; a database with
   more than one data source, or whose one Trove does not sync, leaves the row's
   place untold, as before; a profile without `pages` refused there is now told where Trove holds the
-  row and where Notion has it (#71).
+  row and where Notion has it, where it holds that collection: a revert of a move by
+  one that does not is refused as before, naming neither (#71).
 - A page outside databases under a page in the trash goes with it, at any depth, in
   the pass that finds the page above in the trash: Notion may still list it and serve
   it live by id. Pages under one Notion refuses (403, 404) or one moved into a database
