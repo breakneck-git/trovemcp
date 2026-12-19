@@ -964,6 +964,7 @@ uv sync                                  # project + pytest, pytest-xdist, mypy 
 uv run python tools/full_test_run.py     # the full run, behind a local lock: one at a time
 uv run ruff check                        # lint, as CI runs it
 uv run mypy                              # types of src, tests, tools and examples, as CI runs it
+uv run python tools/text_guard.py FILE   # an issue or release notes, before they are published
 ```
 
 The wrapper runs `uv run pytest -q` in parallel processes (pytest-xdist: `-n 4`, or

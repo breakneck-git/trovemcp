@@ -38,6 +38,9 @@ touch a real workspace.
   hosts and names of one deployment, which it reads from a file the maintainers
   keep outside the repository (`TROVE_DEPLOYMENT_GUARD`); without that file, as
   for any outside contributor, those two scans are skipped, and that is fine.
+- Text published outside git (an issue, a comment, release notes) goes through
+  the same rules first: `uv run python tools/text_guard.py FILE` (or the text on
+  stdin) exits 1 and names the line when it finds something.
 
 ## Commits
 
