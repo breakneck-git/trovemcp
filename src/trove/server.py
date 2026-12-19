@@ -179,7 +179,7 @@ class Tools:
         (all that keep bodies by default): `where: {"body": {"contains": text}}`
         of `query` in each, the same index and rule, with a fragment of the
         body around the first match."""
-        body_texts({BODY: {"contains": text}})  # refused as query refuses it
+        body_texts({BODY: {"contains": text}}, "text")  # refused as query refuses it
         _check_limit(limit, 1)
         if collections is not None and not collections:
             raise BadCondition("collections", "is empty: name one or more, or leave "
@@ -242,7 +242,7 @@ class Tools:
         left_out = {name: answer.field_problem(collection, name)
                     for name in fields or [] if name in loaded.unsupported}
         shown = None if fields is None else [name for name in fields if name not in left_out]
-        answer.check_condition(collection, where, [*(shown or []), *([sort] if sort else [])])
+        answer.check_condition(collection, where, shown or [], sort=sort)
         items = select_state(loaded.comparable(where, cut_fields(answer, collection, condition_fields(where))), spec, state)
         narrowed = narrow(answer, collection, items, where, answer.calendar())
         result = run_query(

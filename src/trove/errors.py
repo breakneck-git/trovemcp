@@ -44,6 +44,13 @@ class BadCondition(TroveError):
         super().__init__(f"condition on {field!r}: {detail}")
 
 
+class BadSort(BadCondition):
+    """A field asked to be sorted by that cannot be."""
+
+    def __init__(self, field: str, detail: str) -> None:
+        TroveError.__init__(self, f"sort by {field!r}: {detail}")
+
+
 class ConfigNotFound(TroveError):
     def __init__(self, looked_in: list[str]) -> None:
         super().__init__(

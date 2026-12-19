@@ -144,7 +144,7 @@ def test_pages_whose_body_is_not_read_are_counted_by_collection(two: Bodies, syn
 
 def test_a_text_of_2_characters_is_refused(two: Bodies, sync_db) -> None:
     two.read(two_kept(sync_db))
-    with pytest.raises(Refused, match="invalid_value: a body is searched for 3 to"):
+    with pytest.raises(Refused, match="invalid_value: a body is searched for 3 to 256 characters, 'text' has 2"):
         tools_for(sync_db, two_kept(sync_db)).search("sp")
 
 

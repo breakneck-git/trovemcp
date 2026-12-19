@@ -97,31 +97,32 @@ BODY_MIN_TEXT = 3
 BODY_TEXT_MAX = 256
 
 
-def body_texts(where: dict[str, Any]) -> list[str]:
+def body_texts(where: dict[str, Any], parameter: str | None = None) -> list[str]:
     """The texts the condition looks for in page bodies, `any_of` alternatives
     included, once each; BadCondition for a test on the body that is not
     `{"contains": text}`, Refused `invalid_value` for a text shorter than
     BODY_MIN_TEXT or longer than BODY_TEXT_MAX. A form `run_query` refuses
-    otherwise is skipped: refusing it is its job."""
+    otherwise is skipped: refusing it is its job. `parameter` is the name the
+    caller gave the text under, when it did not write the condition itself."""
     found: list[str] = []
-    _collect_texts(where, found)
+    _collect_texts(where, found, parameter)
     return found
 
 
-def _collect_texts(where: Any, found: list[str]) -> None:
+def _collect_texts(where: Any, found: list[str], parameter: str | None) -> None:
     if not isinstance(where, dict):
         return
     for key, test in where.items():
         if key == ANY_OF:
             for alternative in test if isinstance(test, list) else ():
-                _collect_texts(alternative, found)
+                _collect_texts(alternative, found, parameter)
         elif key == BODY:
-            text = _body_text(test)
+            text = _body_text(test, parameter)
             if text not in found:
                 found.append(text)
 
 
-def _body_text(test: Any) -> str:
+def _body_text(test: Any, parameter: str | None = None) -> str:
     if not isinstance(test, dict) or set(test) != {"contains"}:
         raise BadCondition(
             BODY,
@@ -133,7 +134,9 @@ def _body_text(test: Any) -> str:
         raise BadCondition(BODY, f"contains expects text, got {type(text).__name__}")
     if not BODY_MIN_TEXT <= len(text) <= BODY_TEXT_MAX:
         raise Refused("invalid_value", f"a body is searched for {BODY_MIN_TEXT} to "
-                                       f"{BODY_TEXT_MAX} characters, got {len(text)}")
+                                       f"{BODY_TEXT_MAX} characters, "
+                                       + (f"{parameter!r} has {len(text)}" if parameter
+                                          else f"got {len(text)}"))
     return text
 
 

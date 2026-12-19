@@ -933,3 +933,12 @@ def test_a_condition_a_sort_or_a_missing_field_beside_it_is_still_refused(
 
     with pytest.raises(BadCondition):
         tools.query("loans", **ask)
+
+
+def test_a_sort_on_a_missing_field_is_refused_as_a_sort(tools: Tools) -> None:
+    with pytest.raises(BadCondition) as caught:
+        tools.query("loans", sort="deadlinee")
+
+    message = str(caught.value)
+    assert message.startswith("sort by 'deadlinee': no such field in the schema")
+    assert "condition" not in message and "where" not in message

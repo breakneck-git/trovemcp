@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lost.
 - The refusal of a server whose sync database is not there says to run `trove-sync`
   first.
+- A refusal names the parameter at fault: `search` of a text shorter than 3 or longer
+  than 256 characters names `text`, and `query` with `sort` on a field that cannot be
+  sorted by says `sort by '<field>'`, not `condition on '<field>'`.
 
 ### Fixed
 

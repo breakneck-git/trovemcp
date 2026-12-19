@@ -50,6 +50,7 @@ from trove.config import Collection
 from trove.domain import Calendar
 from trove.errors import (
     BadCondition,
+    BadSort,
     CollectionUnavailable,
     DatabaseBusy,
     DatabaseNotFound,
@@ -559,11 +560,13 @@ class Answer:
         where: dict[str, Any],
         fields: Iterable[str] = (),
         grouped: Iterable[str] = (),
+        sort: str | None = None,
     ) -> None:
         """BadCondition for a field the schema does not have: renamed (with the new
         name) or gone, with the fields there are. `where` is the conditions; `fields`
-        are the other names a caller asked for (fields, sort, value_field), checked
-        for existence alone, and `grouped` those of group_by. A path is a field name
+        are the other names a caller asked for (fields, value_field), checked
+        for existence alone, `grouped` those of group_by, and `sort` the field to
+        sort by, checked alike and refused as BadSort. A path is a field name
         in `where` and in `grouped`; anywhere else it is refused. The server asks
         before `run_query`.
 
@@ -576,14 +579,16 @@ class Answer:
         schema = cached.schema
         source = self._source(name)
         window = source.window_field
-        # (name, is a condition, may be a path)
-        asked = [(field_name, True, True) for field_name in condition_fields(where)]
-        asked += [(field_name, False, True) for field_name in grouped]
-        asked += [(field_name, False, False) for field_name in fields]
-        for field_name, is_condition, path_ok in asked:
+        # (name, is a condition, may be a path, what refuses it)
+        asked = [(field_name, True, True, BadCondition) for field_name in condition_fields(where)]
+        asked += [(field_name, False, True, BadCondition) for field_name in grouped]
+        asked += [(field_name, False, False, BadCondition) for field_name in fields]
+        if sort:
+            asked.append((sort, False, False, BadSort))
+        for field_name, is_condition, path_ok, refusal in asked:
             if self.path(name, field_name) is not None:
                 if not path_ok:
-                    raise BadCondition(
+                    raise refusal(
                         field_name,
                         f"{field_name} is a path through relations; a path works in where "
                         "and group_by only",
@@ -591,7 +596,7 @@ class Answer:
                 continue
             if field_name in cached.loaded.unsupported:
                 kinds = ", ".join(sorted(cached.loaded.unsupported[field_name]))
-                raise BadCondition(field_name, f"type {kinds} is not supported")
+                raise refusal(field_name, f"type {kinds} is not supported")
             pid = schema.id_of(field_name)
             if is_condition and pid is not None and pid == window and schema.type_of(pid) != "date":
                 raise BadCondition(
@@ -599,7 +604,7 @@ class Answer:
                 )
             if field_name in PAGE_KEYS or pid is not None:
                 continue
-            raise BadCondition(field_name, _missing(schema, field_name))
+            raise refusal(field_name, _missing(schema, field_name))
 
     def problems(self) -> list[str]:
         """Every collection's degradation or refusal as `<collection>: <line>`."""
