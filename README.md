@@ -968,7 +968,8 @@ uv run mypy                              # types of src, tests, tools and exampl
 
 The wrapper runs `uv run pytest -q` in parallel processes (pytest-xdist: `-n 4`, or
 `--workers N`, or `TROVE_TEST_WORKERS=N`; 0 runs it in one process) and exits with
-pytest's exit code. If another full run holds the lock it prints who holds it and
+pytest's exit code; with 125 when it cannot start: a count of workers that is not a
+whole number of 0 or more, or a lock path that is not a plain file. If another full run holds the lock it prints who holds it and
 waits; extra arguments go straight to pytest, and a `-n` among them wins. For a quick run of a single file while
 working, `uv run pytest tests/test_query.py` is fine.
 

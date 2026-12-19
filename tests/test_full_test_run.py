@@ -7,6 +7,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 WRAPPER = Path(__file__).resolve().parent.parent / "tools" / "full_test_run.py"
 
 
@@ -225,3 +227,22 @@ def test_the_lock_path_comes_from_the_environment_without_the_option(tmp_path):
     out, _ = proc.communicate(timeout=30)
     assert proc.returncode == 0, out
     assert lock.exists()
+
+
+@pytest.mark.parametrize(("extra", "env"), [
+    ((), {"TROVE_TEST_WORKERS": "abc"}),
+    (("--workers", "abc"), {}),
+    (("--workers", "-1"), {}),
+    ((), {"TROVE_TEST_WORKERS": "-2"}),
+])
+def test_workers_that_are_not_a_count_are_refused_before_the_queue(
+    tmp_path, extra, env
+):
+    proc = run_wrapper(tmp_path / "lock", py("print('the run happened')"), *extra,
+                       env={**os.environ, **env})
+    out, _ = proc.communicate(timeout=30)
+
+    assert proc.returncode == 125, out
+    assert "REFUSED" in out and "workers" in out
+    assert "Traceback" not in out and "the run happened" not in out
+    assert not (tmp_path / "lock").exists()  # refused before the lock

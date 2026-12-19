@@ -25,7 +25,8 @@ own clone, plus any arguments given, and exits with pytest's exit code.
 * Workers: the run goes to `--workers` processes of pytest-xdist (`-n`), by
   default `TROVE_TEST_WORKERS` or `DEFAULT_WORKERS` - fewer than the cores, for
   the machine is shared. 0 runs the tests in one process. A `-n` among the
-  pytest arguments wins over it.
+  pytest arguments wins over it. A count that is not a whole number of 0 or
+  more is refused (rc 125) before the queue.
 
 For the wrapper's own tests: `--lock-path` swaps the lock file (over
 `TROVE_FULL_RUN_LOCK`), `--cmd` swaps the command (shell syntax). The command
@@ -37,6 +38,7 @@ import errno
 import fcntl
 import json
 import os
+import re
 import shlex
 import signal
 import stat
@@ -54,7 +56,7 @@ DEFAULT_MAX_MINUTES = 90.0
 WORKERS_ENV = "TROVE_TEST_WORKERS"
 DEFAULT_WORKERS = 4
 TIMEOUT_RC = 124  # like timeout(1)
-BAD_LOCK_RC = 125  # like timeout(1): the wrapper itself could not start
+REFUSED_RC = 125  # like timeout(1): the wrapper itself could not start
 
 
 def _fmt(seconds):
@@ -192,9 +194,14 @@ def main(argv):
     parser.add_argument("--max-minutes", type=float, default=DEFAULT_MAX_MINUTES)
     parser.add_argument("--lock-path", default=os.environ.get(LOCK_ENV) or LOCK_PATH)
     parser.add_argument("--cmd")
-    parser.add_argument("--workers", type=int,
-                        default=int(os.environ.get(WORKERS_ENV) or DEFAULT_WORKERS))
+    parser.add_argument("--workers",
+                        default=os.environ.get(WORKERS_ENV) or str(DEFAULT_WORKERS))
     opts, pytest_args = parser.parse_known_args(argv)
+    if not re.fullmatch(r"[0-9]+", opts.workers):
+        print(f"REFUSED: workers must be a whole number of 0 or more, not "
+              f"{opts.workers!r} (--workers or {WORKERS_ENV}) (rc={REFUSED_RC})",
+              flush=True)
+        return REFUSED_RC
     cmd = (shlex.split(opts.cmd) if opts.cmd else PYTEST_CMD) + _workers(
         opts.workers, pytest_args) + pytest_args
 
@@ -214,8 +221,8 @@ def main(argv):
     try:
         fd, waited = acquire(opts.lock_path)
     except BadLockPath as e:
-        print(f"REFUSED: {e} (rc={BAD_LOCK_RC})", flush=True)
-        return BAD_LOCK_RC
+        print(f"REFUSED: {e} (rc={REFUSED_RC})", flush=True)
+        return REFUSED_RC
     t0 = time.monotonic()
     try:
         print(f"full run: {shlex.join(cmd)} (clone {ROOT})", flush=True)
