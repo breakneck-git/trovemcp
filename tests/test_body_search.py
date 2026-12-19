@@ -170,6 +170,26 @@ def test_the_title_is_searched_with_the_body(kept: Bodies, sync_db) -> None:
     assert ids(answer) == {SAW}  # "Bench saw"
 
 
+def test_a_briefing_section_finds_pages_by_their_body_as_query_does(
+    kept: Bodies, sync_db
+) -> None:
+    kept.put(SAW, "blade guard")
+    kept.put(DRILL, "spare bits")
+    kept.read()
+    section = {"title": "guarded", "collection": "loans",
+               "where": {"body": {"contains": "guard"}}, "fields": ["Name"]}
+    cat = Catalog(kept_settings(sync_db), now=lambda: NOW_DT)
+
+    (answered,) = Tools(cat, Scenarios(briefing_sections=(section,))).briefing(
+        "2026-10-18")["sections"]
+
+    asked = tools_for(sync_db).query("loans", where={"body": {"contains": "guard"}},
+                                     fields=["Name"])
+    assert "broken" not in answered
+    assert ids(answered) == {SAW}
+    assert answered["items"] == asked["items"]
+
+
 def test_the_items_answered_are_the_pages_as_ever(kept: Bodies, sync_db) -> None:
     kept.put(DRILL, "spare bits")
     kept.read()

@@ -103,6 +103,19 @@ def test_a_briefing_section_that_reads_another_collection_is_as_old_as_it(sync_d
     assert briefing["freshness"]["success_at"] == EARLIER
 
 
+def test_a_briefing_section_filtered_through_another_collection_is_as_old_as_it(
+    sync_db: SyncDb,
+) -> None:
+    section = {"title": "garden", "collection": "loans", "where": {"Member": "Greta"}}
+    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
+    sync_db.succeed("members", EARLIER)
+
+    briefing = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-18")
+
+    assert briefing["sections"][0]["joined_with"] == ["members"]
+    assert briefing["freshness"]["success_at"] == EARLIER
+
+
 def test_a_name_filter_is_as_old_as_the_collection_it_read(tools: Tools, sync_db: SyncDb) -> None:
     sync_db.succeed("members", EARLIER)
 

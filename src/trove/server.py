@@ -43,28 +43,18 @@ from mcp.types import Tool as MCPTool
 from mcp_types.version import is_version_at_least
 from pydantic import ValidationError
 
-from trove.aggregate import aggregate as aggregate_items
-from trove.aggregate import group_fields
 from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody, NotKept
 from trove.cli import answer_flags
 from trove.config import Scenarios, find_config, load_scenarios
 from trove.db import PAGES, now_utc
-from trove.describe import about
 from trove.describe import describe as describe_database
-from trove.domain import select_state
 from trove.errors import BadCondition, CollectionUnavailable, TroveError
-from trove.join import annotate, cut_fields, group_view, narrow
 from trove.profiles import TRASH_LEVEL
-from trove.query import (
-    BODY_TEXT_MAX,
-    body_texts,
-    condition_fields,
-    run_query,
-    with_bodies,
-)
+from trove.query import BODY_TEXT_MAX, body_texts
 from trove.scenarios import briefing as build_briefing
 from trove.scenarios import project_dossier as build_dossier
 from trove.schema_map import BODY
+from trove.selection import aggregated, queried
 from trove.settings import canonical_id, load_settings
 from trove.write_access import (
     CALL_GETS_MAX,
@@ -226,49 +216,15 @@ class Tools:
         state: str,
     ) -> _Queried:
         """`query` of one collection, before the envelope."""
-        spec = answer.collection(collection)
-        loaded = answer.load(collection)
-        # A condition on the body becomes one on the ids of the pages whose body
-        # holds the text; a page whose body is not read matches none, and is counted.
-        asked = where
-        texts = body_texts(where)
-        found: dict[str, frozenset[str]] = {}
-        read: frozenset[str] | None = None
-        if texts:
-            found, read = answer.body_matches(collection, texts)
-            where = with_bodies(where, found)
-        # A field of a type nobody reads is left out of the fields, and said: the
-        # rest are answered. In a condition or a sort it is still refused.
-        left_out = {name: answer.field_problem(collection, name)
-                    for name in fields or [] if name in loaded.unsupported}
-        shown = None if fields is None else [name for name in fields if name not in left_out]
-        answer.check_condition(collection, where, shown=shown or [], sort=sort)
-        items = select_state(loaded.comparable(where, cut_fields(answer, collection, condition_fields(where))), spec, state)
-        narrowed = narrow(answer, collection, items, where, answer.calendar())
-        result = run_query(
-            narrowed.items, fields=shown, sort=sort, order=order,
-            limit=limit, offset=offset, collection=spec, calendar=answer.calendar(),
-        )
-        returned = {item.get("id") for item in result.items}
-        pages = [item for item in loaded.items if item["id"] in returned]
-        conditioned = cut_fields(answer, collection, condition_fields(where))
-        block = about(answer, collection, pages, conditioned, items,
-                      body_asked=read is not None)
-        annotate(block, narrowed.notes)
-        unread = None
-        if read is not None:
-            unread = _bodies_unread(answer, collection, items, asked, found, read, narrowed.items)
-            if unread:
-                block["degraded"] = [*block["degraded"], (
-                    f"body_unread: {unread} pages with no body text kept (not read yet, or "
-                    "past read_body's limits) match no body condition")]
-        return _Queried(_touched(answer, [block]) + narrowed.read, {
-            **_own_freshness(block),
-            "count": result.count,
-            "returned": result.returned,
-            "items": result.items,
-            **({"fields_not_returned": left_out} if left_out else {}),
-        }, unread)
+        found = queried(answer, collection, where, fields=fields, sort=sort, limit=limit,
+                        calendar=answer.calendar(), order=order, offset=offset, state=state)
+        return _Queried(_touched(answer, [found.block]) + found.read, {
+            **_own_freshness(found.block),
+            "count": found.result.count,
+            "returned": found.result.returned,
+            "items": found.result.items,
+            **({"fields_not_returned": found.left_out} if found.left_out else {}),
+        }, found.body_unread)
 
     def aggregate(
         self,
@@ -282,40 +238,11 @@ class Tools:
         bucket: str | None = None,
     ) -> dict[str, Any]:
         answer = self._catalog.answer()
-        spec = answer.collection(collection)
-        loaded = answer.load(collection)
-        where = where or {}
-        fields = group_fields(group_by)
-        answer.check_condition(
-            collection, where, [value_field] if value_field else [], grouped=fields
-        )
-        candidates = select_state(loaded.comparable(where, cut_fields(answer, collection, condition_fields(where))), spec, state)
-        narrowed = narrow(answer, collection, candidates, where, answer.calendar())
-        items = narrowed.items
-        grouped = group_view(answer, collection, items, fields)
-
-        targets = {field: spec.relations[field] for field in fields if field in spec.relations}
-        resolve = {
-            field: (answer.title_resolver(target))
-            for field, target in targets.items()
-        }
-        result = aggregate_items(
-            grouped.items,
-            group_by=group_by,
-            metric=metric,
-            value_field=value_field,
-            resolve=resolve,
-            include_empty=include_empty,
-            collection=grouped.collection,
-            bucket=bucket,
-            calendar=answer.calendar(),
-        )
-        conditioned = cut_fields(answer, collection, condition_fields(where))
-        block = about(answer, collection, items, conditioned, candidates)
-        annotate(block, narrowed.notes, grouped.notes)
-        touched = (
-            _touched(answer, [block]) + list(targets.values()) + narrowed.read + grouped.read
-        )
+        found = aggregated(answer, collection, where or {}, group_by,
+                           calendar=answer.calendar(), metric=metric, value_field=value_field,
+                           state=state, include_empty=include_empty, bucket=bucket)
+        result, block = found.result, found.block
+        touched = _touched(answer, [block]) + found.targets + found.read
         return _wrap(answer, touched, {
             **_own_freshness(block),
             "group_by": result.group_by,
@@ -529,25 +456,6 @@ def _touched(answer: Answer, blocks: Iterable[dict[str, Any]]) -> list[str]:
                   if ids is not None and field in relations]
         names += block.get("joined_with") or []
     return names
-
-
-def _bodies_unread(
-    answer: Answer, collection: str, items: list[dict[str, Any]], where: dict[str, Any],
-    found: dict[str, frozenset[str]], read: frozenset[str], kept: list[dict[str, Any]],
-) -> int:
-    """For a condition on the body (`body_unread`): how many pages with no
-    body text kept would the condition keep if their body held the text — the
-    rest of it holds for them, and only the body is not there to look into.
-    A page the condition keeps already (`kept`, by another alternative) is
-    answered, not missed."""
-    answered = {item["id"] for item in kept}
-    unread = frozenset(item["id"] for item in items
-                       if item["id"] not in read and item["id"] not in answered)
-    if not unread:
-        return 0
-    widened = with_bodies(where, {text: ids | unread for text, ids in found.items()})
-    widened_kept = narrow(answer, collection, items, widened, answer.calendar()).items
-    return sum(1 for item in widened_kept if item["id"] in unread)
 
 
 @dataclass(frozen=True)

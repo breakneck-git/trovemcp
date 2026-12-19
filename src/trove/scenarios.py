@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from trove.aggregate import aggregate, group_fields
 from trove.catalog import Answer
 from trove.config import Collection, Scenarios
 from trove.describe import about, truncation
@@ -21,8 +20,8 @@ from trove.errors import (
     CollectionUnavailable,
     UnknownProject,
 )
-from trove.join import annotate, cut_fields, group_view, narrow
 from trove.query import ANY_OF, condition_fields, run_query
+from trove.selection import aggregated, queried
 from trove.write_values import Refused
 
 
@@ -52,66 +51,42 @@ def _section(
 def _answered(
     answer: Answer, declared: Any, name: str, where: dict[str, Any], calendar: Calendar
 ) -> dict[str, Any]:
-    spec = answer.collection(name)
-    loaded = answer.load(name)
+    """A section as `aggregate` answers it, with a group_by, else as `query` does."""
     group_by = declared.get("group_by")
-    fields = group_fields(group_by) if group_by else []
-    if declared.get("bucket") and not group_by:
-        # Read only by a grouped section: a bucket here would be dropped without a word.
-        raise BadCondition("bucket", "a section's bucket needs a group_by to cut")
-    # Only a plain section reads these two; a grouped one answers with its groups.
-    shown = [] if group_by else declared.get("fields") or []
-    sort = None if group_by else declared.get("sort")
-    answer.check_condition(name, where, grouped=fields, shown=shown, sort=sort)
-    candidates = select_state(loaded.comparable(where, cut_fields(answer, name, condition_fields(where))), spec, declared.get("state", "any"))
-    narrowed = narrow(answer, name, candidates, where, calendar)
-    items = narrowed.items
-    conditioned = cut_fields(answer, name, condition_fields(where))
+    state = declared.get("state", "any")
     section: dict[str, Any] = {"title": declared["title"]}
-
-    if group_by:
-        resolve = {
-            field: (answer.title_resolver(spec.relations[field]))
-            for field in fields
-            if field in spec.relations
-        }
-        grouped = group_view(answer, name, items, fields)
-        measured = aggregate(
-            grouped.items, group_by=group_by, resolve=resolve, collection=grouped.collection,
-            bucket=declared.get("bucket"), calendar=calendar,
-        )
-        section.update(about(answer, name, items, conditioned, candidates))
-        annotate(section, narrowed.notes, grouped.notes)
-        _note_joins(section, narrowed.read + grouped.read)
-        section["group_by"] = group_by
-        if measured.bucket:
-            section["bucket"] = measured.bucket
-        section["item_count"] = measured.item_count
-        section["without_value"] = measured.without_value
-        section["unresolved"] = measured.unresolved
-        if measured.partly_unresolved:
-            section["partly_unresolved"] = measured.partly_unresolved
-        if measured.counted_in_several_groups:
-            section["counted_in_several_groups"] = measured.counted_in_several_groups
-        section["groups"] = measured.groups
+    if not group_by:
+        if declared.get("bucket"):
+            # Read only by a grouped section: a bucket here would be dropped without a word.
+            raise BadCondition("bucket", "a section's bucket needs a group_by to cut")
+        found = queried(answer, name, where, fields=declared.get("fields"),
+                        sort=declared.get("sort"), limit=declared.get("limit"),
+                        calendar=calendar, state=state)
+        section.update(found.block)
+        _note_joins(section, found.read)
+        section["count"] = found.result.count
+        section["returned"] = found.result.returned
+        section["items"] = found.result.items
+        if found.left_out:
+            section["fields_not_returned"] = found.left_out
         return section
-
-    result = run_query(
-        items,
-        fields=declared.get("fields"),
-        sort=declared.get("sort"),
-        limit=declared.get("limit"),
-        collection=spec,
-        calendar=calendar,
-    )
-    section.update(
-        about(answer, name, _whole(loaded.items, result.items), conditioned, candidates)
-    )
-    annotate(section, narrowed.notes)
-    _note_joins(section, narrowed.read)
-    section["count"] = result.count
-    section["returned"] = result.returned
-    section["items"] = result.items
+    # A grouped section answers with its groups: its fields and sort are not read.
+    grouped = aggregated(answer, name, where, group_by, calendar=calendar, state=state,
+                         bucket=declared.get("bucket"))
+    measured = grouped.result
+    section.update(grouped.block)
+    _note_joins(section, grouped.read)
+    section["group_by"] = group_by
+    if measured.bucket:
+        section["bucket"] = measured.bucket
+    section["item_count"] = measured.item_count
+    section["without_value"] = measured.without_value
+    section["unresolved"] = measured.unresolved
+    if measured.partly_unresolved:
+        section["partly_unresolved"] = measured.partly_unresolved
+    if measured.counted_in_several_groups:
+        section["counted_in_several_groups"] = measured.counted_in_several_groups
+    section["groups"] = measured.groups
     return section
 
 
@@ -120,12 +95,6 @@ def _note_joins(section: dict[str, Any], read: list[str]) -> None:
     so the briefing's freshness counts them."""
     if read:
         section["joined_with"] = list(dict.fromkeys(read))
-
-
-def _whole(items: list[dict[str, Any]], answered: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The pages behind a projected result, by id: the block reads their fields."""
-    wanted = {item.get("id") for item in answered}
-    return [item for item in items if item["id"] in wanted]
 
 
 def _fill_today(where: Any, token: str, today: str) -> Any:

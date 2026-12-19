@@ -265,6 +265,23 @@ def test_a_briefing_section_can_use_a_day_word(sync_db: SyncDb) -> None:
     cat.close()
 
 
+@pytest.mark.parametrize("group_by", [None, "Status"])
+def test_a_briefing_section_counts_from_the_day_the_briefing_is_for(
+    sync_db: SyncDb, group_by: str | None
+) -> None:
+    """The briefing for another day than the clock's reads its day words from that
+    day: the one loan due 2026-10-20 is coming on the 19th and past on the 25th."""
+    section = {"title": "coming", "collection": "loans", "where": {"Due": {"on_or_after": "today"}},
+               **({"group_by": group_by} if group_by else {})}
+    cat = Catalog(settings_for(sync_db.path), now=lambda: datetime(2026, 10, 19, 8, 0, tzinfo=UTC))
+    tools = Tools(cat, Scenarios(briefing_sections=(section,)))
+    counted = "item_count" if group_by else "count"
+
+    assert tools.briefing("2026-10-19")["sections"][0][counted] == 1
+    assert tools.briefing("2026-10-25")["sections"][0][counted] == 0
+    cat.close()
+
+
 def test_a_briefing_date_that_is_no_date_is_refused(clock_tools) -> None:
     with pytest.raises(BadCondition, match="today"):
         clock_tools(datetime(2026, 10, 20, tzinfo=UTC)).briefing("tomorrow")

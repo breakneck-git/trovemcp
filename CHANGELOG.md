@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `[[briefing.sections]]` entry is answered as `query` (or, with `group_by`,
+  `aggregate`) answers the same request, by the same code: a `where` on `body` finds
+  pages by their body text, with `body_unread`, where it was refused as no such
+  field; and a field of a type nobody reads among its `fields` is left out and named
+  in `fields_not_returned`, where it broke the whole section, so a field whose type
+  Notion changed no longer takes a section down.
 - A `[[briefing.sections]]` entry without a `title` or a `collection` (or with one
   that is not a non-empty string) is refused when the MCP server starts, naming the
   section and the key: it once loaded, and `briefing` failed on it with a KeyError.

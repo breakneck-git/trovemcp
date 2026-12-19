@@ -924,6 +924,26 @@ def test_fields_all_returned_say_nothing_is_left_out(tools: Tools, sync_db: Sync
     assert "fields_not_returned" not in answer
 
 
+def test_a_briefing_section_leaves_a_field_of_a_type_not_supported_out_as_query_does(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """Notion may change a field's type with no word in the config: the section
+    answers the rest, as query does, and is not broken whole."""
+    _add_sparkle(sync_db)
+    section = {"title": "glitter", "collection": "loans", "where": {"Name": "Glitter"},
+               "fields": ["Name", "Sparkle"]}
+    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
+
+    (answered,) = Tools(cat, Scenarios(briefing_sections=(section,))).briefing(
+        "2026-11-01")["sections"]
+
+    asked = tools.query("loans", where={"Name": "Glitter"}, fields=["Name", "Sparkle"])
+    assert "broken" not in answered
+    assert answered["items"] == asked["items"]
+    assert answered["fields_not_returned"] == {"Sparkle": "type sparkle is not supported"}
+    assert "Sparkle: type sparkle is not supported" in answered["degraded"]
+
+
 @pytest.mark.parametrize("ask", [{"where": {"Sparkle": "x"}}, {"sort": "Sparkle"},
                                  {"fields": ["Name", "Nmae", "Sparkle"]}])
 def test_a_condition_a_sort_or_a_missing_field_beside_it_is_still_refused(
