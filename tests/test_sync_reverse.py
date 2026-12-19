@@ -585,24 +585,114 @@ def test_b_before_window_without_edit_time_is_kept(fake, conn) -> None:
     assert counters.pages_refused == 1
 
 
-def test_database_failure_in_listing_reads_no_b(fake, conn, monkeypatch) -> None:
-    # The database failed writing the answer that brought A: nothing more is
-    # asked of Notion, the database's own error is the one raised.
+T2 = "2026-10-17T07:02:00.000Z"
+T3 = "2026-10-17T07:03:00.000Z"
+
+
+def fail_after_a(how: str, fake: FakeNotion, client: NotionClient, monkeypatch) -> type:
+    """The pass that writes A fails before A's other side is read, as `how` says:
+    the database fails writing the second answer, the listing is rate limited, or
+    the sync is stopped; the exception the pass raises."""
+    if how == "database":
+        real = passes.write.upsert_pages
+
+        def failing(conn, source, rows, *args, **kwargs):
+            if any(r.page["id"] == page_id(300) for r in rows):
+                raise sqlite3.OperationalError("disk I/O error")
+            return real(conn, source, rows, *args, **kwargs)
+
+        monkeypatch.setattr(passes.write, "upsert_pages", failing)
+        return sqlite3.OperationalError
+    if how == "rate_limited":
+        fake.fail(r"/query$", 429, times=3, after=1, retry_after="0", code="rate_limited")
+        return RateLimited
+    stop = threading.Event()
+    client._stop = stop  # type: ignore[attr-defined]
+    client._opener = _StopAfterFirstQuery(client._opener, stop)  # type: ignore[assignment]
+    return Stopped
+
+
+@pytest.mark.parametrize("how", ["database", "rate_limited", "stopped"])
+def test_a_written_by_a_failed_pass_has_its_other_side_read_by_the_next(
+    fake, conn, monkeypatch, how
+) -> None:
+    # A, written before its pass failed, is listed again by the next pass as it is
+    # stored: no difference to show, yet its other side was never read. The next
+    # pass reads every B that points at A or that A points at, added or removed.
+    fake.put_page(DS, a_page(1, [b_id(2)]))
+    fake.put_page(DS_OTHER, b_page(1, []))
+    fake.put_page(DS_OTHER, b_page(2, [page_id(1)]))
+    client = client_for(fake)
+    baseline(fake, conn, client)
+
+    a_then_fillers(fake)  # A drops B2 and takes B1
+    fake.put_page(DS_OTHER, b_page(1, [page_id(1)], edited=B_EDIT))
+    fake.put_page(DS_OTHER, b_page(2, []))
+    failing = client_for(fake)
+    raised = fail_after_a(how, fake, failing, monkeypatch)
+    mark = len(fake.requests)
+    with pytest.raises(raised):
+        passes.incremental_pass(conn, failing, SETTINGS, LOANS, T1)
+    assert page_gets(fake, mark) == []
+    assert back_ids(conn, b_id(1)) == [] and back_ids(conn, b_id(2)) == [page_id(1)]
+    monkeypatch.undo()
+
+    mark = len(fake.requests)
+    counters = passes.incremental_pass(conn, client, SETTINGS, LOANS, T2)
+
+    assert sorted(page_gets(fake, mark)) == [b_id(1), b_id(2)]
+    assert back_ids(conn, b_id(1)) == [page_id(1)] and back_ids(conn, b_id(2)) == []
+    assert (counters.rel_reread, counters.rel_deferred) == (2, 0)
+
+    # Once a pass has ended well, A is a repeat again: no B is asked for, and
+    # the state stays as it is.
+    before = {b: row(conn, b)["props_json"] for b in (b_id(1), b_id(2))}
+    mark = len(fake.requests)
+    passes.incremental_pass(conn, client, SETTINGS, LOANS, T3)
+    assert page_gets(fake, mark) == []
+    assert {b: row(conn, b)["props_json"] for b in (b_id(1), b_id(2))} == before
+
+
+def test_a_written_by_a_pass_that_ended_well_is_a_repeat(fake, conn) -> None:
     fake.put_page(DS, a_page(1, []))
     fake.put_page(DS_OTHER, b_page(1, []))
     client = client_for(fake)
     baseline(fake, conn, client)
-
     a_then_fillers(fake)
-    def failing(*args, **kwargs):
-        raise sqlite3.OperationalError("disk I/O error")
+    fake.put_page(DS_OTHER, b_page(1, [page_id(1)], edited=B_EDIT))
+    passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
 
-    monkeypatch.setattr(passes.write, "upsert_pages", failing)
     mark = len(fake.requests)
-    with pytest.raises(sqlite3.OperationalError):
-        passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+    counters = passes.incremental_pass(conn, client, SETTINGS, LOANS, T2)
 
     assert page_gets(fake, mark) == []
+    assert (counters.rel_seen, counters.rel_reread) == (0, 0)
+
+
+def test_failed_pass_other_sides_past_the_limit_wait_for_the_full_pass(
+    fake, conn, monkeypatch
+) -> None:
+    fake.put_page(DS, a_page(1, []))
+    for n in (1, 2, 3):
+        fake.put_page(DS_OTHER, b_page(n, []))
+    client = client_for(fake)
+    baseline(fake, conn, client)
+    fake.put_page(DS, a_page(1, [b_id(1), b_id(2), b_id(3)], edited=NEW_EDIT))
+    for n in range(10, 109):
+        fake.put_page(DS, filler(n))
+    fake.put_page(DS, filler(300))
+    fail_after_a("database", fake, client, monkeypatch)
+    with pytest.raises(sqlite3.OperationalError):
+        passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+    monkeypatch.undo()
+
+    limited = Settings(sync=SyncSettings(overlap_s=120, reverse_reread_max=2),
+                       host=SETTINGS.host, sources=SETTINGS.sources)
+    mark = len(fake.requests)
+    counters = passes.incremental_pass(conn, client, limited, LOANS, T2)
+
+    assert len(page_gets(fake, mark)) == 2
+    assert (counters.rel_reread, counters.rel_deferred) == (2, 1)
 
 
 def test_b_not_stored_is_not_read(fake, conn) -> None:

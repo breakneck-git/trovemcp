@@ -9,6 +9,7 @@ in the second value, so the reader knows it is cut.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from collections.abc import Mapping
@@ -153,6 +154,25 @@ def diff(
         if pid not in new_cut:
             moved |= before - after
     return moved
+
+
+def sides(
+    conn: sqlite3.Connection, page_id: str, props: dict[str, Any], schema: dict
+) -> set[str]:
+    """Every page on the other side of the page's relations as the database holds
+    them: those its relations point to, and the live pages stored as holding its
+    id, which take in those it left. What an earlier difference would have named
+    when it is no longer there to take."""
+    out: set[str] = set()
+    for pid in _relation_pids(schema, props):
+        out |= relation_ids(props, pid)
+    out |= {
+        found[0] for found in conn.execute(
+            "SELECT id FROM pages WHERE id != ? AND gone_at IS NULL AND instr(props_json, ?) > 0",
+            (page_id, json.dumps(page_id)),
+        )
+    }
+    return out
 
 
 def _source_of(page: dict, synced: tuple[Source, ...]) -> Source | None:

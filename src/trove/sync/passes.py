@@ -368,7 +368,11 @@ def incremental_pass(
     read by id at the end of the pass: Notion moves their side of the relation
     without moving their edit time (`relations.reread_reverse`). A listing
     that fails partway has them read too before its error is raised, since the
-    next pass takes the pages already written for repeats.
+    next pass takes the pages already written for repeats. Where they could not be
+    read (the database failed, Notion was out of reach or limiting, the sync
+    stopped), a page listed again as stored but written after the last pass that
+    ended well has every page on the other side of its relations read
+    (`relations.sides`), within `reverse_reread_max`.
 
     `baseline_ok` is the scheduler's word that the pass runs on the base
     interval without a gap and outside a 429 backoff: only then does it write
@@ -494,6 +498,15 @@ def _since(conn: sqlite3.Connection, source: Source, overlap_s: float, started_a
     was ahead: what it read is from an earlier time than it says, and a bound
     from it would skip the edits in between. It is not used; with no other mark
     there is NoBaseline, and the collection is read whole."""
+    mark = _success_mark(conn, source, started_at)
+    if mark is None:
+        raise NoBaseline(source.name)
+    return _before(mark, timedelta(seconds=overlap_s))
+
+
+def _success_mark(conn: sqlite3.Connection, source: Source, started_at: str) -> datetime | None:
+    """The later of `success_at` and `full_success_at` not after `started_at`: the
+    start of the last pass that ended well. None when there is none."""
     row = conn.execute(
         "SELECT success_at, full_success_at FROM sync_state WHERE collection = ?",
         (source.name,),
@@ -501,9 +514,19 @@ def _since(conn: sqlite3.Connection, source: Source, overlap_s: float, started_a
     start = datetime.fromisoformat(started_at)
     marks = [m for m in (datetime.fromisoformat(mark) for mark in (row or ()) if mark)
              if m <= start]
-    if not marks:
-        raise NoBaseline(source.name)
-    return _before(max(marks), timedelta(seconds=overlap_s))
+    return max(marks) if marks else None
+
+
+def _written_since(
+    conn: sqlite3.Connection, page_id: str, mark: datetime | None, now: str
+) -> bool:
+    """Whether the page was written after `mark` by a pass before the one begun at
+    `now`: by a pass that did not end well, or by a write since the last that did."""
+    found = conn.execute("SELECT synced_at FROM pages WHERE id = ?", (page_id,)).fetchone()
+    if found is None or found["synced_at"] is None:
+        return False
+    synced = datetime.fromisoformat(found["synced_at"])
+    return (mark is None or synced > mark) and synced < datetime.fromisoformat(now)
 
 
 def _finish_incremental(
@@ -599,6 +622,7 @@ def _write_listing(
     """
     seen: set[str] = set()
     schema = write.stored_schema(conn, source) if reverse is not None else {}
+    mark = _success_mark(conn, source, now) if reverse is not None else None
     answer = Answer(conn, source, now, settings.keeps_bodies(source), counters)
     for seq, fetched_at, page in answer.read(_query(conn, client, source, flt)):
         counters.pages_read += 1
@@ -616,6 +640,15 @@ def _write_listing(
         if repeats and write.unchanged(
             conn, source, page, version, settings.sync.relation_page_limit
         ):
+            if reverse is not None and _written_since(conn, page["id"], mark, now):
+                # Written by a pass that failed before reading its other side, or
+                # since: there is no difference left to show which B moved, so
+                # every B of the page is read again.
+                stored, _cut = _stored(conn, page["id"])
+                others = relations.sides(conn, page["id"], stored or {}, schema)
+                counters.rel_seen += bool(others)
+                for b in others:
+                    reverse.pending[b] = max(reverse.pending.get(b, 0), seq)
             answer.repeated.append(page["id"])
             continue
         if lag_from is not None and _stored_version(conn, page["id"]) != version:

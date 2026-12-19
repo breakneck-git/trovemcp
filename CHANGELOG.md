@@ -65,6 +65,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page alike (status and code) five in a row are taken for one that answers every
   page (a header Notion no longer takes), and the reading stops there too, where
   before every page was asked for and passed over.
+- The other side of a relation is read when the pass that wrote the change failed
+  before reading it (the database failed writing a later answer, Notion was out of
+  reach or limiting, the sync stopped). The next incremental pass lists the page
+  again as stored, with no difference left to show which pages moved; before, it took
+  the page for a repeat, and the pages on the other side kept the old relation until a
+  full pass. Now a page written after the last pass that ended well has every page on
+  the other side of its relations read again, those it points to and those stored as
+  pointing to it, within `reverse_reread_max`; the rest wait for the full pass.
 - A key of `properties` (`update_page`, `create_page`) or the `property` of a
   schema change (`update_schema`, `update_schema_destructive`) that is the name of
   one property and the id of another is refused (`invalid_value`), the answer
