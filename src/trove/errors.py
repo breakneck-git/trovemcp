@@ -51,6 +51,13 @@ class BadSort(BadCondition):
         TroveError.__init__(self, f"sort by {field!r}: {detail}")
 
 
+class BadShown(BadCondition):
+    """A name in `fields`, those asked back, that cannot be."""
+
+    def __init__(self, field: str, detail: str) -> None:
+        TroveError.__init__(self, f"fields: {field!r}: {detail}")
+
+
 class ConfigNotFound(TroveError):
     def __init__(self, looked_in: list[str]) -> None:
         super().__init__(

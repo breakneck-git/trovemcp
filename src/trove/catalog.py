@@ -50,6 +50,7 @@ from trove.config import Collection
 from trove.domain import Calendar
 from trove.errors import (
     BadCondition,
+    BadShown,
     BadSort,
     CollectionUnavailable,
     DatabaseBusy,
@@ -561,11 +562,13 @@ class Answer:
         fields: Iterable[str] = (),
         grouped: Iterable[str] = (),
         sort: str | None = None,
+        shown: Iterable[str] = (),
     ) -> None:
         """BadCondition for a field the schema does not have: renamed (with the new
         name) or gone, with the fields there are. `where` is the conditions; `fields`
-        are the other names a caller asked for (fields, value_field), checked
-        for existence alone, `grouped` those of group_by, and `sort` the field to
+        are the other names a caller asked for (value_field), checked
+        for existence alone, `shown` those of `fields`, checked alike and refused
+        as BadShown, `grouped` those of group_by, and `sort` the field to
         sort by, checked alike and refused as BadSort. A path is a field name
         in `where` and in `grouped`; anywhere else it is refused. The server asks
         before `run_query`.
@@ -583,6 +586,7 @@ class Answer:
         asked = [(field_name, True, True, BadCondition) for field_name in condition_fields(where)]
         asked += [(field_name, False, True, BadCondition) for field_name in grouped]
         asked += [(field_name, False, False, BadCondition) for field_name in fields]
+        asked += [(field_name, False, False, BadShown) for field_name in shown]
         if sort:
             asked.append((sort, False, False, BadSort))
         for field_name, is_condition, path_ok, refusal in asked:

@@ -242,7 +242,7 @@ class Tools:
         left_out = {name: answer.field_problem(collection, name)
                     for name in fields or [] if name in loaded.unsupported}
         shown = None if fields is None else [name for name in fields if name not in left_out]
-        answer.check_condition(collection, where, shown or [], sort=sort)
+        answer.check_condition(collection, where, shown=shown or [], sort=sort)
         items = select_state(loaded.comparable(where, cut_fields(answer, collection, condition_fields(where))), spec, state)
         narrowed = narrow(answer, collection, items, where, answer.calendar())
         result = run_query(
