@@ -67,6 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lacks says `fields: '<field>'`, and with `sort` on a field that cannot be sorted by
   says `sort by '<field>'`, not `condition on '<field>'`; a briefing section names its
   `fields` and `sort` the same way.
+- A write of a relation or people list of 25 or more is no longer refused as
+  `version_conflict` only because Trove's copy of the page holds the list cut, when
+  `expected_version` covers the whole list.
+- A write to a page with such lists reads each of them once less: the version of the
+  answer is taken from the row just written.
 - When Notion answers 401 or 403 to the discovery of data sources, the warning of
   `trove-sync` says to check the token and that the integration is connected to the
   databases.

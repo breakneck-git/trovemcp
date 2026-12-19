@@ -233,13 +233,75 @@ def test_the_requests_of_a_write_to_a_page_with_long_lists(
                          properties={"Owner": MANY + [page_id(201)]})
 
     assert answer["ok"] is True, answer
-    # GET, both lists read whole for the version, PATCH, GET after, both lists for
-    # the database and both again for the version of the answer. Each list takes one
-    # request: 30 members, a property item page holds 100.
+    # GET, both lists read whole for the version, PATCH, GET after and both lists
+    # for the database, whose row gives the version of the answer. Each list takes
+    # one request: 30 members, a property item page holds 100.
     page = f"/v1/pages/{P4}"
     lists = [("GET", f"{page}/properties/eown"), ("GET", f"{page}/properties/ewho")]
     sent = [(m, p.split("?")[0]) for m, p in daemon.since_mark()]
-    assert sent == [("GET", page), *lists, ("PATCH", page), ("GET", page), *lists, *lists]
+    assert sent == [("GET", page), *lists, ("PATCH", page), ("GET", page), *lists]
+    assert answer["version"] == _queried(daemon)
+
+
+# -- 7. what the version does not cover ------------------------------------------
+
+
+def _held(daemon: Daemon) -> dict:
+    """The lists of P4 Trove holds cut."""
+    raw = daemon.conn.execute(
+        "SELECT incomplete_json FROM pages WHERE id = ?", (P4,)).fetchone()[0]
+    return json.loads(raw) if raw else {}
+
+
+def test_a_write_of_a_list_longer_than_trove_reads_is_refused(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    pages = daemon.settings.sync.relation_page_limit
+    long = [page_id(10_000 + i) for i in range(100 * pages + 1)]
+    version = _start(daemon, fake, link=long)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Owner": [page_id(201)]})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "longer than Trove reads" in answer["error"]
+    assert fake.patches() == []
+
+
+def test_a_write_with_the_version_of_the_whole_list_goes_through_though_trove_holds_it_cut(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    # The second read of the list is the one for the database: it is refused, so
+    # the row holds the list cut while the answer is of the list read whole.
+    fake.fail(r"/properties/eown", 400, times=1, after=1)
+    first = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                        properties={"Owner": MANY + [page_id(201)]})
+    assert first["ok"] is True, first
+    assert "eown" in _held(daemon)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=first["version"],
+                         properties={"Owner": MANY + [page_id(202)]})
+
+    assert answer["ok"] is True, answer
+
+
+def test_members_removed_past_a_list_trove_holds_cut_are_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _start(daemon, fake)
+    fake.fail(r"/properties/eown", 400, times=1)
+    _synced(daemon)
+    assert "eown" in _held(daemon)
+    version = _queried(daemon)
+    # What is left is the very 25 the row holds: the version must not be theirs.
+    fake.put_page(DS_MAIN, _page(link=MANY[:25]))
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert fake.patches() == []
 
 
 # -- 6. a row of a version before ---------------------------------------------------

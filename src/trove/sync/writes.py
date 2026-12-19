@@ -2617,7 +2617,7 @@ class WriteService:
         planned = planner(schema, live, page.get("icon"))
         if refuse_lost is not None:
             refuse_lost(_icon_lost(icon, page.get("icon")))
-        whole = _check_cut(page, planned, read, stored["incomplete_json"])
+        whole = _check_cut(page, planned, read)
         body: dict[str, Any] = {}
         if planned:
             body["properties"] = {p.pid: {p.kind: p.api} for p in planned}
@@ -2683,7 +2683,7 @@ class WriteService:
                 lambda now: _conflict(_changed(now, stored_props, _held_cut(stored), names)))
             if refuse_lost is not None:
                 refuse_lost(_icon_lost(icon, seen.get("icon")))
-            _check_cut(seen, planned, read, stored["incomplete_json"])
+            _check_cut(seen, planned, read)
             if not _icon_landed(seen, body):
                 now = strip_file(seen.get("icon"))
                 if lost and now != icon_before:
@@ -2723,7 +2723,8 @@ class WriteService:
         written = fresh is not None and self._write_through(
             source, schema, fresh, fetched_at, stored)
         diff = {p.name: [diff[p.name][0], _flat(after_live.get(p.pid))] for p in planned}
-        shown, version_after = _shown(page_id, result, names, self._version(result))
+        version = self._version_written(page_id, result, written)
+        shown, version_after = _shown(page_id, result, names, version)
         answer = {
             "ok": True,
             "write_id": journal.id,
@@ -2823,6 +2824,18 @@ class WriteService:
         """The version of the page as read now, its lists whole: the one `query`
         shows and a write checks (`stored_version`)."""
         return _version_of(self._read_whole(page))
+
+    def _version_written(self, page_id: str, page: dict, written: bool) -> str:
+        """`_version` of a page just written through, taken from its row, which
+        has the lists read whole already. Read anew (`_version`) when there is no
+        such row, or it holds a list cut by a reading that failed."""
+        row = written and self._conn.execute(
+            "SELECT props_json, incomplete_json, version FROM pages WHERE id = ?", (page_id,)
+        ).fetchone()
+        if row and all("limit" in why for why in _held_cut(row).values()):
+            return stored_version(json.loads(row["props_json"]), row["incomplete_json"],
+                                  row["version"])
+        return self._version(page)
 
     # -- Notion --------------------------------------------------------------
 
@@ -3216,27 +3229,24 @@ def _at_version(page: dict, read: _Read, expected: str, conflict: Callable[[], s
         raise error("version_conflict", conflict())
 
 
-def _check_cut(page: dict, planned: list[Planned], read: _Read,
-               stored_cut: str | None) -> dict[str, Any]:
+def _check_cut(page: dict, planned: list[Planned], read: _Read) -> dict[str, Any]:
     """The relation and people lists of `planned` that come cut in the page, as the
     page at its version read them whole (`read`), by property id. One longer than
-    Trove reads, or one Trove holds cut, is not covered by the version:
-    `version_conflict`; one that could not be read is no edit: `notion_error`."""
+    Trove reads is not covered by the version, which is CAPPED for it on both
+    sides: `version_conflict`; one that could not be read is no edit:
+    `notion_error`."""
     cut_now = _cut(by_id(page["properties"]), planned)
     if not cut_now:
         return {}
     whole, incomplete = read
     over = _over(incomplete)
-    held_cut = set(json.loads(stored_cut)) if stored_cut else set()
-    unread = _not_read(((p.pid, p.name) for p in planned if p.pid in cut_now), incomplete)
-    moved = [p.name for p in planned if p.pid in cut_now and p.name not in unread
-             and (p.pid in over or p.pid in held_cut)]
+    moved = [p.name for p in planned if p.pid in cut_now and p.pid in over]
     if moved:
         raise Refused(
             "version_conflict",
-            _conflict(sorted(moved)) + " (a list of 25 or more, longer than Trove reads, "
-            "or Trove holds it cut)",
+            _conflict(sorted(moved)) + " (a list of 25 or more, longer than Trove reads)",
         )
+    unread = _not_read(((p.pid, p.name) for p in planned if p.pid in cut_now), incomplete)
     if unread:
         raise _Failed("notion_error", _unread(unread))
     return {pid: whole[pid] for pid in cut_now}
