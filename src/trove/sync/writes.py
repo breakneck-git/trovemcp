@@ -2871,23 +2871,22 @@ class WriteService:
         syncs of it. Notion names the parent of a row of a wiki database by the
         database (`database_id`), of any other by its data source: such a page is
         a row of that collection, not a page outside databases. Unchanged when the
-        database cannot be read, or Trove syncs none or more than one of its data
-        sources: its place is then not told."""
+        database cannot be read, has more than one data source (the row may be in
+        one Trove does not sync), or Trove does not sync its one: its place is then
+        not told."""
         parent = _parent_of(page)
         db_id = parent.get("database_id")
         if parent.get("type") != "database_id" or not isinstance(db_id, str) or not db_id:
             return page
         database = self._read_link("database", db_id) or {}
-        held = [
-            source for ds in database.get("data_sources") or [] if isinstance(ds, dict)
-            for source in [sources.of_data_source(self._conn, self._settings,
-                                                  str(ds.get("id")))]
-            if source is not None
-        ]
-        if len(held) != 1:
+        listed = database.get("data_sources") or []
+        if len(listed) != 1 or not isinstance(listed[0], dict):
+            return page
+        source = sources.of_data_source(self._conn, self._settings, str(listed[0].get("id")))
+        if source is None:
             return page
         return {**page, "parent": {"type": "data_source_id", "database_id": db_id,
-                                   "data_source_id": held[0].data_source_id}}
+                                   "data_source_id": source.data_source_id}}
 
     def _still_at(
         self,

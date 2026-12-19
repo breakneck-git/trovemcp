@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 import test_write_daemon
-from fake_notion import FakeNotion
+from fake_notion import FakeNotion, database_of
 from test_write_daemon import (
     DS_MAIN,
     DS_OTHER,
@@ -341,3 +341,13 @@ def test_with_no_window_anywhere_notion_is_not_asked(short_dir: Path, fake: Fake
         assert d.since_mark() == []
     finally:
         d.close()
+
+
+def test_a_wiki_row_the_window_cut_says_so(daemon: Daemon, fake: FakeNotion) -> None:
+    """Notion names the parent of a row of a wiki database by the database: the
+    row is told to be in its collection all the same."""
+    fake.set_parent(P2, {"type": "database_id", "database_id": database_of(DS_MAIN)})
+
+    said = _refused(daemon, _update(daemon, P2), "outside_window")
+
+    assert said.startswith(f"page {P2} is in 'example_db', which Trove keeps")

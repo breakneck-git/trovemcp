@@ -43,9 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `move_page`, `update_page`, a body or a comment) was refused `forbidden` as a page
   outside databases to a profile that holds the collection, and a profile holding
   `pages` got `version_conflict`. The write reads the database to tell which
-  collection the row is in and takes the profile's level there; a database Trove
-  syncs none, or more than one, data source of leaves the row's place untold, as
-  before; a profile without `pages` refused there is now told where Trove holds the
+  collection the row is in and takes the profile's level there; a database with
+  more than one data source, or whose one Trove does not sync, leaves the row's
+  place untold, as before; a profile without `pages` refused there is now told where Trove holds the
   row and where Notion has it (#71).
 - A page outside databases under a page in the trash goes with it, at any depth, in
   the pass that finds the page above in the trash: Notion may still list it and serve

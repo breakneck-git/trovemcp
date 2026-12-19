@@ -17,6 +17,7 @@ from test_write_daemon import DS_MAIN, DS_OTHER, P2, Daemon
 from test_write_live_place import _asked, _sent
 from test_write_move import FOLDER, move_daemon  # noqa: F401 - fixtures
 
+NOT_SYNCED = "00000000-0000-4000-8000-0000000000e9"
 WIKI_ROW = {"type": "database_id", "database_id": database_of(DS_MAIN)}
 
 OPS = ["trash_page", "update_page", "append_body", "replace_body", "add_comment",
@@ -115,3 +116,46 @@ def test_a_row_notion_puts_outside_the_collections_is_refused_saying_so(
     assert "in collection 'example_db'" in answer["error"]
     assert parent[parent["type"]] in answer["error"]
     assert _sent(daemon, fake) == []
+
+
+def test_a_row_of_a_database_of_two_data_sources_is_no_row_of_a_collection(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A database parent tells the row's data source only where the database has
+    one: of two, the row may be in the one Trove does not sync, and no profile's
+    collection holds it."""
+    fake.add_source(NOT_SYNCED, {"properties": {}}, database_id=database_of(DS_MAIN))
+    fake.set_parent(P2, WIKI_ROW)
+
+    answer = daemon.call(op="trash_page", profile="old_only", page_id=P2)
+
+    assert answer["ok"] is False and answer["code"] == "forbidden", answer
+    assert _sent(daemon, fake) == []
+
+
+def test_a_row_of_a_database_of_two_synced_data_sources_is_no_row_of_either(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.database(database_of(DS_MAIN))["data_sources"].append({"id": DS_OTHER, "name": ""})
+    fake.set_parent(P2, WIKI_ROW)
+
+    answer = daemon.call(op="trash_page", profile="mover", page_id=P2)
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert _sent(daemon, fake) == []
+
+
+def test_a_row_named_by_its_data_source_reads_no_database(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion names a row of any other database by its data source and its
+    database both: the write reads the page alone."""
+    fake.set_parent(P2, {"type": "data_source_id", "data_source_id": DS_MAIN,
+                         "database_id": database_of(DS_MAIN)})
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="trash_page", profile="old_only", page_id=P2)
+
+    assert answer["ok"] is True, answer
+    assert [p for m, p, _b, _h in fake.requests[daemon.mark:]
+            if m == "GET" and p.startswith("/v1/databases/")] == []
