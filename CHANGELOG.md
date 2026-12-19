@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-19
+
 ### Added
 
 - A release is published from its tag to the MCP Registry and as a GitHub Release
@@ -1107,7 +1109,8 @@ Changes since the first public commit:
   in `status` as a failed `writeback` run and makes the heartbeat down, as a
   failed pass does; the export and the next tick still go.
 
-[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.5
 [0.2.4]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.4
 [0.2.3]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.3
 [0.2.2]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.2
