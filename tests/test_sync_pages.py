@@ -1110,6 +1110,128 @@ def test_a_sweep_leaves_a_page_restored_while_it_was_checked(
     assert counters.pages_gone == 0
 
 
+# -- pages under a page that went -------------------------------------------------
+#
+# The fake leaves a page under a trashed one as it is: listed by search and live when
+# read by id. Only its ancestor says it went.
+
+
+def under(page_id: str) -> dict:
+    return {"type": "page_id", "page_id": page_id}
+
+
+def family(fake: FakeNotion) -> tuple[dict, dict, dict, dict]:
+    """A page, its child, the child's child, and a page beside them."""
+    top, child, grandchild, other = (loose(n, T0 - timedelta(minutes=n)) for n in range(1, 5))
+    fake.put_loose_page(top)
+    fake.put_loose_page(child, under(top["id"]))
+    fake.put_loose_page(grandchild, under(child["id"]))
+    fake.put_loose_page(other)
+    return top, child, grandchild, other
+
+
+def gone_at(conn: sqlite3.Connection) -> dict[str, str]:
+    return {r[0]: r[1] for r in conn.execute(
+        "SELECT id, gone_at FROM pages WHERE data_source_id = ? AND gone_at IS NOT NULL",
+        (db.PAGES,))}
+
+
+def test_the_pages_under_a_trashed_page_go_with_it_at_the_sweep(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    top, child, grandchild, other = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    assert len(in_pages(conn)) == 4
+    fake.trash(top["id"])
+
+    clock.advance(86400 + 1000)
+    runner.tick()
+    assert in_pages(conn) == [other["id"]]
+    assert set(gone_at(conn)) == {top["id"], child["id"], grandchild["id"]}
+    assert last_run(conn)["pages_gone"] == 3
+
+
+def test_the_pages_under_a_trashed_page_stay_gone_pass_after_pass(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    top, _, _, other = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+    marked = gone_at(conn)
+    rev = state(conn)["data_rev"]
+
+    clock.advance(1000)  # a pass between sweeps
+    runner.tick()
+    clock.advance(86400)  # and the next sweep
+    runner.tick()
+    assert in_pages(conn) == [other["id"]]
+    assert gone_at(conn) == marked
+    assert state(conn)["data_rev"] == rev
+    assert last_run(conn)["pages_gone"] == 0
+
+
+def test_a_page_under_a_trashed_page_that_search_missed_goes_too(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    top, child, grandchild, other = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(top["id"])
+    fake.unsearchable(child["id"])  # read by id at the sweep: live, under the trashed page
+
+    clock.advance(86400 + 1000)
+    runner.tick()
+    assert in_pages(conn) == [other["id"]]
+    assert set(gone_at(conn)) == {top["id"], child["id"], grandchild["id"]}
+
+
+def test_the_pages_under_a_restored_page_come_back(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    top, child, grandchild, other = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+
+    fake.restore(top["id"])
+    fake.put_loose_page({**top, "last_edited_time": db.stamp(clock.now)})  # restoring edits it
+    clock.advance(86400)
+    runner.tick()
+    assert in_pages(conn) == sorted([top["id"], child["id"], grandchild["id"], other["id"]])
+
+
+def test_a_page_under_a_trashed_row_of_a_database_goes_at_the_sweep_after(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    """The pass of `pages` may come before the one that marks the row: the page
+    under it goes at the next sweep, that meets it under a row marked gone."""
+    row = page(1)  # a row of DS_A
+    child = loose(1, T0)
+    fake.put_loose_page(child, under(row["id"]))
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    assert in_pages(conn) == [child["id"]]
+    fake.trash(row["id"])
+
+    clock.advance(86400 + 1000)
+    runner.tick()
+    assert conn.execute("SELECT gone_at FROM pages WHERE id = ?", (row["id"],)).fetchone()[0]
+    clock.advance(86400)
+    runner.tick()
+    assert in_pages(conn) == []
+
+
 # -- exported as every collection synced ------------------------------------------
 
 

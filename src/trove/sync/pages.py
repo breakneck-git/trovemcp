@@ -27,6 +27,16 @@ def flagged_gone(page: dict) -> bool:
     return any(page.get(flag) is True for flag in GONE_FLAGS)
 
 
+def parent_page(page: dict) -> str | None:
+    """The id of the page the page stands under; None under anything else (a data
+    source, a block, the workspace) or a parent that cannot be read."""
+    parent = page.get("parent")
+    if not isinstance(parent, dict) or parent.get("type") != "page_id":
+        return None
+    found = parent.get("page_id")
+    return found if isinstance(found, str) and found else None
+
+
 def before_window(page: dict, field_id: str, start: datetime, tz: tzinfo) -> bool:
     """Whether a page read by id has left the window.
 

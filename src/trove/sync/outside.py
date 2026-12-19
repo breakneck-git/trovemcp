@@ -9,6 +9,14 @@ the whole list and asks Notion by id about each live page it did not meet
 (`passes.mark_confirmed_gone`): gone on 404 / 403, a trash flag, or a parent that is a
 data source now.
 
+A page under a page that went goes with it: Notion may still list it and serve it
+live by id, its own flags clear. Every pass takes, for each live page it meets or
+reads by id, the page it stands under (`_Met.parents`); once the pages that went are
+marked, those under one of them, at any depth, are marked too (`_gone_under`). A
+page met under one already marked is not written again, so a pass after leaves it
+as it was; when the page above comes back, the next pass that meets it writes it.
+A page under a block (a column, a toggle) is not followed up to its page.
+
 Search may give so many pages and no more, those of data sources counted
 (`ResultLimit`). A sweep cut there has read the last edited ones, and searches again
 from the other end, the first edited first, up to where the first search ended
@@ -41,7 +49,14 @@ from trove.notion import (
 )
 from trove.settings import Settings, Source
 from trove.sync import passes, relations, write
-from trove.sync.pages import EditTimeRefused, by_id, edited_at, flagged_gone, refused
+from trove.sync.pages import (
+    EditTimeRefused,
+    by_id,
+    edited_at,
+    flagged_gone,
+    parent_page,
+    refused,
+)
 from trove.sync.write import RunCounters
 from trove.version import page_version
 
@@ -109,8 +124,10 @@ def outside_pass(
                 )
             }
             passes.mark_confirmed_gone(
-                conn, client, source, live - met.outside, now, settings.sync.gone_check_max, counters
+                conn, client, source, live - met.outside, now, settings.sync.gone_check_max,
+                counters, parents=met.parents,
             )
+        counters.pages_gone += write.mark_gone(conn, source, _gone_under(conn, met.parents), now)
     except BaseException as exc:
         finish(passes.describe(exc))
         raise
@@ -150,6 +167,31 @@ class _Met:
     all: set[str] = field(default_factory=set)
     # Those of them that are live and outside databases.
     outside: set[str] = field(default_factory=set)
+    # The page each live one stands under, if it stands under a page.
+    parents: dict[str, str] = field(default_factory=dict)
+
+
+def _gone_under(conn: sqlite3.Connection, parents: dict[str, str]) -> set[str]:
+    """The pages of `parents` under a page marked gone, in any collection, at any
+    depth: under one of them in turn."""
+    ids = sorted(set(parents.values()))
+    gone = {
+        row[0]
+        for start in range(0, len(ids), 500)
+        for row in conn.execute(
+            "SELECT id FROM pages WHERE gone_at IS NOT NULL AND id IN "
+            f"({', '.join('?' * len(ids[start:start + 500]))})",
+            ids[start:start + 500],
+        )
+    }
+    under: set[str] = set()
+    grew = True
+    while grew:
+        found = {page for page, parent in parents.items()
+                 if page not in under and (parent in gone or parent in under)}
+        under |= found
+        grew = bool(found)
+    return under
 
 
 @dataclass
@@ -269,6 +311,11 @@ def _read(
             continue  # a page of a data source is its collection's
         if flagged_gone(page):
             continue
+        parent = parent_page(page)
+        if parent is not None:
+            met.parents[page["id"]] = parent
+            if parent not in met.outside and _marked_gone(conn, parent):
+                continue  # under a page that went: `_gone_under` marks it
         met.outside.add(page["id"])
         if refusal is not None:
             refused(refusal, counters)
@@ -280,3 +327,9 @@ def _read(
             continue
         props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
         answer.rows.append(write.Row(page, strip_volatile(props), version, incomplete, fetched_at))
+
+
+def _marked_gone(conn: sqlite3.Connection, page_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM pages WHERE id = ? AND gone_at IS NOT NULL", (page_id,)
+    ).fetchone() is not None
