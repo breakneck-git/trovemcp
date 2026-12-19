@@ -102,7 +102,8 @@ BODY_SHADOWS = f"field {BODY}: not filterable — {BODY} in where is the page bo
 BODY_STATE = ("bodies_pending", "bodies_first_done_at", "bodies_sweep_at")
 _STATE_COLUMNS = (
     "collection", "attempt_at", "attempt_kind", "attempt_error", "attempt_http",
-    "success_at", "full_success_at", "full_error", "pages_live", "window_start", "data_rev",
+    "success_at", "full_success_at", "full_error", "full_error_at", "pages_live",
+    "window_start", "data_rev",
     *BODY_STATE,
 )
 _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
@@ -429,9 +430,11 @@ class Answer:
                     "[sync] exclude"))
             raise ValueError("freshness of no collection")
         threshold = self._catalog._settings.sync.stale_after_minutes
-        stopped_at = self.meta().get("process_stopped_at") or None
+        meta = self.meta()
+        stopped_at = meta.get("process_stopped_at") or None
         periods = {name: self._full_period(name) for name in names}
-        return _freshness(rows, self._catalog._now(), threshold, stopped_at, periods)
+        return _freshness(rows, self._catalog._now(), threshold, stopped_at, periods,
+                          meta.get("process_started_at") or None)
 
     def _full_period(self, name: str) -> float:
         """How often a full pass of the collection is due, in seconds: the daily sweep
@@ -631,10 +634,13 @@ class Answer:
         """Every collection's degradation or refusal as `<collection>: <line>`, and a
         full pass that has not passed for twice the time it is due in (`_full_overdue`)."""
         out: list[str] = []
+        now = self._catalog._now()
+        started_at = self.meta().get("process_started_at") or None
         for name in self.names:
             try:
                 out.extend(f"{name}: {line}" for line in self.degraded(name))
-                overdue = _full_overdue(self._state(name), self._full_period(name))
+                overdue = _full_overdue(self._state(name), self._full_period(name), now,
+                                        started_at)
             except CollectionUnavailable as exc:
                 out.append(f"{name}: {exc.reason}")
                 continue
@@ -931,12 +937,20 @@ def _errors(rows: list[dict[str, Any]], key: str) -> str | None:
     return "; ".join(found) or None
 
 
-def _full_overdue(row: dict[str, Any], period_s: float) -> str | None:
+def _full_overdue(
+    row: dict[str, Any], period_s: float, now: datetime | None = None,
+    started_at: str | None = None,
+) -> str | None:
     """Why the collection's full pass is overdue, or None: passes went on for twice
     `period_s` after the last full one that passed (so not a sync that is down, which
     the rest of the warning tells, nor a full pass late by a tick), or none has passed
     yet and one failed. The edits still come in: what is overdue is the pages that
-    went and the values a changed schema left, which a full pass reads."""
+    went and the values a changed schema left, which a full pass reads.
+
+    A process that started at `started_at` (`process_started_at`) catches up on the
+    edits of the time it was down first, and its full pass comes after: until one
+    has ended since the start, passed or failed, none is overdue, for twice
+    `period_s` from the start at most (a full pass that never gets to end is)."""
     error = row["full_error"] if row["full_error"] != STOPPED else None
     last = _moment(row["full_success_at"])
     if last is None:
@@ -944,20 +958,36 @@ def _full_overdue(row: dict[str, Any], period_s: float) -> str | None:
     latest = _moment(row["success_at"])
     if latest is None or (latest - last).total_seconds() <= 2 * period_s:
         return None
+    if _catching_up(row, period_s, now, _moment(started_at)):
+        return None
     return (f"no full pass has passed since {row['full_success_at']}, one is due every "
             f"{period_s / 60:g} minutes" + (f": {error}" if error else ""))
 
 
+def _catching_up(
+    row: dict[str, Any], period_s: float, now: datetime | None, started: datetime | None
+) -> bool:
+    """Whether the process started at `started` has had no full pass end yet (one
+    stamped at or after the start, passed or failed), and started less than twice
+    `period_s` before `now`."""
+    if started is None or now is None or (now - started).total_seconds() >= 2 * period_s:
+        return False
+    ended = [m for m in (_moment(row["full_success_at"]), _moment(row["full_error_at"]))
+             if m is not None]
+    return not ended or max(ended) < started
+
+
 def _freshness(
     rows: list[dict[str, Any]], now: datetime, threshold: float, stopped_at: str | None = None,
-    periods: dict[str, float] | None = None,
+    periods: dict[str, float] | None = None, started_at: str | None = None,
 ) -> Freshness:
     """How fresh the collections of `rows` are. An attempt cut short by a stop
     (`STOPPED`) is no failure. With no failure, the warning says why the data is
     not moving: the sync stopped at `stopped_at`, or, when no attempt was made
     within the threshold either, it is not running or not answering. A collection
     whose full pass is overdue by `periods` (its period, in seconds) is named in the
-    warning too, though its data is not stale for it (`_full_overdue`)."""
+    warning too, though its data is not stale for it (`_full_overdue`), unless the
+    process that started at `started_at` has not got to it yet."""
     success_at = _oldest([row["success_at"] for row in rows])
     full_success_at = _oldest([row["full_success_at"] for row in rows])
     failed = [row for row in rows if row["attempt_error"] != STOPPED]
@@ -993,7 +1023,7 @@ def _freshness(
         (f"{row['collection']}: " if len(rows) > 1 else "") + line
         for row in rows
         if periods and row["collection"] in periods
-        and (line := _full_overdue(row, periods[row["collection"]])))
+        and (line := _full_overdue(row, periods[row["collection"]], now, started_at)))
     warning = "; ".join(part for part in (warning, lag, overdue) if part) or None
     return Freshness(
         success_at=success_at,

@@ -6,7 +6,7 @@ goes into `pages`, its one property the title. A pass reads down to the mark of
 the last one, less `overlap_s`: one search as a rule. Search gives no complete
 inventory, so being absent from it proves nothing: once a day a sweep reads
 the whole list (one the network or Notion broke on its way is tried again after
-`full_interval_s`) and asks Notion by id about each live page it did not meet
+`full_interval_s`, doubled for each such failure in a row, a day at most) and asks Notion by id about each live page it did not meet
 (`passes.mark_confirmed_gone`): gone on 404 / 403, a trash flag, or a parent that is a
 data source now.
 
@@ -73,6 +73,9 @@ from trove.version import page_version
 log = logging.getLogger("trove.sync.outside")
 
 SWEEP_S = db.SWEEP_S
+# The sweeps in a row `_sweep_due` reads at most: as many doublings take
+# `full_interval_s` past a day.
+_ROW_MAX = 24
 
 
 def outside_pass(
@@ -165,25 +168,45 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
     whole leaves `full_success_at` and shows in `full_error`, and is not tried on every
     tick (it costs a whole listing each time). A sweep that failed on its way for a
     cause of the moment (the network, 5xx, 429, a stop: `_passing`) read no list: the next
-    is due `full_interval_s` after it, as a full pass of a database is.
+    is due `full_interval_s` after it, as a full pass of a database is, and twice as long
+    after each one before it in a row that the network, 5xx or 429 broke, up to a day
+    (`_backed_off`): a stop breaks the row.
 
     The last sweep is the last written to the journal (its `full_success_at`
     once the journal has dropped it), not the one stamped latest. Stamped after
     `now`, it ran while the clock was ahead: when is not known, and a sweep is
     due; that one is the last after it, and the time counts from it."""
-    row = conn.execute(
+    rows = conn.execute(
         "SELECT started_at, ok, error FROM sync_runs WHERE collection = ? AND kind = 'full'"
-        " ORDER BY id DESC LIMIT 1",
-        (source.name,),
-    ).fetchone() or conn.execute(
+        " ORDER BY id DESC LIMIT ?",
+        (source.name, _ROW_MAX),
+    ).fetchall() or conn.execute(
         "SELECT full_success_at, 1, NULL FROM sync_state WHERE collection = ?", (source.name,)
-    ).fetchone()
-    if row is None or row[0] is None:
+    ).fetchall()
+    if not rows or rows[0][0] is None:
         return True
-    started, ok, error = row
-    wait = settings.sync.full_interval_s if not ok and _passing(error) else SWEEP_S
+    started, ok, error = rows[0]
+    if not ok and _passing(error):
+        wait = _backed_off(settings.sync.full_interval_s, rows)
+    else:
+        wait = SWEEP_S
     elapsed = (datetime.fromisoformat(now) - datetime.fromisoformat(started)).total_seconds()
     return elapsed >= wait or elapsed < 0
+
+
+def _backed_off(interval_s: float, rows: list[tuple[str, int, str | None]]) -> float:
+    """The wait after the sweeps of `rows`, the latest first, the first of them failed
+    for a cause of the moment: `interval_s`, doubled for each sweep before it in a row
+    that the network, 5xx or 429 broke too, a day at most. A stop is no failure of
+    Notion's: after one the wait is `interval_s`, and the row ends at one."""
+    if rows[0][2] == STOPPED:
+        return interval_s
+    row = 0
+    for _started, ok, error in rows[1:]:
+        if ok or error == STOPPED or not _passing(error):
+            break
+        row += 1
+    return min(interval_s * 2 ** row, SWEEP_S)
 
 
 def _passing(error: str | None) -> bool:

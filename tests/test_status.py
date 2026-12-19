@@ -92,3 +92,20 @@ def test_status_names_a_full_pass_overdue_while_the_edits_come_in(sync_db: SyncD
     pages = tools.describe()["collections"][db.PAGES]["freshness"]
     assert pages["warning"].endswith(
         f"no full pass has passed since {NOW}, one is due every 1440 minutes: {failed}")
+
+
+def test_a_full_pass_a_new_process_has_not_got_to_is_named_once_it_is_late(
+    sync_db: SyncDb
+) -> None:
+    """A process catches up on the edits first and tries the full pass after; one that
+    has not ended a full pass twice its period after its start is late all the same."""
+    write.record_process_start(sync_db.conn, "2026-10-18T09:00:00.000Z")
+    sync_db.succeed("loans", "2026-10-18T09:00:00.000Z")
+
+    def problems(now: datetime) -> list[str]:
+        catalog = Catalog(settings_for(sync_db.path), now=lambda: now)
+        return [line for line in catalog.problems() if line.startswith("loans:")]
+
+    assert problems(datetime(2026, 10, 18, 9, 29, tzinfo=UTC)) == []
+    assert problems(datetime(2026, 10, 18, 9, 30, tzinfo=UTC)) == [
+        f"loans: no full pass has passed since {NOW}, one is due every 15 minutes"]

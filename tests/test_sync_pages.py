@@ -1081,6 +1081,69 @@ def test_a_sweep_the_network_broke_is_tried_again_after_full_interval_s(
     assert done[0].endswith(f", {last_run(conn)['requests']} requests")
 
 
+def test_a_sweep_that_keeps_failing_for_the_moment_waits_longer_each_time(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """Each sweep in a row that the network, 5xx or 429 broke waits twice as long as the
+    one before, from `full_interval_s` up to a day: a listing broken halfway is not sent
+    every `full_interval_s` while Notion is down. The wait is read from the journal, so a
+    restart keeps it; a sweep that passes brings it back to `full_interval_s`."""
+    put_pages(fake, 3)
+    sweep(conn, fake, path, T0)
+    interval = settings_for(db_path=path).sync.full_interval_s
+
+    def fails(at: datetime) -> None:
+        fake.fail(r"/search$", 500, times=100)
+        with pytest.raises(NotionUnavailable):
+            sweep(conn, fake, path, at)
+        fake.clear_failures()
+        assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 0)
+
+    def sweeps() -> int:
+        return conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?"
+                            " AND kind = 'full'", (db.PAGES,)).fetchone()[0]
+
+    def waits_for(at: datetime, wait: float) -> None:
+        # Not due a second before: the pass is no sweep. The journal folds an idle
+        # pass into the hour's row, so the sweeps are counted.
+        before = sweeps()
+        sweep(conn, fake, path, at + timedelta(seconds=wait - 1))
+        assert sweeps() == before
+
+    at = T0 + timedelta(seconds=outside.SWEEP_S)
+    fails(at)
+    waits = []
+    for n in range(8):
+        wait = min(interval * 2 ** n, outside.SWEEP_S)
+        waits.append(wait)
+        waits_for(at, wait)
+        at += timedelta(seconds=wait)
+        fails(at)
+    assert waits[:3] == [interval, 2 * interval, 4 * interval]
+    assert waits[-1] == outside.SWEEP_S
+
+    waits_for(at, outside.SWEEP_S)
+    at += timedelta(seconds=outside.SWEEP_S)
+    sweep(conn, fake, path, at)
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+
+    at += timedelta(seconds=outside.SWEEP_S)
+    fails(at)
+    waits_for(at, interval)
+    at += timedelta(seconds=interval)
+    fails(at)
+    # A stop is no failure of Notion's: the row ends at it.
+    at += timedelta(seconds=2 * interval)
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(Stopped):
+        _sweep_with(conn, NotionClient("t", version="2026-03-11", base_url=fake.base_url,
+                                       sleep=lambda s: None, stop=stop), path, at)
+    waits_for(at, interval)
+    sweep(conn, fake, path, at + timedelta(seconds=interval))
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+
+
 def _sweep_with(conn: sqlite3.Connection, client: NotionClient, path: Path, at: datetime) -> None:
     settings = settings_for(db_path=path)
     pages = sources.named(conn, settings, db.PAGES)

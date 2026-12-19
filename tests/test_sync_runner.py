@@ -34,6 +34,7 @@ from fake_notion import FakeNotion
 from test_server_stdio import TOOLS, _calls, _payload
 
 from trove import db
+from trove.catalog import Catalog
 from trove.errors import ConfigInvalid
 from trove.notion import STOPPED, NotionClient
 from trove.settings import Host, Settings, Source, SyncSettings, load_settings
@@ -2061,3 +2062,46 @@ def test_a_discovery_that_failed_otherwise_gives_no_hint_of_the_token(
 
     (line,) = [r.getMessage() for r in caplog.records if "discovery" in r.getMessage()]
     assert "token" not in line
+
+
+def _problems(conn: sqlite3.Connection, clock: FakeClock) -> list[str]:
+    """`status`'s problems of the database the runner writes, read as the server reads them."""
+    path = Path(conn.execute("PRAGMA database_list").fetchone()[2])
+    settings = settings_for(LOANS)
+    settings = replace(settings, host=replace(settings.host, db_path=path))
+    catalog = Catalog(settings, now=lambda: clock.now)
+    try:
+        warning = catalog.answer().freshness(["loans"]).warning or ""
+        problems = catalog.problems()
+        # The freshness warning names what problems names.
+        assert all(line.removeprefix("loans: ") in warning for line in problems)
+        return problems
+    finally:
+        catalog.close()
+
+
+def test_a_restart_after_downtime_names_no_full_pass_overdue_before_it_is_tried(
+    conn, fake
+) -> None:
+    """The first tick after a start is incremental, so the edits of the time the host was
+    down come first: the full pass, not tried yet, is no problem until the next tick
+    tries it. One that is tried and fails is."""
+    clock = FakeClock()
+    fake.set_schema(DS_A, {"Name": {"id": "title", "name": "Name", "type": "title"}})
+    first = make_runner(conn, fake, clock, settings_for(LOANS))
+    first.start()
+    assert first.tick() == "full"
+
+    clock.advance(3600)  # four times the full pass's period, the host asleep
+    again = make_runner(conn, fake, clock, settings_for(LOANS))
+    again.start()
+    assert again.tick() == "incremental"
+    assert _problems(conn, clock) == []
+
+    clock.advance(15)
+    fake.fail(DS_A + r"/query$", 503, times=50)
+    assert again.tick() == "full"
+    assert _problems(conn, clock) == [
+        f"loans: no full pass has passed since {db.stamp(T0)}, one is due every 15 minutes: "
+        + state(conn, "loans")["full_error"]
+    ]
