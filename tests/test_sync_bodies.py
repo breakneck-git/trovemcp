@@ -670,6 +670,38 @@ def test_a_body_longer_than_its_rounds_budget_is_read_on_in_the_next(conn, fake)
     assert len(body_gets(fake)) == 6 and stored(conn, 2) is not None
 
 
+def test_pauses_too_short_for_one_request_add_up_to_one(conn, fake) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", "slow")])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=2))
+    stop = threading.Event()
+
+    worker.drain(15, stop)  # half a request: none sent
+    assert body_gets(fake) == [] and stored(conn, 1) is None
+    worker.drain(15, stop)  # the second half: the one request the body takes
+    assert len(body_gets(fake)) == 1 and stored(conn, 1) is not None
+
+
+def test_a_round_with_nothing_to_read_saves_no_more_than_one_request(conn, fake) -> None:
+    clock = FakeClock()
+    synced(conn, fake, clock, 1, 2, 3)
+    for n in (1, 2, 3):  # one request a body
+        put_body(fake, page_id(n), [block("paragraph", f"body {n}")])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    with db.transaction(conn):  # nothing due for the first rounds
+        conn.execute("UPDATE body_queue SET not_before = ?",
+                     (db.stamp(clock.now + timedelta(hours=1)),))
+    stop = threading.Event()
+    for _ in range(3):
+        worker.drain(10, stop)  # ten requests each, none spent
+    with db.transaction(conn):
+        conn.execute("UPDATE body_queue SET not_before = NULL")
+
+    worker.drain(1, stop)  # one request of its own, and at most one saved
+    assert len(body_gets(fake)) == 2  # not the thirty unspent
+
+
 @pytest.mark.parametrize("meanwhile", ["edited", "gone"])
 def test_a_body_left_under_way_is_not_read_on_once_its_queuing_changed(
     conn, fake, meanwhile: str

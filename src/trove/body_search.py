@@ -10,9 +10,9 @@ once, in `bodies`.
 The sync is its one writer. It builds the index at its start, and only with
 [bodies] on (`ensure`): not every SQLite has trigram and `contentless_delete`
 (3.43), and one without them must not stop a sync that keeps no bodies. A body
-written or dropped changes its index row in the same transaction (`put`,
-`drop`), whether bodies are on or not, so long as the index is there. No
-migration makes it, and `db_schema` does not count it: a reader asks
+written or dropped, or its page's properties written, changes its index row in
+the same transaction (`put`, `drop`, `retitle`), whether bodies are on or not,
+so long as the index is there. No migration makes it, and `db_schema` does not count it: a reader asks
 `sqlite_master` (`exists`).
 
 The index stands on the rowids of `pages`, whose key is `id TEXT`, not an
@@ -82,6 +82,18 @@ def put(conn: sqlite3.Connection, page_id: str, markdown: str | None) -> None:
     conn.execute(f"DELETE FROM {TABLE} WHERE rowid = ?", (row[0],))
     if markdown is not None:
         _insert(conn, row[0], row[1], markdown)
+
+
+def retitle(conn: sqlite3.Connection, page_id: str) -> None:
+    """The page's index row anew for its properties as now written, its kept
+    body as it is; inside the caller's transaction that writes the page. A
+    title changed is found by its new words at once, not once the body is
+    read again, which may fail for long or wait out the minute of the edit."""
+    if not exists(conn):
+        return
+    row = conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (page_id,)).fetchone()
+    if row is not None and row[0] is not None:
+        put(conn, page_id, row[0])
 
 
 def drop(conn: sqlite3.Connection, page_ids: Iterable[str]) -> None:

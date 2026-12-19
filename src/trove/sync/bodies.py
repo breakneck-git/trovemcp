@@ -121,6 +121,9 @@ class Worker:
         self._clock = clock
         # The body being read when a pause ended, read on in the next.
         self._reading: _Reading | None = None
+        # The requests a round left unspent, at most one, carried to the next:
+        # pauses too short for one request add up to one (`drain`).
+        self._carried = 0.0
         # A write journaled `pending` before this is one an earlier process left:
         # no write of this one is under way under it (`_written`).
         self._born = db.utc_now()
@@ -144,16 +147,21 @@ class Worker:
 
     def drain(self, seconds: float, stop: threading.Event) -> float:
         """Read queued bodies for at most `seconds` and `rpm × seconds / 60`
-        requests; the seconds of the pause left. A body still being read when
-        either runs out is left between two requests and read on from there in
-        the next round, before any other, unless its queuing changed meanwhile:
-        the properties wait for no body longer than one request, and a body
-        longer than a round is still read whole."""
+        requests, with up to one request the rounds before left unspent; the
+        seconds of the pause left. A pause too short for one request is
+        carried to the next, so any rpm reads in the end: what is carried
+        is no more than one request, so a round with nothing to read saves
+        no burst for later. A body still being read when either runs out is
+        left between two requests and read on from there in the next round,
+        before any other, unless its queuing changed meanwhile: the properties
+        wait for no body longer than one request, and a body longer than a
+        round is still read whole."""
         began = self._clock()
         deadline = began + timedelta(seconds=seconds)
         if not self._settings.bodies.enabled:
             return seconds
-        budget = self._settings.bodies.rpm * seconds / 60
+        budget = self._carried + self._settings.bodies.rpm * seconds / 60
+        self._carried = 0.0  # spent, unless the round ends with some left
         keeping = self._keeping()
         with db.transaction(self._conn):
             body_queue.sweep(self._conn, keeping,
@@ -182,6 +190,7 @@ class Worker:
             self._reading = None
             if not outcome:
                 break
+        self._carried = min(max(budget, 0.0), 1.0)
         hour = write.hour_of(db.stamp(began))
         with db.transaction(self._conn):
             body_queue.count(self._conn, keeping, db.stamp(self._clock()))

@@ -199,6 +199,35 @@ def test_a_body_read_anew_is_found_by_its_new_text_only(kept: Bodies, sync_db) -
     assert ids(tools.query("loans", where={"body": {"contains": "old w"}})) == set()
 
 
+def test_a_title_changed_is_found_by_its_new_words_before_the_body_is_read_again(
+    kept: Bodies, sync_db
+) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+
+    # The page renamed; its body not read again (the read failing, or not yet due).
+    sync_db.put("loans", 12, Name="Mitre saw", edited="2026-10-18T07:00:00.000Z")
+
+    tools = tools_for(sync_db)
+    assert ids(tools.query("loans", where={"body": {"contains": "mitre"}})) == {SAW}
+    assert ids(tools.query("loans", where={"body": {"contains": "bench"}})) == set()
+    assert ids(tools.query("loans", where={"body": {"contains": "blade"}})) == {SAW}
+    assert _index_rows(sync_db, "blade") == 1
+
+
+def test_a_page_written_again_as_it_was_keeps_one_row_in_the_index(
+    kept: Bodies, sync_db
+) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+
+    for _ in range(2):
+        sync_db.put("loans", 12, Name="Mitre saw", edited="2026-10-18T07:00:00.000Z")
+
+    assert _index_rows(sync_db, "blade") == 1
+    assert _index_rows(sync_db, "mitre") == 1
+
+
 def test_a_page_gone_or_out_of_the_window_is_found_no_more(kept: Bodies, sync_db) -> None:
     for page in (DRILL, SAW, LADDER):
         kept.put(page, "common text")

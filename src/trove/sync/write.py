@@ -16,7 +16,7 @@ from dataclasses import dataclass, fields
 from datetime import UTC, datetime, tzinfo
 from typing import Any
 
-from trove import db
+from trove import body_search, db
 from trove.flatten import capped, strip_volatile
 from trove.notion import STOPPED
 from trove.schema_map import property_name
@@ -323,6 +323,9 @@ def _upsert_row(
     if keep_body and (old is None or old["gone_at"] is not None
                           or old["last_edited_time"] != page["last_edited_time"]):
         body_queue.edited(conn, page["id"], now)
+    if old is not None and old["props_json"] != props_json:
+        # The title is in the index with the body: kept in step with it.
+        body_search.retitle(conn, page["id"])
     if changed:
         # Live, it may be back from the trash: the bodies held for it are read.
         body_queue.release(conn, page["id"])
