@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A release is published from its tag to the MCP Registry and as a GitHub Release
+  (the version's notes and the files built) as well as to PyPI, and only when the tag,
+  `pyproject.toml` and `server.json` name one version. A run again on the same tag
+  skips what is already published.
+
 ### Changed
 
 - A pass writes the pages of one listing answer (up to 100) in one transaction, every

@@ -66,13 +66,17 @@ Then for each release:
 4. Run `uv run pytest tests/test_packaging.py`: it fails while one of these is
    behind. Commit and push to `main`.
 5. Push the tag `v<version>` on that commit: `.github/workflows/release.yml` runs
-   the tests of CI, builds from a fresh checkout and publishes to PyPI. Do not
-   publish a build made in a working clone. If the macOS job got no runner
-   ("The job was not acquired by Runner of type hosted"), re-run the failed
-   jobs of that run: nothing was published.
-6. Once PyPI has it, publish `server.json` to the MCP Registry with
-   [`mcp-publisher`](https://github.com/modelcontextprotocol/registry):
-   `mcp-publisher login github`, then `mcp-publisher publish`.
+   the tests of CI, checks that the tag, `pyproject.toml` and both versions of
+   `server.json` agree, builds from a fresh checkout and publishes to PyPI. Then,
+   with no token of the repository, it publishes `server.json` to the MCP Registry
+   (`mcp-publisher` signed in by GitHub OIDC) and makes a GitHub Release of the tag
+   with the version's section of `CHANGELOG.md` and the files built. Do not publish
+   a build made in a working clone. If a job failed or the macOS job got no runner
+   ("The job was not acquired by Runner of type hosted"), re-run the failed jobs of
+   that run: what is already published is skipped.
+6. To raise the `mcp-publisher` the workflow uses, set `MCP_PUBLISHER_VERSION` to
+   its release tag and `MCP_PUBLISHER_SHA256` to the digest of
+   `mcp-publisher_linux_amd64.tar.gz` in that release's checksums file.
 
 ## Pull requests
 
