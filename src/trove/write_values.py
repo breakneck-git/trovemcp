@@ -114,13 +114,32 @@ class Planned:
     created: tuple[str, ...] = ()
 
 
+def named_by(properties: Mapping[str, Any], key: Any) -> tuple[str, Mapping[str, Any]] | None:
+    """The property `key` names, by name or by id, as (its key in `properties`, its
+    entry); None where it names none. Refused where it is the name of one and the
+    id of another: no one of them is taken for it."""
+    by_name = properties.get(key) if isinstance(key, str) else None
+    by_id = next(((n, p) for n, p in properties.items()
+                  if isinstance(p, dict) and p.get("id") == key), None)
+    if isinstance(by_name, dict) and by_id is not None and by_id[0] != key:
+        raise Refused(
+            "invalid_value",
+            f"{key!r} is the name of one property (its id {by_name.get('id')!r}) and the "
+            f"id of another, {by_id[0]!r}: give the one meant by its other key",
+        )
+    if isinstance(by_name, dict):
+        return key, by_name
+    return by_id
+
+
 def resolve(schema: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     """The schema entry of a property named by name or by id."""
     properties = schema.get("properties") or {}
-    for name, prop in properties.items():
-        if isinstance(prop, dict) and key in (name, prop.get("id")):
-            return with_name(name, prop)
-    raise Refused("unknown_property", f"no property {key!r}; known: {', '.join(sorted(properties))}")
+    found = named_by(properties, key)
+    if found is None:
+        raise Refused("unknown_property",
+                      f"no property {key!r}; known: {', '.join(sorted(properties))}")
+    return with_name(*found)
 
 
 def plan(prop: Mapping[str, Any], value: Any, *, create: bool = False) -> Planned:

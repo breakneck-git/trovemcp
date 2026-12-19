@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any
 
-from trove.write_values import OPTION_KINDS, Refused, option_key
+from trove.write_values import OPTION_KINDS, Refused, named_by, option_key
 
 LIMITS: Mapping[str, str] = MappingProxyType({
     "option_rename": "an option of a select, multi_select or status is not renamed",
@@ -48,7 +48,8 @@ def refused(limit: str, subject: str) -> Refused:
 def check_change(change: Mapping[str, Any], properties: Mapping[str, Any]) -> None:
     """Refused `api_unsupported` if one change of a schema that holds
     `properties` asks for what the API cannot do. Anything else, a change that
-    is wrong in another way too, passes: its own check refuses it."""
+    is wrong in another way too, passes: its own check refuses it, but for a key that
+    names two properties, refused `invalid_value` here as everywhere."""
     op, kind = change.get("op"), change.get("type")
     if op == "add_property":
         subject = str(change.get("name"))
@@ -57,12 +58,10 @@ def check_change(change: Mapping[str, Any], properties: Mapping[str, Any]) -> No
         if kind == "status":
             check_new_status(subject, change.get("config"))
         return
-    key = change.get("property")
-    name, prop = next(
-        ((n, p) for n, p in properties.items() if key in (n, p.get("id"))), (None, None)
-    )
-    if name is None or prop is None:
+    found = named_by(properties, change.get("property"))
+    if found is None:
         return
+    name, prop = found
     held = prop.get("type")
     if op == "delete_property" and held == "title":
         raise refused("title", name)

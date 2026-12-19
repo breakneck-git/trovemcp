@@ -16,9 +16,18 @@ from pathlib import Path
 import pytest
 from fake_notion import FakeNotion, database_of
 from test_server_write import CALLER, _config, _session
-from test_write_daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, P1, PROFILES, Daemon
+from test_write_daemon import (
+    DS_MAIN,
+    DS_OTHER,
+    DS_PEOPLE,
+    MAIN,
+    NOW,
+    P1,
+    PROFILES,
+    Daemon,
+)
 
-from trove.sync import writes_admin
+from trove.sync import passes, writes_admin
 from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import schema_hash
 
@@ -310,6 +319,24 @@ def test_a_change_whose_op_is_not_a_string_is_refused_before_notion_is_asked(
                          expected_schema_hash="not-the-held-one")
 
     assert answer["code"] == "invalid_value" and "no change" in answer["error"], answer
+    assert fake.requests[asked:] == []
+
+
+@pytest.mark.parametrize("op", ["update_schema", "update_schema_destructive"])
+def test_a_property_named_by_the_id_of_another_is_refused(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    """`ests` is the id of Status and the name of another property."""
+    fake.source(DS_MAIN)["properties"]["ests"] = {"id": "eamb", "name": "ests",
+                                                  "type": "rich_text", "rich_text": {}}
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, NOW)
+    asked = len(fake.requests)
+
+    answer = schema_call(daemon, [{"op": "rename_property", "property": "ests",
+                                   "name": "Renamed"}], op=op)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "'Status'" in answer["error"] and "eamb" in answer["error"], answer
     assert fake.requests[asked:] == []
 
 

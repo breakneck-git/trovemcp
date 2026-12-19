@@ -462,7 +462,8 @@ def test_a_wrong_change_is_refused_before_the_files_are_read(
 def test_the_files_are_read_of_the_property_the_change_deletes(
     short_dir: Path, fake: FakeNotion
 ) -> None:
-    """A property named as another one's id: the name is what a change means."""
+    """A property named as another one's id, given by its own id: the files read are
+    those of the property the change deletes, not of the one whose id is its name."""
     properties = {**main_schema(), "efil": _p("zzzz", "efil", "rich_text")}
     fake.add_source(DS_MAIN, {"title": [], "properties": properties})
     page = main_page(1)
@@ -471,7 +472,7 @@ def test_the_files_are_read_of_the_property_the_change_deletes(
     d = Daemon(short_dir, fake)
     try:
         before = len(queries(fake))
-        answer = schema(d, {"op": "delete_property", "property": "efil"})
+        answer = schema(d, {"op": "delete_property", "property": "zzzz"})
         assert answer["ok"] is True, answer
         assert answer["lost_files"] == {}
         assert len(queries(fake)) == before

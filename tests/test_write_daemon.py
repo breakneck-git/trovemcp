@@ -322,6 +322,28 @@ def test_one_write_costs_three_requests(daemon: Daemon, fake: FakeNotion) -> Non
     ]
 
 
+@pytest.mark.parametrize("op", ["update_page", "create_page"])
+def test_a_key_that_is_one_property_s_name_and_another_s_id_is_refused(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    """`ests` is the id of Status and the name of another property: no one of
+    them is taken for it, and nothing is sent."""
+    fake.source(DS_MAIN)["properties"]["ests"] = _p("eamb", "ests", "rich_text")
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, NOW)
+    request: dict = {"properties": {"ests": "Beta"}}
+    if op == "update_page":
+        request |= {"page_id": P1, "expected_version": daemon.version(P1)}
+    else:
+        request |= {"parent": {"collection": "example_db"}}
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op=op, profile="editor", **request)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "'Status'" in answer["error"] and "eamb" in answer["error"], answer
+    assert [m for m, _path, _b, _h in fake.requests[daemon.mark:] if m != "GET"] == []
+
+
 def test_title_and_options_take_the_api_form(daemon: Daemon, fake: FakeNotion) -> None:
     long = "a" * 2500
     answer = daemon.call(

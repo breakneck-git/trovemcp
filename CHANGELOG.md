@@ -53,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A key of `properties` (`update_page`, `create_page`) or the `property` of a
+  schema change (`update_schema`, `update_schema_destructive`) that is the name of
+  one property and the id of another is refused (`invalid_value`), the answer
+  naming both, and nothing is sent. Before, the first of them in the schema was
+  written.
 - `update_schema` refuses (`invalid_value`) an `add_property` whose name Notion
   reads as the id of a property the schema holds — `title`, the id of every title
   property, or the id of any other — before Notion is asked, `dry_run` too. Before,

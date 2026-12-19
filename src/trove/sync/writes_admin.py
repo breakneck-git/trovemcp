@@ -90,6 +90,7 @@ from trove.write_values import (
     Refused,
     emoji_icon,
     hosted_names,
+    named_by,
     only,
     option_key,
     restore,
@@ -1016,12 +1017,11 @@ def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
 def _resolve(props: Mapping[str, dict], key: Any) -> tuple[str, dict]:
     if not isinstance(key, str) or not key:
         raise Refused("invalid_value", "property must be a property name or id")
-    if key in props:
-        return key, with_name(key, props[key])
-    for name, prop in props.items():
-        if prop.get("id") == key:
-            return name, with_name(name, prop)
-    raise Refused("unknown_property", f"no property {key!r} in the schema")
+    found = named_by(props, key)
+    if found is None:
+        raise Refused("unknown_property", f"no property {key!r} in the schema")
+    name, prop = found
+    return name, with_name(name, prop)
 
 
 def _by_id(source: Mapping[str, Any], pid: str) -> dict | None:
