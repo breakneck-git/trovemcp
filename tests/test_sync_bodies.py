@@ -492,7 +492,7 @@ def test_the_bodies_under_a_page_back_from_the_trash_are_read_in_the_next_pass(
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     assert stored(conn, CHILD) is None
 
-    clock.advance(60)
+    clock.advance(SyncSettings().full_interval_s)  # a sweep for a note waits that long
     restore_top(fake, clock)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
 
@@ -517,7 +517,7 @@ def test_the_bodies_under_a_row_back_from_the_trash_are_read_in_the_next_pass(
         run_once(runner, clock)
     assert stored(conn, CHILD) is None
 
-    clock.advance(60)
+    clock.advance(SyncSettings().full_interval_s)  # a sweep for a note waits that long
     fake.restore(page_id(1))
     fake.put_page(DS_A, loan(1, db.stamp(clock.now)))  # restoring edits it
     for _ in range(2):  # the pages may come before the collection in a tick
@@ -558,7 +558,7 @@ def test_the_page_under_a_row_goes_in_the_pass_after_the_row_went_not_a_day_afte
     assert _gone(conn, CHILD)
     assert stored(conn, CHILD) is None
 
-    clock.advance(60)
+    clock.advance(SyncSettings().full_interval_s)  # a sweep for a note waits that long
     fake.restore(page_id(1))
     fake.put_page(DS_A, loan(1, db.stamp(clock.now)))  # restoring edits it
     for _ in range(2):

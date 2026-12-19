@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A row of a database gone, or a page back from the trash, has the pages outside
+  databases swept at most once every `full_interval_s`: rows that went on every
+  tick had the whole list read on every tick. After sweeps that failed the wait
+  doubles for each in a row, up to a day; a stop of the sync ends the row.
 - A row of a database gone has the next pass of the pages outside databases sweep
   until a sweep has read the whole list: one that failed on its way no longer takes
   the note off, so the pages that went with the row are marked by the next sweep,

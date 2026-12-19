@@ -340,7 +340,7 @@ def _upsert_row(
 
 
 # Notes that the next pass of the pages outside databases must read the whole list
-# (sweep): a page was marked gone and written live again, or a row of a collection
+# (sweep), once its wait after the last is over (`outside._note_due`): a page was marked gone and written live again, or a row of a collection
 # was marked gone — the pages under a row are in `pages`, and those that went with
 # it (a row in the trash) are met only by a sweep (`outside.outside_pass`), not by
 # the incremental pass: their edit times are as they were. A table of the writer's

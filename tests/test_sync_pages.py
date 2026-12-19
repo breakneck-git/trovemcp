@@ -46,7 +46,7 @@ from trove.notion import (
     Stopped,
 )
 from trove.server import Tools
-from trove.settings import Settings, Source, load_settings
+from trove.settings import Settings, Source, SyncSettings, load_settings
 from trove.sync import heartbeat, outside, write
 from trove.sync.runner import Runner
 
@@ -1922,6 +1922,12 @@ def test_a_page_under_a_trashed_row_of_a_database_goes_at_the_sweep_after(
 # -- a page back has the next pass sweep -------------------------------------------
 
 
+def windows(count: int) -> datetime:
+    """`count` times `full_interval_s` after T0: a sweep for a note waits that long
+    after the last one."""
+    return T0 + timedelta(seconds=count * SyncSettings().full_interval_s)
+
+
 def bring_back(conn: sqlite3.Connection, path: Path, one: dict, at: datetime) -> None:
     """The page marked gone, then written live again, as a restore through the
     daemon writes it."""
@@ -1941,9 +1947,9 @@ def test_the_pass_after_a_sweep_for_a_page_back_does_not_sweep(
     sweep(conn, fake, path, T0)
     bring_back(conn, path, made[0], T0 + timedelta(seconds=60))
 
-    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    sweep(conn, fake, path, windows(1))
     assert last_run(conn)["kind"] == "full"
-    sweep(conn, fake, path, T0 + timedelta(seconds=180))
+    sweep(conn, fake, path, windows(2))
     assert last_run(conn)["kind"].startswith("incremental")
 
 
@@ -1955,7 +1961,7 @@ def test_a_pass_begun_with_a_page_back_reads_the_list_once(
     bring_back(conn, path, made[0], T0 + timedelta(seconds=60))
     mark = len(fake.requests)
 
-    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    sweep(conn, fake, path, windows(1))
     assert last_run(conn)["kind"] == "full"
     assert directions(fake, mark) == ["descending"]
 
@@ -1977,13 +1983,13 @@ def test_a_page_back_while_a_sweep_reads_has_the_next_pass_sweep_too(
             bring_back(conn, path, made[1], T0 + timedelta(seconds=90))
 
     fake.slow("POST", restore_while_read)
-    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    sweep(conn, fake, path, windows(1))
     assert landed and last_run(conn)["kind"] == "full"
     fake.slow("POST", lambda: None)
 
-    sweep(conn, fake, path, T0 + timedelta(seconds=180))
+    sweep(conn, fake, path, windows(2))
     assert last_run(conn)["kind"] == "full"
-    sweep(conn, fake, path, T0 + timedelta(seconds=240))
+    sweep(conn, fake, path, windows(3))
     assert last_run(conn)["kind"].startswith("incremental")
 
 
@@ -2015,10 +2021,10 @@ def test_a_row_gone_has_the_next_pass_sweep_with_one_search(
     assert write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(T0)) == 1
     mark = len(fake.requests)
 
-    sweep(conn, fake, path, T0 + timedelta(seconds=60))
+    sweep(conn, fake, path, windows(1))
     assert last_run(conn)["kind"] == "full"
     assert directions(fake, mark) == ["descending"]
-    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    sweep(conn, fake, path, windows(2))
     assert last_run(conn)["kind"].startswith("incremental")
 
 
@@ -2031,11 +2037,11 @@ def test_a_row_marked_gone_twice_or_not_at_all_has_no_sweep(
     sweep(conn, fake, path, T0)
     rows = a_row(conn, path, T0)
     write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(T0))
-    sweep(conn, fake, path, T0 + timedelta(seconds=60))
+    sweep(conn, fake, path, windows(1))
     assert last_run(conn)["kind"] == "full"
 
     assert write.mark_gone(conn, rows, [page(1)["id"], page(9)["id"]], db.stamp(T0)) == 0
-    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    sweep(conn, fake, path, windows(2))
     assert last_run(conn)["kind"].startswith("incremental")
 
 
@@ -2049,7 +2055,7 @@ def test_a_row_out_of_the_window_has_no_sweep(
     assert write.prune_window(conn, rows, "when", T0, UTC) == 1
     assert write.prune_ids(conn, a_row(conn, path, T0), [page(1)["id"]]) == 1
 
-    sweep(conn, fake, path, T0 + timedelta(seconds=60))
+    sweep(conn, fake, path, windows(1))
     assert last_run(conn)["kind"].startswith("incremental")
 
 
@@ -2073,13 +2079,13 @@ def test_a_row_gone_while_a_sweep_reads_has_the_next_pass_sweep_too(
             write.mark_gone(conn, rows_b, [page(2)["id"]], db.stamp(T0))
 
     fake.slow("POST", gone_while_read)
-    sweep(conn, fake, path, T0 + timedelta(seconds=60))
+    sweep(conn, fake, path, windows(1))
     assert landed and last_run(conn)["kind"] == "full"
     fake.slow("POST", lambda: None)
 
-    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    sweep(conn, fake, path, windows(2))
     assert last_run(conn)["kind"] == "full"
-    sweep(conn, fake, path, T0 + timedelta(seconds=180))
+    sweep(conn, fake, path, windows(3))
     assert last_run(conn)["kind"].startswith("incremental")
 
 
@@ -2098,18 +2104,18 @@ def test_a_row_gone_and_a_sweep_that_failed_halfway_have_the_next_one_sweep(
     fake.trash(row["id"])
     assert write.mark_gone(conn, rows, [row["id"]], db.stamp(T0)) == 1
 
+    interval = settings_for(db_path=path).sync.full_interval_s
     fake.fail(r"/search$", 400, times=100, code="validation_error", after=1)
     with pytest.raises(NotionHTTPError):
-        sweep(conn, fake, path, T0 + timedelta(seconds=60))
+        sweep(conn, fake, path, T0 + timedelta(seconds=interval))
     fake.clear_failures()
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 0)
     assert child["id"] in in_pages(conn)
 
-    interval = settings_for(db_path=path).sync.full_interval_s
-    sweep(conn, fake, path, T0 + timedelta(seconds=60 + interval + 1))
+    sweep(conn, fake, path, T0 + timedelta(seconds=2 * interval))
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
     assert child["id"] not in in_pages(conn)
-    sweep(conn, fake, path, T0 + timedelta(seconds=120 + interval + 1))
+    sweep(conn, fake, path, T0 + timedelta(seconds=3 * interval))
     assert last_run(conn)["kind"].startswith("incremental")
 
 
@@ -2136,6 +2142,143 @@ def test_a_row_gone_and_a_sweep_with_a_gap_take_the_note_off(
     assert child["id"] not in in_pages(conn)
     sweep(conn, fake, path, T0 + timedelta(seconds=120))
     assert last_run(conn)["kind"].startswith("incremental")
+
+
+def full_runs(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?"
+                        " AND kind = 'full'", (db.PAGES,)).fetchone()[0]
+
+
+def a_row_with_a_page_under_it_gone(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> dict:
+    """Pages outside databases swept at T0, a page under row 1 of DS_A among them; the
+    row then in the trash and marked gone. The page under it."""
+    put_pages(fake, 3)
+    child = loose(50, T0 - timedelta(days=30))
+    fake.put_loose_page(child, under(page(1)["id"]))
+    sweep(conn, fake, path, T0)
+    assert child["id"] in in_pages(conn)
+    rows = a_row(conn, path, T0)
+    fake.trash(page(1)["id"])
+    assert write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(T0)) == 1
+    return child
+
+
+def test_rows_gone_on_every_tick_have_a_sweep_once_a_full_interval(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """Each sweep reads the whole list: a note waits `full_interval_s` after the last
+    sweep that read it, however many rows go meanwhile."""
+    child = a_row_with_a_page_under_it_gone(conn, fake, path)
+    rows_b = Source(name="rows_b", data_source_id=DS_B)
+    write.ensure_source(conn, rows_b, None)
+    interval = settings_for(db_path=path).sync.full_interval_s
+    swept_at: list[float] = []
+    gone_at: float | None = None
+    for tick in range(1, int(2 * interval) // 30 + 1):
+        at = T0 + timedelta(seconds=30 * tick)
+        write.upsert_page(conn, rows_b, page(100 + tick), {}, "v-row", None, db.stamp(at))
+        assert write.mark_gone(conn, rows_b, [page(100 + tick)["id"]], db.stamp(at)) == 1
+        before = full_runs(conn)
+        sweep(conn, fake, path, at)
+        if full_runs(conn) > before:
+            swept_at.append(30 * tick)
+        if gone_at is None and child["id"] not in in_pages(conn):
+            gone_at = 30 * tick
+    assert swept_at == [interval, 2 * interval]
+    assert gone_at == interval
+
+
+def test_a_note_after_sweeps_with_a_gap_waits_a_full_interval(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A sweep whose two searches did not meet read the list: however many in a row,
+    a note waits `full_interval_s` after the last, as after one that passed."""
+    put_pages(fake, 12)
+    fake.cut_search(3)
+    sweep(conn, fake, path, T0)
+    later = T0 + timedelta(seconds=outside.SWEEP_S)
+    sweep(conn, fake, path, later)
+    assert full_runs(conn) == 2 and "cut at the result limit" in last_run(conn)["error"]
+    rows = a_row(conn, path, later)
+    assert write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(later)) == 1
+
+    interval = settings_for(db_path=path).sync.full_interval_s
+    sweep(conn, fake, path, later + timedelta(seconds=interval - 1))
+    assert full_runs(conn) == 2
+    sweep(conn, fake, path, later + timedelta(seconds=interval))
+    assert full_runs(conn) == 3
+
+
+def test_a_note_after_sweeps_that_failed_waits_longer_and_a_stop_ends_the_row(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A sweep for a note that failed, a refusal too, has the next wait twice as long
+    after each such failure in a row, up to a day: a note is no cause to read the whole
+    list on every tick while Notion refuses it. A stop ends the row."""
+    child = a_row_with_a_page_under_it_gone(conn, fake, path)
+    interval = settings_for(db_path=path).sync.full_interval_s
+
+    def fails(at: datetime) -> None:
+        fake.fail(r"/search$", 400, times=100, code="validation_error")
+        with pytest.raises(NotionHTTPError):
+            sweep(conn, fake, path, at)
+        fake.clear_failures()
+        assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 0)
+
+    def waits_for(at: datetime, wait: float) -> None:
+        before = full_runs(conn)
+        sweep(conn, fake, path, at + timedelta(seconds=wait - 1))
+        assert full_runs(conn) == before
+
+    waits_for(T0, interval)
+    at = T0 + timedelta(seconds=interval)
+    fails(at)
+    waits = []
+    for n in range(8):
+        wait = min(interval * 2 ** n, outside.SWEEP_S)
+        waits.append(wait)
+        waits_for(at, wait)
+        at += timedelta(seconds=wait)
+        fails(at)
+    assert waits[:4] == [interval, 2 * interval, 4 * interval, 8 * interval]
+    assert waits[-1] == outside.SWEEP_S
+    assert child["id"] in in_pages(conn)
+
+    waits_for(at, outside.SWEEP_S)
+    at += timedelta(seconds=outside.SWEEP_S)
+    sweep(conn, fake, path, at)
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+    assert child["id"] not in in_pages(conn)
+
+    # Once a sweep has read the list, a note waits `full_interval_s` again.
+    rows_b = Source(name="rows_b", data_source_id=DS_B)
+    write.ensure_source(conn, rows_b, None)
+    write.upsert_page(conn, rows_b, page(2), {}, "v-row", None, db.stamp(at))
+    assert write.mark_gone(conn, rows_b, [page(2)["id"]], db.stamp(at)) == 1
+    waits_for(at, interval)
+    at += timedelta(seconds=interval)
+    fails(at)
+    waits_for(at, interval)
+    at += timedelta(seconds=interval)
+    fails(at)
+    waits_for(at, 2 * interval)
+
+    # A stop is no failure of Notion's: the row ends at it.
+    at += timedelta(seconds=2 * interval)
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(Stopped):
+        _sweep_with(conn, NotionClient("t", version="2026-03-11", base_url=fake.base_url,
+                                       sleep=lambda s: None, stop=stop), path, at)
+    waits_for(at, interval)
+    at += timedelta(seconds=interval)
+    fails(at)
+    waits_for(at, interval)
+    sweep(conn, fake, path, at + timedelta(seconds=interval))
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+
 
 # -- exported as every collection synced ------------------------------------------
 

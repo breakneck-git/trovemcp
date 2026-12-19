@@ -25,7 +25,9 @@ its page. A page marked gone and written live again, here or in a collection (a
 row the pages under it went with), and a row of a collection marked gone, have the
 next pass sweep (`write.sweep_needed`), or the pass that writes them go on as one:
 the pages that went or come back with it, their edit times as they were, are met
-only in the whole list.
+only in the whole list. Not sooner than `full_interval_s` after the last sweep, and
+longer after sweeps that failed (`_note_due`): rows that go on every tick do not
+have the whole list read on every tick.
 
 Search may give so many pages and no more, those of data sources counted
 (`ResultLimit`). A sweep cut there has read the last edited ones, and searches again
@@ -107,7 +109,8 @@ def outside_pass(
     # The notes that a sweep is needed (`write.sweep_needed`) that the whole list read
     # here meets.
     noted = write.sweep_needed(conn)
-    sweep = _sweep_due(conn, settings, source, now) or noted is not None
+    sweep = _sweep_due(conn, settings, source, now) or (
+        noted is not None and _note_due(conn, settings, source, now))
     since: datetime | None = None
     if not sweep:
         try:
@@ -140,7 +143,11 @@ def outside_pass(
         met = _Met()
         gap: str | None = None
         first = _read(conn, client, settings, source, now, counters, met, until=since)
-        if not sweep and not first.cut and (noted := write.sweep_needed(conn)) is not None:
+        if (
+            not sweep and not first.cut
+            and (noted := write.sweep_needed(conn)) is not None
+            and _note_due(conn, settings, source, now)
+        ):
             # A page marked gone is back, or a row went: the pages under it are met
             # only by a read of the whole list. A sweep from here on.
             sweep = True
@@ -220,13 +227,7 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
     once the journal has dropped it), not the one stamped latest. Stamped after
     `now`, it ran while the clock was ahead: when is not known, and a sweep is
     due; that one is the last after it, and the time counts from it."""
-    rows = conn.execute(
-        "SELECT started_at, ok, error FROM sync_runs WHERE collection = ? AND kind = 'full'"
-        " ORDER BY id DESC LIMIT ?",
-        (source.name, _ROW_MAX),
-    ).fetchall() or conn.execute(
-        "SELECT full_success_at, 1, NULL FROM sync_state WHERE collection = ?", (source.name,)
-    ).fetchall()
+    rows = _sweeps(conn, source)
     if not rows or rows[0][0] is None:
         return True
     started, ok, error = rows[0]
@@ -237,8 +238,51 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
         wait = _backed_off(settings.sync.full_interval_s, rows, SWEEP_S, _passing)
     else:
         wait = SWEEP_S
+    return _waited(started, wait, now)
+
+
+def _note_due(conn: sqlite3.Connection, settings: Settings, source: Source, now: str) -> bool:
+    """Whether a note that a sweep is needed (`write.sweep_needed`) may have one now:
+    `full_interval_s` after the last sweep, when it read the list (whole or with a gap,
+    `_read_list`). Each sweep reads the whole list, so rows that go on every tick do
+    not have one on every tick: the note waits. After a sweep that failed, the wait is
+    doubled for each one before it in a row that failed too, whatever the cause, up to
+    a day (`_backed_off`): a note is no cause to read the list on every tick while
+    Notion refuses it. A stop ends the row."""
+    rows = _sweeps(conn, source)
+    if not rows or rows[0][0] is None:
+        return True
+    interval = settings.sync.full_interval_s
+    if rows[0][1] or _read_list(rows[0][2]):
+        wait = interval
+    else:
+        wait = _backed_off(interval, rows, SWEEP_S, lambda error: not _read_list(error))
+    return _waited(rows[0][0], wait, now)
+
+
+def _sweeps(conn: sqlite3.Connection, source: Source) -> list[tuple[str, int, str | None]]:
+    """The last sweeps, the latest first: when each started, whether it passed, and its
+    error; once the journal has dropped them all, the last that passed, from the state."""
+    return conn.execute(
+        "SELECT started_at, ok, error FROM sync_runs WHERE collection = ? AND kind = 'full'"
+        " ORDER BY id DESC LIMIT ?",
+        (source.name, _ROW_MAX),
+    ).fetchall() or conn.execute(
+        "SELECT full_success_at, 1, NULL FROM sync_state WHERE collection = ?", (source.name,)
+    ).fetchall()
+
+
+def _waited(started: str, wait: float, now: str) -> bool:
+    """Whether `wait` has passed since `started`; when `started` is after `now`, the
+    clock was ahead, and when is not known: it has."""
     elapsed = (datetime.fromisoformat(now) - datetime.fromisoformat(started)).total_seconds()
     return elapsed >= wait or elapsed < 0
+
+
+def _read_list(error: str | None) -> bool:
+    """Whether a sweep that recorded `error` read the list: it passed, or its two
+    searches did not meet (`_gap`)."""
+    return error is None or error.startswith(_GAP)
 
 
 def _backed_off(
@@ -383,6 +427,11 @@ class _Search:
     past: bool = False
 
 
+# How the reason of each gap (`_gap`) begins, and the error of a sweep with one.
+_CUT = "cut at the result limit"
+_GAP = str(NotionIncomplete(_CUT))
+
+
 def _gap(first: _Search, second: _Search) -> str | None:
     """What two searches from both ends left unread; None when they met: the second
     gave pages of the edit time the first ended at, and went past it. That time itself
@@ -392,23 +441,23 @@ def _gap(first: _Search, second: _Search) -> str | None:
     gave no page of it does not tell either: the page the first ended at may have been
     changed between the two, or been left out, and others with it."""
     if first.last is None or not first.ordered or not second.ordered:
-        return "cut at the result limit, its pages not in the order of last_edited_time"
+        return f"{_CUT}, its pages not in the order of last_edited_time"
     if second.past:
         if second.last == first.last:
             return None
         return (
-            "cut at the result limit, and the search from the other end gave none of the "
+            f"{_CUT}, and the search from the other end gave none of the "
             f"pages last edited at {db.stamp(first.last)}, where the first ended: they may have "
             "been changed between the two, so whether the two met is not known"
         )
     since = db.stamp(second.last) if second.last is not None else "the first edit"
     if not second.cut:
         return (
-            "cut at the result limit, and the search from the other end ended before the two "
+            f"{_CUT}, and the search from the other end ended before the two "
             f"met: pages last edited from {since} to {db.stamp(first.last)} may be unread"
         )
     return (
-        "cut at the result limit from both ends, the pages last edited between "
+        f"{_CUT} from both ends, the pages last edited between "
         f"{since} and {db.stamp(first.last)} are not read"
     )
 
