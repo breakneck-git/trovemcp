@@ -52,6 +52,25 @@ def refresh(conn: sqlite3.Connection, page_id: str, now: str,
     )
 
 
+def held(page_id: str) -> str:
+    """The error of a body read empty while `page_id`, the page or one above it,
+    is in the trash (`bodies.Worker`): the body before is kept, and the page
+    stays queued, tried again as a failed read is, and at once when the page
+    in the trash is written back live (`release`)."""
+    return (f"{page_id}, the page or one above it, is in the trash: Notion gives the "
+            "body empty, and the body before is kept")
+
+
+def release(conn: sqlite3.Connection, page_id: str) -> None:
+    """The bodies held for `page_id` in the trash (`held`) tried again at once,
+    their count back at 0: the page is written live. Inside the caller's
+    transaction; run again, it changes none."""
+    conn.execute(
+        "UPDATE body_queue SET not_before = NULL, attempts = 0 WHERE last_error = ?",
+        (held(page_id),),
+    )
+
+
 def first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) -> int:
     """Queue every live page of these data sources that has no body and is not
     queued yet; how many. Inside the caller's transaction; run again, it adds none."""

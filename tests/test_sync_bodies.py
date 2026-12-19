@@ -395,6 +395,99 @@ def test_a_page_outside_databases_has_its_body_kept_too(conn, fake) -> None:
     assert stored(conn, 501)["markdown"] == "outside\n"
 
 
+# A page outside databases and the page under it: Notion gives the body of the one
+# under as empty while the one above is in the trash, its own flags clear.
+TOP, CHILD = 601, 602
+
+
+def loose_page(n: int, edited: str = OLD_EDIT) -> dict:
+    return {"id": page_id(n), "last_edited_time": edited,
+            "properties": {"title": {"id": "title", "type": "title", "title": []}}}
+
+
+def put_family(fake: FakeNotion) -> None:
+    fake.put_loose_page(loose_page(TOP))  # under a page not shared: Notion refuses it by id
+    fake.put_loose_page(loose_page(CHILD), {"type": "page_id", "page_id": page_id(TOP)})
+    put_body(fake, page_id(CHILD), [block("paragraph", "kept text")])
+
+
+def restore_top(fake: FakeNotion, clock: FakeClock) -> None:
+    fake.restore(page_id(TOP))
+    fake.put_loose_page(loose_page(TOP, db.stamp(clock.now)))  # restoring edits it
+
+
+def test_an_empty_body_under_a_page_in_the_trash_keeps_the_body_before(conn, fake) -> None:
+    put_family(fake)
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+    fake.trash(page_id(TOP))
+
+    clock.advance(bodies.SWEEP_S + 60)  # read again by the sweep of bodies
+    worker_for(conn, fake, clock).drain(60, threading.Event())
+
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+    held = body_queue.held(page_id(TOP))
+    assert "trash" in held and stored(conn, CHILD)["error"] == held
+    # Still queued: read_body answers the copy as stale.
+    assert queued(conn)[page_id(CHILD)]["last_error"] == held
+
+
+def test_a_body_held_for_a_page_in_the_trash_is_read_once_that_page_is_back(
+    conn, fake
+) -> None:
+    put_family(fake)
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    fake.trash(page_id(TOP))
+    clock.advance(bodies.SWEEP_S + 60)
+    worker_for(conn, fake, clock).drain(60, threading.Event())
+
+    restore_top(fake, clock)
+    put_body(fake, page_id(CHILD), [block("paragraph", "text after")])
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+
+    assert stored(conn, CHILD)["markdown"] == "text after\n"
+    assert stored(conn, CHILD)["error"] is None
+    assert page_id(CHILD) not in queued(conn)
+
+
+def test_the_bodies_under_a_page_back_from_the_trash_are_read_in_the_next_pass(
+    conn, fake
+) -> None:
+    """The sweep marked the page under one in the trash gone with it, its body
+    dropped; the pass that meets the page above back brings it back too."""
+    put_family(fake)
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    fake.trash(page_id(TOP))
+    clock.advance(db.SWEEP_S + 1000)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    assert stored(conn, CHILD) is None
+
+    clock.advance(60)
+    restore_top(fake, clock)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+
+
+def test_a_body_emptied_under_a_page_not_in_the_trash_is_kept_empty(conn, fake) -> None:
+    put_family(fake)
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    put_body(fake, page_id(CHILD), [])
+    clock.advance(300)
+    fake.put_loose_page(loose_page(CHILD, db.stamp(clock.now - timedelta(seconds=120))),
+                        {"type": "page_id", "page_id": page_id(TOP)})
+
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+
+    assert stored(conn, CHILD)["markdown"] == ""
+    assert stored(conn, CHILD)["error"] is None
+    assert page_id(CHILD) not in queued(conn)
+
+
 @pytest.mark.parametrize("status", [429, 503])
 def test_a_read_that_gets_no_answer_ends_the_round_and_leaves_the_queue_as_it_was(
     conn, fake, status: int

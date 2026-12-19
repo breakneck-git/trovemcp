@@ -324,6 +324,8 @@ def _upsert_row(
                           or old["last_edited_time"] != page["last_edited_time"]):
         body_queue.edited(conn, page["id"], now)
     if changed:
+        # Live, it may be back from the trash: the bodies held for it are read.
+        body_queue.release(conn, page["id"])
         touched.add(source.data_source_id)
         if old is not None and old["data_source_id"] != source.data_source_id:
             # The page moved here: the collection it left changed as well.

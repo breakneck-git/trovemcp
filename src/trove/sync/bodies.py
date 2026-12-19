@@ -21,6 +21,12 @@ the page through the daemon — queued anew while it was read, or a write still
 under way when it ends — is no copy: Notion may have answered part of it before
 the write and part after; the old copy stays and the page is read again.
 
+Notion gives the body of a page under one in the trash empty, the page's own
+flags clear. A body read empty where the kept one has text is checked: the page
+and the pages above it are read by id, and where one is in the trash the old
+copy stays and the page waits as a failed read does, its error
+`body_queue.held`, until that page is written back live (`body_queue.release`).
+
 The requests a round sends for the bodies of a collection, and how many of its
 bodies it finished, are added to the collection's `sync_runs` row of kind
 `bodies` of the hour the round began in: requests a body (Z13), and the 429s
@@ -68,6 +74,9 @@ MIN_LEAD_S = 2
 # A Date further than this from the host's clock is not taken for when Notion
 # read the body: the host's clock is.
 MAX_SKEW_S = 300
+# The pages read by id, the page itself first, to know whether a body read
+# empty is one Notion gives under a page in the trash (`Worker._in_trash`).
+ABOVE_MAX = 16
 
 
 def _edit_time(page_id: str, text: str) -> datetime | None:
@@ -228,6 +237,8 @@ class Worker:
             if tree is None:
                 return None
             rendered = body.render(tree)
+            trashed = self._in_trash(reading) if self._emptied(page_id, rendered.markdown) \
+                else None
         except Refused as exc:
             if exc.code != "body_too_large":
                 self._unexpected(page_id, queued_at, attempts, exc)
@@ -250,9 +261,45 @@ class Worker:
         except Exception as exc:  # noqa: BLE001 - recorded and logged by _unexpected
             self._unexpected(page_id, queued_at, attempts, exc)
         else:
-            self._store(reading, (rendered.markdown, rendered.version,
-                                  int(rendered.lossless)), None)
+            if trashed is not None:
+                self._failed(page_id, queued_at, attempts, body_queue.held(trashed))
+            else:
+                self._store(reading, (rendered.markdown, rendered.version,
+                                      int(rendered.lossless)), None)
         return True
+
+    def _emptied(self, page_id: str, markdown: str) -> bool:
+        """Whether a body read empty would take the place of a body with text."""
+        if markdown:
+            return False
+        row = self._conn.execute("SELECT markdown FROM bodies WHERE page_id = ?",
+                                 (page_id,)).fetchone()
+        return row is not None and bool(row[0])
+
+    def _in_trash(self, reading: _Reading) -> str | None:
+        """The page, or the nearest page above it, that Notion has in the trash,
+        read by id up the pages above, at most `ABOVE_MAX`: Notion gives the
+        body of a page under one in the trash empty, the page's own flags
+        clear. None when none is: up to a parent that is no page (a data
+        source, a block, the workspace) or one Notion refuses (403, 404: not
+        shared, say), which says nothing of the trash. The page itself
+        refused is taken for gone, as the trash. A read that fails otherwise
+        is `Failed`, as the read of the body."""
+        page_id = reading.item[0]
+        current: str | None = page_id
+        seen: set[str] = set()
+        while current is not None and current not in seen and len(seen) < ABOVE_MAX:
+            seen.add(current)
+            try:
+                page = reading.reader.get(self._client.get_page, current)
+            except Failed as exc:
+                if exc.status in passes.GONE_STATUSES:
+                    return page_id if current == page_id else None
+                raise
+            if pages.flagged_gone(page):
+                return current
+            current = pages.parent_page(page)
+        return None
 
     def _walk(self, reading: _Reading, deadline: datetime, gets: float,
               stop: threading.Event) -> list[dict] | None:

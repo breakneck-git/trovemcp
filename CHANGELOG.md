@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A body Notion gives empty because the page, or a page above it, is in the trash no
+  longer takes the place of the body kept: a body read empty over one with text is
+  checked by reading the page and the pages above it by id, and where one is in the
+  trash the body before stays, its `error` says so, and the page stays queued, so
+  `read_body` answers the copy as stale. It is read again at once when the page in
+  the trash is written back live, else as a failed read is. A pass of the pages
+  outside databases that brings a page marked gone back goes on as a daily sweep, so
+  the pages under it come back, their bodies queued, in that pass, not a day later.
 - A page outside databases under a page in the trash goes with it, at any depth, in
   the pass that finds the page above in the trash: Notion may still list it and serve
   it live by id. Pages under one Notion refuses (403, 404) or one moved into a database

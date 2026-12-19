@@ -20,7 +20,9 @@ another reason), and is no candidate for the sweep's reads by id. Once the pages
 that went are marked, the live pages read in the pass that stand under a page in
 the trash, at any depth, are marked too, in the same pass; a pass after leaves
 them as they are. A page under a block (a column, a toggle) is not followed up to
-its page.
+its page. A pass between sweeps that brings a page marked gone back goes on as a
+sweep: the pages that went with it, their edit times as they were, are met only
+in the whole list.
 
 Search may give so many pages and no more, those of data sources counted
 (`ResultLimit`). A sweep cut there has read the last edited ones, and searches again
@@ -118,7 +120,14 @@ def outside_pass(
     try:
         met = _Met()
         gap: str | None = None
+        gone = _gone(conn, source)
         first = _read(conn, client, settings, source, now, counters, met, until=since)
+        if not sweep and not first.cut and _gone(conn, source) < gone:
+            # A page marked gone is back: those that went with it, under it, are
+            # met only by a read of the whole list. A sweep from here on.
+            sweep = True
+            write.record_attempt(conn, source.name, "full", now, None)
+            first = _read(conn, client, settings, source, now, counters, met, until=None)
         if first.cut:
             if not sweep:
                 # Short of the mark: the edits between are unread. A sweep from here on,
@@ -472,6 +481,15 @@ def _take(
         return
     props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
     answer.rows.append(write.Row(page, strip_volatile(props), version, incomplete, fetched_at))
+
+
+def _gone(conn: sqlite3.Connection, source: Source) -> int:
+    """How many pages of the collection are marked gone."""
+    row = conn.execute(
+        "SELECT count(*) FROM pages WHERE data_source_id = ? AND gone_at IS NOT NULL",
+        (source.data_source_id,),
+    ).fetchone()
+    return int(row[0])
 
 
 def _marked_gone(conn: sqlite3.Connection, page_id: str) -> bool:

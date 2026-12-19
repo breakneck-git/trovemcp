@@ -1260,7 +1260,25 @@ class FakeNotion:
         if block_id not in self._children and block_id not in self._pages \
                 and block_id not in self._blocks:
             raise _Rejected(404, "object_not_found", "no such block")
+        if self._above_in_trash(block_id):
+            # As live Notion answers a page under one in the trash: its own flags
+            # clear, its body listed empty.
+            return self._without_cursor(_listed([], query))
         return self._without_cursor(_listed(self._children.get(block_id, []), query))
+
+    def _above_in_trash(self, page_id: str) -> bool:
+        """Whether a page above this one, at any depth, is in the trash."""
+        seen = {page_id}
+        parent = (self._pages.get(page_id) or {}).get("parent") or {}
+        while parent.get("type") == "page_id" and parent.get("page_id") not in seen:
+            above = self._pages.get(parent["page_id"])
+            if above is None:
+                return False
+            if above["in_trash"]:
+                return True
+            seen.add(above["id"])
+            parent = above.get("parent") or {}
+        return False
 
     def _database(self, db_id: str, body: Any) -> dict:
         """GET or PATCH a database."""
