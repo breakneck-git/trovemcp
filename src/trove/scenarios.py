@@ -22,6 +22,7 @@ from trove.errors import (
 )
 from trove.query import ANY_OF, condition_fields, run_query
 from trove.selection import aggregated, queried
+from trove.settings import canonical_id
 from trove.write_values import Refused
 
 
@@ -186,12 +187,13 @@ def _summary(item: dict[str, Any], spec: Collection) -> dict[str, Any]:
 def _find_project(projects: list[dict[str, Any]], wanted: str, title: str) -> dict[str, Any]:
     """Find one project by id or by its title, the field of type title in the schema.
 
-    An id is unique, so it wins outright. A title is not — nothing in the
-    source enforces it — and answering with whichever record came first would
-    quietly hand back a dossier for the wrong project.
+    An id is unique, so it wins outright, in any spelling `canonical_id` reads. A
+    title is not — nothing in the source enforces it — and answering with whichever
+    record came first would quietly hand back a dossier for the wrong project.
     """
+    key = canonical_id(wanted)
     for record in projects:
-        if record.get("id") == wanted:
+        if key is not None and record.get("id") == key:
             return record
 
     named = [record for record in projects if record.get(title) == wanted]

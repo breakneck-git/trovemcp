@@ -454,7 +454,7 @@ class Answer:
             args.append(self._moment(since))
         if page_id is not None:
             clauses.append("lower(replace(target_id, '-', '')) = ?")
-            args.append(bare(page_id))
+            args.append(bare(canonical_id(page_id) or page_id))
         if caller is not None:
             clauses.append("caller = ?")
             args.append(caller)

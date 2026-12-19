@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `project_dossier` finds a project by its id without dashes, in braces or after
+  `urn:uuid:`, and `writes` narrows to a page so named, as `read_body` and `query`
+  read such an id: the dossier answered `no project matches` and `writes` a count of 0.
 - `writes` with a `since` that falls outside years 1 to 9999 in UTC (`0001-01-01`
   in a timezone east of UTC, `9999-12-31T23:00-05:00`) failed with an `OverflowError`
   the client saw as no answer of the tool; it is refused, naming `since`.

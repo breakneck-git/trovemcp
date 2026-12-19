@@ -6,21 +6,30 @@ Every id and value here is invented.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
-from db_fixtures import SyncDb, settings_for
+from conftest import SCENARIOS
+from db_fixtures import SyncDb, page_id, settings_for
 
 from trove.catalog import Catalog
-from trove.config import Scenarios
+from trove.config import Scenarios, load_scenarios
 from trove.errors import BadCondition
 from trove.server import Tools
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 
 
-def tools_for(sync_db: SyncDb, timezone: str | None = None) -> Tools:
+def tools_for(sync_db: SyncDb, timezone: str | None = None,
+              scenarios: Scenarios | None = None) -> Tools:
     settings = settings_for(sync_db.path, timezone=timezone)
-    return Tools(Catalog(settings, now=lambda: NOW_DT), Scenarios())
+    return Tools(Catalog(settings, now=lambda: NOW_DT), scenarios or Scenarios())
+
+
+def spellings(dashed: str) -> list[str]:
+    """An id as a client may write it: no dashes, capitals, in braces, after urn:uuid:."""
+    return [dashed.replace("-", ""), dashed.upper(), "{" + dashed + "}",
+            "urn:uuid:" + dashed]
 
 
 # -- writes: since ------------------------------------------------------------------
@@ -43,3 +52,30 @@ def test_a_since_at_the_ends_of_the_calendar_in_utc_is_read(sync_db: SyncDb) -> 
 
     assert tools.writes(since="0001-01-01T00:00:00Z")["count"] == 0
     assert tools.writes(since="9999-12-31T23:59:59Z")["count"] == 0
+
+
+# -- one reading of an id -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("spelled", spellings(page_id(1)))
+def test_a_project_is_found_by_its_id_however_spelled(
+    sync_db: SyncDb, tmp_path: Path, spelled: str
+) -> None:
+    path = tmp_path / "scenarios.toml"
+    path.write_text(SCENARIOS)
+    tools = tools_for(sync_db, scenarios=load_scenarios(path))
+
+    assert tools.project_dossier(spelled)["project"]["id"] == page_id(1)
+
+
+@pytest.mark.parametrize("spelled", spellings(page_id(1)))
+def test_the_writes_to_a_page_are_found_by_its_id_however_spelled(
+    sync_db: SyncDb, spelled: str
+) -> None:
+    sync_db.conn.execute(
+        "INSERT INTO writes(created_at, op, target_kind, target_id, state) "
+        "VALUES ('2026-10-18T07:00:00.000Z', 'update_page', 'page', ?, 'done')",
+        (page_id(1),))
+    sync_db.conn.commit()
+
+    assert tools_for(sync_db).writes(page_id=spelled)["count"] == 1
