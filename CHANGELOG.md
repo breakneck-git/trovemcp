@@ -62,6 +62,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `trove-sync` says to check the token and that the integration is connected to the
   databases.
 
+- An `append_body` refused `body_too_large` says what to do next: to append less
+  in one call, where a smaller piece of the markdown still fits (a piece is
+  blocks of the top level, each whole with what is under it), or that
+  `append_body` refuses even the smallest piece of it, which is then added by
+  hand in Notion. Before, the refusal ended with "nothing was written".
+- The way by hand a refused `revert` names says "where `append_body` refuses even
+  the smallest piece" of the body before, not "even one block": the words the
+  refusal of `append_body` has there.
+- `create_page`, `apply_template` and `apply_template_destructive` say that the
+  content of a template is not weighed: Notion applies it after it answers, so
+  the body it leaves may be more than one call reads. `read_body` then answers
+  only from the sync's copy (`body_too_large` without one), `append_body`,
+  `replace_body`, `update_block` and `delete_blocks` refuse the page with
+  `body_too_large`, and the body is edited in Notion. Nothing is checked anew:
+  the tools only say it.
+- The `revert` of the `revert` of an `append_body` puts back only the blocks that
+  revert took out, where they stood (at the start, at the end or after the block the
+  append named), by one append: the blocks around them keep their ids, and with them
+  their comments and the links to them, and a body that holds what markdown does not
+  carry (a callout, a colour, a mention) is no longer refused `invalid_value`. Before,
+  it wrote the whole body anew, as new blocks. Its row keeps the blocks it made
+  (`made`), as an append's does, and its own `revert` sends those to the trash. The
+  `revert` of a revert that wrote a body back (`copied`) still writes the body before
+  it whole.
+- The `revert` of a `revert` of an `append_body` refused `version_conflict` while a
+  `revert` of it that puts the blocks back is `unknown` (the answer to its append was
+  lost) names that write and what to do: `read_body` and look at the page, where the
+  blocks it was to put back standing means the revert is undone already. Before, it
+  said only that the body had changed. A body changed by anyone else is refused as
+  before.
+
 ### Fixed
 
 - A page outside databases that Notion refuses to read by id for itself (a 4xx
@@ -267,39 +298,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   said so, are refused as before.
 - `trove` and `trove-sync` answer `--help` and `--version` before they read any
   config; without one they failed with `no trove config found`.
-
-### Changed
-
-- An `append_body` refused `body_too_large` says what to do next: to append less
-  in one call, where a smaller piece of the markdown still fits (a piece is
-  blocks of the top level, each whole with what is under it), or that
-  `append_body` refuses even the smallest piece of it, which is then added by
-  hand in Notion. Before, the refusal ended with "nothing was written".
-- The way by hand a refused `revert` names says "where `append_body` refuses even
-  the smallest piece" of the body before, not "even one block": the words the
-  refusal of `append_body` has there.
-- `create_page`, `apply_template` and `apply_template_destructive` say that the
-  content of a template is not weighed: Notion applies it after it answers, so
-  the body it leaves may be more than one call reads. `read_body` then answers
-  only from the sync's copy (`body_too_large` without one), `append_body`,
-  `replace_body`, `update_block` and `delete_blocks` refuse the page with
-  `body_too_large`, and the body is edited in Notion. Nothing is checked anew:
-  the tools only say it.
-- The `revert` of the `revert` of an `append_body` puts back only the blocks that
-  revert took out, where they stood (at the start, at the end or after the block the
-  append named), by one append: the blocks around them keep their ids, and with them
-  their comments and the links to them, and a body that holds what markdown does not
-  carry (a callout, a colour, a mention) is no longer refused `invalid_value`. Before,
-  it wrote the whole body anew, as new blocks. Its row keeps the blocks it made
-  (`made`), as an append's does, and its own `revert` sends those to the trash. The
-  `revert` of a revert that wrote a body back (`copied`) still writes the body before
-  it whole.
-- The `revert` of a `revert` of an `append_body` refused `version_conflict` while a
-  `revert` of it that puts the blocks back is `unknown` (the answer to its append was
-  lost) names that write and what to do: `read_body` and look at the page, where the
-  blocks it was to put back standing means the revert is undone already. Before, it
-  said only that the body had changed. A body changed by anyone else is refused as
-  before.
 
 ## [0.2.4] - 2026-12-18
 
