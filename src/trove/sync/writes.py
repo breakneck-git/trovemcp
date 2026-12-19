@@ -102,7 +102,6 @@ import copy
 import hashlib
 import json
 import logging
-import math
 import sqlite3
 import threading
 import time
@@ -169,11 +168,12 @@ from trove.sync.write_journal import (
     close_stopped,
     held_to_asked,
     key_checked,
+    key_mismatch,
     landed_after,
-    listing_wait,
     look_failed,
     once_sent,
     one_made,
+    other_listed,
     retry_keyed,
     target_name,
     whether_landed,
@@ -1228,25 +1228,13 @@ class WriteService:
         write left without an outcome is looked for as it asked, once Notion lists
         a page that fresh: found, it answers that page; none, it did not land, and
         the key goes to the new request."""
-        mismatch = Refused(
-            "idempotency_mismatch",
-            f"idempotency_key was used by write {earlier['id']} for another request; "
-            "a new page takes a new key",
-        )
+        mismatch = key_mismatch(earlier, "page")
         if earlier["state"] not in ("pending", "unknown"):
             raise mismatch
         asked = (json.loads(earlier["after_json"] or "null") or {}).get("asked")
         if not isinstance(asked, dict):
             raise mismatch
-        wait = listing_wait(earlier)
-        if wait > 0:
-            journal.take(earlier)
-            raise _Unknown(
-                f"write {earlier['id']} with this idempotency_key, for another request, "
-                "lost the answer to its POST; Notion may not list a page that fresh yet: "
-                f"retry not before {math.ceil(wait)} s from now with the same "
-                "idempotency_key"
-            )
+        other_listed(journal, earlier, "page")
         try:
             before = self._checked(None, profile, asked)
         except Refused as exc:
@@ -1272,9 +1260,7 @@ class WriteService:
                 "body_plain"))
         if found is not None:
             return self._take_made(journal, before, found, created=False, differed=True)
-        journal.close("failed", reason="not_landed", idempotency_key=None)
-        journal.id = None
-        journal.keeps_lost_at = False
+        journal.not_landed()
         self._open_create(journal, create, earlier["idempotency_key"])
         return self._post(journal, profile, create)
 

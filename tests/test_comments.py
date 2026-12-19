@@ -446,6 +446,30 @@ def test_another_comment_soon_after_a_lost_post_waits_for_the_listing(
     assert (row["state"], row["idempotency_key"]) == ("unknown", "note-wait")
 
 
+def test_another_request_looks_for_a_lost_reply_in_the_discussion_it_asked(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The earlier request was a reply: a comment of the bot that starts a discussion
+    is not what it made, though the new request starts one."""
+    first = _comment(daemon, "the first note")
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, "a reply", discussion_id=first["discussion_id"],
+                    idempotency_key="note-reply")
+    assert lost["code"] == "outcome_unknown", lost
+    age(daemon, lost["write_id"], 61)
+    others = _others_comment(fake, "a note of the bot")
+
+    again = _comment(daemon, "a new note", idempotency_key="note-reply")
+
+    assert again["ok"] is True and "input_differed" not in again, again
+    assert again["comment_id"] != others["id"], again
+    assert again["discussion_id"] not in (first["discussion_id"], others["discussion_id"])
+    assert _comment_posts(fake) == 3
+    rows = {r["id"]: r for r in _rows(daemon)}
+    assert (rows[lost["write_id"]]["state"], rows[lost["write_id"]]["reason"]) == (
+        "failed", "not_landed")
+
+
 def test_a_comment_on_another_page_with_the_key_of_a_lost_one_is_a_mismatch(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

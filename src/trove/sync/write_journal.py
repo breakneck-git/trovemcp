@@ -176,6 +176,27 @@ def listing_wait(earlier: sqlite3.Row) -> float:
     return (lost_at + LIST_DELAY - datetime.fromisoformat(db.utc_now())).total_seconds()
 
 
+def key_mismatch(earlier: sqlite3.Row, made: str) -> Refused:
+    """The key of `earlier` refused to a call that makes a `made` of another request."""
+    return Refused("idempotency_mismatch",
+                   f"idempotency_key was used by write {earlier['id']} for another "
+                   f"request; a new {made} takes a new key")
+
+
+def other_listed(journal: Journal, earlier: sqlite3.Row, made: str) -> None:
+    """`Unknown`, `earlier` taken (`take`), until Notion lists a `made` as fresh as
+    `earlier`'s lost POST may have made, for another request with its key to look for
+    it."""
+    wait = listing_wait(earlier)
+    if wait > 0:
+        journal.take(earlier)
+        raise Unknown(
+            f"write {earlier['id']} with this idempotency_key, for another request, lost "
+            f"the answer to its POST; Notion may not list a {made} that fresh yet: retry "
+            f"not before {math.ceil(wait)} s from now with the same idempotency_key"
+        )
+
+
 def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, made: str,
                 made_id: str | None, done: Callable[[], T], send: Callable[[], T],
                 look: Callable[[], T | None], other: Callable[[], T],
@@ -337,6 +358,15 @@ class Journal:
         if again:
             self.keeps_lost_at = False
         return bool(again)
+
+    def not_landed(self) -> None:
+        """The taken row (`take`), whose lost request another request with its key found
+        made nothing, ends `failed` `not_landed` and frees the key for that request:
+        the journal holds no row until it opens its own, nor a lost answer of one."""
+        self.close("failed", reason="not_landed", idempotency_key=None)
+        self.id = None
+        self.keeps_lost_at = False
+        self.lost_at = None
 
     def note(self, **fields: Any) -> None:
         """Fields of the row learnt along the way, written with it."""

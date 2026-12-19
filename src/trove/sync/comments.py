@@ -40,7 +40,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import math
 import sqlite3
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -69,9 +68,10 @@ from trove.sync.write_journal import (
     failure,
     held_to_asked,
     key_checked,
-    listing_wait,
+    key_mismatch,
     one_made,
     open_before,
+    other_listed,
     read,
     retry_keyed,
 )
@@ -141,6 +141,7 @@ class _Post(NamedTuple):
         page declared around the call takes in the block the comment is on
         (`_on_page`)."""
         self.journal.keeps_lost_at = False
+        self.journal.lost_at = None
         if self.keyed:
             # Its row stops saying that no POST went (`UNSENT`) before one goes.
             self.journal.sending()
@@ -208,7 +209,7 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
     request goes as `_instead` says; the key of a write of something else is
     refused."""
     if earlier["op"] != "add_comment":
-        raise _mismatch(earlier)
+        raise key_mismatch(earlier, "comment")
 
     def done() -> dict:
         after = json.loads(earlier["after_json"])
@@ -231,12 +232,6 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
     )
 
 
-def _mismatch(earlier: sqlite3.Row) -> Refused:
-    return Refused("idempotency_mismatch",
-                   f"idempotency_key was used by write {earlier['id']} for another "
-                   "request; a new comment takes a new key")
-
-
 def _instead(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
              bot: Callable[[], str], post: _Post) -> dict:
     """Another request with the key of an add_comment, as `create_page` takes one: a
@@ -249,16 +244,9 @@ def _instead(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Ro
     asked = json.loads(earlier["after_json"] or "null") or {}
     if earlier["state"] not in ("pending", "unknown") or "discussion_id" not in asked \
             or not isinstance(asked.get("text"), str) or earlier["target_id"] != post.page_id:
-        raise _mismatch(earlier)
+        raise key_mismatch(earlier, "comment")
     journal = post.journal
-    wait = listing_wait(earlier)
-    if wait > 0:
-        journal.take(earlier)
-        raise Unknown(
-            f"write {earlier['id']} with this idempotency_key, for another request, lost "
-            "the answer to its POST; Notion may not list a comment that fresh yet: retry "
-            f"not before {math.ceil(wait)} s from now with the same idempotency_key"
-        )
+    other_listed(journal, earlier, "comment")
     journal.take(earlier)
     where = {k: asked[k] for k in ("block_id", "anchor") if k in asked}
     found = _look(conn, client, journal, where.get("block_id") or post.page_id,
@@ -266,9 +254,7 @@ def _instead(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Ro
     if found is not None:
         before = post._replace(where=where, text=asked["text"])
         return before.took(found[0], created=False, not_as_asked=found[1], differed=True)
-    journal.close("failed", reason="not_landed", idempotency_key=None)
-    journal.id = None
-    journal.keeps_lost_at = False
+    journal.not_landed()
     journal.open("pending", after_json=canonical_json(post.asked()),
                  idempotency_key=earlier["idempotency_key"])
     return post.send()
