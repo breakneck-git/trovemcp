@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   duration and requests, one that ended not whole at WARNING with why; a network
   error names its OS cause (`URLError: ConnectionRefusedError, Connection refused`),
   never the URL.
+- A collection whose full pass has not passed while its other passes went on for
+  twice the time one is due in (`full_interval_s` for a database, a day for the pages
+  outside databases) is named in `status` `problems` and in the `freshness` warning,
+  with the error of its last full pass. Its data is not marked stale for it.
 
 ## [0.2.5] - 2026-12-19
 

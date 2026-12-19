@@ -71,8 +71,7 @@ from trove.version import page_version
 
 log = logging.getLogger("trove.sync.outside")
 
-# The whole sweep: once a day, not every full pass (the request budget is the sync's).
-SWEEP_S = 86400
+SWEEP_S = db.SWEEP_S
 
 
 def outside_pass(

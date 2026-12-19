@@ -38,6 +38,10 @@ MIN_READ_SCHEMA: int = 9
 # the id of its `data_sources` row, which no Notion id can be.
 PAGES = "pages"
 
+# How often the pseudo-collection `pages` is swept whole (`sync/outside.py`): once a
+# day, not every full pass, for a sweep reads every page shared with the integration.
+SWEEP_S = 86400
+
 # The only keys sync_meta accepts. A secret has no key to be stored under.
 META_KEYS = frozenset(
     {

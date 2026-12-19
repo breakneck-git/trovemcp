@@ -65,3 +65,30 @@ def test_status_names_a_collection_the_sync_has_not_registered(
     assert "no sync_state row" in report["sync_state"]["branches"]["broken"]
     assert report["sync_state"]["loans"]["success_at"] == NOW
     assert report["freshness"]["success_at"] == NOW
+
+
+def test_status_names_a_full_pass_overdue_while_the_edits_come_in(sync_db: SyncDb) -> None:
+    """Incremental passes go on, the full one does not pass: the pages that went and the
+    values a changed schema left are not read. Twice the time a full pass is due in."""
+    failed = "Notion is unavailable: network error (URLError)"
+    # The pages are swept once a day: two days and more of incremental passes.
+    write.record_full(sync_db.conn, db.PAGES, "2026-10-19T09:00:00.000Z", failed)
+    sync_db.succeed(db.PAGES, "2026-10-20T08:01:00.000Z")
+    # A database every 15 minutes (`full_interval_s`): 31 minutes of them.
+    sync_db.succeed("loans", "2026-10-18T08:31:00.000Z")
+    # One within twice its period is no problem.
+    sync_db.succeed("members", "2026-10-18T08:29:00.000Z")
+    later = datetime(2026, 10, 20, 8, 2, tzinfo=UTC)
+    tools = Tools(Catalog(settings_for(sync_db.path), now=lambda: later), Scenarios())
+
+    report = tools.status()
+
+    assert report["problems"] == [
+        f"loans: no full pass has passed since {NOW}, one is due every 15 minutes",
+        f"pages: no full pass has passed since {NOW}, one is due every 1440 minutes: {failed}",
+    ]
+    assert (f"loans: no full pass has passed since {NOW}, one is due every 15 minutes"
+            in report["freshness"]["warning"])
+    pages = tools.describe()["collections"][db.PAGES]["freshness"]
+    assert pages["warning"].endswith(
+        f"no full pass has passed since {NOW}, one is due every 1440 minutes: {failed}")

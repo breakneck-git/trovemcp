@@ -77,7 +77,7 @@ from trove.schema_map import (
     window_line,
 )
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
-from trove.sources import merge
+from trove.sources import is_pages, merge
 from trove.version import schema_hash, stored_version
 
 # What SQLite reports on the first query when the file has no -wal / -shm and
@@ -430,7 +430,15 @@ class Answer:
             raise ValueError("freshness of no collection")
         threshold = self._catalog._settings.sync.stale_after_minutes
         stopped_at = self.meta().get("process_stopped_at") or None
-        return _freshness(rows, self._catalog._now(), threshold, stopped_at)
+        periods = {name: self._full_period(name) for name in names}
+        return _freshness(rows, self._catalog._now(), threshold, stopped_at, periods)
+
+    def _full_period(self, name: str) -> float:
+        """How often a full pass of the collection is due, in seconds: the daily sweep
+        of the pages outside databases, `full_interval_s` for a database."""
+        if is_pages(self._source(name)):
+            return db.SWEEP_S
+        return self._catalog._settings.sync.full_interval_s
 
     def calendar(self, today: str | None = None) -> Calendar:
         return self._catalog.calendar(today)
@@ -620,13 +628,18 @@ class Answer:
             raise refusal(field_name, _missing(schema, field_name))
 
     def problems(self) -> list[str]:
-        """Every collection's degradation or refusal as `<collection>: <line>`."""
+        """Every collection's degradation or refusal as `<collection>: <line>`, and a
+        full pass that has not passed for twice the time it is due in (`_full_overdue`)."""
         out: list[str] = []
         for name in self.names:
             try:
                 out.extend(f"{name}: {line}" for line in self.degraded(name))
+                overdue = _full_overdue(self._state(name), self._full_period(name))
             except CollectionUnavailable as exc:
                 out.append(f"{name}: {exc.reason}")
+                continue
+            if overdue:
+                out.append(f"{name}: {overdue}")
         return out
 
     def titles(self, name: str, value: Any) -> list[str]:
@@ -918,13 +931,33 @@ def _errors(rows: list[dict[str, Any]], key: str) -> str | None:
     return "; ".join(found) or None
 
 
+def _full_overdue(row: dict[str, Any], period_s: float) -> str | None:
+    """Why the collection's full pass is overdue, or None: passes went on for twice
+    `period_s` after the last full one that passed (so not a sync that is down, which
+    the rest of the warning tells, nor a full pass late by a tick), or none has passed
+    yet and one failed. The edits still come in: what is overdue is the pages that
+    went and the values a changed schema left, which a full pass reads."""
+    error = row["full_error"] if row["full_error"] != STOPPED else None
+    last = _moment(row["full_success_at"])
+    if last is None:
+        return f"no full pass has passed yet: {error}" if error else None
+    latest = _moment(row["success_at"])
+    if latest is None or (latest - last).total_seconds() <= 2 * period_s:
+        return None
+    return (f"no full pass has passed since {row['full_success_at']}, one is due every "
+            f"{period_s / 60:g} minutes" + (f": {error}" if error else ""))
+
+
 def _freshness(
-    rows: list[dict[str, Any]], now: datetime, threshold: float, stopped_at: str | None = None
+    rows: list[dict[str, Any]], now: datetime, threshold: float, stopped_at: str | None = None,
+    periods: dict[str, float] | None = None,
 ) -> Freshness:
     """How fresh the collections of `rows` are. An attempt cut short by a stop
     (`STOPPED`) is no failure. With no failure, the warning says why the data is
     not moving: the sync stopped at `stopped_at`, or, when no attempt was made
-    within the threshold either, it is not running or not answering."""
+    within the threshold either, it is not running or not answering. A collection
+    whose full pass is overdue by `periods` (its period, in seconds) is named in the
+    warning too, though its data is not stale for it (`_full_overdue`)."""
     success_at = _oldest([row["success_at"] for row in rows])
     full_success_at = _oldest([row["full_success_at"] for row in rows])
     failed = [row for row in rows if row["attempt_error"] != STOPPED]
@@ -956,7 +989,12 @@ def _freshness(
         (f"{row['collection']}: " if len(rows) > 1 else "")
         + f"schema changed at {row['schema_at']}; values are read again by the next full pass"
         for row in behind)
-    warning = "; ".join(part for part in (warning, lag) if part) or None
+    overdue = "; ".join(
+        (f"{row['collection']}: " if len(rows) > 1 else "") + line
+        for row in rows
+        if periods and row["collection"] in periods
+        and (line := _full_overdue(row, periods[row["collection"]])))
+    warning = "; ".join(part for part in (warning, lag, overdue) if part) or None
     return Freshness(
         success_at=success_at,
         age_minutes=age,
