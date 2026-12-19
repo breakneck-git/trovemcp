@@ -346,7 +346,8 @@ def _upsert_row(
 # the incremental pass: their edit times are as they were. A table of the writer's
 # connection alone (TEMP), no part of the file. Each note is numbered: a sweep takes
 # off only those made before it began to read the whole list, not one a write made
-# while it read (the writer's lock is held for a transaction, not a pass). A process
+# while it read (the writer's lock is held for a transaction, not a pass), and only
+# once it has read the list; one that failed on its way leaves them. A process
 # that stops between the note and the pass loses it (a restart of the daemon): the
 # daily sweep is left, a day at most.
 _SWEEP = "CREATE TEMP TABLE IF NOT EXISTS sweep_needed(n INTEGER PRIMARY KEY AUTOINCREMENT)"

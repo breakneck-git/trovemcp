@@ -125,9 +125,12 @@ def outside_pass(
 
     def finish(error: str | None, newest_read: bool = False) -> None:
         if sweep:
-            # What came back is met, or the sweep failed and the next is due as
-            # after any failed sweep (`_sweep_due`).
-            write.swept(conn, noted)
+            # What came back is met once the whole list is read, one with a gap too:
+            # the pages in it are asked about by id, and a sweep again would leave the
+            # same gap. A sweep that failed on its way may not have met them: the note
+            # stays for the next.
+            if error is None or newest_read:
+                write.swept(conn, noted)
             passes._finish(conn, client, source, now, counters, before, error,
                            attempt_failed=not newest_read, newest_read=newest_read)
         else:

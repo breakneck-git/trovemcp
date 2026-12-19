@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A row of a database gone has the next pass of the pages outside databases sweep
+  until a sweep has read the whole list: one that failed on its way no longer takes
+  the note off, so the pages that went with the row are marked by the next sweep,
+  not a day later. A sweep whose two searches did not meet takes it off: it asks by
+  id about the pages in the gap.
 - `status`, `describe` and `writes` over a database the sync has registered
   none of the configured collections in yet refuse saying so, and what to do, where
   they named the first collection as one that `cannot be read`. With only the pages

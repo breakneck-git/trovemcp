@@ -2082,6 +2082,61 @@ def test_a_row_gone_while_a_sweep_reads_has_the_next_pass_sweep_too(
     sweep(conn, fake, path, T0 + timedelta(seconds=180))
     assert last_run(conn)["kind"].startswith("incremental")
 
+
+def test_a_row_gone_and_a_sweep_that_failed_halfway_have_the_next_one_sweep(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A sweep that failed on its way did not meet the pages that went with the row:
+    the note stays, and the next sweep marks them, not the daily one."""
+    put_pages(fake, 150)
+    row = page(1)  # a row of DS_A
+    child = loose(150, T0 - timedelta(days=30))
+    fake.put_loose_page(child, under(row["id"]))
+    sweep(conn, fake, path, T0)
+    assert child["id"] in in_pages(conn)
+    rows = a_row(conn, path, T0)
+    fake.trash(row["id"])
+    assert write.mark_gone(conn, rows, [row["id"]], db.stamp(T0)) == 1
+
+    fake.fail(r"/search$", 400, times=100, code="validation_error", after=1)
+    with pytest.raises(NotionHTTPError):
+        sweep(conn, fake, path, T0 + timedelta(seconds=60))
+    fake.clear_failures()
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 0)
+    assert child["id"] in in_pages(conn)
+
+    interval = settings_for(db_path=path).sync.full_interval_s
+    sweep(conn, fake, path, T0 + timedelta(seconds=60 + interval + 1))
+    assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
+    assert child["id"] not in in_pages(conn)
+    sweep(conn, fake, path, T0 + timedelta(seconds=120 + interval + 1))
+    assert last_run(conn)["kind"].startswith("incremental")
+
+
+def test_a_row_gone_and_a_sweep_with_a_gap_take_the_note_off(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A sweep whose two searches did not meet asks by id about the pages in the gap,
+    those under the row with them: the note is met, and a sweep again would leave the
+    same gap."""
+    put_pages(fake, 12)
+    row = page(1)  # a row of DS_A
+    child = loose(50, T0 - timedelta(minutes=5, seconds=30))  # in the gap below
+    fake.put_loose_page(child, under(row["id"]))
+    sweep(conn, fake, path, T0)
+    assert child["id"] in in_pages(conn)
+    rows = a_row(conn, path, T0)
+    fake.trash(row["id"])
+    assert write.mark_gone(conn, rows, [row["id"]], db.stamp(T0)) == 1
+
+    fake.cut_search(3)
+    sweep(conn, fake, path, T0 + timedelta(seconds=60))
+    assert last_run(conn)["kind"] == "full"
+    assert "cut at the result limit" in last_run(conn)["error"]
+    assert child["id"] not in in_pages(conn)
+    sweep(conn, fake, path, T0 + timedelta(seconds=120))
+    assert last_run(conn)["kind"].startswith("incremental")
+
 # -- exported as every collection synced ------------------------------------------
 
 
