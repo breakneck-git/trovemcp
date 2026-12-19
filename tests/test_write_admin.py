@@ -322,6 +322,25 @@ def test_a_change_whose_op_is_not_a_string_is_refused_before_notion_is_asked(
     assert fake.requests[asked:] == []
 
 
+def test_a_name_that_is_an_id_only_in_the_schema_read_from_notion_is_refused(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Trove's schema is behind the one the caller saw: the change is looked at on
+    the schema read from Notion, where `efrs` is the id of a property."""
+    fake.source(DS_MAIN)["properties"]["Fresh"] = {"id": "efrs", "name": "Fresh",
+                                                   "type": "rich_text", "rich_text": {}}
+    live = schema_hash(fake.source(DS_MAIN)["properties"])
+    assert live != stored_hash(daemon)
+    daemon.mark = len(fake.requests)
+
+    answer = schema_call(daemon, [{"op": "add_property", "name": "efrs", "type": "number"}],
+                         expected_schema_hash=live)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "'Fresh'" in answer["error"], answer
+    assert [m for m, _path, _b, _h in fake.requests[daemon.mark:] if m != "GET"] == []
+
+
 @pytest.mark.parametrize("op", ["update_schema", "update_schema_destructive"])
 def test_a_property_named_by_the_id_of_another_is_refused(
     daemon: Daemon, fake: FakeNotion, op: str

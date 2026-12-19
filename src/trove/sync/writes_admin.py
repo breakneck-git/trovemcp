@@ -1053,7 +1053,9 @@ def _configured(pid: str, kind: str, config: Any) -> Callable[[dict], bool]:
     return lambda s: ((_by_id(s, pid) or {}).get(kind) or {}) == config
 
 
-# The id Notion gives the title property of every data source.
+# The id Notion gives the title property of every data source. ASSUMPTION: Notion
+# matches it exactly, so another case of it (`Title`) is a name like any other and
+# is not refused; not checked against Notion.
 _TITLE_ID = "title"
 
 
