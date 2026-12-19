@@ -258,15 +258,9 @@ class Catalog:
             if not db.readable(found, needs):
                 raise DatabaseSchema(self._path, found, db.MIN_READ_SCHEMA, db.SCHEMA_VERSION)
             # One selection: the states and the set of collections agree.
-            conn.execute("BEGIN")
-            done = False
-            try:
+            with _snapshot(conn):
                 rows = conn.execute(_STATES).fetchall()
                 stored = conn.execute("SELECT id, collection FROM data_sources").fetchall()
-                done = True
-            finally:
-                if conn.in_transaction:
-                    conn.execute("COMMIT" if done else "ROLLBACK")
         known = merge(self._settings, [(r[0], r[1]) for r in stored])
         return Answer(
             self, {row["collection"]: dict(row) for row in rows}, {s.name: s for s in known}
@@ -337,28 +331,21 @@ class Catalog:
         return DatabaseUnreadable(self._path, str(exc))
 
     def _reload(self, name: str, wanted: Source) -> _Cached:
-        with self._reading() as conn:
-            conn.execute("BEGIN")
-            done = False
-            try:
-                state = conn.execute(_STATES + " WHERE collection = ?", (name,)).fetchall()
-                source = conn.execute(
-                    "SELECT id, schema_json, schema_prev_json FROM data_sources "
-                    "WHERE collection = ?",
-                    (name,),
+        with self._reading() as conn, _snapshot(conn):
+            state = conn.execute(_STATES + " WHERE collection = ?", (name,)).fetchall()
+            source = conn.execute(
+                "SELECT id, schema_json, schema_prev_json FROM data_sources "
+                "WHERE collection = ?",
+                (name,),
+            ).fetchall()
+            pages = []
+            if source:
+                pages = conn.execute(
+                    "SELECT id, props_json, version, last_edited_time, created_time, "
+                    "incomplete_json FROM pages "
+                    "WHERE data_source_id = ? AND gone_at IS NULL ORDER BY id",
+                    (source[0]["id"],),
                 ).fetchall()
-                pages = []
-                if source:
-                    pages = conn.execute(
-                        "SELECT id, props_json, version, last_edited_time, created_time, "
-                        "incomplete_json FROM pages "
-                        "WHERE data_source_id = ? AND gone_at IS NULL ORDER BY id",
-                        (source[0]["id"],),
-                    ).fetchall()
-                done = True
-            finally:
-                if conn.in_transaction:
-                    conn.execute("COMMIT" if done else "ROLLBACK")
         if not state:
             raise CollectionUnavailable(name, "no sync_state row: the sync has not registered it")
         if not source:
@@ -704,15 +691,9 @@ class Answer:
                                          "[bodies] on")
             # One snapshot: a body the sync reads between the searches and the list
             # of bodies kept would be a page looked into that matches nothing.
-            conn.execute("BEGIN")
-            done = False
-            try:
+            with _snapshot(conn):
                 found = {text: body_search.matching(conn, source_id, text) for text in texts}
                 read = body_search.read(conn, source_id)
-                done = True
-            finally:
-                if conn.in_transaction:
-                    conn.execute("COMMIT" if done else "ROLLBACK")
             return found, read
 
     def body(self, page_id: str) -> KeptBody | None:
@@ -788,6 +769,21 @@ class Answer:
                 # The reread is newer than the selection: this answer reports its stamps.
                 self._states[name] = cached.state
         return cached
+
+
+@contextmanager
+def _snapshot(conn: sqlite3.Connection) -> Iterator[None]:
+    """The reads inside see one state of the database: a transaction, committed
+    when they end, rolled back when they raise. One the connection no longer holds
+    (SQLite ended it on an error) is left as it is."""
+    conn.execute("BEGIN")
+    done = False
+    try:
+        yield
+        done = True
+    finally:
+        if conn.in_transaction:
+            conn.execute("COMMIT" if done else "ROLLBACK")
 
 
 def _cause(status: int, error: str | None) -> tuple[str, str | None]:

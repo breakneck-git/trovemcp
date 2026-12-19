@@ -852,3 +852,28 @@ def test_schema_map_refuses_what_it_cannot_read(text: str) -> None:
 def test_freshness_is_a_value() -> None:
     fresh = Freshness(None, None, True, "w", None, None, None, None)
     assert fresh.envelope()["stale"] is True
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_snapshot_keeps_what_ended_and_rolls_back_what_raised(
+    tmp_path: Path, raises: bool
+) -> None:
+    """The one frame of the catalog's snapshots (`answer`, a collection's reload,
+    a condition on the body): ended, its transaction is committed; raised, rolled
+    back, and the error goes through."""
+    conn = sqlite3.connect(tmp_path / "snapshot.db", isolation_level=None)
+    try:
+        conn.execute("CREATE TABLE example_db (n INTEGER)")
+        try:
+            with catalog_module._snapshot(conn):
+                assert conn.in_transaction
+                conn.execute("INSERT INTO example_db VALUES (1)")
+                if raises:
+                    raise ValueError("a read failed")
+        except ValueError:
+            assert raises
+        assert not conn.in_transaction
+        kept = conn.execute("SELECT count(*) FROM example_db").fetchone()[0]
+        assert kept == (0 if raises else 1)
+    finally:
+        conn.close()
