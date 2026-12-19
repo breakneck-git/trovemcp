@@ -73,6 +73,7 @@ from trove.sync.write_journal import (
     one_made,
     open_before,
     read,
+    retry_keyed,
 )
 from trove.version import canonical_json
 from trove.write_values import Refused
@@ -200,39 +201,34 @@ class _Post(NamedTuple):
 
 def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
            request_hash: str, on: str, bot: Callable[[], str], post: _Post) -> dict:
-    """A call with the key of an earlier write. The same request: done, its
-    comment from the journal, no request to Notion; failed before its POST went
-    (`UNSENT`), posted at once; left without an outcome, the
-    comment its lost POST may have made looked for (`_look`), and posted only
-    when none is there once Notion lists one that fresh. Another request goes as
-    `_instead` says; the key of a write of something else is refused."""
+    """A call with the key of an earlier write, by the one rule of a retry with a key
+    (`retry_keyed`): done, its comment from the journal, no request to Notion; left
+    without an outcome, the comment its lost POST may have made looked for (`_look`),
+    and posted only when none is there once Notion lists one that fresh. Another
+    request goes as `_instead` says; the key of a write of something else is
+    refused."""
     if earlier["op"] != "add_comment":
         raise _mismatch(earlier)
-    if earlier["request_hash"] != request_hash:
-        return _instead(conn, client, earlier, bot, post)
-    if earlier["state"] == "done":
+
+    def done() -> dict:
         after = json.loads(earlier["after_json"])
-        done = {k: after[k] for k in ("comment_id", "discussion_id", "block_id", "not_as_asked")
-                if k in after}
-        return {"ok": True, "write_id": earlier["id"], **done, "created": False}
-    post.journal.take(earlier)
-    made = (json.loads(earlier["after_json"] or "{}") or {}).get("comment_id")
-    if made is None and post.journal.again_unsent(earlier):
-        # No POST of it went: none made a comment to look for.
-        return post.send()
-    found = _look(conn, client, post.journal, on, post.payload.get("discussion_id"), bot,
-                  post.text)
-    if found is not None:
-        return post.took(found[0], created=False, not_as_asked=found[1])
-    wait = listing_wait(earlier)
-    if wait > 0:
-        raise Unknown(
-            f"write {earlier['id']} lost the answer to its POST, and no comment made since "
-            "is the one it made; Notion may not list a comment that fresh yet: retry not "
-            f"before {math.ceil(wait)} s from now with the same idempotency_key"
-        )
-    post.journal.update(state="pending", reason=None)
-    return post.send()
+        kept = ("comment_id", "discussion_id", "block_id", "not_as_asked")
+        return {"ok": True, "write_id": earlier["id"],
+                **{k: after[k] for k in kept if k in after}, "created": False}
+
+    def look() -> dict | None:
+        found = _look(conn, client, post.journal, on, post.payload.get("discussion_id"), bot,
+                      post.text)
+        return None if found is None else post.took(found[0], created=False,
+                                                     not_as_asked=found[1])
+
+    # A comment's id is not read back: a row that learnt it is looked for again.
+    return retry_keyed(
+        post.journal, earlier, request_hash, made="comment",
+        made_id=(json.loads(earlier["after_json"] or "{}") or {}).get("comment_id"),
+        done=done, send=post.send, look=look,
+        other=lambda: _instead(conn, client, earlier, bot, post),
+    )
 
 
 def _mismatch(earlier: sqlite3.Row) -> Refused:

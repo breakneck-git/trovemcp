@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -173,6 +174,42 @@ def listing_wait(earlier: sqlite3.Row) -> float:
     """Seconds until Notion lists what the row's lost POST may have made."""
     lost_at = datetime.fromisoformat(earlier["finished_at"] or earlier["created_at"])
     return (lost_at + LIST_DELAY - datetime.fromisoformat(db.utc_now())).total_seconds()
+
+
+def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, made: str,
+                made_id: str | None, done: Callable[[], T], send: Callable[[], T],
+                look: Callable[[], T | None], other: Callable[[], T],
+                known: Callable[[], T] | None = None) -> T:
+    """A call with the key of `earlier`, a write that makes a page or a comment
+    (`made`), whatever it makes: the one rule of a retry with a key. Another request
+    goes as `other` says. The same request: done, answered from the journal (`done`);
+    else the call goes on with `earlier`'s row. One that failed before any request of
+    it went (`UNSENT`) made nothing, and is sent at once; one that learnt the id of
+    what it made (`made_id`) answers that (`known`, where the write reads it back);
+    otherwise what its lost request may have made is looked for (`look`), and sent
+    again only when none is there once Notion lists one that fresh."""
+    if earlier["request_hash"] != request_hash:
+        return other()
+    if earlier["state"] == "done":
+        return done()
+    journal.take(earlier)
+    if made_id is None and journal.again_unsent(earlier):
+        # No request of it went: none made anything to look for.
+        return send()
+    if made_id is not None and known is not None:
+        return known()
+    found = look()
+    if found is not None:
+        return found
+    wait = listing_wait(earlier)
+    if wait > 0:
+        raise Unknown(
+            f"write {earlier['id']} lost the answer to its POST, and no {made} made since "
+            f"is the one it made; Notion may not list a {made} that fresh yet: retry not "
+            f"before {math.ceil(wait)} s from now with the same idempotency_key"
+        )
+    journal.update(state="pending", reason=None)
+    return send()
 
 
 # The sync_meta key of the last row of `writes` the scrub went through.

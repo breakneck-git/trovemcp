@@ -174,6 +174,7 @@ from trove.sync.write_journal import (
     look_failed,
     once_sent,
     one_made,
+    retry_keyed,
     target_name,
     whether_landed,
 )
@@ -1190,20 +1191,11 @@ class WriteService:
         self, journal: _Journal, profile: Profile, earlier: sqlite3.Row, create: _Create,
         request_hash: str,
     ) -> dict:
-        """A key seen before: the same request goes on with the row that has
-        the key — done, it answers that page; with the page's id known, it takes
-        that page; one that failed before its POST went (`UNSENT`) made none, and
-        makes it at once; otherwise it looks for the page in the collection and
-        makes it only when there is none."""
-        if earlier["request_hash"] != request_hash:
-            return self._create_instead(journal, profile, earlier, create)
-        if earlier["state"] == "done":
-            return self._made_before(earlier, create)
-        journal.take(earlier)
-        if not earlier["target_id"] and journal.again_unsent(earlier):
-            # No POST of it went: none made a page to look for.
-            return self._post(journal, profile, create)
-        if earlier["target_id"]:
+        """A key seen before, by the one rule of a retry with a key (`retry_keyed`):
+        done, it answers that page; with the page's id known, it takes that page;
+        otherwise it looks for the page in the collection and makes it only when there
+        is none. Another request goes as `_create_instead` says."""
+        def known() -> dict:
             try:
                 page = self._get(earlier["target_id"])
             except _Failed as exc:
@@ -1213,20 +1205,20 @@ class WriteService:
                 ) from None
             return self._take_made(journal, create, _Found(page, self._client.received_at()),
                                    created=False)
-        found = self._look(journal, create, f"write {earlier['id']} was left without an outcome",
-                           _body_plain(create))
-        if found is not None:
-            return self._take_made(journal, create, found, created=False)
-        wait = listing_wait(earlier)
-        if wait > 0:
-            raise _Unknown(
-                f"write {earlier['id']} lost the answer to its POST, and no page made "
-                "since is the one it made; Notion may not list a page that fresh yet: "
-                f"retry not before {math.ceil(wait)} s from now with the same "
-                "idempotency_key"
-            )
-        journal.update(state="pending", reason=None)
-        return self._post(journal, profile, create)
+
+        def look() -> dict | None:
+            found = self._look(journal, create,
+                               f"write {earlier['id']} was left without an outcome",
+                               _body_plain(create))
+            return None if found is None else self._take_made(journal, create, found,
+                                                               created=False)
+
+        return retry_keyed(
+            journal, earlier, request_hash, made="page", made_id=earlier["target_id"] or None,
+            done=lambda: self._made_before(earlier, create),
+            send=lambda: self._post(journal, profile, create), look=look,
+            other=lambda: self._create_instead(journal, profile, earlier, create), known=known,
+        )
 
     def _create_instead(
         self, journal: _Journal, profile: Profile, earlier: sqlite3.Row, create: _Create
