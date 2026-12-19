@@ -141,16 +141,23 @@ def count(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) ->
     """Say in `sync_state` how the bodies of each collection stand, for
     `status`: how many of its pages are queued (`bodies_pending`), and once no
     page of it is left to read a first time, when that was first seen
-    (`bodies_first_done_at`). A collection that keeps no bodies (not among
-    these data sources) has none of the three. Inside the caller's
-    transaction; run again, it writes the same."""
+    (`bodies_first_done_at`): a pass has listed the collection whole, and no
+    live page of it is without a body (a page leaves the queue only with its
+    body kept, so a read that failed is still to do). Before its first pass a
+    fresh database has no page at all, and that is no first read done. A
+    collection that keeps no bodies (not among these data sources) has none
+    of the three. Inside the caller's transaction; run again, it writes the
+    same."""
     ids = list(data_source_ids)
     kept = f"SELECT collection FROM data_sources WHERE id IN ({', '.join('?' * len(ids))})"
     conn.execute(
         "UPDATE sync_state SET "
         f"bodies_pending = (SELECT count(*) {_QUEUED} AND d.collection = sync_state.collection), "
-        "bodies_first_done_at = COALESCE(bodies_first_done_at, CASE WHEN NOT EXISTS ("
-        f"SELECT 1 {_QUEUED} AND d.collection = sync_state.collection AND q.reason = 'first'"
+        "bodies_first_done_at = COALESCE(bodies_first_done_at, CASE WHEN "
+        "COALESCE(success_at, full_success_at) IS NOT NULL AND NOT EXISTS ("
+        "SELECT 1 FROM pages p JOIN data_sources d ON d.id = p.data_source_id "
+        "WHERE p.gone_at IS NULL AND d.collection = sync_state.collection "
+        "AND p.id NOT IN (SELECT page_id FROM bodies)"
         f") THEN ? END) WHERE collection IN ({kept})",
         (now, *ids),
     )

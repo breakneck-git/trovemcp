@@ -223,6 +223,33 @@ def test_a_collection_left_out_of_bodies_has_none_read(conn, fake) -> None:
     assert f"/v1/blocks/{page_id(2)}/children" not in body_gets(fake)
 
 
+def first_done(conn: sqlite3.Connection, collection: str) -> str | None:
+    row = conn.execute("SELECT bodies_first_done_at FROM sync_state WHERE collection = ?",
+                       (collection,)).fetchone()
+    return row[0] if row else None
+
+
+def test_a_fresh_install_says_the_first_read_done_only_once_its_bodies_are_read(
+    conn, fake
+) -> None:
+    """At the first start the database has no page yet: nothing is queued `first`, and
+    the pages the first full pass writes are queued as edited. The first read of the
+    bodies is done when they are read, not at that start."""
+    fake.put_page(DS_A, loan(1))
+    put_body(fake, page_id(1), [block("paragraph", "kept")])
+    clock = FakeClock()
+
+    runner = runner_for(conn, fake, clock, settings_for(LOANS))
+    assert first_done(conn, "loans") is None
+    assert runner.tick() == "full"
+    assert page_id(1) in queued(conn)
+    assert first_done(conn, "loans") is None
+
+    run_once(runner, clock)
+    assert stored(conn, 1)["markdown"] == "kept\n"
+    assert first_done(conn, "loans") is not None
+
+
 def test_pages_stored_before_bodies_were_on_are_queued_first_at_the_start(conn, fake) -> None:
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [block("paragraph", "kept")])

@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `bodies_first_done_at` in `status` is set once a pass has listed the collection
+  and no live page of it is left without its body read, where on a new installation
+  it was set at the first start, before any page was listed or any body read.
 - On a new installation the data is fresh once its first full pass has passed:
   `freshness` takes the later of the last incremental and the last full pass that
   read the collection whole, where it waited for an incremental one and said `stale`
