@@ -68,7 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page (a header Notion no longer takes) and the reading stops there, where before
   every page was asked for and passed over. In the writeback that read tells only
   that pages are served: a PATCH refused alike for every page is passed over page by
-  page, each named in the run's error.
+  page, counted in the run's error with the first of them named.
 - The other side of a relation is read when the pass that wrote the change failed
   before reading it (the database failed writing a later answer, Notion was out of
   reach or limiting, the sync stopped). The next incremental pass lists the page

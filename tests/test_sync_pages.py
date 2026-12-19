@@ -335,6 +335,51 @@ def test_refusals_of_the_pages_own_in_a_row_do_not_stop_the_search(
     assert last_run(conn)["ok"] == 1
 
 
+def test_a_probe_answered_gone_tells_the_refusals_are_the_pages_own(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    # The page the probe reads is gone (404): Notion answered, so requests are
+    # served and the refusals are the pages' own.
+    dead = loose(100, T0 - timedelta(days=1))
+    fake.put_loose_page(dead)
+    sweep(conn, fake, path, T0)
+    later = T0 + timedelta(seconds=120)
+    broken = [loose(n, later - timedelta(seconds=n)) for n in range(1, REFUSALS_IN_A_ROW + 3)]
+    good = loose(50, later - timedelta(seconds=60))
+    for one in [*broken, good]:
+        fake.put_loose_page(one)
+    fake.partial_search()
+    for one in broken:
+        fake.fail(rf"^/v1/pages/{one['id']}$", 400, times=100, code="validation_error")
+    fake.fail(rf"^/v1/pages/{dead['id']}$", 404, times=100, code="object_not_found")
+
+    sweep(conn, fake, path, later)
+
+    assert good["id"] in in_pages(conn)
+    assert last_run(conn)["ok"] == 1
+
+
+def test_pages_gone_between_refusals_start_their_count_anew(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    # Refused pages and pages gone by the time they are read (404) alternate:
+    # never REFUSALS_IN_A_ROW refusals in a row, and no live page to read anyway.
+    made = [loose(n, T0 - timedelta(minutes=n)) for n in range(2 * REFUSALS_IN_A_ROW + 2)]
+    for one in made:
+        fake.put_loose_page(one)
+    fake.partial_search()
+    for i, one in enumerate(made):
+        if i % 2:
+            fake.fail(rf"^/v1/pages/{one['id']}$", 404, times=100, code="object_not_found")
+        else:
+            fake.fail(rf"^/v1/pages/{one['id']}$", 400, times=100, code="validation_error")
+
+    sweep(conn, fake, path, T0)
+
+    assert in_pages(conn) == []
+    assert last_run(conn)["ok"] == 1
+
+
 def test_refusals_with_pages_read_between_them_do_not_stop_the_search(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path
 ) -> None:

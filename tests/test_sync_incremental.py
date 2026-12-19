@@ -238,6 +238,34 @@ def test_success_mark_only_after_whole_collection(fake, conn) -> None:
     assert conn.execute("SELECT count(*) FROM pages").fetchone()[0] == 150
 
 
+def test_pages_of_a_failed_pass_with_no_relation_are_not_marked(
+    fake, conn, monkeypatch
+) -> None:
+    # A collection whose schema has no relation: the pages a failed pass wrote
+    # have no other side, take no place under the limit and wait for nothing.
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, LOANS, T0)
+    passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+    for n in range(1, 151):
+        fake.put_page(DS, loan(n, edited="2026-10-17T07:01:30.000Z"))
+    real = write.upsert_pages
+
+    def failing(conn, source, rows, *args, **kwargs):
+        if any(r.page["id"] == page_id(150) for r in rows):
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(conn, source, rows, *args, **kwargs)
+
+    monkeypatch.setattr(write, "upsert_pages", failing)
+    with pytest.raises(sqlite3.OperationalError):
+        passes.incremental_pass(conn, client, SETTINGS, LOANS, T2)
+    monkeypatch.undo()
+
+    counters = passes.incremental_pass(conn, client, SETTINGS, LOANS, at(180))
+
+    assert counters.rel_deferred == 0
+    assert conn.execute("SELECT count(*) FROM pages").fetchone()[0] == 150
+
+
 @pytest.mark.parametrize(
     ("exc", "error"),
     [(sqlite3.OperationalError("disk I/O error"), "OperationalError: disk I/O error"),

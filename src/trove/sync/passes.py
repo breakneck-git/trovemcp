@@ -631,7 +631,9 @@ def _write_listing(
     """
     seen: set[str] = set()
     schema = write.stored_schema(conn, source) if reverse is not None else {}
+    # A collection with no relation has no other side: its pages are not marked.
     mark = _success_mark(conn, source, now) if reverse is not None else None
+    related = relations.has_relation(schema)
     answer = Answer(conn, source, now, settings.keeps_bodies(source), counters)
     for seq, fetched_at, page in answer.read(_query(conn, client, source, flt)):
         counters.pages_read += 1
@@ -649,7 +651,7 @@ def _write_listing(
         if repeats and write.unchanged(
             conn, source, page, version, settings.sync.relation_page_limit
         ):
-            if reverse is not None and _written_since(conn, page["id"], mark, now):
+            if reverse is not None and related and _written_since(conn, page["id"], mark, now):
                 # Written by a pass that failed before reading its other side, or
                 # since: there is no difference left to show which B moved, so
                 # every B of the page is to be read again (`_other_side`).
@@ -832,8 +834,9 @@ def live_page_probe(
     conn: sqlite3.Connection, client: NotionClient, source: Source, exclude: Iterable[str] = ()
 ) -> Callable[[set[str]], bool]:
     """The probe of a `PageRefusals`: read by id the live page of `source` the sync
-    wrote last, other than those refused and `exclude`; whether Notion served it.
-    False when there is none to read, or its read fails for any reason."""
+    wrote last, other than those refused and `exclude`; whether Notion serves
+    requests. A 403 or 404 for it is an answer about that page: served. False when
+    there is none to read, or its read fails for any other reason."""
     skip = set(exclude)
 
     def probe(refused: set[str]) -> bool:
@@ -848,6 +851,8 @@ def live_page_probe(
             return False
         try:
             client.get_page(known)
+        except NotionHTTPError as exc:
+            return exc.status in GONE_STATUSES
         except TroveError:
             return False
         return True

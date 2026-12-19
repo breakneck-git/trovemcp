@@ -127,6 +127,11 @@ def _relation_pids(schema: dict, *props: dict[str, Any]) -> set[str]:
     return pids
 
 
+def has_relation(schema: dict) -> bool:
+    """Whether the schema has a relation property."""
+    return bool(_relation_pids(schema))
+
+
 def diff(
     old: dict[str, Any] | None,
     new: dict[str, Any],

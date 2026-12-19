@@ -20,7 +20,7 @@ did not say landed; 408 and 409 are of the moment, and wait for the next pass.
 Refusals alike in a row are told from one that answers every page as the other
 reads one by one tell them (`notion.PageRefusals`): by a live page read by GET.
 That probe says a read is served, not a PATCH: a PATCH every page refuses alike
-is passed over page by page, each refusal named in the row's `error`.
+is passed over page by page, counted in the row's `error` with the first named.
 
 A page written is read back by GET and into the database before the export,
 as the daemon does with its own writes (`passes.write_through`).

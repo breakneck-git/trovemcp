@@ -485,6 +485,24 @@ def test_reads_refused_alike_for_every_page_stop_the_writeback(
     assert row["gone_unchecked"] == count - 1  # and the one it stopped at, named in error
 
 
+def test_pages_written_between_refusals_start_their_count_anew(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    # Refused and written candidates alternate, every page a candidate: no live
+    # page to read, and none needed, the refusals never REFUSALS_IN_A_ROW in a row.
+    count = 2 * REFUSALS_IN_A_ROW + 2
+    for n in range(1, count + 1):
+        fake.put_page(DS, page(n, "Done"))
+    for n in range(1, count + 1, 2):
+        fake.fail(rf"^/v1/pages/{page_id(n)}$", 400, times=100, method="GET",
+                  code="validation_error")
+
+    runner(conn, fake).tick()
+
+    (row,) = runs(conn)
+    assert row["pages_upserted"] == count // 2 and "stopped at" not in row["error"]
+
+
 def test_reads_refused_for_the_pages_own_do_not_stop_the_writeback(
     conn: sqlite3.Connection, fake: FakeNotion
 ) -> None:
