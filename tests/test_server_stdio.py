@@ -714,6 +714,7 @@ def test_no_database_stops_the_server_at_start(tmp_path: Path) -> None:
 
     assert done.returncode != 0
     assert "absent.db does not exist" in done.stderr
+    assert "run trove-sync first" in done.stderr
 
 
 def test_with_no_collection_at_all_the_server_starts_and_says_what_to_do(tmp_path: Path) -> None:

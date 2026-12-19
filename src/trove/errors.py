@@ -92,7 +92,7 @@ class ConfigInvalid(TroveError):
 class DatabaseNotFound(TroveError):
     def __init__(self, path: Path | str) -> None:
         super().__init__(
-            f"sync database {path} does not exist; the sync writer creates it"
+            f"sync database {path} does not exist; run trove-sync first, it creates it"
         )
         self.path = str(path)
 

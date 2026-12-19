@@ -50,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`null` where the schema names none), `omitted` (with `"omit"`). The default is unchanged, and the tool's
   description says that the schema of the receiving collection is extended and what is
   lost.
+- The refusal of a server whose sync database is not there says to run `trove-sync`
+  first.
 
 ### Fixed
 
