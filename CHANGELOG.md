@@ -254,6 +254,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version the write left. Once the body is back at that version, the revert is
   done. A revert stopped once a request went, and a row journaled before rows
   said so, are refused as before.
+- `trove` and `trove-sync` answer `--help` and `--version` before they read any
+  config; without one they failed with `no trove config found`.
 
 ### Changed
 

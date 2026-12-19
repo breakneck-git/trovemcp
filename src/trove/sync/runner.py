@@ -60,6 +60,7 @@ from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
 from trove import db, sources
+from trove.cli import answer_flags
 from trove.config import find_config
 from trove.errors import ConfigInvalid, TroveError
 from trove.notion import (
@@ -643,6 +644,7 @@ def main() -> None:
     TROVE_NOTION_URL is for tests only: it points the process at a fake Notion
     on loopback instead of the API.
     """
+    answer_flags("The sync: reads Notion into the local database, until SIGTERM or SIGINT.")
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )

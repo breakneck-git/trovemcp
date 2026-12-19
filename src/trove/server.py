@@ -46,6 +46,7 @@ from pydantic import ValidationError
 from trove.aggregate import aggregate as aggregate_items
 from trove.aggregate import group_fields
 from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody, NotKept
+from trove.cli import answer_flags
 from trove.config import Scenarios, find_config, load_scenarios
 from trove.db import PAGES, now_utc
 from trove.describe import about
@@ -2218,6 +2219,8 @@ def build_server(tools: Tools) -> MCPServer:
 
 
 def main() -> None:
+    answer_flags("The MCP server over stdio: answers questions over a local Notion "
+                 "sync database.")
     try:
         path = find_config()
         settings = load_settings(path)
