@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An export whose renames fail partway says so: `export.last_error` names the set
+  mixed and the files published on the new stamp, the rest left as before until the
+  next export. The module said the set was published whole or not at all, which a
+  failure past the first rename cannot keep.
 - While no sweep of the pages outside databases has passed yet and the last one
   failed, every tick counts them as failed and the heartbeat says `down` with why,
   where it said `up` from the tick after the failure until the next sweep, up to a

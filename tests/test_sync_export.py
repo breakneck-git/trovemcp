@@ -500,6 +500,38 @@ def test_a_crash_before_the_manifest_leaves_the_published_files_the_exports(
     assert meta(sync_db)["export.last_error"] == ""
 
 
+def test_a_rename_that_fails_partway_says_the_set_is_mixed(
+    sync_db: SyncDb, ex: Exporter, out: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of files cannot be renamed at once: a rename that fails after another
+    went through leaves the published files on two stamps. The error says which are
+    on the new one, and the next export makes the set whole."""
+    assert ex.export() is True
+    real = os.replace
+    renamed: list[str] = []
+
+    def fails_at_the_second(src: Any, dst: Any) -> None:
+        if Path(dst).suffix == ".json" and renamed:
+            raise OSError("input/output error")
+        real(src, dst)
+        if Path(dst).suffix == ".json":
+            renamed.append(Path(dst).name)
+
+    monkeypatch.setattr(export.os, "replace", fails_at_the_second)
+    clock.now = LATER_DT
+    assert ex.export() is False
+
+    stamps = {name: json.loads(body)["export_generated_at"] for name, body in files(out).items()}
+    assert set(stamps.values()) == {FIRST, LATER}
+    error = meta(sync_db)["export.last_error"]
+    assert "mixed" in error and renamed[0] in error, error
+    assert meta(sync_db)["export.last_at"] == FIRST
+
+    monkeypatch.setattr(export.os, "replace", real)
+    assert ex.export() is True
+    assert {json.loads(body)["export_generated_at"] for body in files(out).values()} == {LATER}
+
+
 def test_a_file_the_export_published_before_is_written_over(
     ex: Exporter, out: Path, clock: Clock
 ) -> None:

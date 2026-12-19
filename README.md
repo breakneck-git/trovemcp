@@ -219,7 +219,11 @@ changes between workspaces**. It holds:
   head is read. The manifest begins with the line `# trove export manifest v1`:
   a file of that name without it, or a file at one of the export's hidden
   `.<name>.tmp` names that is not the export's, is left as it is, and nothing is
-  published until it is moved away (`export.last_error` names it).
+  published until it is moved away (`export.last_error` names it). The files of
+  a set are renamed into place one by one: a reader that finds two
+  `export_generated_at` among them reads them again. A rename that fails after
+  another went through cannot be taken back, so the set stays on two stamps
+  until the next export, and `export.last_error` names the files on the new one.
 - `[sources.writeback]` — optional, off without it, and the one write that
   goes past the profiles of `[write]`: switch it on only if you want it.
   `completed_field`, the

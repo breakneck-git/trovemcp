@@ -7,8 +7,8 @@ collection synced (`sources.known`, discovered ones too) that no override marks
 answer is made by `server.Tools.query` over a `Catalog` of its own (a `mode=ro`
 reader of the same database): the code is the MCP's, so the contract is one.
 
-The set is published whole or not at all. Every file is written to a hidden tmp
-beside it first. A collection that cannot be read (gone 403 / 404, no schema) gets
+The set is published whole or not at all, up to its renames. Every file is written
+to a hidden tmp beside it first. A collection that cannot be read (gone 403 / 404, no schema) gets
 the file `{"export_generated_at", "broken": <reason>}`, as MCP answers for it, and the
 set is published with `export.last_error` naming it. When the database refuses the
 reader, an answer breaks the readers' contract ([export.contract], `contract.py`), a write
@@ -40,7 +40,9 @@ the two leaves every file it renamed in the manifest, the export's for the next 
 
 A reader may land between two renames and see two `export_generated_at`: it
 compares the stamp across the files it read and, when they differ, reads them again
-once.
+once. The files are renamed one by one, and a rename cannot be taken back: one that
+fails after another went through leaves the set on two stamps until the next export
+makes it whole, and `export.last_error` names the files published on the new one.
 """
 
 from __future__ import annotations
@@ -108,6 +110,8 @@ class Exporter:
         """Write and publish the set; whether it was published."""
         stamp = db.stamp(self._clock())
         pending: list[tuple[Path, Path]] = []
+        # The files renamed over so far: published on this stamp.
+        renamed: list[str] = []
         refused: list[str] = []
         breaches: list[str] = []
         foreign: dict[str, str] = {}
@@ -164,6 +168,7 @@ class Exporter:
                 self._remember((before or set()) | published)
                 for tmp, final in pending:
                     os.replace(tmp, final)
+                    renamed.append(final.name)
                 # Only what this export published before goes: the folder may
                 # hold files of others.
                 for name in sorted((before or set()) - published):
@@ -175,6 +180,11 @@ class Exporter:
         except Exception as exc:
             log.exception("export failed")
             error = f"{stamp} {exc}"
+            if renamed:
+                # Past the first rename there is no going back: the set is mixed
+                # until the next export makes it whole.
+                error += (f"; the set is mixed: {', '.join(renamed)} published at {stamp},"
+                          " the rest as before")
         if error is not None:
             for tmp, _ in pending:
                 try:
