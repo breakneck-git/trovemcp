@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from db_fixtures import SyncDb, page_id, settings_for
+from db_fixtures import NOW, SyncDb, page_id, settings_for
 from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
@@ -361,6 +361,35 @@ def test_pages_whose_body_is_not_read_are_counted_not_matched(
 
     assert ids(answer) == {DRILL}
     assert UNREAD.format(3) in answer["degraded"]
+
+
+def test_a_body_read_while_the_query_looks_is_counted_by_one_snapshot(
+    kept: Bodies, sync_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sync reads a body between the search of the text and the list of the
+    bodies kept: the page is counted unread, as it stood when the search began, not
+    taken for a body looked into that does not hold the text."""
+    kept.put(DRILL, "spare bits")
+    kept.put(SAW, "spare blade")
+    kept.put(LADDER, "rungs")
+    kept.read()
+    # The saw's body not read yet: queued, none kept.
+    with db.transaction(sync_db.conn):
+        body_queue.forget(sync_db.conn, [SAW])
+        body_queue.edited(sync_db.conn, SAW, NOW)
+    real = body_search.matching
+
+    def the_sync_reads_meanwhile(conn: Any, data_source_id: str, text: str) -> frozenset[str]:
+        found = real(conn, data_source_id, text)
+        kept.read()
+        return found
+
+    monkeypatch.setattr(body_search, "matching", the_sync_reads_meanwhile)
+    answer = tools_for(sync_db).query("loans", where={"body": {"contains": "spare"}})
+
+    assert sync_db.conn.execute("SELECT 1 FROM bodies WHERE page_id = ?", (SAW,)).fetchone()
+    assert ids(answer) == {DRILL}
+    assert UNREAD.format(1) in answer["degraded"]
 
 
 def test_only_the_pages_the_other_conditions_keep_are_counted_unread(

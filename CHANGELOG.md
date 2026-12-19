@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A condition on the body reads its text search and the list of the bodies kept from
+  one snapshot: a body the sync read between the two is counted in `body_unread`, as
+  it stood, where its page was taken for one looked into and dropped from the answer.
 - An export whose renames fail partway says so: `export.last_error` names the set
   mixed and the files published on the new stamp, the rest left as before until the
   next export. The module said the set was published whole or not at all, which a

@@ -15,6 +15,8 @@ Consistency with a live writer (WAL: one read transaction is one snapshot):
   `BEGIN … COMMIT`: its `sync_state` row, its schema, its live pages. The cache
   and the answer take `data_rev` and the stamps from the row read inside that
   transaction, not from the selection.
+- A condition on the body reads its searches and the list of the bodies kept in
+  one `BEGIN … COMMIT`.
 - Every read is `fetchall()` and every transaction is closed in `finally`: a
   half-read cursor keeps its snapshot, and the writer's checkpoint stays busy.
 - The MCP server runs a synchronous tool in a worker thread, so answers overlap.
@@ -700,8 +702,18 @@ class Answer:
                 raise BadCondition(BODY, "the index of page bodies is not built on this "
                                          "host: the sync builds it when it starts with "
                                          "[bodies] on")
-            found = {text: body_search.matching(conn, source_id, text) for text in texts}
-            return found, body_search.read(conn, source_id)
+            # One snapshot: a body the sync reads between the searches and the list
+            # of bodies kept would be a page looked into that matches nothing.
+            conn.execute("BEGIN")
+            done = False
+            try:
+                found = {text: body_search.matching(conn, source_id, text) for text in texts}
+                read = body_search.read(conn, source_id)
+                done = True
+            finally:
+                if conn.in_transaction:
+                    conn.execute("COMMIT" if done else "ROLLBACK")
+            return found, read
 
     def body(self, page_id: str) -> KeptBody | None:
         """The body the sync keeps of the page; None where `kept_body` says why
