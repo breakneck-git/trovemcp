@@ -582,6 +582,35 @@ def test_a_body_read_empty_of_a_page_notion_refuses_with_a_403_is_not_held_gone(
     assert "403" in stored(conn, CHILD)["error"]
 
 
+def test_a_lasting_403_on_the_page_of_an_empty_body_waits_as_a_failed_read(
+    conn, fake
+) -> None:
+    """Not read again on every round: the failure waits 60 s, then twice as long."""
+    put_family(fake)
+    clock = FakeClock()
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    put_body(fake, page_id(CHILD), [])
+    fake.fail(rf"/v1/pages/{page_id(CHILD)}$", 403, times=1000, code="restricted_resource")
+    clock.advance(bodies.SWEEP_S + 60)
+    worker = worker_for(conn, fake, clock)
+    stop = threading.Event()
+
+    def wait() -> float:
+        until = datetime.fromisoformat(queued(conn)[page_id(CHILD)]["not_before"])
+        return (until - clock.now).total_seconds()
+
+    worker.drain(60, stop)
+    assert wait() == bodies.RETRY_BASE_S
+    mark = len(fake.requests)
+    clock.advance(bodies.RETRY_BASE_S - 1)
+    worker.drain(60, stop)
+    assert page_gets(fake, mark) == []
+    clock.advance(1)
+    worker.drain(60, stop)
+    assert page_gets(fake, mark) == [f"/v1/pages/{page_id(CHILD)}"]
+    assert wait() == 2 * bodies.RETRY_BASE_S
+
+
 def test_a_body_emptied_under_a_page_not_in_the_trash_is_kept_empty(conn, fake) -> None:
     put_family(fake)
     clock = FakeClock()
