@@ -648,12 +648,15 @@ class NotionClient:
             )
         ]
 
-    def iter_search_pages(self, *, oldest_first: bool = False) -> Iterator[tuple[str, dict]]:
+    def iter_search_pages(
+        self, *, oldest_first: bool = False
+    ) -> Iterator[tuple[int, str, dict]]:
         """Every page search finds, last edited first, or last edited last, each with
-        when its answer came; pages of data sources among them. One cut at the result
-        limit raises ResultLimit after the last page it gives: a search the other way
-        begins at the other end (`_listing` for the rest)."""
-        for _seq, at, page in self._search(
+        the number of the request that brought it and when its answer came; pages of
+        data sources among them. One cut at the result limit raises ResultLimit after
+        the last page it gives: a search the other way begins at the other end
+        (`_listing` for the rest)."""
+        yield from self._search(
             {
                 "filter": {"value": "page", "property": "object"},
                 "sort": {
@@ -661,8 +664,7 @@ class NotionClient:
                     "direction": "ascending" if oldest_first else "descending",
                 },
             }
-        ):
-            yield at, page
+        )
 
     # -- counters -----------------------------------------------------------
 

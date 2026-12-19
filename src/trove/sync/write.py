@@ -1,4 +1,5 @@
-"""The sync's writes: one page per transaction, `gone_at`, the state and the journal.
+"""The sync's writes: the pages of one listing answer per transaction, `gone_at`, the
+state and the journal.
 
 Every change to a collection's data moves its `data_rev` and recounts
 `pages_live` in the same transaction, so a reader that takes both in one
@@ -10,7 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, tzinfo
 from typing import Any
@@ -52,6 +53,18 @@ class RunCounters:
 class Upsert:
     changed: bool
     revived: bool
+
+
+@dataclass(frozen=True)
+class Row:
+    """One page to write, all its fields already read: `props` keyed by property id,
+    through `strip_volatile`; `fetched_at`, when the API answer it comes from came."""
+
+    page: dict
+    props: dict
+    version: str
+    incomplete: dict | None
+    fetched_at: str
 
 
 # One write transaction of the sync: the database's own (`db.transaction`).
@@ -213,73 +226,112 @@ def upsert_page(
     fetched_at: str | None = None,
     keep_body: bool = False,
 ) -> Upsert:
-    """Write one page in its own transaction and clear its `gone_at`; with
-    `keep_body` (`Settings.keeps_bodies`), a page new, back, or at a new
-    `last_edited_time` has its body queued in the same transaction.
+    """Write one page in its own transaction, as `upsert_pages` writes a listing
+    answer; `fetched_at` is `now` if not given."""
+    row = Row(page, props, version, incomplete, fetched_at if fetched_at is not None else now)
+    (result,) = upsert_pages(conn, source, [row], now, keep_body=keep_body)
+    return result
 
-    `props` is keyed by property id, already through `strip_volatile`.
-    `fetched_at` is when the API answer the page comes from came, `now` if not
-    given. A row already made from a later answer stays as it is: a pass that
-    listed the page before a write through the daemon must not put the old
-    values back. An equal time writes: the same answer again. A later
-    `last_edited_time` writes whatever the times: Notion's clock, not this
-    host's, says the answer is newer, and a host clock set back must not keep
-    an edit out until the next full pass. Not over a gone mark: `mark_gone`
-    moves no `last_edited_time`, and an older answer must not bring back a
-    page later found gone.
-    """
-    fetched_at = fetched_at if fetched_at is not None else now
-    props_json = canonical_json(props)
-    incomplete_json = canonical_json(incomplete) if incomplete is not None else None
+
+def upsert_pages(
+    conn: sqlite3.Connection,
+    source: Source,
+    rows: Sequence[Row],
+    now: str,
+    *,
+    keep_body: bool = False,
+    repeats: Collection[str] = (),
+) -> list[Upsert]:
+    """Write the pages of one listing answer in one transaction, each as `_upsert_row`
+    writes it, in order: a page given twice is left as the last. The ids in `repeats`,
+    listed as they are stored, only have `synced_at` moved. Each collection whose data
+    changed (this one, and one a page moved here from) has `data_rev` moved once.
+    Nothing is read from Notion here: the rows come whole. With nothing to write, no
+    transaction is begun."""
+    if not rows and not repeats:
+        return []
+    touched: set[str] = set()
     with transaction(conn):
-        old = conn.execute(
-            "SELECT data_source_id, props_json, version, last_edited_time, gone_at, "
-            "incomplete_json, fetched_at FROM pages WHERE id = ?",
-            (page["id"],),
-        ).fetchone()
-        if (old is not None and old["fetched_at"] is not None and fetched_at < old["fetched_at"]
-                and (page["last_edited_time"] <= old["last_edited_time"]
-                     or old["gone_at"] is not None)):
-            return Upsert(changed=False, revived=False)
-        new = (
+        results = [_upsert_row(conn, source, row, now, keep_body, touched) for row in rows]
+        conn.executemany("UPDATE pages SET synced_at = ? WHERE id = ?",
+                         [(now, page_id) for page_id in repeats])
+        for data_source_id in sorted(touched):
+            _touch_state(conn, data_source_id)
+    return results
+
+
+def _upsert_row(
+    conn: sqlite3.Connection,
+    source: Source,
+    row: Row,
+    now: str,
+    keep_body: bool,
+    touched: set[str],
+) -> Upsert:
+    """Write one page and clear its `gone_at`, inside a transaction; the collections
+    whose data it changed go into `touched`. With `keep_body`
+    (`Settings.keeps_bodies`), a page new, back, or at a new `last_edited_time` has
+    its body queued.
+
+    A row already made from a later answer stays as it is: a pass that listed the
+    page before a write through the daemon must not put the old values back. An
+    equal time writes: the same answer again. A later `last_edited_time` writes
+    whatever the times: Notion's clock, not this host's, says the answer is newer,
+    and a host clock set back must not keep an edit out until the next full pass.
+    Not over a gone mark: `mark_gone` moves no `last_edited_time`, and an older
+    answer must not bring back a page later found gone.
+    """
+    page, fetched_at = row.page, row.fetched_at
+    props_json = canonical_json(row.props)
+    incomplete_json = canonical_json(row.incomplete) if row.incomplete is not None else None
+    old = conn.execute(
+        "SELECT data_source_id, props_json, version, last_edited_time, gone_at, "
+        "incomplete_json, fetched_at FROM pages WHERE id = ?",
+        (page["id"],),
+    ).fetchone()
+    if (old is not None and old["fetched_at"] is not None and fetched_at < old["fetched_at"]
+            and (page["last_edited_time"] <= old["last_edited_time"]
+                 or old["gone_at"] is not None)):
+        return Upsert(changed=False, revived=False)
+    new = (
+        source.data_source_id,
+        props_json,
+        row.version,
+        page["last_edited_time"],
+        None,
+        incomplete_json,
+    )
+    changed = old is None or tuple(old)[:6] != new
+    revived = old is not None and old["gone_at"] is not None
+    conn.execute(
+        "INSERT INTO pages(id, data_source_id, props_json, version, last_edited_time, "
+        "created_time, synced_at, gone_at, incomplete_json, fetched_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET data_source_id=excluded.data_source_id, "
+        "props_json=excluded.props_json, version=excluded.version, "
+        "last_edited_time=excluded.last_edited_time, created_time=excluded.created_time, "
+        "synced_at=excluded.synced_at, gone_at=NULL, incomplete_json=excluded.incomplete_json, "
+        "fetched_at=excluded.fetched_at",
+        (
+            page["id"],
             source.data_source_id,
             props_json,
-            version,
+            row.version,
             page["last_edited_time"],
-            None,
+            page["created_time"],
+            now,
             incomplete_json,
-        )
-        changed = old is None or tuple(old)[:6] != new
-        revived = old is not None and old["gone_at"] is not None
-        conn.execute(
-            "INSERT INTO pages(id, data_source_id, props_json, version, last_edited_time, "
-            "created_time, synced_at, gone_at, incomplete_json, fetched_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) "
-            "ON CONFLICT(id) DO UPDATE SET data_source_id=excluded.data_source_id, "
-            "props_json=excluded.props_json, version=excluded.version, "
-            "last_edited_time=excluded.last_edited_time, created_time=excluded.created_time, "
-            "synced_at=excluded.synced_at, gone_at=NULL, incomplete_json=excluded.incomplete_json, "
-            "fetched_at=excluded.fetched_at",
-            (
-                page["id"],
-                source.data_source_id,
-                props_json,
-                version,
-                page["last_edited_time"],
-                page["created_time"],
-                now,
-                incomplete_json,
-                fetched_at,
-            ),
-        )
-        if keep_body and (old is None or old["gone_at"] is not None
-                              or old["last_edited_time"] != page["last_edited_time"]):
-            body_queue.edited(conn, page["id"], now)
-        if changed:
-            _touch_state(conn, source.data_source_id)
-            if old is not None and old["data_source_id"] != source.data_source_id:
-                # The page moved here: the collection it left changed as well.
-                _touch_state(conn, old["data_source_id"])
+            fetched_at,
+        ),
+    )
+    if keep_body and (old is None or old["gone_at"] is not None
+                          or old["last_edited_time"] != page["last_edited_time"]):
+        body_queue.edited(conn, page["id"], now)
+    if changed:
+        touched.add(source.data_source_id)
+        if old is not None and old["data_source_id"] != source.data_source_id:
+            # The page moved here: the collection it left changed as well.
+            touched.add(old["data_source_id"])
     return Upsert(changed=changed, revived=revived)
 
 
@@ -317,12 +369,6 @@ def _held_as_listed(page: dict, props_json: str, cut: dict) -> bool:
         return False
     held = json.loads(props_json)
     return any(held.get(pid) == prop for pid, prop in slices.items())
-
-
-def touch_page(conn: sqlite3.Connection, page_id: str, now: str) -> None:
-    """Move only the page's `synced_at`: no data changed, `data_rev` stays."""
-    with transaction(conn):
-        conn.execute("UPDATE pages SET synced_at = ? WHERE id = ?", (now, page_id))
 
 
 def mark_gone(

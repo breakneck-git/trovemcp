@@ -586,24 +586,18 @@ def test_b_before_window_without_edit_time_is_kept(fake, conn) -> None:
 
 
 def test_database_failure_in_listing_reads_no_b(fake, conn, monkeypatch) -> None:
-    # The database failed writing a page after A: nothing more is asked of
-    # Notion, the database's own error is the one raised.
+    # The database failed writing the answer that brought A: nothing more is
+    # asked of Notion, the database's own error is the one raised.
     fake.put_page(DS, a_page(1, []))
     fake.put_page(DS_OTHER, b_page(1, []))
     client = client_for(fake)
     baseline(fake, conn, client)
 
     a_then_fillers(fake)
-    real = passes.write.upsert_page
-    calls = []
-
     def failing(*args, **kwargs):
-        calls.append(1)
-        if len(calls) == 2:
-            raise sqlite3.OperationalError("disk I/O error")
-        return real(*args, **kwargs)
+        raise sqlite3.OperationalError("disk I/O error")
 
-    monkeypatch.setattr(passes.write, "upsert_page", failing)
+    monkeypatch.setattr(passes.write, "upsert_pages", failing)
     mark = len(fake.requests)
     with pytest.raises(sqlite3.OperationalError):
         passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)

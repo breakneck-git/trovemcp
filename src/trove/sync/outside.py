@@ -201,10 +201,12 @@ def _read(
     `until` when given, the pages of that time too; those met go into `met`, and one
     that is there already is passed by."""
     search = _Search()
-    pages = client.iter_search_pages(oldest_first=oldest_first)
+    # Written an answer at a time, as a pass over a collection writes its listing.
+    answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters)
+    pages = answer.read(client.iter_search_pages(oldest_first=oldest_first))
     while True:
         try:
-            fetched_at, found = next(pages)
+            _seq, fetched_at, found = next(pages)
         except StopIteration:
             return search
         except ResultLimit:
@@ -233,6 +235,7 @@ def _read(
             and (edited > until if oldest_first else edited < until)
         ):
             search.past = True  # the rest: the other search's, or an earlier pass's
+            answer.write()
             return search
         if edited is not None and listed:
             if search.last is not None and (
@@ -256,12 +259,7 @@ def _read(
         # as a pass over a collection takes it (`passes._write_listing`).
         version = page_version(strip_volatile(by_id(page["properties"])))
         if write.unchanged(conn, source, page, version, settings.sync.relation_page_limit):
-            write.touch_page(conn, page["id"], now)
+            answer.repeated.append(page["id"])
             continue
         props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
-        props = strip_volatile(props)
-        result = write.upsert_page(
-            conn, source, page, props, version, incomplete, now, fetched_at=fetched_at,
-            keep_body=settings.keeps_bodies(source),
-        )
-        counters.pages_upserted += result.changed
+        answer.rows.append(write.Row(page, strip_volatile(props), version, incomplete, fetched_at))

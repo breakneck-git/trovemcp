@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A pass writes the pages of one listing answer (up to 100) in one transaction, every
+  field of them read before it begins, and moves a collection's `data_rev` once per
+  answer that changed something, not once per page. A reader rereads a collection once
+  per answer, and the count of live pages is taken once per answer: the first pass of a
+  large database is no longer slower with every row. A pass stopped while an answer is
+  read leaves none of that answer; the next pass reads it again.
 - `project_dossier` counts every relation of a collection into the projects, not the
   first one: a page that points at the project through any of them is in `count` and
   `items` once, and a cut field of any of them is named in `truncated`. Each collection

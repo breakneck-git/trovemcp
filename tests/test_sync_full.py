@@ -537,7 +537,7 @@ def test_interrupted_pass_records_the_attempt_error(fake, conn, monkeypatch) -> 
     client = client_for(fake)
     passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
 
-    real = write.upsert_page
+    real = passes.relations.complete
     calls = []
 
     def interrupted(*args, **kwargs):
@@ -546,7 +546,7 @@ def test_interrupted_pass_records_the_attempt_error(fake, conn, monkeypatch) -> 
             raise KeyboardInterrupt
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(write, "upsert_page", interrupted)
+    monkeypatch.setattr(passes.relations, "complete", interrupted)
     fake.delete(page_id(3))
     with pytest.raises(KeyboardInterrupt):
         passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
@@ -967,3 +967,129 @@ def status_of(tmp_path: Path) -> dict:
         return Tools(catalog, Scenarios()).status()
     finally:
         catalog.close()
+
+
+# -- a listing answer is written in one transaction -----------------------------------
+
+
+def rev_of(conn, collection: str = "loans") -> int:
+    return conn.execute(
+        "SELECT data_rev FROM sync_state WHERE collection=?", (collection,)).fetchone()[0]
+
+
+def schema_read(fake, conn, client) -> int:
+    """A first pass over an empty collection, which stores its schema; `data_rev` after it."""
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    return rev_of(conn)
+
+
+def test_each_listing_answer_with_a_change_moves_data_rev_once(fake, conn) -> None:
+    client = client_for(fake)
+    start = schema_read(fake, conn, client)
+    fill(fake, 250)  # three answers: 100 + 100 + 50
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    assert rev_of(conn) == start + 3
+
+    # A change in the first answer and one in the last; the middle one is as it was.
+    # The edit time stays: the fake keeps each page in its place in the listing.
+    fake.put_page(DS, make_page(5, title="Lease"))
+    fake.put_page(DS, make_page(240, title="Lease"))
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T2)
+
+    assert rev_of(conn) == start + 5
+    assert state(conn)["pages_live"] == 250
+    assert "Lease 240" in page_row(conn, 240)["props_json"]
+
+
+def test_a_pass_interrupted_while_it_gathers_an_answer_writes_none_of_it(
+    fake, conn, monkeypatch
+) -> None:
+    client = client_for(fake)
+    start = schema_read(fake, conn, client)
+    fill(fake, 250)
+    real = passes.relations.complete
+    calls = []
+
+    def interrupted(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 150:  # within the second answer
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(passes.relations, "complete", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    assert conn.execute("SELECT count(*) FROM pages").fetchone()[0] == 100
+    assert rev_of(conn) == start + 1
+    assert state(conn)["pages_live"] == 100
+
+    monkeypatch.undo()
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+    assert conn.execute("SELECT count(*) FROM pages").fetchone()[0] == 250
+    assert state(conn)["pages_live"] == 250
+    assert rev_of(conn) == start + 3  # the first answer is written already: no change
+
+
+def test_a_failure_inside_the_write_of_an_answer_leaves_none_of_its_rows(
+    fake, conn, monkeypatch
+) -> None:
+    client = client_for(fake)
+    start = schema_read(fake, conn, client)
+    fill(fake, 250)
+    real = write._touch_state
+    calls = []
+
+    def failing(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:  # the end of the second answer's transaction
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(write, "_touch_state", failing)
+    with pytest.raises(sqlite3.OperationalError):
+        passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    assert conn.execute("SELECT count(*) FROM pages").fetchone()[0] == 100
+    assert rev_of(conn) == start + 1
+    assert not conn.in_transaction
+
+
+def test_a_page_moved_between_collections_counts_in_both(fake, conn) -> None:
+    other = Source(name="members", data_source_id=OTHER_DS)
+    settings = Settings(sync=SyncSettings(), host=SETTINGS.host, sources=(SOURCE, other))
+    fake.add_source(OTHER_DS, {"title": [], "properties": {}})
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, settings, SOURCE, T0)
+    passes.full_pass(conn, client, settings, other, T0)
+    loans, members = rev_of(conn), rev_of(conn, "members")
+
+    fake.set_parent(
+        page_id(2), {"type": "data_source_id", "data_source_id": OTHER_DS, "database_id": "db-1"}
+    )
+    passes.full_pass(conn, client, settings, other, T1)
+
+    live = dict(conn.execute("SELECT collection, pages_live FROM sync_state"))
+    assert (live["loans"], live["members"]) == (2, 1)
+    assert (rev_of(conn), rev_of(conn, "members")) == (loans + 1, members + 1)
+
+
+def row_of(n: int, title: str = "Loan", at: str = T0) -> write.Row:
+    page = make_page(n, title=title)
+    props = {p["id"]: p for p in page["properties"].values()}
+    return write.Row(page=page, props=props, version=title, incomplete=None, fetched_at=at)
+
+
+def test_a_page_twice_in_one_answer_is_left_as_the_last(conn) -> None:
+    write.ensure_source(conn, SOURCE, None)
+    start = rev_of(conn)
+
+    results = write.upsert_pages(
+        conn, SOURCE, [row_of(1), row_of(2), row_of(1, title="Lease")], T0)
+
+    assert [r.changed for r in results] == [True, True, True]
+    assert "Lease 1" in page_row(conn, 1)["props_json"]
+    assert page_row(conn, 1)["version"] == "Lease"
+    assert rev_of(conn) == start + 1
+    assert state(conn)["pages_live"] == 2

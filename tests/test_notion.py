@@ -878,7 +878,7 @@ def test_a_cut_search_is_read_to_its_end_and_told_by_its_type(
     fake.cut_search()
     seen = []
     with pytest.raises(ResultLimit):
-        for _, page in client_for(fake, time_).iter_search_pages():
+        for _, _, page in client_for(fake, time_).iter_search_pages():
             seen.append(page["id"])
     assert len(seen) == 150
 

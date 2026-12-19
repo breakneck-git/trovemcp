@@ -1,10 +1,10 @@
 """Passes over one collection.
 
-A full pass lists the whole collection, writes every page in its own transaction
-and only then — after a listing that came back whole and without an error — reads
-the pages it did not see by id and marks gone those Notion confirms deleted:
-a page missing because of a failure cannot be told from a deleted one, so
-a failed pass marks nothing.
+A full pass lists the whole collection, writes the pages of each listing answer
+in one transaction (`Answer`) and only then — after a listing that came back whole
+and without an error — reads the pages it did not see by id and marks gone those
+Notion confirms deleted: a page missing because of a failure cannot be told from a
+deleted one, so a failed pass marks nothing.
 
 A windowed collection is listed only from the start of its window, rows
 without the window's date included; older rows are cut without `gone_at`, and only
@@ -137,6 +137,46 @@ def _query(
         yield item
     if not answered:
         _mark_source(conn, source, None)
+
+
+class Answer:
+    """The pages of one listing answer, gathered whole before any is written, then
+    written in one transaction (`write.upsert_pages`): no request while it is open,
+    and an interrupt while the answer is gathered leaves none of it."""
+
+    def __init__(self, conn: sqlite3.Connection, source: Source, now: str,
+                 keep_body: bool, counters: RunCounters) -> None:
+        self._conn, self._source, self._now = conn, source, now
+        self._keep_body, self._counters = keep_body, counters
+        self._seq: int | None = None
+        self.rows: list[write.Row] = []
+        self.repeated: list[str] = []
+
+    def read(self, items: Iterator[tuple[int, str, dict]]) -> Iterator[tuple[int, str, dict]]:
+        """The items of a listing, `(seq, ...)`, as they come; the answer gathered so
+        far is written when an item of the next request comes, when the listing ends,
+        and before a failure of the listing, which comes only after a whole answer.
+        Not when the reader stops early: it calls `write` itself."""
+        while True:
+            try:
+                item = next(items)
+            except StopIteration:
+                break
+            except Exception:
+                self.write()  # the listing's failure, not a write's: that one is not tried again
+                raise
+            if item[0] != self._seq:
+                self.write()
+                self._seq = item[0]
+            yield item
+        self.write()
+
+    def write(self) -> None:
+        """Write what is gathered, if anything, and begin anew."""
+        results = write.upsert_pages(self._conn, self._source, self.rows, self._now,
+                                     keep_body=self._keep_body, repeats=self.repeated)
+        self._counters.pages_upserted += sum(result.changed for result in results)
+        self.rows, self.repeated = [], []
 
 
 def window_usable(schema: dict, field_id: str) -> str | None:
@@ -559,7 +599,8 @@ def _write_listing(
     """
     seen: set[str] = set()
     schema = write.stored_schema(conn, source) if reverse is not None else {}
-    for seq, fetched_at, page in _query(conn, client, source, flt):
+    answer = Answer(conn, source, now, settings.keeps_bodies(source), counters)
+    for seq, fetched_at, page in answer.read(_query(conn, client, source, flt)):
         counters.pages_read += 1
         seen.add(page["id"])
         if reverse is not None:
@@ -575,7 +616,7 @@ def _write_listing(
         if repeats and write.unchanged(
             conn, source, page, version, settings.sync.relation_page_limit
         ):
-            write.touch_page(conn, page["id"], now)
+            answer.repeated.append(page["id"])
             continue
         if lag_from is not None and _stored_version(conn, page["id"]) != version:
             lag = (lag_from - edited).total_seconds()
@@ -589,11 +630,7 @@ def _write_listing(
             counters.rel_seen += bool(moved)
             for b in moved:
                 reverse.pending[b] = max(reverse.pending.get(b, 0), seq)
-        result = write.upsert_page(
-            conn, source, page, props, version, incomplete, now, fetched_at=fetched_at,
-            keep_body=settings.keeps_bodies(source),
-        )
-        counters.pages_upserted += result.changed
+        answer.rows.append(write.Row(page, props, version, incomplete, fetched_at))
     return seen
 
 

@@ -943,3 +943,21 @@ def test_a_sweep_leaves_a_page_restored_while_it_was_checked(
 def test_pages_is_exported(conn: sqlite3.Connection, path: Path) -> None:
     found = sources.named(conn, settings_for(db_path=path), db.PAGES)
     assert found == Source(name=db.PAGES, data_source_id=db.PAGES)
+
+
+def test_each_search_answer_with_a_change_moves_data_rev_once(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    made = put_pages(fake, 150)  # with the two rows of databases: answers of 100 and 52
+    start = state(conn)["data_rev"]
+    sweep(conn, fake, path, T0)
+    assert state(conn)["data_rev"] == start + 2
+    assert state(conn)["pages_live"] == 150
+
+    sweep(conn, fake, path, T0 + timedelta(minutes=1))
+    assert state(conn)["data_rev"] == start + 2
+
+    fake.put_loose_page(loose(0, T0 + timedelta(minutes=2)) | {"id": made[0]["id"]})
+    sweep(conn, fake, path, T0 + timedelta(minutes=3))
+    assert state(conn)["data_rev"] == start + 3
+    assert state(conn)["pages_live"] == 150
