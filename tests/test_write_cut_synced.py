@@ -27,7 +27,7 @@ from test_write_daemon import (
 from trove.catalog import Catalog
 from trove.flatten import strip_volatile
 from trove.settings import Settings, SyncSettings
-from trove.sync import relations
+from trove.sync import relations, write
 from trove.sync.pages import by_id
 from trove.version import page_version
 
@@ -287,6 +287,8 @@ def test_a_write_after_one_that_left_a_list_cut_waits_for_the_sync_to_read_it_wh
     refused = daemon.call(profile="editor", page_id=P4, expected_version=first["version"],
                           properties={"Owner": MANY + [page_id(202)]})
     assert refused["ok"] is False and refused["code"] == "version_conflict", refused
+    # Reading it again would give the same version: the refusal names what to wait for.
+    assert "Owner" in refused["error"] and "wait for a pass of the sync" in refused["error"]
 
     _synced(daemon)
     answer = daemon.call(profile="editor", page_id=P4, expected_version=_queried(daemon),
@@ -361,6 +363,73 @@ def test_the_version_of_an_answer_is_of_what_the_write_stored_though_a_list_stay
 
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert len(fake.patches()) == 1
+
+
+def _joins_after(monkeypatch: pytest.MonkeyPatch, fake: FakeNotion, module: object,
+                 name: str) -> None:
+    """Right after `module.name` stores the page a write just made, someone adds
+    a member to its Owner past the 25th: a later reading of the list takes it in."""
+    real = getattr(module, name)
+
+    def meanwhile(*args: object, **kwargs: object) -> object:
+        monkeypatch.undo()
+        done = real(*args, **kwargs)
+        # write_through(conn, client, settings, source, schema, page, ...)
+        pid = args[5]["id"] if name == "write_through" else P4  # type: ignore[index]
+        fake.page(pid)["properties"]["Owner"]["relation"].append({"id": page_id(202)})
+        return done
+
+    monkeypatch.setattr(module, name, meanwhile)
+
+
+def test_the_version_of_a_create_is_of_what_it_stored_not_of_a_later_reading(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.cut_long_lists()
+    _joins_after(monkeypatch, fake, passes, "write_through")
+    made = daemon.call(op="create_page", profile="wide", parent={"collection": "example_db"},
+                       properties={"Name": "Made", "Owner": MANY})
+    assert made["ok"] is True, made
+    assert made["version"] == _queried(daemon, made["id"])
+
+    answer = daemon.call(profile="editor", page_id=made["id"], expected_version=made["version"],
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert fake.patches() == []
+
+
+def test_the_version_of_a_trash_is_of_the_page_it_checked_not_of_a_later_reading(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version = _start(daemon, fake)
+    _joins_after(monkeypatch, fake, write, "mark_gone")
+    trashed = daemon.call(op="trash_page", profile="wide", page_id=P4, expected_version=version)
+    assert trashed["ok"] is True, trashed
+
+    # A revert brings the page back only if it is still at the version the trash left.
+    answer = daemon.call(op="revert", profile="wide", write_id=trashed["write_id"])
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert len(fake.patches()) == 1
+
+
+def test_the_version_of_a_restore_is_of_what_it_stored_not_of_a_later_reading(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version = _start(daemon, fake)
+    trashed = daemon.call(op="trash_page", profile="wide", page_id=P4, expected_version=version)
+    assert trashed["ok"] is True, trashed
+    _joins_after(monkeypatch, fake, passes, "write_through")
+    restored = daemon.call(op="restore_page", profile="wide", page_id=P4)
+    assert restored["ok"] is True, restored
+    assert restored["version"] == _queried(daemon)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=restored["version"],
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert len(fake.patches()) == 2
 
 
 # -- 6. a row of a version before ---------------------------------------------------

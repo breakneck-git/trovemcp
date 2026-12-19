@@ -1400,8 +1400,10 @@ class WriteService:
         journal.update(target_id=page_id)
         try:
             schema = self._learn(create.source, create.schema, create.planned, page)
-            fresh = self._write_through(create.source, schema, page, fetched_at, None) is not None
-            shown, version = _shown(page_id, page, create.names, self._version(page))
+            written = self._write_through(create.source, schema, page, fetched_at, None)
+            fresh = written is not None
+            shown, version = _shown(page_id, page, create.names,
+                                    self._version_written(page, written))
             live = strip_volatile(by_id(page["properties"]))
             after: dict[str, Any] = {"properties": {p.pid: live.get(p.pid)
                                                     for p in create.planned}}
@@ -1513,7 +1515,8 @@ class WriteService:
                     other = f"a field the row of write {since} does not hold"
                     changed = [f"{', '.join(cut)} (cut in the page, so not compared) or {other}"
                                if cut else other]
-            return _conflict(changed + ["body"] * edited, then)
+            return _conflict(changed + ["body"] * edited, then,
+                             _held_unread(stored, names) if moved else ())
 
         if moved or edited:
             raise Refused("version_conflict", conflict(read, moved, edited))
@@ -1545,8 +1548,9 @@ class WriteService:
         # The time of the answer the page is taken from, before any other request.
         fetched_at = self._client.received_at()
         try:
-            fresh = self._take_flipped(source, schema, patched, stored, trash, fetched_at)
-            shown, version_after = _shown(page_id, patched, names, self._version(patched))
+            fresh, version_after = self._take_flipped(source, schema, patched, stored, trash,
+                                                      fetched_at, version)
+            shown, version_after = _shown(page_id, patched, names, version_after)
             answer = {
                 "ok": True,
                 "write_id": journal.id,
@@ -1573,14 +1577,19 @@ class WriteService:
         stored: sqlite3.Row,
         trash: bool,
         fetched_at: str | None,
-    ) -> bool:
+        checked: str,
+    ) -> tuple[bool, str]:
         """The page into the database as the PATCH answered it, at the time of that
-        answer: gone, or back with its properties. Whether the row is fresh."""
+        answer: gone, or back with its properties. Whether the row is fresh, and
+        the version of the answer, of no reading after the PATCH: of what was
+        written (`_version_written`) for a page back, the one the page was
+        `checked` at for one gone, whose properties the PATCH did not touch."""
         if trash:
             write.mark_gone(self._conn, source, [page["id"]], db.utc_now(),
                             fetched_at=fetched_at)
-            return True
-        return self._write_through(source, schema, page, fetched_at, stored) is not None
+            return True, checked
+        written = self._write_through(source, schema, page, fetched_at, stored)
+        return written is not None, self._version_written(page, written)
 
     # -- move_page -----------------------------------------------------------
 
@@ -2610,7 +2619,8 @@ class WriteService:
         read = self._read_whole(page)
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
         _at_version(page, read, expected,
-                    lambda: _conflict(_changed(read, stored_props, _held_cut(stored), names)),
+                    lambda: _conflict(_changed(read, stored_props, _held_cut(stored), names),
+                                      unread=_held_unread(stored, names)),
                     Refused)
         version = expected
 
@@ -2680,7 +2690,8 @@ class WriteService:
             nonlocal icon_before
             seen, read = self._still_at(
                 profile, level, page_id, source, expected, seen,
-                lambda now: _conflict(_changed(now, stored_props, _held_cut(stored), names)))
+                lambda now: _conflict(_changed(now, stored_props, _held_cut(stored), names),
+                                      unread=_held_unread(stored, names)))
             if refuse_lost is not None:
                 refuse_lost(_icon_lost(icon, seen.get("icon")))
             _check_cut(seen, planned, read)
@@ -3157,6 +3168,13 @@ def _held_cut(stored: sqlite3.Row) -> dict[str, Any]:
     return json.loads(stored["incomplete_json"]) if stored["incomplete_json"] else {}
 
 
+def _held_unread(stored: sqlite3.Row, names: Mapping[str, str]) -> list[str]:
+    """The names of the lists a stored page holds cut by a reading that failed:
+    not one longer than Trove reads (`_not_read`)."""
+    cut = _held_cut(stored)
+    return _not_read(((pid, names.get(pid, pid)) for pid in cut), cut)
+
+
 def _shown(page_id: str, page: dict, names: Mapping[str, str], version: str) -> tuple[dict, str]:
     """A page object as `query` shows it, and its `version` (`WriteService._version`):
     the answer of a write."""
@@ -3312,8 +3330,17 @@ def _icon_landed(page: dict, body: dict) -> bool:
     return "icon" not in body or page.get("icon") == body["icon"]
 
 
-def _conflict(changed: list[str], then: str = _READ_AGAIN) -> str:
+def _conflict(changed: list[str], then: str = _READ_AGAIN, unread: Iterable[str] = ()) -> str:
+    """The words of a version_conflict: what changed, if seen, and the way out
+    (`then`). With nothing seen changed, the lists the row holds cut by a reading
+    that failed (`_held_unread`) are named: no reading of the page tells whether
+    they changed, and the version `query` shows stays apart from the page's until
+    a pass of the sync reads them whole."""
     if not changed:
+        if cut := sorted(unread):
+            return (f"the page is not at expected_version: {', '.join(cut)} held cut, "
+                    "a list of 25 or more the sync could not read whole; wait for a pass "
+                    f"of the sync to read it whole, then {then}")
         return f"the page is not at expected_version: {then}"
     return "the page changed after it was read: " + ", ".join(changed) + f"; {then}"
 
