@@ -396,7 +396,9 @@ token, and is never logged). After a tick the sync sends one GET (5 s
 timeout): the first after a start and a change between up and down at once,
 the same state again at most once per `[sync] heartbeat_interval_s` (60 s by
 default; set it to the monitor's own interval or less). `?status=up` when no
-collection failed and the last export passed the
+collection failed (the pages outside databases count as failed every tick while
+no sweep of them has passed yet and the last failed: they are not read until the
+next is due) and the last export passed the
 contract gate (`export.last_error` empty), else `?status=down&msg=<the error,
 up to 200 characters>`. This is the push format of Uptime Kuma, for example
 `https://kuma.example/api/push/your_token_here`; any monitor that takes it

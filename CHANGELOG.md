@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- While no sweep of the pages outside databases has passed yet and the last one
+  failed, every tick counts them as failed and the heartbeat says `down` with why,
+  where it said `up` from the tick after the failure until the next sweep, up to a
+  day later, though those pages were not read at all. Still no request is made and
+  no journal row written until the next sweep is due.
 - `bodies_first_done_at` in `status` is set once a pass has listed the collection
   and no live page of it is left without its body read, where on a new installation
   it was set at the first start, before any page was listed or any body read.

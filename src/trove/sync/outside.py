@@ -48,6 +48,7 @@ from datetime import datetime
 from typing import Literal
 
 from trove import db
+from trove.errors import TroveError
 from trove.flatten import strip_volatile
 from trove.notion import (
     STOPPED,
@@ -106,8 +107,9 @@ def outside_pass(
                 passes._since(conn, source, settings.sync.overlap_s, now))
         except passes.NoBaseline:
             # No sweep has passed yet and the last failed within a day: nothing to
-            # read from until the next is due. Its error stays in full_error.
-            return RunCounters()
+            # read from until the next is due. Its error stays in full_error, and is
+            # this tick's failure too: the pages are not read, the heartbeat is not up.
+            raise NoSweepYet(conn, source) from None
     write.ensure_source(conn, source, None)
     write.record_attempt(conn, source.name, "full" if sweep else "incremental", now, None)
     counters = RunCounters()
@@ -175,6 +177,20 @@ def outside_pass(
     else:
         finish(passes.describe(NotionIncomplete(gap)), newest_read=True)
     return counters
+
+
+class NoSweepYet(TroveError):
+    """The pages outside databases have nothing to read from: no sweep has passed
+    yet, and the last failed. Raised by a pass that waits for the next sweep, which
+    asks nothing of Notion and records nothing: the failure is the last sweep's."""
+
+    def __init__(self, conn: sqlite3.Connection, source: Source) -> None:
+        row = conn.execute(
+            "SELECT full_error FROM sync_state WHERE collection = ?", (source.name,)
+        ).fetchone()
+        why = f": {row[0]}" if row and row[0] else ""
+        super().__init__(f"{source.name}: no sweep has passed yet, the next is not due"
+                         f" yet; the last failed{why}")
 
 
 def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now: str) -> bool:

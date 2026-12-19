@@ -1017,7 +1017,7 @@ def test_a_first_sweep_that_failed_waits_a_day_and_holds_up_nothing(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
 ) -> None:
     """With no mark at all, the pages have nothing to read from: until the next
-    sweep is due a tick passes them by, without an error and without a sweep, and
+    sweep is due a tick passes them by, without a request and without a sweep, and
     the databases keep their rhythm."""
     fake.put_loose_page(loose(1, T0))
     runner = runner_for(conn, fake, path, clock)
@@ -1038,6 +1038,41 @@ def test_a_first_sweep_that_failed_waits_a_day_and_holds_up_nothing(
     clock.advance(outside.SWEEP_S)
     runner.tick()
     assert last_run(conn)["kind"] == "full"
+
+
+def test_while_no_sweep_has_passed_the_heartbeat_stays_down(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first sweep that failed leaves the pages unread until the next is due, up to a
+    day: every tick till then the monitor hears down, with why, and not up after the
+    one tick that failed. The ticks between make no request and write no journal row."""
+    beats: list[tuple[bool, str]] = []
+
+    def send(url: str | None, up: bool, why: str = "") -> bool:
+        beats.append((up, why))
+        return True
+
+    monkeypatch.setattr(heartbeat, "send", send)
+    fake.put_loose_page(loose(1, T0))
+    runner = Runner(conn, client_for(fake), settings_for(db_path=path), clock=clock,
+                    sleep=lambda s: None, heartbeat_url="http://unused")
+    runner.start()
+    fake.cut_search(reason=None)  # not the result limit: the sweep fails
+    assert runner.tick() == "full"
+    assert beats[-1][0] is False
+
+    clock.advance(600)  # within full_interval_s: no discovery searches either
+    runs = conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?",
+                        (db.PAGES,)).fetchone()[0]
+    mark = len(fake.requests)
+    beats.clear()
+    assert runner.tick() == "incremental"
+    assert beats and beats[-1][0] is False, beats
+    assert db.PAGES in beats[-1][1] and "no sweep" in beats[-1][1]
+    assert not [r for r in fake.requests[mark:] if "/search" in r[1]]
+    assert conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?",
+                        (db.PAGES,)).fetchone()[0] == runs
 
 
 def test_a_sweep_the_network_broke_is_tried_again_after_full_interval_s(
