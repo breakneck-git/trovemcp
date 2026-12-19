@@ -173,10 +173,11 @@ def project_dossier(
         # fields the answer names are of the one selection.
         where: dict[str, Any] = {ANY_OF: [{f: {"contains": record["id"]}} for f in fields]}
         every = answer.load(name).comparable(where)
-        pointing = run_query(every, where=where, collection=spec).items
         if name == projects_name:
-            # A project that points at itself is not thereby related to itself.
-            pointing = [item for item in pointing if item["id"] != record["id"]]
+            # A project that points at itself is not thereby related to itself: not
+            # listed, not counted, and its cut field is no hint that a page is missing.
+            every = [item for item in every if item["id"] != record["id"]]
+        pointing = run_query(every, where=where, collection=spec).items
         # A page whose pointer back was cut may point here too: the count says so.
         entry: dict[str, Any] = {
             "field": fields[0],

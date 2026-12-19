@@ -344,3 +344,29 @@ def test_a_dossier_has_no_entry_for_the_projects_collection_without_a_relation_t
     cat: Catalog, scenarios: Scenarios
 ) -> None:
     assert "members" not in project_dossier(cat.answer(), scenarios, "Greta")["related"]
+
+
+def test_a_project_that_points_at_itself_is_not_among_what_points_at_it(
+    sync_db: SyncDb, scenarios: Scenarios
+) -> None:
+    parents = _with_relations(sync_db, {"members": {"Parent": ("p021", "members")}})
+    sync_db.put("members", 1, Name="Greta", Status="Active", Loans=[page_id(11), page_id(12)],
+                raw=_pointing("p021", 1))
+    sync_db.put("members", 3, Name="Sub", Status="Active", raw=_pointing("p021", 1))
+
+    members = project_dossier(parents.answer(), scenarios, "Greta")["related"]["members"]
+
+    assert [i["Name"] for i in members["items"]] == ["Sub"]
+    assert members["count"] == 1
+
+
+def test_a_cut_relation_of_the_project_itself_is_not_a_hint_that_something_is_missing(
+    sync_db: SyncDb, scenarios: Scenarios
+) -> None:
+    parents = _with_relations(sync_db, {"members": {"Parent": ("p021", "members")}})
+    sync_db.put("members", 1, Name="Greta", Status="Active", Loans=[page_id(11), page_id(12)],
+                raw=_pointing("p021", 1), incomplete={"p021": {"known": 1}})
+
+    members = project_dossier(parents.answer(), scenarios, "Greta")["related"]["members"]
+
+    assert members["truncated"] is None

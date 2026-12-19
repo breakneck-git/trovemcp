@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `project_dossier` counts every relation of a collection into the projects, not the
+  first one: a page that points at the project through any of them is in `count` and
+  `items` once, and a cut field of any of them is named in `truncated`. Each collection
+  of `related` gives `fields`, all the relations, beside `field`, the first of them,
+  kept as it was. The projects' own collection is no longer skipped: with a relation
+  into itself (a parent, sub-projects) it has an entry in `related`, without the project
+  itself.
+- `describe` and the `degraded` of every answer name a property whose name is a key the
+  page has of its own (`url`, `id`, `version`, `archived`, `created_time`,
+  `last_edited_time`): the page's key is what is read and filtered, and the line says
+  so, and that a write by the name still reaches the property.
 - `move_page` with `dry_run` into a collection answers `adds_to_schema`: the properties
   (name, type, and the options of a select, multi-select or status) the move adds to the
   schema of the collection it goes into. Without `missing_properties`, or with `"add"`,
