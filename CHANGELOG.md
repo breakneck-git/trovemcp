@@ -69,6 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `writes` with a `since` that falls outside years 1 to 9999 in UTC (`0001-01-01`
   in a timezone east of UTC, `9999-12-31T23:00-05:00`) failed with an `OverflowError`
   the client saw as no answer of the tool; it is refused, naming `since`.
+- A `create_page` that took a page found after a lost answer, and then broke
+  before its row was done, no longer has a retry with its key take that page as
+  one made as asked: the row keeps how the page was held with its id, and the
+  retry answers as the call would have (`not_as_asked`, a body version
+  `unknown`), so a revert does not trash what may be another's. A row kept before
+  this, and one whose body asked is not kept, tells no body: its version stays
+  `unknown`.
 - A database from before schema 5 with a `[[sources]]` entry named `pages` moves
   that collection's passes aside with it, as its marks: a pass of it no longer
   counts as a sweep of the pages outside databases, which waited up to a day for

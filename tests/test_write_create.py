@@ -1263,6 +1263,123 @@ def test_another_request_with_the_key_holds_the_page_to_the_earlier_body(
     assert again["input_differed"] is True and again["not_as_asked"] == ["body"]
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["held", "a row kept before"])
+def test_a_page_found_not_as_asked_and_broken_after_is_held_so_on_the_retry(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """The row learnt the page's id, then a bug ended the call before the row was done:
+    the retry takes that page as the look found it, not as one made as asked, and a
+    revert does not trash what may be another's. A row kept before rows kept how the
+    page was held tells no body."""
+    put_others(fake, "Someone else's")
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    real = daemon.service._learn
+    calls = {"n": 0}
+
+    def learn_once_broken(*args: object, **kwargs: object) -> dict:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("a bug of the daemon")
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(daemon.service, "_learn", learn_once_broken)
+    call = {"op": "create_page", "profile": "keeper", "caller": "t", "parent": MAIN_PARENT,
+            "properties": {"Name": "Mine"}, "idempotency_key": "k-held"}
+    with pytest.raises(RuntimeError):
+        daemon.service.handle(call, os.getuid())
+    (row,) = daemon.writes()
+    assert (row["state"], row["target_id"]) == ("failed", OTHERS)
+    if not held:
+        with daemon.conn:
+            daemon.conn.execute("UPDATE writes SET after_json = json_remove(after_json, "
+                                "'$.held') WHERE id = ?", (row["id"],))
+
+    again = create(daemon, "keeper", properties={"Name": "Mine"}, idempotency_key="k-held")
+
+    assert again["ok"] is True and again["id"] == OTHERS, again
+    assert again.get("not_as_asked") == (["Name"] if held else None), again
+    (row,) = daemon.writes()
+    assert json.loads(row["after_json"])["body_version"] == "unknown"
+    reverted = daemon.call(op="revert", profile="keeper", write_id=again["write_id"])
+    assert reverted["ok"] is False and reverted["code"] == "version_conflict", reverted
+    assert fake.page(OTHERS)["in_trash"] is False
+    assert len(fake.posts()) == 1
+
+
+@pytest.mark.parametrize("broken", [False, True], ids=["one call", "broken, then a retry"])
+def test_a_body_unread_by_the_look_but_read_after_leaves_its_version_unknown(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, broken: bool
+) -> None:
+    """The look could not hold the body to what was asked: a body that reads after it
+    is no sign the page is the one made, and its revert does not trash it; nor on a
+    retry that takes the page by its id after a bug ended the call."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    real = body_read.tree
+    calls = {"n": 0}
+
+    def tree_once_broken(*args: object, **kwargs: object) -> list:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise body_read.OutOfGets("body_too_large", "spent")
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(body_read, "tree", tree_once_broken)
+    if broken:
+        real_learn = daemon.service._learn
+        learnt = {"n": 0}
+
+        def learn_once_broken(*args: object, **kwargs: object) -> dict:
+            learnt["n"] += 1
+            if learnt["n"] == 1:
+                raise RuntimeError("a bug of the daemon")
+            return real_learn(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(daemon.service, "_learn", learn_once_broken)
+        call = {"op": "create_page", "profile": "keeper", "caller": "t",
+                "parent": MAIN_PARENT, "properties": {"Name": "Mine"}, "body": "Hello",
+                "idempotency_key": "k-unread"}
+        with pytest.raises(RuntimeError):
+            daemon.service.handle(call, os.getuid())
+
+    answer = create(daemon, "keeper", properties={"Name": "Mine"}, body="Hello",
+                    idempotency_key="k-unread")
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    (w,) = daemon.writes()
+    assert json.loads(w["after_json"])["body_version"] == "unknown"
+    reverted = daemon.call(op="revert", profile="keeper", write_id=answer["write_id"])
+    assert reverted["ok"] is False and reverted["code"] == "version_conflict", reverted
+    assert fake.page(answer["id"])["in_trash"] is False
+
+
+def test_another_request_with_the_key_of_a_row_without_its_body_leaves_it_unknown(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A row kept before rows kept the body asked: the page found is not held to a
+    body, nor taken for one as asked, and its revert does not trash it."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, "keeper", properties={"Name": "Draft one"}, body="Earlier",
+                   idempotency_key="k-old")
+    assert first["code"] == "outcome_unknown", first
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET after_json = json_remove(after_json, '$.body_plain') "
+            "WHERE id = ?", (first["write_id"],))
+    put_others(fake, "Draft one")
+    age(daemon, first["write_id"], 61)
+
+    again = create(daemon, "keeper", properties={"Name": "Draft two"},
+                   idempotency_key="k-old")
+
+    assert again["ok"] is True and again["id"] == OTHERS, again
+    assert "not_as_asked" not in again, again
+    (w,) = daemon.writes()
+    assert json.loads(w["after_json"])["body_version"] == "unknown"
+    reverted = daemon.call(op="revert", profile="keeper", write_id=again["write_id"])
+    assert reverted["ok"] is False and reverted["code"] == "version_conflict", reverted
+    assert fake.page(OTHERS)["in_trash"] is False
+
+
 # -- 4. revert: to the trash ---------------------------------------------------------
 
 

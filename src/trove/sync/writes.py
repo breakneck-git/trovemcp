@@ -1196,15 +1196,7 @@ class WriteService:
         otherwise it looks for the page in the collection and makes it only when there
         is none. Another request goes as `_create_instead` says."""
         def known() -> dict:
-            try:
-                page = self._get(earlier["target_id"])
-            except _Failed as exc:
-                raise _Unknown(
-                    f"write {earlier['id']} made page {earlier['target_id']}, which could "
-                    f"not be read now ({exc.message})"
-                ) from None
-            return self._take_made(journal, create, _Found(page, self._client.received_at()),
-                                   created=False)
+            return self._take_made(journal, create, self._known(earlier), created=False)
 
         def look() -> dict | None:
             found = self._look(journal, create,
@@ -1246,23 +1238,36 @@ class WriteService:
         journal.take(earlier)
         lost = f"write {earlier['id']} was left without an outcome"
         if earlier["target_id"]:
-            try:
-                found: _Found | None = _Found(
-                    self._get(earlier["target_id"]), self._client.received_at())
-            except _Failed as exc:
-                raise _Unknown(
-                    f"write {earlier['id']} made page {earlier['target_id']}, which could "
-                    f"not be read now ({exc.message})"
-                ) from None
+            found: _Found | None = self._known(earlier)
         else:
-            # The earlier request's body, where its row keeps it: not that of this one.
-            found = self._look(journal, before, lost, json.loads(earlier["after_json"]).get(
-                "body_plain"))
+            # The earlier request's body, where its row keeps it, not that of this one;
+            # a row kept before rows kept it holds the page to no body, nor tells it.
+            kept = json.loads(earlier["after_json"])
+            found = self._look(journal, before, lost, kept.get("body_plain"),
+                               body_kept="body_plain" in kept)
         if found is not None:
             return self._take_made(journal, before, found, created=False, differed=True)
         journal.not_landed()
         self._open_create(journal, create, earlier["idempotency_key"])
         return self._post(journal, profile, create)
+
+    def _known(self, earlier: sqlite3.Row) -> _Found:
+        """The page `earlier` learnt it made, read now, as it was held to what was asked
+        when its id was learnt (`_take_made`): the same answer as then. A row that
+        keeps no such hold (kept before rows did) tells no body: its version stays
+        unknown."""
+        try:
+            page = self._get(earlier["target_id"])
+        except _Failed as exc:
+            raise _Unknown(
+                f"write {earlier['id']} made page {earlier['target_id']}, which could "
+                f"not be read now ({exc.message})"
+            ) from None
+        held = (json.loads(earlier["after_json"] or "null") or {}).get("held")
+        if not isinstance(held, dict):
+            return _Found(page, self._client.received_at(), (), body_told=False)
+        return _Found(page, self._client.received_at(),
+                      tuple(held.get("not_as_asked") or ()), held.get("body_told") is True)
 
     def _made_before(self, earlier: sqlite3.Row, create: _Create) -> dict:
         """The answer to a key whose write is done: the page as Trove holds it, no
@@ -1338,7 +1343,8 @@ class WriteService:
         return self._take_made(journal, create, made, created=True)
 
     def _look(
-        self, journal: _Journal, create: _Create, lost: str, body_plain: str | None
+        self, journal: _Journal, create: _Create, lost: str, body_plain: str | None,
+        *, body_kept: bool = True,
     ) -> _Found | None:
         """The page a POST of `create` may have made, by its creator, not its values
         (a person may edit the page before the retry): the
@@ -1377,19 +1383,22 @@ class WriteService:
             return None
         fetched_at = self._client.received_at()
         page = self._whole(found, create, lost)
-        body_told, differs = self._not_as_asked(create, page, body_plain)
+        body_told, differs = self._not_as_asked(create, page, body_plain, body_kept)
         return _Found(page, fetched_at,
                       tuple(held_to_asked(page, differs, journal.lost_at, "page")), body_told)
 
-    def _not_as_asked(self, create: _Create, page: dict,
-                      body_plain: str | None) -> tuple[bool, list[str]]:
+    def _not_as_asked(self, create: _Create, page: dict, body_plain: str | None,
+                      body_kept: bool = True) -> tuple[bool, list[str]]:
         """What the page found holds not as `create` asked — its fields by name, its
         icon, its body as `body_plain` (None: not held to one) — and whether its body
-        was read: one that could not be is not named."""
+        was read: one that could not be is not named, nor one whose body asked is not
+        kept (`body_kept` False)."""
         props = by_id(page.get("properties") or {})
         differs = [p.name for p in create.planned if not landed(p, props.get(p.pid))]
         if create.icon is not None and strip_file(page.get("icon")) != strip_file(create.icon):
             differs.append("icon")
+        if not body_kept:
+            return False, differs
         if body_plain is None:
             return True, differs
         try:
@@ -1460,7 +1469,14 @@ class WriteService:
         does not trash what may be another's."""
         page, fetched_at = found.page, found.fetched_at
         page_id = page["id"]
-        journal.update(target_id=page_id)
+        # The id and how the page was held, in one UPDATE: a retry that takes the page
+        # by its id answers as this call would have (`_known`).
+        kept = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
+                                  (journal.id,)).fetchone()
+        journal.update(target_id=page_id, after_json=canonical_json({
+            **(json.loads(kept[0] or "null") or {}),
+            "held": {"not_as_asked": list(found.not_as_asked), "body_told": found.body_told},
+        }))
         with journal.failed_once_sent():
             schema = self._learn(create.source, create.schema, create.planned, page)
             written = self._write_through(create.source, schema, page, fetched_at, None)
