@@ -14,7 +14,7 @@ from db_fixtures import SyncDb, page_id, settings_for
 
 from trove.catalog import Catalog
 from trove.config import Scenarios, load_scenarios
-from trove.errors import BadCondition
+from trove.errors import BadCondition, NothingRegistered
 from trove.server import Tools
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
@@ -136,3 +136,32 @@ def test_null_finds_the_items_with_no_value_and_not_null_the_rest(
     found = _ids(tools.query("loans", where={field: {"not": None}}))
     assert page_id(13) in found and page_id(14) not in found
     assert found | _ids(tools.query("loans", where={field: None})) == every
+
+
+# -- none of the collections registered yet ------------------------------------------
+
+
+def test_a_database_the_sync_has_registered_nothing_in_is_refused_saying_so(
+    sync_db: SyncDb
+) -> None:
+    """The config names collections, the sync has not registered one yet: not one of
+    them "cannot be read", none is there."""
+    sync_db.conn.execute("DELETE FROM sync_state")
+    sync_db.conn.commit()
+    tools = tools_for(sync_db)
+
+    for call in (tools.status, tools.describe, tools.writes):
+        with pytest.raises(NothingRegistered, match="has not registered any") as refused:
+            call()
+        assert "cannot be read" not in str(refused.value)
+
+
+def test_the_pages_alone_registered_answer(sync_db: SyncDb) -> None:
+    """The pages outside databases are registered, no database yet: the tools answer,
+    each database named in its own block."""
+    sync_db.conn.execute("DELETE FROM sync_state WHERE collection != 'pages'")
+    sync_db.conn.commit()
+    tools = tools_for(sync_db)
+
+    assert "no sync_state row" in tools.status()["sync_state"]["loans"]["broken"]
+    assert tools.writes()["count"] == 0

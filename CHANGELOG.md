@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `status`, `describe` and `writes` over a database the sync has registered
+  none of the configured collections in yet refuse saying so, and what to do, where
+  they named the first collection as one that `cannot be read`. With only the pages
+  outside databases registered they answer, each database named in its own block.
 - In `where`, null on a title or a text field found no item with an empty one, and
   `{"not": null}` kept it; on a relation `{"not": null}` kept the items with none.
   Null is no value on every field, as `{"exists": false}` reads it.

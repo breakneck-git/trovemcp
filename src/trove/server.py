@@ -48,7 +48,12 @@ from trove.cli import answer_flags
 from trove.config import Scenarios, find_config, load_scenarios
 from trove.db import PAGES, now_utc
 from trove.describe import describe as describe_database
-from trove.errors import BadCondition, CollectionUnavailable, TroveError
+from trove.errors import (
+    BadCondition,
+    CollectionUnavailable,
+    NothingRegistered,
+    TroveError,
+)
 from trove.profiles import TRASH_LEVEL
 from trove.query import BODY_TEXT_MAX, body_texts
 from trove.scenarios import briefing as build_briefing
@@ -425,20 +430,21 @@ class Tools:
 
 def _registered(answer: Answer) -> list[str]:
     """The collections the sync has a `sync_state` row for; one without is named
-    in its own block, and the envelope is of the rest. None at all is a refusal.
+    in its own block, and the envelope is of the rest. None at all is a refusal
+    that says so (`NothingRegistered`).
 
     `pages` is not among them while any other is: its own block says how it
     stands, and a lag of its search must not mark every answer stale."""
     held = []
     for name in answer.names:
-        if name == PAGES:
-            continue
         try:
             answer.state(name)
         except CollectionUnavailable:
             continue
         held.append(name)
-    return held or answer.names
+    if answer.names and not held:
+        raise NothingRegistered(answer.names)
+    return [name for name in held if name != PAGES] or held
 
 
 def _touched(answer: Answer, blocks: Iterable[dict[str, Any]]) -> list[str]:

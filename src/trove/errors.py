@@ -31,6 +31,18 @@ class CollectionUnavailable(TroveError):
         self.reason = reason
 
 
+class NothingRegistered(TroveError):
+    """The config names collections, and the sync has registered none of them yet."""
+
+    def __init__(self, names: list[str]) -> None:
+        super().__init__(
+            "the sync has not registered any of the collections the config names yet "
+            f"({', '.join(names)}): it has not run on this database, or its first pass "
+            "has not ended; start trove-sync, or wait for that pass, then ask again"
+        )
+        self.names = names
+
+
 class UnknownType(TroveError):
     """A Notion property type the flattener has no rule for."""
 
