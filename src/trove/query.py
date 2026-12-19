@@ -506,6 +506,9 @@ def _whole(value: Any, operand: Any) -> bool:
     """The value compared whole, in order: as the database holds it, or, a list at the
     end of a path through relations, also by the titles there (`Reading.untitled`)."""
     stored = _stored(value)
+    if operand is None:
+        # Null is no value, on text as on any field: an empty title is "", not null.
+        return _is_empty(stored)
     untitled = getattr(value, "untitled", None)
     if untitled is None or not isinstance(operand, list):
         return stored == operand
@@ -663,8 +666,10 @@ def _not(field: str, value: Any, operand: Any) -> bool:
     opposite of `contains`, which on a relation or a path also takes a part of a title.
 
     Without the list rule a list would always differ from a lone value, and the filter
-    would keep every item. An item with no value differs from anything.
+    would keep every item. An item with no value differs from anything but null.
     """
+    if operand is None:
+        return not _whole(value, operand)
     if isinstance(value, list) and not isinstance(operand, list):
         return operand not in _leaves(value)
     return not _whole(value, operand)

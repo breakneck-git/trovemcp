@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In `where`, null on a title or a text field found no item with an empty one, and
+  `{"not": null}` kept it; on a relation `{"not": null}` kept the items with none.
+  Null is no value on every field, as `{"exists": false}` reads it.
 - `aggregate` refuses `sum`, `min` and `max` over a field that holds text or a date,
   naming the field, as it refused `avg` and `median`: a sum of text was 0 and the
   least or greatest date null, with no word of why.

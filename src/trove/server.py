@@ -895,6 +895,8 @@ def build_server(tools: Tools) -> MCPServer:
             "a related page, ignoring case, or its whole id; \"\" is refused), "
             "{\"exists\": true}, {\"before\": \"2026-01-01\"}, {\"after\": ...}, "
             "and the inclusive {\"on_or_before\": ...}, {\"on_or_after\": ...}. "
+            "null (or {\"eq\": null}) finds the items with no value, as "
+            "{\"exists\": false} does, an empty text too; {\"not\": null} the rest. "
             "A date bound may be a day word counted from today in the sync "
             "timezone: today, today+7d, today-30d, start_of_week (Monday), "
             "start_of_month, start_of_quarter; any other text that is not a "

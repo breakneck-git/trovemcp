@@ -106,3 +106,33 @@ def test_a_metric_of_numbers_over_numbers_is_answered(
     groups = tools_for(sync_db).aggregate("loans", "Status", metric=metric,
                                           value_field="Fee")["groups"]
     assert {g["key"]: g["value"] for g in groups}["Late"] == value
+
+
+# -- query: null is no value, on text as on any field --------------------------------
+
+
+def _ids(answer: dict) -> set[str]:
+    return {item["id"] for item in answer["items"]}
+
+
+# A value of each kind, and that kind empty: a title, a status, a number, a date, a relation.
+_FULL = {"Name": "Plum", "Status": "Open", "Fee": 2, "Due": "2026-10-20",
+         "Member": [page_id(1)]}
+_EMPTY = {"Name": "", "Status": None, "Fee": None, "Due": None, "Member": []}
+
+
+@pytest.mark.parametrize("field", list(_FULL))
+def test_null_finds_the_items_with_no_value_and_not_null_the_rest(
+    sync_db: SyncDb, field: str
+) -> None:
+    sync_db.put("loans", 13, **_FULL)
+    sync_db.put("loans", 14, **{**_FULL, field: _EMPTY[field]})
+    tools = tools_for(sync_db)
+    every = _ids(tools.query("loans"))
+
+    for null in ({field: None}, {field: {"eq": None}}):
+        assert page_id(14) in _ids(tools.query("loans", where=null))
+        assert page_id(13) not in _ids(tools.query("loans", where=null))
+    found = _ids(tools.query("loans", where={field: {"not": None}}))
+    assert page_id(13) in found and page_id(14) not in found
+    assert found | _ids(tools.query("loans", where={field: None})) == every
