@@ -68,6 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `update_block` on a row of a table keeps a code span that holds `<br>` as its text:
+  the row was cut at every `<br>`, so a cell read as `` `<br>` `` went back to Notion
+  as plain backticks around a line break.
 - A row of a database gone, or a page back from the trash, has the pages outside
   databases swept at most once every `full_interval_s`: rows that went on every
   tick had the whole list read on every tick. After sweeps that failed the wait

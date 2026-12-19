@@ -286,6 +286,27 @@ def test_a_table_row_is_written_by_its_cells(
     assert json.loads(_rows(daemon, "update_block")[0]["before_json"]) == "| x | y |"
 
 
+def test_a_code_span_holding_br_is_written_back_as_read(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    table = other("table", {"table_width": 2, "has_column_header": False,
+                            "has_row_header": False})
+    table["has_children"] = True
+    table["children"] = [other("table_row", {"cells": [
+        [text("a<br>b", code=True)], [text("old")]]})]
+    _put(fake, P1, [table])
+    line = _read(daemon)["markdown"].splitlines()[-1]
+
+    answer = _update(daemon, table["children"][0]["id"], line.replace("old", "new"))
+
+    assert answer["ok"] is True, answer
+    [(_, sent)] = fake.block_updates()
+    first = sent["table_row"]["cells"][0]
+    assert [(r["text"]["content"], (r.get("annotations") or {}).get("code"))
+            for r in first] == [("a<br>b", True)]
+    assert _read(daemon)["markdown"].splitlines()[-1] == line.replace("old", "new")
+
+
 def test_an_empty_cell_is_written_empty(daemon: Daemon, fake: FakeNotion) -> None:
     table = _table(["a", "b"], header=False)
     _put(fake, P1, [table])

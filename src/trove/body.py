@@ -755,13 +755,9 @@ def row(markdown: str, width: int) -> list[list[dict[str, Any]]]:
                       f"{len(cells)} cells")
     out = []
     for cell in cells:
-        spans: list[Span] = []
-        for n, part in enumerate(cell.strip().split(_CELL_BREAK)):
-            if n:
-                spans.append(Span("\n"))
-            tokens = _reader().parseInline(part, {})
-            spans += _Parser(tokens, _CELL).inline(tokens[0]) if tokens else []
-        out.append(rich_text("cell", spans))
+        # Read whole: a `<br>` inside a code span is the span's text.
+        tokens = _reader().parseInline(cell.strip(), {})
+        out.append(rich_text("cell", _Parser(tokens, _CELL).inline(tokens[0]) if tokens else []))
     return out
 
 
@@ -910,6 +906,8 @@ class _Parser:
         linked = False  # the open link has text
         for child in tok.children or []:
             kind = child.type
+            if kind == "html_inline" and self.where is _CELL and child.content == _CELL_BREAK:
+                kind = "hardbreak"
             if kind in ("text", "softbreak", "hardbreak", "code_inline"):
                 text = "\n" if kind.endswith("break") else child.content
                 linked = linked or bool(text)
