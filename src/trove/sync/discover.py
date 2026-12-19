@@ -5,7 +5,8 @@ hundred results, registers each one Trove does not know yet under a collection
 name made from its title (`sources.collection_name`). A partial result, without
 a title, costs one read of that data source. A data source the search does
 not return stays: search "can't provide a complete inventory", and one
-Notion no longer gives is marked by its own pass (403 / 404).
+Notion no longer gives is marked by its own pass: a 404 gone, a 403 refused
+for now, its rows served as stale.
 
 `register` puts the [[sources]] overrides in `data_sources` at the start, taking
 an override's name from a discovered collection that had it.

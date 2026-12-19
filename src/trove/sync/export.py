@@ -8,7 +8,7 @@ answer is made by `server.Tools.query` over a `Catalog` of its own (a `mode=ro`
 reader of the same database): the code is the MCP's, so the contract is one.
 
 The set is published whole or not at all, up to its renames. Every file is written
-to a hidden tmp beside it first. A collection that cannot be read (gone 403 / 404, no schema) gets
+to a hidden tmp beside it first. A collection that cannot be read (gone: a 404; no schema) gets
 the file `{"export_generated_at", "broken": <reason>}`, as MCP answers for it, and the
 set is published with `export.last_error` naming it. When the database refuses the
 reader, an answer breaks the readers' contract ([export.contract], `contract.py`), a write

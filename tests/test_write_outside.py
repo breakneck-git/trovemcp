@@ -190,10 +190,14 @@ def test_a_chain_longer_than_16_parents_is_not_covered(daemon: Daemon) -> None:
     assert "16" in answer["error"]
 
 
+@pytest.mark.parametrize(("status", "code"),
+                         [(404, "object_not_found"), (403, "restricted_resource")])
 def test_a_parent_the_integration_cannot_read_ends_the_chain(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, status: int, code: str
 ) -> None:
-    fake.fail(f"^/v1/blocks/{BLOCK}$", 404, times=1, method="GET", code="object_not_found")
+    """A link Notion refuses, 404 or 403, is not known to be in the area: forbidden,
+    not a notion_error."""
+    fake.fail(f"^/v1/blocks/{BLOCK}$", status, times=1, method="GET", code=code)
 
     answer = retitle(daemon, DEEP, "root")
 

@@ -754,7 +754,8 @@ def mark_confirmed_gone(
     """Set `gone_at` on the candidates Notion confirms deleted (`_confirmed_gone`),
     counted in `pages_gone`; the live ones of a windowed collection that left its
     window are returned for the caller to cut. `read`, when given, takes what
-    was read of each candidate (`seen_of`), None for a 403 or 404.
+    was read of each candidate (`seen_of`), None for a 404 (`GONE`); one refused
+    otherwise, a 403 too, or left unread has no entry.
 
     The marks are dated by the first answer that showed a page gone: a row
     written after it, a page the daemon restored while the check ran, is newer

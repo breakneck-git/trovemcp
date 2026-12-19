@@ -1589,6 +1589,32 @@ def test_the_pages_under_a_page_notion_refuses_stay(
     assert in_pages(conn) == sorted([child["id"], grandchild["id"], other["id"]])
 
 
+def test_the_pages_under_a_trashed_page_notion_then_refuses_with_403_stay_gone(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+) -> None:
+    """A 403 on the page above says nothing of the trash: whether it is in it is not
+    known, the pages under it stay held as they were, gone, not written back live
+    as under a page that is not in the trash."""
+    top, _, _, other = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+    marked = gone_at(conn)
+    assert len(marked) == 3
+
+    fake.fail(rf"^/v1/pages/{top['id']}$", 403, times=100, code="restricted_resource")
+    clock.advance(86400)
+    runner.tick()
+    assert last_run(conn)["kind"] == "full"
+    assert in_pages(conn) == [other["id"]]
+    assert gone_at(conn) == marked
+    reads = [p for m, p, _b, _h in fake.requests if m == "GET" and p == f"/v1/pages/{top['id']}"]
+    assert reads, "the page above is read by id at the sweep"
+
+
 def test_the_pages_under_a_page_moved_into_a_database_stay(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
 ) -> None:
