@@ -21,7 +21,7 @@ import sqlite3
 
 from trove import db
 from trove.errors import TroveError
-from trove.notion import NotionClient
+from trove.notion import NotionClient, NotionHTTPError
 from trove.settings import Settings, Source, bare
 from trove.sources import collection_name, known
 from trove.sync import write
@@ -108,7 +108,11 @@ def discover(
             log.info("discovered data source %s as collection %r", ds_id, name)
     except TroveError as exc:
         error = f"{type(exc).__name__}: {exc}"
-        log.warning("discovery of data sources failed: %s", error)
+        hint = ""
+        if isinstance(exc, NotionHTTPError) and exc.status in (401, 403):
+            hint = ("; check the token, and that the integration is connected to the "
+                    "databases in Notion")
+        log.warning("discovery of data sources failed: %s%s", error, hint)
     after = client.stats()
     counters.requests = after.requests - before.requests
     counters.http_429 = after.http_429 - before.http_429

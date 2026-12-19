@@ -2036,3 +2036,28 @@ def test_start_keeps_the_data_source_titles(conn, fake) -> None:
     titles = dict(conn.execute(
         "SELECT collection, title FROM data_sources WHERE id != ?", (db.PAGES,)).fetchall())
     assert titles == {"loans": "Loans", "notices": ""}  # an untitled source is "", not unknown
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_discovery_says_to_check_the_token_and_the_connection(
+    conn, fake, caplog: pytest.LogCaptureFixture, status: int
+) -> None:
+    fake.fail(r"/v1/search", status, times=1, code="unauthorized")
+
+    make_runner(conn, fake, FakeClock()).start()
+
+    (line,) = [r.getMessage() for r in caplog.records if "discovery" in r.getMessage()]
+    assert str(status) in line
+    assert "check the token" in line
+    assert "connected" in line
+
+
+def test_a_discovery_that_failed_otherwise_gives_no_hint_of_the_token(
+    conn, fake, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake.fail(r"/v1/search", 400, times=1, code="validation_error")
+
+    make_runner(conn, fake, FakeClock()).start()
+
+    (line,) = [r.getMessage() for r in caplog.records if "discovery" in r.getMessage()]
+    assert "token" not in line
