@@ -365,6 +365,60 @@ def test_the_version_of_an_answer_is_of_what_the_write_stored_though_a_list_stay
     assert len(fake.patches()) == 1
 
 
+def _held_cut_by_a_failure(daemon: Daemon, fake: FakeNotion) -> str:
+    """P4 synced with its Owner held cut, its reading refused once; the version
+    `query` shows for it."""
+    _start(daemon, fake)
+    fake.fail(r"/properties/eown", 400, times=1)
+    _synced(daemon)
+    assert "eown" in _held(daemon)
+    return _queried(daemon)
+
+
+def test_a_trash_refused_over_a_list_held_cut_says_to_wait_for_the_sync(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _held_cut_by_a_failure(daemon, fake)
+
+    answer = daemon.call(op="trash_page", profile="wide", page_id=P4, expected_version=version)
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "Owner" in answer["error"] and "wait for a pass of the sync" in answer["error"]
+    assert fake.patches() == []
+
+
+def test_a_write_refused_before_its_patch_goes_again_over_a_list_held_cut_says_to_wait(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _held_cut_by_a_failure(daemon, fake)
+    # The first look reads the list cut as the row holds it, so the write goes; the
+    # look before the PATCH goes again reads it whole.
+    fake.fail(r"/properties/eown", 400, times=1)
+    fake.fail(f"/v1/pages/{P4}$", 429, times=1, method="PATCH", retry_after="0")
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "Owner" in answer["error"] and "wait for a pass of the sync" in answer["error"]
+    assert len(fake.patches()) == 1
+
+
+def test_a_list_longer_than_trove_reads_is_no_reason_to_wait_for_the_sync(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    pages = daemon.settings.sync.relation_page_limit
+    _start(daemon, fake, link=[page_id(10_000 + i) for i in range(100 * pages + 1)])
+    assert "limit" in _held(daemon)["eown"]
+
+    # A version the page is not at, nothing seen changed: no pass reads that list whole.
+    answer = daemon.call(profile="editor", page_id=P4, expected_version="0" * 64,
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "wait for a pass" not in answer["error"], answer
+
+
 def _joins_after(monkeypatch: pytest.MonkeyPatch, fake: FakeNotion, module: object,
                  name: str) -> None:
     """Right after `module.name` stores the page a write just made, someone adds
