@@ -23,8 +23,7 @@ from test_write_daemon import P1, Daemon
 
 from trove import body_search, db
 from trove.settings import BodySettings
-from trove.sync import bodies, body_queue, body_read, body_write
-from trove.sync.writes import WriteService
+from trove.sync import bodies, body_queue, body_read, body_write, writes
 
 OLD = "old\n\n- item\n\n  - under\n"
 
@@ -728,11 +727,13 @@ def test_a_write_that_breaks_on_a_bug_ends_failed_and_holds_no_body_back(
     def broken(*_args: object, **_kwargs: object) -> None:
         raise TypeError("a bug of ours")
 
-    monkeypatch.setattr(WriteService, "_check_cut", broken)
+    # The check of the page's long lists, before the PATCH is sent.
+    monkeypatch.setattr(writes, "_check_cut", broken)
     answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                          properties={"Amount": 42})
 
     assert answer["code"] == "internal_error", answer
+    assert fake.patches() == []
 
     (row,) = [r for r in daemon.writes() if r["op"] == "update_page"]
     assert (row["state"], row["reason"]) == ("failed", "TypeError")
