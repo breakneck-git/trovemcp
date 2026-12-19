@@ -36,8 +36,8 @@ from trove.notion import (
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
+    PageRefusals,
     ResultLimit,
-    refused_for_the_page,
 )
 from trove.settings import Settings, Source
 from trove.sync import passes, relations, write
@@ -213,6 +213,7 @@ def _read(
     # Written an answer at a time, as a pass over a collection writes its listing.
     answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters)
     pages = answer.read(client.iter_search_pages(oldest_first=oldest_first))
+    refusals = PageRefusals()
     while True:
         try:
             _seq, fetched_at, found = next(pages)
@@ -229,13 +230,14 @@ def _read(
             except NotionHTTPError as exc:
                 if exc.status in passes.GONE_STATUSES:
                     continue  # gone between the search and the read
-                if not refused_for_the_page(exc):
+                if not refusals.for_the_page(exc):
                     raise
                 # Refused for the page itself, and on every read: the pages after
                 # it are read all the same. It is passed over, and said.
                 log.warning("%s: %s: page %s is not read: %s",
                             source.name, now, found["id"], exc)
                 continue
+            refusals.read()
             fetched_at = client.received_at() or fetched_at
         edited: datetime | None = None
         refusal: EditTimeRefused | None = None

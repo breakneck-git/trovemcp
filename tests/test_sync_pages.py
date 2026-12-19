@@ -33,7 +33,12 @@ from trove import db, sources
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.errors import ConfigInvalid, TroveError
-from trove.notion import NotionHTTPError, NotionUnavailable, RateLimited
+from trove.notion import (
+    REFUSALS_IN_A_ROW,
+    NotionHTTPError,
+    NotionUnavailable,
+    RateLimited,
+)
 from trove.server import Tools
 from trove.settings import Source, load_settings
 from trove.sync import heartbeat, outside, write
@@ -264,7 +269,8 @@ def test_a_page_notion_refuses_by_id_is_passed_over_and_the_search_goes_on(
 
 @pytest.mark.parametrize(
     ("status", "raised"),
-    [(401, NotionHTTPError), (429, RateLimited), (500, NotionUnavailable)],
+    [(401, NotionHTTPError), (408, NotionHTTPError), (409, NotionHTTPError),
+     (429, RateLimited), (500, NotionUnavailable)],
 )
 def test_a_read_by_id_that_would_fail_every_page_stops_the_search(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int, raised: type
@@ -280,6 +286,59 @@ def test_a_read_by_id_that_would_fail_every_page_stops_the_search(
 
     assert made[2]["id"] not in in_pages(conn)
     assert last_run(conn)["ok"] == 0
+
+
+def test_refusals_alike_on_every_page_read_by_id_stop_the_search(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    # A 400 that answers every read alike is not the pages' own: past a few alike
+    # in a row the pass stops, as for any refusal that would meet every page.
+    made = [loose(n, T0 - timedelta(minutes=n)) for n in range(REFUSALS_IN_A_ROW + 2)]
+    for one in made:
+        fake.put_loose_page(one)
+    fake.partial_search()
+    fake.fail(r"^/v1/pages/[^/]+$", 400, times=100, code="validation_error")
+
+    with pytest.raises(NotionHTTPError):
+        sweep(conn, fake, path, T0)
+
+    assert in_pages(conn) == []
+    assert last_run(conn)["ok"] == 0
+
+
+def test_refusals_with_pages_read_between_them_do_not_stop_the_search(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    # More refusals than REFUSALS_IN_A_ROW in all, but a page read after each.
+    made = [loose(n, T0 - timedelta(minutes=n)) for n in range(2 * REFUSALS_IN_A_ROW + 2)]
+    for one in made:
+        fake.put_loose_page(one)
+    fake.partial_search()
+    for one in made[1::2]:
+        fake.fail(rf"^/v1/pages/{one['id']}$", 400, times=100, code="validation_error")
+
+    sweep(conn, fake, path, T0)
+
+    assert in_pages(conn) == sorted(one["id"] for one in made[0::2])
+    assert last_run(conn)["ok"] == 1
+
+
+def test_a_sweep_keeps_a_page_notion_refuses_by_id_and_says_so(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    kept, other = loose(1, T0), loose(2, T0)
+    fake.put_loose_page(kept)
+    fake.put_loose_page(other)
+    sweep(conn, fake, path, T0)
+    fake.unsearchable(kept["id"])
+    fake.fail(rf"^/v1/pages/{kept['id']}$", 400, times=100, code="validation_error")
+    caplog.set_level(logging.WARNING, logger="trove.sync")
+
+    sweep(conn, fake, path, T0 + timedelta(days=1, seconds=1000))
+
+    assert in_pages(conn) == sorted([kept["id"], other["id"]])
+    assert [rec for rec in caplog.records if kept["id"] in rec.getMessage()]
+    assert last_run(conn)["ok"] == 1
 
 
 def last_run(conn: sqlite3.Connection) -> sqlite3.Row:

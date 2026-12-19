@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads the pages after it. Before, one such page stopped the pass of pages outside
   databases at the same place every time. A refusal that would meet every page
   (401, 429, 5xx, the network) still stops it.
+- A 408 or a 409 (`conflict_error`) on a page read by id is taken as of the moment,
+  not as the page's own: the check of pages gone, the pass of pages outside databases
+  and the writeback stop there and the rest wait for the next pass, as after a 429.
+  Before, the page was passed over as one Notion refuses for itself. Refusals for the
+  page alike (status and code) five in a row are taken for one that answers every
+  page (a header Notion no longer takes), and the reading stops there too, where
+  before every page was asked for and passed over.
 - A key of `properties` (`update_page`, `create_page`) or the `property` of a
   schema change (`update_schema`, `update_schema_destructive`) that is the name of
   one property and the id of another is refused (`invalid_value`), the answer

@@ -22,6 +22,7 @@ from trove import db
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.notion import (
+    REFUSALS_IN_A_ROW,
     STOPPED,
     NotionClient,
     NotionHTTPError,
@@ -405,15 +406,20 @@ def test_get_error_stops_checks_not_pass(fake, conn) -> None:
     assert st["full_error"] is None and st["attempt_error"] is None
 
 
-@pytest.mark.parametrize("status", [401, 429])
-def test_other_get_failure_stops_checks_not_pass(fake, conn, status) -> None:
+# 408 and 409 (conflict_error) are of the moment, not of the page: read again later.
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(401, "unauthorized"), (408, "request_timeout"), (409, "conflict_error"),
+     (429, "rate_limited")],
+)
+def test_other_get_failure_stops_checks_not_pass(fake, conn, status, code) -> None:
     fill(fake, 4)
     client = client_for(fake)
     passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
 
     for n in (1, 2, 3):
         fake.delete(page_id(n))
-    fake.fail(r"^/v1/pages/[^/]+$", status, times=10, retry_after="0")
+    fake.fail(r"^/v1/pages/[^/]+$", status, times=10, retry_after="0", code=code)
     counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
 
     assert len(set(page_gets(fake))) == 1  # nothing after the first candidate
@@ -448,6 +454,24 @@ def test_a_candidate_refused_for_itself_does_not_stop_the_others_and_is_told(
     assert runs(conn)[-1]["ok"] == 1
     told = [r.getMessage() for r in caplog.records if first in r.getMessage()]
     assert len(told) == 1 and "400" in told[0] and "validation_error" in told[0]
+
+
+def test_refusals_alike_on_every_candidate_stop_the_checks_not_the_pass(fake, conn) -> None:
+    # A 400 that answers every read alike (a header Notion no longer takes) is not
+    # the pages' own: past a few alike in a row the rest are not asked for.
+    fill(fake, 10)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    for n in range(1, 9):
+        fake.delete(page_id(n))
+    fake.fail(r"^/v1/pages/[^/]+$", 400, times=100, code="validation_error")
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert len(page_gets(fake)) == REFUSALS_IN_A_ROW
+    assert gone_count(conn) == 0
+    assert counters.pages_gone == 0 and counters.gone_unchecked == 8
+    assert runs(conn)[-1]["ok"] == 1
 
 
 def test_stuck_candidates_do_not_starve(fake, conn) -> None:

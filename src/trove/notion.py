@@ -119,12 +119,43 @@ STOPPED = "the sync was asked to stop"
 GONE_STATUSES = (403, 404)
 
 
+# Refusals for the page, alike (status and code) and in a row, past which they are
+# taken for one that answers every page (`PageRefusals`).
+REFUSALS_IN_A_ROW = 5
+
+
 def refused_for_the_page(exc: BaseException) -> bool:
     """Whether Notion refused this page alone: a 4xx other than 401, 403 and 429,
-    which would answer every page alike. Retrying the page cannot help, and
+    which would answer every page alike, and 408 and 409, which are of the moment:
+    the page is to be read again later. Retrying the page cannot help, and
     neither does stopping the pages after it."""
     return isinstance(exc, NotionHTTPError) and 400 <= exc.status < 500 \
-        and exc.status not in (401, 403, 429)
+        and exc.status not in (401, 403, 408, 409, 429)
+
+
+class PageRefusals:
+    """The refusals for the page met while reading pages one by one. A refusal is
+    the page's own (`refused_for_the_page`) until REFUSALS_IN_A_ROW alike, by
+    status and code, come in a row: then it is taken for one that answers every
+    page (a header Notion no longer takes), and the reading stops. A page read
+    between them starts the count anew."""
+
+    def __init__(self) -> None:
+        self._last: tuple[int, str | None] | None = None
+        self._run = 0
+
+    def read(self) -> None:
+        """A page was read: the refusals before it were not in a row."""
+        self._last, self._run = None, 0
+
+    def for_the_page(self, exc: BaseException) -> bool:
+        """Whether `exc` refused this page alone, and the next pages are to be read."""
+        if not isinstance(exc, NotionHTTPError) or not refused_for_the_page(exc):
+            return False
+        alike = (exc.status, exc.code)
+        self._run = self._run + 1 if alike == self._last else 1
+        self._last = alike
+        return self._run < REFUSALS_IN_A_ROW
 
 
 class Stopped(TroveError):

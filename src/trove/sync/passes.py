@@ -33,10 +33,10 @@ from trove.notion import (
     NotionClient,
     NotionHTTPError,
     NotionUnavailable,
+    PageRefusals,
     RateLimited,
     RequestStats,
     Stopped,
-    refused_for_the_page,
 )
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
 from trove.settings import Settings, Source, bare, zone_of
@@ -733,9 +733,11 @@ def _confirmed_gone(
     At most `limit` are read, in an order that changes with the start of the
     pass, so no candidate holds a place for good; the rest, and everything
     after a read that fails for a reason that is not the page's own (5xx, the
-    network, 429, a token refused with 401), wait for the next full pass. A page
-    Notion refuses for itself (another 4xx) is not gone either; it stays
-    unchecked, is logged, and the candidates after it are read.
+    network, 429, a token refused with 401, a 408 or 409 of the moment), wait for
+    the next full pass. A page Notion refuses for itself (another 4xx) is not gone
+    either; it stays unchecked, is logged, and the candidates after it are read,
+    unless refusals alike come in a row: then they answer every page
+    (`PageRefusals`), and the rest wait as well.
     """
     order = sorted(candidates, key=lambda i: hashlib.sha256((now + i).encode()).hexdigest())
     gone: list[str] = []
@@ -743,12 +745,13 @@ def _confirmed_gone(
     answered_at: str | None = None
     # Counted down as each is read, so an interrupt partway leaves the true count.
     counters.gone_unchecked = len(order)
+    refusals = PageRefusals()
     for page_id in order[:limit]:
         try:
             page = client.get_page(page_id)
         except NotionHTTPError as exc:
             if exc.status not in GONE_STATUSES:
-                if not refused_for_the_page(exc):
+                if not refusals.for_the_page(exc):
                     break
                 # Refused for the page itself, and on every read: not gone, and no
                 # reason to leave the rest unread. It stays unchecked, and is said.
@@ -761,6 +764,7 @@ def _confirmed_gone(
             continue
         except (NotionUnavailable, RateLimited):
             break
+        refusals.read()
         counters.gone_unchecked -= 1
         if flagged_gone(page) or left_source(page, source):
             gone.append(page_id)
