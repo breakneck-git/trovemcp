@@ -3,7 +3,8 @@
 `api_unsupported` of a write that asks for it, made before Notion is asked.
 
 From the API reference: update-data-source-properties, property-object,
-move-page and page-property-values. The order of properties is in none of
+move-page, page-property-values and update-database (its icon and cover take an
+object, never null). The order of properties is in none of
 them: taken as not possible.
 """
 
@@ -25,6 +26,7 @@ LIMITS: Mapping[str, str] = MappingProxyType({
     "place_conversion": "a place property is not converted to or from another type",
     "property_order": "the order of the properties of a data source is not set",
     "move": "a database or a block is not moved",
+    "database_icon_cover": "the icon or the cover of a database is not removed",
     "hosted_file": (
         "a file Notion hosts is not written by a link to it; the Notion API keeps "
         "or attaches one only by a file upload, which Trove does not make"

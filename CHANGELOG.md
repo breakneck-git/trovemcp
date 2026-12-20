@@ -135,6 +135,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sync reads on a long page body from the request that got no answer (network,
   5xx, 429), not from the start: what it read before is kept for its next round.
   An edit of the page meanwhile, or a restart of the sync, reads it anew whole.
+- `update_database` no longer sends null to remove the icon or the cover of a
+  database: Notion takes an object there, never null, and refused every such
+  write with HTTP 400. `clear` naming `icon` or `cover` (or either given as null)
+  is now refused `api_unsupported` before Notion is asked, and `describe` lists
+  it in `api_limits` (`database_icon_cover`); remove them in the Notion interface.
+  A write that put an icon or a cover on a database that had none is not
+  reverted: `revert` refuses it whole before sending, and the write's answer and
+  its `dry_run` say `revertible: false` beforehand. A revert of any other write
+  to a database still puts back its icon, cover, title and description in one
+  request.
 - The description of `comments` says how far its `oldest first` goes: Notion gives
   a comment's `created_time` to the minute, so those of one minute stand as they
   were listed (the page's own, then block by block), not as they were made.

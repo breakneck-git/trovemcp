@@ -150,5 +150,6 @@ def test_describe_lists_what_the_api_cannot_do(daemon: Daemon) -> None:
     limits = _session(_config(daemon), body)["api_limits"]
 
     assert set(limits) == {"option_rename", "status_groups", "title", "place_conversion",
-                           "property_order", "move", "hosted_file"}
+                           "property_order", "move", "hosted_file",
+                           "database_icon_cover"}
     assert "not moved" in limits["move"]

@@ -1305,6 +1305,12 @@ class FakeNotion:
                  "parent", "show_data_source_title"}
         if set(body) - known:
             raise _invalid(f"body has no {sorted(set(body) - known)}")
+        # Notion's own words (API 2026-03-11): the icon and the cover of a database
+        # take an object, never null.
+        for key in ("icon", "cover"):
+            if key in body and body[key] is None:
+                raise _invalid(f"body.{key} should be an object or undefined, instead was "
+                               "`null`.")
         for key in ("title", "description"):
             if key in body:
                 database[key] = [

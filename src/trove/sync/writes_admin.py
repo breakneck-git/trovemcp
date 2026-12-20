@@ -56,7 +56,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from trove import db, sources
-from trove.api_limits import check_change, check_new_status
+from trove.api_limits import check_change, check_new_status, refused
 from trove.body import same_text
 from trove.flatten import hosted, strip_file
 from trove.notion import (
@@ -100,7 +100,8 @@ from trove.write_values import (
 _COMMON_KEYS = {"op", "profile", "caller", "dry_run"}
 # What update_database writes: a move (`parent`) is not among them.
 _DATABASE_FIELDS = ("title", "description", "icon", "cover", "is_inline", "is_locked")
-# What update_database empties by `clear`: the MCP server drops null arguments.
+# What update_database would empty by `clear` (the MCP server drops null
+# arguments): Notion empties neither, so naming one is refused `api_unsupported`.
 _DATABASE_CLEARED = ("icon", "cover")
 # What update_view writes; create_view takes them too, but `name`.
 _VIEW_FIELDS = ("name", "filter", "sorts", "quick_filters", "configuration")
@@ -493,6 +494,7 @@ class AdminWrites:
             return self._write_view(journal, look, before, after, dry_run=dry)
         if reverse == "update_database":
             _no_hosted(row["id"], before)
+            _no_database_icon_removed(row["id"], before)
             journal.reverts = row["id"]
             look = self._database_named(journal, profile, reverse, row)
             body = {key: _database_back(key, value) for key, value in before.items()}
@@ -720,7 +722,8 @@ class AdminWrites:
                          unchanged)
         if dry_run:
             return journal.dry_run(
-                notion_request={"method": "PATCH", "path": f"/v1/databases/{db_id}", "body": body})
+                notion_request={"method": "PATCH", "path": f"/v1/databases/{db_id}", "body": body},
+                revertible=_database_revertible(before.held))
 
         check = _Check(lambda: _read(self._client.get_database, db_id), lambda seen: all(
             _database_holds(k, seen.get(k), v) for k, v in body.items()
@@ -732,6 +735,7 @@ class AdminWrites:
             answer = {
                 "ok": True, "write_id": journal.id, "database": _database_shown(patched),
                 "diff": _flat_diff(body, before.held, after),
+                "revertible": _database_revertible(before.held),
             }
             journal.end("done", after_json=canonical_json(after))
             return answer
@@ -1441,6 +1445,8 @@ def _database_body(request: dict) -> dict[str, Any]:
                 raise Refused("invalid_value", f"{key} must be true or false")
             body[key] = request[key]
     _cleared(request, body, _DATABASE_CLEARED)
+    if emptied := [key for key in _DATABASE_CLEARED if key in body and body[key] is None]:
+        raise refused("database_icon_cover", " and ".join(emptied))
     if not body:
         raise Refused(
             "invalid_value",
@@ -1540,6 +1546,34 @@ def _no_hosted(write_id: int, before: Mapping[str, Any]) -> None:
             "invalid_value",
             f"write {write_id} replaced {' and '.join(lost)} Notion hosts: Notion cannot "
             "bring an image it hosts back through its API; set it again by hand",
+        )
+
+
+def _database_revertible(before: Mapping[str, Any]) -> bool:
+    """Whether a revert of a write to a database, from what it held before it, can
+    put back its icon and its cover: not one Notion hosts, which no link writes
+    back, nor one the database did not have, which Notion does not remove."""
+    return not (_put_where_none(before) or any(hosted(before.get(key))
+                                               for key in _DATABASE_CLEARED))
+
+
+def _put_where_none(before: Mapping[str, Any]) -> list[str]:
+    """The icon and the cover a write put on a database that had none."""
+    return [key for key in _DATABASE_CLEARED if key in before and before[key] is None]
+
+
+def _no_database_icon_removed(write_id: int, before: Mapping[str, Any]) -> None:
+    """Refused, the whole revert before anything is sent, when the write put an icon
+    or a cover on a database that had none: Notion does not remove it."""
+    if put := _put_where_none(before):
+        rest = [key for key in before if key not in _DATABASE_CLEARED]
+        raise Refused(
+            "invalid_value",
+            f"write {write_id} put {' and '.join(put)} on a database that had none: the "
+            "Notion API does not remove it, so the write is not reverted; remove it in the "
+            "Notion interface"
+            + (f", and give {', '.join(rest)} back by update_database from what the write "
+               "held before it" if rest else ""),
         )
 
 

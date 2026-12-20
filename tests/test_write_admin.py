@@ -929,7 +929,7 @@ def test_update_database_takes_something_to_write(daemon: Daemon, fake: FakeNoti
 def test_update_database_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     answer = daemon.call(op="update_database", profile="owner", collection="example_db",
                          is_locked=True, dry_run=True)
-    assert list(answer) == ["ok", "dry_run", "write_id", "notion_request"]
+    assert list(answer) == ["ok", "dry_run", "write_id", "notion_request", "revertible"]
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert answer["notion_request"] == {
         "method": "PATCH", "path": f"/v1/databases/{DB_MAIN}", "body": {"is_locked": True}}
@@ -975,26 +975,6 @@ def test_a_collection_out_of_a_database_has_none_to_administer(
     assert answer["code"] == "invalid_value", answer
     assert "not in a database" in answer["error"]
     assert db_patches(fake) == []
-
-
-def test_update_database_clears_the_icon_and_the_cover_it_names(
-    daemon: Daemon, fake: FakeNotion
-) -> None:
-    """The MCP server drops null arguments: `clear` is how a client clears them."""
-    fake.database(DB_MAIN)["icon"] = {"type": "emoji", "emoji": "🗂"}
-    fake.database(DB_MAIN)["cover"] = {"type": "external",
-                                       "external": {"url": "https://example.com/c.png"}}
-    answer = daemon.call(op="update_database", profile="owner", collection="example_db",
-                         clear=["icon", "cover"])
-    assert answer["ok"] is True, answer
-    assert db_patches(fake) == [{"icon": None, "cover": None}]
-    assert fake.database(DB_MAIN)["icon"] is None and fake.database(DB_MAIN)["cover"] is None
-
-    answer = daemon.call(op="revert", profile="owner", write_id=answer["write_id"])
-    assert answer["ok"] is True, answer
-    assert fake.database(DB_MAIN)["icon"] == {"type": "emoji", "emoji": "🗂"}
-    assert fake.database(DB_MAIN)["cover"] == {
-        "type": "external", "external": {"url": "https://example.com/c.png"}}
 
 
 @pytest.mark.parametrize(("request_", "says"), [
@@ -1072,6 +1052,8 @@ def test_revert_of_a_database_changed_since_is_a_version_conflict(
 def test_revert_of_a_database_leaves_an_edit_made_right_after_the_write(
     daemon: Daemon, fake: FakeNotion, key: str, ours: str, edited: object
 ) -> None:
+    # An icon where none was could not be reverted at all: the edit is to one held.
+    fake.database(DB_MAIN)["icon"] = {"type": "emoji", "emoji": "🗂"}
     edit_after_patch(fake, fake.database(DB_MAIN), key, edited)
     first = daemon.call(op="update_database", profile="owner", collection="example_db",
                         **{key: ours})

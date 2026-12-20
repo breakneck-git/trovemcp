@@ -2011,11 +2011,13 @@ def build_server(tools: Tools) -> MCPServer:
         description=(
             "Change the database that holds a collection: its title, description, "
             "icon (one emoji), cover (an image URL), is_inline, is_locked (locked from "
-            "editing in the Notion app); 'clear' lists what to empty (icon, cover). "
-            "Level admin on every collection of that "
+            "editing in the Notion app). Notion does not remove the icon or the cover "
+            "of a database: 'clear' naming icon or cover is refused api_unsupported; "
+            "remove them in Notion. Level admin on every collection of that "
             "database: a database holding a data source Trove does not sync is "
-            "refused. revert puts back what it changed. 'dry_run' returns the request "
-            "it would send."
+            "refused. revert puts back what it changed, but not an icon or a cover "
+            "put where none was: 'revertible' in the answer says so before. "
+            "'dry_run' returns the request it would send and 'revertible'."
         ),
         annotations=WRITES,
     )

@@ -1488,22 +1488,23 @@ def test_update_schema_takes_the_hash_describe_gives_and_goes_through_the_daemon
     assert row["op"] == "update_schema" and row["caller"] == CALLER
 
 
-def test_update_database_clears_the_icon_through_the_server(
+def test_update_database_does_not_clear_the_icon_through_the_server(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """A null argument never reaches the daemon: `clear` does."""
+    """A null argument never reaches the daemon: `clear` does, and Notion removes
+    no icon of a database."""
     daemon.profiles_path.write_text(PROFILES + OWNER)
     database = fake.database(database_of(MAIN.data_source_id))
     database["icon"] = {"type": "emoji", "emoji": "🗂"}
 
-    async def body(s: Session) -> dict:
-        return _payload(await s.call("update_database", collection="example_db",
+    async def body(s: Session) -> str:
+        return _refusal(await s.call("update_database", collection="example_db",
                                      clear=["icon"]))
 
-    answer = _session(_config(daemon), body, TROVE_PROFILE="owner")
+    refusal = _session(_config(daemon), body, TROVE_PROFILE="owner")
 
-    assert answer["ok"] is True, answer
-    assert database["icon"] is None
+    assert refusal.startswith("api_unsupported: icon: "), refusal
+    assert database["icon"] == {"type": "emoji", "emoji": "🗂"}
 
 
 # -- read_body --------------------------------------------
