@@ -1,6 +1,7 @@
 """The full-run wrapper: one run per machine, the rest queue behind it."""
 import importlib.util
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -12,16 +13,23 @@ import pytest
 WRAPPER = Path(__file__).resolve().parent.parent / "tools" / "full_test_run.py"
 
 
-def run_wrapper(lock, cmd, *extra, **popen):
-    return subprocess.Popen(
-        [sys.executable, str(WRAPPER), "--lock-path", str(lock), "--cmd", cmd, *extra],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **popen,
-    )
-
-
 def py(code):
     # --cmd is parsed with shlex, so the program goes in as one quoted word.
     return f'{sys.executable} -c "{code}"'
+
+
+# A lint step that passes at once: the real ruff and mypy are not what these
+# tests are about.
+LINT_OK = py("pass")
+
+
+def run_wrapper(lock, cmd, *extra, lint=(LINT_OK,), **popen):
+    steps = [arg for step in lint for arg in ("--lint-cmd", step)]
+    return subprocess.Popen(
+        [sys.executable, str(WRAPPER), "--lock-path", str(lock), "--cmd", cmd, *steps,
+         *extra],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **popen,
+    )
 
 
 def wait_for(path, timeout=10):
@@ -221,7 +229,7 @@ def test_the_lock_path_comes_from_the_environment_without_the_option(tmp_path):
     lock = tmp_path / "shared.lock"
     env = {**os.environ, "TROVE_FULL_RUN_LOCK": str(lock)}
     proc = subprocess.Popen(
-        [sys.executable, str(WRAPPER), "--cmd", py("print(1)")],
+        [sys.executable, str(WRAPPER), "--cmd", py("print(1)"), "--lint-cmd", LINT_OK],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
     )
     out, _ = proc.communicate(timeout=30)
@@ -252,7 +260,8 @@ def test_workers_that_are_not_a_count_are_refused_before_the_queue(
 def test_a_directory_as_the_lock_is_refused(tmp_path, by_env):
     lock = tmp_path / "a-directory"
     lock.mkdir()
-    cmd = [sys.executable, str(WRAPPER), "--cmd", py("print('the run happened')")]
+    cmd = [sys.executable, str(WRAPPER), "--cmd", py("print('the run happened')"),
+           "--lint-cmd", LINT_OK]
     env = dict(os.environ)
     if by_env:
         env["TROVE_FULL_RUN_LOCK"] = str(lock)
@@ -285,3 +294,46 @@ def test_a_run_without_the_deployment_guard_says_so_and_stays_as_green(tmp_path,
         assert "GUARD NOT RUN" not in out
     else:
         assert last.startswith("GUARD NOT RUN: TROVE_DEPLOYMENT_GUARD"), out
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("full_test_run", WRAPPER)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_failing_lint_step_stops_the_run_before_the_queue(tmp_path):
+    proc = run_wrapper(tmp_path / "lock", py("print('the run happened')"),
+                       lint=(py("raise SystemExit(1)"), py("print('second step ran')")))
+    out, _ = proc.communicate(timeout=30)
+
+    assert proc.returncode == _module().LINT_RC, out
+    assert "LINT FAILED" in out and "Traceback" not in out
+    assert "second step ran" in out  # every step runs, all of what fails is shown
+    assert "the run happened" not in out
+    assert not (tmp_path / "lock").exists()  # the lock was not taken
+
+
+def test_a_green_lint_lets_the_run_go(tmp_path):
+    proc = run_wrapper(tmp_path / "lock", py("print('the run happened')"),
+                       lint=(py("print('lint ran')"), LINT_OK))
+    out, _ = proc.communicate(timeout=30)
+
+    assert proc.returncode == 0, out
+    assert out.index("lint ran") < out.index("the run happened")
+
+
+def test_the_lint_rc_is_none_of_the_others():
+    module = _module()
+    assert module.LINT_RC not in {module.TIMEOUT_RC, module.REFUSED_RC, *range(6)}
+
+
+def test_the_lint_steps_are_those_of_ci():
+    """The wrapper catches before a push what the lint job of CI would."""
+    ci = (WRAPPER.parent.parent / ".github" / "workflows" / "ci.yml").read_text()
+    job = ci.split("\n  lint:\n", 1)[1].split("\n  test:\n", 1)[0]
+    steps = [line.split("- run:", 1)[1].strip() for line in job.splitlines()
+             if "- run:" in line and "uv sync" not in line]
+    assert steps and [shlex.split(s) for s in steps] == _module().LINT_CMDS

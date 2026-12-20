@@ -5,6 +5,11 @@
 Several full runs at once on one machine slow each other down and time out,
 so they take turns. The wrapper runs `uv run pytest -q` from the root of its
 own clone, plus any arguments given, and exits with pytest's exit code.
+
+* Lint first: before the queue it runs the steps of CI's lint job
+  (`LINT_CMDS`: `uv run --locked ruff check`, `uv run --locked mypy`), every
+  one of them. If any fails it exits 123 (`LINT_RC`) with a `LINT FAILED`
+  line: pytest does not run and the lock is not taken.
 Without a `TROVE_DEPLOYMENT_GUARD` file the last line says the guard's tests did
 not run; the exit code stays pytest's.
 
@@ -31,7 +36,8 @@ not run; the exit code stays pytest's.
   more is refused (rc 125) before the queue.
 
 For the wrapper's own tests: `--lock-path` swaps the lock file (over
-`TROVE_FULL_RUN_LOCK`), `--cmd` swaps the command (shell syntax). The command
+`TROVE_FULL_RUN_LOCK`), `--cmd` swaps the command (shell syntax), and each
+`--lint-cmd` is one lint step in place of `LINT_CMDS` (shell syntax). The command
 is an option, not an environment variable, so a forgotten export cannot
 silently replace the real run.
 """
@@ -64,6 +70,9 @@ WORKERS_ENV = "TROVE_TEST_WORKERS"
 DEFAULT_WORKERS = 4
 TIMEOUT_RC = 124  # like timeout(1)
 REFUSED_RC = 125  # like timeout(1): the wrapper itself could not start
+# The steps of CI's lint job, in its order (a test holds them to ci.yml).
+LINT_CMDS = [["uv", "run", "--locked", "ruff", "check"], ["uv", "run", "--locked", "mypy"]]
+LINT_RC = 123  # a lint step failed: no pytest code (0-5), nor 124 or 125
 
 
 def _fmt(seconds):
@@ -198,11 +207,22 @@ def _workers(workers, pytest_args):
     return ["-n", str(workers)]
 
 
+def lint(steps):
+    """Run every lint step from the root of the clone; the ones that failed."""
+    failed = []
+    for step in steps:
+        print(f"lint: {shlex.join(step)}", flush=True)
+        if subprocess.run(step, cwd=ROOT, check=False).returncode != 0:
+            failed.append(shlex.join(step))
+    return failed
+
+
 def main(argv):
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--max-minutes", type=float, default=DEFAULT_MAX_MINUTES)
     parser.add_argument("--lock-path", default=os.environ.get(LOCK_ENV) or LOCK_PATH)
     parser.add_argument("--cmd")
+    parser.add_argument("--lint-cmd", action="append")
     parser.add_argument("--workers",
                         default=os.environ.get(WORKERS_ENV) or str(DEFAULT_WORKERS))
     opts, pytest_args = parser.parse_known_args(argv)
@@ -213,6 +233,11 @@ def main(argv):
         return REFUSED_RC
     cmd = (shlex.split(opts.cmd) if opts.cmd else PYTEST_CMD) + _workers(
         opts.workers, pytest_args) + pytest_args
+    failed = lint([shlex.split(s) for s in opts.lint_cmd] if opts.lint_cmd else LINT_CMDS)
+    if failed:
+        print(f"LINT FAILED: {'; '.join(failed)} - the tests did not run, the lock "
+              f"was not taken (rc={LINT_RC})", flush=True)
+        return LINT_RC
 
     proc = None
 
