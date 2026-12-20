@@ -80,15 +80,16 @@ SECOND_PAGE = ("a retry without idempotency_key makes a second page; look under 
                "parent and in `writes` first")
 
 
-# The keys every request to the daemon may carry: the server fills the first
-# three in itself.
-COMMON_KEYS = frozenset({"op", "profile", "caller", "dry_run"})
+# The keys of a request the server fills in itself, never a tool's parameter.
+SERVER_KEYS = frozenset({"op", "profile", "caller"})
+# The keys every request to the daemon may carry.
+COMMON_KEYS = SERVER_KEYS | {"dry_run"}
 # Reads through the daemon (level read), by the keys each takes: no profile
 # decides them, no row of `writes` is made. A profile or caller named is let be.
 READ_KEYS: Mapping[str, frozenset[str]] = {
-    "read_body": frozenset({"op", "profile", "caller", "page_id", "with_ids"}),
-    "comments": frozenset({"op", "profile", "caller", "page_id", "anchor", "after"}),
-    "list_templates": frozenset({"op", "profile", "caller", "collection", "after"}),
+    "read_body": SERVER_KEYS | {"page_id", "with_ids"},
+    "comments": SERVER_KEYS | {"page_id", "anchor", "after"},
+    "list_templates": SERVER_KEYS | {"collection", "after"},
 }
 # The operations that only read: what the server's call waits on is lost as a read.
 READ_OPS = frozenset(READ_KEYS)

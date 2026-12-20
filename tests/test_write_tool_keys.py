@@ -13,8 +13,6 @@ from test_server_write import Session, _config, _session
 from trove import write_protocol
 from trove.sync import writes
 
-# Keys of a request the server fills in itself, never a tool's parameter.
-_FILLED = {"op", "profile", "caller"}
 # Parameters the server takes for itself and does not send on: read_body cuts the
 # body the daemon gives whole into pieces (`Tools.read_body` in server.py).
 _SERVERS_OWN = {"read_body": {"offset", "max_chars"}}
@@ -34,7 +32,7 @@ def test_each_tool_through_the_daemon_takes_the_keys_of_its_operation(daemon: Da
     assert set(table) - set(through) == set(), sorted(set(table) - set(through))
     offered = {name: set(tool.input_schema["properties"]) - _SERVERS_OWN.get(name, set())
                for name, tool in through.items()}
-    taken = {name: table[name] - _FILLED - _NOT_OFFERED.get(name, set()) for name in through}
+    taken = {name: table[name] - write_protocol.SERVER_KEYS - _NOT_OFFERED.get(name, set()) for name in through}
     differ = {name: (sorted(offered[name] - taken[name]), sorted(taken[name] - offered[name]))
               for name in through if offered[name] != taken[name]}
     assert differ == {}, differ
