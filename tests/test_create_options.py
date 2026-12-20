@@ -23,7 +23,13 @@ from test_server_write import CALLER, _config, _session
 from trove.errors import ConfigInvalid
 from trove.profiles import parse
 from trove.sync import passes
-from trove.write_values import OPTIONS_MAX, Refused, plan
+from trove.write_base import (
+    Refused,
+)
+from trove.write_values import (
+    OPTIONS_MAX,
+    plan,
+)
 
 PROFILES_OPTIONS = PROFILES + """
 [profiles.maker]

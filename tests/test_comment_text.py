@@ -9,7 +9,9 @@ from __future__ import annotations
 import pytest
 
 from trove.body import inline
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 
 def test_marks_and_a_link_become_the_rich_text_of_a_comment() -> None:

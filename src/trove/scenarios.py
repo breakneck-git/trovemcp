@@ -24,7 +24,9 @@ from trove.errors import (
 from trove.query import ANY_OF, condition_fields, run_query
 from trove.selection import aggregated, queried
 from trove.settings import canonical_id
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 
 def briefing(answer: Answer, scenarios: Scenarios, today: str) -> dict[str, Any]:

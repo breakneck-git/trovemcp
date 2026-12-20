@@ -26,26 +26,13 @@ from trove.schema_map import with_name
 from trove.settings import bare, canonical_id, named_zone
 from trove.version import verification_state
 from trove.write_base import (
-    OPTION_KINDS,
     TEXT_OBJECTS_MAX,
     Refused,
-    Span,
     line_breaks,
     named_by,
     option_key,
     rich_text,
 )
-
-# What other modules take from here of what `write_base` declares.
-__all__ = [
-    "OPTION_KINDS",
-    "TEXT_OBJECTS_MAX",
-    "Refused",
-    "Span",
-    "named_by",
-    "option_key",
-    "rich_text",
-]
 
 # The kinds whose options a page write makes (page-property-values: "A new option
 # name adds an option to the schema"); a status option it never makes.

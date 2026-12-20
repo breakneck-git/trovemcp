@@ -85,13 +85,15 @@ from trove.sync.write_journal import (
 )
 from trove.sync.write_journal import read as _read
 from trove.version import canonical_json, schema_hash
+from trove.write_base import (
+    Refused,
+    rich_text,
+)
 from trove.write_protocol import COMMON_KEYS
 from trove.write_values import (
-    Refused,
     emoji_icon,
     hosted_names,
     restore,
-    rich_text,
 )
 
 # What update_database writes: a move (`parent`) is not among them.

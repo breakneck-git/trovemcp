@@ -26,8 +26,10 @@ from typing import Any
 from trove import body, notion
 from trove.notion import Answer, NotionClient, NotionIncomplete, next_cursor
 from trove.sync.write_journal import Failed, failure, read
+from trove.write_base import (
+    Refused,
+)
 from trove.write_protocol import CALL_GETS_MAX
-from trove.write_values import Refused
 
 # The bound of any read of a tree, the sync's in the background included: past
 # it a body is `too_large`, kept as no text.

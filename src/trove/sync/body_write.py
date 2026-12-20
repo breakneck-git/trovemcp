@@ -181,7 +181,9 @@ from trove.sync.write_journal import (
 )
 from trove.sync.write_socket import refusal
 from trove.version import canonical_json
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 _POSITIONS = ("start", "end")
 _NOT_AS_LEFT = (

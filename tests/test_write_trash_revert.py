@@ -663,7 +663,7 @@ def test_revert_of_a_write_that_landed_and_failed_after_says_it_landed(
 
 
 def test_restore_puts_back_at_most_100_pages_and_100_text_objects() -> None:
-    from trove.write_values import Refused as WriteRefused
+    from trove.write_base import Refused as WriteRefused
     from trove.write_values import restore
 
     relation = {"id": "eown", "type": "relation",

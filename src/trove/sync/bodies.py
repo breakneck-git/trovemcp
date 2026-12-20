@@ -55,7 +55,9 @@ from trove.settings import EDIT_TIME_STEP_S, Settings
 from trove.sync import body_queue, body_read, pages, passes, write
 from trove.sync.body_read import Reader
 from trove.sync.write_journal import Failed
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 log = logging.getLogger("trove.sync.bodies")
 

@@ -16,7 +16,9 @@ import pytest
 from test_body import block, other, text
 
 from trove.body import next_request, parse, render, size
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 
 def _back(blocks: list[dict[str, Any]]) -> tuple[bool, bool]:

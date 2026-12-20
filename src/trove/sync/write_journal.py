@@ -29,7 +29,9 @@ from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same
 from trove.sync import write
 from trove.version import canonical_json
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 log = logging.getLogger("trove.sync.write")
 

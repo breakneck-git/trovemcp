@@ -48,6 +48,9 @@ from trove.profiles import (
     twice_named,
 )
 from trove.settings import Settings
+from trove.write_base import (
+    Refused,
+)
 from trove.write_protocol import (
     ANSWER_TIMEOUT_S,
     MAX_ANSWER,
@@ -56,7 +59,6 @@ from trove.write_protocol import (
     SECOND_PAGE,
     json_line,
 )
-from trove.write_values import Refused
 
 PROFILE_ENV = "TROVE_PROFILE"
 CALLER_ENV = "TROVE_CALLER"

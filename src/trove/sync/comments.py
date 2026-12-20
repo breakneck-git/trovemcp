@@ -80,7 +80,9 @@ from trove.sync.write_journal import (
     retry_keyed,
 )
 from trove.version import canonical_json
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 
 def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal,

@@ -17,7 +17,7 @@ from trove.catalog import Answer, Catalog
 from trove.db import PAGES
 from trove.errors import CollectionUnavailable, NothingRegistered
 from trove.selection import queried
-from trove.write_values import Refused
+from trove.write_base import Refused
 
 # The most characters of JSON the items of one answer of query, or the rows of one
 # of writes, take: past it the answer stops sooner than its limit and says where

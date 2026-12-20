@@ -209,17 +209,19 @@ from trove.version import (
     page_version,
     stored_version,
 )
+from trove.write_base import (
+    OPTION_KINDS,
+    Refused,
+    option_key,
+)
 from trove.write_protocol import COMMON_KEYS, READ_KEYS, WRITE_VALUE_CHARS_MAX
 from trove.write_values import (
-    OPTION_KINDS,
     REQUEST_BYTES_MAX,
     Planned,
-    Refused,
     emoji_icon,
     hosted_names,
     landed,
     only,
-    option_key,
     page_id_of,
     plain,
     plan,

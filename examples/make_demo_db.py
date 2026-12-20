@@ -27,7 +27,9 @@ from trove import db
 from trove.settings import Settings, load_settings
 from trove.sync import write
 from trove.version import page_version
-from trove.write_values import OPTION_KINDS
+from trove.write_base import (
+    OPTION_KINDS,
+)
 
 DEFAULT_PATH = HERE / "demo.db"
 

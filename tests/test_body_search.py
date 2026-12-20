@@ -41,7 +41,9 @@ from trove.notion import NotionClient
 from trove.server import Tools
 from trove.settings import BodySettings, Settings
 from trove.sync import bodies, body_queue, body_read, write
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 DRILL, SAW, LADDER = page_id(11), page_id(12), page_id(13)
 HAMMER = page_id(14)

@@ -21,7 +21,9 @@ from test_server_write import CALLER, _config, _session
 from trove.sync import passes, writes_admin
 from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import schema_hash
-from trove.write_values import TEXT_OBJECTS_MAX
+from trove.write_base import (
+    TEXT_OBJECTS_MAX,
+)
 
 PROFILES_4 = PROFILES + """
 [profiles.owner]

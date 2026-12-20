@@ -27,7 +27,12 @@ from trove.domain import (
 from trove.errors import BadCondition
 from trove.schema_map import BODY
 from trove.settings import canonical_id, canonical_or_same
-from trove.write_values import Refused, page_id_of
+from trove.write_base import (
+    Refused,
+)
+from trove.write_values import (
+    page_id_of,
+)
 
 __all__ = [
     "ANY_OF", "BadCondition", "QueryResult", "body_texts", "condition_fields", "run_query",

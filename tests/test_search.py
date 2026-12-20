@@ -31,7 +31,9 @@ from trove import db
 from trove.errors import BadCondition
 from trove.settings import Settings
 from trove.sync import bodies
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 DRILL, SAW = page_id(11), page_id(12)
 ALICE, BOB = page_id(21), page_id(22)

@@ -16,16 +16,18 @@ from trove.body import same_text
 from trove.flatten import strip_file
 from trove.schema_map import with_name
 from trove.settings import bare
-from trove.write_values import (
+from trove.write_base import (
     OPTION_KINDS,
-    OPTIONS_MAX,
     Refused,
-    emoji_icon,
     named_by,
-    only,
     option_key,
-    restore,
     rich_text,
+)
+from trove.write_values import (
+    OPTIONS_MAX,
+    emoji_icon,
+    only,
+    restore,
 )
 
 # The keys of a relation's config: its target and its mode, nothing else.

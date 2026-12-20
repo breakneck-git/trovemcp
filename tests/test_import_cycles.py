@@ -37,10 +37,11 @@ def _imports() -> dict[str, set[str]]:
 
 
 @pytest.mark.parametrize("module", ["trove.write_values", "trove.api_limits", "trove.body"])
-def test_the_module_is_in_no_import_cycle(module: str) -> None:
+def test_the_module_is_in_no_import_cycle_but_through_configs_late_import(module: str) -> None:
     graph = _imports()
-    # `config` imports `selection` late, and that reads most of the package:
-    # a cycle of its own, which would stand in every path through `config`.
+    # Not counted, and a cycle still: `config` imports `selection` late, which
+    # holds write_values -> schema_map -> config -> selection -> catalog ->
+    # write_values. Until that import goes, only the other cycles are seen here.
     graph["trove.config"] -= {"trove.selection"}
     paths = [[module]]
     seen: set[str] = set()

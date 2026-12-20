@@ -46,7 +46,9 @@ from trove.server import Tools, build_server
 from trove.settings import load_settings
 from trove.sync import body_read
 from trove.write_access import Access
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 # With [write] in trove.toml: read_body reads Notion through the daemon.
 READ_TOOLS = {"describe", "query", "aggregate", "status",

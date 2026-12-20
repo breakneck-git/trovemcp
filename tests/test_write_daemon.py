@@ -55,8 +55,10 @@ from trove.notion import Stopped
 from trove.sync import discover, passes, relations, write
 from trove.sync.write_socket import CALL_THREAD, WriteServer
 from trove.write_access import _ask
+from trove.write_base import (
+    Refused,
+)
 from trove.write_protocol import MAX_REQUEST, WRITE_VALUE_CHARS_MAX, json_line
-from trove.write_values import Refused
 
 # -- 1. a write by a profile that may ---------------------------------------
 

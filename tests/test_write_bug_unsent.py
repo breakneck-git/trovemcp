@@ -28,7 +28,9 @@ from test_write_place_repeat import WRITES, Case, _holds, _ready
 from trove.notion import NotionClient
 from trove.sync import passes
 from trove.write_access import _ask
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 # What breaks: `when` is armed by `breaks`, and the daemon fails in the next call that
 # writes (not the read of the body a write of a body asks for first).

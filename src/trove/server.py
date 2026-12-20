@@ -61,12 +61,15 @@ from trove.schema_map import BODY
 from trove.selection import aggregated
 from trove.settings import canonical_or_same, load_settings
 from trove.write_access import WRITE_TOOLS, Access, root_paths
+from trove.write_base import (
+    Refused,
+)
 from trove.write_protocol import (
     CALL_GETS_MAX,
     WRITE_VALUE_CHARS_MAX,
 )
 from trove.write_tools import LIVE_READ
-from trove.write_values import Refused, only
+from trove.write_values import only
 
 log = logging.getLogger("trove.server")
 

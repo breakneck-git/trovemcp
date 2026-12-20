@@ -26,7 +26,9 @@ from trove.config import Scenarios
 from trove.errors import BadCondition
 from trove.server import Tools
 from trove.sync import write
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 LATER = "2026-10-18T08:05:00.000Z"
 EARLIER = "2026-10-18T07:30:00.000Z"

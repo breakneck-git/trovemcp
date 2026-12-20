@@ -16,7 +16,9 @@ from trove.catalog import Catalog
 from trove.config import Scenarios, load_scenarios
 from trove.errors import BadCondition, NothingRegistered
 from trove.server import WRITES_MAX, Tools
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 
 def tools_for(sync_db: SyncDb, timezone: str | None = None,

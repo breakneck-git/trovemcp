@@ -30,7 +30,9 @@ from test_write_place_repeat import WHY, _assert_failed, _going_on, _reads, _wai
 from test_write_trash_window import break_reads
 
 from trove.sync import writes
-from trove.write_values import Refused
+from trove.write_base import (
+    Refused,
+)
 
 LINK = _id(100)  # ROOT > LINK
 PAGE = _id(101)  # ROOT > LINK > PAGE

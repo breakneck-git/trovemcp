@@ -27,8 +27,8 @@ from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.server import Tools
+from trove.write_base import Refused
 from trove.write_protocol import WRITE_VALUE_CHARS_MAX
-from trove.write_values import Refused
 
 # A title long enough that a few of them pass the bound of an answer.
 LONG = ANSWER_CHARS_MAX // 4
