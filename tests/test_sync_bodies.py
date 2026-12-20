@@ -424,7 +424,7 @@ def test_a_page_outside_databases_has_its_body_kept_too(conn, fake) -> None:
 
 # A page outside databases and the page under it: Notion gives the body of the one
 # under as empty while the one above is in the trash, and serves the one under in
-# the trash too (the fake does, `FakeNotion._under_trash`).
+# the trash too (the fake does, `FakeNotion._above_in_trash`).
 TOP, CHILD = 601, 602
 
 

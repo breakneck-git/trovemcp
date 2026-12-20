@@ -438,20 +438,6 @@ class FakeNotion:
         older `archived`) as a read by id returns it."""
         self._pages[page_id][name] = True
 
-    def _under_trash(self, page: dict) -> bool:
-        """Whether a page above `page`, by its parents of type page_id, is in the trash."""
-        seen: set[str] = set()
-        parent = page.get("parent") or {}
-        while parent.get("type") == "page_id" and parent["page_id"] not in seen:
-            above = self._pages.get(parent["page_id"])
-            if above is None:
-                return False
-            if above.get("in_trash"):
-                return True
-            seen.add(parent["page_id"])
-            parent = above.get("parent") or {}
-        return False
-
     def restore(self, page_id: str) -> None:
         """Take the page out of the trash: queries list it again."""
         self._pages[page_id]["in_trash"] = False
@@ -721,7 +707,7 @@ class FakeNotion:
             if parts[1] not in self._pages:
                 raise _Rejected(404, "object_not_found", "no such page")
             page = self._pages[parts[1]]
-            if self._under_trash(page):
+            if self._above_in_trash(parts[1]):
                 # As Notion does: a page under one in the trash is served in the
                 # trash itself, its parent as it was, until that one is restored.
                 page = {**page, "in_trash": True}
@@ -1292,8 +1278,8 @@ class FakeNotion:
                 and block_id not in self._blocks:
             raise _Rejected(404, "object_not_found", "no such block")
         if self._above_in_trash(block_id):
-            # As live Notion answers a page under one in the trash: its own flags
-            # clear, its body listed empty.
+            # As live Notion answers a page under one in the trash: its body
+            # listed empty (read by id, the page is in the trash too).
             return self._without_cursor(_listed([], query))
         return self._without_cursor(_listed(self._children.get(block_id, []), query))
 
