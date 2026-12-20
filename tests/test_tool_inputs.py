@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from conftest import SCENARIOS
-from db_fixtures import SyncDb, page_id, settings_for
+from db_fixtures import SyncDb, page_id, settings_for, spellings
 
 from trove.catalog import Catalog
 from trove.config import Scenarios, load_scenarios
@@ -26,12 +26,6 @@ def tools_for(sync_db: SyncDb, timezone: str | None = None,
               scenarios: Scenarios | None = None) -> Tools:
     settings = settings_for(sync_db.path, timezone=timezone)
     return Tools(Catalog(settings, now=lambda: NOW_DT), scenarios or Scenarios())
-
-
-def spellings(dashed: str) -> list[str]:
-    """An id as a client may write it: no dashes, capitals, in braces, after urn:uuid:."""
-    return [dashed.replace("-", ""), dashed.upper(), "{" + dashed + "}",
-            "urn:uuid:" + dashed]
 
 
 # -- writes: since ------------------------------------------------------------------

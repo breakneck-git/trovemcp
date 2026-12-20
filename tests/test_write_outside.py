@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import test_write_daemon
+from db_fixtures import spellings
 from fake_notion import FakeNotion
 from test_write_daemon import DS_MAIN, NOW, P1, P2, PROFILES, Daemon
 
@@ -244,6 +245,18 @@ def test_a_page_is_made_under_a_page_of_the_area(daemon: Daemon, parent: str) ->
     (row,) = daemon.writes()
     assert row["state"] == "done" and row["collection"] == db.PAGES
     assert row["target_id"] == answer["id"]
+
+
+@pytest.mark.parametrize("spelled", spellings(ROOT))
+def test_a_page_is_made_under_a_parent_page_id_however_spelled(
+    daemon: Daemon, spelled: str
+) -> None:
+    answer = daemon.call(op="create_page", profile="root", parent={"page_id": spelled},
+                         properties={"title": "New"})
+
+    assert answer["ok"] is True, answer
+    (body,) = created(daemon)
+    assert body["parent"] == {"page_id": ROOT}
 
 
 def test_a_page_under_a_row_is_not_made_by_the_area_of_its_collection(

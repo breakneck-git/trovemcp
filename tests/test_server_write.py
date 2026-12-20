@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import pytest
-from db_fixtures import settings_toml, write_toml
+from db_fixtures import settings_toml, spellings, write_toml
 from fake_notion import FakeNotion, database_of
 from mcp import ClientSession, MCPError, StdioServerParameters, types
 from mcp.client import Client
@@ -496,7 +496,38 @@ def test_a_read_the_daemon_gave_no_answer_to_is_sync_down(daemon: Daemon) -> Non
 
 # -- a page id that is no id ---------------------------------------------------
 
-NO_PAGE_IDS = ["abc", P1[:-1], P1 + "0", f"{{{P1}}}", "", 7]
+NO_PAGE_IDS = ["abc", P1[:-1], P1 + "0", f"urn:{P1[1:]}", f"[{P1}]", "", 7]
+
+
+@pytest.mark.parametrize("spelled", spellings(P1))
+def test_update_page_and_trash_page_take_a_page_id_however_spelled(
+    daemon: Daemon, fake: FakeNotion, spelled: str
+) -> None:
+    """Read as the read tools read it; Notion and the journal get it as the API spells it."""
+    daemon.profiles_path.write_text(PROFILES + CLEANER)
+
+    updated = daemon.call(profile="editor", page_id=spelled,
+                          expected_version=daemon.version(P1), properties={"Done": True})
+    trashed = daemon.call(op="trash_page", profile="cleaner", page_id=spelled)
+
+    assert updated["ok"] is True and trashed["ok"] is True, (updated, trashed)
+    assert [path for path, _body in fake.patches()] == [f"/v1/pages/{P1}"] * 2
+    assert [row["target_id"] for row in daemon.writes()] == [P1, P1]
+
+
+@pytest.mark.parametrize("spelled", spellings(P2))
+def test_move_page_takes_a_page_id_however_spelled(
+    daemon: Daemon, fake: FakeNotion, spelled: str
+) -> None:
+    daemon.profiles_path.write_text(PROFILES + '\n[profiles.mover]\nadmin = ["*"]\n')
+
+    moved = daemon.call(op="move_page", profile="mover", page_id=spelled,
+                        parent={"collection": "other_db"}, missing_properties="omit")
+
+    assert moved["ok"] is True, moved
+    assert [p for m, p, _b, _h in fake.requests
+            if m == "POST" and p.endswith("/move")] == [f"/v1/pages/{P2}/move"]
+    assert [row["target_id"] for row in daemon.writes()] == [P2]
 
 
 @pytest.mark.parametrize("op", ["update_page", "trash_page", "restore_page", "move_page",

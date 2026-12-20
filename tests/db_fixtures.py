@@ -30,6 +30,12 @@ def page_id(n: int) -> str:
     return f"00000000-0000-4000-8000-{n:012d}"
 
 
+def spellings(dashed: str) -> list[str]:
+    """An id as a client may write it: no dashes, capitals, in braces, after urn:uuid:."""
+    plain = dashed.replace("-", "")
+    return [plain, dashed.upper(), plain.upper(), "{" + dashed + "}", "urn:uuid:" + dashed]
+
+
 # collection -> {property name: (property id, type)}
 SCHEMAS: dict[str, dict[str, tuple[str, str]]] = {
     "loans": {
