@@ -1734,6 +1734,35 @@ def test_a_page_listed_before_the_restored_page_above_it_comes_back_at_once(
     assert child["id"] in in_pages(conn)
 
 
+def test_a_page_above_read_by_id_out_of_the_trash_asks_nothing_above_it(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
+) -> None:
+    """Notion serves a page under one in the trash in the trash itself: the page
+    above read by id out of it has none above it in it, so the page marked gone
+    above that one is not read, and the page held under it comes back."""
+    top, child, grandchild, _ = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+    assert top["id"] not in in_pages(conn) and child["id"] not in in_pages(conn)
+
+    fake.restore(top["id"])
+    for one in (top, child):
+        fake.unsearchable(one["id"])  # marked gone, met only by id
+    fake.put_loose_page(
+        {**grandchild, "last_edited_time": db.stamp(clock.now + timedelta(seconds=5))},
+        under(child["id"]))
+    mark = len(fake.requests)
+    clock.advance(1000)  # a pass between sweeps
+    runner.tick()
+
+    assert page_reads(fake, mark) == [child["id"]]
+    assert grandchild["id"] in in_pages(conn)
+
+
 def page_reads(fake: FakeNotion, mark: int) -> list[str]:
     """The ids of the pages read by id since `mark`, a retry counted once."""
     found: list[str] = []

@@ -605,7 +605,7 @@ def _emptied_under_trash(
     put_body(fake, chain[-1], [block("paragraph", "kept text")])
     clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
-    for gone in chain[-trashed:]:
+    for gone in chain[len(chain) - trashed:]:
         fake.trash(gone)
     put_body(fake, chain[-1], [])
     mark = len(fake.requests)
@@ -625,6 +625,15 @@ def test_the_pages_above_are_read_only_up_to_the_first_one_out_of_the_trash(conn
 
     assert read == up[:3]  # two in the trash and the one above them
     assert _held_error(conn, up[0]) == body_queue.held(up[1])
+
+
+def test_a_body_read_empty_out_of_the_trash_reads_only_its_own_page(conn, fake) -> None:
+    """Notion serves a page under one in the trash in the trash itself: one served
+    out of it has none above it in it."""
+    up, read = _emptied_under_trash(conn, fake, pages=6, trashed=0)
+
+    assert read == up[:1]
+    assert stored(conn, 705)["markdown"] == ""  # the lowest of the chain
 
 
 def test_a_trash_longer_than_the_pages_read_holds_the_body_under_the_last_read(
@@ -978,6 +987,7 @@ def test_requests_up_the_pages_above_an_emptied_body_count_against_rpm(conn, fak
     put_body(fake, chain[-1], [block("paragraph", "kept text")])
     clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    fake.trash(chain[0])  # every page under it in the trash: each one is read
     put_body(fake, chain[-1], [])
     clock.advance(bodies.SWEEP_S + 60)  # every body read again by the sweep of bodies
     worker = worker_for(conn, fake, clock, settings_for(rpm=60))

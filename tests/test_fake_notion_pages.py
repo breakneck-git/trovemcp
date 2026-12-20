@@ -149,14 +149,18 @@ def test_a_page_under_a_page_in_the_trash_is_served_in_the_trash_at_any_depth(
     assert len(client.block_children(GRANDCHILD)["results"]) == 1
 
 
-def test_a_page_under_a_row_in_the_trash_is_served_live(
+def test_a_page_under_a_row_in_the_trash_is_served_in_the_trash(
     fake: FakeNotion, client: NotionClient,
 ) -> None:
-    """Notion keeps serving a page under a row of a database in the trash live (not
-    measured otherwise): the fake does not pass the row's trash down to it."""
+    """As live Notion answered a page under a row of a database read by id: in the
+    trash itself while the row is, back once the row is. Its body listed empty was
+    not measured there: the fake lists it as it is."""
     _loose(fake, CHILD, P1)
     fake.trash(P1)
 
     assert client.get_page(P1)["in_trash"] is True
-    assert client.get_page(CHILD)["in_trash"] is False
+    assert client.get_page(CHILD)["in_trash"] is True
+    assert client.get_page(CHILD)["parent"]["page_id"] == P1
     assert len(client.block_children(CHILD)["results"]) == 1
+    fake.restore(P1)
+    assert client.get_page(CHILD)["in_trash"] is False

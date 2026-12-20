@@ -12,9 +12,11 @@ failed while none has passed yet, an hour at most) and asks Notion by id about e
 data source now.
 
 A page under a page in the trash goes with it: Notion carries in_trash down to the
-pages under a page in the trash, a grandchild too (measured); climbing the ancestors
-stays as a safeguard for pages under rows of a database; a page under a block is not
-followed up (below). What tells is the trash flag of the page above, as read in the
+pages under a page in the trash, a grandchild too, and to those under a row of a
+database (measured, read by id), so a page read by id out of the trash has none
+above it in it and nothing above it is read; the pages above one search listed are
+climbed, as search's flags were not measured; a page under a block is not followed
+up (below). What tells is the trash flag of the page above, as read in the
 pass, not that the page above is marked gone: one Notion answers 404
 for or one moved into a database is marked gone too, and the pages under it stay
 (`_Trash`). A page met under one marked gone is held to the end of the reads, then
@@ -153,7 +155,7 @@ def outside_pass(
             second = _read(conn, client, settings, source, now, counters, met,
                            until=first.last, oldest_first=True)
             gap = _gap(first, second)
-        trash = _Trash(conn, client, source, met.seen, settings.sync.gone_check_max)
+        trash = _Trash(conn, client, source, met, settings.sync.gone_check_max)
         _write_held(conn, client, settings, source, now, counters, met, trash)
         if sweep:
             live = {
@@ -164,10 +166,13 @@ def outside_pass(
             }
             candidates = live - met.outside - met.held.keys()
             sent = client.stats().requests
+            read: dict[str, dict | None] = {}
             passes.mark_confirmed_gone(
                 conn, client, source, candidates, now, max(trash.left, 0),
-                counters, read=met.seen,
+                counters, read=read,
             )
+            met.seen.update(read)
+            met.by_id.update(read)
             trash.left -= client.stats().requests - sent  # one budget for both
             trash.forget()  # the reads by id may have found a page above in the trash
             refuted = {i for i in candidates if met.seen.get(i) is not None}
@@ -312,6 +317,8 @@ class _Met:
     # What the pass read of each page outside databases, listed or by id: its
     # deletion flags and parent; None for one Notion answered 404 (`GONE`).
     seen: dict[str, dict | None] = field(default_factory=dict)
+    # Those of `seen` read by id, not as search listed them.
+    by_id: set[str] = field(default_factory=set)
     # The live ones met under a page marked gone, held to the end of the reads:
     # the page, when it was fetched, and why its edit time cannot be read.
     held: dict[str, tuple[dict, str, EditTimeRefused | None]] = field(default_factory=dict)
@@ -319,8 +326,11 @@ class _Met:
 
 class _Trash:
     """Whether a page is in the trash, or under a page that is, by what the pass
-    read (`seen`): a page it did not read is read by id when it is marked gone, at
-    most once a pass; one live in the database is not in the trash. None: not known.
+    read (`met.seen`): a page it did not read is read by id when it is marked gone,
+    at most once a pass; one live in the database is not in the trash. None: not
+    known. Notion serves a page under one in the trash in the trash too, so a page
+    read by id out of it (`met.by_id`) stands under none: what is above it is not
+    read.
 
     The reads by id share the sweep's `gone_check_max` (`left`); past it a page
     not read is not known. A read refused for the page alone leaves that page not
@@ -329,8 +339,9 @@ class _Trash:
     read after it in the pass not known too, with no request."""
 
     def __init__(self, conn: sqlite3.Connection, client: NotionClient, source: Source,
-                 seen: dict[str, dict | None], left: int) -> None:
-        self._conn, self._client, self._seen = conn, client, seen
+                 met: _Met, left: int) -> None:
+        self._conn, self._client = conn, client
+        self._seen, self._by_id = met.seen, met.by_id
         self.left = left
         self._stopped = False
         self._refusals = PageRefusals(passes.live_page_probe(conn, client, source))
@@ -343,7 +354,9 @@ class _Trash:
     def under(self, page_id: str) -> bool | None:
         """Whether a page of `seen` stands under a page in the trash, at any depth."""
         seen = self._seen.get(page_id)
-        parent = parent_page(seen) if seen is not None else None
+        if seen is None or (page_id in self._by_id and not flagged_gone(seen)):
+            return False
+        parent = parent_page(seen)
         return False if parent is None else self.trashed(parent)
 
     def trashed(self, page_id: str) -> bool | None:
@@ -358,6 +371,7 @@ class _Trash:
                 self._known[page_id] = None
                 return None
             self._seen[page_id] = found
+            self._by_id.add(page_id)
         seen = self._seen[page_id]
         known = False if seen is None else (flagged_gone(seen) or self.under(page_id))
         self._known[page_id] = known
@@ -527,6 +541,8 @@ def _read(
         if (page.get("parent") or {}).get("type") not in passes.ELSEWHERE:
             continue  # a page of a data source is its collection's
         met.seen[page["id"]] = seen_of(page)
+        if not listed:
+            met.by_id.add(page["id"])
         if flagged_gone(page):
             continue
         parent = parent_page(page)

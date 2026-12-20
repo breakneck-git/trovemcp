@@ -247,12 +247,14 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
     the pages above by `reader`, at most `ABOVE_MAX`: the one whose restore
     brings the body back (`body_queue.release`). Notion gives the body of a
     page under one in the trash empty, and serves that page in the trash too,
-    its parent as it was: so the pages above a page in the trash are read on,
-    up to one that is not in it. None when none is: up to a parent that is no
-    page (a data source, a block, the workspace) or one gone (404, `GONE`: not
-    shared, say), which says nothing of the trash beyond the pages found in it
-    below. The page itself gone is taken for gone, as the trash. A read that
-    fails otherwise, a 403 too, is `Failed`, as the read of the body."""
+    its parent as it was, under a page or a row of a database alike: so the
+    pages above a page in the trash are read on, up to one that is not in it,
+    and a page read out of it has none above it in it (None, nothing more
+    read). None too up to a parent that is no page (a data source, a block, the
+    workspace) or one gone (404, `GONE`: not shared, say), which says nothing
+    of the trash beyond the pages found in it below. The page itself gone is
+    taken for gone, as the trash. A read that fails otherwise, a 403 too, is
+    `Failed`, as the read of the body."""
     current: str | None = page_id
     found: str | None = None
     seen: set[str] = set()
@@ -264,10 +266,9 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
             if exc.status in GONE:
                 return page_id if current == page_id else found
             raise
-        if pages.flagged_gone(page):
-            found = current
-        elif found is not None:
-            return found  # the trash begins below this page
+        if not pages.flagged_gone(page):
+            return found  # the trash, if any, begins below this page
+        found = current
         current = pages.parent_page(page)
     return found
 

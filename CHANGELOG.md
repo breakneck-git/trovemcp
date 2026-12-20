@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Fewer requests to know whether a page is under one in the trash: Notion serves
+  a page under a page or a row of a database in the trash in the trash itself, so
+  a page read by id out of it has the pages above it read no more, for a body read
+  empty and in the pass of the pages outside databases alike. The pages above one
+  search listed are still read.
 - The socket of `trove-sync` refuses `dry_run` of `list_views`, a read, with
   `invalid_value`; it took it and ignored it. The MCP tool never offered it.
 - The memory of `trove-sync` between passes no longer grows with the export: over

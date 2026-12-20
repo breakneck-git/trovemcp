@@ -707,9 +707,10 @@ class FakeNotion:
             if parts[1] not in self._pages:
                 raise _Rejected(404, "object_not_found", "no such page")
             page = self._pages[parts[1]]
-            if self._above_in_trash(parts[1]):
-                # As Notion does: a page under one in the trash is served in the
-                # trash itself, its parent as it was, until that one is restored.
+            if self._above_in_trash(parts[1], rows=True):
+                # As Notion does: a page under one in the trash, a row of a
+                # database too, is served in the trash itself, its parent as it
+                # was, until that one is restored.
                 page = {**page, "in_trash": True}
             return 200, self._answer(page)
         if method == "PATCH" and len(parts) == 2 and parts[0] == "pages":
@@ -1283,11 +1284,12 @@ class FakeNotion:
             return self._without_cursor(_listed([], query))
         return self._without_cursor(_listed(self._children.get(block_id, []), query))
 
-    def _above_in_trash(self, page_id: str) -> bool:
+    def _above_in_trash(self, page_id: str, *, rows: bool = False) -> bool:
         """Whether a page above this one, at any depth, is in the trash: a page
-        outside databases, not a row of one. Notion serves a page under a page in
-        the trash in the trash too (measured, a child and a grandchild); one under a
-        row in the trash was not measured, and is served live."""
+        outside databases, a row of one too with `rows`. Notion serves a page under
+        a page in the trash in the trash too (measured, a child and a grandchild),
+        and one under a row in the trash (measured, read by id); its body listed
+        empty was measured under a page only, so under a row it is listed as it is."""
         seen = {page_id}
         parent = (self._pages.get(page_id) or {}).get("parent") or {}
         while parent.get("type") == "page_id" and parent.get("page_id") not in seen:
@@ -1295,7 +1297,7 @@ class FakeNotion:
             if above is None:
                 return False
             row = (above.get("parent") or {}).get("type") in ("data_source_id", "database_id")
-            if above["in_trash"] and not row:
+            if above["in_trash"] and (rows or not row):
                 return True
             seen.add(above["id"])
             parent = above.get("parent") or {}

@@ -399,6 +399,20 @@ def test_an_empty_body_out_of_the_trash_is_the_empty_body(
                       "lossless": True}
 
 
+def test_an_empty_body_out_of_the_trash_reads_no_page_above_its_own(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion serves a page under one in the trash in the trash itself: the page
+    read by id out of it, no page above it is in it, and none is read."""
+    _family(fake)
+    _put(fake, CHILD, [])
+    daemon.mark = len(fake.requests)
+
+    assert _read(daemon, CHILD)["markdown"] == ""
+    assert [path for path in _gets(daemon) if path.startswith("/v1/pages/")] \
+        == [f"/v1/pages/{CHILD}"], _gets(daemon)
+
+
 def test_a_body_with_text_asks_nothing_of_the_pages_above(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
