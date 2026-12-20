@@ -19,7 +19,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import SyncDb, build_for_readers, ds_id, settings_for
+from db_fixtures import (
+    SyncDb,
+    build_for_readers,
+    ds_id,
+    page_id,
+    schema,
+    settings_for,
+    with_loan_checkins,
+)
 
 from trove import db
 from trove.catalog import Catalog
@@ -27,7 +35,7 @@ from trove.config import Scenarios
 from trove.errors import DatabaseBusy
 from trove.server import ANSWER_CHARS_MAX, Tools
 from trove.settings import Settings, Source
-from trove.sync import export
+from trove.sync import export, write
 from trove.sync.export import Exporter, exporter_for
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
@@ -103,6 +111,77 @@ def test_export_file_is_the_query_answer(ex: Exporter, settings: Settings, out: 
         assert got == tools.query(name, limit=None, state="any", answer_chars=None)
     cat.close()
     assert sorted(files(out)) == sorted(f"{name}.json" for name in EXPORTED)
+
+
+def test_the_file_is_byte_for_byte_the_answer_as_one_json_dumps_wrote_it(
+    sync_db: SyncDb, out: Path
+) -> None:
+    """The readers take the file as it was when it was one `json.dumps` of the
+    answer: the same keys in the same order, the same separators, the same text.
+    Over a collection whose block says what it rests on (`truncated`,
+    `outside_window`, `degraded`), and values not in ASCII."""
+    plain = with_loan_checkins(sync_db, page_id(99))
+    loans = schema("loans", {"Checkins": ("p018", "relation"), "Sparkle": ("tspk", "sparkle")})
+    write.store_schema(sync_db.conn, sync_db.sources["loans"], loans, LATER)
+    sync_db.put("loans", 14, Name="Café crème", Fee=2.5, Member=[page_id(1)],
+                raw={"tspk": {"id": "tspk", "type": "sparkle", "sparkle": "x"}})
+    settings = dataclasses.replace(plain, host=dataclasses.replace(plain.host, export_dir=out))
+    exporter = Exporter(sync_db.conn, settings, clock=lambda: NOW_DT)
+    assert exporter.export() is True
+    exporter.close()
+
+    cat = Catalog(settings, now=lambda: NOW_DT)
+    tools = Tools(cat, Scenarios())
+    for name in EXPORTED:
+        answer = tools.query(name, limit=None, state="any", answer_chars=None)
+        whole = json.dumps({"export_generated_at": FIRST, **answer}, ensure_ascii=False)
+        assert (out / f"{name}.json").read_bytes() == whole.encode("utf-8")
+    loans_answer = tools.query("loans", limit=None, state="any", answer_chars=None)
+    cat.close()
+    assert loans_answer["truncated"] and loans_answer["outside_window"]
+    assert loans_answer["degraded"]
+
+
+def test_a_file_goes_to_disk_in_pieces_not_as_one_text(
+    ex: Exporter, sync_db: SyncDb, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer is not made into one text of the whole file, and that text into
+    bytes, beside the answer itself: each write(2) takes at most a piece."""
+    for n in range(40):
+        sync_db.put("loans", 100 + n, Name="w" * (export.PIECE // 8), Status="Open")
+    real = os.write
+    sizes: list[int] = []
+
+    def counted(fd: int, data: bytes) -> int:
+        sizes.append(len(data))
+        return real(fd, data)
+
+    monkeypatch.setattr(export.os, "write", counted)
+
+    assert ex.export() is True
+
+    assert (out / "loans.json").stat().st_size > 4 * export.PIECE
+    assert max(sizes) <= 2 * export.PIECE
+
+
+@pytest.mark.parametrize("body", [
+    {"export_generated_at": FIRST, "count": 2, "items": [{"a": "é", "b": [1, 2.5]}, {}],
+     "fields_not_returned": {"x": None}},
+    {"export_generated_at": FIRST, "items": []},
+    {"export_generated_at": FIRST, "broken": "gone"},
+])
+def test_the_pieces_make_the_text_of_one_json_dumps(body: dict[str, Any]) -> None:
+    assert "".join(export._pieces(body)) == json.dumps(body, ensure_ascii=False)
+
+
+def test_the_reader_is_let_go_after_each_export(ex: Exporter, sync_db: SyncDb) -> None:
+    """Between passes the export holds neither the collections it read nor its
+    connection: the writer's close leaves the file whole without `close` of the export."""
+    assert ex.export() is True
+
+    db.close_writer(sync_db.conn, sync_db.path)
+
+    assert not sync_db.path.with_name(f"{sync_db.path.name}-wal").exists()
 
 
 def test_an_export_past_the_bound_of_a_query_answer_is_whole(

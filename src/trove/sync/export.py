@@ -52,9 +52,10 @@ import logging
 import os
 import sqlite3
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from trove import db, sources
 from trove.catalog import Catalog
@@ -78,6 +79,9 @@ _MANIFEST_HEAD = b"# trove export manifest v1\n"
 # How every export file begins: the body is `{"export_generated_at": stamp, **answer}`
 # through `json.dumps` with its default separators, the stamp key first.
 _HEAD = json.dumps({"export_generated_at": ""}, ensure_ascii=False)[:-2].encode("utf-8")
+# How much of a file is gathered before a write(2): the file goes to disk in pieces
+# of about this size, never as one text of the whole answer.
+PIECE = 1 << 20
 
 
 class NotTheExports(Exception):
@@ -92,7 +96,8 @@ class Exporter:
     """Writes the export of `settings` into its host's `export_dir`.
 
     `conn` is the sync's writer, used only for `sync_meta`; the answers are read by a
-    `Catalog` made at the first export and closed by `close`.
+    `Catalog` made for each export and closed after it: between passes the export
+    holds neither the collections it read nor a connection.
     """
 
     def __init__(
@@ -149,7 +154,7 @@ class Exporter:
                     breaches += contract.check(self._settings.export_contract, source.name, body)
                 tmp = self._dir / f".{source.name}.json.tmp"
                 # Listed once made: a tmp name someone else holds is never removed.
-                _write(tmp, json.dumps(body, ensure_ascii=False), _HEAD)
+                _write(tmp, _pieces(body), _HEAD)
                 pending.append((tmp, final))
             if error is None:
                 # A contract collection the set lacks (export = false, renamed) would
@@ -186,6 +191,8 @@ class Exporter:
                 # until the next export makes it whole.
                 error += (f"; the set is mixed: {', '.join(renamed)} published at {stamp},"
                           " the rest as before")
+        finally:
+            self.close()
         if error is not None:
             for tmp, _ in pending:
                 try:
@@ -221,7 +228,7 @@ class Exporter:
     def _remember(self, published: set[str]) -> None:
         tmp = self._dir / f".{MANIFEST}.tmp"
         names = "".join(f"{name}\n" for name in sorted(published))
-        _write(tmp, _MANIFEST_HEAD.decode("utf-8") + names, _MANIFEST_HEAD)
+        _write(tmp, [_MANIFEST_HEAD.decode("utf-8") + names], _MANIFEST_HEAD)
         os.replace(tmp, self._dir / MANIFEST)
 
     def _open(self) -> Catalog:
@@ -317,21 +324,53 @@ def _create(path: Path, head: bytes) -> int:
     return os.open(path, flags, 0o640)
 
 
-def _write(path: Path, text: str, head: bytes) -> None:
-    """The file whole on disk, readable by the owner and the group only; `text`
-    begins with `head`, as every file at that tmp name the export makes does.
+def _pieces(body: dict[str, Any]) -> Iterator[str]:
+    """`json.dumps(body, ensure_ascii=False)` piece by piece, the same text: the
+    keys around `items` as that call writes them, then each item on its own, so no
+    text of the whole answer is made beside it."""
+    items = body.get("items")
+    if not isinstance(items, list):
+        yield json.dumps(body, ensure_ascii=False)
+        return
+    keys = list(body)
+    at = keys.index("items")
+    # `{..., "items": []}` less its `[]}`: the text up to the list.
+    head = {**{key: body[key] for key in keys[:at]}, "items": []}
+    yield json.dumps(head, ensure_ascii=False)[:-3]
+    yield "["
+    for n, item in enumerate(items):
+        yield (", " if n else "") + json.dumps(item, ensure_ascii=False)
+    yield "]"
+    after = {key: body[key] for key in keys[at + 1:]}
+    yield ", " + json.dumps(after, ensure_ascii=False)[1:] if after else "}"
+
+
+def _write(path: Path, pieces: Iterable[str], head: bytes) -> None:
+    """The file whole on disk, readable by the owner and the group only; `pieces`
+    make a text that begins with `head`, as every file at that tmp name the export
+    makes does. They are gathered to about `PIECE` bytes a write.
 
     write(2) may take less than it is given (a full disk takes part and fails only on
     the next call): it is called until all is written, so a cut file is an error and
     is never published. A file this call made and could not finish is removed."""
     fd = _create(path, head)
     try:
-        rest = memoryview(text.encode("utf-8"))
-        while rest:
-            rest = rest[os.write(fd, rest):]
+        gathered = bytearray()
+        for piece in pieces:
+            gathered += piece.encode("utf-8")
+            if len(gathered) >= PIECE:
+                _write_all(fd, gathered)
+                gathered.clear()
+        _write_all(fd, gathered)
         os.fsync(fd)
     except BaseException:
         os.close(fd)
         path.unlink(missing_ok=True)
         raise
     os.close(fd)
+
+
+def _write_all(fd: int, data: bytearray) -> None:
+    rest = memoryview(data)
+    while rest:
+        rest = rest[os.write(fd, rest):]
