@@ -561,6 +561,8 @@ def test_a_retyped_ordinary_field_is_not_refused_but_counted(cat: Catalog, sync:
     """Only the window field is refused; any other keeps its type_mismatch."""
     edit_schema(sync, "loans", lambda p: retype(p, "Fee", "rich_text"))
     cat.check_condition("loans", {"Fee": 3})
+    # Two pages, each with a Fee of another type than the schema now says.
+    assert cat.answer().load("loans").type_mismatch == 2
 
 
 def test_a_collection_that_is_not_windowed_has_no_window_to_protect(sync: SyncDb) -> None:
