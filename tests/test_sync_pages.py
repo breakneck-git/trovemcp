@@ -1865,7 +1865,9 @@ def test_the_sweeps_requests_leave_the_reads_of_the_pages_above_the_rest(
 ) -> None:
     """Every request of the sweep counts, a page refused for itself too: with the
     budget spent, the page above the page read by id is not known, and the pages
-    under it stay as they are."""
+    under it stay as they are. The page above is marked gone but back from the
+    trash, not searchable yet: read by id, a page under one still in the trash
+    would be in the trash itself, and its page above no question."""
     top, child, grandchild, other = family(fake)
     refused = loose(5, T0 - timedelta(minutes=5))
     fake.put_loose_page(refused)
@@ -1878,6 +1880,8 @@ def test_the_sweeps_requests_leave_the_reads_of_the_pages_above_the_rest(
     conn.execute("UPDATE pages SET gone_at = NULL WHERE id IN (?, ?)",
                  (child["id"], grandchild["id"]))
     conn.commit()
+    fake.restore(top["id"])
+    fake.unsearchable(top["id"])
     fake.unsearchable(child["id"])
     fake.unsearchable(refused["id"])
     fake.fail(rf"/v1/pages/{refused['id']}$", 400, times=50)

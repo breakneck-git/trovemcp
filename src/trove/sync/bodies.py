@@ -21,11 +21,12 @@ the page through the daemon — queued anew while it was read, or a write still
 under way when it ends — is no copy: Notion may have answered part of it before
 the write and part after; the old copy stays and the page is read again.
 
-Notion gives the body of a page under one in the trash empty, the page's own
-flags clear. A body read empty where the kept one has text is checked: the page
-and the pages above it are read by id, and where one is in the trash the old
-copy stays and the page waits as a failed read does, its error
-`body_queue.held`, until that page is written back live (`body_queue.release`).
+Notion gives the body of a page under one in the trash empty, and serves the page
+itself in the trash too, its parent as it was. A body read empty where the kept
+one has text is checked: the page and the pages above it are read by id, and
+where some are in the trash the old copy stays and the page waits as a failed
+read does, its error `body_queue.held` naming the topmost of them, until that
+page is written back live (`body_queue.release`).
 
 The requests a round sends for the bodies of a collection, and how many of its
 bodies it finished, are added to the collection's `sync_runs` row of kind
@@ -294,16 +295,20 @@ class Worker:
         return row is not None and bool(row[0])
 
     def _in_trash(self, reading: _Reading) -> str | None:
-        """The page, or the nearest page above it, that Notion has in the trash,
-        read by id up the pages above, at most `ABOVE_MAX`: Notion gives the
-        body of a page under one in the trash empty, the page's own flags
-        clear. None when none is: up to a parent that is no page (a data
-        source, a block, the workspace) or one gone (404, `GONE`: not shared,
-        say), which says nothing of the trash. The page itself gone is taken
-        for gone, as the trash. A read that fails otherwise, a 403 too, is
-        `Failed`, as the read of the body."""
+        """The topmost of the pages in the trash from the page up, read by id up
+        the pages above, at most `ABOVE_MAX`: the one whose restore brings the
+        body back (`body_queue.release`). Notion gives the body of a page under
+        one in the trash empty, and serves that page in the trash too, its
+        parent as it was: so the pages above a page in the trash are read on,
+        up to one that is not in it. None when none is: up to a parent that is
+        no page (a data source, a block, the workspace) or one gone (404,
+        `GONE`: not shared, say), which says nothing of the trash beyond the
+        pages found in it below. The page itself gone is taken for gone, as the
+        trash. A read that fails otherwise, a 403 too, is `Failed`, as the read
+        of the body."""
         page_id = reading.item[0]
         current: str | None = page_id
+        found: str | None = None
         seen: set[str] = set()
         while current is not None and current not in seen and len(seen) < ABOVE_MAX:
             seen.add(current)
@@ -311,12 +316,14 @@ class Worker:
                 page = reading.reader.get(self._client.get_page, current)
             except Failed as exc:
                 if exc.status in GONE:
-                    return page_id if current == page_id else None
+                    return page_id if current == page_id else found
                 raise
             if pages.flagged_gone(page):
-                return current
+                found = current
+            elif found is not None:
+                return found  # the trash begins below this page
             current = pages.parent_page(page)
-        return None
+        return found
 
     def _walk(self, reading: _Reading, deadline: datetime, gets: float,
               stop: threading.Event) -> list[dict] | None:

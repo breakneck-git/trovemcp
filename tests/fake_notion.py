@@ -438,6 +438,20 @@ class FakeNotion:
         older `archived`) as a read by id returns it."""
         self._pages[page_id][name] = True
 
+    def _under_trash(self, page: dict) -> bool:
+        """Whether a page above `page`, by its parents of type page_id, is in the trash."""
+        seen: set[str] = set()
+        parent = page.get("parent") or {}
+        while parent.get("type") == "page_id" and parent["page_id"] not in seen:
+            above = self._pages.get(parent["page_id"])
+            if above is None:
+                return False
+            if above.get("in_trash"):
+                return True
+            seen.add(parent["page_id"])
+            parent = above.get("parent") or {}
+        return False
+
     def restore(self, page_id: str) -> None:
         """Take the page out of the trash: queries list it again."""
         self._pages[page_id]["in_trash"] = False
@@ -706,7 +720,12 @@ class FakeNotion:
         if method == "GET" and len(parts) == 2 and parts[0] == "pages":
             if parts[1] not in self._pages:
                 raise _Rejected(404, "object_not_found", "no such page")
-            return 200, self._answer(self._pages[parts[1]])
+            page = self._pages[parts[1]]
+            if self._under_trash(page):
+                # As Notion does: a page under one in the trash is served in the
+                # trash itself, its parent as it was, until that one is restored.
+                page = {**page, "in_trash": True}
+            return 200, self._answer(page)
         if method == "PATCH" and len(parts) == 2 and parts[0] == "pages":
             with self._lock:
                 return 200, self._answer(self._patch_page(parts[1], body))

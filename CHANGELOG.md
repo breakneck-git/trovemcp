@@ -135,6 +135,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read_body` of a page whose body the sync holds while a page above it is in the
   trash answers the copy kept, `body_stale` with why, not the empty body Notion
   gives live.
+- A body the sync holds while a page above is in the trash is held under the
+  topmost page of the trash, not the page itself, which Notion serves in the trash
+  too: restoring that page reads the body again in the same pass, not hours later.
 - A GFM table in the markdown of a body write (`append_body`, `replace_body`,
   `create_page`, `update_block`) is refused `invalid_value` by its line, as the rest
   outside the subset is; it went to Notion as a paragraph of its pipes.
