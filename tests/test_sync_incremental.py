@@ -618,3 +618,25 @@ def test_a_page_cut_by_the_limit_is_read_again_when_the_limit_is_raised(fake, co
     row = conn.execute("SELECT incomplete_json, props_json FROM pages").fetchone()
     assert row["incomplete_json"] is None
     assert row["props_json"].count(target_id(249)) == 1
+
+
+def test_a_new_signed_link_of_a_hosted_file_is_no_change(fake, conn) -> None:
+    # Notion signs the link of a file it hosts anew for every read.
+    def with_file(signature: str) -> dict:
+        page = loan(1, T0)
+        page["properties"]["Scan"] = {"id": "scan", "type": "files", "files": [
+            {"name": "a.png", "type": "file",
+             "file": {"url": f"https://files.example.com/a.png?sig={signature}",
+                      "expiry_time": "2026-10-17T10:00:00.000Z"}}]}
+        return page
+
+    client = client_for(fake)
+    fake.put_page(DS, with_file("first"))
+    passes.full_pass(conn, client, SETTINGS, LOANS, T0)
+    row = conn.execute("SELECT version, synced_at FROM pages").fetchone()
+    fake.put_page(DS, with_file("second"))
+
+    counters = passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+
+    assert (counters.pages_read, counters.pages_upserted) == (1, 0)
+    assert tuple(conn.execute("SELECT version, synced_at FROM pages").fetchone()) == tuple(row)
