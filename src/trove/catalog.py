@@ -128,6 +128,14 @@ _KEPT = (
 )
 
 
+# Why no body is kept, said alike to a condition on `body` and to `kept_body`.
+_NO_BODIES = "page bodies are not kept on this host ([bodies] enabled is false in trove.toml)"
+
+
+def _no_bodies_of(collection: str) -> str:
+    return f"page bodies are not kept for {collection} (bodies = false for it in trove.toml)"
+
+
 class NotKept(Exception):
     """Why the sync keeps no body of a page: the reason, in words."""
 
@@ -699,11 +707,9 @@ class Answer:
         or the sync has not built their index yet."""
         settings = self._catalog._settings
         if not settings.bodies.enabled:
-            raise BadCondition(BODY, "page bodies are not kept on this host "
-                                     "([bodies] enabled is false in trove.toml)")
+            raise BadCondition(BODY, _NO_BODIES)
         if not self.keeps_bodies(name):
-            raise BadCondition(BODY, f"page bodies are not kept for {name} "
-                                     "(bodies = false for it in trove.toml)")
+            raise BadCondition(BODY, _no_bodies_of(name))
         source_id = self._current(name).source_id
         with self._catalog._lock, self._catalog._reading() as conn:
             if not body_search.exists(conn):
@@ -731,8 +737,7 @@ class Answer:
         the file, gone, or its body not read yet."""
         settings = self._catalog._settings
         if not settings.bodies.enabled:
-            raise NotKept("page bodies are not kept on this host "
-                          "([bodies] enabled is false in trove.toml)")
+            raise NotKept(_NO_BODIES)
         key = canonical_id(page_id)
         if key is None:
             raise NotKept(f"{page_id!r} is not a page id")
@@ -749,8 +754,7 @@ class Answer:
             raise NotKept(f"the page of {source.name} is gone: the sync found it "
                           f"trashed, archived or deleted in Notion at {gone_at}")
         if not settings.keeps_bodies(source):
-            raise NotKept(f"page bodies are not kept for {source.name} "
-                          "(bodies = false for it in trove.toml)")
+            raise NotKept(_no_bodies_of(source.name))
         if not read:
             raise NotKept("the sync has not read the page's body yet")
         # The sync writes a row with text, or with `too_large` and no text
