@@ -1,0 +1,1068 @@
+"""Reverts of the writes of a body: an `append_body`, a `replace_body` and a
+`delete_blocks` carried back (`unappend`, `unreplace`, `undelete`), and the
+rows of the reverts of a write before, which a revert goes on from (`Reverts`).
+
+A revert of an append sends as many of its blocks to the trash as one call
+holds, from the first; its row keeps those still to trash (`"left"` in
+`after_json`), the ones after it took and any it failed on. A revert of the
+same append again takes them up from the last of its reverts that may have
+moved the body (it trashed some, or read the body after), at the version
+that one left; the append counts as reverted
+(`reverted_by`) once nothing is left. A block of `left` not in the body, the
+body at the version the last write left, is `version_conflict`, nothing sent:
+one moved to another page with its like left in its place reads the same
+(`_to_trash`). Only the first is passed over, where the answer to its trash was
+lost and the body is as with that trash landed. A revert whose last
+trash has no outcome known and whose body after cannot be read keeps the
+versions of that body with the block in it and without (`"versions"`): the
+next revert goes on from a body at either (`unappended_at`); that of a
+delete_blocks, from the body the delete left with the blocks back the first
+of those to restore (`undeleted_at`).
+
+The revert of a replace (`unreplace`) brings back the body before it,
+`before_json`, in parts as well. Where the replace sent none of the old blocks
+to the trash and they still make the body at `version_before`, only the blocks
+after them go to the trash, by the path of the revert of an append: nothing is
+written, and the old blocks keep their ids. Else the body before is written
+whole at the end and read back, and only then the blocks that stood before it
+go to the trash (`_copy_then_trash`); the row says that it stands written
+(`"copied"`), with all of those blocks (`"left"`) and the version of that body,
+before the first DELETE. That write and the read back must fit in one call, at
+their prices; the trashes need not: what a call leaves, a revert of the same
+write again takes up, and between the calls the page holds both bodies. A
+revert stopped while it wrote the body before keeps `copied` false: with the
+body it left known, the next writes the body before whole anew, the part among
+the blocks it then trashes; else none goes on from it
+(`Reverts.left_by_reverts`). The call stopped says which itself
+(`body_write.Writer.then`). The revert of such a revert brings back the body
+the first of its calls found (`Reverts.began`). The revert of a revert that
+only trashed blocks an append made, by their ids, puts that row back where it
+stood by one append, journaled as one (`made`), where the body before is the
+body found with that row in it at one place (`_row_out`): no block around it is
+touched.
+
+Where a revert does not put the body back, its refusal says what does. A body
+before that one call does not write back, and a revert stopped with the body it
+left not known, name the one way by hand (`body_write.by_hand`), and the page history for
+where `append_body` no longer follows it, and so does a revert that finds the
+body edited after one broken off left a part of the body before at its end, or
+all of it (`_unreplace_open`); a body one call does not
+read, the page history alone (`body_write.FROM_HISTORY`); the blocks left to trash that a revert
+again refuses, `delete_blocks` (`left_by_hand`).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from collections.abc import Callable, Container, Iterator
+from functools import partial
+from typing import Any, overload
+
+from trove import body, write_protocol
+from trove.notion import NotionClient
+from trove.settings import bare
+from trove.sync import body_read, body_write
+from trove.sync.body_write import (
+    FROM_HISTORY,
+    BodyChanged,
+    Writer,
+    admit_trash,
+    after_read,
+    appends,
+    as_sent,
+    asked_of,
+    at_the_end,
+    body_kept,
+    by_hand,
+    by_parent,
+    carried_out,
+    carries_all,
+    copy_holding,
+    ended,
+    expected_version,
+    finished,
+    fits_one_call,
+    found_block,
+    guarded,
+    inside_copy,
+    or_else,
+    pruned,
+    read_before,
+    sized,
+    within_one_call,
+)
+from trove.sync.write_journal import (
+    STOPPED,
+    UNKNOWN,
+    UNSENT,
+    VERSION_UNKNOWN,
+    Failed,
+    Journal,
+    Unknown,
+    after_of,
+    before_repeat,
+    broke_once_sent,
+    once_sent,
+)
+from trove.version import canonical_json
+from trove.write_base import Refused
+
+# What a refusal says of a revert that keeps no version of the body it left.
+NOT_KNOWN ="the body it left is not known"
+
+
+def as_they_stood(block_ids: list[str], siblings: dict[str, list[str]]) -> list[str]:
+    """`block_ids` in the order they stood in their parents: brought out of the
+    trash in that order, each to the end of its parent, they stand as before."""
+    at = {bare(c): n for children in siblings.values() for n, c in enumerate(children)}
+    return sorted(block_ids, key=lambda block_id: at.get(bare(block_id), 0))
+
+
+def undelete(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    trashed: list[str], siblings: dict[str, list[str]], expected: str,
+    reads: dict[str, int] | None, *, dry_run: bool, arrived: float,
+) -> dict:
+    """The revert of a delete_blocks: the blocks of it still in the trash
+    (`trashed`, `as_they_stood`) out of the trash (`PATCH /v1/blocks/{id}
+    {"in_trash": false}`), the body read first at `expected`, the version the last
+    write to it left. `siblings`: where the blocks stood, as the delete kept it.
+    `reads`: the requests reading the children of each block takes, by id, as
+    the delete kept them (None: it kept none)."""
+    journal.open_unsent()
+    writer = Writer(client, 0)
+    writer.unsent = journal
+    writer.mode = "restore"
+    writer.until = arrived + write_protocol.CALL_SECONDS_MAX
+    return guarded(conn, journal, page_id, writer, partial(
+        _undelete_open, conn, client, journal, page_id, trashed, siblings, expected,
+        reads or {}, writer, dry_run=dry_run, arrived=arrived))
+
+
+def _undelete_open(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    trashed: list[str], siblings: dict[str, list[str]], expected: str,
+    reads: dict[str, int], writer: Writer, *, dry_run: bool, arrived: float,
+) -> dict:
+    waited = time.monotonic() - arrived
+    live = read_before(conn, client, journal, page_id, expected)
+    # Blocks that stood in a copy of a synced block are brought back on the page of
+    # the original, not here.
+    for parent_id, stood in siblings.items():
+        held = found_block(live, parent_id, None)
+        copy = (copy_holding(live, parent_id) if held is None
+                else held[0] if body_read.is_copy(held[0]) else None)
+        if copy is not None:
+            raise inside_copy(copy, stood[0])
+    # A block whose restore landed with its answer lost is in the body again.
+    writer.old = [block_id for block_id in trashed if found_block(live, block_id, None) is None]
+    # The body after holds the blocks back: priced as the body before and the
+    # reads of their children the delete kept, a PATCH for each.
+    children = sum(reads.get(block_id, 0) for block_id in writer.old)
+    body_read.readable(live, "revert", more=children)
+    within_one_call(live, live, len(writer.old), 0, "revert", waited, more=children)
+    if dry_run:
+        return journal.dry_run(restore=len(writer.old))
+    try:
+        with before_repeat(client, partial(writer.repeat_in_time, write_protocol.PATCH_COST_S),
+                           also=True):
+            writer.restore_old()
+    except (Failed, Unknown) as exc:
+        # No `left`: what the blocks back hold is not known here. A version with an
+        # edit in it erases nothing: the revert again only takes blocks out of the trash.
+        return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
+                      told=writer.sent or isinstance(exc, Unknown))
+    after = finished(conn, client, journal, page_id, writer.progress(), left=live,
+                      back=by_parent(writer.old[:writer.trashed], siblings))
+    return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
+            "left": writer.old[writer.trashed:], **after}
+
+
+def unappend(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    left: list[str], expected: str, *, admit: Callable[[str], None], dry_run: bool,
+    arrived: float, gone: int = 0, whose: str = "append", written: int | None = None,
+) -> dict:
+    """The revert of an append, and of a replace once its blocks are known: the
+    blocks the write (`whose`) made at the top level that are still to trash
+    (`left`) to the trash, as many as one call holds, the body read first at
+    `expected`, the version the last write to it left. That version may hold a
+    page or a database put in them before it was read: the level is that of the
+    trash of all of them (`admit_trash`). `gone`: how many of the first of
+    `left` may be in the trash already (`_to_trash`). `written`: 0 for a call of
+    the revert that writes the body before back first (`unreplace`), which a dry
+    run of it says (`_trash_some`)."""
+    return _trashing(conn, client, journal, page_id, whose, partial(
+        _unappend_open, conn, client, journal, page_id, left, expected,
+        admit=admit, dry_run=dry_run, arrived=arrived, gone=gone, written=written))
+
+
+def left_by_hand(whose: str, left: list[str]) -> str:
+    """How the blocks a revert of an append or a replace (`whose`) left to trash
+    (`left`) are trashed by hand, where a revert again does not take them up: the
+    one text of every refusal that names them. It left none: nothing is."""
+    if not left:
+        return (f"the revert left none of the {whose}'s blocks to trash: nothing is to "
+                "trash by hand")
+    return ("to trash by hand what the revert left: read_body, then delete_blocks, with its "
+            f"body_version, those nobody edited since of the {whose}'s blocks not yet "
+            f"trashed: {', '.join(left)}")
+
+
+def unreplace(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    request: dict, stood: tuple[int | None, str] | None, *, admit: Callable[[str], None],
+    arrived: float, began: int, whose: str = "replace",
+    part_by: tuple[int, bool] | None = None, row_out: str | None = None,
+) -> dict:
+    """The revert of a write by the body before it: a replace, an append
+    journaled without its blocks, or a revert of either (`whose`). `request`:
+    the markdown of that body, and the version the write left, as for
+    `replace_body`. `began`: the row that holds that body, named where the call
+    does not write it back (`by_hand`). `part_by`: the revert of it broken off
+    that left a part of that body at the end, at the version `request` gives,
+    and whether that is all of it (only its read back was not made); the body
+    changed since, the refusal says of the part and names that way.
+
+    `stood`: how many blocks of the top level the write found, and the version of
+    the body they made; None where it sent some of them to the trash. The first
+    that many of the body read now making that very body, they stand as they
+    were: all after them is the write's and goes to the trash, as many as one call
+    holds (`_trash_some`), nothing written, no id of the blocks before changed.
+    The version is compared, not the count alone: a row that keeps no count (an
+    append's) would give every block of the body for the write's. No count
+    (None) is every block of the body: the write was a revert that moved none,
+    and the body it left is the one it found, so nothing is the write's.
+
+    Else the body before is written whole at the end of the body, the blocks
+    there left alone, and read back; only then those blocks go to the trash, as
+    many as the call still holds (`_copy_then_trash`). What either way leaves, a
+    revert of the same write again takes up (`unappend`).
+
+    `row_out`: the version of the body before, where the write only took out of
+    it a row of blocks another had made (the revert of an append, by their ids).
+    The body read now, with one row in it at one place, making that very body
+    (`_row_out`), the row is put back there by one append, as `append_body`
+    puts it, nothing sent to the trash, no block around it touched; the call is
+    journaled as an append, the blocks it made kept (`made`), and its revert
+    trashes those. Not so, it goes the way above."""
+    return _trashing(conn, client, journal, page_id, whose, partial(
+        _unreplace_open, conn, client, journal, page_id, request, stood,
+        admit=admit, arrived=arrived, began=began, part_by=part_by, row_out=row_out))
+
+
+def _trashing(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
+              page_id: str, whose: str, call: Callable[[Writer], dict]) -> dict:
+    """The row of a revert that sends the blocks of a write (`whose`) to the
+    trash, opened, and its writer, which `call` is given."""
+    journal.open_unsent()
+    writer = Writer(client, 0)
+    writer.unsent = journal
+    writer.whose = whose
+    return guarded(conn, journal, page_id, writer, partial(call, writer))
+
+
+def _unappend_open(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    left: list[str], expected: str, writer: Writer, *, admit: Callable[[str], None],
+    dry_run: bool, arrived: float, gone: int, written: int | None,
+) -> dict:
+    waited = time.monotonic() - arrived
+    try:
+        with or_else(FROM_HISTORY):
+            live = read_before(conn, client, journal, page_id, expected)
+        ours = _to_trash(live, left, gone)
+    except Failed as exc:
+        if exc.code != "version_conflict":
+            raise
+        raise Failed(exc.code, f"{exc.message}; {left_by_hand(writer.whose, left)}") from None
+    return _trash_some(conn, client, journal, page_id, live, ours, expected, writer,
+                       admit=admit, dry_run=dry_run, arrived=arrived, waited=waited,
+                       written=written)
+
+
+def _unreplace_open(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    request: dict, stood: tuple[int | None, str] | None, writer: Writer, *,
+    admit: Callable[[str], None], arrived: float, began: int,
+    part_by: tuple[int, bool] | None, row_out: str | None,
+) -> dict:
+    waited = time.monotonic() - arrived
+    expected = expected_version(request)
+    dry_run = bool(request.get("dry_run"))
+    try:
+        with or_else(FROM_HISTORY):
+            live = read_before(conn, client, journal, page_id, expected)
+    except Failed as exc:
+        if exc.code != "version_conflict" or part_by is None:
+            raise
+        by, whole = part_by
+        raise Failed(exc.code, (
+            f"{exc.message}; write {by}, a revert of write {journal.reverts} broken "
+            f"off, left {'all' if whole else 'a part'} of the body before at the end of the "
+            f"page, to trash with the blocks that stood before it: {by_hand(began)}")) from None
+    put_back = None if row_out is None else _row_out(live, request["markdown"], row_out)
+    if put_back is not None:
+        row, position = put_back
+        writer.made = []
+        with or_else(by_hand(began)):
+            writer.of = sized(row, "a revert", "the blocks it puts back")
+        return after_read(conn, client, journal, page_id, request, row, position, expected,
+                           writer, live, replace=False, admit=None, waited=waited,
+                           way=by_hand(began))
+    found = len(live) if stood is None or stood[0] is None else stood[0]
+    if stood is not None and body.render(live[:found]).version == stood[1]:
+        return _trash_some(conn, client, journal, page_id, live,
+                           [b["id"] for b in live[found:]], expected, writer, admit=admit,
+                           dry_run=dry_run, arrived=arrived, waited=waited, written=0)
+    blocks, _position, expected = asked_of(request, replace=True, parse=body.parse)
+    with or_else(by_hand(began)):
+        writer.of = sized(blocks, "a revert", "the body before")
+    # The markdown of this body is what a revert of this one writes back.
+    carries_all(body.render(live), ("replace_body", "append_body"))
+    return _copy_then_trash(conn, client, journal, page_id, live, blocks, expected, writer,
+                            admit=admit, dry_run=dry_run, arrived=arrived, waited=waited,
+                            began=began)
+
+
+def _row_out(live: list[dict[str, Any]], markdown: str, version: str,
+             ) -> tuple[list[dict[str, Any]], Any] | None:
+    """The body before a write (`markdown`, at `version`) as the body `live` with
+    one row of blocks put in it at one place: that row, parsed, and the
+    `position` an append puts it at; None where no row does that. Blocks are
+    joined by an empty line (`body.render`): the markdown before is that of the
+    blocks of `live` before the place, the row's, and that of those after. The
+    version, which keeps what markdown does not carry of a block, decides: a
+    row that reads the same but is not the same body is no answer. Each block
+    is rendered once: the places looked at are those where the markdown of the
+    blocks before and after them is still that of `live`."""
+    parts = [body.render([b]).markdown for b in live]
+    # Where the markdown of the first `at` blocks ends, while it is theirs.
+    heads = [0]
+    for part in parts:
+        at = heads[-1] + (len(heads) > 1)
+        if not (markdown.startswith("\n" * (len(heads) > 1), heads[-1])
+                and markdown.startswith(part, at)):
+            break
+        heads.append(at + len(part))
+    # Where the markdown of the blocks from `at` on begins, while it is theirs.
+    tails = {len(live): len(markdown)}
+    for at in range(len(live) - 1, -1, -1):
+        end = tails[at + 1] - (at + 1 < len(live))
+        if not (markdown.endswith("\n" * (at + 1 < len(live)), 0, tails[at + 1])
+                and markdown.endswith(parts[at], 0, end)):
+            break
+        tails[at] = end - len(parts[at])
+    for at in range(len(heads)):
+        if at not in tails:
+            continue
+        middle = markdown[heads[at] + (at > 0):tails[at] - (at < len(live))]
+        if heads[at] + (at > 0) > tails[at] - (at < len(live)) or not middle.strip():
+            continue
+        try:
+            row = body.parse(middle)
+        except Refused:
+            continue
+        if not row or body.render(
+                [*live[:at], *map(as_sent, row), *live[at:]]).version != version:
+            continue
+        if at == len(live):
+            return row, "end"
+        return row, "start" if at == 0 else {"after_block": live[at - 1]["id"]}
+    return None
+
+
+def _copy_then_trash(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    live: list[dict[str, Any]], blocks: list[dict[str, Any]], expected: str,
+    writer: Writer, *, admit: Callable[[str], None], dry_run: bool, arrived: float,
+    waited: float, began: int,
+) -> dict:
+    """`blocks`, the body before a write, written at the end of the body `live`,
+    read at `expected`, then the blocks of the top level of `live` to the trash,
+    from the first. `began`: the row that holds that body (`unreplace`).
+
+    None of them is sent there before the body before stands written after them
+    and is read back as that (`body.alike`), and the row says so (`copied`) with
+    all of them still to trash (`left`) and the version of that body: stopped at
+    any request, the body before is in the body whole or the blocks of `live`
+    are, and the row tells which. The read back lists the top level and reads
+    under the new blocks only: what is under those of `live` is taken as first
+    read (`body_read.Reader`), and an edit there meanwhile is not seen, as none
+    is between the read before a replace and its trashes.
+
+    The write of the body before and that read must fit in the call, each
+    request at its price, or nothing is written and the refusal names the way by
+    hand (`by_hand`); the trashes do not: as many as
+    the call still holds are sent, by the price and then by the clock, and the
+    rest is left for a call again (`unappend`). A stop while the body before is
+    being written leaves a part of it at the end: its row says `copied` false.
+    With the body it left read as that, a revert again comes here anew, that part
+    among the blocks of `live`; else none takes it up
+    (`Reverts.left_by_reverts`)."""
+    above = admit_trash(live, admit)
+    after = [*live, *blocks]
+    patches, finds = appends(blocks)
+    known = {b["id"]: b["children"] for b in live if "children" in b}
+    with or_else(by_hand(began)):
+        within_one_call(live, after, patches, 0, "revert", waited, more=finds, above=above,
+                         known=known)
+    ours = [b["id"] for b in live]
+    taken = _trashes_in_one_call(live, ours, waited, above, after=after, patches=patches,
+                                 more=finds, known=known)
+    if dry_run:
+        return _dry_trashing(journal, writer.of, taken, len(ours) - taken)
+    writer.there = set(map(bare, ours))
+    writer.copied, writer.began = False, began
+    # All of them are still to erase: before a request is sent again each must be
+    # in the body as it was read (`body_kept`), as for a replace.
+    writer.old = ours
+    try:
+        with body_kept(conn, client, page_id, expected, writer, live):
+            writer.append(page_id, blocks, {"type": "end"}, writer.tree)
+        with once_sent():
+            now = body_read.tree(conn, client, page_id, body_read.Reader(client, known=known))
+        if not body.alike([*live, *writer.tree], now):
+            raise BodyChanged(
+                "the body read once the body before was written at its end is not the one "
+                "that leaves: someone edited it meanwhile, or Notion keeps the text in "
+                "another form; none of the blocks before it was sent to the trash")
+        # Only a block that is in the body just read goes to the trash from it.
+        _to_trash(now, ours, 0, told=True)
+    except (Failed, Unknown) as exc:
+        return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
+                      told=writer.sent or isinstance(exc, Unknown),
+                      left=[*live, *writer.tree], known=known)
+    version = body.render(now).version
+    writer.old, writer.rest = ours[:taken], ours[taken:]
+    writer.copied = True
+    journal.update(after_json=canonical_json(writer.progress()), version_after=version)
+    return _trash_taken(conn, client, journal, page_id, now, version, writer, arrived)
+
+
+def _to_trash(live: list[dict[str, Any]], left: list[str], gone: int, *,
+              told: bool = False) -> list[str]:
+    """Those of `left`, the blocks of a write its revert has still to trash, that
+    are in the body `live`, read at the version the last write to it left: all
+    of them, but the first `gone`, which may be in the trash already (a trash
+    whose answer was lost, at the version the body has with it landed). The one
+    rule of the revert of an append and of a replace: any other of them not in the
+    body, though it reads the same, is `BodyChanged`, nothing sent. The version
+    holds no id of a block: one moved to another page, an equal one left in its
+    place, leaves it as it was, and a revert passing over the id would call itself
+    done with that block standing. `told`: the write says itself what of it landed
+    (`Writer.told`), the body before written back before this read: `live` is
+    the blocks that stood and that body after them, not a body a write left."""
+    there = {bare(b["id"]) for b in live}
+    reads = ("the blocks that stood in it with the body before written after them" if told
+             else "it was left")
+    for n, block_id in enumerate(left):
+        if bare(block_id) not in there and n >= gone:
+            raise BodyChanged(
+                f"block {block_id} is no longer in the body, though the body reads as {reads}: "
+                "the block was moved or trashed, and one like it may stand in its "
+                "place" + ("" if told else "; nothing was written"))
+    return [block_id for block_id in left if bare(block_id) in there]
+
+
+def _trash_some(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    live: list[dict[str, Any]], ours: list[str], expected: str, writer: Writer, *,
+    admit: Callable[[str], None], dry_run: bool, arrived: float, waited: float,
+    written: int | None = None,
+) -> dict:
+    """`ours`, blocks of the top level of the body `live` read at `expected`, to
+    the trash from the first, as many as one call holds; the rest is left for a
+    call again. `written`: what a dry run says the call writes (`blocks`), for
+    a revert that may write (`unreplace`); None: it says nothing of it."""
+    there = {bare(b["id"]): b for b in live}
+    above = admit_trash([there[bare(block_id)] for block_id in ours], admit)
+    # Not one fits: the read of the body alone takes the call.
+    with or_else(FROM_HISTORY):
+        taken = _trashes_in_one_call(live, ours, waited, above)
+    writer.old, writer.rest = ours[:taken], ours[taken:]
+    if dry_run:
+        return _dry_trashing(journal, written, taken, len(writer.rest))
+    return _trash_taken(conn, client, journal, page_id, live, expected, writer, arrived)
+
+
+def _dry_trashing(journal: Journal, written: int | None, taken: int, left: int) -> dict:
+    """The answer of a dry run of a revert that sends blocks to the trash, its
+    row ended: the blocks the call would write (`written`; None: it says nothing
+    of it), those it would trash (`taken`) and those it would leave (`left`)."""
+    return journal.dry_run(**({} if written is None else {"blocks": written}),
+                           trash=taken, left=left)
+
+
+def _trash_taken(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    kept: list[dict[str, Any]], expected: str, writer: Writer, arrived: float,
+) -> dict:
+    """The blocks a revert took for this call (`writer.old`) to the trash, while
+    the call has time for each, out of the body `kept`, which stands at
+    `expected`; the answer of the revert, with those it left."""
+    writer.until = arrived + write_protocol.CALL_SECONDS_MAX
+    with body_kept(conn, client, page_id, expected, writer, kept):
+        return carried_out(conn, client, journal, page_id, [], None, writer, kept=kept)
+
+
+def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: float,
+                         above: float, *, after: list[dict[str, Any]] | None = None,
+                         patches: int = 0, more: int = 0,
+                         known: Container[str] = ()) -> int:
+    """How many of `blocks` of the top level of `live`, from the first, one
+    call sends to the trash: the most whose requests fit in it
+    (`within_one_call`): the read before and the DELETEs, no read after.
+    Refused when not one fits. With the body before written first (`after`,
+    `patches`, `more`, `known`: its requests, which the caller found to fit)
+    none may fit: the trashes are left for a call again."""
+    for count in range(min(len(blocks), write_protocol.trashes_max()), 0, -1):
+        if fits_one_call(live, after, patches, count, waited + above, more=more,
+                          known=known):
+            return count
+    if blocks and after is None:
+        within_one_call(live, None, 0, 1, "revert", waited, above=above)
+    return 0
+
+
+def unappended_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+                  versions: list[str]) -> str | None:
+    """The version of the body as read now, where it is one of `versions`, those a
+    revert of an append whose outcome is not known can have left (`_either`);
+    else None. A read Notion fails is `Failed`, raised."""
+    now = body.render(body_read.tree(conn, client, page_id)).version
+    return now if now in versions else None
+
+
+def undeleted_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+                 trashed: list[str], siblings: dict[str, list[str]],
+                 version: str) -> tuple[list[str], str] | None:
+    """The blocks of a delete still in the trash, in the order its revert takes
+    them out (`as_they_stood`), and the version of the body as read now, where
+    reverts of it whose outcome is not known can have left that body: without
+    the blocks `trashed`, the one the delete left (`version`), and those of
+    them back the first of that order, at the end of their parent in it (Notion
+    brings a block out of the trash there). Else None. A read Notion fails is
+    `Failed`, raised."""
+    live = body_read.tree(conn, client, page_id)
+    if body.render(pruned(live, set(map(bare, trashed)))).version != version:
+        return None
+    order = as_they_stood(trashed, siblings)
+    back = [block_id for block_id in order if found_block(live, block_id, None) is not None]
+    if back != order[:len(back)]:
+        return None
+    if not at_the_end(live, page_id, by_parent(back, siblings)):
+        return None
+    return order[len(back):], body.render(live).version
+
+
+def still_there(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+                blocks: list[str], version: str | None, *, in_body: bool,
+                ) -> tuple[bool, list[str] | None, str | None]:
+    """Whether the body as read now is the one at `version` with each of
+    `blocks` in it (`in_body`) or none of them, as a revert that sent nothing
+    to Notion left it; and by the same one read those of `blocks` that are in
+    the body now, what a revert stopped before or among its trashes left of
+    them, and the version of the body read. With no `version` known (None,
+    `unknown`) nothing is read: not known to be, and None for both. So for a
+    body Trove does not read whole. A read Notion fails is `Failed`, raised:
+    nothing is known of it."""
+    if version in (None, VERSION_UNKNOWN):
+        return False, None, None
+    try:
+        live = body_read.tree(conn, client, page_id)
+    except Refused:
+        return False, None, None
+    there = [block_id for block_id in blocks if found_block(live, block_id, None) is not None]
+    now = body.render(live).version
+    return now == version and len(there) == (len(blocks) if in_body else 0), there, now
+
+
+def moved_blocks(progress: Any) -> bool:
+    """Whether the `after_json` of a write of a body says that a block of it
+    landed: one written, or one sent to the trash."""
+    return isinstance(progress, dict) and bool(
+        progress.get("written") or progress.get("trashed"))
+
+
+class Reverts:
+    """The rows of the reverts of one write in the journal: what of the write is
+    still to carry back, and at which version of the body (`left_by_reverts`),
+    and the row whose body before a revert brings back (`began`)."""
+
+    def __init__(self, conn: sqlite3.Connection, client: NotionClient) -> None:
+        self._conn = conn
+        self._client = client
+
+    def _taken_up(self, write_id: int, by: int, page_id: str, made: list[str], version: str,
+                  left: list[str], siblings: dict[str, list[str]] | None, *,
+                  in_body: bool, whose: str = "append") -> tuple[list[str], str] | None:
+        """Where revert `by` of write `write_id` left its body unread
+        (`unknown`), the body as read now, if that revert can have left it: what
+        of the write is still to carry back and its version. The revert of an
+        append, by the versions its row keeps (`versions`); of a delete_blocks
+        (`siblings`, where its blocks stood), by the body the delete left,
+        `version`. A row with neither: None, the caller refuses as before. A body
+        neither can have left is `version_conflict`; one Notion does not read,
+        `Failed`; nothing is sent either way."""
+        if in_body:
+            row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
+                                     (by,)).fetchone()
+            progress = after_of(row)
+            versions = progress.get("versions") if isinstance(progress, dict) else None
+            if not versions:
+                return None
+            now = unappended_at(self._conn, self._client, page_id, versions)
+            if now is not None:
+                return left, now
+            still = f"the first of these may be in the trash already; " \
+                    f"{left_by_hand(whose, left)}"
+        elif siblings is None:
+            return None  # journaled before where its blocks stood was kept
+        else:
+            taken = undeleted_at(self._conn, self._client, page_id, made,
+                                            siblings, version)
+            if taken is not None:
+                return taken
+            still = ("the delete's blocks to carry back (the first may have landed already): "
+                     + ", ".join(block_id for block_id in made if block_id in left))
+        raise Failed(
+            "version_conflict",
+            f"the body has changed since write {by}, a revert of write {write_id} whose "
+            f"outcome is not known: read it again with read_body; nothing was written; {still}")
+
+    @overload
+    def left_by_reverts(self, write_id: int, page_id: str, made: list[str], version: str,
+                         by_hand: Callable[[list[str]], str], *, in_body: bool,
+                         siblings: dict[str, list[str]] | None = None,
+                         whose: str = "append") -> tuple[list[str], str, int]: ...
+
+    @overload
+    def left_by_reverts(self, write_id: int, page_id: str, made: None, version: str,
+                         by_hand: Callable[[list[str]], str], *, in_body: bool,
+                         siblings: dict[str, list[str]] | None = None,
+                         whose: str = "append",
+                         began: int | None = None) -> tuple[list[str] | None, str, int]: ...
+
+    def left_by_reverts(self, write_id: int, page_id: str, made: list[str] | None,
+                         version: str, by_hand: Callable[[list[str]], str], *,
+                         in_body: bool,
+                         siblings: dict[str, list[str]] | None = None,
+                         whose: str = "append",
+                         began: int | None = None) -> tuple[list[str] | None, str, int]:
+        """What of write `write_id` (an append or a replace, `whose` blocks to
+        trash, or a delete_blocks, its blocks to restore) is still to carry back,
+        and the version of the body to find it at: those the last revert of it
+        that may have moved the body left (`left`), at the version it left; with
+        none, `made` at the version the write left. `made` None: a replace, whose
+        blocks are told from the body, not from its row (`unreplace`).
+        A revert may have moved the body when it trashed or restored blocks, read
+        the body after them (a request whose answer was lost may have landed), or
+        failed after one was sent; one that did none of these stopped before any,
+        and is passed over. Its body after `unknown`, the body is read now and
+        taken up from where that revert can have left it (`_taken_up`); else, or
+        its body after not known otherwise, refused: the caller is told what to do
+        by hand with the blocks left (`by_hand`). Last, how many of the first of the blocks to trash may be in the
+        trash already (`_gone`).
+
+        The last such revert of a replace may have stopped before the body before
+        stood written back and read (`copied` false in its row:
+        `_copy_then_trash`): a part of that body stands at the end, or
+        none. With the version of the body it left known, no blocks are left and
+        that version is given: the body before is written whole anew after all
+        that stands there, the part among it (`unreplace`). Its body
+        after not known, no revert takes it up: refused, with the way by hand
+        (`body_write.by_hand`) from the row that holds the body before, `began`.
+
+        A revert left `pending`, or closed `unknown` as its daemon stopped
+        (`close_stopped`), was under way when its daemon stopped (a write
+        holds the daemon alone: none of this process is under way now). One
+        whose row still says that no request of it went (`UNSENT`) moved
+        nothing: it is closed `failed` with no read of the body, and passed
+        over; the revert goes on from the one before it, and a body changed
+        since is its `version_conflict`. A row that does not say so (one
+        journaled before rows did, or one that sent a request) goes by the rest
+        of this. With the
+        body as the reverts before it left it, and each of their `left` in the
+        body (`in_body`: the blocks of an append) or none (those of a delete),
+        it moved nothing: it is closed `failed` and passed over. Else it may
+        have moved the body: it is closed `unknown`, its body after not known,
+        with what the reverts before it left, or, none of them having left blocks
+        to trash (a replace), with `copied` false; so it is refused, now and after.
+        But for one that left nothing to carry back, told by the body read being
+        the one before the write (below, and `_close_stopped`): the blocks it had
+        to trash not known (a replace, none left by a revert before), that is
+        told with no block to look for.
+        A read of the body Notion fails leaves it as it was, looked at again.
+
+        One that had written the body before back kept that in its row before its
+        first trash (`copied`, its own `left`, the version of that body), and these
+        stay its own. The body at that version with each of those blocks in it, it
+        trashed none: it is closed `failed`, and the next revert goes on from it.
+        The body with none of those blocks in it, and the one before the write (at
+        the `version_before` of the row the revert of the write begins from:
+        `began`, else the write), it trashed them all: it is closed `failed` too,
+        with none left at the version of the body read, and the next revert is
+        done with nothing to trash, where the row keeps the body it read
+        (`_close_stopped`). Else it is closed
+        `unknown`, and that revert is refused with those blocks: it was stopped
+        before or while it sent them to the trash. The call that closes it has
+        read the body and names those of them still in it; one after reads no
+        body, and names all of them, of which any number of the first may be in
+        the trash (`_stopped_trashing`). The same holds, and is said, of a revert
+        stopped before or while it trashed the blocks of an append, or those of a
+        replace whose old blocks all stood, with the blocks the reverts before it
+        had left. A revert that ended by itself, the body it
+        left not known, is not said to have been stopped: its row tells what it
+        left, and the refusal names that.
+
+        One closed `unknown` with `copied` false and nothing else kept nothing of
+        its own: it may have been writing the body before back, or, the blocks
+        before the write all standing, only trashing those of the write
+        (`unreplace`). The refusal says of it no more than that.
+        Such a one is not closed so where the body read is the one before the
+        write and its row keeps the body it read, at the version it went on
+        from: nothing is left to carry back, whichever way the body came to be
+        so, and the row does not tell which. It only trashed, and trashed all
+        the write made; or it wrote the body before back whole with no block to
+        trash after it (the write had left an empty body) and stopped before
+        its row kept that; or the body was brought to the one before the write
+        by hand since. It is closed `failed` with none left and no `copied`,
+        and the next revert is done with nothing to write and nothing to trash
+        (`_close_stopped`)."""
+        # Of the reverts closed here as stopped among their trashes, the blocks
+        # each had left that are in the body as just read; None, that body not read.
+        in_the_body: dict[int, list[str] | None] = {}
+        # The version of the body before the write: where its blocks are of the
+        # body, a revert stopped that left none of them left that body.
+        before = self._conn.execute(
+            "SELECT version_before FROM writes WHERE id = ?",
+            (write_id if began is None else began,)).fetchone()["version_before"] \
+            if in_body else None
+        for row in self._conn.execute(
+            "SELECT id, after_json, version_after FROM writes WHERE op = 'revert' "
+            f"AND reverts = ? AND (state = 'pending' OR (state = '{UNKNOWN}' AND reason = ?)) "
+            "ORDER BY id", (write_id, STOPPED)
+        ).fetchall():
+            own = after_of(row)
+            if isinstance(own, dict) and own.get(UNSENT):
+                # It sent no request: it moved nothing, whatever the body reads now.
+                stopped = Journal(self._conn)
+                stopped.id = row["id"]
+                stopped.close("failed", reason="not_landed")
+                continue
+            if isinstance(own, dict) and own.get("copied"):
+                moved, there = self._close_stopped(
+                    row["id"], page_id, own["left"], row["version_after"], in_body=True,
+                    unmoved=STOPPED, before=before)
+            else:
+                earlier = self.last_revert(write_id, made is not None, below=row["id"])
+                left = made if earlier is None or earlier[1].get("left") is None \
+                    else earlier[1]["left"]
+                moved, there = self._close_stopped(
+                    row["id"], page_id, left,
+                    version if earlier is None else earlier[0]["version_after"],
+                    in_body=in_body, unmoved="not_landed", before=before,
+                    kept_unmoved=None if left is None else {"left": left},
+                    kept_moved={"copied": False} if left is None else {"left": left})
+            if moved:
+                in_the_body[row["id"]] = there
+        last = self.last_revert(write_id, made is not None)
+        if last is None:
+            return made, version, 0
+        left, after, by = last[1].get("left"), last[0]["version_after"], last[0]["id"]
+        if last[1].get("copied") is False:
+            if after not in (None, VERSION_UNKNOWN):
+                assert made is None  # only the revert of a replace writes a body back
+                return None, after, 0
+            # A row that ended by itself says what it wrote; one closed for a daemon
+            # stopped keeps nothing, and may have written none: it only trashed.
+            how = ("stopped before it had the body before written back and read"
+                   if "written" in last[1] else
+                   "was stopped under way (its row keeps nothing of what it did: blocks "
+                   "sent to the trash, or a part of the body before written back)")
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} was reverted in part by write {by}, which {how}, and "
+                f"{NOT_KNOWN}: "
+                f"{body_write.by_hand(write_id if began is None else began)}",
+            )
+        if left is None:  # journaled before `left` was kept: all the append made
+            assert made is not None
+            left = made
+        if after == VERSION_UNKNOWN:
+            taken = self._taken_up(write_id, by, page_id, made or [], version, left, siblings,
+                                   in_body=in_body, whose=whose)
+            if taken is not None:
+                return (*taken, self._gone(by, taken[1], left))
+        if after is None or after == VERSION_UNKNOWN:
+            # Closed for a daemon stopped, here or at a call before: the one `unknown`
+            # left here. `_taken_up` has answered for a row with versions of its
+            # own, and for that of a delete, whose body after is never without one.
+            stopped_at = last[0]["state"] == UNKNOWN
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} was reverted in part by write {by}, "
+                + (self._stopped_trashing(
+                    left, in_the_body.get(by), by_hand,
+                    "the blocks that stood before the body before, written back whole"
+                    if last[1].get("copied") else f"the blocks of the {whose}")
+                   if stopped_at else
+                   f"and {NOT_KNOWN}: {by_hand(left)}"),
+            )
+        return left, after, self._gone(by, after, left)
+
+    def _close_stopped(self, row_id: int, page_id: str, blocks: list[str] | None,
+                       version: str | None, *, in_body: bool, unmoved: str,
+                       before: str | None,
+                       kept_unmoved: dict[str, Any] | None = None,
+                       kept_moved: dict[str, Any] | None = None,
+                       ) -> tuple[bool, list[str] | None]:
+        """The row of a revert under way when its daemon stopped, closed by the
+        body as read now (`still_there`): at `version` with each of
+        `blocks` in it (`in_body`) or none, the revert moved nothing, and the row
+        is `failed`, its reason `unmoved`; else `unknown`, its body after not
+        known. `kept_unmoved`, `kept_moved`: the `after_json` either leaves it
+        (None: its own stays). Whether it may have moved the body, and those of
+        `blocks` in the body now, where it was read.
+
+        Between the two, a revert that had blocks of the body to trash and
+        trashed them all. `before`: the version of the body before the write it
+        reverts (None: its blocks are not of the body, those of a delete, and
+        there is no such end). It is told by all of these: the body as read
+        holds none of `blocks`; it is at `before`, the body before the write and
+        no other, which no id of a block tells and the version does; and the row
+        keeps the body before it (`before_json`: a revert stopped before its
+        read kept none), read at `version`, the one it went on from. The body
+        before is kept ahead of the look at its version (`body_write.read_before`),
+        so a row may hold another: only one that had written the body before back
+        (`copied`) read at a version of its own, before that. Then the row is
+        `failed`, its reason that its daemon stopped, with no block left (`left`
+        empty, beside what `kept_moved` or its own keeps) at the version read:
+        the call sends nothing for it. The revert after it goes on from there,
+        with nothing to trash, and it is that one that reverts the write; a
+        revert of that one brings back the body the write left: the one this
+        row keeps, or, where it went on from reverts before it, the one the
+        first of those keeps (`began`). With any of them not so, none of the
+        blocks being in the body tells nothing of what else was done to it:
+        `unknown`.
+
+        `blocks` None: the blocks it had to trash are not known, those of a
+        replace whose row and whose reverts before keep none (the blocks before
+        the replace all standing, its revert only trashes what the replace
+        wrote, and keeps nothing in its row before it ends:
+        `unreplace`; or it was stopped while it wrote the body
+        before back, its row not yet keeping that). The same end is told with
+        no block to look for, by the rest: the body is at `before`, and the row
+        keeps the body before it, read at `version`; so it is where that revert
+        only trashed and trashed all, where it wrote the body before back whole
+        and had no block to trash after it, and where the body was brought to
+        the one before the write by hand. Its row is then left with no block and
+        nothing else (`left` empty, and no `copied`, which `kept_moved` holds
+        for a row closed `unknown`: one that failed with `copied` and no block
+        moved is passed over, `_moved_by_reverts`, and the revert after would
+        not go on from this one). A list, though empty (a revert before it had
+        left none), is not that: it has no such end."""
+        stopped = Journal(self._conn)
+        stopped.id = row_id
+        still, there, now = still_there(
+            self._conn, self._client, page_id, blocks or [], version, in_body=in_body)
+        kept = kept_unmoved if still else kept_moved
+        after = {} if kept is None else {"after_json": canonical_json(kept)}
+        if still:
+            stopped.close("failed", reason=unmoved, **after)
+            return False, there
+        all_gone = blocks is None or (bool(blocks) and there == [])
+        if before is not None and all_gone and now == before:
+            own = self._conn.execute(
+                "SELECT after_json, before_json, version_before FROM writes WHERE id = ?",
+                (row_id,)).fetchone()
+            progress = after_of(own)
+            if not isinstance(progress, dict):
+                progress = {}
+            if own["before_json"] is not None and (
+                    progress.get("copied") or own["version_before"] == version):
+                keeps = {} if blocks is None else progress if kept is None else kept
+                stopped.close("failed", reason=STOPPED, version_after=now,
+                              after_json=canonical_json({**keeps, "left": []}))
+                return False, there
+        stopped.close(UNKNOWN, reason="outcome_unknown", version_after=VERSION_UNKNOWN, **after)
+        return True, there
+
+    @staticmethod
+    def _stopped_trashing(left: list[str], there: list[str] | None,
+                          by_hand: Callable[[list[str]], str], what: str) -> str:
+        """What the refusal says of a revert whose daemon stopped with blocks to
+        send to the trash (`what` they are: those of an append or a replace, or
+        those that stood before the body before a revert of a replace had written
+        back): it ended before the first of its trashes or among them, of `left`,
+        with no telling which of them landed (one stopped before the first is
+        said so too where the body was edited since: the row does not tell an
+        edit from a trash). `there`: those of `left` in the body, where this call has
+        read it (`left_by_reverts`); None: it has not, and of `left` any number
+        of the first in a row, from none to all, may be in the trash already,
+        where `delete_blocks` refuses them: how many, only a read of the body
+        tells, and with all of them there the list that follows names nothing to
+        trash, which is said.
+        With `left` empty (the revert before it had left none) there is no block
+        to say that of: only that none is to trash by hand.
+
+        A revert that ended by itself is not said so: its row tells what it
+        trashed, and only the body it left is not known."""
+        said = f"which was stopped before or while it sent to the trash {what}: "
+        if there is None:
+            if not left:  # it went on from one that left none: no block to speak of
+                return said + by_hand(left)
+            return (f"{said}any number of the first of these in a row, from none to all "
+                    "of them, may be in the trash already, and how many is not known "
+                    "without a read of the body: read_body with_ids first, and trash only "
+                    "those that stand in the body (delete_blocks refuses a block that is "
+                    "not in the body), and with none of them in the body nothing is left to "
+                    f"trash; {by_hand(left)}")
+        if not there:
+            return (f"{said}none of the blocks it had left to trash is in the body now, and "
+                    "nothing of them is left to trash")
+        return said + by_hand(there)
+
+    def _gone(self, by: int, version: str, left: list[str]) -> int:
+        """How many of the first of `left`, the blocks revert `by` left to trash,
+        may be in the trash already with the body at `version`
+        (`_to_trash`): one where the answer to its last trash was lost
+        and the body is as with that trash landed, the second of the `versions`
+        its row keeps; none otherwise. Any of them for a row journaled before
+        `left` was kept: `left` is all the append made, of which what it trashed
+        is no longer in the body."""
+        row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?", (by,)).fetchone()
+        progress = after_of(row)
+        if "left" not in progress:
+            return len(left)
+        versions = progress.get("versions") or []
+        return int(len(versions) == 2 and version == versions[1])
+
+    def last_revert(self, write_id: int, unkept: bool, *,
+                     below: int | None = None) -> tuple[sqlite3.Row, dict[str, Any]] | None:
+        """The last revert of write `write_id` (below row `below`) that may have
+        moved the body (`_moved_by_reverts`): its row, where the version it left
+        is, and its `after_json`, where what it left (`left`) is; None with no
+        such revert."""
+        return next(self._moved_by_reverts(write_id, unkept, below), None)
+
+    def _moved_by_reverts(self, write_id: int, unkept: bool, below: int | None = None,
+                          ) -> Iterator[tuple[sqlite3.Row, dict[str, Any]]]:
+        """The reverts of write `write_id` (below row `below`) that may have moved
+        the body, the last first, each row with its `after_json`: those that go
+        on from one another (`left_by_reverts`).
+
+        None from before the last revert of one of them (`reverted_by`): that put
+        the body as the write left it, and the revert of the write starts from the
+        row of the write again, what was done before it counting for nothing, by
+        the revert reverted or by one after it that failed.
+
+        A row that keeps no `left` counts where the write is an append or a delete
+        (`unkept`), whose row was journaled before `left` was kept; it is passed
+        over where it is a replace, whose revert then wrote the body before again
+        in one call, another way that leaves nothing to take up. One that keeps
+        `copied` was to write the body before back first: failed with nothing of it
+        written and no block trashed, it moved nothing, and is passed over: so
+        is one that sent no request (`UNSENT`), which has neither `left` nor a
+        version after."""
+        for row in self._conn.execute(
+            "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND id < ? "
+            f"AND state IN ('done', 'failed', '{UNKNOWN}') AND id > ? ORDER BY id DESC",
+            (write_id, below if below is not None else 2**63 - 1,
+             self._since_reverted(write_id)),
+        ):
+            progress = after_of(row)
+            if not isinstance(progress, dict) \
+                    or not (unkept or "left" in progress or "copied" in progress):
+                continue
+            landed = broke_once_sent(row)
+            if row["version_after"] is None and not landed \
+                    and not (progress.get("trashed") or progress.get("restored_ids")):
+                continue
+            if "copied" in progress and row["state"] == "failed" and not landed \
+                    and not moved_blocks(progress):
+                continue
+            yield row, progress
+
+    def _since_reverted(self, write_id: int) -> int:
+        """The row of the last revert of a revert of write `write_id` (0: none):
+        that put the body back as the write left it, and no revert of the write
+        before it counts for one after."""
+        return int(self._conn.execute(
+            "SELECT COALESCE(MAX(reverted_by), 0) FROM writes WHERE op = 'revert' "
+            "AND reverts = ?", (write_id,)).fetchone()[0])
+
+    def began(self, row: sqlite3.Row) -> sqlite3.Row:
+        """The row whose `before_json` and `version_before` are the body before
+        what `row` did: its own, but for a revert that went on from others of the
+        same write (`_moved_by_reverts`), where it is the first of those: each
+        after it read a body the ones before had moved already."""
+        first = row
+        if row["op"] == "revert" and row["reverts"] is not None:
+            for earlier, _progress in self._moved_by_reverts(
+                    row["reverts"], self._made_by(row["reverts"]), row["id"]):
+                first = earlier
+        return first
+
+    def _made_by(self, write_id: int) -> bool:
+        """Whether the row of write `write_id` keeps the blocks it made by their
+        ids (`made`): an append, or the revert that put back a row of them."""
+        undone = self._conn.execute(
+            "SELECT after_json FROM writes WHERE id = ?", (write_id,)).fetchone()
+        kept = after_of(undone) if undone is not None else {}
+        return isinstance(kept, dict) and "made" in kept
+
+    def put_back_unknown(self, write_id: int) -> int | None:
+        """The last revert of write `write_id` that puts back the blocks it took
+        out (`took_a_row`, journaled as an append: `made`) and whose outcome is
+        not known (`unknown`), since the last revert of it that was itself
+        reverted: it may have moved the body. None with no such revert."""
+        for row in self._conn.execute(
+            "SELECT id, after_json FROM writes WHERE op = 'revert' AND reverts = ? "
+            f"AND state = '{UNKNOWN}' AND id > ? ORDER BY id DESC",
+            (write_id, self._since_reverted(write_id)),
+        ):
+            progress = after_of(row)
+            if isinstance(progress, dict) and "made" in progress:
+                return int(row["id"])
+        return None
+
+    def took_a_row(self, row: sqlite3.Row, progress: dict[str, Any]) -> bool:
+        """Whether `row` is the revert that took the last of the blocks the write
+        it reverts made (kept by their ids, `made`) out of the body, and did only
+        that: it trashed some, wrote none, and wrote no body back (`copied`). Its
+        revert puts back those the reverts of the write took (`began`), where
+        they stood (`unreplace`). One that left blocks of the write
+        standing is reverted as before: the write is not reverted yet, and its
+        revert goes on by its blocks."""
+        if row["op"] != "revert" or row["reverts"] is None or not progress.get("trashed") \
+                or progress.get("written") or "copied" in progress:
+            return False
+        undone = self._conn.execute(
+            "SELECT reverted_by FROM writes WHERE id = ?", (row["reverts"],)).fetchone()
+        return undone is not None and undone["reverted_by"] == row["id"] \
+            and self._made_by(row["reverts"])
+
+    def begun_anew(self, write_id: int) -> bool:
+        """Whether a revert of write `write_id` was itself reverted by calls that
+        moved the body: it is written anew since, by its markdown, and no block of
+        it is the one the write made. A revert reverted with nothing written and
+        no block sent to the trash (it had trashed none itself, and every block
+        stood) left the blocks of the write as they were: not so.
+
+        The calls are every revert below the one reverted, however far down: the
+        revert of a revert that moved no block may itself write the body anew."""
+        return any(
+            broke_once_sent(row)
+            or moved_blocks(after_of(row))
+            for row in self._conn.execute(
+                "WITH RECURSIVE undone(id) AS ("
+                "SELECT id FROM writes WHERE op = 'revert' AND reverts = ? "
+                "AND reverted_by IS NOT NULL "
+                "UNION SELECT again.id FROM writes AS again "
+                "JOIN undone ON again.op = 'revert' AND again.reverts = undone.id) "
+                "SELECT again.reason, again.after_json FROM writes AS again "
+                "JOIN undone ON again.op = 'revert' AND again.reverts = undone.id",
+                (write_id,)))

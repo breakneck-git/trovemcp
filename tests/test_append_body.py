@@ -20,7 +20,7 @@ from test_read_body import _put
 from test_write_daemon import _update_in_thread, _wait_for_request
 
 from trove import body, write_protocol
-from trove.sync import body_read, body_write, writes
+from trove.sync import body_read, body_revert, body_write, writes
 from trove.sync.write_journal import LANDED_THEN_FAILED, STOPPED
 
 
@@ -49,6 +49,7 @@ def priced(monkeypatch: pytest.MonkeyPatch, seconds: float, *, get: float = 1.0,
     clock = Clock()
     monkeypatch.setattr(writes, "time", clock)
     monkeypatch.setattr(body_write, "time", clock)
+    monkeypatch.setattr(body_revert, "time", clock)
     return clock
 
 
@@ -740,7 +741,7 @@ def test_the_rest_of_a_revert_the_daemon_failed_in_after_a_trash_was_sent_is_ref
     done = _append(daemon, "x\n\ny\n\nz\n")
     made = fake.block_ids(P1)[1:]
     # The first DELETE lands; then the daemon fails, before it counts the trash
-    # or reads the body after (`_guarded`).
+    # or reads the body after (`body_write.guarded`).
     fake.fail(f"/v1/blocks/{made[0]}$", 400, 1, method="DELETE", applied=True)
     failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
     assert failed["code"] == "notion_error", failed

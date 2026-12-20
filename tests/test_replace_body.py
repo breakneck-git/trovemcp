@@ -647,15 +647,15 @@ def test_a_body_read_by_the_sync_half_way_through_a_replace_is_not_kept(
     _old(fake)
     _kept(daemon)
     worker = _worker(daemon)
-    real = body_write._Writer.trash_old
+    real = body_write.Writer.trash_old
 
-    def trash_old(self: body_write._Writer) -> None:
+    def trash_old(self: body_write.Writer) -> None:
         # The new body appended, the old one not yet in the trash: the sync reads
         # the page now, the old body and the new one in it.
         worker.drain(60, threading.Event())
         real(self)
 
-    monkeypatch.setattr(body_write._Writer, "trash_old", trash_old)
+    monkeypatch.setattr(body_write.Writer, "trash_old", trash_old)
 
     answer = _replace(daemon, "new\n")
 

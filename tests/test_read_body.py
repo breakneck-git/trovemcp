@@ -240,7 +240,7 @@ def test_a_body_one_call_reads_and_writes_to_is_fewer_blocks_than_a_read_takes()
 
     The revert of a delete_blocks writes none and still leaves a body of more
     blocks than it read: the blocks back out of the trash, with all under them
-    (`body_write.undelete`). They are blocks the delete found in the body its
+    (`body_revert.undelete`). They are blocks the delete found in the body its
     own call read whole (`body_write._delete_open`), and the revert reads the
     body at the version the delete, or a revert of it before, left: the body
     after is that one body or a part of it, no more than `read` blocks, which

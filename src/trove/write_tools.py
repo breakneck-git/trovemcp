@@ -200,7 +200,7 @@ def register(tool: Register, tools: Tools) -> None:
         ))
 
     # What the answer of a write of a body says when the body read after it is not
-    # the one it left (`sync/body_write.py`, `_finished`).
+    # the one it left (`sync/body_write.py`, `finished`).
     _not_as_left = (
         "'body_version' is null where the body could not be read after the write, and, "
         "with a 'warning' that says so, where the body read is not the one the write left: "
