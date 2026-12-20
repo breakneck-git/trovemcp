@@ -534,8 +534,10 @@ def test_move_page_takes_a_page_id_however_spelled(
     assert [row["target_id"] for row in daemon.writes()] == [P2]
 
 
-@pytest.mark.parametrize("op", ["update_page", "trash_page", "restore_page", "move_page",
-                                "append_body", "add_comment"])
+@pytest.mark.parametrize("op", ["update_page", "update_page_destructive", "trash_page",
+                                "restore_page", "move_page", "append_body", "replace_body",
+                                "update_block", "delete_blocks", "add_comment",
+                                "apply_template", "apply_template_destructive"])
 @pytest.mark.parametrize("value", NO_PAGE_IDS)
 def test_a_page_id_that_is_no_id_is_refused_alike_by_every_write(
     daemon: Daemon, fake: FakeNotion, op: str, value: Any
