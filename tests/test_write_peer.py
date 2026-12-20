@@ -217,50 +217,37 @@ def _so_peercred_only(monkeypatch: pytest.MonkeyPatch, platform: str) -> int:
     return 17
 
 
-@pytest.fixture
-def ucred_only(monkeypatch: pytest.MonkeyPatch) -> int:
-    """A kernel that tells the peer by SO_PEERCRED, as Linux does."""
-    return _so_peercred_only(monkeypatch, "linux")
-
-
 def _peer_uid(conn: _Conn, short_dir: Path) -> int | None:
     return write_socket.kernel_peer(short_dir / "w.sock")(conn)  # type: ignore[arg-type]
 
 
-def test_xucred_gives_the_uid_the_kernel_wrote(short_dir: Path, xucred_only: int) -> None:
-    conn = _Conn(write_socket._SOL_LOCAL, xucred_only,
-                 _xucred(write_socket._XUCRED_VERSION, 4242))
-    assert _peer_uid(conn, short_dir) == 4242
-
-
-@pytest.mark.parametrize("answer", [
-    _xucred(write_socket._XUCRED_VERSION + 1, 4242),  # a layout this code does not know
-    _xucred(write_socket._XUCRED_VERSION, 4242)[:6],  # cut short
-    OSError(22, "Invalid argument"),
-], ids=["other_version", "short", "oserror"])
-def test_xucred_that_does_not_say_gives_no_uid(
-    short_dir: Path, xucred_only: int, answer: bytes | OSError
+@pytest.mark.parametrize(("answer", "uid"), [
+    (_xucred(write_socket._XUCRED_VERSION, 4242), 4242),
+    (_xucred(write_socket._XUCRED_VERSION + 1, 4242), None),  # a layout this code does not know
+    (_xucred(write_socket._XUCRED_VERSION, 4242)[:6], None),  # cut short
+    (OSError(22, "Invalid argument"), None),
+], ids=["read", "other_version", "short", "oserror"])
+def test_xucred_gives_the_uid_the_kernel_wrote_and_none_when_it_does_not_say(
+    short_dir: Path, xucred_only: int, answer: bytes | OSError, uid: int | None
 ) -> None:
-    assert _peer_uid(_Conn(write_socket._SOL_LOCAL, xucred_only, answer), short_dir) is None
+    assert _peer_uid(_Conn(write_socket._SOL_LOCAL, xucred_only, answer), short_dir) == uid
 
 
-@pytest.mark.parametrize("platform", ["linux", "android"])
-def test_ucred_gives_the_uid_the_kernel_wrote(
-    short_dir: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+_UCRED_READ = write_socket._UCRED.pack(31337, 4242, 20)
+
+
+@pytest.mark.parametrize(("platform", "answer", "uid"), [
+    ("linux", _UCRED_READ, 4242),
+    ("android", _UCRED_READ, 4242),
+    ("linux", _UCRED_READ[:8], None),  # cut short
+    ("linux", OSError(22, "Invalid argument"), None),
+], ids=["linux", "android", "short", "oserror"])
+def test_ucred_gives_the_uid_the_kernel_wrote_and_none_when_it_does_not_say(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch,
+    platform: str, answer: bytes | OSError, uid: int | None
 ) -> None:
     option = _so_peercred_only(monkeypatch, platform)
-    conn = _Conn(socket.SOL_SOCKET, option, write_socket._UCRED.pack(31337, 4242, 20))
-    assert _peer_uid(conn, short_dir) == 4242
-
-
-@pytest.mark.parametrize("answer", [
-    write_socket._UCRED.pack(31337, 4242, 20)[:8],  # cut short
-    OSError(22, "Invalid argument"),
-], ids=["short", "oserror"])
-def test_ucred_that_does_not_say_gives_no_uid(
-    short_dir: Path, ucred_only: int, answer: bytes | OSError
-) -> None:
-    assert _peer_uid(_Conn(socket.SOL_SOCKET, ucred_only, answer), short_dir) is None
+    assert _peer_uid(_Conn(socket.SOL_SOCKET, option, answer), short_dir) == uid
 
 
 def test_writes_are_refused_where_so_peercred_is_not_read(

@@ -228,7 +228,7 @@ def test_no_url_no_request(conn, fake, monitor) -> None:
     clock = FakeClock()
     r = make_runner(conn, fake, clock, heartbeat_url=None)
     r.start()
-    r.tick()
+    assert r.tick() == "full"
     assert monitor.requests == []
 
 
@@ -331,9 +331,13 @@ def test_a_query_already_in_the_url_is_replaced(conn, fake, monitor) -> None:
     assert monitor.queries() == [{"status": ["up"]}]
 
 
-def test_a_blank_url_is_no_url() -> None:
-    assert heartbeat.url_from({heartbeat.ENV: "   \n"}) is None
-    assert heartbeat.url_from({}) is None
+@pytest.mark.parametrize(("env", "url"), [
+    ({heartbeat.ENV: "   \n"}, None),
+    ({}, None),
+    ({heartbeat.ENV: " http://kuma.example/api/push/t \n"}, "http://kuma.example/api/push/t"),
+], ids=["blank", "unset", "padded"])
+def test_a_blank_url_is_no_url_and_another_is_taken_trimmed(env, url) -> None:
+    assert heartbeat.url_from(env) == url
 
 
 def test_a_stop_before_the_last_collection_sends_nothing(conn, fake, monitor, monkeypatch) -> None:

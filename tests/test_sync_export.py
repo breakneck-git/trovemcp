@@ -576,7 +576,12 @@ def test_a_file_no_longer_exported_is_removed(
     assert not (out / "loans.json").exists()
 
 
-def test_no_export_dir_no_exporter(sync_db: SyncDb) -> None:
+def test_an_exporter_is_there_only_with_an_export_dir(
+    sync_db: SyncDb, settings: Settings
+) -> None:
+    named = exporter_for(sync_db.conn, settings, clock=Clock())
+    assert named is not None
+    named.close()
     assert exporter_for(sync_db.conn, settings_for(sync_db.path), clock=Clock()) is None
 
 

@@ -417,24 +417,16 @@ def test_a_discovered_collection_goes_out_with_the_export(
 # -- loud logs: a relation target or a profile's collection that is not there --
 
 
-def test_a_relation_whose_target_is_no_collection_is_warned_of_at_the_start(
+def test_only_a_relation_whose_target_is_no_collection_is_warned_of_at_the_start(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    work = Source(name="work", data_source_id=DS_A, relations={"p_link": "elsewhere"})
+    work = Source(name="work", data_source_id=DS_A,
+                  relations={"p_link": "elsewhere", "p_peer": "notices"})
     runner = runner_for(conn, fake, settings_for(work, db_path=path))
     with caplog.at_level(logging.WARNING, logger="trove.sync"):
         runner.start()
     assert "work" in caplog.text and "p_link" in caplog.text and "elsewhere" in caplog.text
-
-
-def test_a_relation_whose_target_was_discovered_is_not_warned_of(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    work = Source(name="work", data_source_id=DS_A, relations={"p_link": "notices"})
-    runner = runner_for(conn, fake, settings_for(work, db_path=path))
-    with caplog.at_level(logging.WARNING, logger="trove.sync"):
-        runner.start()
-    assert "p_link" not in caplog.text
+    assert "p_peer" not in caplog.text
 
 
 def test_a_profile_naming_a_collection_that_is_gone_is_logged_loudly(

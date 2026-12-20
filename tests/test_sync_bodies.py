@@ -1472,6 +1472,14 @@ def test_a_round_that_sends_no_request_writes_no_row_of_bodies(conn, fake) -> No
 
     assert body_runs(conn) == {}
 
+    # The row is there as soon as a round does send one.
+    fake.put_page(DS_A, loan(1))
+    run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
+    put_body(fake, page_id(1), [block("paragraph", "text")])
+    worker_for(conn, fake, clock).drain(15, threading.Event())
+
+    assert body_runs(conn)["loans"][1:3] == (1, 1)
+
 
 def test_a_round_across_the_hour_counts_in_the_hour_it_began(conn, fake) -> None:
     clock = FakeClock()

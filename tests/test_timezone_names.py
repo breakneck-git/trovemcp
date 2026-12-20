@@ -100,8 +100,9 @@ def test_a_time_in_the_hour_that_is_not_there_compares_as_an_instant() -> None:
 
 @pytest.mark.parametrize("edge", ["9999-12-31T23:00:00-05:00", "0001-01-01T00:00:00+05:00"])
 def test_a_time_at_the_edge_of_the_calendar_has_no_day_and_does_not_fail(edge: str) -> None:
-    assert ids(stamps(edge), {"made": {"on_or_after": "1970-01-01"}}) == []
-    assert buckets("day", edge) == {}
+    usual = "2026-07-01T09:00:00Z"
+    assert ids(stamps(edge, usual), {"made": {"on_or_after": "1970-01-01"}}) == [usual]
+    assert buckets("day", edge, usual) == {"2026-07-01": 1}
 
 
 # --- today -------------------------------------------------------------------------

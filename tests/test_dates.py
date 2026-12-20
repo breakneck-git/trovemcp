@@ -143,8 +143,9 @@ def test_the_inclusive_forms_are_known_operators_and_a_nearby_name_is_not() -> N
 def test_an_item_without_a_date_is_outside_the_inclusive_forms_too() -> None:
     items = [*OCTOBER, {"id": "none", "target": None}]
 
-    assert "none" not in ids(items, {"target": {"on_or_before": "2099-01-01"}})
-    assert "none" not in ids(items, {"target": {"on_or_after": "1970-01-01"}})
+    dated = [item["id"] for item in OCTOBER]
+    assert ids(items, {"target": {"on_or_before": "2099-01-01"}}) == dated
+    assert ids(items, {"target": {"on_or_after": "1970-01-01"}}) == dated
 
 
 # --- a stored time is a day in the calendar's zone ---------------------------------

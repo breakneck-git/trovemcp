@@ -1481,6 +1481,7 @@ def test_a_page_moved_into_a_database_leaves_pages_at_the_sweep(
     runner = runner_for(conn, fake, path, clock)
     runner.start()
     runner.tick()
+    assert set(in_pages(conn)) == {moved["id"]}
     fake.set_parent(moved["id"], {"type": "data_source_id", "data_source_id": DS_A})
     fake.hide(moved["id"])  # search has not seen the move yet
 
