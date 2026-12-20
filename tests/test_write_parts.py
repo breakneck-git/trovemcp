@@ -18,7 +18,7 @@ from fake_notion import FakeNotion
 from trove import db
 from trove.errors import ConfigInvalid
 from trove.notion import NotionClient, NotionHTTPError, RateLimited, WriteUncertain
-from trove.settings import load_settings
+from trove.settings import Settings, load_settings
 from trove.sync import write
 from trove.write_values import Refused, landed, plan
 
@@ -40,7 +40,7 @@ archived_fields = []
 """
 
 
-def load(tmp_path: Path, extra: str) -> object:
+def load(tmp_path: Path, extra: str) -> Settings:
     path = tmp_path / "trove.toml"
     path.write_text(BASE + extra)
     return load_settings(path, host="example-host")
@@ -51,13 +51,13 @@ def load(tmp_path: Path, extra: str) -> object:
 
 def test_write_table_is_read(tmp_path: Path) -> None:
     settings = load(tmp_path, '\n[write]\nsocket = "/tmp/x.sock"\nprofiles = "/tmp/p.toml"\n')
-    assert settings.write is not None  # type: ignore[attr-defined]
-    assert settings.write.socket == Path("/tmp/x.sock")  # type: ignore[attr-defined]
-    assert settings.write.profiles == Path("/tmp/p.toml")  # type: ignore[attr-defined]
+    assert settings.write is not None
+    assert settings.write.socket == Path("/tmp/x.sock")
+    assert settings.write.profiles == Path("/tmp/p.toml")
 
 
 def test_without_write_table_there_is_no_write_side(tmp_path: Path) -> None:
-    assert load(tmp_path, "").write is None  # type: ignore[attr-defined]
+    assert load(tmp_path, "").write is None
 
 
 @pytest.mark.parametrize("extra, said", [
@@ -80,8 +80,8 @@ def test_the_known_top_level_tables_pass(tmp_path: Path) -> None:
     settings = load(
         tmp_path, '\n[sync]\n\n[dossier]\nlimit = 3\n\n[[briefing.sections]]\nname = "a"\n')
 
-    assert [s.name for s in settings.sources] == ["example_db"]  # type: ignore[attr-defined]
-    assert settings.write is None  # type: ignore[attr-defined]
+    assert [s.name for s in settings.sources] == ["example_db"]
+    assert settings.write is None
 
 
 # -- the client's PATCH ---------------------------------------------------------
