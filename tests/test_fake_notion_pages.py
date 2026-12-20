@@ -54,9 +54,14 @@ def test_a_key_notion_does_not_take_when_a_page_is_patched_is_a_validation_error
 
 
 def test_the_keys_notion_takes_are_taken(client: NotionClient) -> None:
-    made = create(client, properties=NAME, icon={"type": "emoji", "emoji": "🌱"},
-                  notifications={"mode": "silent"})
-    client.patch_page(made["id"], {"is_locked": True, "notifications": {"mode": "silent"}})
+    icon = {"type": "emoji", "emoji": "🌱"}
+    made = create(client, properties=NAME, icon=icon, notifications={"mode": "silent"})
+    assert (made["id"], made["icon"]) == (FIRST_MADE, icon)
+
+    patched = client.patch_page(made["id"], {"is_locked": True,
+                                             "notifications": {"mode": "silent"}})
+    assert patched["id"] == FIRST_MADE
+    assert client.get_page(FIRST_MADE)["icon"] == icon
 
 
 def test_a_page_made_by_a_request_notion_refuses_is_not_kept(
