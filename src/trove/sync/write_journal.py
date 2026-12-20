@@ -9,7 +9,7 @@ import logging
 import math
 import sqlite3
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
@@ -298,9 +298,19 @@ def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
         at = (found[-1][1], found[-1][0])
 
 
+def before_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
+    """`before_json` of a row of the journal parsed, None where it has none."""
+    return json.loads(row["before_json"] or "null")
+
+
+def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
+    """`after_json` of a row of the journal parsed, {} where it says nothing."""
+    return json.loads(row["after_json"] or "null") or {}
+
+
 def _kept(after: str | None, now: str) -> dict[str, Any]:
     try:
-        held = json.loads(after) if after else None
+        held = after_of({"after_json": after})
     except ValueError:
         held = None
     kept = {k: held[k] for k in _KEPT_PAST_KEEP if k in held} if isinstance(held, dict) else {}
@@ -310,7 +320,7 @@ def _kept(after: str | None, now: str) -> dict[str, Any]:
 def past_keep(row: sqlite3.Row) -> bool:
     """Whether the row's bodies are gone past [sync] writes_keep_days."""
     try:
-        after = json.loads(row["after_json"]) if row["after_json"] else None
+        after = after_of(row)
     except ValueError:
         return False
     return isinstance(after, dict) and PAST_KEEP in after
@@ -494,7 +504,7 @@ class Journal:
             return None
         row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
                                  (self.id,)).fetchone()
-        kept = json.loads(row[0]) if row is not None and row[0] else {}
+        kept = after_of(row) if row is not None else {}
         return canonical_json({**kept, UNSENT: True})
 
     def pending(self) -> bool:
@@ -581,13 +591,13 @@ def _spelled(fields: dict[str, Any]) -> dict[str, Any]:
 
 def _sent_none(row: sqlite3.Row) -> bool:
     """Whether a row says that no request of it went (`UNSENT`)."""
-    after = json.loads(row["after_json"]) if row["after_json"] else None
+    after = after_of(row)
     return isinstance(after, dict) and bool(after.get(UNSENT))
 
 
 def _left(fields: dict[str, Any]) -> bool:
     """Whether a row's `after_json` among `fields` names blocks left to trash."""
-    after = json.loads(fields["after_json"]) if fields.get("after_json") else None
+    after = after_of({"after_json": None, **fields})
     return isinstance(after, dict) and bool(after.get("left"))
 
 

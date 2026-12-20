@@ -51,7 +51,6 @@ by add_options, without the values the pages held.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -78,7 +77,9 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     Unknown,
+    after_of,
     allow,
+    before_of,
     before_repeat,
     failure,
     whether_landed,
@@ -447,7 +448,7 @@ class AdminWrites:
                     "by add_options under its name and colour; the values the pages held "
                     "do not come back by the API",
                 )
-            hosted = _lost_named((json.loads(row["before_json"] or "null") or {})
+            hosted = _lost_named((before_of(row) or {})
                                  .get("lost_files") or {})
             raise Refused(
                 "invalid_value",
@@ -472,8 +473,8 @@ class AdminWrites:
             journal.reverts = row["id"]
             look = self._view(journal, profile, reverse, row["target_id"])
             return self._delete_view(journal, look, dry_run=dry)
-        before = json.loads(row["before_json"] or "null")
-        after = json.loads(row["after_json"] or "null")
+        before = before_of(row)
+        after = after_of(row) if row["after_json"] else None
         if not isinstance(before, dict) or not isinstance(after, dict):
             raise Refused("invalid_value", f"write {row['id']} holds no state to put back")
         if reverse in ("trash_database", "restore_database"):
@@ -1623,8 +1624,8 @@ def _plain(title: Any) -> str:
 def _removed_options(row: sqlite3.Row) -> str:
     """The options a destructive schema change took away, as the row holds them
     from before: `Property: 'Name' (colour), ...`; empty when it took none."""
-    after = json.loads(row["after_json"] or "null") or {}
-    before = (json.loads(row["before_json"] or "null") or {}).get("properties") or {}
+    after = after_of(row)
+    before = (before_of(row) or {}).get("properties") or {}
     now = after.get("properties") or {}
     parts = []
     for change in after.get("changes") or []:

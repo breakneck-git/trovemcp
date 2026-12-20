@@ -204,3 +204,18 @@ def test_a_row_that_names_no_database_by_its_id_is_refused_before_notion(
     assert "names no database" in back["error"], back
     assert len(fake.requests) == asked
     assert [r for r in admin.writes() if r["id"] == done["write_id"]] == [row]
+
+
+def test_a_row_that_holds_no_state_after_the_write_is_refused_saying_so(
+    admin: Daemon, fake: FakeNotion
+) -> None:
+    trashed = admin.call(op="trash_database", profile="owner", collection="example_db")
+    assert trashed["ok"] is True, trashed
+    admin.conn.execute("UPDATE writes SET after_json = NULL WHERE id = ?", (trashed["write_id"],))
+    admin.conn.commit()
+
+    back = admin.call(op="revert", profile="owner", write_id=trashed["write_id"])
+
+    assert back["ok"] is False and back["code"] == "invalid_value", back
+    assert "holds no state to put back" in back["error"]
+    assert fake.database(DB_MAIN)["in_trash"] is True

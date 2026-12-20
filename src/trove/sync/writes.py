@@ -172,6 +172,8 @@ from trove.sync.write_journal import (
     UNKNOWN,
     UNSENT,
     VERSION_UNKNOWN,
+    after_of,
+    before_of,
     before_repeat,
     close_stopped,
     held_to_asked,
@@ -1237,7 +1239,7 @@ class WriteService:
         mismatch = key_mismatch(earlier, "page")
         if earlier["state"] not in ("pending", UNKNOWN):
             raise mismatch
-        asked = (json.loads(earlier["after_json"] or "null") or {}).get("asked")
+        asked = after_of(earlier).get("asked")
         if not isinstance(asked, dict):
             raise mismatch
         other_listed(journal, earlier, "page")
@@ -1256,7 +1258,7 @@ class WriteService:
         else:
             # The earlier request's body, where its row keeps it, not that of this one;
             # a row kept before rows kept it holds the page to no body, nor tells it.
-            kept = json.loads(earlier["after_json"])
+            kept = after_of(earlier)
             found = self._look(journal, before, lost, kept.get("body_plain"),
                                body_kept="body_plain" in kept)
         if found is not None:
@@ -1277,7 +1279,7 @@ class WriteService:
                 f"write {earlier['id']} made page {earlier['target_id']}, which could "
                 f"not be read now ({exc.message})"
             ) from None
-        held = (json.loads(earlier["after_json"] or "null") or {}).get("held")
+        held = after_of(earlier).get("held")
         if not isinstance(held, dict):
             return _Found(page, self._client.received_at(), (), body_told=False)
         return _Found(page, self._client.received_at(),
@@ -1301,7 +1303,7 @@ class WriteService:
             )
             shown = flatten_page(_readable(json.loads(row["props_json"])), meta,
                                  dict(create.names))
-        not_as_asked = json.loads(earlier["after_json"] or "{}").get("not_as_asked")
+        not_as_asked = after_of(earlier).get("not_as_asked")
         return {"ok": True, "write_id": earlier["id"], "id": page_id, "url": page_url(page_id),
                 "created": False, "page": shown, "version": version, "diff": {},
                 "db_fresh": row is not None,
@@ -1487,7 +1489,7 @@ class WriteService:
         kept = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
                                   (journal.id,)).fetchone()
         journal.update(target_id=page_id, after_json=canonical_json({
-            **(json.loads(kept[0] or "null") or {}),
+            **after_of(kept),
             "held": {"not_as_asked": list(found.not_as_asked), "body_told": found.body_told},
         }))
         with journal.failed_once_sent():
@@ -1877,7 +1879,7 @@ class WriteService:
         """Whether the lists of 25 or more in `page` that the row's write changes are
         as the row kept them, whole: the version `_holds_before` goes by does not
         cover them. Fails `notion_error` where one cannot be read."""
-        record = _read_record(row["before_json"])
+        record = _read_record(row)
         before = {} if record is None else {
             pid: raw for pid, raw in record[0].items() if isinstance(raw, dict)}
         schema = json.loads(stored["schema_json"] or "{}")
@@ -1943,7 +1945,7 @@ class WriteService:
         partly = _body_partly_written(row, self._done_op(row))
         if partly and row["version_after"] in (None, VERSION_UNKNOWN) \
                 and self._done_op(row) == "delete_blocks":
-            progress = json.loads(row["after_json"] or "{}")
+            progress = after_of(row)
             raise Refused(
                 "invalid_value",
                 f"write {write_id} sent blocks to the trash and failed part way, and "
@@ -1955,7 +1957,7 @@ class WriteService:
         if partly and row["version_after"] in (None, VERSION_UNKNOWN):
             # An edit of someone else's, a trash of its own that landed late, or a body
             # not read after: the row does not tell.
-            progress = json.loads(row["after_json"] or "{}")
+            progress = after_of(row)
             if "made" not in progress:
                 then = ("read_body, then replace_body with this row's before_json, any edit "
                         "of the body carried over into it")
@@ -2025,8 +2027,8 @@ class WriteService:
             )
         if reverse == "move_page":
             journal.reverts = write_id
-            before = json.loads(row["before_json"] or "{}").get("parent") or {}
-            after = json.loads(row["after_json"] or "{}").get("parent") or {}
+            before = (before_of(row) or {}).get("parent") or {}
+            after = after_of(row).get("parent") or {}
             return self._move(journal, profile, page_id, self._parent_asked(before, write_id),
                               missing=None, expected=after,
                               dry_run=bool(request.get("dry_run")))
@@ -2035,7 +2037,7 @@ class WriteService:
         with self._held(profile, LEVEL[reverse], source, page_id) as (live, admit):
             journal.reverts = write_id
             dry_run = bool(request.get("dry_run"))
-            progress = json.loads(row["after_json"] or "{}")
+            progress = after_of(row)
             made: list[str] | None = progress.get("made")
             # A revert of a part of its revert wrote the body anew: the blocks it
             # made are others now, and it goes back by the body before it, below.
@@ -2100,7 +2102,7 @@ class WriteService:
                 # The block's markdown before, at the version the update left.
                 return body_write.update_block(
                     self._conn, self._client, journal, page_id, _block_id(progress.get("block_id")),
-                    {"markdown": json.loads(row["before_json"]),
+                    {"markdown": before_of(row),
                      "expected_body_version": row["version_after"], "dry_run": dry_run},
                     arrived=arrived)
             if reverse == "replace_body":
@@ -2123,7 +2125,7 @@ class WriteService:
                 # The markdown before, at the version the write left (an append
                 # journaled before its blocks were kept by id too), or the one a
                 # revert broken off while it wrote that body back left.
-                back = {"markdown": json.loads(began["before_json"]),
+                back = {"markdown": before_of(began),
                         "expected_body_version": version, "dry_run": dry_run}
                 # None of the blocks before it went to the trash: where they still
                 # stand, only what it wrote goes there, and they keep their ids. A
@@ -2179,7 +2181,7 @@ class WriteService:
                     else "to bring it back all the same, restore_page it")
             if stored["gone_at"] is not None:
                 raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
-            record = _read_record(row["before_json"])
+            record = _read_record(row)
             if record is None:
                 raise Refused(
                     "invalid_value",
@@ -2216,7 +2218,7 @@ class WriteService:
         if in_body:
             row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
                                      (by,)).fetchone()
-            progress = json.loads(row["after_json"] or "{}")
+            progress = after_of(row)
             versions = progress.get("versions") if isinstance(progress, dict) else None
             if not versions:
                 return None
@@ -2352,7 +2354,7 @@ class WriteService:
             f"AND reverts = ? AND (state = 'pending' OR (state = '{UNKNOWN}' AND reason = ?)) "
             "ORDER BY id", (write_id, _STOPPED)
         ).fetchall():
-            own = json.loads(row["after_json"] or "{}")
+            own = after_of(row)
             if isinstance(own, dict) and own.get(UNSENT):
                 # It sent no request: it moved nothing, whatever the body reads now.
                 stopped = _Journal(self._conn)
@@ -2485,7 +2487,7 @@ class WriteService:
             own = self._conn.execute(
                 "SELECT after_json, before_json, version_before FROM writes WHERE id = ?",
                 (row_id,)).fetchone()
-            progress = json.loads(own["after_json"] or "{}")
+            progress = after_of(own)
             if not isinstance(progress, dict):
                 progress = {}
             if own["before_json"] is not None and (
@@ -2541,7 +2543,7 @@ class WriteService:
         `left` was kept: `left` is all the append made, of which what it trashed
         is no longer in the body."""
         row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?", (by,)).fetchone()
-        progress = json.loads(row["after_json"] or "{}")
+        progress = after_of(row)
         if "left" not in progress:
             return len(left)
         versions = progress.get("versions") or []
@@ -2580,7 +2582,7 @@ class WriteService:
             (write_id, below if below is not None else 2**63 - 1,
              self._since_reverted(write_id)),
         ):
-            progress = json.loads(row["after_json"]) if row["after_json"] else {}
+            progress = after_of(row)
             if not isinstance(progress, dict) \
                     or not (unkept or "left" in progress or "copied" in progress):
                 continue
@@ -2618,7 +2620,7 @@ class WriteService:
         ids (`made`): an append, or the revert that put back a row of them."""
         undone = self._conn.execute(
             "SELECT after_json FROM writes WHERE id = ?", (write_id,)).fetchone()
-        kept = json.loads(undone["after_json"] or "{}") if undone is not None else {}
+        kept = after_of(undone) if undone is not None else {}
         return isinstance(kept, dict) and "made" in kept
 
     def _put_back_unknown(self, write_id: int) -> int | None:
@@ -2631,7 +2633,7 @@ class WriteService:
             f"AND state = '{UNKNOWN}' AND id > ? ORDER BY id DESC",
             (write_id, self._since_reverted(write_id)),
         ):
-            progress = json.loads(row["after_json"] or "{}")
+            progress = after_of(row)
             if isinstance(progress, dict) and "made" in progress:
                 return int(row["id"])
         return None
@@ -2663,7 +2665,7 @@ class WriteService:
         revert of a revert that moved no block may itself write the body anew."""
         return any(
             _failed_once_sent(row)
-            or _moved_blocks(json.loads(row["after_json"] or "{}"))
+            or _moved_blocks(after_of(row))
             for row in self._conn.execute(
                 "WITH RECURSIVE undone(id) AS ("
                 "SELECT id FROM writes WHERE op = 'revert' AND reverts = ? "
@@ -3644,7 +3646,7 @@ def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
         return False
     if _failed_once_sent(row):
         return True
-    progress = json.loads(row["after_json"]) if row["after_json"] else {}
+    progress = after_of(row)
     return _moved_blocks(progress) or bool(progress.get("trashed_ids"))
 
 
@@ -3664,7 +3666,7 @@ def _moved_blocks(progress: Any) -> bool:
 
 def _lost(row: sqlite3.Row) -> str:
     """The files Notion hosts that a row's write replaced, from its before."""
-    held = _read_record(row["before_json"])
+    held = _read_record(row)
     names = [repr(n) for raw in (held[0] if held else {}).values() for n in hosted_names(raw)]
     if held and hosted(held[1]):
         names.append("the icon")
@@ -3676,17 +3678,17 @@ def _holds_before(row: sqlite3.Row, done: str, page: dict) -> bool:
     what the row of a `_BEFORE_SENT` write kept before its PATCH that the version
     does not cover: its trash flag or the icon the write would have changed."""
     if done in ("trash_page", "restore_page"):
-        before = json.loads(row["before_json"] or "null")
+        before = before_of(row)
         return isinstance(before, dict) and before.get("in_trash") == flagged_gone(page)
-    record = _read_record(row["before_json"])
+    record = _read_record(row)
     icon = _KEEP if record is None else record[1]
     return icon is _KEEP or strip_file(page.get("icon")) == icon
 
 
-def _read_record(text: str | None) -> tuple[dict[str, Any], Any] | None:
+def _read_record(row: sqlite3.Row) -> tuple[dict[str, Any], Any] | None:
     """The properties and icon (or `_KEEP`) of a row written by `_record`; None
     for an older row, which held the properties alone, unwrapped."""
-    record = json.loads(text or "null")
+    record = before_of(row)
     if (
         not isinstance(record, dict)
         or not isinstance(record.get("properties"), dict)

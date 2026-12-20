@@ -69,3 +69,8 @@ def test_the_answer_of_a_dry_run_is_made_in_one_place() -> None:
     """Every write that stops at a dry run ends its row and answers through the
     journal, so the answer keeps one form."""
     assert _spelled(r'"dry_run": True') == ["sync/write_journal.py"]
+
+
+def test_a_column_of_json_of_a_row_of_the_journal_is_parsed_in_one_place() -> None:
+    """`before_json` and `after_json` are read by the journal's two readers."""
+    assert _spelled(r"json\.loads\(.*(before|after)_json") == ["sync/write_journal.py"] * 2

@@ -65,6 +65,7 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     Unknown,
+    after_of,
     as_compared,
     before_repeat,
     failure,
@@ -213,7 +214,7 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
         raise key_mismatch(earlier, "comment")
 
     def done() -> dict:
-        after = json.loads(earlier["after_json"])
+        after = after_of(earlier)
         kept = ("comment_id", "discussion_id", "block_id", "not_as_asked")
         return {"ok": True, "write_id": earlier["id"],
                 **{k: after[k] for k in kept if k in after}, "created": False}
@@ -227,7 +228,7 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
     # A comment's id is not read back: a row that learnt it is looked for again.
     return retry_keyed(
         post.journal, earlier, request_hash, made="comment",
-        made_id=(json.loads(earlier["after_json"] or "{}") or {}).get("comment_id"),
+        made_id=after_of(earlier).get("comment_id"),
         done=done, send=post.send, look=look,
         other=lambda: _instead(conn, client, earlier, bot, post),
     )
@@ -242,7 +243,7 @@ def _instead(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Ro
     (`input_differed`); none, it did not land, and the key goes to this request. A row
     that keeps no request, or one on another page, whose rights this call did not
     weigh, is refused."""
-    asked = json.loads(earlier["after_json"] or "null") or {}
+    asked = after_of(earlier)
     if earlier["state"] not in ("pending", UNKNOWN) or "discussion_id" not in asked \
             or not isinstance(asked.get("text"), str) or earlier["target_id"] != post.page_id:
         raise key_mismatch(earlier, "comment")
