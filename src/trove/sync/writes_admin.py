@@ -710,7 +710,8 @@ class AdminWrites:
         """PATCH the database; with `expect` (a revert), only while it still holds
         what the write being reverted left. `says_revertible`: the answer says
         whether a revert can put back the icon and the cover the write sets — an
-        update_database's; a trash, a restore and a revert set neither."""
+        update_database's; a trash, a restore and a revert are writes whose answer
+        does not say it."""
         def unchanged(database: dict) -> None:
             _unchanged_flat("database", expect, database)
 
