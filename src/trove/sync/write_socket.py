@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from trove.errors import ConfigInvalid
-from trove.write_access import MAX_REQUEST, json_line
+from trove.write_protocol import MAX_REQUEST, json_line
 
 log = logging.getLogger("trove.sync.write")
 

@@ -19,7 +19,7 @@ from test_body import block, other
 from test_read_body import _put
 from test_write_daemon import _update_in_thread, _wait_for_request
 
-from trove import body, write_access
+from trove import body, write_protocol
 from trove.sync import body_read, body_write, writes
 from trove.sync.write_journal import LANDED_THEN_FAILED, STOPPED
 
@@ -42,10 +42,10 @@ def priced(monkeypatch: pytest.MonkeyPatch, seconds: float, *, get: float = 1.0,
            patch: float = 1.0, delete: float = 1.0) -> Clock:
     """One call of a write has `seconds` for its requests to Notion, each at
     its price; time passes for it only on the clock returned."""
-    monkeypatch.setattr(write_access, "GET_COST_S", get)
-    monkeypatch.setattr(write_access, "PATCH_COST_S", patch)
-    monkeypatch.setattr(write_access, "DELETE_COST_S", delete)
-    monkeypatch.setattr(write_access, "CALL_SECONDS_MAX", seconds)
+    monkeypatch.setattr(write_protocol, "GET_COST_S", get)
+    monkeypatch.setattr(write_protocol, "PATCH_COST_S", patch)
+    monkeypatch.setattr(write_protocol, "DELETE_COST_S", delete)
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", seconds)
     clock = Clock()
     monkeypatch.setattr(writes, "time", clock)
     monkeypatch.setattr(body_write, "time", clock)

@@ -85,6 +85,7 @@ from trove.sync.write_journal import (
 )
 from trove.sync.write_journal import read as _read
 from trove.version import canonical_json, schema_hash
+from trove.write_protocol import COMMON_KEYS
 from trove.write_values import (
     Refused,
     emoji_icon,
@@ -93,7 +94,6 @@ from trove.write_values import (
     rich_text,
 )
 
-_COMMON_KEYS = {"op", "profile", "caller", "dry_run"}
 # What update_database writes: a move (`parent`) is not among them.
 _DATABASE_FIELDS = ("title", "description", "icon", "cover", "is_inline", "is_locked")
 # What update_database would empty by `clear` (the MCP server drops null
@@ -109,23 +109,23 @@ VIEW_TYPES = ("table", "board", "list", "calendar", "timeline", "gallery", "form
 # The keys each admin operation takes; anything else is refused.
 KEYS: Mapping[str, frozenset[str]] = {
     "update_schema": frozenset(
-        _COMMON_KEYS | {"collection", "changes", "expected_schema_hash"}
+        COMMON_KEYS | {"collection", "changes", "expected_schema_hash"}
     ),
     "update_schema_destructive": frozenset(
-        _COMMON_KEYS | {"collection", "changes", "expected_schema_hash"}
+        COMMON_KEYS | {"collection", "changes", "expected_schema_hash"}
     ),
     "update_database": frozenset(
-        _COMMON_KEYS | {"collection", "clear"} | set(_DATABASE_FIELDS)
+        COMMON_KEYS | {"collection", "clear"} | set(_DATABASE_FIELDS)
     ),
-    "create_database": frozenset(_COMMON_KEYS | {"parent", "title", "properties"}),
-    "trash_database": frozenset(_COMMON_KEYS | {"collection"}),
-    "restore_database": frozenset(_COMMON_KEYS | {"collection"}),
-    "list_views": frozenset(_COMMON_KEYS | {"collection"}),
+    "create_database": frozenset(COMMON_KEYS | {"parent", "title", "properties"}),
+    "trash_database": frozenset(COMMON_KEYS | {"collection"}),
+    "restore_database": frozenset(COMMON_KEYS | {"collection"}),
+    "list_views": frozenset(COMMON_KEYS | {"collection"}),
     "create_view": frozenset(
-        _COMMON_KEYS | {"collection", "name", "type", "position"} | set(_VIEW_FIELDS)
+        COMMON_KEYS | {"collection", "name", "type", "position"} | set(_VIEW_FIELDS)
     ),
-    "update_view": frozenset(_COMMON_KEYS | {"view_id", "clear"} | set(_VIEW_FIELDS)),
-    "delete_view": frozenset(_COMMON_KEYS | {"view_id"}),
+    "update_view": frozenset(COMMON_KEYS | {"view_id", "clear"} | set(_VIEW_FIELDS)),
+    "delete_view": frozenset(COMMON_KEYS | {"view_id"}),
 }
 # The one that only reads: the journal of writes keeps no row of it, refused or not.
 READ_ONLY = "list_views"

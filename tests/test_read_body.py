@@ -22,7 +22,8 @@ from trove import notion
 from trove.body import REQUEST_BLOCKS_MAX, render
 from trove.notion import PAGE_SIZE, Stopped
 from trove.sync import body_read
-from trove.write_access import CALL_GETS_MAX, Access
+from trove.write_access import Access
+from trove.write_protocol import CALL_GETS_MAX
 from trove.write_values import Refused
 
 LOOSE = page_id(501)

@@ -16,7 +16,7 @@ from test_server_write import CALLER, _config, _session
 from test_update_block import _update
 
 from trove.sync import body_read
-from trove.write_access import CALL_GETS_MAX
+from trove.write_protocol import CALL_GETS_MAX
 
 SAID = (
     f"The template's content is not weighed: the body it leaves may take more than "

@@ -14,7 +14,7 @@ from test_append_body import _append, priced
 from test_body import block
 from test_read_body import _put
 
-from trove import write_access
+from trove import write_protocol
 
 
 def _chains(many: int, *, levels: int = 4) -> str:
@@ -33,7 +33,7 @@ def _write(d: Daemon, op: str, markdown: str) -> dict:
 def _priced(d: Daemon) -> tuple[int, float]:
     """The requests of the body the call sent, and what they take at their prices."""
     methods = [m for m, _p in d.sent(writes_only=False, prefix="/v1/blocks/")]
-    return len(methods), write_access.call_seconds(
+    return len(methods), write_protocol.call_seconds(
         methods.count("GET"), methods.count("PATCH"), methods.count("DELETE"))
 
 
@@ -72,7 +72,7 @@ def test_the_requests_reckoned_are_those_sent(
     assert done["ok"] is True, done
     requests, seconds = _priced(daemon)
     _put(fake, P1, [block("paragraph", "kept")])
-    monkeypatch.setattr(write_access, "CALL_SECONDS_MAX", seconds - 0.01)
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", seconds - 0.01)
 
     answer = _write(daemon, op, SHAPES[shape])
 

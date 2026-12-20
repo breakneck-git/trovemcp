@@ -26,7 +26,7 @@ from test_body_search import Bodies, kept, kept_settings  # noqa: F401 - fixture
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.server import ANSWER_CHARS_MAX, Tools
-from trove.write_access import WRITE_VALUE_CHARS_MAX
+from trove.write_protocol import WRITE_VALUE_CHARS_MAX
 from trove.write_values import Refused
 
 # A title long enough that a few of them pass the bound of an answer.

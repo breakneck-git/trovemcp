@@ -1,0 +1,94 @@
+"""The protocol of writes between the MCP server and the sync daemon, with no
+input or output of its own: what one call may spend on requests to Notion (the
+budget both sides keep), the form of a message on the write socket, its limits,
+the keys each operation the daemon reads takes, and the words both sides say of
+a create whose answer is lost. The server's side is `write_access`, the daemon's
+`sync.write_socket` and `sync.writes`.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from typing import Any, Literal
+
+# How long a write may take the daemon: a PATCH waits its turn behind the
+# throttle and the retries of a 429.
+ANSWER_TIMEOUT_S = 120.0
+# What one request to Notion takes the daemon, measured on a live workspace with
+# the sync running beside it (one request at a time goes through the client, and
+# each waits for its answer); the worst of the usual run is taken:
+# a GET of the children of a block, 0.59-0.77 s;
+GET_COST_S = 0.77
+# a PATCH appending up to 100 blocks, 1.9-2.5 s (one of 0.8 s and one of 4.0 s
+# outside that run);
+PATCH_COST_S = 2.5
+# a DELETE of a block to the trash, 0.54-0.62 s alone, about 0.83 s over a long
+# run of them (128 DELETEs in 105-110 s), with a margin.
+DELETE_COST_S = 0.85
+# What is left of the wait for all else in a call.
+ANSWER_MARGIN_S = 20.0
+# What the requests to Notion of one call of a client may take: as much as the
+# wait for the daemon's answer holds.
+CALL_SECONDS_MAX = ANSWER_TIMEOUT_S - ANSWER_MARGIN_S
+# The requests to Notion of one live read for a client (`sync/body_read.py`).
+CALL_GETS_MAX = round(CALL_SECONDS_MAX / GET_COST_S)
+
+
+def call_seconds(gets: int, patches: int = 0, deletes: int = 0) -> float:
+    """What these requests to Notion take, each at its price."""
+    return gets * GET_COST_S + patches * PATCH_COST_S + deletes * DELETE_COST_S
+
+
+def trashes_max() -> int:
+    """The most blocks one call could send to the trash, its DELETEs alone."""
+    return int(CALL_SECONDS_MAX // DELETE_COST_S)
+
+
+def over_budget(seconds: float, waited: float) -> Literal["body_too_large", "busy"] | None:
+    """None when requests of `seconds` fit in one call that spent `waited`
+    seconds before its first (its turn behind another write, the checks before
+    it); otherwise the refusal: `body_too_large` when they pass a call that
+    waits for nothing, `busy` when the wait took what they need."""
+    if seconds > CALL_SECONDS_MAX:
+        return "body_too_large"
+    if seconds + waited > CALL_SECONDS_MAX:
+        return "busy"
+    return None
+
+
+# An answer is one line; the daemon's are far shorter than this.
+MAX_ANSWER = 16 << 20
+
+
+# The most characters of JSON a `before` or `after` takes in the list of writes;
+# a longer one is left out and named, and comes whole with the row's `id`.
+WRITE_VALUE_CHARS_MAX = 2000
+# The longest line the daemon reads as a request, its newline counted.
+MAX_REQUEST = 1 << 20
+
+
+def json_line(message: Mapping[str, Any]) -> bytes:
+    """A message of the write socket as it crosses, either way: one JSON object
+    on one line."""
+    return json.dumps(message, ensure_ascii=False).encode() + b"\n"
+
+
+# What a create_page whose answer is lost says when nothing can find its page
+# again: the daemon's, and the server's when the daemon's own answer is lost.
+SECOND_PAGE = ("a retry without idempotency_key makes a second page; look under the "
+               "parent and in `writes` first")
+
+
+# The keys every request to the daemon may carry: the server fills the first
+# three in itself.
+COMMON_KEYS = frozenset({"op", "profile", "caller", "dry_run"})
+# Reads through the daemon (level read), by the keys each takes: no profile
+# decides them, no row of `writes` is made. A profile or caller named is let be.
+READ_KEYS: Mapping[str, frozenset[str]] = {
+    "read_body": frozenset({"op", "profile", "caller", "page_id", "with_ids"}),
+    "comments": frozenset({"op", "profile", "caller", "page_id", "anchor", "after"}),
+    "list_templates": frozenset({"op", "profile", "caller", "collection", "after"}),
+}
+# The operations that only read: what the server's call waits on is lost as a read.
+READ_OPS = frozenset(READ_KEYS)

@@ -48,6 +48,14 @@ from trove.profiles import (
     twice_named,
 )
 from trove.settings import Settings
+from trove.write_protocol import (
+    ANSWER_TIMEOUT_S,
+    MAX_ANSWER,
+    MAX_REQUEST,
+    READ_OPS,
+    SECOND_PAGE,
+    json_line,
+)
 from trove.write_values import Refused
 
 PROFILE_ENV = "TROVE_PROFILE"
@@ -62,60 +70,11 @@ LEVEL_TOOLS: Mapping[str, tuple[str, ...]] = {
     for level in LEVELS
 }
 WRITE_TOOLS = frozenset(name for names in LEVEL_TOOLS.values() for name in names)
-# What the daemon reads for any client of a server with a socket.
-READS = frozenset({"read_body", "comments", "list_templates"})
 # A database the server starts on and answers each call with: its schema is not
 # one read here, the sync does not hold the file, or it is busy. No file, and a
 # file that cannot be read, stop a server with a profile at start.
 _NOT_READ_NOW = (DatabaseSchema, DatabaseNotHeld, DatabaseBusy)
 
-# How long a write may take the daemon: a PATCH waits its turn behind the
-# throttle and the retries of a 429.
-ANSWER_TIMEOUT_S = 120.0
-# What one request to Notion takes the daemon, measured on a live workspace with
-# the sync running beside it (one request at a time goes through the client, and
-# each waits for its answer); the worst of the usual run is taken:
-# a GET of the children of a block, 0.59-0.77 s;
-GET_COST_S = 0.77
-# a PATCH appending up to 100 blocks, 1.9-2.5 s (one of 0.8 s and one of 4.0 s
-# outside that run);
-PATCH_COST_S = 2.5
-# a DELETE of a block to the trash, 0.54-0.62 s alone, about 0.83 s over a long
-# run of them (128 DELETEs in 105-110 s), with a margin.
-DELETE_COST_S = 0.85
-# What is left of the wait for all else in a call.
-ANSWER_MARGIN_S = 20.0
-# What the requests to Notion of one call of a client may take: as much as the
-# wait for the daemon's answer holds.
-CALL_SECONDS_MAX = ANSWER_TIMEOUT_S - ANSWER_MARGIN_S
-# The requests to Notion of one live read for a client (`sync/body_read.py`).
-CALL_GETS_MAX = round(CALL_SECONDS_MAX / GET_COST_S)
-
-
-def call_seconds(gets: int, patches: int = 0, deletes: int = 0) -> float:
-    """What these requests to Notion take, each at its price."""
-    return gets * GET_COST_S + patches * PATCH_COST_S + deletes * DELETE_COST_S
-
-
-def trashes_max() -> int:
-    """The most blocks one call could send to the trash, its DELETEs alone."""
-    return int(CALL_SECONDS_MAX // DELETE_COST_S)
-
-
-def over_budget(seconds: float, waited: float) -> Literal["body_too_large", "busy"] | None:
-    """None when requests of `seconds` fit in one call that spent `waited`
-    seconds before its first (its turn behind another write, the checks before
-    it); otherwise the refusal: `body_too_large` when they pass a call that
-    waits for nothing, `busy` when the wait took what they need."""
-    if seconds > CALL_SECONDS_MAX:
-        return "body_too_large"
-    if seconds + waited > CALL_SECONDS_MAX:
-        return "busy"
-    return None
-
-
-# An answer is one line; the daemon's are far shorter than this.
-MAX_ANSWER = 16 << 20
 
 
 Reason = Literal[
@@ -409,7 +368,7 @@ class Access:
         when it refuses; `sync_down` when the call never reached it, and when a
         read gets no answer; `outcome_unknown` when a write was sent and its
         answer is lost (`_lost`)."""
-        reading = op in READS
+        reading = op in READ_OPS
         choice = self.choice()
         if self._socket is None or (choice.profile is None and not reading):
             raise Refused("forbidden", _why_no_profile(choice, _CALL_ROOTS.get()))
@@ -448,23 +407,6 @@ def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
     return "this server has no [write] table to name the daemon's socket: it only reads"
 
 
-# The most characters of JSON a `before` or `after` takes in the list of writes;
-# a longer one is left out and named, and comes whole with the row's `id`.
-WRITE_VALUE_CHARS_MAX = 2000
-# The longest line the daemon reads as a request, its newline counted.
-MAX_REQUEST = 1 << 20
-
-
-def json_line(message: Mapping[str, Any]) -> bytes:
-    """A message of the write socket as it crosses, either way: one JSON object
-    on one line."""
-    return json.dumps(message, ensure_ascii=False).encode() + b"\n"
-
-
-# What a create_page whose answer is lost says when nothing can find its page
-# again: the daemon's, and the server's when the daemon's own answer is lost.
-SECOND_PAGE = ("a retry without idempotency_key makes a second page; look under the "
-               "parent and in `writes` first")
 
 
 def _lost(reading: bool, what: str, op: str) -> Refused:

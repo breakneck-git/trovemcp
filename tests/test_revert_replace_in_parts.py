@@ -27,7 +27,7 @@ from test_revert_replace_in_place import (
     _to_the_end,
 )
 
-from trove import write_access
+from trove import write_protocol
 from trove.sync.write_journal import LANDED_THEN_FAILED
 
 
@@ -637,7 +637,7 @@ def test_a_revert_that_one_call_held_whole_is_not_too_large_now(
     assert answer["ok"] is True and answer["left"] == [], answer
     methods = [method for method, _path in daemon.sent(writes_only=False, prefix="/v1/blocks/")]
     assert daemon.read_ok()["markdown"] == before
-    assert write_access.call_seconds(
+    assert write_protocol.call_seconds(
         methods.count("GET"), methods.count("PATCH"), methods.count("DELETE")) <= 11
     # Its children as first read: the block to trash is not read under again.
     assert methods.count("GET") == 5 + 4

@@ -151,7 +151,7 @@ from datetime import timedelta
 from functools import partial
 from typing import Any, TypeVar
 
-from trove import body, db, write_access
+from trove import body, db, write_protocol
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -276,7 +276,7 @@ def delete_blocks(
     journal.open("pending")
     writer = _Writer(client, 0)
     writer.mode = "delete"
-    writer.until = arrived + write_access.CALL_SECONDS_MAX
+    writer.until = arrived + write_protocol.CALL_SECONDS_MAX
     return _guarded(conn, journal, page_id, writer, partial(
         _delete_open, conn, client, journal, page_id, block_ids, expected, writer,
         admit=admit, dry_run=bool(request.get("dry_run")), arrived=arrived))
@@ -433,7 +433,7 @@ def undelete(
     writer = _Writer(client, 0)
     writer.unsent = journal
     writer.mode = "restore"
-    writer.until = arrived + write_access.CALL_SECONDS_MAX
+    writer.until = arrived + write_protocol.CALL_SECONDS_MAX
     return _guarded(conn, journal, page_id, writer, partial(
         _undelete_open, conn, client, journal, page_id, trashed, siblings, expected,
         reads or {}, writer, dry_run=dry_run, arrived=arrived))
@@ -464,7 +464,7 @@ def _undelete_open(
     if dry_run:
         return journal.dry_run(restore=len(writer.old))
     try:
-        with before_repeat(client, partial(writer.repeat_in_time, write_access.PATCH_COST_S),
+        with before_repeat(client, partial(writer.repeat_in_time, write_protocol.PATCH_COST_S),
                            also=True):
             writer.restore_old()
     except (Failed, Unknown) as exc:
@@ -1054,7 +1054,7 @@ def _trash_taken(
     """The blocks a revert took for this call (`writer.old`) to the trash, while
     the call has time for each, out of the body `kept`, which stands at
     `expected`; the answer of the revert, with those it left."""
-    writer.until = arrived + write_access.CALL_SECONDS_MAX
+    writer.until = arrived + write_protocol.CALL_SECONDS_MAX
     with body_kept(conn, client, page_id, expected, writer, kept):
         return _carried_out(conn, client, journal, page_id, [], None, writer, kept=kept)
 
@@ -1069,7 +1069,7 @@ def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: 
     Refused when not one fits. With the body before written first (`after`,
     `patches`, `more`, `known`: its requests, which the caller found to fit)
     none may fit: the trashes are left for a call again."""
-    for count in range(min(len(blocks), write_access.trashes_max()), 0, -1):
+    for count in range(min(len(blocks), write_protocol.trashes_max()), 0, -1):
         if _fits_one_call(live, after, patches, count, waited + above, more=more,
                           known=known):
             return count
@@ -1174,17 +1174,17 @@ def _within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | N
                      patches: int, trashed: int, op: str, waited: float, *,
                      more: int = 0, above: float = 0.0, known: Container[str] = ()) -> None:
     """Refused before anything is written when the write that makes the body
-    `live` the body `after` does not fit in one call (`write_access.over_budget`),
+    `live` the body `after` does not fit in one call (`write_protocol.over_budget`),
     each request at its price: the read before, `patches` appends, a DELETE for
     each of `trashed` blocks, and the read after (None: none), `more` requests
     besides those of `after`, none for what is under its blocks `known`
     (`body_read.reads`). `waited`: the seconds the call spent before its
     first request; `above`: those `admit` took (`_admit_trash`)."""
     gets, seconds = _priced(live, after, patches, trashed, more, known)
-    code = write_access.over_budget(seconds, waited + above)
+    code = write_protocol.over_budget(seconds, waited + above)
     if code is None:
         return
-    whole = write_access.CALL_SECONDS_MAX
+    whole = write_protocol.CALL_SECONDS_MAX
     if code == "busy":
         spent = [f"{took:.1f} s {doing}" for took, doing in (
             (waited, "waiting for its turn and reading where the page is"),
@@ -1208,7 +1208,7 @@ def _fits_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | Non
                    known: Container[str] = ()) -> bool:
     """Whether `_within_one_call` lets this write through."""
     seconds = _priced(live, after, patches, trashed, more, known)[1]
-    return write_access.over_budget(seconds, waited) is None
+    return write_protocol.over_budget(seconds, waited) is None
 
 
 def _priced(live: list[dict[str, Any]], after: list[dict[str, Any]] | None, patches: int,
@@ -1218,7 +1218,7 @@ def _priced(live: list[dict[str, Any]], after: list[dict[str, Any]] | None, patc
     gets = body_read.reads(live)[0]
     if after is not None:
         gets += body_read.reads(after, known)[0] + more
-    return gets, write_access.call_seconds(gets, patches, trashed)
+    return gets, write_protocol.call_seconds(gets, patches, trashed)
 
 
 def _appends(blocks: list[dict[str, Any]]) -> tuple[int, int]:
@@ -1316,7 +1316,7 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
     call has no time left for it and the DELETE after it (`_Writer.repeat_in_time`)."""
     def look() -> None:
         if writer is not None:
-            writer.repeat_in_time(write_access.call_seconds(
+            writer.repeat_in_time(write_protocol.call_seconds(
                 body_read.reads(live or [])[0], deletes=1))
         now = body_read.tree(conn, client, page_id)
         if writer is None or not writer.landed:
@@ -1843,10 +1843,10 @@ class _Writer:
             raise OutOfTime()
 
     def trash_old(self) -> None:
-        self._each_old(self._trash, write_access.DELETE_COST_S)
+        self._each_old(self._trash, write_protocol.DELETE_COST_S)
 
     def restore_old(self) -> None:
-        self._each_old(self.restore, write_access.PATCH_COST_S)
+        self._each_old(self.restore, write_protocol.PATCH_COST_S)
 
     def _each_old(self, send: Callable[[str], None], cost: float) -> None:
         """`send` each of the `old`, of price `cost`, while the call has time for it."""

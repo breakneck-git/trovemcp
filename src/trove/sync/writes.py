@@ -113,7 +113,7 @@ from functools import partial
 from typing import Any, NamedTuple, overload
 
 from trove import body as body_blocks
-from trove import db, sources, write_access
+from trove import db, sources, write_protocol
 from trove.errors import ConfigInvalid, UnknownType
 from trove.flatten import (
     READ_ONLY_TYPES,
@@ -209,7 +209,7 @@ from trove.version import (
     page_version,
     stored_version,
 )
-from trove.write_access import WRITE_VALUE_CHARS_MAX
+from trove.write_protocol import COMMON_KEYS, READ_KEYS, WRITE_VALUE_CHARS_MAX
 from trove.write_values import (
     OPTION_KINDS,
     REQUEST_BYTES_MAX,
@@ -229,44 +229,36 @@ from trove.write_values import (
 
 log = logging.getLogger("trove.sync.write")
 
-_COMMON_KEYS = {"op", "profile", "caller", "dry_run"}
 # The keys each operation takes; anything else is refused.
 KEYS: Mapping[str, frozenset[str]] = {
     # The one that may lose files Notion hosts takes the same.
     **dict.fromkeys(("update_page", "update_page_destructive"), frozenset(
-        _COMMON_KEYS | {"page_id", "properties", "icon", "expected_version", "allow_flatten"}
+        COMMON_KEYS | {"page_id", "properties", "icon", "expected_version", "allow_flatten"}
     )),
-    "trash_page": frozenset(_COMMON_KEYS | {"page_id", "expected_version"}),
-    "restore_page": frozenset(_COMMON_KEYS | {"page_id"}),
-    "revert": frozenset(_COMMON_KEYS | {"write_id"}),
+    "trash_page": frozenset(COMMON_KEYS | {"page_id", "expected_version"}),
+    "restore_page": frozenset(COMMON_KEYS | {"page_id"}),
+    "revert": frozenset(COMMON_KEYS | {"write_id"}),
     "create_page": frozenset(
-        _COMMON_KEYS | {"parent", "properties", "icon", "body", "template", "idempotency_key"}
+        COMMON_KEYS | {"parent", "properties", "icon", "body", "template", "idempotency_key"}
     ),
     "append_body": frozenset(
-        _COMMON_KEYS | {"page_id", "markdown", "expected_body_version", "position"}
+        COMMON_KEYS | {"page_id", "markdown", "expected_body_version", "position"}
     ),
-    "replace_body": frozenset(_COMMON_KEYS | {"page_id", "markdown", "expected_body_version"}),
+    "replace_body": frozenset(COMMON_KEYS | {"page_id", "markdown", "expected_body_version"}),
     "update_block": frozenset(
-        _COMMON_KEYS | {"page_id", "block_id", "markdown", "expected_body_version"}
+        COMMON_KEYS | {"page_id", "block_id", "markdown", "expected_body_version"}
     ),
-    "delete_blocks": frozenset(_COMMON_KEYS | {"page_id", "block_ids", "expected_body_version"}),
-    "add_comment": frozenset(_COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor",
+    "delete_blocks": frozenset(COMMON_KEYS | {"page_id", "block_ids", "expected_body_version"}),
+    "add_comment": frozenset(COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor",
                                              "idempotency_key"}),
-    "apply_template": frozenset(_COMMON_KEYS | {"page_id", "template"}),
+    "apply_template": frozenset(COMMON_KEYS | {"page_id", "template"}),
     "apply_template_destructive": frozenset(
-        _COMMON_KEYS | {"page_id", "template", "expected_body_version"}
+        COMMON_KEYS | {"page_id", "template", "expected_body_version"}
     ),
-    "move_page": frozenset(_COMMON_KEYS | {"page_id", "parent", "missing_properties"}),
+    "move_page": frozenset(COMMON_KEYS | {"page_id", "parent", "missing_properties"}),
     **writes_admin.KEYS,
 }
-# Reads through the daemon (level read): no profile decides them, no row
-# of `writes` is made. A profile or caller named is let be.
-READS: Mapping[str, frozenset[str]] = {
-    "read_body": frozenset({"op", "profile", "caller", "page_id", "with_ids"}),
-    "comments": frozenset({"op", "profile", "caller", "page_id", "anchor", "after"}),
-    "list_templates": frozenset({"op", "profile", "caller", "collection", "after"}),
-}
-OPS = (*KEYS, *READS)
+OPS = (*KEYS, *READ_KEYS)
 # The level of a profile each operation needs: the profile file's table, which
 # the MCP server offers its tools by. Every operation but `revert` has one.
 LEVEL: Mapping[str, str] = OP_LEVEL
@@ -324,7 +316,7 @@ def _check_tables() -> None:
 
 _check_tables()
 # How long a write waits for the one under way before it is refused `busy`: well
-# inside the client's wait for an answer (`write_access.ANSWER_TIMEOUT_S`), so a
+# inside the client's wait for an answer (`write_protocol.ANSWER_TIMEOUT_S`), so a
 # write kept waiting is told so and is never an answer lost.
 WRITE_WAIT_S = 60.0
 
@@ -414,7 +406,7 @@ def _block_id(value: Any) -> str:
 def _block_ids(value: Any) -> list[str]:
     """The blocks a delete_blocks names, as the API spells them: at most as
     many as one call can trash, none twice."""
-    most = write_access.trashes_max()
+    most = write_protocol.trashes_max()
     if not isinstance(value, list) or not 1 <= len(value) <= most:
         raise Refused("invalid_value", f"block_ids must be a list of 1 to {most} ids of "
                       "blocks, as read_body with_ids names them")
@@ -513,14 +505,14 @@ class WriteService:
                 "invalid_value", f"no operation {op!r}; this daemon carries out: {', '.join(OPS)}"
             )
         with self._client.priority():
-            if op in READS:
+            if op in READ_KEYS:
                 return self._level_read(op, request)
             return self._call(op, request, peer_uid)
 
     def _level_read(self, op: str, request: dict) -> dict:
         """A read of level read: no profile, no journal."""
         try:
-            only(op, request, READS[op])
+            only(op, request, READ_KEYS[op])
             if op == "list_templates":
                 return self._list_templates(request.get("collection"), request.get("after"))
             page_id = _page_id(request.get("page_id"))
@@ -585,7 +577,7 @@ class WriteService:
     def _call(self, op: str, request: dict, peer_uid: int | None) -> dict:
         """One write, in its turn: the profile is read once the turn is taken."""
         # The client waits from here: what goes before the write's first request
-        # comes off what the call has for them (`write_access.over_budget`).
+        # comes off what the call has for them (`write_protocol.over_budget`).
         arrived = time.monotonic()
         # Before the turn: a large body takes seconds to parse, no other write waits.
         parse = body_write.parsed_ahead(op, request)
@@ -1330,7 +1322,7 @@ class WriteService:
             if sources.is_pages(create.source):
                 raise _Unknown(
                     f"{lost}; a page under a page has no key to be looked for by: "
-                    f"{write_access.SECOND_PAGE}"
+                    f"{write_protocol.SECOND_PAGE}"
                 ) from None
             keyed = journal.keyed()
             try:
@@ -1338,11 +1330,11 @@ class WriteService:
             except _Unknown as unknown:
                 if keyed:
                     raise
-                raise _Unknown(f"{unknown}; {write_access.SECOND_PAGE}") from None
+                raise _Unknown(f"{unknown}; {write_protocol.SECOND_PAGE}") from None
             if found is None and not keyed:
                 raise _Unknown(
                     f"{lost}, and no page made since is the one it made, yet; "
-                    f"{write_access.SECOND_PAGE}"
+                    f"{write_protocol.SECOND_PAGE}"
                 ) from None
             if found is None:
                 raise _Unknown(

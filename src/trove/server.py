@@ -62,16 +62,14 @@ from trove.scenarios import project_dossier as build_dossier
 from trove.schema_map import BODY
 from trove.selection import aggregated, queried
 from trove.settings import canonical_or_same, load_settings
-from trove.write_access import (
+from trove.write_access import WRITE_TOOLS, Access, root_paths
+from trove.write_protocol import (
     CALL_GETS_MAX,
     CALL_SECONDS_MAX,
     DELETE_COST_S,
     GET_COST_S,
     PATCH_COST_S,
-    WRITE_TOOLS,
     WRITE_VALUE_CHARS_MAX,
-    Access,
-    root_paths,
     trashes_max,
 )
 from trove.write_values import Refused, only

@@ -53,7 +53,7 @@ def test_the_clock_is_read_in_one_place() -> None:
 
 
 def test_a_message_of_the_write_socket_is_made_in_one_place() -> None:
-    assert _spelled(r'\.encode\(\) \+ b"\\n"') == ["write_access.py"]
+    assert _spelled(r'\.encode\(\) \+ b"\\n"') == ["write_protocol.py"]
 
 
 def test_the_unknown_outcome_of_a_write_and_its_unknown_version_are_one_constant_each() -> None:
