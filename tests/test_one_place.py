@@ -53,7 +53,10 @@ def test_the_clock_is_read_in_one_place() -> None:
 
 
 def test_the_requests_of_a_pass_are_charged_in_one_place() -> None:
-    assert _spelled(r"\.requests - before\.requests") == ["sync/write.py"]
+    # Either counter, between any two readings of the client's `stats`: one line
+    # each in `RunCounters.charge`.
+    spelled = _spelled(r"\.(requests|http_429) - \w+\.(requests|http_429)\b")
+    assert spelled == ["sync/write.py", "sync/write.py"]
 
 
 def test_the_version_of_a_page_as_read_is_taken_in_one_place() -> None:
