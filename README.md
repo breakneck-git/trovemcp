@@ -401,6 +401,17 @@ sweep's `full` row in `sync_runs` is not `ok`, and
 databases themselves are not affected: their rows are read by queries. To have the
 list whole, share less with the integration; `[sync] exclude` does not shorten it.
 
+A page outside databases that stands under a row of a database goes with the row late.
+Notion keeps serving such a page live, so Trove learns that it went only from the row:
+once the row is marked gone in the trash (a full pass of the database finds it there, or
+a `trash_page` of Trove's sent it), the next sweep of the pages outside databases marks
+the pages under it gone. That sweep waits a minute after the row was found gone (search
+lists the change only some seconds later) and `full_interval_s` after the last sweep,
+longer after failed ones; a restart of `trove-sync` in between leaves it to the daily
+sweep. Until then those pages are answered as live. A page under a page outside
+databases is not delayed this way: it goes in the pass that finds the page above it in
+the trash.
+
 ### Heartbeat
 
 `trove-sync` can tell a monitor that it is alive. Set `TROVE_HEARTBEAT_URL` in
