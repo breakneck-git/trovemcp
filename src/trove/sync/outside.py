@@ -12,8 +12,9 @@ failed while none has passed yet, an hour at most) and asks Notion by id about e
 data source now.
 
 A page under a page in the trash goes with it: Notion carries in_trash down to the
-descendants of a page, and climbing the ancestors stays as a safeguard for rows of a
-database and blocks. What tells is the trash flag of the page above, as read in the
+pages under a page in the trash, a grandchild too (measured); climbing the ancestors
+stays as a safeguard for pages under rows of a database; a page under a block is not
+followed up (below). What tells is the trash flag of the page above, as read in the
 pass, not that the page above is marked gone: one Notion answers 404
 for or one moved into a database is marked gone too, and the pages under it stay
 (`_Trash`). A page met under one marked gone is held to the end of the reads, then
