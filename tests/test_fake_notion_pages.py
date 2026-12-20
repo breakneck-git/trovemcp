@@ -91,3 +91,10 @@ def test_a_request_of_more_than_1000_blocks_is_a_validation_error(
     for error in (created, appended):
         assert (error.status, error.code) == (400, "validation_error")
         assert "1000" in str(error.message)
+
+
+def test_the_time_a_page_was_made_is_to_the_minute(client: NotionClient) -> None:
+    page = client.create_page(
+        {"parent": {"data_source_id": DS_MAIN}, "properties": NAME})
+
+    assert page["created_time"].endswith(":00.000Z")

@@ -37,6 +37,11 @@ class _Rejected(Exception):
         self.message = message
 
 
+def _whole_minute(stamp: str) -> str:
+    """A created_time as Notion gives it: to the minute."""
+    return stamp[:16] + ":00.000Z"
+
+
 def _when(text: str) -> datetime:
     """A date or date-time as an aware datetime; a bare date is midnight UTC."""
     moment = datetime.fromisoformat(text)
@@ -872,8 +877,9 @@ class FakeNotion:
         page_id = f"00000000-0000-4000-9000-{self._created:012d}"
         self._children[page_id] = stored
         now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        made = _whole_minute(now)
         self._pages[page_id] = {
-            "object": "page", "id": page_id, "created_time": now, "last_edited_time": now,
+            "object": "page", "id": page_id, "created_time": made, "last_edited_time": now,
             "created_by": {"object": "user", "id": BOT_ID},
             "in_trash": False, "parent": parent,
             "properties": {name: _empty(spec) for name, spec in schema.items()},
@@ -888,7 +894,7 @@ class FakeNotion:
                 held.pop(page_id, None)
             self._created -= 1
             raise
-        page["created_time"] = page["last_edited_time"] = now
+        page["created_time"], page["last_edited_time"] = made, now
         return page
 
 
