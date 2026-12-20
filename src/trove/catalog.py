@@ -80,6 +80,7 @@ from trove.schema_map import (
 )
 from trove.settings import Settings, Source, canonical_id, zone_of
 from trove.sources import is_pages, merge
+from trove.sync import body_queue
 from trove.version import schema_hash, stored_version
 from trove.write_values import page_id_of
 
@@ -123,7 +124,9 @@ _KEPT = (
     "b.markdown, b.body_version, b.lossless, b.page_edited_at, b.synced_at, b.too_large, "
     "b.render_rev, "
     "EXISTS(SELECT 1 FROM body_queue q "
-    f"WHERE q.page_id = p.id AND q.reason IN ({', '.join('?' * len(_BEHIND))})) "
+    f"WHERE q.page_id = p.id AND q.reason IN ({', '.join('?' * len(_BEHIND))})), "
+    "(SELECT q.last_error FROM body_queue q WHERE q.page_id = p.id "
+    "AND instr(q.last_error, ?) > 0) "
     "FROM pages p LEFT JOIN bodies b ON b.page_id = p.id WHERE p.id = ?"
 )
 
@@ -156,6 +159,9 @@ class KeptBody:
     # Read at the page's last edit as the file knows it, and not queued to be
     # read anew: what a live read of the same tree would answer.
     current: bool
+    # The error of a queuing that holds the body (`body_queue.held`): a page
+    # above is in the trash, and Notion gives the body empty. None otherwise.
+    held: str | None = None
 
 
 @dataclass(frozen=True)
@@ -742,14 +748,14 @@ class Answer:
         if key is None:
             raise NotKept(f"{page_id!r} is not a page id")
         with self._catalog._lock, self._catalog._reading() as conn:
-            rows = conn.execute(_KEPT, (*_BEHIND, key)).fetchall()
+            rows = conn.execute(_KEPT, (*_BEHIND, body_queue.HELD, key)).fetchall()
         source_id = rows[0][0] if rows else None
         source = next((s for s in self._known.values() if s.data_source_id == source_id), None)
         if source is None:
             raise NotKept("the page is not in Trove's database: it is in no collection "
                           "the sync reads, or out of its collection's window")
         (_, gone_at, read, edited_at, markdown, version, lossless, read_at, synced_at,
-         too_large, render_rev, queued) = tuple(rows[0])
+         too_large, render_rev, queued, held) = tuple(rows[0])
         if gone_at is not None:
             raise NotKept(f"the page of {source.name} is gone: the sync found it "
                           f"trashed, archived or deleted in Notion at {gone_at}")
@@ -767,6 +773,7 @@ class Answer:
             synced_at=synced_at,
             too_large=None if too_large is None else json.loads(too_large),
             current=read_at == edited_at and not queued and render_rev == body.RENDER_REV,
+            held=held,
         )
 
     def _state(self, name: str) -> dict[str, Any]:

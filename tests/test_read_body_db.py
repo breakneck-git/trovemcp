@@ -32,7 +32,7 @@ from trove import db
 from trove.body import render
 from trove.notion import NotionClient
 from trove.settings import BodySettings
-from trove.sync import bodies
+from trove.sync import bodies, body_queue
 
 LIVE = {"ok": True, "markdown": "live text\n", "body_version": "v-live", "lossless": True}
 EDITED = "2026-10-17T10:00:00.000Z"
@@ -283,6 +283,25 @@ def test_a_page_queued_only_to_be_checked_is_answered_from_the_database(
     setup.daemon_up()
 
     assert _payload(setup.read(LOAN))["source"] == "db"
+    assert setup.requests() == []
+
+
+@pytest.mark.parametrize("reason", ["edited", "sweep"])
+def test_a_body_held_while_a_page_above_is_in_the_trash_answers_its_copy_as_stale(
+    setup: Setup, reason: str
+) -> None:
+    """Notion gives such a body empty, and the sync keeps the one before
+    (`body_queue.held`): read live, it would be the empty one."""
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at, last_error) VALUES (?, ?, ?, ?)",
+        (LOAN, reason, NOW, body_queue.held(LOAN)))
+    setup.daemon_up()
+
+    answer = _payload(setup.read(LOAN))
+
+    assert (answer["source"], answer["markdown"]) == ("db", "Kept text\n")
+    assert answer["body_stale"] is True and "in the trash" in answer["warning"], answer
     assert setup.requests() == []
 
 

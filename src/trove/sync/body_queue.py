@@ -52,13 +52,17 @@ def refresh(conn: sqlite3.Connection, page_id: str, now: str,
     )
 
 
+# What the error of a held body says, after the page it names (`held`); found by
+# `read_body` too, which answers the copy kept rather than the empty body live.
+HELD = ", the page or one above it, is in the trash: Notion gives the body empty"
+
+
 def held(page_id: str) -> str:
     """The error of a body read empty while `page_id`, the page or one above it,
     is in the trash (`bodies.Worker`): the body before is kept, and the page
     stays queued, tried again as a failed read is, and at once when the page
     in the trash is written back live (`release`)."""
-    return (f"{page_id}, the page or one above it, is in the trash: Notion gives the "
-            "body empty, and the body before is kept")
+    return f"{page_id}{HELD}, and the body before is kept"
 
 
 def release(conn: sqlite3.Connection, page_id: str) -> None:

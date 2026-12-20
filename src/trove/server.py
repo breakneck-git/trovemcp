@@ -351,6 +351,12 @@ class Tools:
         if not self.access.reads_live:
             return _copy_only(answer, page_id)
         kept = answer.body(page_id)
+        if kept is not None and kept.held is not None and kept.markdown is not None:
+            # Read live, it would be the empty body Notion gives under the trash.
+            return _wrap(answer, [kept.collection], {
+                **_kept(kept), "body_stale": True,
+                "warning": _stale(kept, f"the sync holds it: {kept.held}"),
+            })
         if kept is not None and kept.current and not answer.freshness([kept.collection]).stale:
             if kept.markdown is None:
                 raise Refused("body_too_large", _too_large(kept))
