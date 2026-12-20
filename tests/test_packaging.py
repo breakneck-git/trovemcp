@@ -7,16 +7,19 @@ the package index for the build backend and the dependencies.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tomllib
 import zipfile
 from email import message_from_string
+from importlib import metadata
 from pathlib import Path
 
 import pytest
@@ -176,6 +179,29 @@ def test_readme_installs_the_version_of_the_package() -> None:
         readme = readme.replace(place, "")
 
     assert set(re.findall(r"\bv\d+\.\d+\.\d+\b", readme)) == {f"v{PROJECT['version']}"}
+
+
+def test_every_package_the_product_imports_is_a_dependency_it_declares() -> None:
+    """An import that comes in only as a dependency of a dependency breaks the
+    day that one drops it."""
+    imported: set[str] = set()
+    for path in (ROOT / "src" / "trove").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imported |= {alias.name.partition(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                imported.add(node.module.partition(".")[0])
+    outside = imported - set(sys.stdlib_module_names) - {"trove"}
+    providers = metadata.packages_distributions()
+    needed = {_canonical(d) for module in outside for d in providers.get(module, [module])}
+    declared = {_canonical(re.split(r"[<>=!~;\[ ]", d, maxsplit=1)[0])
+                for d in PROJECT["dependencies"]}
+
+    assert needed <= declared, sorted(needed - declared)
+
+
+def _canonical(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def test_the_changelog_has_the_version_of_the_package_and_its_links() -> None:

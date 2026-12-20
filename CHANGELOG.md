@@ -138,6 +138,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sync reads on a long page body from the request that got no answer (network,
   5xx, 429), not from the start: what it read before is kept for its next round.
   An edit of the page meanwhile, or a restart of the sync, reads it anew whole.
+- `pydantic`, which the server imports, is a declared dependency (`>=2.14.1`),
+  not one that came in only through `mcp`.
 - `update_database` no longer sends null to remove the icon or the cover of a
   database: Notion takes an object there, never null, and refused every such
   write with HTTP 400. `clear` naming `icon` or `cover` (or either given as null)
