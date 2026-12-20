@@ -286,12 +286,15 @@ class Worker:
         return True
 
     def _emptied(self, page_id: str, markdown: str) -> bool:
-        """Whether a body read empty would take the place of a body with text."""
+        """Whether a body read empty may be one Notion gives under a page in the
+        trash: it would take the place of a body with text, or of none at all (a
+        page read for the first time). An empty copy read empty again is no
+        news, and asks nothing of the trash."""
         if markdown:
             return False
         row = self._conn.execute("SELECT markdown FROM bodies WHERE page_id = ?",
                                  (page_id,)).fetchone()
-        return row is not None and bool(row[0])
+        return row is None or row[0] != ""
 
     def _in_trash(self, reading: _Reading) -> str | None:
         """`body_read.in_trash` of the page, read by the body's reader."""

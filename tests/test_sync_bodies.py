@@ -237,9 +237,10 @@ def test_pages_stored_before_bodies_were_on_are_queued_first_at_the_start(conn, 
 
 
 def test_the_queue_spends_no_more_than_rpm_and_reads_the_freshest_first(conn, fake) -> None:
-    # Each empty body is one request; a pause of 15 s at 60 a minute allows 15.
+    # Each body of one line is one request; a pause of 15 s at 60 a minute allows 15.
     for n in range(1, 21):
         fake.put_page(DS_A, loan(n, edited=f"2026-10-16T10:{n:02d}:00.000Z"))
+        put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
     clock = FakeClock(T0, stop_after=1)
 
     run_once(runner_for(conn, fake, clock, settings_for(rpm=60)), clock)
@@ -428,6 +429,27 @@ def test_an_empty_body_under_a_page_in_the_trash_keeps_the_body_before(conn, fak
     assert "trash" in held and stored(conn, CHILD)["error"] == held
     # Still queued: read_body answers the copy as stale.
     assert queued(conn)[page_id(CHILD)]["last_error"] == held
+
+
+def test_a_new_page_under_a_page_in_the_trash_has_no_empty_copy_then_its_body(
+    conn, fake
+) -> None:
+    """A body read empty with no copy before is held too while a page above is in
+    the trash: Notion gives it empty there, and it is no body. Once that page is
+    back, the body is read."""
+    put_family(fake)
+    fake.trash(page_id(TOP))
+    clock = FakeClock(T0, stop_after=1)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+
+    assert stored(conn, CHILD) is None
+    assert queued(conn)[page_id(CHILD)]["last_error"] == body_queue.held(page_id(TOP))
+
+    restore_top(fake, clock)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+    assert page_id(CHILD) not in queued(conn)
 
 
 def test_a_body_held_for_a_page_in_the_trash_is_read_once_that_page_is_back(
@@ -1579,7 +1601,8 @@ def test_the_requests_spent_on_bodies_are_counted_in_the_hours_row_of_each_colle
     fake.put_page(DS_A, loan(2))
     fake.put_page(DS_B, loan(3))
     run_once(runner_for(conn, fake, clock, settings_for(LOANS, NOTICES, enabled=False)), clock)
-    # 250 blocks: three requests; one with a child: two; an empty one: one.
+    # 250 blocks: three requests; one with a child: two; an empty one read for the
+    # first time: one, and its page read by id, whether it is under the trash: two.
     put_body(fake, page_id(1), [block("paragraph", f"1.{i}") for i in range(250)])
     put_body(fake, page_id(2), [block("bulleted_list_item", "a",
                                       children=[block("paragraph", "b")])])
@@ -1593,7 +1616,7 @@ def test_the_requests_spent_on_bodies_are_counted_in_the_hours_row_of_each_colle
 
     assert len(body_gets(fake, mark)) == 6
     hour = write.hour_of(db.stamp(clock()))
-    assert body_runs(conn) == {"loans": (hour, 5, 2, 1), "notices": (hour, 1, 1, 1)}
+    assert body_runs(conn) == {"loans": (hour, 5, 2, 1), "notices": (hour, 2, 1, 1)}
 
 
 def test_a_round_that_sends_no_request_writes_no_row_of_bodies(conn, fake) -> None:

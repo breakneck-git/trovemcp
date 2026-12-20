@@ -402,7 +402,9 @@ databases themselves are not affected: their rows are read by queries. To have t
 list whole, share less with the integration; `[sync] exclude` does not shorten it.
 
 A page outside databases that stands under a row of a database goes with the row late.
-Notion keeps serving such a page live, so Trove learns that it went only from the row:
+Read by id, Notion serves such a page in the trash while the row is; whether search
+lists it so has not been checked, and Trove takes what search lists, so it learns that
+the page went from the row:
 once the row is marked gone in the trash (a full pass of the database finds it there, or
 a `trash_page` of Trove's sent it), the next sweep of the pages outside databases marks
 the pages under it gone. That sweep waits a minute after the row was found gone (search

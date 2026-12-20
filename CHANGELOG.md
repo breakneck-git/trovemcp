@@ -139,6 +139,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A body read empty by the sync for a page it had no copy of yet (a page new to
+  it) while that page or one above it was in the trash was kept as the page's
+  current body, empty, and stayed so after the restore. It is held as a body read
+  empty over one with text is: not kept, the page queued, and read once the page
+  in the trash is back.
 - A write sent a relation or people value that is no id, such as a page title,
   to Notion, which refused it `notion_error`. Now it is refused `invalid_value`,
   naming the property, and not sent; an id is taken in any spelling
