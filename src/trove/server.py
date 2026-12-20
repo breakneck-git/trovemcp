@@ -1137,7 +1137,9 @@ def build_server(tools: Tools) -> MCPServer:
                 "reading, not to write back, and its body_version is the same. While "
                 "the sync holds a body (the page or one above it is in the trash), "
                 "'with_ids' is refused with body_not_kept, and so, with [write], is "
-                "a read of one it has no text of."
+                "a read of one it has no text of. To know that, 'with_ids' reads "
+                "Trove's database first: while that database is busy, or of a schema "
+                "this server does not read, it is refused as every call is."
             ),
             annotations=LIVE_READ if tools.access.reads_live else READ_ONLY,
         )
