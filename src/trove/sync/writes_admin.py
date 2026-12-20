@@ -166,6 +166,26 @@ class _Check:
 
 
 @dataclass(frozen=True)
+class _Target:
+    """What a PATCH of a database or of a view differs by (`_patch_target`): its
+    `kind`, which names its path, its words and its key in the answer; how it is read
+    and written; a field of it as the row keeps it (`taken`); what a revert refuses in
+    it (`unchanged`); whether a field as read holds what was sent (`holds`); how the
+    answer shows it whole (`shown`) and a field of it in the diff (`flat`); and what
+    else the answer says, from what it held before (`extra`)."""
+
+    kind: str
+    get: Callable[[str], dict]
+    patch: Callable[[str, dict], dict]
+    taken: Callable[[dict, str], Any]
+    unchanged: Callable[[dict], None]
+    holds: Callable[[str, Any, Any], bool]
+    shown: Callable[[dict], dict[str, Any]]
+    flat: Callable[[str, Any], Any]
+    extra: Callable[[dict], dict[str, bool]]
+
+
+@dataclass(frozen=True)
 class _Look:
     """What a write found at its target before the first request (`first`), and the
     same check made anew (`again`): the target as it is then. `since`: the count of the
@@ -654,34 +674,16 @@ class AdminWrites:
         whether a revert can put back the icon and the cover the write sets — an
         update_database's; a trash, a restore and a revert are writes whose answer
         does not say it."""
-        def unchanged(database: dict) -> None:
-            _unchanged_flat("database", expect, database)
+        def revertible(held: dict) -> dict[str, bool]:
+            return {"revertible": _database_revertible(held)} if says_revertible else {}
 
-        def revertible() -> dict[str, bool]:
-            return {"revertible": _database_revertible(before.held)} if says_revertible else {}
-
-        db_id = look.first["id"]
-        before = _Before(journal, look,
-                         lambda database: {key: strip_file(database.get(key)) for key in body},
-                         unchanged)
-        if dry_run:
-            return journal.dry_run(
-                notion_request={"method": "PATCH", "path": f"/v1/databases/{db_id}", "body": body},
-                **revertible())
-
-        check = _Check(lambda: _read(self._client.get_database, db_id), lambda seen: all(
-            _database_holds(k, seen.get(k), v) for k, v in body.items()
-        ), before.untouched)
-        patched = _send(self._client, lambda: self._client.patch_database(db_id, body),
-                        before.again, look.since, check, "the database").target
-        with journal.failed_once_sent():
-            after = {key: strip_file(patched.get(key)) for key in body}
-            answer = {
-                "ok": True, "write_id": journal.id, "database": _database_shown(patched),
-                "diff": _flat_diff(body, before.held, after), **revertible(),
-            }
-            journal.end("done", after_json=canonical_json(after))
-            return answer
+        return self._patch_target(
+            journal, look, body, _Target(
+                "database", self._client.get_database, self._client.patch_database,
+                lambda database, key: strip_file(database.get(key)),
+                lambda database: _unchanged_flat("database", expect, database),
+                _database_holds, _database_shown, _database_flat, revertible),
+            dry_run=dry_run)
 
     # -- views ----------------------------------------------------------------
 
@@ -780,22 +782,42 @@ class AdminWrites:
         def unchanged(view: dict) -> None:
             _unchanged("view", expect, lambda key, value: view.get(key) == value)
 
-        view_id = look.first["id"]
-        before = _Before(journal, look, lambda view: {key: view.get(key) for key in body},
-                         unchanged)
+        return self._patch_target(
+            journal, look, body, _Target(
+                "view", self._client.get_view, self._client.patch_view,
+                lambda view, key: view.get(key), unchanged,
+                lambda key, now, sent: bool(now == sent), _view_shown,
+                lambda _key, raw: raw, lambda _held: {}),
+            dry_run=dry_run)
+
+    def _patch_target(self, journal: Journal, look: _Look, body: dict, target: _Target, *,
+                      dry_run: bool) -> dict:
+        """PATCH a database or a view (`target`) with `body`: what it held before is
+        taken by each look, the write is looked for where its answer is lost, and the
+        answer gives it as it is after and the `diff` of each field written."""
+        target_id = look.first["id"]
+        before = _Before(journal, look,
+                         lambda seen: {key: target.taken(seen, key) for key in body},
+                         target.unchanged)
         if dry_run:
             return journal.dry_run(
-                notion_request={"method": "PATCH", "path": f"/v1/views/{view_id}", "body": body})
+                notion_request={"method": "PATCH", "path": f"/v1/{target.kind}s/{target_id}",
+                                "body": body},
+                **target.extra(before.held))
 
-        check = _Check(lambda: _read(self._client.get_view, view_id),
-                       lambda seen: all(seen.get(k) == v for k, v in body.items()),
-                       before.untouched)
-        patched = _send(self._client, lambda: self._client.patch_view(view_id, body),
-                        before.again, look.since, check, "the view").target
+        check = _Check(lambda: _read(target.get, target_id), lambda seen: all(
+            target.holds(k, seen.get(k), v) for k, v in body.items()
+        ), before.untouched)
+        patched = _send(self._client, lambda: target.patch(target_id, body),
+                        before.again, look.since, check, f"the {target.kind}").target
         with journal.failed_once_sent():
-            after = {key: patched.get(key) for key in body}
-            answer = {"ok": True, "write_id": journal.id, "view": _view_shown(patched),
-                      "diff": {key: [before.held[key], after[key]] for key in body}}
+            after = {key: target.taken(patched, key) for key in body}
+            answer = {
+                "ok": True, "write_id": journal.id, target.kind: target.shown(patched),
+                "diff": {key: [target.flat(key, before.held[key]), target.flat(key, after[key])]
+                         for key in body},
+                **target.extra(before.held),
+            }
             journal.end("done", after_json=canonical_json(after))
             return answer
 
