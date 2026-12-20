@@ -142,6 +142,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it is in the trash), answered the empty body Notion gives there, as whole. Now
   it is refused `body_not_kept`, and so is a read of a held body whose copy has
   no text, rather than read live.
+- `read_body` read live no longer answers an empty body, `lossless`, for a page
+  under one in the trash that the sync keeps no copy of: Notion gives that body
+  empty, and it is refused `body_not_kept`, naming the page to restore.
 - A look for the comment a lost or broken `add_comment` made, or the page a lost
   `create_page` made, took one that another write of the same kind may have made,
   where that one's daemon broke once its POST landed and before it learnt the id:

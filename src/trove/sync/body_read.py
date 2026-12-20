@@ -24,7 +24,8 @@ from functools import partial
 from typing import Any
 
 from trove import body, notion
-from trove.notion import Answer, NotionClient, NotionIncomplete, next_cursor
+from trove.notion import GONE, Answer, NotionClient, NotionIncomplete, next_cursor
+from trove.sync import body_queue, pages
 from trove.sync.write_journal import Failed, failure, read
 from trove.write_base import (
     Refused,
@@ -35,6 +36,9 @@ from trove.write_protocol import CALL_GETS_MAX
 # it a body is `too_large`, kept as no text.
 TREE_BLOCKS_MAX = 20000
 TREE_GETS_MAX = 2000
+# The pages read by id, the page itself first, to know whether a body read
+# empty is one Notion gives under a page in the trash (`in_trash`).
+ABOVE_MAX = 16
 # A block of these is a page or a database of its own: its children are not the body.
 OWN_CONTENT = frozenset({"child_page", "child_database"})
 
@@ -211,9 +215,61 @@ def read_body(conn: sqlite3.Connection, client: NotionClient, page_id: str, *,
     """The page's body: `markdown` (with the id of each block, `with_ids`),
     `body_version`, `lossless`; Refused, or `Failed` when Notion refuses or
     cannot be reached."""
-    rendered = body.render(tree(conn, client, page_id), with_ids=with_ids)
+    return _answer(tree(conn, client, page_id), with_ids)
+
+
+def read_body_asked(conn: sqlite3.Connection, client: NotionClient, page_id: str, *,
+                    with_ids: bool = False) -> dict[str, Any]:
+    """`read_body` as a client asks it of the daemon (op `read_body`): a body
+    read empty while the page or one above it is in the trash (`in_trash`) is
+    no body, for Notion gives it empty there: refused `body_not_kept`, naming
+    the page whose restore brings it back. A write that reads the body to
+    compare its version (`writes`) reads it as `read_body` does: an empty body
+    of a page it wrote is the body."""
+    reader = Reader(client)
+    blocks = tree(conn, client, page_id, reader)
+    if not blocks:
+        found = in_trash(client, reader, page_id)
+        if found is not None:
+            raise Refused("body_not_kept", f"{body_queue.trashed(found)}; the sync keeps "
+                          f"no copy of this body: restore {found} to read it")
+    return _answer(blocks, with_ids)
+
+
+def _answer(blocks: list[dict], with_ids: bool) -> dict[str, Any]:
+    rendered = body.render(blocks, with_ids=with_ids)
     return {"ok": True, "markdown": rendered.markdown, "body_version": rendered.version,
             "lossless": rendered.lossless}
+
+
+def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
+    """The topmost of the pages in the trash from the page up, read by id up
+    the pages above by `reader`, at most `ABOVE_MAX`: the one whose restore
+    brings the body back (`body_queue.release`). Notion gives the body of a
+    page under one in the trash empty, and serves that page in the trash too,
+    its parent as it was: so the pages above a page in the trash are read on,
+    up to one that is not in it. None when none is: up to a parent that is no
+    page (a data source, a block, the workspace) or one gone (404, `GONE`: not
+    shared, say), which says nothing of the trash beyond the pages found in it
+    below. The page itself gone is taken for gone, as the trash. A read that
+    fails otherwise, a 403 too, is `Failed`, as the read of the body."""
+    current: str | None = page_id
+    found: str | None = None
+    seen: set[str] = set()
+    while current is not None and current not in seen and len(seen) < ABOVE_MAX:
+        seen.add(current)
+        try:
+            page = reader.get(client.get_page, current)
+        except Failed as exc:
+            if exc.status in GONE:
+                return page_id if current == page_id else found
+            raise
+        if pages.flagged_gone(page):
+            found = current
+        elif found is not None:
+            return found  # the trash begins below this page
+        current = pages.parent_page(page)
+    return found
 
 
 def tree(conn: sqlite3.Connection, client: NotionClient, page_id: str,

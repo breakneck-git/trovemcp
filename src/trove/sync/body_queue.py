@@ -57,12 +57,19 @@ def refresh(conn: sqlite3.Connection, page_id: str, now: str,
 HELD = ", the page or one above it, is in the trash: Notion gives the body empty"
 
 
+def trashed(page_id: str) -> str:
+    """What a body read empty is while `page_id`, the page or one above it, is
+    in the trash (`body_read.in_trash`): said by `held`, and by a live
+    `read_body` of a body the sync keeps no copy of."""
+    return f"{page_id}{HELD}"
+
+
 def held(page_id: str) -> str:
     """The error of a body read empty while `page_id`, the page or one above it,
     is in the trash (`bodies.Worker`): the body before is kept, and the page
     stays queued, tried again as a failed read is, and at once when the page
     in the trash is written back live (`release`)."""
-    return f"{page_id}{HELD}, and the body before is kept"
+    return f"{trashed(page_id)}, and the body before is kept"
 
 
 def release(conn: sqlite3.Connection, page_id: str) -> None:

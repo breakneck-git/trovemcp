@@ -50,7 +50,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from trove import body, body_search, db, sources
-from trove.notion import GONE, NotionClient
+from trove.notion import NotionClient
 from trove.settings import EDIT_TIME_STEP_S, Settings
 from trove.sync import body_queue, body_read, pages, passes, write
 from trove.sync.body_read import Reader
@@ -77,9 +77,6 @@ MIN_LEAD_S = 2
 # A Date further than this from the host's clock is not taken for when Notion
 # read the body: the host's clock is.
 MAX_SKEW_S = 300
-# The pages read by id, the page itself first, to know whether a body read
-# empty is one Notion gives under a page in the trash (`Worker._in_trash`).
-ABOVE_MAX = 16
 
 
 def _edit_time(page_id: str, text: str) -> datetime | None:
@@ -297,35 +294,8 @@ class Worker:
         return row is not None and bool(row[0])
 
     def _in_trash(self, reading: _Reading) -> str | None:
-        """The topmost of the pages in the trash from the page up, read by id up
-        the pages above, at most `ABOVE_MAX`: the one whose restore brings the
-        body back (`body_queue.release`). Notion gives the body of a page under
-        one in the trash empty, and serves that page in the trash too, its
-        parent as it was: so the pages above a page in the trash are read on,
-        up to one that is not in it. None when none is: up to a parent that is
-        no page (a data source, a block, the workspace) or one gone (404,
-        `GONE`: not shared, say), which says nothing of the trash beyond the
-        pages found in it below. The page itself gone is taken for gone, as the
-        trash. A read that fails otherwise, a 403 too, is `Failed`, as the read
-        of the body."""
-        page_id = reading.item[0]
-        current: str | None = page_id
-        found: str | None = None
-        seen: set[str] = set()
-        while current is not None and current not in seen and len(seen) < ABOVE_MAX:
-            seen.add(current)
-            try:
-                page = reading.reader.get(self._client.get_page, current)
-            except Failed as exc:
-                if exc.status in GONE:
-                    return page_id if current == page_id else found
-                raise
-            if pages.flagged_gone(page):
-                found = current
-            elif found is not None:
-                return found  # the trash begins below this page
-            current = pages.parent_page(page)
-        return found
+        """`body_read.in_trash` of the page, read by the body's reader."""
+        return body_read.in_trash(self._client, reading.reader, reading.item[0])
 
     def _walk(self, reading: _Reading, deadline: datetime, gets: float,
               stop: threading.Event) -> list[dict] | None:

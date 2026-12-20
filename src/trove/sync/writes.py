@@ -524,7 +524,8 @@ class WriteService:
             with_ids = request.get("with_ids", False)
             if not isinstance(with_ids, bool):
                 raise Refused("invalid_value", "with_ids must be true or false")
-            return body_read.read_body(self._conn, self._client, page_id, with_ids=with_ids)
+            return body_read.read_body_asked(self._conn, self._client, page_id,
+                                             with_ids=with_ids)
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)
 

@@ -631,11 +631,11 @@ def test_a_trash_longer_than_the_pages_read_holds_the_body_under_the_last_read(
     conn, fake
 ) -> None:
     """Not the topmost of the trash then: the reads end at `ABOVE_MAX`."""
-    up, read = _emptied_under_trash(conn, fake, pages=bodies.ABOVE_MAX + 3,
-                                    trashed=bodies.ABOVE_MAX + 2)
+    up, read = _emptied_under_trash(conn, fake, pages=body_read.ABOVE_MAX + 3,
+                                    trashed=body_read.ABOVE_MAX + 2)
 
-    assert read == up[:bodies.ABOVE_MAX]
-    assert _held_error(conn, up[0]) == body_queue.held(up[bodies.ABOVE_MAX - 1])
+    assert read == up[:body_read.ABOVE_MAX]
+    assert _held_error(conn, up[0]) == body_queue.held(up[body_read.ABOVE_MAX - 1])
 
 
 def test_a_body_read_empty_of_a_page_notion_refuses_keeps_the_body_before(

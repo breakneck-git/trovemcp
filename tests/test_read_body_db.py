@@ -378,6 +378,21 @@ def test_a_page_gone_from_the_sync_is_read_live(setup: Setup) -> None:
     assert _payload(setup.read(LOAN))["source"] == "live"
 
 
+def test_a_page_gone_from_the_sync_under_the_trash_is_the_daemons_body_not_kept(
+    setup: Setup,
+) -> None:
+    # Gone from the sync before its body was held: the daemon reads it live, and
+    # an empty body under a page in the trash is refused there, not answered.
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.gone("loans", [LOAN])
+    setup.daemon_up({"ok": False, "code": "body_not_kept", "error": body_queue.trashed(MEMBER)})
+
+    text = _refusal(setup.read(LOAN))
+
+    assert text.startswith("body_not_kept: ") and MEMBER in text, text
+    assert setup.requests() == [{"op": "read_body", "page_id": LOAN}]
+
+
 def test_with_bodies_off_on_this_host_the_copy_is_not_read(setup: Setup) -> None:
     setup.keep((LOAN, [block("paragraph", "Kept text")]))
     setup.daemon_up()

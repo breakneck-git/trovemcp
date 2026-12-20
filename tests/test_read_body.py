@@ -356,3 +356,56 @@ def test_a_read_does_not_wait_for_a_read_under_way(daemon: Daemon, fake: FakeNot
     assert len(answered) == 1 and isinstance(answered[0], dict), answered
     assert answered[0]["markdown"] == "quick\n"
     assert isinstance(slow[0], dict) and slow[0]["markdown"] == "slow\n"
+
+
+# A page under another in the trash: Notion lists its body empty (the fake does,
+# `FakeNotion._above_in_trash`), and the sync keeps no copy of a page outside
+# its collections: an empty body read live is no body.
+TOP, CHILD = page_id(611), page_id(612)
+
+
+def _family(fake: FakeNotion, text: str = "kept text") -> None:
+    fake.put_loose_page({"id": TOP, "last_edited_time": EDITED,
+                         "properties": {"title": {"id": "title", "type": "title", "title": []}}})
+    fake.put_loose_page({"id": CHILD, "last_edited_time": EDITED,
+                         "properties": {"title": {"id": "title", "type": "title", "title": []}}},
+                        {"type": "page_id", "page_id": TOP})
+    _put(fake, CHILD, [block("paragraph", text)])
+
+
+@pytest.mark.parametrize("with_ids", [False, True])
+def test_an_empty_body_under_a_page_in_the_trash_is_body_not_kept(
+    daemon: Daemon, fake: FakeNotion, with_ids: bool
+) -> None:
+    _family(fake)
+    fake.trash(TOP)
+
+    answer = _read(daemon, CHILD, with_ids=with_ids)
+
+    assert answer["ok"] is False and answer["code"] == "body_not_kept", answer
+    assert TOP in answer["error"] and "trash" in answer["error"], answer
+    assert "markdown" not in answer and "body_version" not in answer
+
+
+def test_an_empty_body_out_of_the_trash_is_the_empty_body(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _family(fake)
+    _put(fake, CHILD, [])
+
+    answer = _read(daemon, CHILD)
+
+    assert answer == {"ok": True, "markdown": "", "body_version": render([]).version,
+                      "lossless": True}
+
+
+def test_a_body_with_text_asks_nothing_of_the_pages_above(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _family(fake)
+    daemon.mark = len(fake.requests)
+
+    answer = _read(daemon, CHILD)
+
+    assert answer["markdown"] == "kept text\n", answer
+    assert not any(path.startswith("/v1/pages/") for path in _gets(daemon)), _gets(daemon)
