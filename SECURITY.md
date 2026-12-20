@@ -31,11 +31,13 @@ through Trove overwrote and what it wrote, property values and whole bodies
 alike, for ever by default: content deleted or replaced in Notion stays in the
 file. `[sync] writes_keep_days` in `trove.toml` takes it out of rows older than
 that many days (their metadata stays, and they can no longer be reverted); set
-it where that content should not outlive its edit. The file keeps its size, and
-the old content may still be read from it, in the free space inside its pages
-and in its free pages, until `VACUUM`: run by hand with `trove-sync` stopped, it
-needs free disk space of the size of the database, up to twice that (README,
-"How long the journal keeps what was written").
+it where that content should not outlive its edit. What is taken out of the
+journal, by that key or otherwise, may still be read from the file, in the free
+space inside its pages and in its free pages, until `VACUUM`: SQLite's
+`secure_delete` is not turned on. To be sure it is gone, run `VACUUM` by hand
+with `trove-sync` stopped; it needs free disk space of the size of the
+database, up to twice that (README, "How long the journal keeps what was
+written").
 
 ## What does not count
 
