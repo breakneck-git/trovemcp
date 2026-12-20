@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import SCENARIOS
@@ -116,9 +117,9 @@ def _ids(answer: dict) -> set[str]:
 
 
 # A value of each kind, and that kind empty: a title, a status, a number, a date, a relation.
-_FULL = {"Name": "Plum", "Status": "Open", "Fee": 2, "Due": "2026-10-20",
-         "Member": [page_id(1)]}
-_EMPTY = {"Name": "", "Status": None, "Fee": None, "Due": None, "Member": []}
+_FULL: dict[str, Any] = {"Name": "Plum", "Status": "Open", "Fee": 2, "Due": "2026-10-20",
+                         "Member": [page_id(1)]}
+_EMPTY: dict[str, Any] = {"Name": "", "Status": None, "Fee": None, "Due": None, "Member": []}
 
 
 @pytest.mark.parametrize("field", list(_FULL))
