@@ -64,12 +64,12 @@ A PATCH is never sent again blindly: after a 5xx, a 409 `conflict_error`,
 a broken connection or an answer that is not JSON the page is read, a list of 25
 or more that was written whole; if it holds
 what was asked the write is done; if what was to be written is as it was, the write
-did not land: the PATCH goes once more to a page still at the version read, and is a
-version conflict at one edited elsewhere. If it is neither, someone edited it, before
-the write or after it landed, and nobody can tell which: the row is `unknown` and the
-answer `outcome_unknown` (`whether_landed`). So it is too when that look — at the page,
-its body or a list of 25 or more — fails or is stopped, a stop while the PATCH waits to
-go once more included.
+did not land when read (it may land later): the PATCH goes once more to a page still
+at the version read, and is a version conflict at one edited elsewhere. If it is
+neither, someone edited it, before the write or after it landed, and nobody can tell
+which: the row is `unknown` and the answer `outcome_unknown` (`whether_landed`). So
+it is too when that look — at the page, its body or a list of 25 or more — fails or is
+stopped, a stop while the PATCH waits to go once more included.
 
 After a 429, which says the write did not land, any write to a page Trove holds
 — of the page, its body, a template or a comment — looks at the place of the page
@@ -271,7 +271,7 @@ _KEEP = object()
 _READ_AGAIN = "read it again"
 # The writes that keep the page's version and what they change in their row before
 # their PATCH is sent (`_carry_out`, `_flip`): a page that still holds it shows the
-# write did not land.
+# write did not land, or was undone since.
 _BEFORE_SENT = frozenset({"update_page", "trash_page", "restore_page"})
 # Where a delete_blocks has no revert, or its revert no way on, for the blocks
 # it sent to the trash: the one wording of every refusal that says so.
@@ -1794,10 +1794,10 @@ class WriteService:
 
     def _move_landed(self, page_id: str, was: dict, to: dict, lost: str) -> None:
         """After a lost answer: the page read to see where it is. Where it went, the
-        move is done; where it was, it did not land; anywhere else, someone moved it
-        meanwhile and nobody can tell (`whether_landed`). It is not sent again. A bug
-        of ours in the look leaves it unknown too (`once_sent`, `look_failed`): the
-        move may have landed."""
+        move is done; where it was, it did not land when read; anywhere else, someone
+        moved it meanwhile and nobody can tell (`whether_landed`). It is not sent
+        again. A bug of ours in the look leaves it unknown too (`once_sent`,
+        `look_failed`): the move may have landed."""
         try:
             with once_sent():
                 try:
@@ -1815,7 +1815,7 @@ class WriteService:
             log.info("%s: the move landed though its answer was lost (%s)", page_id, lost)
             return
         raise _Failed("notion_error", f"the answer to the move was lost ({lost}) and the "
-                      "page is where it was: the move did not land; call again")
+                      "page is where it was: the move did not land when last read; call again")
 
     def _place(self, parent: dict) -> dict:
         """A Notion parent as the answers name it: a collection by its name."""
@@ -1836,10 +1836,11 @@ class WriteService:
         the page read, within the profile's level for its revert, to tell whether
         it landed. Holding what it held before the write, it did not land, or was
         undone since: the two look the same, and the row is closed `failed`.
-        Otherwise it landed, or the page was edited since: the row stays `unknown`. Refused either way: there is nothing to revert, or nothing
-        journaled after the write to check a revert against. A list of 25 or more
-        that cannot be read whole does not tell: `outcome_unknown`, and the row stays
-        as it is for the next revert to look again."""
+        Otherwise it landed, or the page was edited since: the row stays `unknown`.
+        Refused either way: there is nothing to revert, or nothing journaled after
+        the write to check a revert against. A list of 25 or more that cannot be read
+        whole does not tell: `outcome_unknown`, and the row stays as it is for the
+        next revert to look again."""
         write_id, page_id = row["id"], row["target_id"]
         done = self._done_op(row)
         source, stored = self._stored(page_id, gone_too=True)
@@ -1978,7 +1979,8 @@ class WriteService:
         if row["state"] != "done" and not partly:
             raise Refused(
                 "invalid_value",
-                f"write {write_id} is {row['state']}: it did not land, nothing to revert",
+                f"write {write_id} is {row['state']}: it did not land as far as the daemon "
+                "saw, or was undone since; nothing to revert",
             )
         if row["reverted_by"] is not None:
             # The revert of a delete_blocks has no revert of its own (below).

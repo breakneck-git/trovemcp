@@ -529,3 +529,16 @@ def test_an_answer_lost_twice_on_a_page_as_it_was_says_when_it_did_not_land(
 
     assert answer["code"] == "notion_error", answer
     assert "the page is as it was, the write did not land when last read" in answer["error"]
+
+
+def test_a_move_whose_answer_was_lost_and_page_is_where_it_was_says_when_it_did_not_land(
+        daemon: Daemon, fake: FakeNotion) -> None:
+    """The move may land after the read that found the page where it was."""
+    fake.fail(f"/v1/pages/{P2}/move$", 503, times=1, method="POST")
+
+    answer = daemon.call(op="move_page", profile="mover", page_id=P2,
+                         parent={"collection": "other_db"})
+
+    assert answer["code"] == "notion_error", answer
+    assert "the page is where it was: the move did not land when last read; call again" \
+        in answer["error"], answer

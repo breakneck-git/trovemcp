@@ -636,7 +636,9 @@ def test_revert_of_a_failed_write_is_refused(daemon: Daemon, fake: FakeNotion) -
     assert failed["code"] == "notion_error", failed
     answer = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
-    assert "failed" in answer["error"] and "did not land" in answer["error"]
+    # A row failed did not land as far as the daemon saw, or was undone since.
+    assert f"write {failed['write_id']} is failed: it did not land as far as the daemon " \
+        "saw, or was undone since; nothing to revert" in answer["error"], answer
 
 
 def test_revert_of_a_write_that_landed_and_failed_after_says_it_landed(
