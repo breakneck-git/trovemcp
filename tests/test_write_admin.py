@@ -21,6 +21,7 @@ from test_server_write import CALLER, _config, _session
 from trove.sync import passes, writes_admin
 from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import schema_hash
+from trove.write_values import TEXT_OBJECTS_MAX
 
 PROFILES_4 = PROFILES + """
 [profiles.owner]
@@ -529,6 +530,21 @@ def test_revert_of_a_schema_leaves_a_title_or_an_icon_edited_since(
     assert fake.source(DS_MAIN)[key] == edited
     rows = daemon.writes()
     assert rows[-1]["state"] == "refused" and rows[0]["reverted_by"] is None
+
+
+def test_revert_of_a_title_edited_since_is_a_conflict_before_it_is_planned(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The title held before the write is too long to put back, which the plan of a
+    revert refuses: what someone edited since is told first."""
+    fake.source(DS_MAIN)["title"] = words(*["a"] * (TEXT_OBJECTS_MAX + 1))
+    first = schema_call(daemon, [{"op": "set_title", "title": "Ours"}])
+    assert first["ok"] is True, first
+    fake.source(DS_MAIN)["title"] = words("Edited")
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer.get("code") == "version_conflict", answer
 
 
 def words(*parts: str, **annotations: bool) -> list[dict]:
