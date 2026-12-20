@@ -1240,10 +1240,6 @@ def test_a_view_id_that_is_not_an_id_sends_nothing(daemon: Daemon, fake: FakeNot
     assert [p for _m, p, _b, _h in fake.requests if p.startswith("/v1/views")] == []
 
 
-def _sent_writes(fake: FakeNotion) -> list[tuple[str, str]]:
-    return [(m, p) for m, p, _b, _h in fake.requests if m != "GET"]
-
-
 def test_a_dry_run_of_a_view_write_sends_no_write_and_says_what_it_would_send(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -1288,7 +1284,7 @@ def test_a_dry_run_of_a_template_sends_no_write_and_says_what_it_would_send(
     assert sent["body"]["template"] == {"type": "default"}
     assert sent["body"].get("erase_content", False) is (op == "apply_template_destructive")
     assert daemon.writes()[-1]["state"] == "dry_run"
-    assert _sent_writes(fake) == []
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("op", ["update_schema", "update_database", "create_view", "update_view"])
