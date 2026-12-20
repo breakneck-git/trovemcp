@@ -682,6 +682,25 @@ def test_a_widened_profile_takes_effect_without_a_restart(
     assert daemon.writes()[-1]["profiles_sha"] == sha(daemon.profiles_path)
 
 
+def test_a_profile_narrowed_in_place_with_its_mtime_put_back_is_read_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    allowed = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                          properties={"Done": True}, dry_run=True)
+    st = os.stat(daemon.profiles_path)
+    narrowed = PROFILES.replace('write = ["example_db"]', 'write = ["other_db"]  ', 1)
+    assert len(narrowed) == len(PROFILES)
+    with open(daemon.profiles_path, "r+") as f:
+        f.write(narrowed)
+    os.utime(daemon.profiles_path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Done": True}, dry_run=True)
+
+    assert allowed["ok"] is True, allowed
+    assert answer["code"] == "forbidden", answer
+
+
 @pytest.mark.parametrize("text, said", [
     ('[profiles.x]\nwrite = ["nowhere"]\n', "nowhere"),
     ('[profiles.x]\nwirte = ["example_db"]\n', "wirte"),
@@ -887,6 +906,17 @@ def test_a_line_that_is_not_json_is_answered_not_dropped(daemon: Daemon) -> None
     # The server goes on.
     assert daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                        properties={"Done": True})["ok"] is True
+
+
+@pytest.mark.parametrize("profile", [{"name": "editor"}, ["editor"], 7])
+def test_a_profile_that_is_not_a_name_is_answered_not_dropped(
+    daemon: Daemon, fake: FakeNotion, profile: object
+) -> None:
+    answer = daemon.call(profile=profile, page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] in ("config_invalid", "forbidden"), answer
+    assert fake.patches() == []
 
 
 def _sized(length: int) -> dict:

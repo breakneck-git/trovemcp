@@ -74,6 +74,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A profile file written in place at the same size, its mtime put back, is read again:
+  the daemon told it by mtime, size, inode and owner, and went on with the old profiles.
+- A write call whose `profile` is not a string is refused (`config_invalid` or
+  `forbidden`); the daemon failed to journal it and closed the connection unanswered.
 - The `writes` row of a `revert` of a database or a view names the write it reverts
   (`reverts`), as a revert of a page's did; it was empty, done or failed.
 - A write call longer than the daemon takes (1 MiB as one line) is refused before

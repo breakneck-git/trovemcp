@@ -304,7 +304,7 @@ class ProfileStore:
         self._path = Path(path)
         self._known = known
         self._lock = threading.Lock()
-        self._stamp: tuple[int, int, int, int, frozenset[str]] | None = None
+        self._stamp: tuple[int, int, int, int, int, frozenset[str]] | None = None
         self._loaded: Loaded | None = None
 
     def load(self) -> Loaded:
@@ -354,7 +354,8 @@ class ProfileStore:
 
 
 def _stamp(st: os.stat_result, known: frozenset[str],
-           ) -> tuple[int, int, int, int, frozenset[str]]:
-    """What, moved, has the file read again: mtime, size, inode, owner (a chown
-    leaves the mtime as it was), and the collections."""
-    return (st.st_mtime_ns, st.st_size, st.st_ino, st.st_uid, known)
+           ) -> tuple[int, int, int, int, int, frozenset[str]]:
+    """What, moved, has the file read again: mtime, ctime (a write whose mtime was
+    put back, of the same size, moves it; no call sets it), size, inode, owner (a
+    chown leaves the mtime as it was), and the collections."""
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, st.st_uid, known)

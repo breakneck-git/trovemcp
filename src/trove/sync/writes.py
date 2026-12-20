@@ -590,7 +590,9 @@ class WriteService:
         loaded = self._profiles.load()
         page_id = request.get("page_id")
         journal = _Journal(
-            self._conn, op=op, profile=profile_name, profiles_sha=loaded.sha,
+            self._conn, op=op,
+            profile=profile_name if isinstance(profile_name, str | None) else str(profile_name),
+            profiles_sha=loaded.sha,
             caller=caller if isinstance(caller, str) else str(caller), peer_uid=peer_uid,
             target_kind="page",
             target_id=_hyphenated(page_id) if isinstance(page_id, str) else None,
