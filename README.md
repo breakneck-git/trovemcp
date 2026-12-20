@@ -409,8 +409,9 @@ the pages under it gone. That sweep waits a minute after the row was found gone 
 lists the change only some seconds later) and `full_interval_s` after the last sweep,
 longer after failed ones; a restart of `trove-sync` in between leaves it to the daily
 sweep. Until then those pages are answered as live. A page under a page outside
-databases is not delayed this way: it goes in the pass that finds the page above it in
-the trash.
+databases goes later still, at the daily sweep, a day at most: search does not list it
+again, and that sweep finds the page above in the trash (or, when Trove trashed it, has
+it marked gone already) and marks the pages under it in the same pass.
 
 ### Heartbeat
 

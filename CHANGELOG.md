@@ -306,8 +306,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stay. A page under a row of a database goes at the next sweep of the pages after
   the row is marked gone, as `full_interval_s` allows: a row marked gone has a sweep
   due a minute after, once `full_interval_s` has passed since the last, as a page
-  back does (a daemon restarted between the two leaves it to the daily sweep). One under a
-  block (a column, a toggle) is not followed up to its page.
+  back does (a daemon restarted between the two leaves it to the daily sweep). One
+  under a block (a column, a toggle) is not followed up to its page.
 - A daily sweep of the pages outside databases that the network, a 5xx or a 429
   broke on its way is tried again `full_interval_s` after it began, not a day after:
   one that failed on the first tick after the host woke left the pages unswept for
