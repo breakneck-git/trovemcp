@@ -679,3 +679,16 @@ def test_restore_puts_back_at_most_100_pages_and_100_text_objects() -> None:
     with pytest.raises(WriteRefused) as caught:
         restore("enot", "Notes", notes)
     assert caught.value.code == "invalid_value"
+
+
+def test_revert_of_a_write_still_pending_says_it_may_still_land(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = update(daemon, P1, Amount=42)
+    daemon.conn.execute("UPDATE writes SET state = 'pending' WHERE id = ?", (done["write_id"],))
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "may still land" in answer["error"] and "did not land" not in answer["error"]
+    assert len(fake.patches()) == 1

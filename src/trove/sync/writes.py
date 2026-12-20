@@ -1976,6 +1976,12 @@ class WriteService:
                 f"({row['reason']}), so the journal holds no state after it to check "
                 "against: look at the page and write what it should hold",
             )
+        if row["state"] == "pending":
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is pending: it may still land; see `writes` and "
+                "revert it once it has ended",
+            )
         if row["state"] != "done" and not partly:
             raise Refused(
                 "invalid_value",
