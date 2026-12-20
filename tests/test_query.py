@@ -148,14 +148,20 @@ def test_an_operator_that_never_matches_a_date_is_refused_with_the_ones_to_use(t
     ("field", "test"),
     [("target", {"eq": None}), ("target", {"in": [None]}), ("target", {"exists": True}),
      ("created", {"eq": "2026-01-15T08:00:00.000Z"}),
-     ("created", {"in": ["2026-01-15T08:00:00.000Z"]}), ("created", {"contains": "2026"})],
+     ("created", {"in": ["2026-01-15T08:00:00.000Z"]}), ("created", {"contains": "2026-01"})],
 )
 def test_no_date_and_a_plain_time_are_still_asked_by_equality(field, test) -> None:
     loans = Collection(name="loans", date_fields={"target": "start", "created": ""})
-    items = [{"id": "a", "target": None, "created": "2026-01-15T08:00:00.000Z"}]
+    items: list[dict[str, Any]] = [
+        {"id": "a", "target": None, "created": "2026-01-15T08:00:00.000Z"},
+        {"id": "b", "target": {"start": "2026-01-15"}, "created": "2025-12-31T08:00:00.000Z"},
+    ]
 
-    run_query(items, where={field: test}, collection=loans)
-    run_query([], where={field: test}, collection=loans)
+    found = run_query(items, where={field: test}, collection=loans)
+
+    # Only `exists` asks for the items that do have a date.
+    assert [i["id"] for i in found.items] == (["b"] if "exists" in test else ["a"])
+    assert run_query([], where={field: test}, collection=loans).items == []
 
 
 def test_an_unknown_operator_names_the_ones_that_exist() -> None:
