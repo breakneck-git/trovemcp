@@ -144,9 +144,6 @@ class _Post(NamedTuple):
         (`_on_page`)."""
         self.journal.keeps_lost_at = False
         self.journal.lost_at = None
-        if self.keyed:
-            # Its row stops saying that no POST went (`UNSENT`) before one goes.
-            self.journal.sending()
         try:
             with before_repeat(self.client, self._on_page, also=True):
                 made = self.client.create_comment(self.payload)
@@ -225,10 +222,9 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
         return None if found is None else post.took(found[0], created=False,
                                                      not_as_asked=found[1])
 
-    # A comment's id is not read back: a row that learnt it is looked for again.
+    # A row learns its comment's id only as it is done: none to read back.
     return retry_keyed(
-        post.journal, earlier, request_hash, made="comment",
-        made_id=after_of(earlier).get("comment_id"),
+        post.journal, earlier, request_hash, made="comment", made_id=None,
         done=done, send=post.send, look=look,
         other=lambda: _instead(conn, client, earlier, bot, post),
     )
