@@ -811,8 +811,8 @@ def test_a_write_kept_waiting_by_the_write_back_says_so(
 
     (answer,) = answers
     assert answer["ok"] is False and answer["code"] == "busy", answer
-    assert answer["error"].startswith(
-        "busy: the sync is writing a page back held the daemon for 0.05 s"), answer
+    assert answer["error"] == ("busy: the sync's write-back of a page held the daemon for "
+                               "0.05 s; nothing was written: call again"), answer
 
 
 # -- a write through the daemon goes before the write-back's next page --------------

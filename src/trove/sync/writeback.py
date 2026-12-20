@@ -55,7 +55,7 @@ log = logging.getLogger("trove.sync")
 
 # Why the turn of writes is held while a page is written back: a write kept waiting
 # says so.
-WRITING_BACK = "the sync is writing a page back"
+WRITING_BACK = "the sync's write-back of a page"
 
 
 def run(
