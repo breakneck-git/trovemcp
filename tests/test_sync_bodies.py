@@ -480,13 +480,14 @@ def test_a_body_held_for_a_page_in_the_trash_is_read_once_that_page_is_back(
 
 
 def test_the_bodies_under_a_page_back_from_the_trash_are_read_once_search_lists_them(
-    conn, fake
+    conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The sweep marked the page under one in the trash gone with it, its body
     dropped; the page above met back has a pass sweep once search lists what came
     back with it (`write.SEARCH_LAG_S`), and that brings it back too."""
     put_family(fake)
     clock = FakeClock()
+    host_clock_is(monkeypatch, clock)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     fake.trash(page_id(TOP))
     clock.advance(db.SWEEP_S + 1000)
@@ -504,7 +505,7 @@ def test_the_bodies_under_a_page_back_from_the_trash_are_read_once_search_lists_
 
 
 def test_the_bodies_under_a_row_back_from_the_trash_are_read_once_search_lists_them(
-    conn, fake
+    conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The page under a row went with it at a sweep; the pass of the collection
     that meets the row back has a pass of the pages bring it back too, once search
@@ -513,6 +514,7 @@ def test_the_bodies_under_a_row_back_from_the_trash_are_read_once_search_lists_t
     fake.put_loose_page(loose_page(CHILD), {"type": "page_id", "page_id": page_id(1)})
     put_body(fake, page_id(CHILD), [block("paragraph", "kept text")])
     clock = FakeClock()
+    host_clock_is(monkeypatch, clock)
     runner = runner_for(conn, fake, clock, settings_for())
     run_once(runner, clock)
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
@@ -539,6 +541,11 @@ def _gone(conn: sqlite3.Connection, n: int) -> bool:
     return row is not None and row[0] is not None
 
 
+def host_clock_is(monkeypatch: pytest.MonkeyPatch, clock: FakeClock) -> None:
+    """A sweep note counts from when its answer came: the host's clock, the test's."""
+    monkeypatch.setattr(db, "utc_now", lambda: db.stamp(clock.now))
+
+
 def _row_with_a_page_under_it(fake: FakeNotion, conn, clock: FakeClock) -> Runner:
     fake.put_page(DS_A, loan(1))
     fake.put_loose_page(loose_page(CHILD), {"type": "page_id", "page_id": page_id(1)})
@@ -557,8 +564,7 @@ def test_the_page_under_a_row_goes_once_search_lists_it_not_a_day_after(
     under it gone too, its body dropped, as a sweep would, not at the next daily
     sweep. Back from the trash, the row brings it back, its body read again."""
     clock = FakeClock()
-    # The note counts from when the answer came: the host's clock is the test's too.
-    monkeypatch.setattr(db, "utc_now", lambda: db.stamp(clock.now))
+    host_clock_is(monkeypatch, clock)
     runner = _row_with_a_page_under_it(fake, conn, clock)
     fake.trash(page_id(1))
     clock.advance(SyncSettings().full_interval_s + 60)  # a full pass, no daily sweep

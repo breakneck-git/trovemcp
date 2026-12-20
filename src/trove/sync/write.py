@@ -334,8 +334,9 @@ def _upsert_row(
             # The page moved here: the collection it left changed as well.
             touched.add(old["data_source_id"])
     if revived:
-        # The pages that went with it, under it, are met only in the whole list.
-        note_sweep(conn, now)
+        # The pages that went with it, under it, are met only in the whole list; the
+        # note counts from the answer that showed it back.
+        note_sweep(conn, fetched_at)
     return Upsert(changed=changed, revived=revived)
 
 

@@ -14,6 +14,7 @@ import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from fake_notion import FakeNotion
@@ -540,7 +541,9 @@ def sweep(conn: sqlite3.Connection, fake: FakeNotion, path: Path, at: datetime) 
     settings = settings_for(db_path=path)
     pages = sources.named(conn, settings, db.PAGES)
     assert pages is not None
-    outside.outside_pass(conn, client_for(fake), settings, pages, db.stamp(at))
+    # The answers come when the pass runs: the host's clock is the test's too.
+    with mock.patch.object(db, "utc_now", lambda: db.stamp(at)):
+        outside.outside_pass(conn, client_for(fake), settings, pages, db.stamp(at))
 
 
 # The two rows of databases (`discover_fake`) are edited before any page here: search
@@ -1967,9 +1970,8 @@ def bring_back(conn: sqlite3.Connection, path: Path, one: dict, at: datetime) ->
     assert pages is not None
     with db.transaction(conn):
         conn.execute("UPDATE pages SET gone_at = ? WHERE id = ?", (db.stamp(at), one["id"]))
-    # The answer came after every read of the pass before (stamped by the clock).
     write.upsert_page(conn, pages, {**one, "created_time": one["last_edited_time"]},
-                      {}, "v-back", None, db.stamp(at), fetched_at=db.utc_now())
+                      {}, "v-back", None, db.stamp(at))
 
 
 def test_the_pass_after_a_sweep_for_a_page_back_does_not_sweep(
@@ -2311,6 +2313,25 @@ def test_the_note_of_a_row_gone_counts_from_the_answer_that_showed_it(
     assert not swept(conn, fake, settings, began + timedelta(seconds=write.SEARCH_LAG_S))
     assert swept(conn, fake, settings, answered + timedelta(seconds=write.SEARCH_LAG_S))
     assert child["id"] not in in_pages(conn)
+
+
+def test_the_note_of_a_row_back_counts_from_the_answer_that_showed_it(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A long pass: the answer that shows the row back comes well after it began."""
+    settings = with_bodies(path)
+    child = loose(50, T0 - timedelta(days=30))
+    rows = a_row_gone_with_the_page_under_it(conn, fake, settings, child)
+    began = windows(3)
+    answered = began + timedelta(seconds=50)
+    fake.restore(page(1)["id"])
+    when = {"when": {"id": "when", "type": "date", "date": {"start": "2026-10-01"}}}
+    write.upsert_page(conn, rows, {**page(1), "properties": when}, when, "v-row", None,
+                      db.stamp(began), fetched_at=db.stamp(answered))
+
+    assert not swept(conn, fake, settings, began + timedelta(seconds=write.SEARCH_LAG_S))
+    assert swept(conn, fake, settings, answered + timedelta(seconds=write.SEARCH_LAG_S))
+    assert child["id"] in in_pages(conn)
 
 
 def test_a_sweep_leaves_a_note_made_before_it_that_is_not_due_yet(
