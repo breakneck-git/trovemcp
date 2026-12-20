@@ -26,6 +26,7 @@ from daemon import DS_MAIN, P1, P2, P4, Daemon, page_id
 from fake_notion import FakeNotion
 from test_write_live_place import _body_version
 from test_write_move import held, move_daemon  # noqa: F401 - fixtures
+from test_write_nested_place import _pause
 from test_write_place_repeat import (
     AWAY,
     Case,
@@ -36,7 +37,7 @@ from test_write_place_repeat import (
 from test_write_trash_window import break_reads, rename
 from test_write_update_window import MANY, OURS, crowd, name, owner, set_owner
 
-from trove.notion import RateLimited
+from trove.notion import LOOKS_MAX, RateLimited
 from trove.sync.write_journal import Failed, landed_after
 
 
@@ -517,6 +518,27 @@ def test_a_delete_that_lands_after_the_answer_stops_the_next_by_the_body(
     assert answer.get("code") == "version_conflict", answer
     assert "read" in answer["error"], answer
     assert _sends(daemon, fake, path) == 0
+
+
+def test_notion_unavailable_after_a_lost_answer_on_a_page_as_it_was_is_failed(
+        daemon: Daemon, fake: FakeNotion) -> None:
+    """Once the first answer is lost, every read of the page waits once: the look
+    before the PATCH goes again waits each time, and Notion is unavailable to it. The
+    page is read once more and is as it was: the write did not land, and it fails by
+    what stopped it rather than leaving the outcome unknown."""
+    def every_read_waits() -> None:
+        for n in range(4 * LOOKS_MAX + 8):
+            _pause(fake, f"^/v1/pages/{P1}$", after=n)
+
+    fake.fail(f"/v1/pages/{P1}$", 502, times=1, method="PATCH", then=every_read_waits)
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Amount": 2})
+
+    assert answer["code"] == "notion_error", answer
+    assert "waited" in answer["error"], answer
+    assert daemon.writes()[-1]["state"] == "failed"
+    assert sum(m == "PATCH" for m, _p, _b, _h in daemon.requests()) == 1
 
 
 def test_an_answer_lost_twice_on_a_page_as_it_was_says_when_it_did_not_land(
