@@ -122,8 +122,15 @@ def landed_then_failed(exc: BaseException) -> str:
     return f"{LANDED_THEN_FAILED}: {broke}"
 
 
+def broke_once_sent(row: sqlite3.Row) -> bool:
+    """Whether the row's reason says that its daemon broke once a request of the
+    write was sent (`landed_then_failed`): its `after_json` may say less than
+    landed. `WITHOUT_OUTCOME` says it in SQL."""
+    return (row["reason"] or "").startswith(LANDED_THEN_FAILED)
+
+
 # A row of a write left without an outcome, as SQL: pending, `unknown`, or `failed` once
-# its request went (`landed_then_failed`). Such a row that names nothing it made may
+# its request went (`broke_once_sent`). Such a row that names nothing it made may
 # have made what a look of another write finds (`open_before`).
 WITHOUT_OUTCOME = (f"(state IN ('pending', '{UNKNOWN}') OR (state = 'failed' "
                    f"AND reason LIKE '{LANDED_THEN_FAILED}%'))")

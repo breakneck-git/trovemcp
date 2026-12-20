@@ -165,7 +165,6 @@ from trove.sync import (
 )
 from trove.sync.accounts import Accounts
 from trove.sync.pages import before_window, by_id, flagged_gone
-from trove.sync.write_journal import LANDED_THEN_FAILED as _LANDED_THEN_FAILED
 from trove.sync.write_journal import (
     LIST_DELAY,
     LOOK_BACK,
@@ -176,6 +175,7 @@ from trove.sync.write_journal import (
     after_of,
     before_of,
     before_repeat,
+    broke_once_sent,
     close_stopped,
     held_to_asked,
     key_checked,
@@ -1976,7 +1976,7 @@ class WriteService:
             )
         # A body partly written, with the body it left known, is reverted as a
         # done row is: the version check keeps it safe.
-        if not partly and row["state"] == "failed" and _failed_once_sent(row):
+        if not partly and row["state"] == "failed" and broke_once_sent(row):
             raise Refused(
                 "invalid_value",
                 f"write {write_id} landed in Notion, but the daemon failed after it "
@@ -2587,7 +2587,7 @@ class WriteService:
             if not isinstance(progress, dict) \
                     or not (unkept or "left" in progress or "copied" in progress):
                 continue
-            landed = _failed_once_sent(row)
+            landed = broke_once_sent(row)
             if row["version_after"] is None and not landed \
                     and not (progress.get("trashed") or progress.get("restored_ids")):
                 continue
@@ -2665,7 +2665,7 @@ class WriteService:
         The calls are every revert below the one reverted, however far down: the
         revert of a revert that moved no block may itself write the body anew."""
         return any(
-            _failed_once_sent(row)
+            broke_once_sent(row)
             or _moved_blocks(after_of(row))
             for row in self._conn.execute(
                 "WITH RECURSIVE undone(id) AS ("
@@ -3645,17 +3645,10 @@ def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
     sent."""
     if op not in ("append_body", "replace_body", "delete_blocks") or row["state"] != "failed":
         return False
-    if _failed_once_sent(row):
+    if broke_once_sent(row):
         return True
     progress = after_of(row)
     return _moved_blocks(progress) or bool(progress.get("trashed_ids"))
-
-
-def _failed_once_sent(row: sqlite3.Row) -> bool:
-    """Whether the row's reason says that its daemon broke once a request of the
-    write was sent (`write_journal.landed_then_failed`): its `after_json` may
-    say less than landed."""
-    return (row["reason"] or "").startswith(_LANDED_THEN_FAILED)
 
 
 def _moved_blocks(progress: Any) -> bool:
