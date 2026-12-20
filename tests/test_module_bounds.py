@@ -35,12 +35,57 @@ def test_no_module_of_the_sync_loads_the_mcp_server() -> None:
     assert run.stdout.split() == []
 
 
+def _taken(source: str) -> set[str]:
+    """The names a module takes from `trove.query`: imported from it, or read as
+    attributes of the module imported whole (`from trove import query`,
+    `import trove.query`, under any name)."""
+    tree = ast.parse(source)
+    taken: set[str] = set()
+    whole: set[str] = set()  # the names the module itself is bound to
+    dotted = False  # `import trove.query`: read as `trove.query.X`
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "trove.query":
+            taken |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module == "trove":
+            whole |= {alias.asname or alias.name for alias in node.names
+                      if alias.name == "query"}
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "trove.query":
+                    if alias.asname:
+                        whole.add(alias.asname)
+                    else:
+                        dotted = True
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        owner = node.value
+        named = isinstance(owner, ast.Name) and owner.id in whole
+        through = (dotted and isinstance(owner, ast.Attribute) and owner.attr == "query"
+                   and isinstance(owner.value, ast.Name) and owner.value.id == "trove")
+        if named or through:
+            taken.add(node.attr)
+    return taken
+
+
+def test_what_a_module_takes_from_query_is_seen_however_it_imports_it() -> None:
+    source = (
+        "from trove.query import a\n"
+        "from trove import query\n"
+        "from trove import query as q\n"
+        "import trove.query\n"
+        "import trove.query as tq\n"
+        "query.b(); q.c; trove.query.d; tq.e\n"
+        "other.f\n"
+    )
+    assert _taken(source) == {"a", "b", "c", "d", "e"}
+
+
 def test_query_gives_out_what_the_package_takes_from_it() -> None:
     """`query.__all__` is the names other modules import from it: none left over
     from what moved away, none taken past it."""
     taken: set[str] = set()
     for path in SYNC.parent.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.ImportFrom) and node.module == "trove.query":
-                taken |= {alias.name for alias in node.names}
+        if path.name != "query.py" or path.parent != SYNC.parent:
+            taken |= _taken(path.read_text(encoding="utf-8"))
     assert sorted(query.__all__) == sorted(taken)
