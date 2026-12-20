@@ -727,7 +727,11 @@ A block sent to the trash takes the pages and databases in it along, so
 `delete_blocks` needs more than `write` there: `delete` too where a block is
 or holds a page, `admin` where a block is or holds a database, under however
 many blocks it lies. What is inside such a page goes with the page and is not
-looked at: a database in it takes no `admin`. The `revert` of a `delete_blocks`,
+looked at: a database in it takes no `admin`. The level is the one on the page whose
+body holds the block, never on the page or database the block is: a database inline
+in a page's body goes to the trash by `delete_blocks` at `admin` on that page, or with
+the page by `trash_page` at `delete`, while `trash_database` asks `admin` on its own
+collections. The `revert` of a `delete_blocks`,
 which brings them back, needs the same; so does the `revert` of an
 `append_body` whose blocks hold one by then. A `delete_blocks` journaled by a
 version that did not keep what its blocks held is reverted at `admin` alone.

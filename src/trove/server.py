@@ -2057,6 +2057,9 @@ def build_server(tools: Tools) -> MCPServer:
         description=(
             "Move the database that holds a collection to Notion's trash, with every "
             "collection in it, through the sync daemon (level admin on each of them). "
+            "A database inline in the body of a page is part of that page: delete_blocks "
+            "of its block (admin on the page) or trash_page of the page (delete on it) "
+            "takes it along, with no level on its own collection asked. "
             "restore_database or revert brings it back while Notion keeps it. "
             "'dry_run' returns the request it would send."
         ),

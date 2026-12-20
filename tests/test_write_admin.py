@@ -1714,3 +1714,45 @@ def test_the_revert_of_a_revert_of_a_trash_trashes_the_database_again(
     assert fake.database(DB_MAIN)["in_trash"] is True
     assert {r["id"]: r["reverts"] for r in daemon.writes()}[again["write_id"]] \
         == back["write_id"]
+
+
+# -- a database inline in a body goes with the page that holds it ---------------
+
+ROW_ADMIN = PROFILES + """
+[profiles.rowadmin]
+admin = ["example_db"]
+"""
+
+
+def test_a_database_inline_in_a_body_goes_at_the_level_on_its_page_not_on_its_own(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    from test_body import other
+    from test_read_body import _put
+
+    daemon.profiles_path.write_text(ROW_ADMIN)
+    refused = daemon.call(op="trash_database", profile="rowadmin", collection="other_db")
+    db_id = database_of(DS_OTHER)
+    _put(fake, P1, [{**other("child_database", {"title": "Other"}), "id": db_id,
+                     "has_children": True}])
+    version = daemon.call(op="read_body", page_id=P1)["body_version"]
+
+    trashed = daemon.call(op="delete_blocks", profile="rowadmin", page_id=P1,
+                          block_ids=[db_id], expected_body_version=version)
+
+    assert refused["code"] == "forbidden", refused
+    assert trashed["ok"] is True, trashed
+    assert fake.deletes() == [db_id]
+
+
+def test_trash_database_says_a_database_inline_in_a_body_goes_with_its_page(
+    daemon: Daemon
+) -> None:
+    async def body(s):
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="owner", TROVE_CALLER=CALLER)
+
+    said = tools["trash_database"].description or ""
+    assert "inline in the body of a page" in said and "delete_blocks" in said \
+        and "trash_page" in said, said
