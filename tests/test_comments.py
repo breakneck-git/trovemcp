@@ -16,7 +16,7 @@ import pytest
 from daemon import P1, P2, Daemon
 from fake_notion import PERSON_ID, FakeNotion
 from test_body import block, other, text
-from test_server_write import _config, _session
+from test_server_write import _config, _session, _text
 from test_write_create import age
 
 from trove.notion import LOOKS_MAX
@@ -1145,6 +1145,29 @@ def test_the_comments_of_a_block_read_by_its_anchor_are_oldest_first(
     answer = daemon.call(op="comments", page_id=P1, anchor="nested")
 
     assert [c["text"] for c in answer["comments"]] == ["listed second", "listed first"]
+
+
+def test_the_tool_gives_comments_of_one_minute_as_notion_lists_them(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion dates a comment to the minute, so within one there is nothing to
+    order by: not the order they were made in."""
+    _nested(fake)
+    _comment(daemon, "made first, on the block", anchor="nested")
+    _comment(daemon, "on the page")
+    _comment(daemon, "on the page again")
+    made = fake.comments()
+    assert all(c["created_time"].endswith(":00.000Z") for c in made), made
+    for c in made:  # the three calls may have straddled a minute
+        c["created_time"] = made[0]["created_time"]
+
+    async def body(s):
+        return json.loads(_text(await s.call("comments", page_id=P1)))
+
+    answer = _session(_config(daemon), body, TROVE_PROFILE="editor")
+
+    assert [c["text"] for c in answer["comments"]] == [
+        "on the page", "on the page again", "made first, on the block"], answer
 
 
 def test_the_description_says_oldest_first_holds_within_one_answer(daemon: Daemon) -> None:
