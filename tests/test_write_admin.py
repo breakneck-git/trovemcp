@@ -1130,6 +1130,14 @@ def test_a_list_views_refused_or_failed_leaves_no_row_either(
     assert daemon.writes() == []
 
 
+def test_list_views_takes_no_dry_run(daemon: Daemon, fake: FakeNotion) -> None:
+    answer = daemon.call(op="list_views", profile="owner", collection="example_db", dry_run=True)
+
+    assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
+    assert "dry_run" in answer["error"]
+    assert view_requests(fake) == []
+
+
 def test_create_view_posts_into_the_collection_s_database(daemon: Daemon, fake: FakeNotion) -> None:
     answer = daemon.call(op="create_view", profile="owner", collection="example_db",
                          name="Open", type="board",

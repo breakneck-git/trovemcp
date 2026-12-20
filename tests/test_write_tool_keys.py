@@ -17,9 +17,6 @@ from trove.sync import writes
 # Parameters the server takes for itself and does not send on: read_body cuts the
 # body the daemon gives whole into pieces (`Tools.read_body` in server.py).
 _SERVERS_OWN = {"read_body": {"offset", "max_chars"}}
-# Keys the daemon takes that no tool offers: list_views only reads, and a dry run
-# of it is the call itself; the daemon takes the keys every admin request does.
-_NOT_OFFERED = {"list_views": {"dry_run"}}
 
 
 def test_each_tool_through_the_daemon_takes_the_keys_of_its_operation(daemon: Daemon) -> None:
@@ -33,7 +30,7 @@ def test_each_tool_through_the_daemon_takes_the_keys_of_its_operation(daemon: Da
     assert set(table) - set(through) == set(), sorted(set(table) - set(through))
     offered = {name: set(tool.input_schema["properties"]) - _SERVERS_OWN.get(name, set())
                for name, tool in through.items()}
-    taken = {name: table[name] - write_protocol.SERVER_KEYS - _NOT_OFFERED.get(name, set()) for name in through}
+    taken = {name: table[name] - write_protocol.SERVER_KEYS for name in through}
     differ = {name: (sorted(offered[name] - taken[name]), sorted(taken[name] - offered[name]))
               for name in through if offered[name] != taken[name]}
     assert differ == {}, differ

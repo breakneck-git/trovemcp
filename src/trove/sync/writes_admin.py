@@ -89,7 +89,7 @@ from trove.write_base import (
     Refused,
     rich_text,
 )
-from trove.write_protocol import COMMON_KEYS
+from trove.write_protocol import COMMON_KEYS, SERVER_KEYS
 from trove.write_values import (
     emoji_icon,
     hosted_names,
@@ -122,7 +122,7 @@ KEYS: Mapping[str, frozenset[str]] = {
     "create_database": frozenset(COMMON_KEYS | {"parent", "title", "properties"}),
     "trash_database": frozenset(COMMON_KEYS | {"collection"}),
     "restore_database": frozenset(COMMON_KEYS | {"collection"}),
-    "list_views": frozenset(COMMON_KEYS | {"collection"}),
+    "list_views": SERVER_KEYS | {"collection"},  # a read: no dry_run
     "create_view": frozenset(
         COMMON_KEYS | {"collection", "name", "type", "position"} | set(_VIEW_FIELDS)
     ),

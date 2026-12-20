@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The socket of `trove-sync` refuses `dry_run` of `list_views`, a read, with
+  `invalid_value`; it took it and ignored it. The MCP tool never offered it.
 - The memory of `trove-sync` between passes no longer grows with the export: over
   100,000 items it held 580 MB after the second export and grew on, and now stays
   at about 225 MB. The export lets go of the collections it read and of its reader
