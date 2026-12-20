@@ -400,7 +400,24 @@ def test_a_write_of_a_list_longer_than_trove_reads_is_refused(
                          properties={"Owner": [page_id(201)]})
 
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
-    assert "longer than Trove reads" in answer["error"]
+    assert "a list of 25 or more, longer than Trove reads" in answer["error"]
+    assert fake.patches() == []
+
+
+def test_a_write_of_a_text_longer_than_trove_reads_is_refused_naming_a_text(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    pages = daemon.settings.sync.relation_page_limit
+    fake.cut_long_lists()
+    long = _mentions([page_id(10_000 + i) for i in range(100 * pages + 1)])
+    fake.put_page(DS_MAIN, _page(notes=long, edited="2026-10-16T10:00:00.000Z"))
+    _synced(daemon)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=_queried(daemon),
+                         properties={"Notes": "over"}, allow_flatten=True)
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "a text of 25 mentions or more, longer than Trove reads" in answer["error"]
     assert fake.patches() == []
 
 

@@ -197,6 +197,7 @@ from trove.version import (
     page_version,
     stored_version,
 )
+from trove.write_access import WRITE_VALUE_CHARS_MAX
 from trove.write_values import (
     OPTION_KINDS,
     REQUEST_BYTES_MAX,
@@ -2173,7 +2174,7 @@ class WriteService:
                     f"write {write_id} keeps its values before in a form a revert does not "
                     "read (raw objects by property id): put them back by hand from `writes` "
                     f"with id={write_id}, which gives them whole, where the list of `writes` "
-                    "leaves out one of more than 2,000 characters (null)",
+                    f"leaves out one of more than {WRITE_VALUE_CHARS_MAX} characters (null)",
                 )
             before, icon = record
             if hosted(icon):
@@ -3394,11 +3395,14 @@ def _check_cut(page: dict, planned: list[Planned], read: _Read) -> dict[str, Any
         return {}
     whole, incomplete = read
     over = _over(incomplete)
-    moved = [p.name for p in planned if p.pid in cut_now and p.pid in over]
+    moved = [p for p in planned if p.pid in cut_now and p.pid in over]
     if moved:
+        what = sorted({"a text of 25 mentions or more" if p.kind in ("title", "rich_text")
+                       else "a list of 25 or more" for p in moved})
         raise Refused(
             "version_conflict",
-            _conflict(sorted(moved)) + " (a list of 25 or more, longer than Trove reads)",
+            _conflict(sorted(p.name for p in moved))
+            + f" ({' or '.join(what)}, longer than Trove reads)",
         )
     unread = _not_read(((p.pid, p.name) for p in planned if p.pid in cut_now), incomplete)
     if unread:

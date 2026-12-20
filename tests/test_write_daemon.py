@@ -38,7 +38,7 @@ from trove.sync import accounts, discover, passes, relations, write
 from trove.sync.write_socket import CALL_THREAD, MAX_REQUEST, WriteServer
 from trove.sync.writes import WriteService
 from trove.version import stored_version
-from trove.write_access import _ask, json_line
+from trove.write_access import WRITE_VALUE_CHARS_MAX, _ask, json_line
 from trove.write_values import Refused
 
 DS_MAIN = "00000000-0000-4000-8000-0000000000e1"
@@ -936,7 +936,7 @@ def test_a_request_longer_than_the_daemon_takes_is_refused_before_it_is_sent(
         _ask(daemon.socket_path, _sized(length), reading=False, op="append_body")
 
     assert refused.value.code == "invalid_value"
-    assert f"longer than the {MAX_REQUEST} the daemon takes" in refused.value.message
+    assert f"longer than the {MAX_REQUEST} bytes the daemon takes" in refused.value.message
     assert "nothing was sent" in refused.value.message
     assert daemon.writes() == [] and daemon.since_mark() == []
 
@@ -1335,3 +1335,4 @@ def test_a_revert_of_a_row_in_the_old_form_says_how_to_read_its_values_whole(
 
     assert answer["code"] == "invalid_value", answer
     assert f"`writes` with id={done['write_id']}" in answer["error"], answer
+    assert f"more than {WRITE_VALUE_CHARS_MAX} characters" in answer["error"], answer

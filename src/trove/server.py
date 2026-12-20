@@ -68,6 +68,7 @@ from trove.write_access import (
     GET_COST_S,
     PATCH_COST_S,
     WRITE_TOOLS,
+    WRITE_VALUE_CHARS_MAX,
     Access,
     root_paths,
     trashes_max,
@@ -98,9 +99,6 @@ PIECE_CHARS_MAX = 40000
 # of writes, take: past it the answer stops sooner than its limit and says where
 # to page on. The first item comes whatever its size.
 ANSWER_CHARS_MAX = 100_000
-# The most characters of JSON a `before` or `after` takes in the list of writes;
-# a longer one is left out and named, and comes whole with the row's `id`.
-WRITE_VALUE_CHARS_MAX = 2000
 # What each request of a body write takes, as the tools say it.
 _PRICES = (f"a read of a list of blocks about {GET_COST_S:g} s, a write of up to 100 "
            f"blocks {PATCH_COST_S:g} s, a block to the trash {DELETE_COST_S:g} s")
