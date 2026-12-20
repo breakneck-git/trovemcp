@@ -225,7 +225,7 @@ def test_a_waiting_write_goes_before_the_waiting_reads(fake: FakeNotion) -> None
     writer.start()
     threads.append(writer)
     deadline = time.monotonic() + 10
-    while c.waiting_priority() == 0:
+    while c._priority_waiting == 0:
         assert time.monotonic() < deadline
         time.sleep(0.01)
     gate.set()

@@ -744,11 +744,6 @@ class NotionClient:
         meanwhile. Counted before the look that follows the wait."""
         return getattr(self._mine, "pauses", 0)
 
-    def waiting_priority(self) -> int:
-        """How many priority requests wait for a slot now."""
-        with self._slot:
-            return self._priority_waiting
-
     def received_at(self) -> str | None:
         """When the answer to this thread's last request came, in the database's
         time format; None before any."""
@@ -813,12 +808,6 @@ class NotionClient:
     def stats(self) -> RequestStats:
         with self._lock:
             return RequestStats(self._requests, self._http_429)
-
-    def reset_stats(self) -> None:
-        """Zero the counters. `seq` keeps counting: it numbers requests for good."""
-        with self._lock:
-            self._requests = 0
-            self._http_429 = 0
 
     def writes_sent(self) -> int:
         """How many requests that write have gone out, from any thread: counted once

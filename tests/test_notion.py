@@ -342,16 +342,6 @@ def test_retry_after_since_ignores_a_blocked_429(fake: FakeNotion, time_: FakeTi
     assert client.retry_after_since(0) is None
 
 
-def test_reset_stats_keeps_seq_monotonic(fake: FakeNotion, time_: FakeTime) -> None:
-    client = client_for(fake, time_)
-    client.query_data_source(DS, filter=None)
-    client.reset_stats()
-    assert client.stats() == RequestStats(requests=0, http_429=0)
-    client.query_data_source(DS, filter=None)
-    assert client.stats().requests == 1
-    assert client.seq == 2
-
-
 def test_error_text_has_no_token(fake: FakeNotion, time_: FakeTime) -> None:
     caught: list[Exception] = []
 
@@ -413,7 +403,6 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "search_data_sources",
         "iter_search_pages",
         "stats",
-        "reset_stats",
         "saw_429_since",
         "retry_after_since",
         "iter_query_at",
@@ -437,7 +426,6 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "look_if_paused",
         "looked_at",
         "pauses",
-        "waiting_priority",
     }
 
 

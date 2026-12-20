@@ -1058,7 +1058,7 @@ def test_the_daemon_s_write_goes_before_the_sync_s_waiting_reads(
             properties={"Done": True})))
         writer.start()
         deadline = time.monotonic() + 10
-        while d.client.waiting_priority() == 0:
+        while d.client._priority_waiting == 0:
             assert time.monotonic() < deadline, "the write did not ask for priority"
             time.sleep(0.01)
         gate.set()
