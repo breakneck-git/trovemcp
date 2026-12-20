@@ -227,7 +227,8 @@ def test_the_pages_alone_registered_answer(sync_db: SyncDb) -> None:
 
 
 @pytest.mark.parametrize("text", [
-    "{" + page_id(1), page_id(1) + "}", "urn:uuid:{" + page_id(1), "Example",
+    "{" + page_id(1), page_id(1) + "}", "{" + page_id(1) + "f", "urn:uuid:{" + page_id(1),
+    "Example",
 ])
 def test_the_writes_of_what_is_no_page_id_are_refused(sync_db: SyncDb, text: str) -> None:
     """A lone brace makes no id; a page that is no id once answered with no rows."""
