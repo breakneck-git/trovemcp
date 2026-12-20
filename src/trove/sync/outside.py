@@ -11,9 +11,10 @@ failed while none has passed yet, an hour at most) and asks Notion by id about e
 (`passes.mark_confirmed_gone`): gone on 404, a trash flag, or a parent that is a
 data source now.
 
-A page under a page in the trash goes with it: Notion may still list it and serve it
-live by id, its own flags clear. What tells is the trash flag of the page above, as
-read in the pass, not that the page above is marked gone: one Notion answers 404
+A page under a page in the trash goes with it: Notion carries in_trash down to the
+descendants of a page, and climbing the ancestors stays as a safeguard for rows of a
+database and blocks. What tells is the trash flag of the page above, as read in the
+pass, not that the page above is marked gone: one Notion answers 404
 for or one moved into a database is marked gone too, and the pages under it stay
 (`_Trash`). A page met under one marked gone is held to the end of the reads, then
 written if the page above is not in the trash after all (it came back, or went for
