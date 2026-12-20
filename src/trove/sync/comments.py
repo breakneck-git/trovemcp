@@ -62,6 +62,7 @@ from trove.sync import body_read, write_area
 from trove.sync.write_journal import (
     LOOK_BACK,
     UNKNOWN,
+    WITHOUT_OUTCOME,
     Failed,
     Journal,
     Unknown,
@@ -293,7 +294,7 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     def open_other(found: dict) -> int | None:
         return open_before(conn.execute(
             "SELECT id, created_at, finished_at FROM writes WHERE op = 'add_comment' "
-            f"AND id != ? AND state IN ('pending', '{UNKNOWN}') "
+            f"AND id != ? AND {WITHOUT_OUTCOME} "
             "AND COALESCE(json_extract(after_json, '$.block_id'), target_id) = ? "
             "AND json_extract(after_json, '$.comment_id') IS NULL ORDER BY id",
             (journal.id, on),

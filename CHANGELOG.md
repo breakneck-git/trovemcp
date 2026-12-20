@@ -132,6 +132,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A look for the comment a lost or broken `add_comment` made took one that another
+  `add_comment` may have made, where that one's daemon broke once its POST landed
+  and before it learnt the comment's id: the call answered with the other's
+  comment, saying its text is not as asked. Now it is refused `ambiguous_retry`, as
+  with another write whose answer was lost.
 - A retry with the `idempotency_key` of an `add_comment` that landed, and whose
   daemon broke as it closed the row, took a comment holding another text, made by
   the same token long after, for its own. Now it is refused `ambiguous_retry`, as

@@ -384,11 +384,10 @@ def test_a_comment_as_asked_made_after_the_answer_was_lost_is_taken(
     assert "not_as_asked" not in again
 
 
-def test_a_comment_of_the_bot_made_long_after_the_daemon_broke_is_not_taken_for_it(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The POST landed and the daemon broke closing its row, which keeps no comment id:
-    the look of a retry holds a comment to the time the row ended."""
+def _closed_without_its_id(daemon: Daemon, monkeypatch: pytest.MonkeyPatch,
+                           text: str, key: str) -> dict:
+    """An add_comment whose POST landed and whose daemon broke as it closed the row,
+    which keeps no comment id: `failed` after the write landed. Its row."""
     real = daemon.client.create_comment
 
     def answered_without_an_id(body: dict) -> dict:
@@ -397,12 +396,21 @@ def test_a_comment_of_the_bot_made_long_after_the_daemon_broke_is_not_taken_for_
 
     monkeypatch.setattr(daemon.client, "create_comment", answered_without_an_id)
     call = {"op": "add_comment", "profile": "editor", "caller": "t", "page_id": P1,
-            "text": "a **note**", "idempotency_key": "note-closed"}
+            "text": text, "idempotency_key": key}
     with pytest.raises(KeyError):
         daemon.service.handle(call, os.getuid())
     monkeypatch.setattr(daemon.client, "create_comment", real)
-    (row,) = _rows(daemon)
-    assert row["state"] == "failed", row
+    row = _rows(daemon)[-1]
+    assert row["state"] == "failed" and row["idempotency_key"] == key, row
+    assert "comment_id" not in json.loads(row["after_json"]), row
+    return row
+
+
+def test_a_comment_of_the_bot_made_long_after_the_daemon_broke_is_not_taken_for_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The look of a retry holds a comment to the time the broken row ended."""
+    row = _closed_without_its_id(daemon, monkeypatch, "a **note**", "note-closed")
     age(daemon, row["id"], 600)
     fake._comments.clear()  # a person deleted the one made
     others = _others_comment(fake, "someone else's note")
@@ -412,6 +420,27 @@ def test_a_comment_of_the_bot_made_long_after_the_daemon_broke_is_not_taken_for_
     assert again["ok"] is False and again["code"] == "ambiguous_retry", again
     assert f"comment {others['id']}" in again["error"], again
     assert _comment_posts(fake) == 1
+
+
+def test_a_comment_another_broken_write_made_is_not_taken_by_a_retry(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two writes broke after their POST landed, keeping no comment id; the first one
+    made is deleted. The other's comment may be the other's: the retry of the first
+    does not take it."""
+    first = _closed_without_its_id(daemon, monkeypatch, "the first note", "note-a")
+    second = _closed_without_its_id(daemon, monkeypatch, "the second note", "note-b")
+    made_first, made_second = fake.comments()
+    fake._comments.remove(made_first)  # a person deleted the first one
+
+    again = _comment(daemon, "the first note", idempotency_key="note-a")
+
+    assert again["ok"] is False and again["code"] == "ambiguous_retry", again
+    assert f"comment {made_second['id']}" in again["error"], again
+    assert f"write {second['id']}" in again["error"], again
+    assert _comment_posts(fake) == 2
+    rows = {r["id"]: r for r in _rows(daemon)}
+    assert "comment_id" not in json.loads(rows[first["id"]]["after_json"])
 
 
 # -- another request with the key ----------------------------------------------------

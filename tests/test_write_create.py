@@ -515,6 +515,39 @@ def test_a_retry_while_a_write_without_a_key_is_without_an_outcome_is_ambiguous(
         "SELECT 1 FROM writes WHERE target_id = ?", (made,)).fetchone()
 
 
+@pytest.mark.xfail(strict=True, reason="a create_page row `failed` after its POST landed "
+                   "is not yet held to be without an outcome by the look of another")
+def test_a_retry_while_a_write_broken_after_its_post_landed_is_without_an_outcome_is_ambiguous(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A, with no key, lands and its daemon breaks before it learns the page's id: its
+    row is `failed` after the write landed, with no page. The page may be A's: B, whose
+    answer is lost, does not take it."""
+    real = daemon.client.create_page
+
+    def answered_without_an_id(body: dict) -> dict:
+        real(body)
+        return {}
+
+    monkeypatch.setattr(daemon.client, "create_page", answered_without_an_id)
+    call = {"op": "create_page", "profile": "editor", "caller": "t",
+            "parent": MAIN_PARENT, "properties": {"Name": "A"}}
+    with pytest.raises(KeyError):
+        daemon.service.handle(call, os.getuid())
+    monkeypatch.setattr(daemon.client, "create_page", real)
+    a = daemon.conn.execute("SELECT * FROM writes ORDER BY id DESC").fetchone()
+    assert a["state"] == "failed" and a["target_id"] is None, dict(a)
+    (made,) = created_ids(fake)
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    b = create(daemon, properties={"Name": "B"}, idempotency_key="kb")
+
+    assert b["ok"] is False and b["code"] == "ambiguous_retry", b
+    assert f"another write {a['id']} left without an outcome may have made it" in (
+        b["error"]), b
+    assert created_ids(fake) == [made]
+
+
 def test_an_open_write_older_than_the_page_found_leaves_it_to_its_own(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

@@ -122,6 +122,13 @@ def landed_then_failed(exc: BaseException) -> str:
     return f"{LANDED_THEN_FAILED}: {broke}"
 
 
+# A row of a write left without an outcome, as SQL: pending, `unknown`, or `failed` once
+# its request went (`landed_then_failed`). Such a row that names nothing it made may
+# have made what a look of another write finds (`open_before`).
+WITHOUT_OUTCOME = (f"(state IN ('pending', '{UNKNOWN}') OR (state = 'failed' "
+                   f"AND reason LIKE '{LANDED_THEN_FAILED}%'))")
+
+
 def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
     """The first of `rows` (other writes left without an outcome, each with its
     `id`, `created_at` and `finished_at`) that may have made what Notion made at
@@ -408,11 +415,11 @@ class Journal:
         # The row this call reverts: its own row's `reverts` when it opens, and
         # the reverted row's `reverted_by` when this one is done.
         self.reverts: int | None = None
-        # A taken row ended `unknown` keeps the time of its lost POST until this
-        # call sends one of its own.
+        # A taken row keeps the time it ended, `unknown` or `failed`, until this
+        # call sends a POST of its own.
         self.keeps_lost_at = False
-        # When a taken row left `unknown` lost the answer to its POST: what a
-        # candidate made later is held to (`held_to_asked`).
+        # When a taken row ended, `unknown` or `failed`: no POST of it went after;
+        # what a candidate made later is held to (`held_to_asked`).
         self.lost_at: datetime | None = None
         # Whether a request of the row went before this call took it up: all but
         # one a bug ended before any went (`UNSENT`).
