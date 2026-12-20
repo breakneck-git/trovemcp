@@ -109,12 +109,15 @@ def load_scenarios(path: Path) -> Scenarios:
             raise ConfigInvalid(
                 where, "a briefing section's fields are a list of field names"
             )
-        sort = section.get("sort")
-        if sort is not None and not isinstance(sort, str):
-            raise ConfigInvalid(where, "a briefing section's sort is one field name")
-        offset = section.get("offset", 0)
-        if isinstance(offset, bool) or not isinstance(offset, int):
-            raise ConfigInvalid(where, "a briefing section's offset is a whole number")
+        for key in ("sort", "value_field"):
+            if not isinstance(section.get(key, ""), str):
+                raise ConfigInvalid(where, f"a briefing section's {key} is one field name")
+        for key in ("limit", "offset"):
+            number = section.get(key, 0)
+            if isinstance(number, bool) or not isinstance(number, int):
+                raise ConfigInvalid(where, f"a briefing section's {key} is a whole number")
+        if not isinstance(section.get("where", {}), Mapping):
+            raise ConfigInvalid(where, "a briefing section's where is a table of conditions")
         if not isinstance(section.get("include_empty", False), bool):
             raise ConfigInvalid(where, "a briefing section's include_empty is true or false")
     return Scenarios(

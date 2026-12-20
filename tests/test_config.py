@@ -249,6 +249,11 @@ def test_the_example_config_shows_a_briefing_and_a_dossier_commented_out(
     ('offset = "1"', "offset"),
     ("offset = true", "offset"),
     ('include_empty = "no"', "include_empty"),
+    ("value_field = 1", "value_field"),
+    ('value_field = ["Fee"]', "value_field"),
+    ("limit = '5'", "limit"),
+    ("limit = true", "limit"),
+    ("where = 'x'", "where"),
 ])
 def test_a_section_argument_of_the_wrong_type_is_refused_on_load(
     tmp_path: Path, line: str, key: str
@@ -261,3 +266,16 @@ def test_a_section_argument_of_the_wrong_type_is_refused_on_load(
         load_scenarios(path)
 
     assert key in str(raised.value)
+
+
+@pytest.mark.parametrize("key", ["answer", "calendar"])
+def test_what_the_briefing_supplies_itself_is_no_key_of_a_section(
+    tmp_path: Path, key: str
+) -> None:
+    path = tmp_path / "trove.toml"
+    path.write_text(f'[[briefing.sections]]\ntitle = "a"\ncollection = "loans"\n{key} = "x"\n')
+
+    with pytest.raises(ConfigInvalid) as raised:
+        load_scenarios(path)
+
+    assert f"has no key {key!r}" in str(raised.value)
