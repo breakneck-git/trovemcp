@@ -1300,7 +1300,7 @@ def test_a_write_that_landed_and_then_broke_in_the_daemon_is_a_failed_row_that_s
         request |= {"changes": [{"op": "rename_property", "property": "Notes",
                                  "name": "Remarks"}],
                     "expected_schema_hash": stored_hash(daemon)}
-        target: tuple[object, str] = (writes_admin.AdminWrites, "_refresh")
+        target: tuple[object, str] = (passes, "schema_read_again")
     elif op == "update_database":
         request["title"] = "Examples"
         target = (writes_admin, "_database_shown")

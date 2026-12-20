@@ -55,14 +55,13 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from trove import db, sources
+from trove import sources
 from trove.api_limits import check_change, check_new_status, refused
 from trove.body import same_text
 from trove.flatten import hosted, strip_file
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
-    NotionIncomplete,
     NotionUnavailable,
     RateLimited,
     Stopped,
@@ -409,7 +408,7 @@ class AdminWrites:
         sent = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
                      look_again, since, check, "the data source")
         with journal.failed_once_sent():
-            fresh = self._refresh(source)
+            fresh = passes.schema_read_again(self._conn, self._client, source)
             result = write.stored_schema(self._conn, source) if fresh else sent.target
             after_props = result.get("properties") or {}
             unsure = _not_as_left(sent, after_props)
@@ -430,14 +429,6 @@ class AdminWrites:
             journal.end("done", after_json=canonical_json(after),
                         version_after=after_hash or VERSION_UNKNOWN)
             return answer
-
-    def _refresh(self, source: Source) -> bool:
-        """The data source read again into the database; whether it was."""
-        try:
-            passes.refresh_schema(self._conn, self._client, source, db.utc_now())
-        except (NotionHTTPError, NotionUnavailable, NotionIncomplete, RateLimited, Stopped):
-            return False
-        return True
 
     # -- revert -------------------------------------------------------------
 
@@ -588,7 +579,8 @@ class AdminWrites:
                 made = _read(self._client.get_database, db_id)
             ds_id = made["data_sources"][0]["id"]
             name = discover.adopt(self._conn, self._settings, ds_id, title)
-            fresh = self._refresh(Source(name=name, data_source_id=ds_id))
+            fresh = passes.schema_read_again(self._conn, self._client,
+                                             Source(name=name, data_source_id=ds_id))
             answer = {
                 "ok": True, "write_id": journal.id, "collection": name,
                 "data_source_id": ds_id, "database": _database_shown(made),

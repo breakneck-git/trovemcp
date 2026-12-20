@@ -216,8 +216,10 @@ def test_a_move_that_does_not_wait_takes_no_second_look(
     answer = send()
 
     assert answer["ok"] is True, answer
-    # The first look, in whatever order, and the page read once it is moved.
-    assert sorted(_gets(daemon, fake)) == sorted([*move.look, move.page_id])
+    # The first look, in whatever order, the page read once it is moved, and the
+    # schema of a collection it went into, which Notion may have added to.
+    entered = [move.to["data_source_id"]] if move.to["type"] == "data_source_id" else []
+    assert sorted(_gets(daemon, fake)) == sorted([*move.look, move.page_id, *entered])
 
 
 def test_a_revert_of_a_move_checks_the_rights_where_the_page_is_first(

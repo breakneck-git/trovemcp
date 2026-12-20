@@ -1737,6 +1737,9 @@ class WriteService:
             answer: dict[str, Any] = {"ok": True, "write_id": journal.id, "moved": moved,
                                       "db_fresh": False}
             version_after = None
+            if to["type"] == "data_source_id" and missing != "omit":
+                # Notion added to the schema what the page held and it lacked.
+                passes.schema_read_again(self._conn, self._client, target)
             if after is not None:
                 schema = write.stored_schema(self._conn, target)
                 names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}

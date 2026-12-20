@@ -148,6 +148,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its `dry_run` say `revertible: false` beforehand. A revert of any other write
   to a database still puts back its icon, cover, title and description in one
   request.
+- `move_page` into a collection reads its schema again at once, as
+  `update_schema` does: the properties Notion adds to it (`missing_properties`
+  "add", its default) are in `describe` and its `schema_hash` right after the
+  move. Before, `describe` gave the old hash until the next full pass, and
+  `update_schema` with it was a `version_conflict` that `describe` could not
+  resolve.
 - The description of `comments` says how far its `oldest first` goes: Notion gives
   a comment's `created_time` to the minute, so those of one minute stand as they
   were listed (the page's own, then block by block), not as they were made.

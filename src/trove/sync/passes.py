@@ -33,6 +33,7 @@ from trove.notion import (
     REFUSED,
     NotionClient,
     NotionHTTPError,
+    NotionIncomplete,
     NotionUnavailable,
     PageRefusals,
     RateLimited,
@@ -96,6 +97,17 @@ def refresh_schema(
     _mark_source(conn, source, None)
     write.ensure_source(conn, source, title_text(schema))
     return write.store_schema(conn, source, schema, now)
+
+
+def schema_read_again(conn: sqlite3.Connection, client: NotionClient, source: Source) -> bool:
+    """The schema of a data source a write just changed, read again into the
+    database at once, so that describe gives its hash before the next pass:
+    whether it was. A read that fails leaves it to that pass."""
+    try:
+        refresh_schema(conn, client, source, db.utc_now())
+    except (NotionHTTPError, NotionUnavailable, NotionIncomplete, RateLimited, Stopped):
+        return False
+    return True
 
 
 def title_text(schema: dict) -> str:

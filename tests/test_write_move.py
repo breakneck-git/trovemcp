@@ -28,7 +28,7 @@ from daemon import (
     text,
 )
 from fake_notion import FakeNotion
-from test_server_write import CALLER, _config, _session
+from test_server_write import CALLER, Session, _config, _payload, _session
 
 from trove import db, sources
 from trove.sync import outside, passes, writes
@@ -132,7 +132,8 @@ def test_a_move_changes_the_state_of_both_collections(daemon: Daemon) -> None:
     assert to_other(daemon)["ok"] is True
 
     assert state_of(daemon, "example_db") == (old_rev + 1, old_live - 1)
-    assert state_of(daemon, "other_db") == (new_rev + 1, new_live + 1)
+    # Moved on twice: by the page, and by the properties Notion added to its schema.
+    assert state_of(daemon, "other_db") == (new_rev + 2, new_live + 1)
 
 
 @pytest.mark.parametrize("op", ["move_page", "trash_page", "restore_page"])
@@ -369,6 +370,33 @@ def test_a_move_adds_to_the_schema_what_its_dry_run_said(
     assert set(schema) - {"Name"} == set(said)
     assert [o["name"] for o in schema["Labels"]["multi_select"]["options"]] == ["x", "y"]
     assert fake.page(P2)["properties"]["Labels"]["multi_select"] == _pick("x")
+
+
+def test_describe_shows_at_once_the_schema_a_move_added_to(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The hash describe gives after the move is the one a schema write checks
+    against Notion: no full pass is waited for."""
+    _give(fake, Labels={"type": "multi_select", "multi_select": _pick("x")})
+
+    async def body(s: Session) -> tuple[dict, dict, dict]:
+        before = _payload(await s.call("describe"))["collections"]["other_db"]
+        moved = _payload(await s.call("move_page", page_id=P2,
+                                      parent={"collection": "other_db"}))
+        after = _payload(await s.call("describe"))["collections"]["other_db"]
+        return before, moved, after
+
+    before, moved, after = _session(_config(daemon), body, TROVE_PROFILE="mover",
+                                    TROVE_CALLER=CALLER)
+
+    assert moved["ok"] is True, moved
+    assert "Labels" not in before["properties"] and "Labels" in after["properties"]
+    assert after["schema_hash"] != before["schema_hash"]
+    deleted = daemon.call(op="update_schema_destructive", profile="mover",
+                          collection="other_db", expected_schema_hash=after["schema_hash"],
+                          changes=[{"op": "delete_property", "property": "Labels"}])
+    assert deleted["ok"] is True, deleted
+    assert "Labels" not in fake.source(DS_OTHER)["properties"]
 
 
 def test_dry_run_into_a_page_has_no_schema_to_add_to(daemon: Daemon) -> None:
