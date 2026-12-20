@@ -160,6 +160,39 @@ def test_a_block_below_the_top_level_is_written(
     assert _read(daemon)["markdown"] == "- a\n\n  - B\n"
 
 
+@pytest.mark.parametrize("runs", [
+    # Bold beside a bold code span, a letter after: once read as `**a****`x`**b`.
+    (text("a", bold=True), text("x", bold=True, code=True), text("b")),
+    (text("a", bold=True), text(" "), text("x", bold=True, code=True),
+     text(":", bold=True), text("b")),
+    (text("a"), text("x", bold=True, code=True), text("b", bold=True)),
+    (text("a"), text("x", bold=True, code=True), text(" b")),
+    # Bold punctuation inside a word.
+    (text("a"), text("(", bold=True), text("b")),
+])
+def test_what_read_body_gives_of_a_block_is_written_back_the_same(
+    daemon: Daemon, fake: FakeNotion, runs: tuple
+) -> None:
+    para = block("paragraph", *runs)
+    _put(fake, P1, [para])
+    read = _read(daemon)
+
+    answer = _update(daemon, para["id"], read["markdown"].rstrip("\n"),
+                     expected_body_version=read["body_version"])
+
+    assert answer["ok"] is True, answer
+    [(_, sent)] = fake.block_updates()
+    def marked(rich: list[dict]) -> list[tuple[str, set[str]]]:
+        return [(r["text"]["content"],
+                 {k for k, on in (r.get("annotations") or {}).items() if on is True})
+                for r in rich]
+
+    assert marked(sent["paragraph"]["rich_text"]) == marked(list(runs))
+    again = _read(daemon)
+    assert (read["lossless"], again["markdown"], again["body_version"]) == (
+        True, read["markdown"], read["body_version"])
+
+
 def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])

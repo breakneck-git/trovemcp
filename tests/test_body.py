@@ -419,18 +419,6 @@ def test_the_language_of_code_moves_the_version() -> None:
 # -- emphasis that CommonMark would not read back --------------------------------
 
 
-def test_emphasis_that_does_not_flank_is_not_lossless() -> None:
-    for runs in (
-        (text("(b)", bold=True), "c"),
-        ("a", text("(b)", bold=True)),
-        ("a", text(".b.", italic=True), "c"),
-        ("snake", text("_case", italic=True)),
-        ("a", text("+b+", italic=True), "c"),
-        ("a", text("\u00abb\u00bb", bold=True), "c"),
-    ):
-        assert render([block("paragraph", *runs)]).lossless is False, runs
-
-
 def test_emphasis_inside_a_word_flanks_and_is_lossless() -> None:
     for runs, expected in (
         (("x", text("b", bold=True), "y"), "x**b**y\n"),

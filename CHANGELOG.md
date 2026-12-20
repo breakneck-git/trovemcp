@@ -132,6 +132,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Emphasis beside a letter where its sign meets punctuation (`a**(b)**`, bold text
+  then a bold code span then a letter) is read back: `read_body` writes that letter
+  as a character reference (`&#x61;`), and the block is lossless. Its markdown wrote
+  two bold runs as `****`, which reads as stars: written back by `update_block`, the
+  block took literal stars into its text.
 - `read_body` of a page whose body the sync holds while a page above it is in the
   trash answers the copy kept, `body_stale` with why, not the empty body Notion
   gives live.

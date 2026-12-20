@@ -57,9 +57,16 @@ def test_every_block_of_the_subset_comes_back() -> None:
     ("a", text("(b)", bold=True)),
     ("a", text(".b.", italic=True), "c"),
     ("snake", text("_case", italic=True)),
+    ("a", text("+b+", italic=True), "c"),
+    ("a", text("\u00abb\u00bb", bold=True), "c"),
 ])
-def test_emphasis_that_does_not_flank_is_not_lossless_and_does_not_come_back(runs: tuple) -> None:
-    assert _back([block("paragraph", *runs)]) == (False, False)
+def test_emphasis_beside_a_letter_comes_back_by_a_character_reference(runs: tuple) -> None:
+    """A delimiter between punctuation and a letter does not flank (`a**(b)**`):
+    the letter is written as a reference (`&#x61;**(b)**`), which does."""
+    blocks = [block("paragraph", *runs)]
+
+    assert _back(blocks) == (True, True), render(blocks).markdown
+    assert "&#x" in render(blocks).markdown
 
 
 def test_a_close_against_an_open_of_the_same_sign_is_not_lossless() -> None:

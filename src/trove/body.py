@@ -19,9 +19,10 @@ children attached under its own key `children`, and answers three things:
 - `lossless` — false when the markdown does not carry all the body: a block
   rendered only to be read, a placeholder, a colour, underline, a mention or
   an equation, a caption of code, marks inside code, a heading of more than
-  one line, an emphasis delimiter that does not flank where it stands
-  (`a**(b)**`). `replace_body` refuses such a body: its markdown cannot put it
-  back;
+  one line, an emphasis delimiter that does not flank where it stands, even with
+  the letter beside it written as a character reference (`a**(b)**` does not,
+  `&#x61;**(b)**` does; a close against an open of the same sign does not).
+  `replace_body` refuses such a body: its markdown cannot put it back;
 - `version` — `body_version`: sha256 of the normalized tree. It moves with any
   edit of the content of any block. It holds the type, the text by runs of the
   same marks and link, colour and underline too, a mention or an equation by
@@ -421,13 +422,15 @@ class _Out:
             if run.href and not _LINK.match(run.href):
                 self.lossless = False
         # Each run in its own signs; where that does not read back (`**a****b**`
-        # is no bold), a sign the next run shares stays open over both.
+        # is no bold), a sign the next run shares stays open over both, and where
+        # that does not either, a letter beside a sign is written as a character
+        # reference (`a**(**` is no bold, `&#x61;**(**` is).
         out = self.pieces(runs, shared=False)
         if not _flanking(out):
             joined = self.pieces(runs, shared=True)
-            if _flanking(joined):
-                out = joined
-            else:
+            out = next((p for p in (joined, _bared(joined), _bared(out)) if _flanking(p)),
+                       joined)
+            if not _flanking(out):
                 self.lossless = False
         return "".join(p if isinstance(p, str) else p[0] for p in out)
 
@@ -675,6 +678,40 @@ def _flanking(pieces: Sequence[str | tuple[str, bool]]) -> bool:
             return False
         held.append((sign, length, start))
     return True
+
+
+def _bared(pieces: Sequence[str | tuple[str, bool]]) -> list[str | tuple[str, bool]]:
+    """The pieces with the character a delimiter has on its far side written as a
+    character reference, where the near side is punctuation and the far side
+    neither punctuation nor a space: CommonMark lets such a delimiter flank only
+    beside one or the other, and a reference begins and ends with punctuation
+    (`&#x61;`). Only a character of text is written so, not one of a code span."""
+    edges = []
+    at = 0
+    for p in pieces:
+        edges.append(at)
+        at += len(p if isinstance(p, str) else p[0])
+    text = "".join(p if isinstance(p, str) else p[0] for p in pieces)
+    ends: dict[int, set[int]] = {}  # the pieces of text to bare: their first (0), last (-1)
+    for n, p in enumerate(pieces):
+        if isinstance(p, str):
+            continue
+        start, end = edges[n], edges[n] + len(p[0])
+        before = text[start - 1] if start else ""
+        after = text[end] if end < len(text) else ""
+        near, far, k = (after, before, n - 1) if p[1] else (before, after, n + 1)
+        if _punct(near) and not (_space(far) or _punct(far)) and isinstance(pieces[k], str):
+            ends.setdefault(k, set()).add(-1 if p[1] else 0)
+    out = list(pieces)
+    for k, sides in ends.items():
+        piece = pieces[k]
+        assert isinstance(piece, str)
+        if len(piece) == 1:
+            out[k] = _entities(piece)
+        else:
+            out[k] = ((_entities(piece[0]) if 0 in sides else piece[0]) + piece[1:-1]
+                      + (_entities(piece[-1]) if -1 in sides else piece[-1]))
+    return out
 
 
 def _space(c: str) -> bool:
