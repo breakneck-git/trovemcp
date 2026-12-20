@@ -10,8 +10,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 import pytest
+from daemon import NOW, Daemon
 from fake_notion import FakeNotion
-from test_write_daemon import NOW, Daemon
 from test_write_outside import ROOT, _id, outside_daemon  # noqa: F401
 
 from trove import db, sources

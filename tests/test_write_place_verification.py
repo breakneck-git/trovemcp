@@ -2,7 +2,7 @@
 the fake Notion receives, refusals before any request, a lost answer and a
 revert.
 
-The daemon is the one of `test_write_daemon`; its main collection gets two more
+The daemon is that of `daemon.py`; its main collection gets two more
 properties. Every id, name and value is invented.
 """
 
@@ -13,9 +13,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from daemon import DS_MAIN, P1, T11, Daemon, _p, main_page, main_schema
 from fake_notion import BOT_ID, FakeNotion
 from test_server_write import CALLER, _config, _payload, _refusal, _session
-from test_write_daemon import DS_MAIN, P1, T11, Daemon, _p, main_page, main_schema
 
 START = "2026-11-01T09:00:00+00:00"
 END = "2026-12-01T09:00:00+00:00"

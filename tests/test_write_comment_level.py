@@ -11,10 +11,10 @@ import sys
 from typing import Any
 
 import pytest
+from daemon import O21, P1, PROFILES, Daemon
 from fake_notion import FakeNotion
 from mcp import types
 from test_server_write import READ_TOOLS, Session, _config, _session
-from test_write_daemon import O21, P1, PROFILES, Daemon
 
 from trove.errors import ConfigInvalid
 from trove.profiles import LEVELS, Profile, parse

@@ -1,7 +1,7 @@
 """Level `admin` through the daemon: the
 schema of a collection, its database, its views, and the revert of each.
 
-The daemon is the one of `test_write_daemon`: a real socket, the sync's own
+The daemon is that of `daemon.py`: a real socket, the sync's own
 database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
 """
 
@@ -14,18 +14,9 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, MAIN, NOW, P1, PROFILES, Daemon
 from fake_notion import FakeNotion, database_of
 from test_server_write import CALLER, _config, _session
-from test_write_daemon import (
-    DS_MAIN,
-    DS_OTHER,
-    DS_PEOPLE,
-    MAIN,
-    NOW,
-    P1,
-    PROFILES,
-    Daemon,
-)
 
 from trove.sync import passes, writes_admin
 from trove.sync.write_journal import LANDED_THEN_FAILED

@@ -12,9 +12,9 @@ The daemon is the one of `test_write_move`. Every id, name and value is invented
 from __future__ import annotations
 
 import pytest
+from daemon import DS_MAIN, DS_OTHER, P2, Daemon
 from fake_notion import FakeNotion, database_of
-from test_write_daemon import DS_MAIN, DS_OTHER, P2, Daemon
-from test_write_live_place import _asked, _sent
+from test_write_live_place import _asked
 from test_write_move import FOLDER, move_daemon, to_other  # noqa: F401 - fixtures
 
 NOT_SYNCED = "00000000-0000-4000-8000-0000000000e9"
@@ -75,7 +75,7 @@ admin = ["pages", "other_db"]
 
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
     assert "example_db" in answer["error"]
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 def test_a_wiki_row_of_another_collection_since_is_not_written(
@@ -93,7 +93,7 @@ def test_a_wiki_row_of_another_collection_since_is_not_written(
     answer = daemon.call(op="trash_page", profile="mover", page_id=P2)
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert "wait for the sync" in answer["error"]
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("parent", [
@@ -115,7 +115,7 @@ def test_a_row_notion_puts_outside_the_collections_is_refused_saying_so(
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
     assert "in collection 'example_db'" in answer["error"]
     assert parent[parent["type"]] in answer["error"]
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("two", [False, True], ids=["under a page",
@@ -141,7 +141,7 @@ def test_a_revert_of_a_move_names_no_collection_the_profile_does_not_hold(
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
     assert "other_db" not in answer["error"], answer
     assert parent[parent["type"]] not in answer["error"], answer
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 def test_a_row_of_a_database_of_two_data_sources_is_no_row_of_a_collection(
@@ -156,7 +156,7 @@ def test_a_row_of_a_database_of_two_data_sources_is_no_row_of_a_collection(
     answer = daemon.call(op="trash_page", profile="old_only", page_id=P2)
 
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 def test_a_row_of_a_database_of_two_synced_data_sources_is_no_row_of_either(
@@ -168,7 +168,7 @@ def test_a_row_of_a_database_of_two_synced_data_sources_is_no_row_of_either(
     answer = daemon.call(op="trash_page", profile="mover", page_id=P2)
 
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 def test_a_row_named_by_its_data_source_reads_no_database(

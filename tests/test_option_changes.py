@@ -11,10 +11,10 @@ from __future__ import annotations
 import json
 
 import pytest
+from daemon import DS_MAIN, Daemon
 from fake_notion import FakeNotion
 from test_api_limits import DESTRUCTIVE, SAFE, _hash, limits_daemon  # noqa: F401 - fixtures
 from test_server_write import CALLER, _config, _payload, _session
-from test_write_daemon import DS_MAIN, Daemon
 
 CONFIRM = "anthropic/requiresUserInteraction"
 

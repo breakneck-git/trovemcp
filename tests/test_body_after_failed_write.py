@@ -12,12 +12,12 @@ import json
 from typing import Any
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block, text
 from test_body_after_write import NESTED, _before_the_read_after, _link, _text
-from test_delete_blocks_own_content import _read, _sent
+from test_delete_blocks_own_content import _read
 from test_read_body import _put
-from test_write_daemon import P1, Daemon
 
 LONG = "\n\n".join(f"p{n}" for n in range(150))  # two requests
 DEEP = "- a\n  - b\n    - c\n      - d\n        - e\n\n"  # deeper than one request
@@ -58,7 +58,7 @@ def _assert_left_alone(daemon: Daemon, fake: FakeNotion, answer: dict) -> dict:
     back = _revert(daemon, answer["write_id"])
 
     assert back["ok"] is False and back["code"] == "invalid_value", back
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
     assert _read(daemon) == held
     return back
 
@@ -144,7 +144,7 @@ def test_the_revert_of_an_append_with_no_outcome_known_does_not_take_an_edit_for
     daemon.mark = len(fake.requests)
     again = _revert(daemon, write_id)
     assert again["ok"] is False and again["code"] == "version_conflict", again
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
     assert _read(daemon) == held and "EDITED" in held["markdown"]
 
 

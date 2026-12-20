@@ -14,9 +14,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from daemon import DS_MAIN, EDITED, P1, Daemon, page_id
 from fake_notion import FakeNotion, database_of
 from test_body import block, other
-from test_write_daemon import DS_MAIN, EDITED, P1, Daemon, page_id
 
 from trove import notion
 from trove.body import REQUEST_BLOCKS_MAX, render

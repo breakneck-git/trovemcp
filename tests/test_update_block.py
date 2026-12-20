@@ -10,10 +10,10 @@ import json
 from typing import Any
 
 import pytest
+from daemon import P1, P2, Daemon
 from fake_notion import FakeNotion
 from test_body import _SIGNED, block, hosted, other, text
 from test_read_body import _put
-from test_write_daemon import P1, P2, Daemon
 
 
 def _read(daemon: Daemon, **extra: object) -> dict:

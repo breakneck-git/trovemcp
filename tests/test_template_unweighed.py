@@ -8,12 +8,12 @@ id and text is invented.
 from __future__ import annotations
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_delete_blocks import _delete
 from test_replace_body import _old, _read, _replace
 from test_server_write import CALLER, _config, _session
 from test_update_block import _update
-from test_write_daemon import P1, Daemon
 
 from trove.sync import body_read
 from trove.write_access import CALL_GETS_MAX

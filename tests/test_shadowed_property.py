@@ -12,9 +12,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from daemon import DS_MAIN, P1, Daemon, _p, main_page, text
 from db_fixtures import SyncDb, page_id, settings_for
 from fake_notion import FakeNotion
-from test_write_daemon import DS_MAIN, P1, Daemon, _p, main_page, text
 
 from trove.catalog import Catalog
 from trove.describe import about, describe

@@ -1,7 +1,7 @@
 """What the Notion API cannot do at any level is refused `api_unsupported`
 without a request to Notion, and `describe` lists those limits.
 
-The daemon is the one of `test_write_daemon`; its main collection gets a status
+The daemon is that of `daemon.py`; its main collection gets a status
 and a place property. Every id, name and value is invented.
 """
 
@@ -12,9 +12,9 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from daemon import DS_MAIN, PROFILES, Daemon, _p, main_schema
 from fake_notion import FakeNotion
 from test_server_write import CALLER, _config, _payload, _refusal, _session
-from test_write_daemon import DS_MAIN, PROFILES, Daemon, _p, main_schema
 from test_write_outside import ROOT
 
 from trove.version import schema_hash

@@ -1,7 +1,7 @@
 """Writes as the agent meets them.
 
 The server is a real process speaking the protocol over stdio; the daemon is
-the one of `test_write_daemon`, its socket served from this process, its sync
+that of `daemon.py`, its socket served from this process, its sync
 filled from the fake Notion. The server reads `TROVE_PROFILE` and
 `TROVE_CALLER`, offers write tools by the profile file, passes a write to the
 daemon's socket and reads the journal from the database, read only. Every
@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import pytest
+from daemon import MAIN, OTHER, P1, P2, PEOPLE, PROFILES, T11, Daemon, page_id
 from db_fixtures import settings_toml, spellings, write_toml
 from fake_notion import FakeNotion, database_of
 from mcp import ClientSession, MCPError, StdioServerParameters, types
@@ -35,17 +36,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import ToolManager
 from pydantic import FileUrl
 from test_body import block
-from test_write_daemon import (
-    MAIN,
-    OTHER,
-    P1,
-    P2,
-    PEOPLE,
-    PROFILES,
-    T11,
-    Daemon,
-    page_id,
-)
 
 from trove.catalog import Catalog
 from trove.notion import Stopped

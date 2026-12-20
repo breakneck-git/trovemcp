@@ -11,11 +11,11 @@ from __future__ import annotations
 import json
 
 import pytest
+from daemon import DS_OTHER, P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block
-from test_delete_blocks_own_content import FULL, _delete, _folded, _own, _sent
+from test_delete_blocks_own_content import FULL, _delete, _folded, _own
 from test_read_body import _put
-from test_write_daemon import DS_OTHER, P1, Daemon
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +61,7 @@ def _assert_refused(daemon: Daemon, answer: dict, *said: str) -> None:
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
     for words in said:
         assert words in answer["error"], answer
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
     row = daemon.writes()[-1]
     assert (row["op"], row["state"], row["reason"]) == ("revert", "refused", "forbidden")
 
@@ -95,7 +95,7 @@ def test_a_profile_with_the_level_brings_it_out_of_the_trash(
     answer = _revert(daemon, write_id, profile)
 
     assert answer["ok"] is True, answer
-    assert _sent(daemon) == _restored(own)
+    assert daemon.sent() == _restored(own)
     assert daemon.writes()[-1]["state"] == "done"
 
 
@@ -108,7 +108,7 @@ def test_a_profile_with_write_alone_brings_back_blocks_of_the_body(
     answer = _revert(daemon, write_id, "editor")
 
     assert answer["ok"] is True, answer
-    assert _sent(daemon) == _restored(gone)
+    assert daemon.sent() == _restored(gone)
 
 
 def test_the_refusal_is_true_of_a_delete_that_stopped_before_the_page(
@@ -150,7 +150,7 @@ def test_a_delete_whose_row_does_not_say_what_it_took_is_reverted_at_admin_alone
     undone = _revert(daemon, write_id, "full")
 
     assert undone["ok"] is True, undone
-    assert _sent(daemon) == _restored(gone)
+    assert daemon.sent() == _restored(gone)
 
 
 # -- a revert taken up --------------------------------------------------------------------
@@ -169,7 +169,7 @@ def test_a_revert_that_stopped_part_way_goes_on_at_the_level_of_the_delete(
         _without_own(daemon, write_id)
     fake.fail(rf"^/v1/blocks/{plain['id']}$", 400, 1, method="PATCH", code="validation_error")
     failed = _revert(daemon, write_id, "full")
-    assert failed["ok"] is False and _sent(daemon) == _restored(own, plain), failed
+    assert failed["ok"] is False and daemon.sent() == _restored(own, plain), failed
     again = write_id if by == "the delete again" else failed["write_id"]
     daemon.mark = len(fake.requests)
 
@@ -179,7 +179,7 @@ def test_a_revert_that_stopped_part_way_goes_on_at_the_level_of_the_delete(
     undone = _revert(daemon, again, "wide" if keeps_own else "full")
 
     assert undone["ok"] is True, undone
-    assert _sent(daemon) == _restored(plain)
+    assert daemon.sent() == _restored(plain)
 
 
 # -- the look before a request is sent again ------------------------------------------------
@@ -202,7 +202,7 @@ delete = ["example_db"]
     answer = _revert(daemon, write_id, "deletes_here")
 
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
-    assert _sent(daemon) == _restored(own)
+    assert daemon.sent() == _restored(own)
     row = daemon.writes()[-1]
     assert (row["state"], row["reason"]) == ("failed", "forbidden")
 
@@ -227,7 +227,7 @@ def test_a_delete_no_level_reverts_is_refused_for_that_and_not_for_the_level(
 
     assert answer["code"] == "invalid_value", answer
     assert "page history in Notion" in answer["error"] and "level" not in answer["error"]
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
     row = daemon.writes()[-1]
     assert (row["op"], row["state"], row["reason"]) == ("revert", "refused", "invalid_value")
 
@@ -256,4 +256,4 @@ def test_the_revert_of_a_restore_is_refused_as_before(daemon: Daemon, fake: Fake
     answer = _revert(daemon, undone["write_id"], "editor")
 
     assert answer["code"] == "invalid_value" and "delete_blocks them" in answer["error"], answer
-    assert _sent(daemon) == []
+    assert daemon.sent() == []

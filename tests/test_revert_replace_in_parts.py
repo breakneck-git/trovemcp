@@ -15,6 +15,7 @@ import sqlite3
 from contextlib import closing
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, _read, priced
 from test_body import block
@@ -26,7 +27,6 @@ from test_revert_replace_in_place import (
     _row,
     _to_the_end,
 )
-from test_write_daemon import P1, Daemon
 
 from trove import write_access
 from trove.sync.write_journal import LANDED_THEN_FAILED
@@ -40,12 +40,6 @@ def _replaced(daemon: Daemon, fake: FakeNotion, old: int, new: int) -> tuple[int
     done = _replace(daemon, "".join(f"new {n}\n\n" for n in range(new)))
     assert done["ok"] is True, done
     return done["write_id"], before, _read(daemon)["markdown"]
-
-
-def _sent(fake: FakeNotion, since: int) -> list[tuple[str, str]]:
-    """(method, path) of the requests about blocks sent since request `since`."""
-    return [(method, path) for method, path, _body, _ in fake.requests[since:]
-            if path.startswith("/v1/blocks/")]
 
 
 def test_a_replace_by_more_blocks_than_a_call_trashes_is_reverted_over_two_calls(
@@ -109,12 +103,12 @@ def test_no_block_goes_to_the_trash_before_the_body_before_is_written_read_and_j
                 "SELECT * FROM writes ORDER BY id DESC LIMIT 1").fetchone()))
 
     fake.slow("DELETE", at_a_trash)
-    since = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = _revert(daemon, write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
-    sent = _sent(fake, since)
+    sent = daemon.sent(writes_only=False)
     methods = [method for method, _path in sent]
     first = methods.index("DELETE")
     assert "PATCH" not in methods[first:]
@@ -267,13 +261,13 @@ def test_a_dry_run_says_what_the_call_would_write_trash_and_leave(
 ) -> None:
     write_id, _before, after = _replaced(daemon, fake, old=2, new=5)
     priced(monkeypatch, 8)
-    sent = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = daemon.call(op="revert", profile="editor", write_id=write_id, dry_run=True)
 
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert (answer["blocks"], answer["trash"], answer["left"]) == (2, 3, 2)
-    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+    assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
     assert _read(daemon)["markdown"] == after
 
 
@@ -338,12 +332,12 @@ def test_the_revert_of_a_revert_that_trashed_nothing_yet_trashes_only_the_body_w
     priced(monkeypatch, 5)
     first = _revert(daemon, write_id)
     assert first["ok"] is True and first["left"] == new, first
-    since = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     back = _to_the_end(daemon, first["write_id"])
 
     assert all(a["written"] == 0 for a in back), back
-    assert "PATCH" not in {method for method, _path in _sent(fake, since)}
+    assert "PATCH" not in {method for method, _path in daemon.sent(writes_only=False)}
     assert fake.block_ids(P1) == new  # the blocks of the replace, their ids as they were
     assert _read(daemon)["markdown"] == after
 
@@ -531,7 +525,7 @@ def test_the_reverts_of_a_revert_that_moved_no_block_move_none_however_far_down(
     made = fake.block_ids(P1)
     last = _unappend_out_of_time(daemon, fake, monkeypatch, done["write_id"])
     assert last["left"] == made
-    since = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     for _ in range(4):
         last = _revert(daemon, last["write_id"])
@@ -539,7 +533,7 @@ def test_the_reverts_of_a_revert_that_moved_no_block_move_none_however_far_down(
         assert (last["written"], last["trashed"], last["left"]) == (0, 0, [])
 
     assert fake.block_ids(P1) == made and fake.deletes() == []
-    assert "PATCH" not in {method for method, _path in _sent(fake, since)}
+    assert "PATCH" not in {method for method, _path in daemon.sent(writes_only=False)}
 
 
 def test_the_revert_of_a_revert_of_an_append_that_trashed_none_leaves_the_blocks_before_it(
@@ -636,12 +630,12 @@ def test_a_revert_that_one_call_held_whole_is_not_too_large_now(
     assert done["ok"] is True, done
     # The body read (5), an append, a trash, and the body before read after (4).
     priced(monkeypatch, 11)
-    since = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = _revert(daemon, done["write_id"])
 
     assert answer["ok"] is True and answer["left"] == [], answer
-    methods = [method for method, _path in _sent(fake, since)]
+    methods = [method for method, _path in daemon.sent(writes_only=False, prefix="/v1/blocks/")]
     assert _read(daemon)["markdown"] == before
     assert write_access.call_seconds(
         methods.count("GET"), methods.count("PATCH"), methods.count("DELETE")) <= 11

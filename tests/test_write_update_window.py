@@ -12,19 +12,9 @@ import threading
 from collections.abc import Callable
 
 import pytest
+from daemon import DS_MAIN, DS_OTHER, MAIN, NOW, P1, P4, Daemon, main_page, page_id
 from fake_notion import PROPERTY_PAGE_SIZE, FakeNotion
 from test_write_create import daemon  # noqa: F401
-from test_write_daemon import (
-    DS_MAIN,
-    DS_OTHER,
-    MAIN,
-    NOW,
-    P1,
-    P4,
-    Daemon,
-    main_page,
-    page_id,
-)
 from test_write_files import HOSTED_IMAGE
 from test_write_trash_window import (
     FAILURES,

@@ -6,6 +6,7 @@ Every id, name and value is invented.
 from __future__ import annotations
 
 import pytest
+from daemon import Daemon
 from fake_notion import FakeNotion
 from test_write_admin import (  # noqa: F401 - fixtures
     admin_daemon,
@@ -13,7 +14,6 @@ from test_write_admin import (  # noqa: F401 - fixtures
     schema_call,
     source_patches,
 )
-from test_write_daemon import Daemon
 
 NOT_EMOJI = [
     "",

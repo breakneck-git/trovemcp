@@ -10,8 +10,8 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+from daemon import Daemon
 from fake_notion import FakeNotion
-from test_write_daemon import Daemon
 from test_write_outside import (
     BLOCK,
     CHILD,

@@ -11,13 +11,14 @@ from __future__ import annotations
 import json
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, _read, journaled_revert, priced
 from test_body import block
 from test_partial_write import _broken_append
 from test_read_body import _put
 from test_revert_replace_broken_off import APPENDS
-from test_revert_replace_in_parts import _edited, _replaced, _sent
+from test_revert_replace_in_parts import _edited, _replaced
 from test_revert_replace_in_place import (
     _moved_away,
     _replace,
@@ -26,7 +27,6 @@ from test_revert_replace_in_place import (
     _stopped_before_the_trash,
     _to_the_end,
 )
-from test_write_daemon import P1, Daemon
 
 ANSWER = {"ok", "write_id", "written", "trashed", "left", "body_version"}
 AGAIN = "revert write {} again to write the body before back anew"
@@ -186,13 +186,13 @@ def test_a_revert_of_a_revert_too_large_names_the_row_of_the_first_of_its_calls(
     last read a body the first had moved already."""
     first, last = _reverted_in_two_calls(daemon, fake, monkeypatch)
     priced(monkeypatch, 100, patch=97)  # the read (2), the append, the read after (2)
-    sent = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = _revert(daemon, last)
 
     assert answer["code"] == "body_too_large", answer
     _the_way_by_hand(answer["error"], first)
-    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+    assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
 
 
 def test_a_revert_of_a_revert_too_large_names_no_row_of_a_revert_journaled_without_left(
@@ -232,13 +232,13 @@ def test_a_revert_of_a_revert_of_an_append_to_too_many_blocks_puts_back_only_its
     priced(monkeypatch, 16)  # the read before (13) and three trashes
     _first, last = (a["write_id"] for a in _to_the_end(daemon, done["write_id"]))
     priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
-    sent = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = _revert(daemon, last)
 
     assert answer["ok"] is True and answer["written"] == 5, answer
     assert answer["body_version"] == done["body_version"]
-    assert [method for method, _path in _sent(fake, sent) if method != "GET"] == ["PATCH"]
+    assert [method for method, _path in daemon.sent(writes_only=False) if method != "GET"] == ["PATCH"]
 
 
 def test_a_revert_of_a_revert_broken_off_names_the_row_of_the_first_of_its_calls(
@@ -303,14 +303,14 @@ def test_an_append_whose_blocks_were_kept_is_not_said_to_be_journaled_without_th
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET version_after = ? WHERE id = ?",
                             (_read(daemon)["body_version"], done["write_id"]))
-    sent = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = _revert(daemon, done["write_id"])
 
     assert answer["code"] == "invalid_value", answer
     assert answer["error"].endswith("or edit it in Notion"), answer
     assert "journaled before" not in answer["error"], answer
-    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+    assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
 
 
 # -- a block gone once the body before stood written -----------------------------------

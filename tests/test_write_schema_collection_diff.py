@@ -4,7 +4,7 @@ collection as they were and as the change left them.
 `diff` names properties only; a property may itself be named `title`, `icon` or
 `collection_diff`, so what is the collection's own has its own key.
 
-The daemon is the one of `test_write_daemon`, the profiles those of
+The daemon is that of `daemon.py`, the profiles those of
 `test_write_admin`. Every id, name and value is invented.
 """
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from daemon import DS_MAIN, Daemon
 from fake_notion import FakeNotion
 from test_write_admin import (
     PROFILES_4,
@@ -22,7 +23,6 @@ from test_write_admin import (
     source_patches,
     words,
 )
-from test_write_daemon import DS_MAIN, Daemon
 from test_write_place_repeat import _wait_out
 
 TITLE = {"op": "set_title", "title": "Ours"}

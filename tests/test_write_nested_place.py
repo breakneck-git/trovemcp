@@ -15,10 +15,10 @@ import json
 from collections.abc import Callable
 
 import pytest
+from daemon import DS_OTHER, NOW, O21, P2, Daemon, page_id, text
 from fake_notion import FakeNotion
 from test_body import block
 from test_read_body import _put
-from test_write_daemon import DS_OTHER, NOW, O21, P2, Daemon, page_id, text
 from test_write_live_place import _body_version
 from test_write_move import move_daemon  # noqa: F401 - fixtures
 from test_write_nested_moved import (
@@ -44,7 +44,6 @@ from test_write_place_repeat import (
     _assert_unknown,
     _holds,
     _reads,
-    _sent,
     _times,
     _wait_out,
 )
@@ -436,7 +435,7 @@ def test_a_page_moved_while_the_read_of_its_body_waited_is_not_written(
     answer = WRITES[what][1](case)
 
     _assert_failed(daemon, answer, "forbidden")
-    assert _sent(daemon, fake) == [] and _holds(fake, P2) == before
+    assert daemon.sent() == [] and _holds(fake, P2) == before
     assert "blocks were written" not in answer["error"], answer
 
 
@@ -467,7 +466,7 @@ def test_a_page_moved_while_the_look_before_a_repeat_waited_is_not_written(
     answer = WRITES[what][1](case)
 
     _assert_failed(daemon, answer, "forbidden")
-    assert len(_sent(daemon, fake)) == 1  # the one the 429 answered
+    assert len(daemon.sent()) == 1  # the one the 429 answered
 
 
 @pytest.mark.parametrize("what", ["replace_body", "delete_blocks"])
@@ -495,7 +494,7 @@ def test_a_body_edited_while_the_rest_of_it_was_read_is_told_as_not_written(
 
     _assert_failed(daemon, answer, "version_conflict")
     assert "nothing was written" in answer["error"], answer
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
     assert [_say(b) for b in fake._children[P2]] == ["a", "EDITED"]
 
 
@@ -551,7 +550,7 @@ def test_a_page_moved_while_a_block_was_read_after_a_lost_answer_keeps_the_next_
     answer = send(case)
 
     _assert_failed(daemon, answer, "forbidden", partial=True)
-    assert [m for m, p in _sent(daemon, fake) if not p.endswith("/children")] == [method]
+    assert [m for m, p in daemon.sent() if not p.endswith("/children")] == [method]
 
 
 def test_a_page_moved_where_the_profile_may_write_stops_the_write_all_the_same(
@@ -564,7 +563,7 @@ def test_a_page_moved_where_the_profile_may_write_stops_the_write_all_the_same(
     answer = WRITES["append_body"][1](case)
 
     _assert_failed(daemon, answer, "version_conflict")
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("what", ["replace_body", "revert of a replace_body"])

@@ -14,10 +14,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from daemon import DS_MAIN, P1, Daemon, text
 from fake_notion import FakeNotion
 from test_write_admin import DB_MAIN, schema_call
 from test_write_admin_repeat import PROFILES, _done
-from test_write_daemon import DS_MAIN, P1, Daemon, text
 from test_write_place_repeat import _reads, _wait_out
 
 EDITED = "Edited"

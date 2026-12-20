@@ -15,12 +15,12 @@ import threading
 from typing import Any
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, _read, _row
 from test_body import block
 from test_read_body import _put
 from test_replace_body import _kept, _queued
-from test_write_daemon import P1, Daemon
 
 from trove.sync import body_write
 

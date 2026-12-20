@@ -13,10 +13,11 @@ import threading
 import time
 
 import pytest
+from daemon import P1, P2, Daemon
 from fake_notion import FakeNotion
 from test_body import block, other
 from test_read_body import _put
-from test_write_daemon import P1, P2, Daemon, _update_in_thread, _wait_for_request
+from test_write_daemon import _update_in_thread, _wait_for_request
 
 from trove import body, write_access
 from trove.sync import body_read, body_write, writes

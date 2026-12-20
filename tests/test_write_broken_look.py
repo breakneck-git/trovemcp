@@ -13,8 +13,8 @@ import json
 import logging
 
 import pytest
+from daemon import P2, Daemon
 from fake_notion import FakeNotion
-from test_write_daemon import P2, Daemon
 from test_write_move import move_daemon  # noqa: F401 - fixtures
 from test_write_nested_place import _pause
 from test_write_place_repeat import (
@@ -24,7 +24,6 @@ from test_write_place_repeat import (
     _assert_unknown,
     _holds,
     _ready,
-    _sent,
     _times,
     _wait_out,
 )
@@ -84,7 +83,7 @@ def test_after_a_429_the_caller_is_told_that_nothing_was_written(
     assert (last["id"], last["state"], last["reason"]) == \
         (answer["write_id"], "failed", "RuntimeError"), last
     assert _logged(caplog) == 1
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert _holds(fake, case.page_id) == before
 
 
@@ -106,7 +105,7 @@ def test_an_error_of_ours_no_look_is_to_raise_is_a_bug_too(
     assert "nothing was written" in answer["error"], answer
     last = daemon.writes()[-1]
     assert (last["state"], last["reason"]) == ("failed", "TroveError"), last
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
 
 
 LOST = [*TWICE, "trash_page", "restore_page", "revert of a trash_page",
@@ -182,7 +181,7 @@ def test_the_same_revert_goes_through_once_the_bug_is_gone(
 
     assert failed["code"] == "internal_error", failed
     assert daemon.writes()[-1]["version_after"] is None
-    assert len(_sent(daemon, fake)) == (waits == "the request")
+    assert len(daemon.sent()) == (waits == "the request")
 
     answer = case.revert()
 

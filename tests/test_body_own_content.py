@@ -8,11 +8,11 @@ Notion is the fake on 127.0.0.1; every id and text is invented.
 from __future__ import annotations
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block
-from test_delete_blocks_own_content import FULL, _own, _read, _sent
+from test_delete_blocks_own_content import FULL, _own, _read
 from test_read_body import _put
-from test_write_daemon import P1, Daemon
 
 
 @pytest.mark.parametrize("kind", ["child_page", "child_database"])
@@ -27,7 +27,7 @@ def test_replace_body_over_a_sub_page_or_database_sends_nothing(
                          expected_body_version=version)
 
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
 
 
 def test_a_revert_of_an_append_whose_block_now_holds_a_sub_page_sends_nothing(
@@ -46,7 +46,7 @@ def test_a_revert_of_an_append_whose_block_now_holds_a_sub_page_sends_nothing(
     answer = daemon.call(op="revert", profile="editor", write_id=appended["write_id"])
 
     assert answer["ok"] is False, answer
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
 
 
 def _edited_before_the_read(daemon: Daemon, fake: FakeNotion, kind: str) -> tuple[int, str]:
@@ -97,7 +97,7 @@ def test_a_revert_of_an_append_edited_before_its_body_was_read_sends_nothing(
     answer = daemon.call(op="revert", profile=profile, write_id=write_id)
 
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -115,7 +115,7 @@ def test_a_revert_of_an_append_takes_the_level_of_what_is_in_its_blocks(
 
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
     assert f"block {item_id} {said}" in answer["error"], answer
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
     row = daemon.writes()[-1]
     assert (row["op"], row["state"], row["reason"]) == ("revert", "refused", "forbidden")
 
@@ -129,7 +129,7 @@ def test_a_revert_of_an_append_by_a_profile_with_the_level_trashes_its_blocks(
     answer = daemon.call(op="revert", profile=profile, write_id=write_id)
 
     assert answer["ok"] is True, answer
-    assert _sent(daemon) == [("DELETE", f"/v1/blocks/{item_id}")]
+    assert daemon.sent() == [("DELETE", f"/v1/blocks/{item_id}")]
 
 
 def test_the_level_of_the_revert_of_an_append_takes_no_request_more(

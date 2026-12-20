@@ -15,11 +15,10 @@ from collections.abc import Callable
 import pytest
 import test_write_admin_repeat as admin
 import test_write_move_repeat as moves
+from daemon import Daemon
 from fake_notion import FakeNotion
 from test_write_bug_unsent import _breaks, assert_nothing_written  # noqa: F401 - fixtures
-from test_write_daemon import Daemon
 from test_write_outside import CHILD, outside_daemon  # noqa: F401 - fixtures
-from test_write_place_repeat import _sent
 
 NEW_PAGE = "create_page under a page"
 EVERY = [*admin.WRITES, *(f"move_page: {what}" for what in moves.MOVES), NEW_PAGE]
@@ -52,7 +51,7 @@ def test_a_bug_before_the_first_request_is_answered_and_says_nothing_was_written
         answer = send()
 
     assert_nothing_written(daemon, answer, caplog)
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
     assert _held(fake) == before
     again = send()
     assert again.get("ok") is True, again
@@ -68,5 +67,5 @@ def test_a_bug_once_a_request_was_sent_is_an_outcome_unknown(
     answer = send()
 
     assert answer.get("code") == "outcome_unknown", answer
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert daemon.writes()[-1]["state"] in ("failed", "unknown")

@@ -8,11 +8,11 @@ Every id and text is invented.
 from __future__ import annotations
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, _read, priced
 from test_body import block
 from test_read_body import _put
-from test_write_daemon import P1, Daemon
 
 from trove import write_access
 
@@ -30,9 +30,9 @@ def _write(d: Daemon, op: str, markdown: str) -> dict:
                   expected_body_version=version)
 
 
-def _sent(d: Daemon) -> tuple[int, float]:
+def _priced(d: Daemon) -> tuple[int, float]:
     """The requests of the body the call sent, and what they take at their prices."""
-    methods = [m for m, p in d.since_mark() if p.startswith("/v1/blocks/")]
+    methods = [m for m, _p in d.sent(writes_only=False, prefix="/v1/blocks/")]
     return len(methods), write_access.call_seconds(
         methods.count("GET"), methods.count("PATCH"), methods.count("DELETE"))
 
@@ -45,7 +45,7 @@ def test_a_body_whose_reads_of_new_blocks_pass_the_call_is_refused_before_it_beg
 
     answer = _write(daemon, op, _chains(19))
 
-    assert answer.get("code") == "body_too_large", (answer, _sent(daemon))
+    assert answer.get("code") == "body_too_large", (answer, _priced(daemon))
     assert "nothing was written" in answer["error"], answer
     assert fake.appends() == [] and fake.deletes() == []
 
@@ -70,7 +70,7 @@ def test_the_requests_reckoned_are_those_sent(
     _put(fake, P1, [block("paragraph", "kept")])
     done = _write(daemon, op, SHAPES[shape])
     assert done["ok"] is True, done
-    requests, seconds = _sent(daemon)
+    requests, seconds = _priced(daemon)
     _put(fake, P1, [block("paragraph", "kept")])
     monkeypatch.setattr(write_access, "CALL_SECONDS_MAX", seconds - 0.01)
 

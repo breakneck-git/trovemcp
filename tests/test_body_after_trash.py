@@ -10,13 +10,13 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block, text
 from test_body_after_write import WARNING, _before_the_read_after, _text
-from test_delete_blocks_own_content import _read, _sent
+from test_delete_blocks_own_content import _read
 from test_read_body import _put
 from test_server_write import CALLER, _config, _session
-from test_write_daemon import P1, Daemon
 
 EDIT = _text(text("EDITED"))
 # The revert of a delete_blocks has no revert of its own to speak of.
@@ -116,7 +116,7 @@ def test_an_edit_made_before_the_body_after_a_delete_is_read_is_in_no_version(
     daemon.mark = len(fake.requests)
     back = _revert(daemon, answer["write_id"])
     assert back["ok"] is False and back["code"] == "version_conflict", back
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
     assert _read(daemon) == held
 
 

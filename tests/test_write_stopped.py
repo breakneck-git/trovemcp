@@ -3,7 +3,7 @@ its row: the next daemon finds the row `pending` from a process that is gone.
 It closes it `unknown` as it starts, and a revert of it reads the page to tell
 whether it landed rather than saying it did not.
 
-The daemon is the one of `test_write_daemon`; the stop is the row as a killed
+The daemon is that of `daemon.py`; the stop is the row as a killed
 process leaves it. Every id, name and value is invented.
 """
 
@@ -14,9 +14,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from daemon import DS_MAIN, MAIN, NOW, P1, P4, Daemon, main_page, page_id
 from fake_notion import FakeNotion
 from test_append_body import stopped_revert
-from test_write_daemon import DS_MAIN, MAIN, NOW, P1, P4, Daemon, main_page, page_id
 from test_write_update_window import MANY, OURS, crowd, owner, set_owner, update
 
 from trove import sources

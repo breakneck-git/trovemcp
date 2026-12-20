@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import json
 
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_write_daemon import P1, Daemon
 
 
 def refused_with(d: Daemon, fake: FakeNotion, words: str) -> dict:

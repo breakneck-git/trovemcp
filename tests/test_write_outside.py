@@ -11,11 +11,11 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import daemon as write_daemon
 import pytest
-import test_write_daemon
+from daemon import DS_MAIN, NOW, P1, P2, PROFILES, Daemon
 from db_fixtures import spellings
 from fake_notion import FakeNotion
-from test_write_daemon import DS_MAIN, NOW, P1, P2, PROFILES, Daemon
 
 from trove import db, sources
 from trove.settings import SyncSettings
@@ -295,7 +295,7 @@ def test_no_page_goes_under_a_page_where_pages_are_left_out(
     dry_run: bool,
 ) -> None:
     """`[sync] exclude = ["pages"]`: the page would be one of a collection not synced."""
-    monkeypatch.setattr(test_write_daemon, "SyncSettings",
+    monkeypatch.setattr(write_daemon, "SyncSettings",
                         lambda: SyncSettings(exclude=(db.PAGES,)))
     d = Daemon(short_dir, fake)
     try:

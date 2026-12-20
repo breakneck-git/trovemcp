@@ -16,6 +16,7 @@ import json
 from collections.abc import Callable
 
 import pytest
+from daemon import P1, P2, Daemon
 from fake_notion import FakeNotion
 from test_body import block
 from test_delete_blocks_own_content import _read
@@ -32,7 +33,6 @@ from test_delete_blocks_repeat import (
     _wait,
 )
 from test_read_body import _put
-from test_write_daemon import P1, P2, Daemon
 
 
 def _body_gets(daemon: Daemon) -> int:

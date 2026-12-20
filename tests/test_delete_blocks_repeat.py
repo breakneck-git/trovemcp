@@ -17,12 +17,12 @@ import json
 from collections.abc import Callable
 
 import pytest
+from daemon import DS_OTHER, P1, P2, Daemon
 from fake_notion import FakeNotion
 from test_append_body import priced
 from test_body import block, text
 from test_delete_blocks_own_content import _own, _read
 from test_read_body import _put
-from test_write_daemon import DS_OTHER, P1, P2, Daemon
 
 EDITED = "edited in Notion meanwhile"
 Fault = Callable[[FakeNotion, str, Callable[[], object]], None]

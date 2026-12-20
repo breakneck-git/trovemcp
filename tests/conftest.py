@@ -20,9 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import SyncDb, build, settings_toml
-from fake_notion import FakeNotion
-from test_write_daemon import (
+from daemon import (
     DS_MAIN,
     DS_OTHER,
     DS_PEOPLE,
@@ -38,6 +36,8 @@ from test_write_daemon import (
     person_page,
     text,
 )
+from db_fixtures import SyncDb, build, settings_toml
+from fake_notion import FakeNotion
 
 # What the server answers with beyond [[sources]]: field names are those of
 # `db_fixtures.SCHEMAS`.

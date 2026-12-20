@@ -11,9 +11,9 @@ import threading
 from collections.abc import Callable
 
 import pytest
+from daemon import DS_OTHER, Daemon
 from fake_notion import FakeNotion
 from test_write_create import create, daemon  # noqa: F401
-from test_write_daemon import DS_OTHER, Daemon
 
 # How the first PATCH fails: rate limited, or its answer lost without the write.
 FAILURES = {

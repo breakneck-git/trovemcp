@@ -14,13 +14,12 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, _read, priced
 from test_body import block
 from test_read_body import _put
-from test_revert_replace_in_parts import _sent
 from test_revert_replace_in_place import _replace, _revert, _row
-from test_write_daemon import P1, Daemon
 
 _RUN = "a\n\nb\n\nc\n"
 
@@ -30,11 +29,6 @@ _PLACES: dict[str, Callable[[list[str]], Any]] = {
     "start": lambda stood: "start",
     "after_block": lambda stood: {"after_block": stood[0]},
 }
-
-
-def _writes(fake: FakeNotion, since: int) -> list[tuple[str, str]]:
-    """(method, path) of the requests that change blocks, sent since request `since`."""
-    return [(method, path) for method, path in _sent(fake, since) if method != "GET"]
 
 
 def _undone(daemon: Daemon, fake: FakeNotion, stood: list[dict], place: str,
@@ -58,13 +52,13 @@ def test_the_revert_of_the_revert_of_an_append_puts_the_row_back_where_it_stood(
 ) -> None:
     done, undone, ids = _undone(
         daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], place)
-    since = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     again = _revert(daemon, undone["write_id"])
 
     assert again["ok"] is True, again
     assert again["written"] == 3 and again.get("trashed", 0) == 0, again
-    assert _writes(fake, since) == [("PATCH", f"/v1/blocks/{P1}/children")]
+    assert daemon.sent() == [("PATCH", f"/v1/blocks/{P1}/children")]
     assert len(fake.appends()[-1][1]["children"]) == 3
     assert again["body_version"] == done["body_version"]
     now = fake.block_ids(P1)
@@ -120,12 +114,12 @@ def test_the_revert_of_the_row_put_back_trashes_the_blocks_it_made_and_only_thos
     again = _revert(daemon, undone["write_id"])
     assert again["ok"] is True, again
     made = [i for i in fake.block_ids(P1) if i not in ids]
-    since = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     back = _revert(daemon, again["write_id"])
 
     assert back["ok"] is True and back["trashed"] == 3, back
-    assert _writes(fake, since) == [("DELETE", f"/v1/blocks/{i}") for i in made]
+    assert daemon.sent() == [("DELETE", f"/v1/blocks/{i}") for i in made]
     assert fake.block_ids(P1) == ids
     assert _read(daemon)["markdown"] == before
     refused = _revert(daemon, done["write_id"])

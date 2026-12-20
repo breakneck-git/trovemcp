@@ -13,9 +13,9 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from interrupting import Interrupting
-from test_write_daemon import P1, Daemon
 
 from trove import db
 from trove.catalog import Catalog

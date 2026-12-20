@@ -10,10 +10,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from daemon import O21, P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block, other
 from test_read_body import _put
-from test_write_daemon import O21, P1, Daemon
 
 ORIGINAL = "00000000-0000-4000-8000-00000000abcd"
 

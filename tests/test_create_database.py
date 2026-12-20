@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from daemon import Daemon
 from fake_notion import FakeNotion
-from test_write_daemon import Daemon
 from test_write_outside import CHILD, ROOT, STRAY, _id, outside_daemon  # noqa: F401 - fixtures
 
 from trove import sources

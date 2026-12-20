@@ -10,8 +10,8 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from daemon import DS_MAIN, P1
 from fake_notion import FakeNotion
-from test_write_daemon import DS_MAIN, P1
 
 from trove.notion import NotionClient, NotionHTTPError
 

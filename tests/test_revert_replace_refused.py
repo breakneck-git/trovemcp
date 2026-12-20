@@ -16,12 +16,13 @@ import json
 import re
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, _read, priced, stopped_revert
 from test_body import block
 from test_delete_blocks import _delete
 from test_read_body import _put
-from test_revert_replace_in_parts import _replaced, _sent
+from test_revert_replace_in_parts import _replaced
 from test_revert_replace_in_place import (
     _moved_away,
     _replace,
@@ -29,7 +30,6 @@ from test_revert_replace_in_place import (
     _row,
     _stopped_before_the_trash,
 )
-from test_write_daemon import P1, Daemon
 
 from trove.sync import body_read
 
@@ -61,7 +61,7 @@ def test_a_body_before_of_more_blocks_than_a_call_writes_is_put_back_by_the_way_
     before = _read(daemon)
     done = _replace(daemon, "new\n")
     assert done["ok"] is True, done
-    sent = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = _revert(daemon, done["write_id"])
 
@@ -69,7 +69,7 @@ def test_a_body_before_of_more_blocks_than_a_call_writes_is_put_back_by_the_way_
     # It is the body before that is too many blocks, and a revert that writes them.
     assert "the body before makes 1111 blocks; a revert writes at most 1000 in one call" \
         in answer["error"], answer
-    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+    assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
 
     # The way it names: the body before from the row, in two pieces at the end,
     # then the block that stood before them to the trash.
@@ -94,13 +94,13 @@ def test_a_body_before_whose_appends_pass_the_seconds_of_a_call_is_left_with_the
     # two appends of 49 s, two reads.
     priced(monkeypatch, 100, patch=49, delete=0.1)
     write_id, _before, _after = _replaced(daemon, fake, old=102, new=1)
-    sent = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = _revert(daemon, write_id)
 
     _names_the_way_by_hand(answer, write_id)
     assert "nothing was written" in answer["error"], answer
-    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+    assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
 
 
 def _item(n: int, level: int = 1) -> dict:
@@ -181,10 +181,10 @@ def test_a_revert_whose_wait_took_the_seconds_it_needs_is_busy_and_names_no_way_
     # past it.
     write_id, _before, _after = _replaced(daemon, fake, old=2, new=1)
     clock = priced(monkeypatch, 5)
-    sent = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     def reads() -> None:
-        if len(fake.requests) == sent + 1:
+        if len(fake.requests) == daemon.mark + 1:
             clock.now += 0.5
 
     fake.slow("GET", reads)
@@ -194,7 +194,7 @@ def test_a_revert_whose_wait_took_the_seconds_it_needs_is_busy_and_names_no_way_
     assert answer["code"] == "busy", answer
     assert answer["error"].endswith("nothing was written: call again"), answer
     assert "append_body" not in answer["error"] and "history" not in answer["error"], answer
-    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+    assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
 
 
 # -- the body is not read in one call --------------------------------------------------
@@ -207,14 +207,14 @@ def test_a_replace_whose_body_one_call_does_not_read_is_left_to_the_page_history
     done = _replace(daemon, "- new\n  - under it\n")
     assert done["ok"] is True, done
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)  # the body takes two
-    sent = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = _revert(daemon, done["write_id"])
 
     assert answer["code"] == "body_too_large", answer
     assert answer["error"].endswith("from the page history in Notion"), answer
     assert "append_body" not in answer["error"], answer
-    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+    assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
 
 
 def test_an_append_whose_body_one_call_does_not_read_is_left_to_the_page_history(
@@ -224,13 +224,13 @@ def test_an_append_whose_body_one_call_does_not_read_is_left_to_the_page_history
     done = _append(daemon, "- new\n  - under it\n")
     assert done["ok"] is True, done
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)
-    sent = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = _revert(daemon, done["write_id"])
 
     assert answer["code"] == "body_too_large", answer
     assert answer["error"].endswith("from the page history in Notion"), answer
-    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+    assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
 
 
 def test_a_revert_stopped_whose_body_one_call_does_not_read_is_not_said_to_have_trashed_all(
@@ -266,13 +266,13 @@ def test_an_append_whose_body_read_leaves_a_call_no_trash_is_left_to_the_page_hi
     done = _append(daemon, "a\n\nb\n")
     assert done["ok"] is True, done
     priced(monkeypatch, 2.5)  # the read before (2) fits, a trash besides it does not
-    sent = len(fake.requests)
+    daemon.mark = len(fake.requests)
 
     answer = _revert(daemon, done["write_id"])
 
     assert answer["code"] == "body_too_large", answer
     assert answer["error"].endswith("from the page history in Notion"), answer
-    assert {method for method, _path in _sent(fake, sent)} == {"GET"}
+    assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
 
 
 # -- blocks left to trash that a revert again refuses ----------------------------------

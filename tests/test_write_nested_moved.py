@@ -15,10 +15,10 @@ import json
 from collections.abc import Callable
 
 import pytest
+from daemon import O21, P2, Daemon
 from fake_notion import FakeNotion
 from test_body import block
 from test_read_body import _put
-from test_write_daemon import O21, P2, Daemon
 from test_write_live_place import _body_version
 from test_write_move import move_daemon  # noqa: F401 - fixtures
 

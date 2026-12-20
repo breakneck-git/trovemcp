@@ -16,13 +16,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import pytest
+from daemon import DS_MAIN, DS_OTHER, Daemon, text
 from fake_notion import FakeNotion, database_of
 from test_create_database import ADMIN, make
 from test_write_admin import DB_MAIN, PROFILES_4, schema_call
-from test_write_daemon import DS_MAIN, DS_OTHER, Daemon, text
 from test_write_move_repeat import _gets, _look
 from test_write_outside import CHILD, WORKSPACE, outside_daemon  # noqa: F401
-from test_write_place_repeat import WHY, _assert_failed, _going_on, _sent, _wait_out
+from test_write_place_repeat import WHY, _assert_failed, _going_on, _wait_out
 from test_write_trash_window import break_reads
 
 NOT_SYNCED = "00000000-0000-4000-8000-0000000000e9"
@@ -177,7 +177,7 @@ def _assert_not_sent_again(d: Daemon, fake: FakeNotion, what: str, ready: Ready,
     answer = ready.send()
 
     _assert_failed(d, answer, code)
-    assert len(_sent(d, fake)) == 1
+    assert len(d.sent()) == 1
     assert [_state(fake)] == held
     return str(answer["error"])
 
@@ -465,7 +465,7 @@ def test_the_same_database_named_in_another_spelling_is_the_same(
 
     _done(ready.send())
 
-    assert len(_sent(daemon, fake)) == 2
+    assert len(daemon.sent()) == 2
 
 
 @pytest.mark.parametrize("what", WRITES)
@@ -476,7 +476,7 @@ def test_a_write_that_does_not_wait_takes_no_second_look(
 
     _done(ready.send())
 
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     asked = [m for m, _p, _b, _h in fake.requests[daemon.mark:]]
     reads = len(_read_by_look(what, ready.target))
     assert asked.index("GET") == 0 and asked[:reads + 1].count("GET") == reads

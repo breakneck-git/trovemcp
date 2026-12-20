@@ -10,8 +10,8 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from daemon import DS_OTHER, P2, Daemon
 from fake_notion import FakeNotion
-from test_write_daemon import DS_OTHER, P2, Daemon
 from test_write_move import FOLDER, move_daemon  # noqa: F401 - fixtures
 
 MOVED = {"type": "data_source_id", "data_source_id": DS_OTHER}
@@ -38,10 +38,6 @@ def _asked(d: Daemon, op: str, pid: str = P2) -> dict[str, Any]:
     raise AssertionError(op)
 
 
-def _sent(d: Daemon, fake: FakeNotion) -> list[tuple[str, str]]:
-    return [(m, p) for m, p, _b, _h in fake.requests[d.mark:] if m != "GET"]
-
-
 @pytest.mark.parametrize("op", ["trash_page", "update_page", "append_body", "replace_body",
                                 "add_comment", "apply_template"])
 def test_a_page_moved_to_a_collection_the_profile_does_not_hold_is_not_written(
@@ -54,7 +50,7 @@ def test_a_page_moved_to_a_collection_the_profile_does_not_hold_is_not_written(
     answer = daemon.call(op=op, profile="old_only", page_id=P2, **asked)
 
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
     assert daemon.writes()[-1]["state"] == "refused"
 
 
@@ -70,7 +66,7 @@ def test_a_revert_of_a_page_moved_since_to_a_collection_not_held_is_not_written(
     answer = daemon.call(op="revert", profile="old_only", write_id=done["write_id"])
 
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("op", ["trash_page", "update_page", "append_body", "replace_body",
@@ -86,7 +82,7 @@ def test_a_page_moved_to_a_collection_the_profile_holds_waits_for_the_sync(
 
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert "wait for the sync" in answer["error"]
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 def test_a_page_where_trove_holds_it_takes_one_read_of_the_page(
@@ -116,7 +112,7 @@ def test_a_page_outside_databases_moved_to_a_collection_not_held_is_not_written(
     answer = daemon.call(op=op, profile="old_and_pages", page_id=FOLDER, **asked)
 
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("op", LOOSE_OPS)
@@ -131,7 +127,7 @@ def test_a_page_outside_databases_moved_to_a_collection_held_waits_for_the_sync(
 
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert "wait for the sync" in answer["error"]
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("profile", ["old_and_pages", "folder_only"])

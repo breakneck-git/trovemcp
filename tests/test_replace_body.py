@@ -15,11 +15,11 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import priced
 from test_body import block, other
 from test_read_body import _put
-from test_write_daemon import P1, Daemon
 
 from trove import body_search, db
 from trove.settings import BodySettings

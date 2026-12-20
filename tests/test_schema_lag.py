@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from daemon import TOKEN, Daemon
 from fake_notion import FakeNotion
 from test_sync_runner import FakeClock
 from test_write_admin import PROFILES_4, schema_call
-from test_write_daemon import TOKEN, Daemon
 
 from trove import db
 from trove.catalog import Catalog

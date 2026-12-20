@@ -12,11 +12,11 @@ from __future__ import annotations
 import json
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, _read, priced
 from test_body import block
 from test_read_body import _put
-from test_write_daemon import P1, Daemon
 
 
 def _replace(daemon: Daemon, markdown: str) -> dict:

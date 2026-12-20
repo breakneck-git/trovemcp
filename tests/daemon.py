@@ -1,0 +1,243 @@
+"""The daemon the write tests run, and the workspace it writes to.
+
+A real socket, the sync's own full pass over the fake Notion, a fresh database
+file per test. Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import socket
+from pathlib import Path
+from typing import Any
+
+from fake_notion import FakeNotion
+
+from trove import db, sources
+from trove.notion import NotionClient
+from trove.profiles import ProfileStore
+from trove.settings import Host, Settings, Source, SyncSettings, WriteSettings
+from trove.sync import accounts, passes
+from trove.sync.write_socket import WriteServer
+from trove.sync.writes import WriteService
+from trove.version import stored_version
+
+DS_MAIN = "00000000-0000-4000-8000-0000000000e1"
+DS_PEOPLE = "00000000-0000-4000-8000-0000000000e2"
+DS_OTHER = "00000000-0000-4000-8000-0000000000e3"
+TOKEN = "synthetic-token-0000"
+EDITED = "2026-10-16T10:00:00.000Z"
+NOW = "2026-10-17T07:00:00.000Z"
+
+
+def page_id(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+P1, P2, P3, P4 = page_id(1), page_id(2), page_id(3), page_id(4)
+T11, T12 = page_id(11), page_id(12)
+O21 = page_id(21)
+
+MAIN = Source(name="example_db", data_source_id=DS_MAIN, relations={"eown": "example_people"})
+PEOPLE = Source(
+    name="example_people", data_source_id=DS_PEOPLE, relations={"xbck": "example_db"}
+)
+OTHER = Source(name="other_db", data_source_id=DS_OTHER)
+
+PROFILES = """
+[profiles.editor]
+write = ["example_db"]
+
+[profiles.bystander]
+write = ["other_db"]
+
+[profiles.wide]
+write = ["*"]
+delete = ["example_db"]
+admin = ["page:00000000-0000-4000-8000-000000000099"]
+"""
+
+
+def _p(pid: str, name: str, kind: str, config: dict | None = None) -> dict:
+    return {"id": pid, "name": name, "type": kind, kind: config or {}}
+
+
+def main_schema() -> dict:
+    return {
+        "Name": _p("enam", "Name", "title"),
+        "Amount": _p("eamt", "Amount", "number", {"format": "number"}),
+        "Due": _p("edue", "Due", "date"),
+        "Done": _p("edon", "Done", "checkbox"),
+        "Owner": _p("eown", "Owner", "relation", {
+            "data_source_id": DS_PEOPLE, "type": "dual_property",
+            "dual_property": {"synced_property_id": "xbck", "synced_property_name": "Back"},
+        }),
+        "Status": _p("ests", "Status", "select", {"options": [
+            {"id": "opt-a", "name": "Alpha", "color": "red"},
+            {"id": "opt-b", "name": "Beta", "color": "blue"},
+        ]}),
+        "Labels": _p("etag", "Labels", "multi_select", {"options": [
+            {"id": "tag-x", "name": "x", "color": "gray"},
+            {"id": "tag-y", "name": "y", "color": "gray"},
+        ]}),
+        "Notes": _p("enot", "Notes", "rich_text"),
+        "Total": _p("etot", "Total", "formula", {"expression": "1 + 1"}),
+        "Sum": _p("esum", "Sum", "rollup", {"function": "sum"}),
+        "Files": _p("efil", "Files", "files"),
+        "Site": _p("eurl", "Site", "url"),
+        "Who": _p("ewho", "Who", "people"),
+    }
+
+
+def people_schema() -> dict:
+    return {
+        "Name": _p("xnam", "Name", "title"),
+        "Back": _p("xbck", "Back", "relation", {
+            "data_source_id": DS_MAIN, "type": "dual_property",
+            "dual_property": {"synced_property_id": "eown", "synced_property_name": "Owner"},
+        }),
+    }
+
+
+def text(value: str, **annotations: Any) -> list[dict]:
+    return [{
+        "type": "text", "text": {"content": value, "link": None},
+        "annotations": {"bold": False, "italic": False, "strikethrough": False,
+                        "underline": False, "code": False, "color": "default", **annotations},
+        "plain_text": value, "href": None,
+    }]
+
+
+def main_page(n: int, *, amount: float = 1, link: list[str] | None = None,
+              notes: list[dict] | None = None, capped: bool = False,
+              edited: str = EDITED) -> dict:
+    return {
+        "id": page_id(n),
+        "created_time": "2026-10-01T09:00:00.000Z",
+        "last_edited_time": edited,
+        "properties": {
+            "Name": {"id": "enam", "type": "title", "title": text(f"Item {n}")},
+            "Amount": {"id": "eamt", "type": "number", "number": amount},
+            "Due": {"id": "edue", "type": "date",
+                     "date": {"start": "2026-10-10", "end": None, "time_zone": None}},
+            "Done": {"id": "edon", "type": "checkbox", "checkbox": False},
+            "Owner": {"id": "eown", "type": "relation",
+                     "relation": [{"id": i} for i in (link or [])], "has_more": capped},
+            "Status": {"id": "ests", "type": "select",
+                       "select": {"id": "opt-a", "name": "Alpha", "color": "red"}},
+            "Labels": {"id": "etag", "type": "multi_select", "multi_select": []},
+            "Notes": {"id": "enot", "type": "rich_text",
+                      "rich_text": notes if notes is not None else text("plain")},
+            "Total": {"id": "etot", "type": "formula",
+                      "formula": {"type": "number", "number": 2}},
+            "Sum": {"id": "esum", "type": "rollup",
+                    "rollup": {"type": "number", "number": 0, "function": "sum"}},
+            "Files": {"id": "efil", "type": "files", "files": []},
+            "Site": {"id": "eurl", "type": "url", "url": None},
+            "Who": {"id": "ewho", "type": "people", "people": []},
+        },
+    }
+
+
+def person_page(n: int, back: list[str]) -> dict:
+    return {
+        "id": page_id(n),
+        "created_time": "2026-10-01T09:00:00.000Z",
+        "last_edited_time": EDITED,
+        "properties": {
+            "Name": {"id": "xnam", "type": "title", "title": text(f"Person {n}")},
+            "Back": {"id": "xbck", "type": "relation",
+                     "relation": [{"id": i} for i in back], "has_more": False},
+        },
+    }
+
+
+class Daemon:
+    """The daemon's write side over a real socket, beside its sync: one writer
+    connection and one client for both, as `trove-sync` has them."""
+
+    def __init__(self, root: Path, fake: FakeNotion, *, sleep=lambda s: None,
+                 rps: float = 1000, **service: Any) -> None:
+        self.fake = fake
+        self.root = root
+        self.socket_path = root / "w.sock"
+        self.profiles_path = root / "profiles.toml"
+        self.profiles_path.write_text(PROFILES)
+        self.settings = Settings(
+            sync=SyncSettings(),
+            host=Host(name="example-host", role="replica", db_path=root / "t.db",
+                      incremental_interval_s=30, integration="Trove test"),
+            sources=(MAIN, PEOPLE, OTHER),
+            write=WriteSettings(socket=self.socket_path, profiles=self.profiles_path),
+        )
+        self.conn = db.open_writer(root / "t.db")
+        self.client = NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url,
+                                   sleep=sleep, rps=rps)
+        for source in self.settings.sources:
+            passes.full_pass(self.conn, self.client, self.settings, source, NOW)
+        store = ProfileStore(self.profiles_path, lambda: sources.names(self.conn, self.settings))
+        # No [write.accounts] unless a test gives one: the owner of the profile
+        # file, the account running the tests, writes.
+        service.setdefault("accounts", accounts.Accounts(None))
+        self.service = WriteService(self.conn, self.client, self.settings, store, **service)
+        self.server = WriteServer(self.socket_path, self.service)
+        self.server.start()
+        self.mark = len(fake.requests)
+
+    def close(self) -> None:
+        self.server.close()
+        self.conn.close()
+
+    def call(self, **request: Any) -> dict:
+        request.setdefault("op", "update_page")
+        request.setdefault("caller", "test-caller")
+        return ask(self.socket_path, request)
+
+    def version(self, pid: str) -> str:
+        """The version a caller reads for the page, as `query` shows it: its lists of
+        25 or more whole (`stored_version`), not the sync's column."""
+        row = self.conn.execute(
+            "SELECT props_json, incomplete_json, version FROM pages WHERE id = ?", (pid,)
+        ).fetchone()
+        return stored_version(json.loads(row[0]), row[1], row[2])
+
+    def column(self, pid: str) -> str:
+        """The sync's `version` column of the page: the page as listed, its long
+        lists CAPPED."""
+        return self.conn.execute("SELECT version FROM pages WHERE id = ?", (pid,)).fetchone()[0]
+
+    def props(self, pid: str) -> dict:
+        row = self.conn.execute("SELECT props_json FROM pages WHERE id = ?", (pid,)).fetchone()
+        return json.loads(row[0])
+
+    def writes(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM writes ORDER BY id")]
+
+    def since_mark(self) -> list[tuple[str, str]]:
+        return [(m, p) for m, p, _b, _h in self.fake.requests[self.mark:]]
+
+    def sent(self, writes_only: bool = True, prefix: str | None = None) -> list[tuple[str, str]]:
+        """The requests since the mark: those that are not reads unless
+        `writes_only` is off, of the paths that start with `prefix`."""
+        return [(m, p) for m, p in self.since_mark()
+                if not (writes_only and m == "GET") and p.startswith(prefix or "")]
+
+
+def ask(path: Path, request: dict) -> dict:
+    """One call over the socket: a JSON line out, a JSON line back."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(30)
+        sock.connect(str(path))
+        sock.sendall(json.dumps(request).encode() + b"\n")
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    return json.loads(data)
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()

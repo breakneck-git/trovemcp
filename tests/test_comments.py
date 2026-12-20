@@ -13,10 +13,10 @@ import os
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from daemon import P1, P2, Daemon
 from fake_notion import PERSON_ID, FakeNotion
 from test_body import block, other, text
 from test_write_create import age
-from test_write_daemon import P1, P2, Daemon
 
 from trove.notion import LOOKS_MAX
 from trove.sync import body_read

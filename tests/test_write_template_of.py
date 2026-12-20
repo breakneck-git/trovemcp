@@ -10,8 +10,8 @@ id is invented.
 from __future__ import annotations
 
 import pytest
+from daemon import DS_MAIN, DS_OTHER, P1, Daemon
 from fake_notion import FakeNotion
-from test_write_daemon import DS_MAIN, DS_OTHER, P1, Daemon
 
 OWN = "00000000-0000-4000-8000-0000000000f1"
 ELSEWHERE = "00000000-0000-4000-8000-0000000000f2"

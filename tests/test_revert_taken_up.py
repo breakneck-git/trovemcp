@@ -20,13 +20,13 @@ from __future__ import annotations
 import json
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append
 from test_body import block
 from test_delete_blocks import _body, _delete, _restores
 from test_read_body import _put
 from test_revert_replace_in_place import _stopped_before_the_trash
-from test_write_daemon import P1, Daemon
 from test_write_place_repeat import _going_on
 from test_write_trash_window import break_reads
 

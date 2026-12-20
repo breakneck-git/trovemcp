@@ -1,7 +1,7 @@
 """The trash, the way out of it, and the undoing of a write; also text
 past what one write can carry, a write whose outcome nobody can tell.
 
-The daemon is the one of `test_write_daemon`: a real socket, the sync's own
+The daemon is that of `daemon.py`: a real socket, the sync's own
 database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
 """
 
@@ -14,8 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fake_notion import FakeNotion
-from test_write_daemon import (
+from daemon import (
     DS_MAIN,
     MAIN,
     NOW,
@@ -29,6 +28,7 @@ from test_write_daemon import (
     main_page,
     page_id,
 )
+from fake_notion import FakeNotion
 
 from trove import db
 from trove.sync import passes

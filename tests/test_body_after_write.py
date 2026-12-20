@@ -13,13 +13,13 @@ import copy
 from collections.abc import Callable
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block, text
-from test_delete_blocks_own_content import _read, _sent
+from test_delete_blocks_own_content import _read
 from test_read_body import _put
 from test_server_write import CALLER, _config, _session
 from test_update_block import _table
-from test_write_daemon import P1, Daemon
 
 from trove import body
 
@@ -79,7 +79,7 @@ def _assert_edited(daemon: Daemon, fake: FakeNotion, answer: dict) -> None:
     reverted = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
 
     assert reverted["ok"] is False and reverted["code"] == "version_conflict", reverted
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
     assert _read(daemon)["body_version"] == held
 
 
@@ -257,7 +257,7 @@ def test_an_edit_only_the_version_sees_is_seen(
 
     reverted = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
 
-    assert (now()[kind] == edited, _sent(daemon), reverted.get("code")) \
+    assert (now()[kind] == edited, daemon.sent(), reverted.get("code")) \
         == (True, [], "version_conflict")
     assert answer["body_version"] is None and answer["warning"] == WARNING
 

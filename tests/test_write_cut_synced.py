@@ -12,22 +12,13 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-from test_write_daemon import (
-    DS_MAIN,
-    MAIN,
-    NOW,
-    P4,
-    Daemon,
-    FakeNotion,
-    main_page,
-    page_id,
-    passes,
-)
+from daemon import DS_MAIN, MAIN, NOW, P4, Daemon, main_page, page_id
+from fake_notion import FakeNotion
 
 from trove.catalog import Catalog
 from trove.flatten import strip_volatile
 from trove.settings import Settings, SyncSettings
-from trove.sync import relations, write
+from trove.sync import passes, relations, write
 from trove.sync.pages import by_id
 from trove.version import page_version
 

@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from daemon import P1, PROFILES, Daemon
 from fake_notion import FakeNotion
 from test_write_create import age, create
-from test_write_daemon import P1, PROFILES, Daemon
 from test_write_peer import _update, _with_peer
 
 from trove import profiles

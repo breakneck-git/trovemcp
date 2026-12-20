@@ -14,9 +14,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import pytest
+from daemon import DS_MAIN, DS_OTHER, P2, Daemon
 from fake_notion import FakeNotion
 from test_write_create import create as create_row
-from test_write_daemon import DS_MAIN, DS_OTHER, P2, Daemon
 from test_write_outside import (
     CHILD,
     ROOT,
@@ -26,14 +26,7 @@ from test_write_outside import (
     created,
     outside_daemon,  # noqa: F401
 )
-from test_write_place_repeat import (
-    WHY,
-    _assert_failed,
-    _going_on,
-    _reads,
-    _sent,
-    _wait_out,
-)
+from test_write_place_repeat import WHY, _assert_failed, _going_on, _reads, _wait_out
 from test_write_trash_window import break_reads
 
 from trove.sync import writes
@@ -142,7 +135,7 @@ def test_a_page_moved_to_a_place_not_held_is_not_moved_at_the_repeat(
     answer = send()
 
     _assert_failed(daemon, answer, "forbidden")
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert fake.page(move.page_id)["parent"] == under(STRAY)
 
 
@@ -158,7 +151,7 @@ def test_a_page_moved_to_another_place_held_is_not_moved_at_the_repeat(
 
     _assert_failed(daemon, answer, "version_conflict")
     assert f"under page_id {ROOT}" in answer["error"]
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert fake.page(move.page_id)["parent"] == under(ROOT)
     before = json.loads(daemon.writes()[-1]["before_json"])["parent"]
     assert {before["type"]: before[before["type"]]}.items() <= move.was.items()
@@ -176,7 +169,7 @@ def test_a_page_is_not_moved_at_the_repeat_under_one_that_left_the_area(
 
     _assert_failed(daemon, answer, "forbidden")
     assert f"no admin on page {move.target}" in answer["error"]
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert fake.page(move.page_id)["parent"] == was
 
 
@@ -195,7 +188,7 @@ def test_a_look_that_cannot_be_taken_before_a_move_is_sent_again_ends_it_failed(
     _going_on(daemon, fake)
 
     _assert_failed(daemon, answer, code)
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert fake.page(move.page_id)["parent"] == was
 
 
@@ -239,7 +232,7 @@ def test_a_revert_of_a_move_checks_the_rights_where_the_page_is_first(
     assert answer.get("code") == "forbidden", answer
     last = daemon.writes()[-1]
     assert (last["state"], last["reason"]) == ("refused", "forbidden")
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 # -- a new page --------------------------------------------------------------------

@@ -6,9 +6,9 @@ Every id, name and value is invented.
 from __future__ import annotations
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_write_create import MAIN_PARENT
-from test_write_daemon import P1, Daemon
 from test_write_icon import NOT_EMOJI, SAYS
 
 

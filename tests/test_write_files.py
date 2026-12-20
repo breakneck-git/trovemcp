@@ -4,7 +4,7 @@ database, refusals before any request, and a revert.
 
 A file Notion hosts is written only by a file upload, which Trove does not
 make: a write or a revert that would need one is refused `api_unsupported`.
-The daemon is the one of `test_write_daemon`, whose main collection has a
+The daemon is that of `daemon.py`, whose main collection has a
 `Files` property. Every id, name and link is invented.
 """
 
@@ -16,19 +16,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from daemon import DS_MAIN, P1, T11, Daemon, _p, main_page, main_schema, page_id
 from fake_notion import FakeNotion, database_of
 from test_server_write import CALLER, CONFIRM, _config, _payload, _refusal, _session
 from test_write_admin import PROFILES_4, stored_hash
-from test_write_daemon import (
-    DS_MAIN,
-    P1,
-    T11,
-    Daemon,
-    _p,
-    main_page,
-    main_schema,
-    page_id,
-)
 from test_write_place_repeat import _assert_failed, _wait_out
 
 from trove.sync import write_journal

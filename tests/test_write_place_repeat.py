@@ -19,12 +19,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from daemon import DS_MAIN, DS_OTHER, P2, Daemon
 from fake_notion import FakeNotion
 from test_body import block
 from test_comments import _comment_posts
 from test_read_body import _put
 from test_write_create import create
-from test_write_daemon import DS_MAIN, DS_OTHER, P2, Daemon
 from test_write_live_place import _body_version
 from test_write_move import move_daemon  # noqa: F401 - fixtures
 from test_write_trash_window import break_reads
@@ -157,10 +157,6 @@ def _holds(fake: FakeNotion, page_id: str) -> Any:
     return copy.deepcopy((page, fake._children.get(page_id), fake.comments()))
 
 
-def _sent(d: Daemon, fake: FakeNotion) -> list[tuple[str, str]]:
-    return [(m, p) for m, p, _b, _h in fake.requests[d.mark:] if m != "GET"]
-
-
 def _reads(d: Daemon, fake: FakeNotion, page_id: str) -> int:
     return sum((m, p) == ("GET", f"/v1/pages/{page_id}")
                for m, p, _b, _h in fake.requests[d.mark:])
@@ -199,7 +195,7 @@ def test_a_page_moved_to_a_collection_not_held_is_not_written_at_the_repeat(
 
     _assert_failed(daemon, answer, "forbidden")
     assert "other_db" in answer["error"]
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert _holds(fake, case.page_id) == before
 
 
@@ -216,7 +212,7 @@ def test_a_page_moved_to_a_collection_held_waits_for_the_sync_at_the_repeat(
 
     _assert_failed(daemon, answer, "version_conflict")
     assert "wait for the sync" in answer["error"]
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert _holds(fake, case.page_id) == before
 
 
@@ -230,7 +226,7 @@ def test_a_page_moved_to_a_collection_trove_does_not_sync_is_unknown_collection(
     answer = _append(case)
 
     _assert_failed(daemon, answer, "unknown_collection")
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
 
 
 @pytest.mark.parametrize("why, code", [("fails", "notion_error"), ("stops", "sync_down")])
@@ -247,7 +243,7 @@ def test_a_look_that_cannot_be_taken_before_the_repeat_ends_the_write_failed(
     _going_on(daemon, fake)
 
     _assert_failed(daemon, answer, code)
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert _holds(fake, P2) == before
 
 
@@ -316,7 +312,7 @@ def test_each_wait_of_one_request_takes_a_look_of_its_own(
     answer = _append(case)
 
     _assert_failed(daemon, answer, "forbidden")
-    assert len(_sent(daemon, fake)) == 2
+    assert len(daemon.sent()) == 2
     assert fake.block_ids(P2) == [b["id"] for b in case.blocks]
 
 
@@ -335,7 +331,7 @@ WHY = [("fails", "notion_error"), ("stops", "sync_down")]
 
 
 def _times(d: Daemon, fake: FakeNotion, method: str) -> int:
-    return sum(m == method for m, _p in _sent(d, fake))
+    return sum(m == method for m, _p in d.sent())
 
 
 @pytest.mark.parametrize("what", TWICE)
@@ -492,7 +488,7 @@ def test_a_page_moved_before_the_first_block_is_restored_counts_no_blocks(
     answer = case.revert()
 
     _assert_failed(daemon, answer, "forbidden")
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
     assert answer["error"] == "forbidden: profile 'old_only' has no write on 'other_db'"
 
 
@@ -535,7 +531,7 @@ def test_a_write_of_content_is_not_sent_again_after_a_lost_answer(
         assert daemon.writes()[-1]["state"] == "done"
     else:
         _assert_unknown(daemon, answer)
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert _reads(daemon, fake, P2) == reads
 
 
@@ -591,7 +587,7 @@ def test_a_page_moved_after_a_lost_answer_is_not_trashed_nor_restored(
     answer = WRITES[what][1](case)
 
     _assert_failed(daemon, answer, "forbidden")
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert _holds(fake, P2) == before
 
 
@@ -610,5 +606,5 @@ def test_a_page_moved_while_its_body_is_read_is_not_trashed(
     assert answer.get("code") == "forbidden", answer
     last = daemon.writes()[-1]
     assert (last["state"], last["reason"]) == ("refused", "forbidden")
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
     assert _holds(fake, case.page_id) == before

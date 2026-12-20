@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+from daemon import DS_MAIN, O21, P2, Daemon
 from fake_notion import FakeNotion
 from test_body import block
 from test_create_database import make
@@ -34,7 +35,6 @@ from test_write_admin_repeat import (
 from test_write_admin_repeat import PROFILES as ADMIN_PROFILES
 from test_write_admin_repeat import WRITES as ADMIN_WRITES
 from test_write_create import create
-from test_write_daemon import DS_MAIN, O21, P2, Daemon
 from test_write_first_request import (
     OF_PAGE,
     PAGE,

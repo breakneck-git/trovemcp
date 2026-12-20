@@ -17,11 +17,11 @@ import copy
 from typing import Any
 
 import pytest
+from daemon import P2, Daemon
 from fake_notion import FakeNotion
 from test_body import text
-from test_write_daemon import P2, Daemon
 from test_write_move import move_daemon  # noqa: F401 - fixtures
-from test_write_place_repeat import AWAY, WRITES, _ready, _sent, _wait_out
+from test_write_place_repeat import AWAY, WRITES, _ready, _wait_out
 
 # The writes that erase the body they read first.
 ERASE = ["replace_body", "revert of a replace_body", "apply_template_destructive",
@@ -58,11 +58,11 @@ def test_a_body_edited_in_the_wait_of_a_429_is_not_erased(
     assert "body has changed" in answer["error"], answer
     row = daemon.writes()[-1]
     assert (row["state"], row["reason"]) == ("failed", "version_conflict"), row
-    assert len(_sent(daemon, fake)) == 1  # the request the 429 answered, not again
+    assert len(daemon.sent()) == 1  # the request the 429 answered, not again
     edited = _body(fake)
     assert edited[0][edited[0]["type"]]["rich_text"][0]["plain_text"] == (
         "edited in Notion meanwhile")
-    assert [m for m, _p in _sent(daemon, fake) if m == "DELETE"] == []
+    assert [m for m, _p in daemon.sent() if m == "DELETE"] == []
 
 
 @pytest.mark.parametrize("what", ERASE)
@@ -86,7 +86,7 @@ def test_a_page_moved_and_its_body_edited_in_the_wait_of_a_429_is_refused_by_its
     assert "other_db" in answer["error"], answer
     row = daemon.writes()[-1]
     assert (row["state"], row["reason"]) == ("failed", "forbidden"), row
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
 
 
 @pytest.mark.parametrize("waits", [True, False], ids=["429", "no 429"])
@@ -103,7 +103,7 @@ def test_a_body_not_edited_in_the_wait_of_a_429_is_written_after_one_more_read_o
 
     assert answer["ok"] is True, answer
     assert daemon.writes()[-1]["state"] == "done"
-    sent = _sent(daemon, fake)
+    sent = daemon.sent()
     assert sent[0][0] == method and (len(sent) > 1 and sent[1] == sent[0]) is waits
     # Two requests a read of the body: by read_body for its version (a revert takes
     # it from its row), by the write before, after it but for a template, and once

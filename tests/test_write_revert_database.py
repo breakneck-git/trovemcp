@@ -15,9 +15,9 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, MAIN, OTHER, PEOPLE, Daemon
 from fake_notion import FakeNotion, database_of
 from test_write_admin import PROFILES_4
-from test_write_daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, MAIN, OTHER, PEOPLE, Daemon
 
 DB_MAIN, DB_OTHER = database_of(DS_MAIN), database_of(DS_OTHER)
 BOTH = """

@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from daemon import DS_MAIN, MAIN, NOW, P1, PROFILES, Daemon
 from fake_notion import FakeNotion
 from test_server_write import CALLER, _config, _session
-from test_write_daemon import DS_MAIN, MAIN, NOW, P1, PROFILES, Daemon
 
 from trove.errors import ConfigInvalid
 from trove.profiles import parse

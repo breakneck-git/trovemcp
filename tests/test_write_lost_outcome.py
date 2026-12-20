@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from daemon import DS_MAIN, P1, P2, P4, Daemon, page_id
 from fake_notion import FakeNotion
-from test_write_daemon import DS_MAIN, P1, P2, P4, Daemon, page_id
 from test_write_live_place import _body_version
 from test_write_move import held, move_daemon  # noqa: F401 - fixtures
 from test_write_place_repeat import (

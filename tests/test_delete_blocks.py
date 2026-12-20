@@ -10,12 +10,12 @@ from __future__ import annotations
 import json
 
 import pytest
+from daemon import P1, P2, Daemon
 from fake_notion import FakeNotion
 from test_append_body import gets_after_the_last_delete, priced, stopped_revert
 from test_body import block
 from test_delete_blocks_own_content import FULL
 from test_read_body import _put
-from test_write_daemon import P1, P2, Daemon
 
 from trove.sync import body_read
 

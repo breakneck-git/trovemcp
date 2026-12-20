@@ -1,7 +1,7 @@
 """A write to a page its collection's window has cut (`window_days`): the database
 holds no row of it, and the refusal says why, `outside_window`.
 
-The daemon is the one of `test_write_daemon`, its `example_db` kept for the last 90
+The daemon is that of `daemon.py`, its `example_db` kept for the last 90
 days by Due. Every id, name and value is invented.
 """
 
@@ -12,21 +12,10 @@ from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
+import daemon as write_daemon
 import pytest
-import test_write_daemon
+from daemon import DS_MAIN, DS_OTHER, MAIN, NOW, P1, P2, P3, Daemon, main_page, page_id
 from fake_notion import FakeNotion, database_of
-from test_write_daemon import (
-    DS_MAIN,
-    DS_OTHER,
-    MAIN,
-    NOW,
-    P1,
-    P2,
-    P3,
-    Daemon,
-    main_page,
-    page_id,
-)
 
 from trove import db, sources
 from trove.notion import NotionHTTPError
@@ -54,7 +43,7 @@ def _due(page: dict, start: str | None) -> dict:
 def windowed_daemon(short_dir: Path, fake: FakeNotion,
                     monkeypatch: pytest.MonkeyPatch) -> Iterator[Daemon]:
     """P1 is in the window, P2 was cut by it."""
-    monkeypatch.setattr(test_write_daemon, "MAIN", WINDOWED)
+    monkeypatch.setattr(write_daemon, "MAIN", WINDOWED)
     _due(fake.page(P2), OLD)
     d = Daemon(short_dir, fake)
     d.profiles_path.write_text(PROFILES)
@@ -198,7 +187,7 @@ def test_a_revert_of_a_create_under_a_page_promises_no_pass_where_pages_are_left
 ) -> None:
     """The daemon started again with `[sync] exclude = ["pages"]` after the create: no
     pass reads the pages outside databases any more."""
-    monkeypatch.setattr(test_write_daemon, "MAIN", WINDOWED)
+    monkeypatch.setattr(write_daemon, "MAIN", WINDOWED)
     before = Daemon(short_dir, fake)
     try:
         before.profiles_path.write_text(PROFILES)
@@ -206,7 +195,7 @@ def test_a_revert_of_a_create_under_a_page_promises_no_pass_where_pages_are_left
         _forget(before, made["id"])
     finally:
         before.close()
-    monkeypatch.setattr(test_write_daemon, "SyncSettings",
+    monkeypatch.setattr(write_daemon, "SyncSettings",
                         lambda: SyncSettings(exclude=(db.PAGES,)))
     d = Daemon(short_dir, fake)
     try:

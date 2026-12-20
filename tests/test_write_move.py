@@ -1,6 +1,6 @@
 """A page moved to another collection or under a page, and moved back.
 
-The daemon is the one of `test_write_daemon`: a real socket, the sync's own
+The daemon is that of `daemon.py`: a real socket, the sync's own
 database, the fake Notion on 127.0.0.1. Every id, name and value is invented.
 """
 
@@ -12,9 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fake_notion import FakeNotion
-from test_server_write import CALLER, _config, _session
-from test_write_daemon import (
+from daemon import (
     DS_MAIN,
     DS_OTHER,
     MAIN,
@@ -29,6 +27,8 @@ from test_write_daemon import (
     page_id,
     text,
 )
+from fake_notion import FakeNotion
+from test_server_write import CALLER, _config, _session
 
 from trove import db, sources
 from trove.sync import outside, passes, writes

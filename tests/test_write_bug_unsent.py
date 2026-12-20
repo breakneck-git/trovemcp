@@ -15,15 +15,15 @@ import logging
 from collections.abc import Callable, Iterator
 from typing import Any
 
+import daemon as write_daemon
 import pytest
-import test_write_daemon
+from daemon import NOW, P2, Daemon
 from fake_notion import FakeNotion
 from test_write_broken_look import _logged
 from test_write_create import create
-from test_write_daemon import NOW, P2, Daemon
 from test_write_files import BRIEF, HOSTED
 from test_write_move import move_daemon  # noqa: F401 - fixtures
-from test_write_place_repeat import WRITES, Case, _holds, _ready, _sent
+from test_write_place_repeat import WRITES, Case, _holds, _ready
 
 from trove.notion import NotionClient
 from trove.sync import passes
@@ -55,7 +55,7 @@ def _breaks(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], None]]:
     request of any kind, before it is sent (`first`), or as soon as its first request
     that writes was sent (`sent`). The server hears the answer as it would (`heard`)."""
     real = NotionClient._send
-    monkeypatch.setattr(test_write_daemon, "ask", heard)
+    monkeypatch.setattr(write_daemon, "ask", heard)
 
     def send(self: NotionClient, method: str, path: str, body: dict | None,
              attempt: int, write: bool = False) -> dict:
@@ -145,7 +145,7 @@ def test_a_bug_before_the_first_request_is_answered_and_says_nothing_was_written
         answer = send()
 
     assert_nothing_written(daemon, answer, caplog)
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
     assert _holds(fake, case.page_id) == before
     again = send()
     assert again.get("ok") is True, again
@@ -161,5 +161,5 @@ def test_a_bug_once_a_request_was_sent_is_an_outcome_unknown(
     answer = send()
 
     assert answer.get("code") == "outcome_unknown", answer
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert daemon.writes()[-1]["state"] in ("failed", "unknown")

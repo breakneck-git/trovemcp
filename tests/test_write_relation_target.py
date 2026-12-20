@@ -15,10 +15,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, Daemon
 from fake_notion import FakeNotion
 from test_create_database import ADMIN, posted
 from test_write_admin import PROFILES_4, schema_call, source_patches
-from test_write_daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, Daemon
 from test_write_outside import ROOT, outside_daemon  # noqa: F401 - fixture
 
 UNSYNCED = "00000000-0000-4000-8000-0000000000ff"

@@ -16,14 +16,14 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from daemon import DS_MAIN, DS_OTHER, P2, P4, Daemon
 from fake_notion import FakeNotion
 from test_body import block
 from test_read_body import _put
-from test_write_daemon import DS_MAIN, DS_OTHER, P2, P4, Daemon
 from test_write_live_place import _body_version
 from test_write_nested_place import _pause
 from test_write_outside import CHILD, STRAY, outside_daemon  # noqa: F401
-from test_write_place_repeat import AWAY, _holds, _reads, _sent, _wait_out
+from test_write_place_repeat import AWAY, _holds, _reads, _wait_out
 from test_write_update_window import MANY, cut_owner
 
 from trove.notion import LOOKS_MAX
@@ -153,7 +153,7 @@ def _away(case: Case) -> dict:
 
 def _assert_not_sent(d: Daemon, fake: FakeNotion, answer: dict, code: str) -> None:
     assert answer.get("code") == code, answer
-    assert _sent(d, fake) == []
+    assert d.sent() == []
     last = d.writes()[-1]
     assert (last["state"], last["reason"]) == ("failed", code), last
 
@@ -206,7 +206,7 @@ def test_a_page_that_stays_is_written_after_one_more_look(
     before = fake.requests[daemon.mark:][:_asked(daemon, fake)]
     page = ("GET", f"/v1/pages/{case.page_id}")
     assert [(m, p) for m, p, _b, _h in before].count(page) == 2
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
 
 
 @EACH
@@ -247,7 +247,7 @@ def test_the_read_of_the_page_is_all_an_apply_template_waits_on(
     answer = daemon.call(op="apply_template", profile="area", page_id=P2, template="default")
 
     assert answer.get("code") == "forbidden", answer
-    assert _sent(daemon, fake) == []
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("what", ["update_page", "trash_page", "revert of an update_page",
@@ -313,5 +313,5 @@ def test_a_page_moved_while_the_look_after_a_lost_answer_waited_is_not_written_a
     answer = send()
 
     assert answer.get("code") == "forbidden", answer
-    assert len(_sent(daemon, fake)) == 1
+    assert len(daemon.sent()) == 1
     assert daemon.writes()[-1]["state"] == "failed"

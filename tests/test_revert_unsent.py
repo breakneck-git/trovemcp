@@ -13,6 +13,7 @@ import json
 from collections.abc import Callable
 
 import pytest
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, _read
 from test_body import block
@@ -20,7 +21,6 @@ from test_delete_blocks import _delete
 from test_read_body import _put
 from test_revert_replace_in_parts import _edited, _replaced
 from test_revert_replace_in_place import _revert, _row, _stopped_before_the_trash
-from test_write_daemon import P1, Daemon
 
 from trove.sync import write_journal
 

@@ -14,11 +14,11 @@ import sqlite3
 from contextlib import closing
 
 import pytest
+from daemon import DS_OTHER, NOW, P1, PROFILES, Daemon, page_id, text
 from fake_notion import FakeNotion
 from test_append_body import priced
 from test_body import block, other
 from test_read_body import _put
-from test_write_daemon import DS_OTHER, NOW, P1, PROFILES, Daemon, page_id, text
 
 from trove import db, profiles, sources
 from trove.sync import body_read, outside
@@ -48,11 +48,6 @@ def _delete(daemon: Daemon, block_ids: list[str], profile: str, pid: str = P1,
                        expected_body_version=_read(daemon, pid)["body_version"], **extra)
 
 
-def _sent(daemon: Daemon) -> list[tuple[str, str]]:
-    """The requests since the mark that are not reads."""
-    return [(method, path) for method, path in daemon.since_mark() if method != "GET"]
-
-
 def _own(kind: str) -> dict:
     title = "Sub" if kind == "child_page" else "Inline"
     return {**other(kind, {"title": title}), "has_children": True}
@@ -69,7 +64,7 @@ def _assert_refused(daemon: Daemon, answer: dict, level: str, *said: str) -> Non
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
     for word in (f"level {level}", *said):
         assert word in answer["error"], answer
-    assert _sent(daemon) == []
+    assert daemon.sent() == []
     row = daemon.writes()[-1]
     assert (row["op"], row["state"], row["reason"]) == ("delete_blocks", "refused", "forbidden")
 

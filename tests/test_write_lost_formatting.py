@@ -15,8 +15,8 @@ import copy
 from typing import Any
 
 import pytest
+from daemon import DS_MAIN, MAIN, NOW, P1, Daemon, main_page, page_id, text
 from fake_notion import FakeNotion
-from test_write_daemon import DS_MAIN, MAIN, NOW, P1, Daemon, main_page, page_id, text
 from test_write_trash_window import assert_unknown
 
 from trove.sync import passes
