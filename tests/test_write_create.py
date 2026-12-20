@@ -1951,12 +1951,43 @@ def test_a_title_in_place_of_an_id_is_refused_before_it_is_sent(
     assert op == "update_page" or daemon.requests() == []
 
 
+_ID_VALUES = (("name", "pid", "kind"),
+              [("Owner", "eown", "relation"), ("Who", "ewho", "people")])
+
+
+def _spelled_write(daemon: Daemon, op: str, name: str, spelled: str, **extra: object) -> dict:
+    """A write of `name` as the one id T11, in capitals and without dashes, in `spelled`."""
+    target = {"parent": MAIN_PARENT} if op == "create_page" else {
+        "page_id": P1, "expected_version": daemon.version(P1)}
+    return daemon.call(op=op, profile="editor", **target, **extra,
+                       properties={name: [spelled % T11.replace("-", "").upper()]})
+
+
 @pytest.mark.parametrize("spelled", ["%s", "{%s}", "urn:uuid:%s"])
-def test_a_relation_takes_an_id_in_any_spelling(
-    daemon: Daemon, fake: FakeNotion, spelled: str
+@pytest.mark.parametrize(*_ID_VALUES)
+@pytest.mark.parametrize("op", ["create_page", "update_page"])
+def test_a_relation_or_people_value_takes_an_id_in_any_spelling(
+    daemon: Daemon, fake: FakeNotion, op: str, name: str, pid: str, kind: str, spelled: str
 ) -> None:
-    answer = create(daemon, properties={"Owner": [spelled % T11.replace("-", "").upper()]})
+    dry = _spelled_write(daemon, op, name, spelled, dry_run=True)
+
+    assert dry["ok"] is True, dry
+    assert dry["notion_request"]["body"]["properties"][pid] == {kind: [{"id": T11}]}
+    assert dry["diff"][name][1] == [T11]
+
+
+@pytest.mark.parametrize("spelled", ["%s", "{%s}", "urn:uuid:%s"])
+@pytest.mark.parametrize(*_ID_VALUES)
+@pytest.mark.parametrize("op", ["create_page", "update_page"])
+def test_an_id_in_any_spelling_is_found_as_asked_after_a_lost_answer(
+    daemon: Daemon, fake: FakeNotion, op: str, name: str, pid: str, kind: str, spelled: str
+) -> None:
+    """The page read back spells the id one way: what was asked is compared as that."""
+    fake.fail("/v1/pages", 502, 1, method="POST" if op == "create_page" else "PATCH",
+              applied=True)
+
+    answer = _spelled_write(daemon, op, name, spelled)
 
     assert answer["ok"] is True, answer
-    (body,) = fake.posts()
-    assert body["properties"]["eown"] == {"relation": [{"id": T11}]}
+    assert "not_as_asked" not in answer, answer
+    assert answer["diff"][name][1] == [T11]
