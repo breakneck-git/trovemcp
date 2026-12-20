@@ -37,6 +37,7 @@ from support import NOTION_VERSION
 from trove import db
 from trove.notion import NotionClient, WriteUncertain
 from trove.sync import body_read, passes
+from trove.sync.write_journal import LANDED_THEN_FAILED
 
 PROFILES_3 = PROFILES + """
 [profiles.cleaner]
@@ -1780,15 +1781,12 @@ def test_another_request_with_the_key_of_a_create_broken_before_its_post_is_a_mi
 def test_a_row_that_said_unsent_and_then_posted_is_never_posted_again(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A daemon stopped after its row said no POST went, then a retry whose POST
-    landed and broke after it: the row no longer says so, and the next retry
-    takes the page it made rather than making a second one."""
+    """A row a bug ended before its POST, then a retry with the key whose POST
+    landed and broke after it: the row no longer says no POST went, and the next
+    retry takes the page it made rather than making a second one."""
     _broken_create(daemon, monkeypatch, lands=False)
     (row,) = daemon.writes()
-    with daemon.conn:
-        daemon.conn.execute("UPDATE writes SET state = 'unknown', reason = 'daemon_stopped' "
-                            "WHERE id = ?", (row["id"],))
-    age(daemon, row["id"], 120)
+    assert row["state"] == "failed" and _unsent(daemon, row["id"])
     real = daemon.service._learn
     calls = {"n": 0}
 
@@ -1804,7 +1802,9 @@ def test_a_row_that_said_unsent_and_then_posted_is_never_posted_again(
     with pytest.raises(RuntimeError):
         daemon.service.handle(call, os.getuid())
     (made,) = created_ids(fake)
-    assert not _unsent(daemon, row["id"])
+    (after,) = daemon.writes()
+    assert after["state"] == "failed" and not _unsent(daemon, row["id"]), dict(after)
+    assert after["reason"] == f"{LANDED_THEN_FAILED}: RuntimeError", dict(after)
 
     again = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
 

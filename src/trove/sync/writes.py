@@ -1314,11 +1314,11 @@ class WriteService:
         429, or sent the first time once the client paused since (`_allow_parent`), and
         never twice on its own: after a lost answer the collection is looked through; no
         page there leaves the outcome unknown, for a page just made may not be listed yet
-        — a retry with the key looks again before it makes one. Its row stops saying
-        that no POST went (`UNSENT`) before the first goes."""
+        — a retry with the key looks again before it makes one. A row that says no POST
+        went (`UNSENT`) is a `failed` one, and only `again_unsent` makes it `pending`
+        again, no longer saying so: the row it posts into says nothing of it."""
         journal.keeps_lost_at = False
         journal.lost_at = None
-        journal.sending()
         try:
             with before_repeat(self._client, lambda: self._allow_parent(profile, create),
                                since=create.since):
