@@ -318,7 +318,7 @@ class ProfileStore:
                 self._loaded = Loaded(str(self._path), None, None, exc.strerror or str(exc))
                 return self._loaded
             known = frozenset(self._known())
-            around = _mode_of(self._path.parent)
+            around = _directories_of(self._path)
             if self._loaded is not None and _stamp(st, known, around) == self._stamp:
                 return self._loaded
             # The stamp is of the file read: another put at the path since the
@@ -331,13 +331,13 @@ class ProfileStore:
                 log.error("profiles %s cannot be used: %s", self._path, self._loaded.error)
             return self._loaded
 
-    def _read(self, known: frozenset[str], seen: os.stat_result, around: int | None,
+    def _read(self, known: frozenset[str], seen: os.stat_result, around: _Around,
               ) -> tuple[Loaded, os.stat_result]:
         """The bytes, their owner, their mode and the stat they are stamped by, from
         one open file: another put at the path since it was looked at cannot give
         one of them. `seen` is told for a file that cannot be read. A file others
         may write, or put another in the place of (`_loose`), is not used: whoever
-        may gives themself any profile. `around` is the mode of its directory."""
+        may gives themself any profile. `around` is its directories (`_directories_of`)."""
         try:
             with self._path.open("rb") as file:
                 st = os.fstat(file.fileno())
@@ -347,7 +347,7 @@ class ProfileStore:
                           seen.st_uid), seen
         owner = st.st_uid
         sha = hashlib.sha256(data).hexdigest()
-        loose = _loose(self._path, st.st_mode, around)
+        loose = _loose(Path(os.path.realpath(self._path)), st.st_mode, around)
         if loose is not None:
             return Loaded(str(self._path), None, sha, loose, owner), st
         try:
@@ -360,15 +360,26 @@ class ProfileStore:
         return Loaded(str(self._path), profiles, sha, None, owner), st
 
 
-_Stamp = tuple[int, int, int, int, int, int | None, frozenset[str]]
+# The directories of the profile file, each with its mode (None: it cannot be
+# looked at): the one the path names it in, and the one it is in once links are
+# followed. Either may put another file in its place.
+_Around = tuple[tuple[Path, int | None], ...]
+_Stamp = tuple[int, int, int, int, int, _Around, frozenset[str]]
 
 
-def _stamp(st: os.stat_result, known: frozenset[str], around: int | None) -> _Stamp:
+def _stamp(st: os.stat_result, known: frozenset[str], around: _Around) -> _Stamp:
     """What, moved, has the file read again: mtime, ctime (a write whose mtime was
     put back, of the same size, moves it; no call sets it; a chmod moves it too),
-    size, inode, owner (a chown leaves the mtime as it was), the mode of its
-    directory, and the collections."""
+    size, inode, owner (a chown leaves the mtime as it was), its directories and
+    their modes, and the collections."""
     return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, st.st_uid, around, known)
+
+
+def _directories_of(path: Path) -> _Around:
+    """The directory `path` names the file in and the one the file is in, links
+    followed, each once, with its mode."""
+    dirs = dict.fromkeys([path.parent, Path(os.path.realpath(path)).parent])
+    return tuple((d, _mode_of(d)) for d in dirs)
 
 
 def _mode_of(directory: Path) -> int | None:
@@ -379,16 +390,17 @@ def _mode_of(directory: Path) -> int | None:
         return None
 
 
-def _loose(path: Path, mode: int, around: int | None) -> str | None:
-    """Why the profile file at `path`, of `mode` in a directory of mode `around`,
-    may be written by others than its owner, or put in its place: it is writable
-    by its group or by all, or its directory is without the sticky bit; None when it
-    is not. A directory that cannot be looked at is not judged."""
+def _loose(path: Path, mode: int, around: _Around) -> str | None:
+    """Why the profile file at `path` (links followed), of `mode`, in the
+    directories `around`, may be written by others than its owner, or have
+    another put in its place: it is writable by its group or by all, or one of
+    them is without the sticky bit; None when it is not. A directory that cannot be
+    looked at is not judged."""
     if mode & (stat.S_IWGRP | stat.S_IWOTH):
         return _open_to_others(path, mode)
-    if around is not None and around & (stat.S_IWGRP | stat.S_IWOTH) and not (
-            around & stat.S_ISVTX):
-        return _open_to_others(path.parent, around)
+    for directory, of in around:
+        if of is not None and of & (stat.S_IWGRP | stat.S_IWOTH) and not of & stat.S_ISVTX:
+            return _open_to_others(directory, of)
     return None
 
 

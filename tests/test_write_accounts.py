@@ -633,3 +633,42 @@ def test_a_write_by_a_profile_file_others_may_write_is_config_invalid(daemon: Da
     assert answer["ok"] is False and answer["code"] == "config_invalid", answer
     assert "chmod g-w,o-w" in answer["error"]
     assert daemon.since_mark() == []
+
+
+def test_a_link_to_a_profile_file_in_a_directory_others_may_write_is_refused(
+    tmp_path: Path
+) -> None:
+    target = profile_file_in(tmp_path, 0o640, 0o777)
+    safe = tmp_path / "safe"
+    safe.mkdir(mode=0o750)
+    link = safe / "link.toml"
+    link.symlink_to(target)
+    try:
+        loaded = ProfileStore(link, lambda: {"example_db"}).load()
+    finally:
+        target.parent.chmod(0o750)
+
+    real = Path(os.path.realpath(target.parent))
+    assert loaded.profiles is None
+    assert loaded.error == (
+        f"{real} may be written by others (mode 0777): run chmod g-w,o-w {real}")
+
+
+def test_a_link_in_a_directory_others_may_write_to_a_profile_file_is_refused(
+    tmp_path: Path
+) -> None:
+    """Whoever may write the link's directory puts another link in its place."""
+    target = profile_file_in(tmp_path, 0o640, 0o750)
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    loose.chmod(0o777)
+    link = loose / "link.toml"
+    link.symlink_to(target)
+    try:
+        loaded = ProfileStore(link, lambda: {"example_db"}).load()
+    finally:
+        loose.chmod(0o750)
+
+    assert loaded.profiles is None
+    assert loaded.error == (
+        f"{loose} may be written by others (mode 0777): run chmod g-w,o-w {loose}")
