@@ -279,7 +279,8 @@ class AdminWrites:
             body = _database_body(request)
             look = self._database(journal, profile, op, request.get("collection"))
             return self._write_database(journal, look, body, None,
-                                        dry_run=bool(request.get("dry_run")))
+                                        dry_run=bool(request.get("dry_run")),
+                                        says_revertible=True)
         if op in ("trash_database", "restore_database"):
             look = self._database(journal, profile, op, request.get("collection"))
             return self._write_database(journal, look, {"in_trash": op == "trash_database"}, None,
@@ -704,11 +705,17 @@ class AdminWrites:
         return parent["database_id"]
 
     def _write_database(self, journal: Journal, look: _Look, body: dict,
-                        expect: dict | None, *, dry_run: bool) -> dict:
+                        expect: dict | None, *, dry_run: bool,
+                        says_revertible: bool = False) -> dict:
         """PATCH the database; with `expect` (a revert), only while it still holds
-        what the write being reverted left."""
+        what the write being reverted left. `says_revertible`: the answer says
+        whether a revert can put back the icon and the cover the write sets — an
+        update_database's; a trash, a restore and a revert set neither."""
         def unchanged(database: dict) -> None:
             _unchanged_flat("database", expect, database)
+
+        def revertible() -> dict[str, bool]:
+            return {"revertible": _database_revertible(before.held)} if says_revertible else {}
 
         db_id = look.first["id"]
         before = _Before(journal, look,
@@ -717,7 +724,7 @@ class AdminWrites:
         if dry_run:
             return journal.dry_run(
                 notion_request={"method": "PATCH", "path": f"/v1/databases/{db_id}", "body": body},
-                revertible=_database_revertible(before.held))
+                **revertible())
 
         check = _Check(lambda: _read(self._client.get_database, db_id), lambda seen: all(
             _database_holds(k, seen.get(k), v) for k, v in body.items()
@@ -728,8 +735,7 @@ class AdminWrites:
             after = {key: strip_file(patched.get(key)) for key in body}
             answer = {
                 "ok": True, "write_id": journal.id, "database": _database_shown(patched),
-                "diff": _flat_diff(body, before.held, after),
-                "revertible": _database_revertible(before.held),
+                "diff": _flat_diff(body, before.held, after), **revertible(),
             }
             journal.end("done", after_json=canonical_json(after))
             return answer
@@ -1430,7 +1436,7 @@ def _database_body(request: dict) -> dict[str, Any]:
         cover = request["cover"]
         if cover is not None and (not isinstance(cover, str)
                                   or not cover.startswith(("https://", "http://"))):
-            raise Refused("invalid_value", "cover must be the URL of an image, or null")
+            raise Refused("invalid_value", "cover must be the URL of an image")
         body["cover"] = None if cover is None else {"type": "external",
                                                     "external": {"url": cover}}
     for key in ("is_inline", "is_locked"):
@@ -1444,8 +1450,7 @@ def _database_body(request: dict) -> dict[str, Any]:
     if not body:
         raise Refused(
             "invalid_value",
-            "nothing to write: give " + ", ".join(_DATABASE_FIELDS)
-            + ", or clear " + ", ".join(_DATABASE_CLEARED),
+            "nothing to write: give " + ", ".join(_DATABASE_FIELDS),
         )
     return body
 

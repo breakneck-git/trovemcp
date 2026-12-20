@@ -47,6 +47,38 @@ def test_a_database_icon_or_cover_is_not_removed(
     assert fake.database(DB_MAIN)["cover"] == COVER
 
 
+@pytest.mark.parametrize(("request_", "says"), [
+    ({"cover": "example.com/c.png"}, "cover must be the URL of an image"),
+    ({}, "nothing to write: give"),
+])
+def test_a_refusal_of_update_database_does_not_send_to_a_null_or_a_clear(
+    daemon: Daemon, fake: FakeNotion, request_: dict, says: str
+) -> None:
+    """Notion removes no icon or cover of a database: no refusal offers a way to."""
+    answer = update(daemon, **request_)
+
+    assert answer["code"] == "invalid_value", answer
+    assert says in answer["error"]
+    assert "null" not in answer["error"] and "clear" not in answer["error"]
+
+
+@pytest.mark.parametrize("op", ["trash_database", "restore_database"])
+def test_only_update_database_says_whether_it_is_revertible(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    """A trash, a restore and a revert of a database touch no icon or cover: they
+    always come back, and their answers do not say so."""
+    if op == "restore_database":
+        fake.database(DB_MAIN)["in_trash"] = True
+    for dry_run in (True, False):
+        answer = daemon.call(op=op, profile="owner", collection="example_db",
+                             dry_run=dry_run)
+        assert answer["ok"] is True and "revertible" not in answer, answer
+
+    back = daemon.call(op="revert", profile="owner", write_id=answer["write_id"])
+    assert back["ok"] is True and "revertible" not in back, back
+
+
 def test_notion_refuses_a_null_icon_or_cover_of_a_database(fake: FakeNotion) -> None:
     client = NotionClient("secret-xyz", version="2026-03-11", base_url=fake.base_url)
     fake.database(DB_MAIN)["icon"] = EMOJI
