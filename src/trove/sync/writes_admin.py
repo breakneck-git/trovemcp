@@ -123,7 +123,7 @@ KEYS: Mapping[str, frozenset[str]] = {
     "create_database": frozenset(COMMON_KEYS | {"parent", "title", "properties"}),
     "trash_database": frozenset(COMMON_KEYS | {"collection"}),
     "restore_database": frozenset(COMMON_KEYS | {"collection"}),
-    "list_views": SERVER_KEYS | {"collection"},  # a read: no dry_run
+    "list_views": frozenset(SERVER_KEYS | {"collection"}),  # a read: no dry_run
     "create_view": frozenset(
         COMMON_KEYS | {"collection", "name", "type", "position"} | set(_VIEW_FIELDS)
     ),
