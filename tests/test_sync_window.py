@@ -16,9 +16,8 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
-from support import NOTION_VERSION
+from support import client_for
 
-from trove.notion import NotionClient
 from trove.settings import Source, SyncSettings
 from trove.sync import passes, write
 
@@ -73,10 +72,6 @@ def fake():
         # The window field must be in the schema as a date, or nothing is cut.
         fake.add_source(DS, {"title": [], "properties": window_schema()})
         yield fake
-
-
-def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def run_full(fake: FakeNotion, conn, now: str) -> write.RunCounters:

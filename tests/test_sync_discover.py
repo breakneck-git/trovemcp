@@ -19,12 +19,11 @@ from pathlib import Path
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
-from support import NOTION_VERSION
+from support import client_for
 
 from trove import db, sources
 from trove.catalog import Catalog
 from trove.errors import UnknownCollection
-from trove.notion import NotionClient
 from trove.profiles import ProfileStore
 from trove.settings import Settings, Source, SyncSettings
 from trove.sync import discover
@@ -76,10 +75,6 @@ def discover_fake():
 @pytest.fixture(name="path")
 def discover_path(tmp_path: Path) -> Path:
     return tmp_path / "trove.db"
-
-
-def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def runner_for(conn: sqlite3.Connection, fake: FakeNotion, settings: Settings) -> Runner:

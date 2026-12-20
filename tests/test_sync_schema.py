@@ -17,10 +17,10 @@ import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from interrupting import Interrupting
-from support import NOTION_VERSION
+from support import client_for
 
 from trove import db
-from trove.notion import NotionClient, NotionHTTPError
+from trove.notion import NotionHTTPError
 from trove.settings import Source, SyncSettings, load_settings
 from trove.sync import passes, write
 
@@ -95,10 +95,6 @@ def fake():
         fake.put_page(DS_LOANS, loan(101))
         fake.put_page(DS_LOANS, loan(102))
         yield fake
-
-
-def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def run_full(fake: FakeNotion, conn, source: Source, now: str):

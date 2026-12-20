@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from db_fixtures import SyncDb, build, ds_id, page_id, schema, settings_for
 from fake_notion import FakeNotion
-from support import NOTION_VERSION
+from support import NOTION_VERSION, client_for
 
 from trove.catalog import Catalog
 from trove.config import Scenarios
@@ -59,10 +59,6 @@ def fake() -> Iterator[FakeNotion]:
 @pytest.fixture
 def cat(sync: SyncDb) -> Catalog:
     return Catalog(settings_for(sync.path), now=lambda: NOW_DT)
-
-
-def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def incremental(sync: SyncDb, client: NotionClient, at: str) -> None:

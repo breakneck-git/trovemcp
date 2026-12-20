@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
-from support import NOTION_VERSION
+from support import NOTION_VERSION, client_for
 from test_body import block
 
 from trove import body, body_search, db
@@ -92,11 +92,6 @@ def fake():
         fake.add_source(DS_A, {"title": [], "properties": {}})
         fake.add_source(DS_B, {"title": [], "properties": {}})
         yield fake
-
-
-def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("synthetic-token-0000", version=NOTION_VERSION,
-                        base_url=fake.base_url, sleep=lambda s: None)
 
 
 def put_body(fake: FakeNotion, parent: str, blocks: list[dict]) -> None:

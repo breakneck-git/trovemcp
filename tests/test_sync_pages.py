@@ -18,13 +18,12 @@ from unittest import mock
 
 import pytest
 from fake_notion import FakeNotion
-from support import NOTION_VERSION
+from support import NOTION_VERSION, client_for
 from test_sync_discover import (  # noqa: F401 - fixtures
     DS_A,
     DS_B,
     NOW,
     T0,
-    client_for,
     discover_fake,
     discover_path,
     page,

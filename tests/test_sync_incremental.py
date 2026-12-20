@@ -19,10 +19,10 @@ import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from interrupting import Interrupting
-from support import NOTION_VERSION
+from support import client_for
 
 from trove import db
-from trove.notion import NotionClient, NotionHTTPError, NotionUnavailable
+from trove.notion import NotionHTTPError, NotionUnavailable
 from trove.settings import Settings, Source, SyncSettings
 from trove.sync import passes, write
 
@@ -100,10 +100,6 @@ def fake():
         fake.add_source(DS_LOG, {"title": [], "properties": dict(LOG_SCHEMA)})
         fake.add_source(DS_OTHER, {"title": [], "properties": {}})
         yield fake
-
-
-def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def state(conn, collection: str = "loans") -> dict:

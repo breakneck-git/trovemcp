@@ -12,10 +12,9 @@ import json
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
-from support import NOTION_VERSION
+from support import client_for
 
 from trove.flatten import strip_volatile
-from trove.notion import NotionClient
 from trove.settings import Source
 from trove.sync import passes, relations
 from trove.version import page_version
@@ -96,10 +95,6 @@ def fake():
     with FakeNotion() as fake:
         fake.add_source(DS, {"title": [], "properties": {}})
         yield fake
-
-
-def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def run_full(fake: FakeNotion, conn) -> None:

@@ -18,7 +18,7 @@ import threading
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
-from support import NOTION_VERSION
+from support import NOTION_VERSION, client_for
 
 from trove.flatten import strip_volatile
 from trove.notion import (
@@ -113,10 +113,6 @@ def fake():
         fake.add_source(DS, {"title": [], "properties": dict(LOANS_SCHEMA)})
         fake.add_source(DS_OTHER, {"title": [], "properties": dict(OTHER_SCHEMA)})
         yield fake
-
-
-def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def baseline(fake: FakeNotion, conn, client: NotionClient) -> None:

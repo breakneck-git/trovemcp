@@ -12,14 +12,13 @@ from datetime import datetime, timedelta
 
 import pytest
 from fake_notion import FakeNotion
-from support import NOTION_VERSION
+from support import NOTION_VERSION, client_for
 from test_sync_full import (
     DS,
     SETTINGS,
     SOURCE,
     T0,
     T1,
-    client_for,
     gone_count,
     make_page,
     page_gets,

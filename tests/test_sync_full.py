@@ -18,7 +18,7 @@ import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from interrupting import Interrupting
-from support import NOTION_VERSION
+from support import NOTION_VERSION, client_for
 
 from trove import db
 from trove.catalog import Catalog
@@ -76,10 +76,6 @@ def fake():
     with FakeNotion() as fake:
         fake.add_source(DS, {"title": [], "properties": {}})
         yield fake
-
-
-def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def fill(fake: FakeNotion, count: int, **kwargs) -> None:
