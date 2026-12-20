@@ -32,6 +32,7 @@ from fake_notion import FakeNotion, database_of
 from mcp import ClientSession, MCPError, StdioServerParameters, types
 from mcp.client import Client
 from mcp.client.stdio import stdio_client
+from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import ToolManager
 from pydantic import FileUrl
@@ -200,6 +201,17 @@ def test_without_a_profile_a_write_tool_is_no_tool_to_a_call(
 
     assert write == unknown.replace("no_such_tool", "update_page")
     assert fake.patches() == [] and daemon.writes() == []
+
+
+def test_without_a_profile_file_no_write_tool_is_registered(daemon: Daemon) -> None:
+    """The second layer under the filter of the list: the server has no such tool
+    at all. Read from the SDK's registry, past `_Server.list_tools`."""
+    catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
+    server = build_server(Tools(catalog, Scenarios(), Access()))
+
+    registered = {t.name for t in asyncio.run(MCPServer.list_tools(server))}
+
+    assert registered and not registered & write_access.WRITE_TOOLS
 
 
 def test_every_tool_of_the_write_module_is_hidden_without_the_right() -> None:

@@ -234,6 +234,12 @@ class Access:
         return self.tools() if self._at_start is None else self._at_start
 
     @property
+    def writes(self) -> bool:
+        """Whether a profile file is known: the write tools are registered then,
+        and offered as the session's profile allows."""
+        return self._store is not None
+
+    @property
     def needs_roots(self) -> bool:
         """Whether a write call asks its client for roots: they pick its profile,
         or tell its caller, unless the launcher named both."""
