@@ -27,7 +27,7 @@ from trove.domain import (
 from trove.errors import BadCondition
 from trove.schema_map import BODY
 from trove.settings import canonical_id, canonical_or_same
-from trove.write_values import Refused
+from trove.write_values import Refused, page_id_of
 
 __all__ = [
     "ANY_OF", "BadCondition", "QueryResult", "body_texts", "condition_fields", "run_query",
@@ -239,14 +239,12 @@ def _id_test(test: Any) -> Any:
 
 
 def _page_id(value: Any, several: str | None = None) -> str:
-    """`value` as the database spells the id; `several` is the operator that
-    takes a list, named when a list was given for the one id."""
-    found = canonical_id(value) if isinstance(value, str) else None
-    if found is None:
-        hint = (f'; for several ids use {{"{several}": [...]}}'
-                if several and isinstance(value, list) else "")
-        raise Refused("invalid_value", f"{value!r} is not a page id{hint}")
-    return found
+    """`value` as the database spells the id (`page_id_of`); `several` is the
+    operator that takes a list, named when a list was given for the one id."""
+    if several and isinstance(value, list):
+        return page_id_of(value, f'{value!r} is not a page id; for several ids use '
+                                 f'{{"{several}": [...]}}')
+    return page_id_of(value)
 
 
 def condition_fields(where: dict[str, Any]) -> list[str]:

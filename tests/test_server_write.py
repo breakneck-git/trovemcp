@@ -515,6 +515,20 @@ def test_update_page_and_trash_page_take_a_page_id_however_spelled(
     assert [row["target_id"] for row in daemon.writes()] == [P1, P1]
 
 
+@pytest.mark.parametrize("op", ["read_body", "comments"])
+@pytest.mark.parametrize("spelled", spellings(P1))
+def test_the_reads_through_the_daemon_take_a_page_id_however_spelled(
+    daemon: Daemon, fake: FakeNotion, op: str, spelled: str
+) -> None:
+    """Notion is asked by the id as the API spells it, whatever the caller wrote."""
+    start = len(fake.requests)
+    answer = daemon.call(op=op, page_id=spelled)
+
+    assert answer["ok"] is True, answer
+    asked = [path for _m, path, _b, _h in fake.requests[start:]]
+    assert asked and all(P1 in path for path in asked), asked
+
+
 @pytest.mark.parametrize("spelled", spellings(P2))
 def test_move_page_takes_a_page_id_however_spelled(
     daemon: Daemon, fake: FakeNotion, spelled: str

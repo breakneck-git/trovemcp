@@ -23,7 +23,7 @@ from typing import Any
 from trove.errors import TroveError
 from trove.flatten import READ_ONLY_TYPES, file_url, flatten_value, hosted
 from trove.schema_map import with_name
-from trove.settings import bare, named_zone
+from trove.settings import bare, canonical_id, named_zone
 from trove.version import verification_state
 
 # The property types that carry a list of options.
@@ -78,6 +78,18 @@ class Refused(TroveError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+
+
+def page_id_of(value: Any, refusal: str | None = None) -> str:
+    """A page id the caller gave, read once by `canonical_id` (with dashes or
+    without, any case, in braces, after `urn:uuid:`) and given on as the API and
+    the database spell it; else refused `invalid_value` with `refusal`, by
+    default `<value> is not a page id`. The one reading of a page id for the read
+    tools and the write tools alike."""
+    found = canonical_id(value) if isinstance(value, str) else None
+    if found is None:
+        raise Refused("invalid_value", refusal or f"{value!r} is not a page id")
+    return found
 
 
 def emoji_icon(value: Any) -> dict[str, str]:

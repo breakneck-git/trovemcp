@@ -51,7 +51,8 @@ def is_id(value: object) -> TypeGuard[str]:
 def canonical_id(value: str) -> str | None:
     """The id as the API spells it, dashed and in lower case, or None when the
     text is no id. Also takes one in braces or after `urn:uuid:`, which `is_id`
-    does not: this one is for looking a page up, never for a request's path."""
+    does not. What it gives back is an id `is_id` takes, so it may go into a
+    request's path; the text it was given may not."""
     text = value.removeprefix("urn:").removeprefix("uuid:")
     # Braces come in a pair: a lone one stays and makes the text no id.
     if text.startswith("{") and text.endswith("}"):

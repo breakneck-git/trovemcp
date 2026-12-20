@@ -104,15 +104,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `input_differed: true`; none, it did not land, and the key goes to the new
   request. A key of a comment done or failed, of one on another page, or of a row
   that keeps no request is still `idempotency_mismatch`.
-- A `page_id`, or a `parent.page_id`, that is no page id (32 hex digits, with
-  dashes or without) is refused `invalid_value` by every write tool, as
-  `move_page` already did: `update_page`, `trash_page`, `restore_page`, the body
-  and comment writes, and `create_page` or `create_database` under a page answered
-  `unknown_collection` (`page abc is not in Trove`).
-- The write tools take a `page_id` and a `parent.page_id` spelled as the read tools
-  take one: with dashes or without, in any case, in braces or after `urn:uuid:`.
-  Notion and the journal of writes get it as the API spells it. An id in braces or
-  after `urn:uuid:` was answered `unknown_collection` before.
+- The write tools read a `page_id` and a `parent.page_id` as the read tools read
+  one: with dashes or without, in any case, in braces or after `urn:uuid:`; Notion
+  and the journal of writes get it as the API spells it. What is no page id is
+  refused `invalid_value` by every write tool, as `move_page` already did:
+  `update_page`, `trash_page`, `restore_page`, the body and comment writes, and
+  `create_page` or `create_database` under a page answered `unknown_collection`
+  (`page abc is not in Trove`), an id in braces or after `urn:uuid:` too.
 - A `limit` of `writes` out of 1 to 100 is refused `invalid_value` (`limit is from
   1 to 100, not 101`), as `query` and `search` refuse theirs; it was refused as a
   condition (`condition on 'limit': takes 1 to 100, got 101`).

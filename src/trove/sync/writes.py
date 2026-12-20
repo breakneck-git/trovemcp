@@ -149,8 +149,6 @@ from trove.settings import (
     Settings,
     Source,
     bare,
-    canonical_id,
-    canonical_or_same,
     hyphenated,
     is_id,
 )
@@ -216,6 +214,7 @@ from trove.write_values import (
     landed,
     only,
     option_key,
+    page_id_of,
     plain,
     plan,
     resolve,
@@ -389,14 +388,10 @@ def _template(value: Any) -> dict | None:
 
 
 def _page_id(value: Any, field: str = "page_id") -> str:
-    """A page id asked for, read once as the read tools read one (`canonical_id`:
-    with dashes or without, any case, in braces, after `urn:uuid:`) and given on
-    as the API spells it; it goes into the path of a request to Notion: nothing
-    else may. One refusal for every write."""
-    canonical = canonical_id(value) if isinstance(value, str) else None
-    if canonical is None or not is_id(canonical):
-        raise Refused("invalid_value", f"{field} must be a page id")
-    return canonical
+    """A page id asked for, read as the read tools read one (`page_id_of`); it
+    goes into the path of a request to Notion: nothing else may. One refusal for
+    every write."""
+    return page_id_of(value, f"{field} must be a page id")
 
 
 def _block_id(value: Any) -> str:
@@ -608,7 +603,7 @@ class WriteService:
             profiles_sha=loaded.sha,
             caller=caller if isinstance(caller, str) else str(caller), peer_uid=peer_uid,
             target_kind="page",
-            target_id=canonical_or_same(page_id) if isinstance(page_id, str) else None,
+            target_id=page_id if isinstance(page_id, str) else None,  # spelled by `Journal`
         )
         sent = self._client.writes_sent()
 

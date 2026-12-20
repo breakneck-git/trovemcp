@@ -78,10 +78,10 @@ from trove.schema_map import (
     resolve,
     window_line,
 )
-from trove.settings import Settings, Source, canonical_id, canonical_or_same, zone_of
+from trove.settings import Settings, Source, canonical_id, zone_of
 from trove.sources import is_pages, merge
 from trove.version import schema_hash, stored_version
-from trove.write_values import Refused
+from trove.write_values import page_id_of
 
 # What SQLite reports on the first query when the file has no -wal / -shm and
 # the reader may not create them: the sync is not holding the database open.
@@ -454,12 +454,10 @@ class Answer:
             clauses.append("created_at >= ?")
             args.append(self._moment(since))
         if page_id is not None:
-            if canonical_id(page_id) is None:
-                raise Refused("invalid_value", f"{page_id!r} is not a page id")
             # The journal holds an id as the API spells it (`Journal`): compared
             # as it is, the index of targets answers.
             clauses.append("target_id = ?")
-            args.append(canonical_or_same(page_id))
+            args.append(page_id_of(page_id))
         if caller is not None:
             clauses.append("caller = ?")
             args.append(caller)
