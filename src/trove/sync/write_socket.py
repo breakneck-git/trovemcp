@@ -139,7 +139,7 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
     def answer(self, line: bytes, peer_uid: int | None) -> dict[str, Any]:
         if len(line) > MAX_REQUEST:
-            return refusal("invalid_value", "the request is longer than one line of 1 MiB")
+            return refusal("invalid_value", f"the request is longer than one line of {MAX_REQUEST} bytes")
         try:
             request = json.loads(line)
         except ValueError:

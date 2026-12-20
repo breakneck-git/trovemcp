@@ -479,7 +479,7 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str) -> d
     if len(line) > MAX_REQUEST:
         # The daemon would close on it unread: say so before anything goes.
         raise Refused("invalid_value", f"the request is {len(line)} bytes, longer than "
-                      "the daemon takes (1 MiB); nothing was sent")
+                      f"the {MAX_REQUEST} the daemon takes; nothing was sent")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(ANSWER_TIMEOUT_S)
         try:

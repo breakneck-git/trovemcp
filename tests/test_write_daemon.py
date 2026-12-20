@@ -936,14 +936,15 @@ def test_a_request_longer_than_the_daemon_takes_is_refused_before_it_is_sent(
         _ask(daemon.socket_path, _sized(length), reading=False, op="append_body")
 
     assert refused.value.code == "invalid_value"
-    assert "1 MiB" in refused.value.message and "nothing was sent" in refused.value.message
+    assert f"longer than the {MAX_REQUEST} the daemon takes" in refused.value.message
+    assert "nothing was sent" in refused.value.message
     assert daemon.writes() == [] and daemon.since_mark() == []
 
 
 def test_a_request_of_the_whole_length_the_daemon_takes_goes(daemon: Daemon) -> None:
     answer = _ask(daemon.socket_path, _sized(MAX_REQUEST), reading=False, op="append_body")
 
-    assert "1 MiB" not in str(answer.get("error")), answer
+    assert "longer than" not in str(answer.get("error")), answer
 
 
 def test_close_removes_the_socket_and_a_stale_one_is_replaced(
