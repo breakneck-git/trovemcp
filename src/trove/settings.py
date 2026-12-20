@@ -53,7 +53,9 @@ def canonical_id(value: str) -> str | None:
     text is no id. Also takes one in braces or after `urn:uuid:`, which `is_id`
     does not: this one is for looking a page up, never for a request's path."""
     text = value.removeprefix("urn:").removeprefix("uuid:")
-    text = text.removeprefix("{").removesuffix("}")
+    # Braces come in a pair: a lone one stays and makes the text no id.
+    if text.startswith("{") and text.endswith("}"):
+        text = text[1:-1]
     if not is_id(text):
         return None
     h = bare(text)

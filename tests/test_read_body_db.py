@@ -677,3 +677,17 @@ def test_a_refusal_of_read_body_repeats_only_the_head_of_a_long_page_id(setup: S
     assert text.startswith("body_not_kept")
     assert "N" * ECHO_MAX in text
     assert "N" * (ECHO_MAX + 1) not in text
+
+
+@pytest.mark.parametrize("text", ["{" + LOAN, LOAN + "}"])
+def test_an_id_with_a_lone_brace_names_no_page(setup: Setup, text: str) -> None:
+    """Without [write] it is no page id; with it the text goes to the daemon as it
+    was sent, which refuses what is no id, and the kept body is not answered."""
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+
+    refused = _refusal(setup.read(text, write=False))
+    assert refused.startswith("body_not_kept: ") and "not a page id" in refused, refused
+
+    setup.daemon_up()
+    setup.read(text)
+    assert setup.requests() == [{"op": "read_body", "page_id": text}]

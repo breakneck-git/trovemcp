@@ -17,6 +17,7 @@ from trove.catalog import Catalog
 from trove.config import Scenarios, load_scenarios
 from trove.errors import BadCondition, NothingRegistered
 from trove.server import Tools
+from trove.write_values import Refused
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 
@@ -180,3 +181,12 @@ def test_the_pages_alone_registered_answer(sync_db: SyncDb) -> None:
 
     assert "no sync_state row" in tools.status()["sync_state"]["loans"]["broken"]
     assert tools.writes()["count"] == 0
+
+
+@pytest.mark.parametrize("text", [
+    "{" + page_id(1), page_id(1) + "}", "urn:uuid:{" + page_id(1), "Example",
+])
+def test_the_writes_of_what_is_no_page_id_are_refused(sync_db: SyncDb, text: str) -> None:
+    """A lone brace makes no id; a page that is no id once answered with no rows."""
+    with pytest.raises(Refused, match="^invalid_value: .*is not a page id"):
+        tools_for(sync_db).writes(page_id=text)

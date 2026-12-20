@@ -119,6 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An id with a lone brace (`{<id>` or `<id>}`) is no id: braces are taken off only
+  as a pair. `writes` refuses a `page_id` that is no page id with `invalid_value`,
+  where it answered with no rows.
 - A `Retry-After` that is no finite number of seconds is passed over for the
   back-off step, not slept on; one longer than 300 s is waited 300 s, and the
   log says what Notion asked.
