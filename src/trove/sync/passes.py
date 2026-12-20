@@ -41,7 +41,7 @@ from trove.notion import (
 )
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
 from trove.settings import Settings, Source, bare, zone_of
-from trove.sync import relations, write
+from trove.sync import relations, write, write_journal
 from trove.sync.pages import (
     EditTimeRefused,
     before_window,
@@ -321,6 +321,11 @@ def full_pass(
             _finish(conn, client, source, now, counters, before, describe(exc))
         raise
     write.prune_runs(conn, _before(now, timedelta(days=settings.sync.runs_keep_days)))
+    keep = settings.sync.writes_keep_days
+    if keep is not None and write_journal.trim_past_keep(
+            conn, _before(now, timedelta(days=keep)), now):
+        # The file does not shrink (no VACUUM); its WAL is given back.
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     return counters
 
 

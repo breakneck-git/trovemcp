@@ -1,0 +1,268 @@
+"""How long the journal of writes keeps what a write overwrote ([sync]
+writes_keep_days): unset, the journal is kept whole; set, a full pass takes the
+bodies (`before_json`, `after_json`) out of the closed rows older than that and
+leaves their metadata, a mark saying so, and no revert. Every id and value is
+invented."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from fake_notion import FakeNotion
+from interrupting import Interrupting
+from test_write_daemon import P1, Daemon
+
+from trove import db
+from trove.catalog import Catalog
+from trove.settings import Host, Settings, Source, SyncSettings
+from trove.sync import passes, write_journal
+from trove.sync.write_journal import PAST_KEEP
+from trove.version import canonical_json
+
+DS = "00000000-0000-4000-8000-0000000000d1"
+SOURCE = Source(name="loans", data_source_id=DS)
+NOW = "2026-10-17T07:00:00.000Z"
+OLD = "2026-09-01T07:00:00.000Z"  # 46 days before NOW
+YOUNG = "2026-10-10T07:00:00.000Z"  # 7 days before NOW
+TARGET = "00000000-0000-4000-8000-000000000001"
+BEFORE = canonical_json({"properties": {"Name": {"type": "title", "title": "old" * 200}}})
+AFTER = canonical_json({"properties": {"Name": {"type": "title", "title": "new" * 200}}})
+
+
+def settings_for(path: Path, keep: int | None) -> Settings:
+    return Settings(
+        sync=SyncSettings(writes_keep_days=keep),
+        host=Host(name="test", role="primary", db_path=path, incremental_interval_s=30,
+                  integration="Trove test"),
+        sources=(SOURCE,),
+    )
+
+
+@pytest.fixture
+def loans():
+    with FakeNotion() as fake:
+        fake.add_source(DS, {"title": [], "properties": {}})
+        yield fake
+
+
+@pytest.fixture
+def conn(tmp_path: Path):
+    conn = db.open_writer(tmp_path / "trove.db")
+    yield conn
+    conn.close()
+
+
+def client_for(fake: FakeNotion):
+    from trove.notion import NotionClient
+    return NotionClient("t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+
+
+def journal_row(conn: sqlite3.Connection, created: str, state: str = "done", *,
+                before: str | None = BEFORE, after: str | None = AFTER, **more) -> int:
+    fields = {"created_at": created, "finished_at": None if state == "pending" else created,
+              "profile": "editor", "profiles_sha": "s", "caller": "c", "op": "update_page",
+              "target_kind": "page", "target_id": TARGET, "collection": "loans",
+              "state": state, "before_json": before, "after_json": after,
+              "version_before": "v1", "version_after": "v2", "peer_uid": 501, **more}
+    with db.transaction(conn):
+        cur = conn.execute(f"INSERT INTO writes({', '.join(fields)}) "
+                           f"VALUES ({', '.join('?' * len(fields))})", tuple(fields.values()))
+    return cur.lastrowid  # type: ignore[return-value]
+
+
+def rows(conn: sqlite3.Connection) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT * FROM writes ORDER BY id")]
+
+
+def full(conn, notion: FakeNotion, path: Path, keep: int | None, now: str = NOW) -> None:
+    passes.full_pass(conn, client_for(notion), settings_for(path, keep), SOURCE, now)
+
+
+def test_without_the_key_a_full_pass_changes_no_row_of_the_journal(
+    loans, conn, tmp_path: Path
+) -> None:
+    for state in ("done", "refused", "failed", "dry_run", "pending", "unknown"):
+        journal_row(conn, "2001-01-01T00:00:00.000Z", state)
+    held = rows(conn)
+
+    full(conn, loans, tmp_path / "trove.db", None)
+
+    assert rows(conn) == held
+
+
+def test_closed_rows_past_the_keep_lose_their_bodies_and_keep_the_rest(
+    loans, conn, tmp_path: Path
+) -> None:
+    old = {state: journal_row(conn, OLD, state) for state in ("done", "refused", "failed",
+                                                              "dry_run")}
+    reverted = journal_row(conn, OLD)
+    revert = journal_row(conn, OLD, op="revert", reverts=reverted)
+    conn.execute("UPDATE writes SET reverted_by = ? WHERE id = ?", (revert, reverted))
+    young = journal_row(conn, YOUNG)
+    held = {r["id"]: r for r in rows(conn)}
+
+    full(conn, loans, tmp_path / "trove.db", 30)
+
+    after = {r["id"]: r for r in rows(conn)}
+    for rid in [*old.values(), reverted, revert]:
+        row, was = after[rid], held[rid]
+        assert row["before_json"] is None
+        assert json.loads(row["after_json"]) == {PAST_KEEP: NOW}
+        # Everything but the bodies stands: ids, the call, its outcome, the reverts.
+        same = {k: v for k, v in row.items() if k not in ("before_json", "after_json")}
+        assert same == {k: v for k, v in was.items() if k not in ("before_json", "after_json")}
+    assert after[reverted]["reverted_by"] == revert and after[revert]["reverts"] == reverted
+    assert after[young] == held[young]
+
+
+def test_rows_left_open_are_not_touched_at_any_age(loans, conn, tmp_path: Path) -> None:
+    for state in ("pending", "unknown"):
+        journal_row(conn, "2001-01-01T00:00:00.000Z", state)
+    held = rows(conn)
+
+    full(conn, loans, tmp_path / "trove.db", 1)
+
+    assert rows(conn) == held
+
+
+def test_the_ids_a_retry_with_a_key_answers_stay(loans, conn, tmp_path: Path) -> None:
+    # A done add_comment answers a call with its key again from the row: its ids
+    # and what it held not as asked stay; its text goes.
+    kept = {"comment_id": "c1", "discussion_id": "d1", "block_id": TARGET,
+            "not_as_asked": ["text"]}
+    rid = journal_row(conn, OLD, op="add_comment", idempotency_key="k1", before=None,
+                      after=canonical_json({**kept, "text": "hello " * 100}))
+
+    full(conn, loans, tmp_path / "trove.db", 30)
+
+    (row,) = [r for r in rows(conn) if r["id"] == rid]
+    assert json.loads(row["after_json"]) == {**kept, PAST_KEEP: NOW}
+    assert row["idempotency_key"] == "k1"
+
+
+def test_a_row_with_a_key_that_is_not_done_is_left_whole(loans, conn, tmp_path: Path) -> None:
+    # A call with its key takes it up again (`retry_keyed`): it keeps what it asked.
+    for state in ("failed", "refused", "dry_run"):
+        journal_row(conn, OLD, state, op="create_page", idempotency_key=f"k-{state}")
+    held = rows(conn)
+
+    full(conn, loans, tmp_path / "trove.db", 30)
+
+    assert rows(conn) == held
+
+
+def test_a_second_pass_changes_nothing(loans, conn, tmp_path: Path) -> None:
+    journal_row(conn, OLD)
+    journal_row(conn, OLD, before=None)
+    journal_row(conn, OLD, after=None)
+    full(conn, loans, tmp_path / "trove.db", 30)
+    held = rows(conn)
+
+    later = "2026-10-17T08:00:00.000Z"
+    full(conn, loans, tmp_path / "trove.db", 30, now=later)
+
+    assert rows(conn) == held
+    cutoff = "2026-09-17T08:00:00.000Z"
+    assert write_journal.trim_past_keep(conn, cutoff, later) == 0
+
+
+def test_a_row_with_no_body_is_left_as_it_is(loans, conn, tmp_path: Path) -> None:
+    rid = journal_row(conn, OLD, "refused", before=None, after=None)
+
+    full(conn, loans, tmp_path / "trove.db", 30)
+
+    (row,) = [r for r in rows(conn) if r["id"] == rid]
+    assert (row["before_json"], row["after_json"]) == (None, None)
+
+
+def test_a_trim_stopped_between_batches_is_finished_by_the_next(
+    loans, conn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(write_journal, "TRIM_BATCH", 2)
+    ids = [journal_row(conn, OLD) for _ in range(5)]
+    cutoff = "2026-09-17T07:00:00.000Z"
+    stopping = Interrupting(conn, "COMMIT", nth=1)
+
+    with pytest.raises(KeyboardInterrupt):
+        write_journal.trim_past_keep(stopping.connection, cutoff, NOW)
+
+    trimmed = [r["id"] for r in rows(conn) if r["before_json"] is None]
+    assert trimmed == ids[:2]
+    assert write_journal.trim_past_keep(conn, cutoff, NOW) == 3
+    assert all(json.loads(r["after_json"]) == {PAST_KEEP: NOW} for r in rows(conn))
+
+
+def test_writes_shows_a_row_past_the_keep_with_its_mark(loans, conn, tmp_path: Path) -> None:
+    rid = journal_row(conn, OLD)
+    path = tmp_path / "trove.db"
+    full(conn, loans, path, 30)
+
+    catalog = Catalog(settings_for(path, 30), now=lambda: datetime.fromisoformat(NOW))
+    (row,) = [r for r in catalog.answer().writes(None, None, None, 50) if r["id"] == rid]
+
+    assert row["before"] is None and row["after"] == {PAST_KEEP: NOW}
+    assert (row["op"], row["state"], row["target_id"]) == ("update_page", "done", TARGET)
+
+
+def test_a_revert_of_a_row_past_the_keep_is_refused(daemon: Daemon, fake: FakeNotion) -> None:
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       properties={"Done": True})
+    assert done["ok"] is True, done
+    daemon.conn.execute("UPDATE writes SET created_at = ? WHERE id = ?",
+                        (OLD, done["write_id"]))
+    settings = replace(daemon.settings, sync=SyncSettings(writes_keep_days=30))
+    for source in settings.sources:
+        passes.full_pass(daemon.conn, daemon.client, settings, source, NOW)
+    requests = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert answer["error"] == (
+        f"invalid_value: journal row {done['write_id']} past writes_keep_days: what it overwrote is no "
+        "longer kept")
+    # Refused from the journal alone: nothing was read or sent.
+    assert len(fake.requests) == requests
+
+
+class _Read(list):
+    def fetchall(self) -> list:
+        return list(self)
+
+
+class _Reopening:
+    """The writer's connection, on which another call takes up a failed row
+    (`Journal.again_unsent`) right after the trim has read it closed."""
+
+    def __init__(self, conn: sqlite3.Connection, row: int) -> None:
+        self._conn, self._row = conn, row
+
+    def execute(self, sql: str, *args):
+        cursor = self._conn.execute(sql, *args)
+        if sql == write_journal._TRIMMABLE:
+            found = cursor.fetchall()
+            self._conn.execute("UPDATE writes SET state = 'pending' WHERE id = ?", (self._row,))
+            return _Read(found)
+        return cursor
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
+
+
+def test_a_row_open_again_since_it_was_read_is_left(loans, conn, tmp_path: Path) -> None:
+    taken = journal_row(conn, OLD, "failed")
+    other = journal_row(conn, OLD, "failed")
+    held = rows(conn)[0]
+
+    trimmed = write_journal.trim_past_keep(
+        _Reopening(conn, taken), "2026-09-17T07:00:00.000Z", NOW)  # type: ignore[arg-type]
+
+    assert trimmed == 1
+    (row,) = [r for r in rows(conn) if r["id"] == taken]
+    assert row == {**held, "state": "pending"}
+    assert [r["before_json"] for r in rows(conn) if r["id"] == other] == [None]

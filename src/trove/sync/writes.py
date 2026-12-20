@@ -174,6 +174,7 @@ from trove.sync.write_journal import (
     once_sent,
     one_made,
     other_listed,
+    past_keep,
     retry_keyed,
     target_name,
     whether_landed,
@@ -1928,6 +1929,9 @@ class WriteService:
                 f"write {write_id} is unknown: it may or may not have landed; look at the "
                 f"{target_name(row['target_kind'])} first and write what it should hold",
             )
+        if past_keep(row):
+            raise Refused("invalid_value", f"journal row {write_id} past writes_keep_days: "
+                          "what it overwrote is no longer kept")
         partly = _body_partly_written(row, self._done_op(row))
         if partly and row["version_after"] in (None, "unknown") \
                 and self._done_op(row) == "delete_blocks":

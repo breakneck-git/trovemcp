@@ -30,6 +30,9 @@
 # stale_after_minutes = 20
 # Days the passes stay in sync_runs.
 # runs_keep_days = 7
+# Days the journal of writes keeps what each write overwrote and wrote, such as
+# 90; not set, it keeps it for ever.
+# writes_keep_days = not set
 # Pages missing from a listing that one full pass reads by id.
 # gone_check_max = 25
 # Requests one cut relation, people or text property may take to be read whole.

@@ -233,6 +233,73 @@ def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, ma
     return send()
 
 
+# The key of `after_json` a closed row holds once its bodies are gone past
+# [sync] writes_keep_days (`trim_past_keep`): when they went. Such a row has no
+# revert (`past_keep`).
+PAST_KEEP = "past_writes_keep_days"
+# Of `after_json`, what a row keeps past the keep: ids, no body, that a call with
+# the key of a done row answers again (`retry_keyed`).
+_KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked")
+# Rows a transaction of `trim_past_keep` takes: the writer's lock is held that
+# long, and the daemon's writes wait.
+TRIM_BATCH = 500
+# Closed rows created before the cut that still hold a body, after the row
+# (`created_at`, `id`) the last batch ended on. A row with a key that is not done
+# is left whole: a call with its key takes it up again (`retry_keyed`).
+# `after_json` is read only where it is JSON: a row that is not never stops the
+# trim.
+_TRIMMABLE = (
+    "SELECT id, created_at, after_json FROM writes WHERE created_at < ? "
+    "AND (created_at, id) > (?, ?) AND state NOT IN ('pending', 'unknown') "
+    "AND (idempotency_key IS NULL OR state = 'done') "
+    "AND (before_json IS NOT NULL OR (after_json IS NOT NULL AND CASE "
+    f"WHEN json_valid(after_json) THEN json_extract(after_json, '$.{PAST_KEEP}') END IS NULL)) "
+    "ORDER BY created_at, id LIMIT ?"
+)
+# The row as it was read, and still closed: a row taken up since (`Journal.take`)
+# may be `pending` again, or its `after_json` changed; then it waits.
+_TRIM = ("UPDATE writes SET before_json = NULL, after_json = ? WHERE id = ? "
+         "AND after_json IS ? AND state NOT IN ('pending', 'unknown')")
+
+
+def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
+    """Take the bodies out of the closed rows created before `older_than`:
+    `before_json` goes, `after_json` keeps `_KEPT_PAST_KEEP` and says when
+    (`PAST_KEEP`); the rest of the row stands. A row left `pending` or `unknown`
+    is never touched, nor one with a key that a call may take up again. The rows are found outside the writer's lock, and written
+    in transactions of `TRIM_BATCH` rows; one stopped between them leaves whole
+    rows, and the next call goes on where it stopped. How many rows changed."""
+    total, at = 0, ("", 0)
+    while True:
+        found = conn.execute(_TRIMMABLE, (older_than, *at, TRIM_BATCH)).fetchall()
+        if found:
+            with write.transaction(conn):
+                for rid, _created, after in found:
+                    total += conn.execute(
+                        _TRIM, (canonical_json(_kept(after, now)), rid, after)).rowcount
+        if len(found) < TRIM_BATCH:
+            return total
+        at = (found[-1][1], found[-1][0])
+
+
+def _kept(after: str | None, now: str) -> dict[str, Any]:
+    try:
+        held = json.loads(after) if after else None
+    except ValueError:
+        held = None
+    kept = {k: held[k] for k in _KEPT_PAST_KEEP if k in held} if isinstance(held, dict) else {}
+    return {**kept, PAST_KEEP: now}
+
+
+def past_keep(row: sqlite3.Row) -> bool:
+    """Whether the row's bodies are gone past [sync] writes_keep_days."""
+    try:
+        after = json.loads(row["after_json"]) if row["after_json"] else None
+    except ValueError:
+        return False
+    return isinstance(after, dict) and PAST_KEEP in after
+
+
 # The sync_meta key of the last row of `writes` the scrub went through.
 # `writes.id` has no AUTOINCREMENT: an id is reused only once the rows above
 # it are deleted. Whatever comes to delete rows of `writes` resets this mark,

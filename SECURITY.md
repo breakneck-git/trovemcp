@@ -24,6 +24,17 @@ where its documentation says it does not; a write made without the profile that
 permits it; a secret read from the environment ending up in an answer, a log or
 the database; a path or SQL injection through a tool argument or a config value.
 
+## What the database keeps
+
+The journal of writes (`writes` in the database) keeps what every write
+through Trove overwrote and what it wrote, property values and whole bodies
+alike, for ever by default: content deleted or replaced in Notion stays in the
+file. `[sync] writes_keep_days` in `trove.toml` takes it out of rows older than
+that many days (their metadata stays, and they can no longer be reverted); set
+it where that content should not outlive its edit. The file keeps its size until
+`VACUUM`, run with `trove-sync` stopped, and until then the old content may still
+be read from its free pages.
+
 ## What does not count
 
 - Data that you gave the Notion integration's token access to. The sync reads

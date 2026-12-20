@@ -304,6 +304,7 @@ says otherwise.
 | `timezone` | `"+00:00"` | the zone days are counted in: an offset `±HH:MM` or a name such as `Europe/Athens` (above) |
 | `stale_after_minutes` | `20` | the age of the data past which the server's answers carry a warning |
 | `runs_keep_days` | `7` | days the passes stay in `sync_runs`; a whole number, at least 1 |
+| `writes_keep_days` | not set | days the journal of writes keeps what each write overwrote and wrote; not set, it keeps it for ever (below, "How long the journal keeps what was written"); a whole number, at least 1 |
 | `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next; a whole number, 0 reads none |
 | `relation_page_limit` | `25` | requests one cut relation, people or text property may take to be read whole; past it the value stays cut and is flagged; a whole number, at least 1 |
 | `rps` | `3.0` | requests to Notion a second at most |
@@ -763,6 +764,28 @@ what the earlier request asked is looked for; found, the answer is that page or
 comment with `input_differed: true`; none, it did not land, and the key goes to the
 new request. A row that keeps no request, and a comment on another page than the
 earlier one, are refused `idempotency_mismatch`.
+
+**How long the journal keeps what was written.** A row of `writes` holds what
+the write overwrote and what it wrote (`before`, `after`): property values, or
+the markdown of a whole body for a body write. By default the journal keeps
+every row whole for ever, and the database grows by each write; a row of two
+1,000-character values takes about 4 KB of the file. `[sync] writes_keep_days`
+limits it: a full pass of `trove-sync` takes `before` and `after` out of every
+row created more than that many days ago, and that row keeps its metadata (id,
+op, profile, caller, `peer_uid`, target, state, times, `reverts` and
+`reverted_by`) and the ids a repeat with its `idempotency_key` answers, with
+`after` saying `{"past_writes_keep_days": "<when>"}`. A `revert` of such a row
+is refused `invalid_value`: what it overwrote is no longer kept. The key is how
+far back a revert reaches. A row left `pending` or `unknown` keeps everything,
+however old, and so does a row with an `idempotency_key` that is not `done`: a
+repeat with its key takes it up again. The file does not shrink: the space of a value larger than a page
+of SQLite (4 KB) goes to its free list and new rows take it, so the file stops
+growing; the space of a smaller one is left inside its page, and the file grows
+on with each new row. To shrink it, stop `trove-sync` and run `VACUUM`:
+
+```bash
+sqlite3 /path/to/trove.db "VACUUM;"
+```
 
 **Who may write is decided by the account that connected.** The daemon asks
 the kernel for the uid of the account on the other end of each connection,

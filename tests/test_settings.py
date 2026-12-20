@@ -81,6 +81,8 @@ def test_defaults_match_spec() -> None:
     assert sync.timezone == "+00:00"
     assert sync.stale_after_minutes == 20
     assert sync.runs_keep_days == 7
+    # The journal of writes is kept whole unless the file limits it.
+    assert sync.writes_keep_days is None
     assert sync.gone_check_max == 25
     assert sync.relation_page_limit == 25
     assert sync.rps == 3.0
@@ -817,12 +819,21 @@ def test_a_wrongly_encoded_property_id_in_the_file_names_key_and_source(
         ("relation_page_limit", "1.5"),
         ("runs_keep_days", "0"),
         ("runs_keep_days", "1.5"),
+        ("writes_keep_days", "0"),
+        ("writes_keep_days", "1.5"),
+        ("writes_keep_days", '"30"'),
+        ("writes_keep_days", "true"),
     ],
 )
 def test_sync_numbers_must_be_in_range(tmp_path: Path, key: str, value: str) -> None:
     # rps = 0 divides by zero in the client's pacing; a fractional count breaks range().
     message = load_error(write(tmp_path, f"[sync]\n{key} = {value}\n", HOSTS, SOURCES))
     assert f"[sync] {key}" in message
+
+
+def test_writes_keep_days_is_read_from_the_sync_table(tmp_path: Path) -> None:
+    path = write(tmp_path, "[sync]\nwrites_keep_days = 30\n", HOSTS, SOURCES)
+    assert settings.load_settings(path, host="example-replica").sync.writes_keep_days == 30
 
 
 def test_backoff_cap_may_not_be_below_the_floor(tmp_path: Path) -> None:

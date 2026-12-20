@@ -96,10 +96,16 @@ def _loaded(tmp_path: Path, assignments: list[str]) -> SyncSettings:
     return load_settings(config, "example-host").sync
 
 
+# The default of a key unset unless the file sets it: no TOML value says it.
+UNSET = "not set"
+
+
 def _assert_the_defaults(tmp_path: Path, assignments: list[str]) -> None:
     named = [line.split("=")[0].strip() for line in assignments]
     assert sorted(named) == sorted(f.name for f in fields(SyncSettings))
-    assert _loaded(tmp_path, assignments) == SyncSettings()
+    unset = [line for line in assignments if line.split("=", 1)[1].strip() == UNSET]
+    assert all(getattr(SyncSettings(), line.split("=")[0].strip()) is None for line in unset)
+    assert _loaded(tmp_path, [a for a in assignments if a not in unset]) == SyncSettings()
 
 
 def test_a_table_is_read_up_to_the_next_heading_of_any_level() -> None:

@@ -129,6 +129,11 @@ class SyncSettings:
     timezone: str = "+00:00"
     stale_after_minutes: float = 20
     runs_keep_days: int = 7
+    # How long the journal of writes keeps what a write overwrote and wrote
+    # (`before_json`, `after_json`); past it a closed row keeps its metadata
+    # alone and has no revert (`write_journal.trim_past_keep`). None: kept
+    # whole, for ever.
+    writes_keep_days: int | None = None
     # Pages missing from a listing that one full pass reads by id.
     gone_check_max: int = 25
     relation_page_limit: int = 25
@@ -491,6 +496,7 @@ _SYNC_RANGES: dict[str, tuple[bool, float | None]] = {
     "backoff_recover_s": (False, None),
     "stale_after_minutes": (False, None),
     "runs_keep_days": (True, 1),
+    "writes_keep_days": (True, 1),
     "gone_check_max": (True, 0),
     "relation_page_limit": (True, 1),
     "rps": (False, None),
@@ -532,7 +538,9 @@ def _sync(raw: Any, where: str) -> SyncSettings:
     for key, value in table.items():
         if key == "exclude":
             continue
-        wanted = type(getattr(defaults, key))
+        # A key unset by default holds a whole number once set.
+        default = getattr(defaults, key)
+        wanted = int if default is None else type(default)
         ok = isinstance(value, str) if wanted is str else (
             isinstance(value, (int, float)) and not isinstance(value, bool)
         )

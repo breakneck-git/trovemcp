@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `[sync] writes_keep_days`: how many days the journal of writes keeps what each
+  write overwrote and wrote. Not set, as before, it keeps every row whole. Set, a
+  full pass takes `before` and `after` out of the rows older than that, but those
+  left `pending` or `unknown` and those with an `idempotency_key` not `done`; a
+  row keeps its metadata and says `past_writes_keep_days` in `after`, and its
+  `revert` is refused `invalid_value`.
 - `writes` takes `id`, one row of the journal with its `before` and `after` whole
   (no such row: an empty list), and `before_id`, the rows older than that one, to
   page on; the two together are refused with `invalid_value`.
