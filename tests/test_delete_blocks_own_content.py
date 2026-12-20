@@ -36,16 +36,10 @@ def _profiles(daemon: Daemon) -> None:
     daemon.profiles_path.write_text(FULL)
 
 
-def _read(daemon: Daemon, pid: str = P1) -> dict:
-    answer = daemon.call(op="read_body", page_id=pid)
-    assert answer["ok"] is True, answer
-    return answer
-
-
 def _delete(daemon: Daemon, block_ids: list[str], profile: str, pid: str = P1,
             **extra: object) -> dict:
     return daemon.call(op="delete_blocks", page_id=pid, block_ids=block_ids, profile=profile,
-                       expected_body_version=_read(daemon, pid)["body_version"], **extra)
+                       expected_body_version=daemon.read_ok(pid)["body_version"], **extra)
 
 
 def _own(kind: str) -> dict:
@@ -296,7 +290,7 @@ delete = ["page:{HERE}"]
 """)
     own = _own("child_page")
     _put(fake, LOOSE, [block("paragraph", "p0"), own])
-    version = _read(daemon, LOOSE)["body_version"]
+    version = daemon.read_ok(LOOSE)["body_version"]
     clock = priced(monkeypatch, 13)
     above: list[str] = []
 

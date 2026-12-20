@@ -15,7 +15,7 @@ from collections.abc import Callable
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_append_body import _append, _read
+from test_append_body import _append
 from test_body import block
 from test_delete_blocks import _delete
 from test_read_body import _put
@@ -222,7 +222,7 @@ def test_a_revert_of_a_replace_whose_old_blocks_stand_killed_before_it_sent_then
     _undo(fake, stood[0], was)
     answer = daemon.revert(write_id)
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_a_revert_of_a_replace_killed_before_it_wrote_the_body_before_then_an_edit(
@@ -241,7 +241,7 @@ def test_a_revert_of_a_replace_killed_before_it_wrote_the_body_before_then_an_ed
     _undo(fake, new[0], was)
     answer = daemon.revert(write_id)
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 # -- the revert of a delete_blocks ------------------------------------------------------

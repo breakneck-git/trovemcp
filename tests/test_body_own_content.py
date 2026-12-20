@@ -11,7 +11,7 @@ import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block
-from test_delete_blocks_own_content import FULL, _own, _read
+from test_delete_blocks_own_content import FULL, _own
 from test_read_body import _put
 
 
@@ -20,7 +20,7 @@ def test_replace_body_over_a_sub_page_or_database_sends_nothing(
     daemon: Daemon, fake: FakeNotion, kind: str
 ) -> None:
     _put(fake, P1, [block("paragraph", "p0"), _own(kind)])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     daemon.mark = len(fake.requests)
 
     answer = daemon.call(op="replace_body", page_id=P1, profile="editor", markdown="new",
@@ -36,7 +36,7 @@ def test_a_revert_of_an_append_whose_block_now_holds_a_sub_page_sends_nothing(
     """A list item the append made, a sub-page put under it afterwards: the
     item's trash would take the sub-page with it."""
     appended = daemon.call(op="append_body", profile="editor", page_id=P1, markdown="- item",
-                           expected_body_version=_read(daemon)["body_version"])
+                           expected_body_version=daemon.read_ok()["body_version"])
     assert appended["ok"] is True, appended
     (item,) = [b for b in fake._children[P1]]
     fake.put_children(item["id"], [_own("child_page")])
@@ -54,7 +54,7 @@ def _edited_before_the_read(daemon: Daemon, fake: FakeNotion, kind: str) -> tupl
     under it before the body after is read. The append's row and the item."""
     daemon.profiles_path.write_text(FULL)
     _put(fake, P1, [block("paragraph", "p0")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     made: list[str] = []
 
     def edit() -> None:
@@ -80,7 +80,7 @@ def _appended_while_edited(daemon: Daemon, fake: FakeNotion, kind: str) -> tuple
     it: at the version of the body read after, what was put under the item in it."""
     write_id, item_id = _edited_before_the_read(daemon, fake, kind)
     daemon.conn.execute("UPDATE writes SET version_after = ? WHERE id = ?",
-                        (_read(daemon)["body_version"], write_id))
+                        (daemon.read_ok()["body_version"], write_id))
     daemon.conn.commit()
     daemon.mark = len(fake.requests)
     return write_id, item_id

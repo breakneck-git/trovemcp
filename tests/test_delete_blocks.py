@@ -20,15 +20,9 @@ from test_read_body import _put
 from trove.sync import body_read
 
 
-def _read(daemon: Daemon) -> dict:
-    answer = daemon.call(op="read_body", page_id=P1)
-    assert answer["ok"] is True, answer
-    return answer
-
-
 def _delete(daemon: Daemon, block_ids: object, **extra: object) -> dict:
     if "expected_body_version" not in extra:
-        extra["expected_body_version"] = _read(daemon)["body_version"]
+        extra["expected_body_version"] = daemon.read_ok()["body_version"]
     extra.setdefault("profile", "editor")
     return daemon.call(op="delete_blocks", page_id=P1, block_ids=block_ids, **extra)
 
@@ -60,12 +54,12 @@ def test_the_blocks_go_to_the_trash_and_the_revert_brings_them_back(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
-    before = _read(daemon)
+    before = daemon.read_ok()
     gone = [blocks[3]["id"], blocks[4]["id"]]
 
     answer = _delete(daemon, gone)
 
-    after = _read(daemon)
+    after = daemon.read_ok()
     assert after["markdown"] == "p0\n\n- item\n\n  - inner\n\np2\n"
     assert answer == {"ok": True, "write_id": answer["write_id"], "trashed": 2, "left": [],
                       "body_version": after["body_version"], "revertible": True}
@@ -81,7 +75,7 @@ def test_the_blocks_go_to_the_trash_and_the_revert_brings_them_back(
     undone = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
 
     assert undone["ok"] is True, undone
-    restored = _read(daemon)
+    restored = daemon.read_ok()
     assert restored["markdown"] == before["markdown"]
     assert restored["body_version"] == before["body_version"] == undone["body_version"]
     assert _restores(fake) == gone
@@ -96,7 +90,7 @@ def test_a_block_below_the_top_level_goes_alone(
     answer = _delete(daemon, [inner["id"]])
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "p0\n\n- item\n\np2\n\np3\n\np4\n"
+    assert daemon.read_ok()["markdown"] == "p0\n\n- item\n\np2\n\np3\n\np4\n"
 
 
 def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
@@ -126,7 +120,7 @@ def test_a_lost_answer_to_a_restore_that_landed_is_done(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     done = _delete(daemon, [blocks[4]["id"]])
     fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 502, 1, method="PATCH", applied=True)
 
@@ -134,14 +128,14 @@ def test_a_lost_answer_to_a_restore_that_landed_is_done(
 
     assert answer["ok"] is True, answer
     assert _restores(fake) == [blocks[4]["id"]]
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_a_lost_answer_to_a_restore_that_did_not_land_is_sent_once_more(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     done = _delete(daemon, [blocks[4]["id"]])
     fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 502, 1, method="PATCH")
 
@@ -149,7 +143,7 @@ def test_a_lost_answer_to_a_restore_that_did_not_land_is_sent_once_more(
 
     assert answer["ok"] is True, answer
     assert _restores(fake) == [blocks[4]["id"]] * 2
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     assert _row(daemon, "revert")["state"] == "done"
 
 
@@ -231,7 +225,7 @@ def test_a_body_changed_since_it_was_read_is_a_version_conflict(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     _put(fake, P1, [*blocks, block("paragraph", "someone else's")])
 
     answer = _delete(daemon, [blocks[0]["id"]], expected_body_version=version)
@@ -247,7 +241,7 @@ def test_a_failure_in_the_middle_keeps_what_is_left_and_the_revert_restores_what
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
-    before = _read(daemon)
+    before = daemon.read_ok()
     # The last block first: what went before the failure stood at the end.
     ids = [blocks[4]["id"], blocks[3]["id"], blocks[2]["id"]]
     fake.fail(rf"^/v1/blocks/{ids[1]}$", 400, 1, method="DELETE", code="validation_error")
@@ -261,7 +255,7 @@ def test_a_failure_in_the_middle_keeps_what_is_left_and_the_revert_restores_what
     assert row["state"] == "failed"
     assert json.loads(row["after_json"]) == {
         "trashed_ids": ids[:1], "left": ids[1:], "siblings": {P1: ids[::-1]}, "own": []}
-    assert row["version_after"] == _read(daemon)["body_version"]
+    assert row["version_after"] == daemon.read_ok()["body_version"]
     # The same call again meets the body it changed.
     again = _delete(daemon, ids, expected_body_version=version)
     assert again["code"] == "version_conflict", again
@@ -270,7 +264,7 @@ def test_a_failure_in_the_middle_keeps_what_is_left_and_the_revert_restores_what
 
     assert undone["ok"] is True, undone
     assert _restores(fake) == ids[:1]
-    assert _read(daemon)["markdown"] == before["markdown"]
+    assert daemon.read_ok()["markdown"] == before["markdown"]
 
 
 def test_a_failure_in_the_middle_whose_body_after_is_not_known_is_not_reverted(
@@ -302,7 +296,7 @@ def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
     daemon: Daemon, fake: FakeNotion, lost: bool, by: str
 ) -> None:
     _inner, blocks = _body(fake)
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     ids = [blocks[2]["id"], blocks[3]["id"], blocks[4]["id"]]
     done = _delete(daemon, ids)
     assert done["ok"] is True, done
@@ -320,7 +314,7 @@ def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
     restore = _row(daemon, "revert")
     assert restore["state"] == ("unknown" if lost else "failed")
     assert json.loads(restore["after_json"]) == {"restored_ids": ids[:1], "left": ids[1:]}
-    assert _read(daemon)["markdown"] != before
+    assert daemon.read_ok()["markdown"] != before
 
     again = done["write_id"] if by == "the delete again" else restore["id"]
     undone = daemon.call(op="revert", profile="editor", write_id=again)
@@ -329,7 +323,7 @@ def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
     assert undone["restored"] == 2, undone
     # Only what was left is sent: the block restored first is not sent again.
     assert _restores(fake) == [ids[0], *[ids[1]] * (3 if lost else 2), ids[2]]
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     rows = [r for r in daemon.writes() if r["op"] == "revert"]
     assert [r["reverts"] for r in rows] == [done["write_id"]] * 2
     # Once every block is back, a revert again sends nothing.
@@ -347,7 +341,7 @@ def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_
     """Nothing of the delete came out of the trash under the stopped revert:
     its row ends failed, and the next revert brings every block back."""
     _inner, blocks = _body(fake)
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     gone = [blocks[3]["id"], blocks[4]["id"]]
     done = _delete(daemon, gone)
     assert done["ok"] is True, done
@@ -357,7 +351,7 @@ def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_
 
     assert undone["ok"] is True and undone["restored"] == 2, undone
     assert _restores(fake) == gone
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     row = next(r for r in daemon.writes() if r["id"] == stopped)
     assert (row["state"], row["reason"], row["version_after"]) == ("failed", "not_landed", None)
     # The row says what it left to restore: all the delete trashed.
@@ -396,7 +390,7 @@ def test_a_revert_an_earlier_daemon_left_pending_after_a_restore_goes_on(
     it as the delete left it, the block back the first to restore, at the end
     of its parent, the revert brings back the others."""
     _inner, blocks = _body(fake)
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     gone = [blocks[2]["id"], blocks[3]["id"], blocks[4]["id"]]
     done = _delete(daemon, gone)
     assert done["ok"] is True, done
@@ -414,7 +408,7 @@ def test_a_revert_an_earlier_daemon_left_pending_after_a_restore_goes_on(
     assert answer["ok"] is True and answer["restored"] == 2, answer
     # The first restored, the second's refused by Notion; then the two left.
     assert _restores(fake) == [*gone[:2], *gone[1:]]
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     row = next(r for r in daemon.writes() if r["id"] == failed["write_id"])
     assert (row["state"], row["version_after"]) == ("unknown", "unknown")
 
@@ -428,7 +422,7 @@ def test_a_stopped_revert_of_a_delete_is_not_passed_where_the_body_reads_as_befo
     where its revert begins, not where it ends: the revert after is no done
     revert with nothing restored, and the delete is not reverted."""
     _inner, blocks = _body(fake)
-    before = _read(daemon)
+    before = daemon.read_ok()
     gone = [blocks[3]["id"], blocks[4]["id"]]
     done = _delete(daemon, gone)
     assert done["ok"] is True, done
@@ -444,7 +438,7 @@ def test_a_stopped_revert_of_a_delete_is_not_passed_where_the_body_reads_as_befo
     assert stopped["version_before"] == _row(daemon)["version_after"], stopped
     assert fake.block_ids(P1) == [b["id"] for b in blocks[:3]]  # none came back
     fake._children[P1].extend([block("paragraph", "p3"), block("paragraph", "p4")])
-    assert _read(daemon)["body_version"] == before["body_version"]
+    assert daemon.read_ok()["body_version"] == before["body_version"]
     sent = len(fake.block_updates())
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
@@ -495,7 +489,7 @@ def test_notion_brings_a_block_out_of_the_trash_to_the_end_of_its_parent(
     for b in blocks[1:3]:
         daemon.client.update_block(b["id"], {"in_trash": False})
 
-    assert _read(daemon)["markdown"] == "A\n\nD\n\nB\n\nC\n"
+    assert daemon.read_ok()["markdown"] == "A\n\nD\n\nB\n\nC\n"
 
 
 def test_a_delete_in_the_middle_is_not_revertible_and_its_revert_leaves_the_blocks_trashed(
@@ -517,7 +511,7 @@ def test_a_delete_in_the_middle_is_not_revertible_and_its_revert_leaves_the_bloc
     # Refused after the read of where the page is, before any request of the body.
     assert daemon.since_mark() == [("GET", f"/v1/pages/{P1}")]
     assert _restores(fake) == []
-    assert _read(daemon)["markdown"] == "A\n\nD\n"
+    assert daemon.read_ok()["markdown"] == "A\n\nD\n"
 
 
 def test_a_delete_of_blocks_apart_under_one_parent_is_not_revertible(
@@ -531,12 +525,12 @@ def test_a_delete_of_blocks_apart_under_one_parent_is_not_revertible(
     done = _delete(daemon, gone)
 
     assert done["ok"] is True and done["revertible"] is False, done
-    assert _read(daemon)["markdown"] == "A\n\nC\n"
+    assert daemon.read_ok()["markdown"] == "A\n\nC\n"
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
     assert answer["code"] == "invalid_value", answer
     assert "end of their parent" in answer["error"], answer
     assert _restores(fake) == []
-    assert _read(daemon)["markdown"] == "A\n\nC\n"
+    assert daemon.read_ok()["markdown"] == "A\n\nC\n"
 
 
 @pytest.mark.parametrize("order", ["as they stood", "the last first"])
@@ -552,7 +546,7 @@ def test_a_delete_of_the_last_blocks_comes_back_in_the_order_they_stood(
 
     assert undone["ok"] is True, undone
     assert _restores(fake) == gone
-    assert _read(daemon)["markdown"] == "A\n\nB\n\nC\n\nD\n"
+    assert daemon.read_ok()["markdown"] == "A\n\nB\n\nC\n\nD\n"
 
 
 def test_a_block_added_to_the_parent_after_the_delete_holds_back_every_restore(
@@ -569,7 +563,7 @@ def test_a_block_added_to_the_parent_after_the_delete_holds_back_every_restore(
 
     assert answer["code"] == "version_conflict", answer
     assert _restores(fake) == []
-    assert _read(daemon)["markdown"] == "p0\n\n- item\n\n  - inner\n\np2\n\nsomeone else's\n"
+    assert daemon.read_ok()["markdown"] == "p0\n\n- item\n\n  - inner\n\np2\n\nsomeone else's\n"
 
 
 def test_blocks_at_the_end_of_each_of_two_parents_come_back(
@@ -579,7 +573,7 @@ def test_blocks_at_the_end_of_each_of_two_parents_come_back(
     blocks = [block("bulleted_list_item", "item", children=[kept, gone]),
               block("paragraph", "p1"), block("paragraph", "p2")]
     _put(fake, P1, blocks)
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     done = _delete(daemon, [gone["id"], blocks[2]["id"]])
     assert done["ok"] is True and done["revertible"] is True, done
     assert json.loads(_row(daemon)["after_json"])["siblings"] == {
@@ -588,7 +582,7 @@ def test_blocks_at_the_end_of_each_of_two_parents_come_back(
     undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert undone["ok"] is True, undone
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_a_delete_at_the_end_of_one_parent_and_in_the_middle_of_another_is_not_revertible(
@@ -620,7 +614,7 @@ def test_a_failure_that_leaves_a_block_after_those_trashed_is_not_reverted(
 
     assert answer["code"] == "invalid_value" and "end of their parent" in answer["error"], answer
     assert _restores(fake) == []
-    assert _read(daemon)["markdown"] == "A\n\nB\n\nD\n"
+    assert daemon.read_ok()["markdown"] == "A\n\nB\n\nD\n"
 
 
 def test_the_revert_of_a_delete_journaled_without_the_siblings_is_refused(
@@ -649,7 +643,7 @@ def test_more_trashes_than_one_call_holds_is_refused_before_the_first(
 ) -> None:
     blocks = [block("paragraph", f"p{n}") for n in range(12)]
     _put(fake, P1, blocks)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     # Reading the body before, 2 requests, and 12 trashes at 1 s; no read after.
     priced(monkeypatch, 13, get=1, delete=1)
 
@@ -670,7 +664,7 @@ def test_a_delete_on_a_body_two_reads_of_which_pass_one_call_reads_none_after(
     items = [block("bulleted_list_item", f"item {n}",
                    children=[block("bulleted_list_item", f"under {n}")]) for n in range(20)]
     _put(fake, P1, items)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, 30)
     daemon.mark = len(fake.requests)
 
@@ -679,7 +673,7 @@ def test_a_delete_on_a_body_two_reads_of_which_pass_one_call_reads_none_after(
     assert answer["ok"] is True, answer
     assert gets_after_the_last_delete(daemon) == []
     assert answer["body_version"] == _row(daemon)["version_after"] \
-        == _read(daemon)["body_version"]
+        == daemon.read_ok()["body_version"]
 
 
 def test_a_delete_below_the_top_level_keeps_the_version_read_body_gives(
@@ -695,7 +689,7 @@ def test_a_delete_below_the_top_level_keeps_the_version_read_body_gives(
 
     assert answer["ok"] is True, answer
     assert gets_after_the_last_delete(daemon) == []
-    assert _row(daemon)["version_after"] == _read(daemon)["body_version"]
+    assert _row(daemon)["version_after"] == daemon.read_ok()["body_version"]
 
 
 def test_a_delete_of_the_last_child_of_a_block_reads_the_body_after(
@@ -710,7 +704,7 @@ def test_a_delete_of_the_last_child_of_a_block_reads_the_body_after(
 
     assert answer["ok"] is True, answer
     assert gets_after_the_last_delete(daemon) != []
-    assert _row(daemon)["version_after"] == _read(daemon)["body_version"]
+    assert _row(daemon)["version_after"] == daemon.read_ok()["body_version"]
 
 
 def _deep(fake: FakeNotion) -> dict:
@@ -752,7 +746,7 @@ def test_the_revert_of_a_delete_counts_the_reads_of_the_children_it_brings_back(
     priced(monkeypatch, 9)
     undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
     assert undone["ok"] is True, undone
-    assert undone["body_version"] == _read(daemon)["body_version"]
+    assert undone["body_version"] == daemon.read_ok()["body_version"]
 
 
 def test_the_revert_of_a_delete_whose_body_after_takes_more_reads_than_a_call_is_refused(
@@ -800,7 +794,7 @@ def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_tras
     blocks = [block("paragraph", f"p{n}") for n in range(10)]
     _put(fake, P1, blocks)
     gone = [b["id"] for b in blocks[1:9]]  # the page, two reads, eight DELETEs: 11 s
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     ended: list[float] = []
 
     def get_takes() -> None:
@@ -820,7 +814,7 @@ def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_tras
     assert answer["ok"] is True and answer["trashed"] == 6, answer
     assert answer["left"] == gone[6:], answer
     assert fake.deletes() == gone[:6]
-    after = _read(daemon)
+    after = daemon.read_ok()
     assert after["markdown"] == "p0\n\np7\n\np8\n\np9\n"
     assert answer["body_version"] == after["body_version"]
     progress = json.loads(_row(daemon)["after_json"])
@@ -830,7 +824,7 @@ def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_tras
 
     assert again["ok"] is True and again["trashed"] == 2 and again["left"] == [], again
     assert fake.deletes() == gone
-    assert _read(daemon)["markdown"] == "p0\n\np9\n"
+    assert daemon.read_ok()["markdown"] == "p0\n\np9\n"
 
 
 def test_a_delete_that_ends_right_at_the_seconds_of_one_call_is_sent(
@@ -842,7 +836,7 @@ def test_a_delete_that_ends_right_at_the_seconds_of_one_call_is_sent(
     blocks = [block("paragraph", f"p{n}") for n in range(9)]
     _put(fake, P1, blocks)
     gone = [b["id"] for b in blocks[1:]]  # the page, two reads, eight DELETEs: 11 s
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     ended: list[float] = []
 
     def get_takes() -> None:
@@ -899,7 +893,7 @@ def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_r
 
     assert again["ok"] is True and again["restored"] == 1 and again["left"] == [], again
     assert _restores(fake) == gone
-    assert _read(daemon)["markdown"] == "".join(f"p{n}\n\n" for n in range(10))[:-1]
+    assert daemon.read_ok()["markdown"] == "".join(f"p{n}\n\n" for n in range(10))[:-1]
 
 
 # -- (j) the profile ----------------------------------------------------------------------

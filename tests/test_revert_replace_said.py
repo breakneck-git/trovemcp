@@ -13,7 +13,7 @@ import json
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_append_body import _append, _read, journaled_revert, priced
+from test_append_body import _append, journaled_revert, priced
 from test_body import block
 from test_partial_write import _broken_append
 from test_read_body import _put
@@ -106,7 +106,7 @@ def test_an_append_of_the_body_before_lost_and_not_landed_says_to_revert_again(
     assert AGAIN.format(write_id) in lost["error"], lost
     assert "append_body" not in lost["error"], lost
     assert daemon.revert(write_id)["ok"] is True
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_an_append_of_the_body_before_lost_and_landed_says_the_way_by_hand(
@@ -301,7 +301,7 @@ def test_an_append_whose_blocks_were_kept_is_not_said_to_be_journaled_without_th
     fake._children[P1][0]["paragraph"]["color"] = "red"
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET version_after = ? WHERE id = ?",
-                            (_read(daemon)["body_version"], done["write_id"]))
+                            (daemon.read_ok()["body_version"], done["write_id"]))
     daemon.mark = len(fake.requests)
 
     answer = daemon.revert(done["write_id"])

@@ -21,7 +21,7 @@ from daemon import DS_OTHER, P1, P2, Daemon
 from fake_notion import FakeNotion
 from test_append_body import priced
 from test_body import block, text
-from test_delete_blocks_own_content import _own, _read
+from test_delete_blocks_own_content import _own
 from test_read_body import _put
 
 EDITED = "edited in Notion meanwhile"
@@ -70,7 +70,7 @@ def _paragraphs(fake: FakeNotion, count: int) -> list[dict]:
 def _delete(daemon: Daemon, blocks: list[dict]) -> dict:
     return daemon.call(op="delete_blocks", page_id=P1, profile="editor",
                        block_ids=[b["id"] for b in blocks],
-                       expected_body_version=_read(daemon)["body_version"])
+                       expected_body_version=daemon.read_ok()["body_version"])
 
 
 def _in_body(fake: FakeNotion) -> list[str]:
@@ -255,7 +255,7 @@ def test_blocks_not_edited_are_trashed_after_one_more_read_of_the_body(
     _p0, *named = _paragraphs(fake, 3)
     if sent_again is not None:
         _wait(fake, named[sent_again]["id"], lambda: None)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     daemon.mark = len(fake.requests)
 
     answer = daemon.call(op="delete_blocks", page_id=P1, profile="editor",
@@ -298,7 +298,7 @@ def test_a_lost_delete_that_lands_during_the_look_is_done(
 
     assert answer["ok"] is True, answer
     assert (answer["trashed"], answer["left"]) == (1, [])
-    assert answer["body_version"] == _read(daemon)["body_version"]
+    assert answer["body_version"] == daemon.read_ok()["body_version"]
     assert fake.deletes() == [named["id"]]
     assert _in_body(fake) == [p0["id"]]
     assert daemon.writes()[-1]["state"] == "done"
@@ -337,13 +337,13 @@ def test_a_lost_delete_that_lands_as_the_page_is_moved_away_is_done(
 def _delete_three(daemon: Daemon, fake: FakeNotion) -> tuple[dict, list[str]]:
     _p0, *named = _paragraphs(fake, 4)
     return {"op": "delete_blocks", "page_id": P1, "block_ids": [b["id"] for b in named],
-            "expected_body_version": _read(daemon)["body_version"]}, [b["id"] for b in named]
+            "expected_body_version": daemon.read_ok()["body_version"]}, [b["id"] for b in named]
 
 
 def _revert_an_append(daemon: Daemon, fake: FakeNotion) -> tuple[dict, list[str]]:
     _paragraphs(fake, 1)
     done = daemon.call(op="append_body", page_id=P1, profile="editor", markdown="a\n\nb\n\nc",
-                       expected_body_version=_read(daemon)["body_version"])
+                       expected_body_version=daemon.read_ok()["body_version"])
     return {"op": "revert", "write_id": done["write_id"]}, _in_body(fake)[1:]
 
 
@@ -393,7 +393,7 @@ def test_a_request_is_not_sent_again_past_the_seconds_of_one_call(
     assert answer["ok"] is True, answer
     assert answer["left"] == named[1 if late else 2:], answer
     assert ended == ([4, 5] if late else [4, 5, 30]), ended
-    assert answer["body_version"] == _read(daemon)["body_version"]
+    assert answer["body_version"] == daemon.read_ok()["body_version"]
     assert daemon.writes()[-1]["state"] == "done"
 
     if late:
@@ -432,4 +432,4 @@ def test_a_lost_delete_that_landed_by_the_end_of_the_call_is_counted(
 
     assert answer["ok"] is True and answer["left"] == named[2:], answer
     assert fake.deletes() == named[:2]
-    assert answer["body_version"] == _read(daemon)["body_version"]
+    assert answer["body_version"] == daemon.read_ok()["body_version"]

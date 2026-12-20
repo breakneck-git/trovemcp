@@ -52,15 +52,9 @@ def priced(monkeypatch: pytest.MonkeyPatch, seconds: float, *, get: float = 1.0,
     return clock
 
 
-def _read(daemon: Daemon) -> dict:
-    answer = daemon.call(op="read_body", page_id=P1)
-    assert answer["ok"] is True, answer
-    return answer
-
-
 def _append(daemon: Daemon, markdown: str, **extra: object) -> dict:
     if "expected_body_version" not in extra:
-        extra["expected_body_version"] = _read(daemon)["body_version"]
+        extra["expected_body_version"] = daemon.read_ok()["body_version"]
     return daemon.call(op="append_body", profile="editor", page_id=P1, markdown=markdown,
                        **extra)
 
@@ -85,11 +79,11 @@ def test_markdown_is_appended_at_the_end_and_read_back(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "old")])
-    before = _read(daemon)
+    before = daemon.read_ok()
 
     answer = _append(daemon, "new\n\n- a\n\n  - b\n\n    - c\n")
 
-    after = _read(daemon)
+    after = daemon.read_ok()
     assert after["markdown"] == "old\n\nnew\n\n- a\n\n  - b\n\n    - c\n"
     assert answer == {"ok": True, "write_id": answer["write_id"], "written": 4,
                       "body_version": after["body_version"]}
@@ -117,7 +111,7 @@ def test_start_and_after_a_block(daemon: Daemon, fake: FakeNotion) -> None:
     answer = _append(daemon, "middle", position={"after_block": first["id"]})
 
     assert top["ok"] is True and answer["ok"] is True, (top, answer)
-    assert _read(daemon)["markdown"] == "top\n\nfirst\n\nmiddle\n\nlast\n"
+    assert daemon.read_ok()["markdown"] == "top\n\nfirst\n\nmiddle\n\nlast\n"
     # Notion's answer lists the blocks after the new ones too: they are not the append's.
     ids = fake.block_ids(P1)
     assert len(fake.append_answers()[-1]) == 2
@@ -137,7 +131,7 @@ def test_the_revert_of_an_append_in_the_middle_trashes_only_what_it_wrote(
 
     assert answer["ok"] is True, answer
     assert fake.deletes() == made
-    assert _read(daemon)["markdown"] == "first\n\nlast\n"
+    assert daemon.read_ok()["markdown"] == "first\n\nlast\n"
 
 
 def test_a_long_append_in_the_middle_keeps_only_its_own_blocks(
@@ -152,14 +146,14 @@ def test_a_long_append_in_the_middle_keeps_only_its_own_blocks(
 
     assert answer["ok"] is True and answer["written"] == 250, answer
     tail = "\n\n".join(f"tail{n}" for n in range(3))
-    assert _read(daemon)["markdown"] == f"first\n\n{markdown}\n\n{tail}\n"
+    assert daemon.read_ok()["markdown"] == f"first\n\n{markdown}\n\n{tail}\n"
     assert [len(a) for a in fake.append_answers()] == [100, 100, 53]
     ids = fake.block_ids(P1)
     assert _made(daemon, answer["write_id"]) == ids[1:251]
     undone = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
     assert undone["ok"] is True, undone
     assert fake.deletes() == ids[1:251]
-    assert _read(daemon)["markdown"] == f"first\n\n{tail}\n"
+    assert daemon.read_ok()["markdown"] == f"first\n\n{tail}\n"
 
 
 def test_each_request_of_an_append_in_the_middle_goes_after_the_last_block_it_made(
@@ -175,7 +169,7 @@ def test_each_request_of_an_append_in_the_middle_goes_after_the_last_block_it_ma
     answer = _append(daemon, markdown, position={"after_block": first["id"]})
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == f"first\n\n{markdown}\n\nt0\n\nt1\n"
+    assert daemon.read_ok()["markdown"] == f"first\n\n{markdown}\n\nt0\n\nt1\n"
     assert [len(a) for a in fake.append_answers()] == [4, 4, 3]
     ids = fake.block_ids(P1)
     assert [body["position"] for _parent, body in fake.appends()[1:]] == [
@@ -200,7 +194,7 @@ def test_the_revert_of_a_done_append_journaled_before_made_whole_trashes_its_blo
 
     assert answer["ok"] is True, answer
     assert fake.deletes() == made
-    assert _read(daemon)["markdown"] == "first\n\nlast\n"
+    assert daemon.read_ok()["markdown"] == "first\n\nlast\n"
 
 
 def test_the_answer_to_an_append_before_a_long_tail_comes_in_pages(
@@ -239,7 +233,7 @@ def test_a_failed_append_whose_journal_may_name_blocks_after_it_is_not_reverted(
         assert answer["code"] == "invalid_value", answer
         assert "by hand" in answer["error"] and "not sent to the trash" in answer["error"]
     assert fake.deletes() == []
-    assert _read(daemon)["markdown"] == "first\n\nmiddle\n\nlast\n"
+    assert daemon.read_ok()["markdown"] == "first\n\nmiddle\n\nlast\n"
 
 
 def test_after_a_block_named_in_capitals(daemon: Daemon, fake: FakeNotion) -> None:
@@ -250,7 +244,7 @@ def test_after_a_block_named_in_capitals(daemon: Daemon, fake: FakeNotion) -> No
     answer = _append(daemon, "middle", position={"after_block": first["id"].upper()})
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "first\n\nmiddle\n\nlast\n"
+    assert daemon.read_ok()["markdown"] == "first\n\nmiddle\n\nlast\n"
     # Notion is sent the id as it spells it.
     assert fake.appends()[-1][1]["position"]["after_block"] == {"id": first["id"]}
 
@@ -276,7 +270,7 @@ def test_a_long_text_goes_in_requests_in_order(
     answer = _append(daemon, markdown, position="start")
 
     assert answer["written"] == 250, answer
-    assert _read(daemon)["markdown"] == markdown + "\n\nkept last\n"
+    assert daemon.read_ok()["markdown"] == markdown + "\n\nkept last\n"
     sent = fake.appends()
     assert [len(body["children"]) for _parent, body in sent] == [100, 100, 50]
     assert sent[0][1]["position"] == {"type": "start"}
@@ -299,7 +293,7 @@ def test_nesting_deeper_than_one_request_carries_goes_under_the_ids(
     answer = _append(daemon, markdown)
 
     assert answer["written"] == 5, answer
-    assert _read(daemon)["markdown"] == markdown
+    assert daemon.read_ok()["markdown"] == markdown
     (top, rest) = fake.appends()
     assert top[0] == P1 and rest[1]["children"][0]["bulleted_list_item"]["rich_text"][0][
         "text"]["content"] == "d"
@@ -313,7 +307,7 @@ def test_children_left_out_go_under_the_right_sibling(
                 "      - d2\n")
 
     assert _append(daemon, markdown)["written"] == 7
-    assert _read(daemon)["markdown"] == markdown
+    assert daemon.read_ok()["markdown"] == markdown
 
 
 def test_more_than_a_hundred_children_go_in_a_second_request(
@@ -324,7 +318,7 @@ def test_more_than_a_hundred_children_go_in_a_second_request(
     answer = _append(daemon, markdown)
 
     assert answer["written"] == 151, answer
-    assert _read(daemon)["markdown"] == markdown
+    assert daemon.read_ok()["markdown"] == markdown
     assert [len(body["children"]) for _parent, body in fake.appends()] == [1, 50]
 
 
@@ -337,7 +331,7 @@ def test_children_past_a_hundred_under_several_items_follow_each_one(
     answer = _append(daemon, markdown)
 
     assert answer["written"] == 8 * 121, answer
-    assert _read(daemon)["markdown"] == markdown
+    assert daemon.read_ok()["markdown"] == markdown
     tails = [(parent, len(body["children"])) for parent, body in fake.appends()[1:]]
     assert [n for _parent, n in tails] == [20] * 8 and len({p for p, _n in tails}) == 8
 
@@ -348,7 +342,7 @@ def test_children_past_a_hundred_under_several_items_follow_each_one(
 def test_a_body_changed_since_it_was_read_is_a_version_conflict(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     _put(fake, P1, [block("paragraph", "someone wrote")])
 
     answer = _append(daemon, "mine", expected_body_version=version)
@@ -408,7 +402,7 @@ def test_one_block_with_more_than_a_thousand_under_it_is_told_to_be_the_smallest
 def test_what_append_body_does_not_take_is_invalid_value(
     daemon: Daemon, fake: FakeNotion, extra: dict, says: str
 ) -> None:
-    request = {"markdown": "x", "expected_body_version": _read(daemon)["body_version"], **extra}
+    request = {"markdown": "x", "expected_body_version": daemon.read_ok()["body_version"], **extra}
     request = {k: v for k, v in request.items() if v is not None}
 
     answer = daemon.call(op="append_body", profile="editor", page_id=P1, **request)
@@ -418,7 +412,7 @@ def test_what_append_body_does_not_take_is_invalid_value(
 
 
 def test_a_page_in_the_trash_is_not_written(daemon: Daemon, fake: FakeNotion) -> None:
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     trashed = daemon.call(op="trash_page", profile="wide", page_id=P1)
     assert trashed["ok"] is True, trashed
 
@@ -432,7 +426,7 @@ def test_a_profile_without_write_on_the_collection_is_forbidden(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     answer = daemon.call(op="append_body", profile="bystander", page_id=P1, markdown="x",
-                         expected_body_version=_read(daemon)["body_version"])
+                         expected_body_version=daemon.read_ok()["body_version"])
 
     assert answer["code"] == "forbidden", answer
     assert fake.appends() == []
@@ -458,7 +452,7 @@ def test_the_revert_of_an_append_puts_the_body_back(
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "old\n"
+    assert daemon.read_ok()["markdown"] == "old\n"
 
 
 def _table() -> dict:
@@ -481,14 +475,14 @@ def test_the_revert_of_an_append_trashes_only_its_blocks(
 ) -> None:
     table = _table()
     _put(fake, P1, [block("paragraph", "old"), table])
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     done = _append(daemon, "new\n\n- a\n\n  - b\n")
     made = fake.block_ids(P1)[2:]
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == before  # the table as it was
+    assert daemon.read_ok()["markdown"] == before  # the table as it was
     assert fake.deletes() == made  # the new blocks of the top level, nothing else
 
 
@@ -509,19 +503,19 @@ def test_the_revert_of_an_append_journaled_without_its_blocks_is_refused_on_a_lo
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "old"), _table()])
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     done = _append(daemon, "new")
     with daemon.conn:  # a row written before the ids were kept
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
                             (json.dumps({"written": 1, "of": 1}), done["write_id"]))
-    after = _read(daemon)["markdown"]
+    after = daemon.read_ok()["markdown"]
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert answer["code"] == "invalid_value", answer
     assert (f"write {done['write_id']} was journaled before the ids of its blocks were "
             "kept: revert it by hand") in answer["error"]
-    assert fake.deletes() == [] and _read(daemon)["markdown"] == after != before
+    assert fake.deletes() == [] and daemon.read_ok()["markdown"] == after != before
 
 
 def test_the_revert_of_an_append_trashes_its_top_level_not_the_children_written_after(
@@ -537,7 +531,7 @@ def test_the_revert_of_an_append_trashes_its_top_level_not_the_children_written_
 
     assert answer["ok"] is True, answer
     assert fake.deletes() == top
-    assert _read(daemon)["markdown"] == "old\n"
+    assert daemon.read_ok()["markdown"] == "old\n"
 
 
 def test_the_revert_of_a_revert_of_an_append_on_a_lossy_body_puts_its_block_back(
@@ -597,7 +591,7 @@ def test_a_revert_of_an_append_past_one_call_trashes_what_fits_and_the_next_the_
     assert second["ok"] is True, second
     assert (second["trashed"], second["left"]) == (2, [])
     assert fake.deletes() == made
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
 
 def test_trashes_of_a_revert_of_an_append_slower_than_their_price_stop_by_the_clock(
@@ -635,7 +629,7 @@ def test_trashes_of_a_revert_of_an_append_slower_than_their_price_stop_by_the_cl
     assert second["ok"] is True, second
     assert (second["trashed"], second["left"]) == (1, [])
     assert fake.deletes() == made
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
 
 def test_an_append_is_reverted_only_once_nothing_of_it_is_left(
@@ -693,7 +687,7 @@ def test_a_revert_whose_trash_landed_with_its_answer_lost_goes_on_past_that_bloc
 
     assert rest["ok"] is True and rest["left"] == [], rest
     assert fake.deletes() == [*made[:2], made[2]]  # the block in the trash is not sent again
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
 
 def test_a_revert_whose_first_trash_landed_with_its_answer_lost_goes_on_past_it(
@@ -717,7 +711,7 @@ def test_a_revert_whose_first_trash_landed_with_its_answer_lost_goes_on_past_it(
     rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert rest["ok"] is True and rest["left"] == [], rest
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
 
 def test_the_rest_of_a_revert_that_trashed_some_and_left_no_body_after_is_refused(
@@ -786,7 +780,7 @@ def test_a_revert_failed_in_the_middle_names_the_blocks_left_and_the_next_trashe
     rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert rest["ok"] is True and rest["left"] == [], rest
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
 
 def test_a_revert_failed_before_the_rest_was_journaled_goes_on_from_what_it_trashed(
@@ -805,7 +799,7 @@ def test_a_revert_failed_before_the_rest_was_journaled_goes_on_from_what_it_tras
     rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert rest["ok"] is True and rest["left"] == [], rest
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
 
 def test_the_rest_of_a_revert_whose_body_after_is_unknown_is_refused_with_its_blocks(
@@ -865,9 +859,9 @@ def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its
     # The way the first refusal names leaves the body as before the append.
     trashed = daemon.call(op="delete_blocks", profile="editor", page_id=P1,
                           block_ids=made[4:],
-                          expected_body_version=_read(daemon)["body_version"])
+                          expected_body_version=daemon.read_ok()["body_version"])
     assert trashed["ok"] is True, trashed
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
 
 def journaled_revert(daemon: Daemon, write_id: int, state: str, **columns: object) -> int:
@@ -938,7 +932,7 @@ def reverted_past_a_stopped_revert(daemon: Daemon, write_id: int, stopped: int, 
     nothing left, and it is no revert of the write."""
     assert answer["ok"] is True, answer
     assert (answer.get("written", 0), answer["trashed"], answer["left"]) == (0, 0, []), answer
-    assert answer["body_version"] == _read(daemon)["body_version"], answer
+    assert answer["body_version"] == daemon.read_ok()["body_version"], answer
     rows = {r["id"]: r for r in daemon.writes()}
     row = rows[stopped]
     assert (row["state"], row["reason"]) == ("failed", STOPPED), row
@@ -957,7 +951,7 @@ def _all_trashed_by_a_stopped_revert(daemon: Daemon, fake: FakeNotion,
     stopped after the last of its trashes: the ids of the two writes, and the
     markdown the append left."""
     write_id, made = _five(daemon, fake, monkeypatch)
-    after = _read(daemon)["markdown"]
+    after = daemon.read_ok()["markdown"]
     first = daemon.call(op="revert", profile="editor", write_id=write_id)
     assert first["ok"] is True and first["left"] == made[3:], first
     priced(monkeypatch, 100)
@@ -985,11 +979,11 @@ def test_a_revert_of_an_append_stopped_after_its_last_trash_is_closed_and_the_ap
     reverted_past_a_stopped_revert(daemon, write_id, stopped, {}, answer)
     assert {method for method, _path, _body, _ in fake.requests[since:]} == {"GET"}
     assert fake.deletes() == trashed
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
     stood = fake.block_ids(P1)
     back = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
     assert back["ok"] is True, back
-    assert _read(daemon)["markdown"] == after
+    assert daemon.read_ok()["markdown"] == after
     # Only the blocks of the body before the append, read then, go to the trash.
     assert back["trashed"] == len(stood) == 1, back
     assert fake.deletes() == [*trashed, *stood]
@@ -1038,7 +1032,7 @@ def test_a_stopped_revert_of_an_append_with_none_of_its_blocks_in_a_body_edited_
 
     refused_past_a_stopped_revert(daemon, fake, write_id, stopped, answer, trashed)
     assert theirs in fake.block_ids(P1)
-    assert _read(daemon)["markdown"] == "kept\n\ntheirs\n"
+    assert daemon.read_ok()["markdown"] == "kept\n\ntheirs\n"
 
 
 def test_a_revert_stopped_before_it_read_the_body_is_not_passed_with_the_blocks_gone_by_hand(
@@ -1052,7 +1046,7 @@ def test_a_revert_stopped_before_it_read_the_body_is_not_passed_with_the_blocks_
     stopped = stopped_revert(daemon, write_id)
     for block_id in made:
         fake._trash_block(block_id)
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
@@ -1071,7 +1065,7 @@ def test_a_stopped_revert_that_read_a_body_at_another_version_is_not_passed(
             "UPDATE writes SET before_json = ?, version_before = 'of another body' "
             "WHERE id = ?", (json.dumps("kept\n\nelse\n"), stopped))
     trashed = fake.deletes()
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
@@ -1087,7 +1081,7 @@ def test_a_stopped_revert_that_trashed_all_whose_row_keeps_no_body_before_is_not
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET before_json = NULL WHERE id = ?", (stopped,))
     trashed = fake.deletes()
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
@@ -1165,7 +1159,7 @@ def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert fake.deletes() == made
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
     row = next(r for r in daemon.writes() if r["id"] == stopped)
     assert (row["state"], row["reason"], row["version_after"]) == ("failed", "not_landed", None)
 
@@ -1238,12 +1232,12 @@ def test_a_revert_of_an_append_reads_no_body_after_and_keeps_the_version_read_bo
     assert (first["trashed"], first["left"]) == (8, made[8:])
     assert gets_after_the_last_delete(daemon) == []
     row = _revert_rows(daemon, done["write_id"])[-1]
-    assert first["body_version"] == row["version_after"] == _read(daemon)["body_version"]
+    assert first["body_version"] == row["version_after"] == daemon.read_ok()["body_version"]
 
     rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert rest["ok"] is True and rest["left"] == [], rest
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
 
 def test_a_revert_failed_part_way_keeps_the_version_of_what_it_trashed(
@@ -1259,7 +1253,7 @@ def test_a_revert_failed_part_way_keeps_the_version_of_what_it_trashed(
     assert failed["code"] == "partial_write", failed
     assert gets_after_the_last_delete(daemon) == []
     row = _revert_rows(daemon, done["write_id"])[-1]
-    assert row["version_after"] == _read(daemon)["body_version"]
+    assert row["version_after"] == daemon.read_ok()["body_version"]
 
 
 # -- a failure in the middle -----------------------------------------------------
@@ -1268,7 +1262,7 @@ def test_a_revert_failed_part_way_keeps_the_version_of_what_it_trashed(
 def test_a_failure_in_the_middle_says_what_was_written(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     fake.fail(f"/v1/blocks/{P1}/children$", 400, 1, method="PATCH", after=1)
     markdown = "\n\n".join(f"p{n}" for n in range(250))
 
@@ -1280,7 +1274,7 @@ def test_a_failure_in_the_middle_says_what_was_written(
     assert row["state"] == "failed"
     assert _counts(row) == {"written": 100, "of": 250}
     assert json.loads(row["after_json"])["made"] == fake.block_ids(P1)
-    assert row["version_after"] == _read(daemon)["body_version"]
+    assert row["version_after"] == daemon.read_ok()["body_version"]
     # The same call again meets the body it changed: no copy of the first hundred.
     again = _append(daemon, markdown, expected_body_version=version)
     assert again["code"] == "version_conflict", again
@@ -1301,13 +1295,13 @@ def test_a_lost_answer_is_unknown_and_not_sent_again(
     assert "at least 0 of 1 blocks were written" in answer["error"]
     assert len(fake.appends()) == 1
     assert _row(daemon)["state"] == "unknown"
-    assert _read(daemon)["markdown"] == "new\n"
+    assert daemon.read_ok()["markdown"] == "new\n"
 
 
 def test_a_body_not_read_after_leaves_its_version_unknown(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     # The read before the write goes through, the read after it does not.
     fake.fail(f"/v1/blocks/{P1}$", 404, 1, method="GET", after=1)
 
@@ -1338,13 +1332,13 @@ def test_an_unchanged_placeholder_page_is_left_alone(
     _put(fake, P1, [other("child_page", {"title": "Sub"})])
 
     assert _append(daemon, "beside")["ok"] is True
-    assert _read(daemon)["markdown"].endswith("\n\nbeside\n")
+    assert daemon.read_ok()["markdown"].endswith("\n\nbeside\n")
 
 
 def test_an_answer_that_lists_fewer_blocks_is_a_failure_that_says_what_was_written(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     real = daemon.client.append_block_children
 
     def short(block_id: str, body: dict) -> dict:
@@ -1376,7 +1370,7 @@ def test_an_answer_that_lists_fewer_blocks_is_a_failure_that_says_what_was_writt
 def test_a_written_block_its_parent_does_not_list_leaves_its_children_unwritten(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     real = daemon.client.block_children
 
     def none_under_blocks(block_id: str, start_cursor: str | None = None) -> dict:
@@ -1403,7 +1397,7 @@ def test_nothing_after_the_write_leaves_the_row_pending(
 
     monkeypatch.setattr(daemon.client, "append_block_children", broken)
 
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     # Sent, not counted: whether it landed is not known to the daemon.
     answer = _append(daemon, "new", expected_body_version=version)
 
@@ -1416,7 +1410,7 @@ def test_nothing_after_the_write_leaves_the_row_pending(
 def test_nothing_before_the_write_leaves_the_row_pending(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
 
     def broken(*_args: object, **_kwargs: object) -> dict:
         raise RuntimeError("while reading")
@@ -1440,7 +1434,7 @@ def test_an_append_after_which_the_body_takes_more_requests_to_read_is_refused_f
     # The read before (2), one append, the read after: the page, its children,
     # the children of each new item (4): 7 > 6.
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, 6)
 
     answer = _append(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n", expected_body_version=version)
@@ -1455,13 +1449,13 @@ def test_an_append_after_which_the_body_reads_in_as_many_requests_is_written(
     # The read before (2), one append, the read after: the page, its children,
     # the children of the item (3): 6 in the call.
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, 6)
 
     answer = _append(daemon, "- a\n\n  - a1\n- b\n", expected_body_version=version)
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "kept\n\n- a\n\n  - a1\n\n- b\n"
+    assert daemon.read_ok()["markdown"] == "kept\n\n- a\n\n  - a1\n\n- b\n"
 
 
 def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
@@ -1470,7 +1464,7 @@ def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
     # The read before (2), the appends and the read after: the page and its
     # children in pages of 100 — 101 take two appends and two pages: 7; 100, 5.
     _put(fake, P1, [])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, 6)
 
     answer = _append(daemon, "\n\n".join(f"p{k}" for k in range(101)),
@@ -1481,7 +1475,7 @@ def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
     answer = _append(daemon, "\n\n".join(f"p{k}" for k in range(100)),
                      expected_body_version=version)
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"].count("\n\n") == 99
+    assert daemon.read_ok()["markdown"].count("\n\n") == 99
 
 
 def test_a_block_notion_says_has_children_is_counted_as_its_read_even_with_none(
@@ -1495,7 +1489,7 @@ def test_a_block_notion_says_has_children_is_counted_as_its_read_even_with_none(
     for b in empty:
         fake.put_children(b["id"], [])
     priced(monkeypatch, 9)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
 
     answer = _append(daemon, "- y\n\n  - z\n", expected_body_version=version)
 
@@ -1511,7 +1505,7 @@ def test_a_sub_page_with_children_is_not_counted_as_a_read(
     sub = {**other("child_page", {"title": "Sub"}), "has_children": True}
     _put(fake, P1, [sub])
     priced(monkeypatch, 5)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
 
     answer = _append(daemon, "x\n", expected_body_version=version)
 
@@ -1527,7 +1521,7 @@ def test_an_append_whose_requests_pass_one_call_is_refused_before_any_write(
     # The read before: the page, its top level (2); one append; the read after:
     # the page, its top level (2).
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, budget)
 
     answer = _append(daemon, "x\n", expected_body_version=version)
@@ -1547,7 +1541,7 @@ def test_an_append_past_one_call_of_which_a_smaller_piece_fits_says_to_append_le
 ) -> None:
     # Two items with one under each take 7 requests; one block alone, 5.
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, 6)
 
     answer = _append(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n", expected_body_version=version)
@@ -1559,7 +1553,7 @@ def test_an_append_past_one_call_of_which_a_smaller_piece_fits_says_to_append_le
     assert "smallest" not in answer["error"], answer
     # The step it names: a piece of that markdown, one item with what is under it.
     assert _append(daemon, "- a\n\n  - a1\n")["ok"] is True
-    assert _read(daemon)["markdown"] == "kept\n\n- a\n\n  - a1\n"
+    assert daemon.read_ok()["markdown"] == "kept\n\n- a\n\n  - a1\n"
 
 
 def test_an_append_past_one_call_says_to_append_less_where_any_one_piece_of_it_fits(
@@ -1570,7 +1564,7 @@ def test_an_append_past_one_call_says_to_append_less_where_any_one_piece_of_it_f
     that find the block to write under (11 requests with the read before), the
     second, two deep, in one append (8)."""
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, 9)
     deep = "- a\n\n  - a1\n\n    - a2\n\n      - a3\n"
     wide = "- b\n\n  - b1\n\n    - b11\n\n  - b2\n\n    - b21\n"
@@ -1584,7 +1578,7 @@ def test_an_append_past_one_call_says_to_append_less_where_any_one_piece_of_it_f
     # The first piece is not the one: the step it names is the second.
     assert _append(daemon, deep, expected_body_version=version)["code"] == "body_too_large"
     assert _append(daemon, wide, expected_body_version=version)["ok"] is True
-    assert _read(daemon)["markdown"] == "kept\n\n" + wide
+    assert daemon.read_ok()["markdown"] == "kept\n\n" + wide
 
 
 def test_an_append_of_one_block_past_one_call_is_told_to_be_the_smallest_piece(
@@ -1594,7 +1588,7 @@ def test_an_append_of_one_block_past_one_call_is_told_to_be_the_smallest_piece(
     not fit is not told to be appended in smaller pieces, though a block with
     nothing under it would fit."""
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, 5)  # the read (2), an append, the read after: 3 with the item
 
     answer = _append(daemon, "- a\n\n  - a1\n", expected_body_version=version)
@@ -1610,7 +1604,7 @@ def test_an_append_to_a_body_whose_two_reads_take_the_call_says_that_no_piece_go
 ) -> None:
     # The read before (2), an append, the read after (2): one block takes 5.
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, 4)
 
     answer = _append(daemon, "x\n\ny\n", expected_body_version=version)
@@ -1630,7 +1624,7 @@ def test_an_append_to_a_body_one_call_does_not_read_says_that_no_piece_goes_and_
     """The read before the write is refused, not the weighing of the call: the
     refusal names what is next all the same, as the tool says it does."""
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)  # the body takes two
 
     answer = _append(daemon, "x\n", expected_body_version=version)
@@ -1653,7 +1647,7 @@ def test_the_read_after_an_append_counts_the_body_already_there(
     # append; the read after the body there and the new block: 3 again. 7.
     _put(fake, P1, [block("bulleted_list_item", "item",
                           children=[block("bulleted_list_item", "under")])])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, budget)
 
     answer = _append(daemon, "x\n", expected_body_version=version)
@@ -1673,7 +1667,7 @@ def test_an_append_weighs_each_request_at_its_price(
     # The read before (2 GETs), one PATCH, the read after (2 GETs): 5 requests,
     # 2 + 3 + 2 = 7 s at a GET of 1 s and a PATCH of 3 s.
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, seconds, patch=3.0)
 
     answer = _append(daemon, "x\n", expected_body_version=version)
@@ -1694,7 +1688,7 @@ def test_the_wait_for_the_write_under_way_comes_off_the_call(
     # 5 requests at 0.2 s fit in a call of 1 s alone, not after 0.6 s of waiting
     # for the write before: the client would stop waiting for the answer first.
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     clock = priced(monkeypatch, seconds, get=0.2, patch=0.2)
     release = threading.Event()
     fake.hold(f"/v1/pages/{P2}$", release)
@@ -1752,7 +1746,7 @@ def test_the_markdown_of_a_body_is_parsed_while_other_writes_may_go(
                          "properties": {"Name": "New"}, "body": "New text"}
     else:
         request = {"page_id": P1, "markdown": "New text",
-                   "expected_body_version": _read(daemon)["body_version"]}
+                   "expected_body_version": daemon.read_ok()["body_version"]}
     monkeypatch.setattr(body, "parse", watched)
     answer = daemon.call(op=op, profile="editor", **request)
 
@@ -1765,7 +1759,7 @@ def test_markdown_out_of_the_subset_is_still_refused_after_the_profile(
 ) -> None:
     """Parsed ahead, the markdown is still judged where it was: a caller the
     profile does not let write is told so, not what is wrong with the markdown."""
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     bad = daemon.call(op="append_body", profile="editor", page_id=P1,
                       markdown="<details>x</details>", expected_body_version=version)
     other_page = daemon.call(op="append_body", profile="bystander", page_id=P1,

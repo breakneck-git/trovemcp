@@ -36,15 +36,9 @@ def _old(fake: FakeNotion) -> list[dict]:
     return blocks
 
 
-def _read(daemon: Daemon) -> dict:
-    answer = daemon.call(op="read_body", page_id=P1)
-    assert answer["ok"] is True, answer
-    return answer
-
-
 def _replace(daemon: Daemon, markdown: str, **extra: object) -> dict:
     if "expected_body_version" not in extra:
-        extra["expected_body_version"] = _read(daemon)["body_version"]
+        extra["expected_body_version"] = daemon.read_ok()["body_version"]
     return daemon.call(op="replace_body", profile="editor", page_id=P1, markdown=markdown,
                        **extra)
 
@@ -57,11 +51,11 @@ def test_the_new_body_is_written_and_the_old_blocks_go_to_the_trash(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
-    assert _read(daemon)["markdown"] == OLD
+    assert daemon.read_ok()["markdown"] == OLD
 
     answer = _replace(daemon, "new\n\n- x\n")
 
-    after = _read(daemon)
+    after = daemon.read_ok()
     assert after["markdown"] == "new\n\n- x\n"
     assert answer == {"ok": True, "write_id": answer["write_id"], "written": 2,
                       "trashed": 2, "body_version": after["body_version"]}
@@ -81,14 +75,14 @@ def test_an_empty_markdown_empties_the_body(daemon: Daemon, fake: FakeNotion) ->
     answer = _replace(daemon, "")
 
     assert answer["ok"] is True and answer["written"] == 0, answer
-    assert _read(daemon)["markdown"] == ""
+    assert daemon.read_ok()["markdown"] == ""
     assert fake.appends() == []
 
 
 def test_a_replace_of_an_empty_body_by_none_says_that_it_trashed_none(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    assert _read(daemon)["markdown"] == ""
+    assert daemon.read_ok()["markdown"] == ""
 
     answer = _replace(daemon, "")
 
@@ -100,7 +94,7 @@ def test_a_replace_of_an_empty_body_by_none_says_that_it_trashed_none(
 def test_a_replace_of_an_empty_body_by_text_says_that_it_trashed_none(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    assert _read(daemon)["markdown"] == ""
+    assert daemon.read_ok()["markdown"] == ""
 
     answer = _replace(daemon, "new")
 
@@ -125,7 +119,7 @@ def test_a_body_read_body_renders_only_for_reading_is_refused(
     daemon: Daemon, fake: FakeNotion, kind: str
 ) -> None:
     _put(fake, P1, [block(kind, "shown", children=[block("paragraph", "inside")])])
-    read = _read(daemon)
+    read = daemon.read_ok()
     assert "shown" in read["markdown"] and "inside" in read["markdown"]
     assert read["lossless"] is False
 
@@ -138,7 +132,7 @@ def test_a_body_read_body_renders_only_for_reading_is_refused(
 def test_a_body_changed_since_it_was_read_is_a_version_conflict(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     _old(fake)
 
     answer = _replace(daemon, "new", expected_body_version=version)
@@ -154,7 +148,7 @@ def test_replace_body_takes_no_position(daemon: Daemon, fake: FakeNotion) -> Non
 
 
 def test_a_page_in_the_trash_is_not_written(daemon: Daemon, fake: FakeNotion) -> None:
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     assert daemon.call(op="trash_page", profile="wide", page_id=P1)["ok"] is True
 
     answer = _replace(daemon, "x", expected_body_version=version)
@@ -185,13 +179,13 @@ def test_the_revert_of_a_replace_writes_the_body_back_and_its_revert_again(
     back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert back["ok"] is True, back
-    assert _read(daemon)["markdown"] == OLD
+    assert daemon.read_ok()["markdown"] == OLD
     rows = _rows(daemon)
     assert rows[0]["reverted_by"] == rows[1]["id"]
     assert json.loads(rows[1]["before_json"]) == "new\n"
     again = daemon.call(op="revert", profile="editor", write_id=back["write_id"])
     assert again["ok"] is True, again
-    assert _read(daemon)["markdown"] == "new\n"
+    assert daemon.read_ok()["markdown"] == "new\n"
 
 
 def test_a_revert_after_the_body_changed_is_a_version_conflict(
@@ -200,13 +194,13 @@ def test_a_revert_after_the_body_changed_is_a_version_conflict(
     _old(fake)
     done = _replace(daemon, "new")
     later = daemon.call(op="append_body", profile="editor", page_id=P1, markdown="later",
-                        expected_body_version=_read(daemon)["body_version"])
+                        expected_body_version=daemon.read_ok()["body_version"])
     assert later["ok"] is True, later
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert answer["code"] == "version_conflict", answer
-    assert _read(daemon)["markdown"] == "new\n\nlater\n"
+    assert daemon.read_ok()["markdown"] == "new\n\nlater\n"
 
 
 def test_a_body_write_that_failed_part_way_is_reverted_by_its_version_after(
@@ -220,7 +214,7 @@ def test_a_body_write_that_failed_part_way_is_reverted_by_its_version_after(
     back = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
 
     assert back["ok"] is True, back
-    assert _read(daemon)["markdown"] == OLD
+    assert daemon.read_ok()["markdown"] == OLD
 
 
 def test_a_body_emptied_that_failed_among_its_trashes_is_reverted_by_its_version_after(
@@ -233,12 +227,12 @@ def test_a_body_emptied_that_failed_among_its_trashes_is_reverted_by_its_version
     assert failed["code"] == "partial_write", failed
     (row,) = _rows(daemon)
     assert json.loads(row["after_json"]) == {"written": 0, "of": 0, "trashed": 1, "of_old": 2}
-    assert _read(daemon)["markdown"] == "- item\n\n  - under\n"
+    assert daemon.read_ok()["markdown"] == "- item\n\n  - under\n"
 
     back = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
 
     assert back["ok"] is True, back
-    assert _read(daemon)["markdown"] == OLD
+    assert daemon.read_ok()["markdown"] == OLD
 
 
 def test_a_revert_that_failed_part_way_is_reverted_to_the_body_before_it(
@@ -252,12 +246,12 @@ def test_a_revert_that_failed_part_way_is_reverted_to_the_body_before_it(
     fake.fail(f"/v1/blocks/{new_block}$", 400, 1, method="DELETE")
     failed = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
     assert failed["code"] == "partial_write", failed
-    assert _read(daemon)["markdown"] == "new\n\n" + OLD
+    assert daemon.read_ok()["markdown"] == "new\n\n" + OLD
 
     back = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
 
     assert back["ok"] is True, back
-    assert _read(daemon)["markdown"] == "new\n"
+    assert daemon.read_ok()["markdown"] == "new\n"
     rows = _rows(daemon)
     assert [r["reverts"] for r in rows] == [None, rows[0]["id"], rows[1]["id"]]
 
@@ -275,7 +269,7 @@ def test_a_revert_done_before_reverts_was_kept_is_found_by_reverted_by(
     again = daemon.call(op="revert", profile="editor", write_id=back["write_id"])
 
     assert again["ok"] is True, again
-    assert _read(daemon)["markdown"] == "new\n"
+    assert daemon.read_ok()["markdown"] == "new\n"
 
 
 def test_a_body_write_that_failed_part_way_and_left_no_version_says_how_to_undo_it(
@@ -332,7 +326,7 @@ def test_a_lost_answer_to_a_trash_that_landed_is_done_and_not_sent_again(
 
     assert answer["ok"] is True, answer
     assert fake.deletes() == [b["id"] for b in old]
-    assert _read(daemon)["markdown"] == "new\n"
+    assert daemon.read_ok()["markdown"] == "new\n"
 
 
 def test_a_lost_answer_to_a_trash_that_did_not_land_is_sent_once_more(
@@ -345,7 +339,7 @@ def test_a_lost_answer_to_a_trash_that_did_not_land_is_sent_once_more(
 
     assert answer["ok"] is True, answer
     assert fake.deletes() == [old[0]["id"], old[0]["id"], old[1]["id"]]
-    assert _read(daemon)["markdown"] == "new\n"
+    assert daemon.read_ok()["markdown"] == "new\n"
 
 
 def test_a_refused_trash_again_of_a_block_now_in_the_trash_is_done(
@@ -360,7 +354,7 @@ def test_a_refused_trash_again_of_a_block_now_in_the_trash_is_done(
     answer = _replace(daemon, "new")
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "new\n"
+    assert daemon.read_ok()["markdown"] == "new\n"
 
 
 def test_a_refused_trash_again_of_a_block_not_in_the_trash_fails(
@@ -403,7 +397,7 @@ def test_a_failure_while_trashing_says_how_far_it_went(
     (row,) = _rows(daemon)
     assert row["state"] == "failed"
     assert json.loads(row["after_json"]) == {"written": 1, "of": 1, "trashed": 1, "of_old": 2}
-    assert _read(daemon)["markdown"] == "- item\n\n  - under\n\nnew\n"
+    assert daemon.read_ok()["markdown"] == "- item\n\n  - under\n\nnew\n"
     # A refusal with no lost answer before it is not looked into.
     assert ("GET", f"/v1/blocks/{old[1]['id']}") not in [r[:2] for r in fake.requests]
 
@@ -444,7 +438,7 @@ def test_a_replace_of_a_body_one_call_does_not_read_is_told_nothing_of_append_bo
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _old(fake)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)  # the body takes three
 
     answer = _replace(daemon, "a\n", expected_body_version=version)
@@ -524,7 +518,7 @@ def test_a_body_written_queues_the_kept_copy_to_be_read_first(
     _kept(daemon)
 
     answer = daemon.call(op=op, profile="editor", page_id=P1, markdown="new\n",
-                         expected_body_version=_read(daemon)["body_version"])
+                         expected_body_version=daemon.read_ok()["body_version"])
 
     assert answer["ok"] is True, answer
     entry = _queued(daemon)[P1]

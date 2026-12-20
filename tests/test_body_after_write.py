@@ -16,7 +16,6 @@ import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block, text
-from test_delete_blocks_own_content import _read
 from test_read_body import _put
 from test_server_write import CALLER, _config, _session
 from test_update_block import _table
@@ -45,7 +44,7 @@ def _written(daemon: Daemon, fake: FakeNotion, op: str, markdown: str,
     wrote before the body after is read. Its row is done."""
     first = first or block("paragraph", "p0")
     _put(fake, P1, [first, block("paragraph", "p1")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     at = 0 if op == "update_block" else -1
     _before_the_read_after(fake, lambda: then(fake._children[P1][at]))
     extra = {"block_id": first["id"]} if op == "update_block" else {}
@@ -60,7 +59,7 @@ def _written(daemon: Daemon, fake: FakeNotion, op: str, markdown: str,
 
 def _assert_own(daemon: Daemon, answer: dict) -> None:
     """The version is that of the body, and the revert goes through."""
-    assert answer["body_version"] == _read(daemon)["body_version"], answer
+    assert answer["body_version"] == daemon.read_ok()["body_version"], answer
     assert "warning" not in answer
     assert daemon.writes()[-1]["version_after"] == answer["body_version"]
     reverted = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
@@ -73,14 +72,14 @@ def _assert_edited(daemon: Daemon, fake: FakeNotion, answer: dict) -> None:
     assert answer["body_version"] is None, answer
     assert answer["warning"] == WARNING
     assert daemon.writes()[-1]["version_after"] == "unknown"
-    held = _read(daemon)["body_version"]
+    held = daemon.read_ok()["body_version"]
     daemon.mark = len(fake.requests)
 
     reverted = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
 
     assert reverted["ok"] is False and reverted["code"] == "version_conflict", reverted
     assert daemon.sent() == []
-    assert _read(daemon)["body_version"] == held
+    assert daemon.read_ok()["body_version"] == held
 
 
 def _link(url: str | None) -> Callable[[dict], object]:
@@ -126,7 +125,7 @@ def test_a_body_after_that_cannot_be_read_has_no_warning(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     """Not read is not read otherwise: nobody is said to have edited it."""
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     fake.fail(rf"^/v1/blocks/{P1}/children", 404, 1, method="GET", after=1)
 
     answer = daemon.call(op="append_body", page_id=P1, profile="editor", markdown="new",
@@ -151,7 +150,7 @@ def test_an_append_anywhere_is_the_body_it_left(
     held = [block("paragraph", "p0", children=[block("paragraph", "in")]),
             _table(["a", "b"], ["c", ""]), block("paragraph", "p2")]
     _put(fake, P1, held)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     at = {"after the first": {"after_block": held[0]["id"]},
           "after the last": {"after_block": held[-1]["id"].replace("-", "")}}
 
@@ -160,7 +159,7 @@ def test_an_append_anywhere_is_the_body_it_left(
 
     assert answer["ok"] is True, answer
     _assert_own(daemon, answer)
-    assert _read(daemon)["body_version"] == version
+    assert daemon.read_ok()["body_version"] == version
 
 
 @pytest.mark.parametrize("markdown", [NESTED, ""])
@@ -168,7 +167,7 @@ def test_a_replace_is_the_body_it_left(daemon: Daemon, fake: FakeNotion, markdow
     _put(fake, P1, [block("paragraph", "p0"), block("paragraph", "p1")])
 
     answer = daemon.call(op="replace_body", page_id=P1, profile="editor", markdown=markdown,
-                         expected_body_version=_read(daemon)["body_version"])
+                         expected_body_version=daemon.read_ok()["body_version"])
 
     assert answer["ok"] is True, answer
     _assert_own(daemon, answer)
@@ -193,7 +192,7 @@ def test_a_block_whose_version_holds_the_form_of_notion(
     them, with more fields than were sent."""
     _, top, target, markdown = _row_and_parent()[case]
     _put(fake, P1, [top, block("paragraph", "beside")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
 
     def edit() -> None:
         now = next(b for blocks in fake._children.values() for b in blocks
@@ -240,7 +239,7 @@ def test_an_edit_only_the_version_sees_is_seen(
     parent = block("paragraph", "p", children=[block("paragraph", "in")])
     _put(fake, P1, [table, parent])
     target = table["children"][1] if kind == "table_row" else parent
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
 
     def now() -> dict:
         return next(b for blocks in fake._children.values() for b in blocks
@@ -313,7 +312,7 @@ def test_the_text_of_a_row_of_a_table_is_compared_so_too(
     table = _table(["a", "b"], ["c", "d"])
     row = table["children"][1]
     _put(fake, P1, [table])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
 
     def kept() -> None:
         fake._children[table["id"]][1]["table_row"]["cells"][0] = held
@@ -407,7 +406,7 @@ def test_a_lost_answer_and_the_form_notion_keeps(
 ) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     fake.fail(rf"^/v1/blocks/{para['id']}$", 502, 1, method="PATCH", applied=True)
 
     def kept() -> None:
@@ -440,7 +439,7 @@ def test_a_lost_answer_and_a_block_that_differs_by_the_spaces_at_the_ends_of_a_l
     """The update takes the spaces off: with them there it did not land."""
     target = block(kind, held, children=[block("paragraph", "kid")] if children else None)
     _put(fake, P1, [target])
-    before = _read(daemon)
+    before = daemon.read_ok()
     fake.fail(rf"^/v1/blocks/{target['id']}$", 502, 1, method="PATCH", applied=landed)
 
     answer = daemon.call(op="update_block", profile="editor", page_id=P1, block_id=target["id"],
@@ -467,7 +466,7 @@ def test_a_lost_answer_and_a_child_put_in_the_block_since(
     update landed."""
     target = block(kind, held)
     _put(fake, P1, [target])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
 
     def child() -> None:
         if fake.block_updates() and not fake._children[P1][0]["has_children"]:

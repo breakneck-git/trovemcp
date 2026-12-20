@@ -33,12 +33,6 @@ from test_write_trash_window import break_reads
 LANDS = pytest.mark.parametrize("landed", [True, False], ids=["landed", "not_landed"])
 
 
-def _read(daemon: Daemon) -> dict:
-    answer = daemon.call(op="read_body", page_id=P1)
-    assert answer["ok"] is True, answer
-    return answer
-
-
 def _row(daemon: Daemon, write_id: int) -> dict:
     return next(r for r in daemon.writes() if r["id"] == write_id)
 
@@ -92,7 +86,7 @@ def test_the_revert_of_an_append_after_one_unknown_with_its_body_unread_goes_on(
     answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
     # The block in the trash is not sent again; one not there is, once.
     assert fake.deletes() == ([made[0], made[1], made[2]] if landed
                               else [made[0], made[1], made[1], made[2]])
@@ -108,7 +102,7 @@ def test_the_revert_of_an_append_keeps_both_versions_its_body_can_be_at(
 
     versions = json.loads(row["after_json"])["versions"]
 
-    assert _read(daemon)["body_version"] in versions
+    assert daemon.read_ok()["body_version"] in versions
     assert len(set(versions)) == 2
 
 
@@ -170,7 +164,7 @@ def test_the_revert_of_an_append_after_one_unknown_whose_body_cannot_be_read_fai
     answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
 
 def test_the_revert_of_an_append_after_one_unknown_kept_without_its_versions_is_refused(
@@ -215,7 +209,7 @@ def _deleted(daemon: Daemon, fake: FakeNotion) -> tuple[int, list[str], str]:
     """The last three blocks of a body of five to the trash: the write id, the
     blocks, the body before as markdown."""
     _inner, blocks = _body(fake)
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     gone = [b["id"] for b in blocks[2:]]
     done = _delete(daemon, gone)
     assert done["ok"] is True, done
@@ -241,7 +235,7 @@ def test_the_revert_of_a_delete_after_one_unknown_with_its_body_unread_goes_on(
     answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     # The block out of the trash is not sent again; one still in it is, once.
     assert _restores(fake) == ([gone[0], gone[1], gone[2]] if landed
                                else [gone[0], gone[1], gone[1], gone[2]])
@@ -280,7 +274,7 @@ def test_the_revert_of_a_delete_after_one_unknown_whose_body_cannot_be_read_fail
     answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_the_revert_of_a_delete_whose_blocks_back_are_not_the_first_to_restore_is_a_conflict(
@@ -321,7 +315,7 @@ def _nested_stopped(daemon: Daemon, fake: FakeNotion,
     children = [block("bulleted_list_item", name) for name in ("c0", "c1", "c2")]
     outer = block("bulleted_list_item", "outer", children=children)
     _put(fake, P1, [block("paragraph", "p0"), outer])
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     gone = [children[1]["id"], children[2]["id"]]
     done = _delete(daemon, gone)
     assert done["ok"] is True and done["revertible"] is True, done
@@ -340,7 +334,7 @@ def test_the_revert_of_a_delete_below_the_top_level_after_one_unknown_goes_on(
     answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     assert _restores(fake) == ([gone[0], gone[1]] if landed
                                else [gone[0], gone[1], gone[1]])
 

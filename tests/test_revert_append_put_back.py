@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_append_body import _append, _read, priced
+from test_append_body import _append, priced
 from test_body import block
 from test_read_body import _put
 from test_revert_replace_in_place import _replace, _row
@@ -76,7 +76,7 @@ def test_the_row_is_put_back_on_a_body_that_markdown_does_not_carry_all_of(
     callout = block("callout", "Note this",
                     icon={"type": "emoji", "emoji": "\N{ELECTRIC LIGHT BULB}"})
     done, undone, ids = _undone(daemon, fake, [callout], "end")
-    assert _read(daemon)["lossless"] is False
+    assert daemon.read_ok()["lossless"] is False
 
     again = daemon.revert(undone["write_id"])
 
@@ -110,7 +110,7 @@ def test_the_revert_of_the_row_put_back_trashes_the_blocks_it_made_and_only_thos
 ) -> None:
     done, undone, ids = _undone(
         daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], place)
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     again = daemon.revert(undone["write_id"])
     assert again["ok"] is True, again
     made = [i for i in fake.block_ids(P1) if i not in ids]
@@ -121,7 +121,7 @@ def test_the_revert_of_the_row_put_back_trashes_the_blocks_it_made_and_only_thos
     assert back["ok"] is True and back["trashed"] == 3, back
     assert daemon.sent() == [("DELETE", f"/v1/blocks/{i}") for i in made]
     assert fake.block_ids(P1) == ids
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     refused = daemon.revert(done["write_id"])
     assert refused["ok"] is False, refused
     assert (f"write {done['write_id']} is already reverted by write "
@@ -145,7 +145,7 @@ def test_the_revert_of_a_revert_that_wrote_the_body_before_back_writes_it_whole_
     assert (again["written"], again["trashed"]) == (1, 1), again
     assert "made" not in json.loads(_row(daemon, again["write_id"])["after_json"])
     assert fake.deletes()[-1:] == standing
-    assert _read(daemon)["markdown"] == "new\n"
+    assert daemon.read_ok()["markdown"] == "new\n"
 
 
 

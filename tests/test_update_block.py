@@ -16,16 +16,10 @@ from test_body import _SIGNED, block, hosted, other, text
 from test_read_body import _put
 
 
-def _read(daemon: Daemon, **extra: object) -> dict:
-    answer = daemon.call(op="read_body", page_id=P1, **extra)
-    assert answer["ok"] is True, answer
-    return answer
-
-
 def _update(daemon: Daemon, block_id: str, markdown: str,
             **extra: object) -> dict:
     if "expected_body_version" not in extra:
-        extra["expected_body_version"] = _read(daemon)["body_version"]
+        extra["expected_body_version"] = daemon.read_ok()["body_version"]
     extra.setdefault("profile", "editor")
     return daemon.call(op="update_block", page_id=P1, block_id=block_id, markdown=markdown,
                        **extra)
@@ -56,9 +50,9 @@ def test_with_ids_puts_the_id_of_every_block_before_it_at_any_depth(
     quote = block("quote", "said", children=[block("bulleted_list_item", "in", children=[deep])])
     heading = block("heading_1", "Title", is_toggleable=False)
     _put(fake, P1, [heading, item, quote])
-    plain = _read(daemon)
+    plain = daemon.read_ok()
 
-    answer = _read(daemon, with_ids=True)
+    answer = daemon.read_ok(with_ids=True)
 
     in_quote = quote["children"][0]
     assert answer["markdown"] == (
@@ -80,13 +74,13 @@ def test_with_ids_puts_the_id_of_a_table_row_after_its_line(
     _put(fake, P1, [table])
     head, row = table["children"]
 
-    answer = _read(daemon, with_ids=True)
+    answer = daemon.read_ok(with_ids=True)
 
     assert answer["markdown"] == (
         f"<!-- b:{table['id']} -->\n| h1 | h2 | <!-- b:{head['id']} -->\n| --- | --- |\n"
         f"| x |  | <!-- b:{row['id']} -->\n"
     )
-    assert answer["body_version"] == _read(daemon)["body_version"]
+    assert answer["body_version"] == daemon.read_ok()["body_version"]
 
 
 def test_with_ids_is_true_or_false(daemon: Daemon, fake: FakeNotion) -> None:
@@ -116,7 +110,7 @@ def test_a_block_is_made_the_markdown(
 
     answer = _update(daemon, before["id"], markdown)
 
-    read = _read(daemon)
+    read = daemon.read_ok()
     assert read["markdown"] == f"kept\n\n{after}\n"
     assert answer == {"ok": True, "write_id": answer["write_id"],
                       "body_version": read["body_version"]}
@@ -143,7 +137,7 @@ def test_a_list_item_keeps_its_children(daemon: Daemon, fake: FakeNotion) -> Non
     answer = _update(daemon, item["id"], "- A *changed*")
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "- A *changed*\n\n  - b\n"
+    assert daemon.read_ok()["markdown"] == "- A *changed*\n\n  - b\n"
     [(block_id, sent)] = fake.block_updates()
     assert block_id == item["id"] and "children" not in sent["bulleted_list_item"]
 
@@ -157,7 +151,7 @@ def test_a_block_below_the_top_level_is_written(
     answer = _update(daemon, inner["id"], "- B")
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "- a\n\n  - B\n"
+    assert daemon.read_ok()["markdown"] == "- a\n\n  - B\n"
 
 
 @pytest.mark.parametrize("runs", [
@@ -175,7 +169,7 @@ def test_what_read_body_gives_of_a_block_is_written_back_the_same(
 ) -> None:
     para = block("paragraph", *runs)
     _put(fake, P1, [para])
-    read = _read(daemon)
+    read = daemon.read_ok()
 
     answer = _update(daemon, para["id"], read["markdown"].rstrip("\n"),
                      expected_body_version=read["body_version"])
@@ -188,7 +182,7 @@ def test_what_read_body_gives_of_a_block_is_written_back_the_same(
                 for r in rich]
 
     assert marked(sent["paragraph"]["rich_text"]) == marked(list(runs))
-    again = _read(daemon)
+    again = daemon.read_ok()
     assert (read["lossless"], again["markdown"], again["body_version"]) == (
         True, read["markdown"], read["body_version"])
 
@@ -260,7 +254,7 @@ def test_a_body_changed_since_it_was_read_is_a_version_conflict(
 ) -> None:
     para = block("paragraph", "old")
     _put(fake, P1, [para])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     _put(fake, P1, [para, block("paragraph", "someone else's")])
 
     answer = _update(daemon, para["id"], "new", expected_body_version=version)
@@ -293,7 +287,7 @@ def test_a_malformed_request_is_refused(
     para = block("paragraph", "old")
     _put(fake, P1, [para])
     asked = {"block_id": para["id"], "markdown": "new",
-             "expected_body_version": _read(daemon)["body_version"], **request_}
+             "expected_body_version": daemon.read_ok()["body_version"], **request_}
 
     answer = daemon.call(op="update_block", profile="editor", page_id=P1, **asked)
 
@@ -314,7 +308,7 @@ def test_a_table_row_is_written_by_its_cells(
     answer = _update(daemon, row["id"], "| **p** | a \\| b<br>c |")
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "| h1 | h2 |\n| --- | --- |\n| **p** | a \\| b<br>c |\n"
+    assert daemon.read_ok()["markdown"] == "| h1 | h2 |\n| --- | --- |\n| **p** | a \\| b<br>c |\n"
     [(block_id, sent)] = fake.block_updates()
     assert block_id == row["id"] and set(sent) == {"table_row"}
     assert json.loads(_rows(daemon, "update_block")[0]["before_json"]) == "| x | y |"
@@ -329,7 +323,7 @@ def test_a_code_span_holding_br_is_written_back_as_read(
     table["children"] = [other("table_row", {"cells": [
         [text("a<br>b", code=True)], [text("old")]]})]
     _put(fake, P1, [table])
-    line = _read(daemon)["markdown"].splitlines()[-1]
+    line = daemon.read_ok()["markdown"].splitlines()[-1]
 
     answer = _update(daemon, table["children"][0]["id"], line.replace("old", "new"))
 
@@ -338,7 +332,7 @@ def test_a_code_span_holding_br_is_written_back_as_read(
     first = sent["table_row"]["cells"][0]
     assert [(r["text"]["content"], (r.get("annotations") or {}).get("code"))
             for r in first] == [("a<br>b", True)]
-    assert _read(daemon)["markdown"].splitlines()[-1] == line.replace("old", "new")
+    assert daemon.read_ok()["markdown"].splitlines()[-1] == line.replace("old", "new")
 
 
 def test_an_empty_cell_is_written_empty(daemon: Daemon, fake: FakeNotion) -> None:
@@ -348,7 +342,7 @@ def test_an_empty_cell_is_written_empty(daemon: Daemon, fake: FakeNotion) -> Non
     answer = _update(daemon, table["children"][0]["id"], "| | z |")
 
     assert answer["ok"] is True, answer
-    assert _read(daemon)["markdown"] == "|  |  |\n| --- | --- |\n|  | z |\n"
+    assert daemon.read_ok()["markdown"] == "|  |  |\n| --- | --- |\n|  | z |\n"
 
 
 @pytest.mark.parametrize(("markdown", "says"), [
@@ -368,7 +362,7 @@ def test_a_row_of_another_width_or_shape_is_refused(
 
     if says is None:  # a sign that starts a block is text inside a cell
         assert answer["ok"] is True, answer
-        assert _read(daemon)["markdown"].endswith("| \\# p | \\- q |\n")
+        assert daemon.read_ok()["markdown"].endswith("| \\# p | \\- q |\n")
         return
     assert answer["code"] == "invalid_value" and says in answer["error"], answer
     assert fake.block_updates() == []
@@ -396,13 +390,13 @@ def test_the_revert_of_an_update_puts_the_text_back(
 ) -> None:
     item = block("bulleted_list_item", "old *text*", children=[block("paragraph", "under")])
     _put(fake, P1, [block("paragraph", "first"), item])
-    before = _read(daemon)
+    before = daemon.read_ok()
     done = _update(daemon, item["id"], "- new")
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert answer["ok"] is True, answer
-    after = _read(daemon)
+    after = daemon.read_ok()
     assert after["markdown"] == before["markdown"]
     assert after["body_version"] == before["body_version"] == answer["body_version"]
     assert [block_id for block_id, _ in fake.block_updates()] == [item["id"], item["id"]]
@@ -411,7 +405,7 @@ def test_the_revert_of_an_update_puts_the_text_back(
     # And the revert of the revert writes the update again.
     again = daemon.call(op="revert", profile="editor", write_id=revert["id"])
     assert again["ok"] is True, again
-    assert "- new" in _read(daemon)["markdown"]
+    assert "- new" in daemon.read_ok()["markdown"]
 
 
 def test_the_revert_of_an_update_on_a_body_changed_since_is_a_version_conflict(
@@ -421,7 +415,7 @@ def test_the_revert_of_an_update_on_a_body_changed_since_is_a_version_conflict(
     _put(fake, P1, [para])
     done = _update(daemon, para["id"], "new")
     appended = daemon.call(op="append_body", profile="editor", page_id=P1, markdown="more",
-                           expected_body_version=_read(daemon)["body_version"])
+                           expected_body_version=daemon.read_ok()["body_version"])
     assert appended["ok"] is True, appended
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
@@ -444,7 +438,7 @@ def test_a_lost_answer_whose_update_landed_is_done(
 
     assert answer["ok"] is True, answer
     assert len(fake.block_updates()) == 1  # not sent again
-    assert _read(daemon)["markdown"] == "new\n"
+    assert daemon.read_ok()["markdown"] == "new\n"
     assert _rows(daemon, "update_block")[0]["state"] == "done"
 
 
@@ -507,7 +501,7 @@ def test_two_updates_of_a_table_row_at_one_version_are_a_version_conflict(
     table = _table(["h1", "h2"], ["x", "y"])
     _put(fake, P1, [table])
     row = table["children"][1]
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
 
     first = _update(daemon, row["id"], "| a | b |", expected_body_version=before)
     assert first["ok"] is True, first
@@ -519,7 +513,7 @@ def test_two_updates_of_a_table_row_at_one_version_are_a_version_conflict(
     assert third["ok"] is True, third
     reverted = daemon.call(op="revert", profile="editor", write_id=first["write_id"])
     assert reverted["code"] == "version_conflict", reverted
-    assert _read(daemon)["markdown"].endswith("| c | d |\n")
+    assert daemon.read_ok()["markdown"].endswith("| c | d |\n")
     assert len(fake.block_updates()) == 2
 
 
@@ -528,7 +522,7 @@ def test_two_updates_of_a_paragraph_with_children_at_one_version_are_a_version_c
 ) -> None:
     para = block("paragraph", "old", children=[block("paragraph", "under")])
     _put(fake, P1, [para])
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
 
     first = _update(daemon, para["id"], "new", expected_body_version=before)
     assert first["ok"] is True, first
@@ -557,11 +551,11 @@ def test_an_edit_of_the_text_of_a_block_with_children_moves_the_version(
     blocks = [parent]
     _put(fake, P1, blocks)
     _put(fake, parent["id"], [block("paragraph", "under")])
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
 
     _edited(fake, P1, blocks, 0, rich_text=[text("t2")])
 
-    assert _read(daemon)["body_version"] != before
+    assert daemon.read_ok()["body_version"] != before
 
 
 def test_an_edit_of_the_icon_or_colour_of_a_callout_moves_the_version(
@@ -570,12 +564,12 @@ def test_an_edit_of_the_icon_or_colour_of_a_callout_moves_the_version(
     blocks = [other("callout", {"rich_text": [text("t")], "color": "default",
                                 "icon": {"type": "emoji", "emoji": "💡"}})]
     _put(fake, P1, blocks)
-    versions = {_read(daemon)["body_version"]}
+    versions = {daemon.read_ok()["body_version"]}
 
     _edited(fake, P1, blocks, 0, icon={"type": "emoji", "emoji": "🔥"})
-    versions.add(_read(daemon)["body_version"])
+    versions.add(daemon.read_ok()["body_version"])
     _edited(fake, P1, blocks, 0, color="red_background")
-    versions.add(_read(daemon)["body_version"])
+    versions.add(daemon.read_ok()["body_version"])
 
     assert len(versions) == 3
 
@@ -586,16 +580,16 @@ def test_a_file_signed_anew_is_the_same_version_and_its_caption_is_not(
     blocks = [hosted("image", "aaa"), other("image", {
         "type": "external", "external": {"url": "https://example.com/1.png"}, "caption": []})]
     _put(fake, P1, blocks)
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
 
     _edited(fake, P1, blocks, 0, file={"url": _SIGNED.format("bbb"),
                                        "expiry_time": "2026-01-01T02:00:00.000Z"})
-    assert _read(daemon)["body_version"] == before
+    assert daemon.read_ok()["body_version"] == before
     _edited(fake, P1, blocks, 0, caption=[text("A chart")])
-    captioned = _read(daemon)["body_version"]
+    captioned = daemon.read_ok()["body_version"]
     assert captioned != before
     _edited(fake, P1, blocks, 1, external={"url": "https://example.com/2.png"})
-    assert _read(daemon)["body_version"] != captioned
+    assert daemon.read_ok()["body_version"] != captioned
 
 
 @pytest.mark.parametrize(("old", "new"), [
@@ -617,10 +611,10 @@ def test_another_target_of_a_mention_or_equation_of_the_same_text_moves_the_vers
 
     blocks = [block("paragraph", "hi ", run(old))]
     _put(fake, P1, blocks)
-    before = _read(daemon)
+    before = daemon.read_ok()
 
     _edited(fake, P1, blocks, 0, rich_text=[text("hi "), run(new)])
 
-    after = _read(daemon)
+    after = daemon.read_ok()
     assert after["markdown"] == before["markdown"]
     assert after["body_version"] != before["body_version"]

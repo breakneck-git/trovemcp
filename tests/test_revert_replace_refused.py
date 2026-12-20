@@ -18,7 +18,7 @@ import re
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_append_body import _append, _read, priced, stopped_revert
+from test_append_body import _append, priced, stopped_revert
 from test_body import block
 from test_delete_blocks import _delete
 from test_read_body import _put
@@ -57,7 +57,7 @@ def test_a_body_before_of_more_blocks_than_a_call_writes_is_put_back_by_the_way_
     priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
     _put(fake, P1, [block("bulleted_list_item", f"old {n}", children=[
         block("bulleted_list_item", f"old {n}.{m}") for m in range(100)]) for n in range(11)])
-    before = _read(daemon)
+    before = daemon.read_ok()
     done = _replace(daemon, "new\n")
     assert done["ok"] is True, done
     daemon.mark = len(fake.requests)
@@ -82,7 +82,7 @@ def test_a_body_before_of_more_blocks_than_a_call_writes_is_put_back_by_the_way_
     trashed = _delete(daemon, stood)
     assert trashed["ok"] is True, trashed
 
-    now = _read(daemon)
+    now = daemon.read_ok()
     assert (now["markdown"], now["body_version"]) == (before["markdown"], before["body_version"])
 
 
@@ -112,7 +112,7 @@ def _refused_with_items(daemon: Daemon, fake: FakeNotion, items: int) -> tuple[d
     """A body of `items` such items replaced by one block, and the revert of that
     refused: the body read before, the answer of the replace, the refusal."""
     _put(fake, P1, [_item(n) for n in range(items)])
-    before = _read(daemon)
+    before = daemon.read_ok()
     done = _replace(daemon, "new\n")
     assert done["ok"] is True, done
     answer = daemon.revert(done["write_id"])
@@ -169,7 +169,7 @@ def test_a_body_before_that_append_body_still_writes_is_put_back_by_the_way_name
     assert (landed, refusal) == (15, None)
     trashed = _delete(daemon, stood)
     assert trashed["ok"] is True, trashed
-    now = _read(daemon)
+    now = daemon.read_ok()
     assert (now["markdown"], now["body_version"]) == (before["markdown"], before["body_version"])
 
 
@@ -321,7 +321,7 @@ def test_an_edit_between_the_parts_of_a_revert_leaves_the_rest_to_delete_blocks(
     _left_to_trash(answer, "replace", new[3:])
     trashed = _delete(daemon, new[3:])
     assert trashed["ok"] is True, trashed
-    assert _read(daemon)["markdown"] == before + "\nlater\n"
+    assert daemon.read_ok()["markdown"] == before + "\nlater\n"
 
 
 def test_a_block_of_an_append_gone_from_the_body_leaves_the_rest_to_delete_blocks(

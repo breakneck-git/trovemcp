@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_append_body import _append, _read, priced
+from test_append_body import _append, priced
 from test_body import block
 from test_read_body import _put
 
@@ -24,7 +24,7 @@ def _chains(many: int, *, levels: int = 4) -> str:
 
 
 def _write(d: Daemon, op: str, markdown: str) -> dict:
-    version = _read(d)["body_version"]
+    version = d.read_ok()["body_version"]
     d.mark = len(d.fake.requests)
     return d.call(op=op, profile="wide", page_id=P1, markdown=markdown,
                   expected_body_version=version)
@@ -85,7 +85,7 @@ def test_a_wait_too_short_to_name_leaves_no_gap_in_the_refusal(
 ) -> None:
     """5 requests of 0.2 s fill a call of 1 s; 0.02 s before them is past it."""
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     clock = priced(monkeypatch, 1, get=0.2, patch=0.2)
 
     def reads() -> None:
@@ -116,7 +116,7 @@ def test_pieces_that_take_the_same_reads_are_each_weighed_by_their_appends(
     with the read before); the second, three deep, in one append (8). The second
     is asked though it reads as the first does."""
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, 9)
     deep = DEEP.format("a") + "\n  - a4\n"
     wide = "- b\n\n  - b1\n\n    - b11\n\n  - b2\n\n    - b21\n"
@@ -138,7 +138,7 @@ def test_a_piece_is_weighed_with_the_reads_that_find_the_blocks_to_write_under(
     that find the block to write under. A call of 10 holds neither, and the
     refusal does not say that a smaller piece still fits."""
     _put(fake, P1, [block("paragraph", "kept")])
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     priced(monkeypatch, 10)
 
     answer = _append(daemon, DEEP.format("a") + DEEP.format("b"), expected_body_version=version)

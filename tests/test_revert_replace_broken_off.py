@@ -15,7 +15,6 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import (
     _append,
-    _read,
     refused_past_a_stopped_revert,
     reverted_past_a_stopped_revert,
     someone_adds_a_paragraph,
@@ -64,7 +63,7 @@ def test_a_revert_refused_at_its_second_append_is_gone_on_with_by_the_body_befor
     revert again writes the body before whole after them and trashes all that
     stood before it, they among it."""
     _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     done = _replace(daemon, "new\n")
     assert done["ok"] is True, done
     fake.fail(APPENDS, 400, 1, method="PATCH", after=1)
@@ -73,7 +72,7 @@ def test_a_revert_refused_at_its_second_append_is_gone_on_with_by_the_body_befor
     with_a_part = fake.block_ids(P1)
     assert len(with_a_part) == 101
     row = _row(daemon, stopped["write_id"])
-    assert row["version_after"] == _read(daemon)["body_version"]
+    assert row["version_after"] == daemon.read_ok()["body_version"]
     assert json.loads(row["after_json"])["copied"] is False
     trashed = len(fake.deletes())
 
@@ -81,7 +80,7 @@ def test_a_revert_refused_at_its_second_append_is_gone_on_with_by_the_body_befor
 
     assert answers[0]["written"] == 102, answers[0]
     assert fake.deletes()[trashed:] == with_a_part
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     assert len(fake.block_ids(P1)) == 102  # none of the body before stands twice
     assert _row(daemon, done["write_id"])["reverted_by"] == answers[-1]["write_id"]
 
@@ -90,7 +89,7 @@ def test_an_append_of_the_body_before_whose_lost_answer_did_not_land_is_sent_ane
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     write_id, before, _after_it = _replaced(daemon, fake, old=3, new=2)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     fake.fail(APPENDS, 502, 1, method="PATCH")
     lost = daemon.revert(write_id)
     assert lost["code"] == "outcome_unknown", lost
@@ -100,7 +99,7 @@ def test_an_append_of_the_body_before_whose_lost_answer_did_not_land_is_sent_ane
     answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and (answer["written"], answer["left"]) == (3, []), answer
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_an_append_of_the_body_before_that_landed_with_its_answer_lost_is_left_to_the_caller(
@@ -147,7 +146,7 @@ def test_a_revert_stopped_by_an_edit_before_it_wrote_anything_holds_back_no_reve
     answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and (answer["written"], answer["left"]) == (3, []), answer
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_a_revert_whose_daemon_broke_once_a_request_was_sent_is_not_passed_over(
@@ -194,7 +193,7 @@ def test_a_trash_of_the_revert_whose_answer_was_lost_is_gone_on_from(
     assert answer["ok"] is True and answer["left"] == [], answer
     assert (answer["written"], answer["trashed"]) == (0, 1 if landed else 2), answer
     assert "PATCH" not in {method for method, _path in daemon.sent(writes_only=False)}
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     assert _row(daemon, write_id)["reverted_by"] == answer["write_id"]
 
 
@@ -212,7 +211,7 @@ def test_a_block_edited_while_its_trash_waits_out_a_rate_limit_is_not_trashed(
     assert f"block {new[1]} has changed since the body was read" in answer["error"], answer
     assert fake.deletes()[-2:] == new[:2]  # the second sent once, and not again
     assert fake.block_ids(P1)[:2] == new[1:]
-    assert _read(daemon)["markdown"].startswith("edited\n\nnew 2\n\nold 0\n")
+    assert daemon.read_ok()["markdown"].startswith("edited\n\nnew 2\n\nold 0\n")
     assert _after(daemon, answer["write_id"])["left"] == new[1:]
 
 
@@ -278,7 +277,7 @@ def test_a_revert_stopped_between_the_body_before_and_its_first_trash_is_gone_on
     assert (answer["written"], answer["trashed"]) == (0, 3), answer
     assert "PATCH" not in {method for method, _path in daemon.sent(writes_only=False)}
     assert fake.deletes()[-3:] == new
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     row = _row(daemon, stopped)
     # Its own: the body before stands written, and these were still to trash.
     assert (row["after_json"], row["version_after"]) == (
@@ -314,7 +313,7 @@ def test_a_revert_stopped_after_its_first_trash_is_refused_with_the_blocks_it_le
     # The way the first refusal names leads to the body before.
     trashed = _delete(daemon, new[1:])
     assert trashed["ok"] is True, trashed
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def _stopped_after_its_last_trash(daemon: Daemon, fake: FakeNotion,
@@ -350,7 +349,7 @@ def test_a_revert_stopped_after_its_last_trash_is_closed_and_the_replace_reverte
     assert kept["copied"] is True and kept["left"], kept
     assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
     assert fake.deletes() == sent
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     stood = fake.block_ids(P1)
     back = daemon.revert(answer["write_id"])
     assert back["ok"] is True, back
@@ -359,7 +358,7 @@ def test_a_revert_stopped_after_its_last_trash_is_closed_and_the_replace_reverte
         back = daemon.revert(answer["write_id"])
         assert back["ok"] is True, back
         gone += back["trashed"]
-    assert _read(daemon)["markdown"] == after
+    assert daemon.read_ok()["markdown"] == after
     # Only the blocks of the body before the replace, read then, go to the trash.
     assert gone == len(stood) == 2, (gone, stood)
     assert fake.deletes() == [*sent, *stood]
@@ -382,7 +381,7 @@ def test_a_revert_stopped_after_its_last_trash_is_refused_once_the_body_was_edit
     refused_past_a_stopped_revert(daemon, fake, write_id, stopped, answer, sent)
     assert json.loads(_row(daemon, stopped)["after_json"]) == kept
     assert theirs in fake.block_ids(P1)
-    assert _read(daemon)["markdown"] == before + "\ntheirs\n"
+    assert daemon.read_ok()["markdown"] == before + "\ntheirs\n"
 
 
 def test_a_revert_stopped_after_its_last_trash_whose_row_keeps_no_body_before_is_refused(
@@ -397,7 +396,7 @@ def test_a_revert_stopped_after_its_last_trash_whose_row_keeps_no_body_before_is
     answer = daemon.revert(write_id)
 
     refused_past_a_stopped_revert(daemon, fake, write_id, stopped, answer, sent)
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 @HOW
@@ -414,7 +413,7 @@ def test_a_dry_run_past_a_revert_stopped_after_its_last_trash_reverts_nothing(
     assert _row(daemon, write_id)["reverted_by"] is None
     answer = daemon.revert(write_id)
     reverted_past_a_stopped_revert(daemon, write_id, stopped, kept, answer)
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 @HOW
@@ -437,7 +436,7 @@ def test_a_revert_that_fails_once_it_closed_the_one_stopped_is_done_by_the_call_
     answer = daemon.revert(write_id)
     reverted_past_a_stopped_revert(daemon, write_id, stopped, kept, answer)
     assert _row(daemon, stopped)["version_after"] == closed["version_after"]
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_an_edit_after_a_revert_stopped_after_its_last_trash_was_closed_names_no_block(
@@ -495,7 +494,7 @@ def test_a_revert_that_ended_by_itself_with_the_body_it_left_not_known_is_not_sa
     assert fake.deletes() == sent
     trashed = _delete(daemon, new[1:])
     assert trashed["ok"] is True, trashed
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 @HOW
@@ -508,7 +507,7 @@ def test_a_block_left_by_a_revert_stopped_moved_away_with_one_like_it_in_its_pla
     write_id, stopped, new, _before = _written_back(daemon, fake, monkeypatch)
     kept = _left_open(daemon, stopped, how)
     copy = _moved_away(fake, new[1])
-    assert _read(daemon)["body_version"] == kept["version_after"]  # it reads the same
+    assert daemon.read_ok()["body_version"] == kept["version_after"]  # it reads the same
     sent = fake.deletes()
 
     answer = daemon.revert(write_id)
@@ -584,7 +583,7 @@ def test_a_revert_of_a_replace_stopped_before_its_first_request_holds_back_no_re
     answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     row = _row(daemon, stopped)
     assert (row["state"], row["reason"], row["version_after"]) == ("failed", "not_landed", None)
 
@@ -596,7 +595,7 @@ def test_a_revert_stopped_before_its_first_request_after_one_broken_off_holds_ba
     version its row keeps; the next was stopped before it sent anything. The body
     is as the first left it: a revert again goes on from that one."""
     _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     done = _replace(daemon, "new\n")
     fake.fail(APPENDS, 400, 1, method="PATCH", after=1)
     assert daemon.revert(done["write_id"])["code"] == "partial_write"
@@ -604,7 +603,7 @@ def test_a_revert_stopped_before_its_first_request_after_one_broken_off_holds_ba
 
     _to_the_end(daemon, done["write_id"])
 
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     row = _row(daemon, stopped)
     assert (row["state"], row["reason"]) == ("failed", "not_landed"), row
 
@@ -620,7 +619,7 @@ def test_a_part_of_the_body_before_left_at_the_end_then_an_edit_names_the_part_a
     body. No revert goes on from it, and the refusal says of the part, and how
     the body before is put back by hand, the part trashed on the way."""
     _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     done = _replace(daemon, "new\n")
     assert done["ok"] is True, done
     fake.fail(APPENDS, 400, 1, method="PATCH", after=1)
@@ -646,11 +645,11 @@ def test_a_part_of_the_body_before_left_at_the_end_then_an_edit_names_the_part_a
     assert fake.block_ids(P1) == with_a_part
     # The way it names leads to the body before, the part gone with the rest.
     appended = daemon.call(op="append_body", profile="editor", page_id=P1, markdown=before,
-                           expected_body_version=_read(daemon)["body_version"])
+                           expected_body_version=daemon.read_ok()["body_version"])
     assert appended["ok"] is True, appended
     trashed = _delete(daemon, with_a_part)
     assert trashed["ok"] is True, trashed
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_the_body_before_written_whole_and_not_read_back_then_an_edit_is_not_called_a_part(
@@ -666,7 +665,7 @@ def test_the_body_before_written_whole_and_not_read_back_then_an_edit_is_not_cal
     row = _row(daemon, stopped["write_id"])
     progress = json.loads(row["after_json"])
     assert (progress["written"], progress["of"], progress["copied"]) == (3, 3, False)
-    assert row["version_after"] == _read(daemon)["body_version"]
+    assert row["version_after"] == daemon.read_ok()["body_version"]
     there = fake.block_ids(P1)
     _edited(fake, there[0])
 
@@ -731,7 +730,7 @@ def _only_trashed_them_all(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest
     from test_append_body import priced
 
     write_id, stood, new, before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
-    after = _read(daemon)["markdown"]
+    after = daemon.read_ok()["markdown"]
     priced(monkeypatch, 5)  # the read before (2) and three DELETEs
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
@@ -777,7 +776,7 @@ def test_a_revert_that_only_trashed_stopped_after_its_last_trash_is_closed_and_t
     assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
     assert fake.deletes() == sent
     assert fake.block_ids(P1) == stood  # the blocks before, their ids as they were
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_a_revert_past_one_that_only_trashed_and_stopped_after_its_last_trash_is_reverted(
@@ -799,7 +798,7 @@ def test_a_revert_past_one_that_only_trashed_and_stopped_after_its_last_trash_is
         assert back["ok"] is True, back
         gone += back["trashed"]
 
-    assert _read(daemon)["markdown"] == after
+    assert daemon.read_ok()["markdown"] == after
     # Only the blocks of the body before the replace, read then, go to the trash.
     assert gone == len(stood) == 2, (gone, stood)
     assert fake.deletes() == [*sent, *stood]
@@ -824,7 +823,7 @@ def test_a_revert_that_only_trashed_stopped_after_its_last_trash_is_refused_once
     assert {method for method, _path in daemon.sent(writes_only=False)} <= {"GET"}
     assert fake.deletes() == sent
     assert fake.block_ids(P1) == [*stood, theirs]
-    assert _read(daemon)["markdown"] == before + "\ntheirs\n"
+    assert daemon.read_ok()["markdown"] == before + "\ntheirs\n"
 
 
 def test_a_revert_of_a_replace_stopped_before_it_read_is_not_passed_with_the_blocks_gone_by_hand(
@@ -838,7 +837,7 @@ def test_a_revert_of_a_replace_stopped_before_it_read_is_not_passed_with_the_blo
     stopped = stopped_revert(daemon, write_id)
     for block_id in new:
         fake._trash_block(block_id)
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     sent = fake.deletes()
 
     answer = daemon.revert(write_id)
@@ -862,7 +861,7 @@ def test_a_revert_that_only_trashed_stopped_after_its_last_trash_with_no_body_be
 
     _left_to_the_caller(daemon, write_id, stopped, answer)
     assert fake.deletes() == sent and fake.block_ids(P1) == stood
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_a_revert_that_only_trashed_and_read_a_body_at_another_version_is_not_passed(
@@ -883,7 +882,7 @@ def test_a_revert_that_only_trashed_and_read_a_body_at_another_version_is_not_pa
 
     _left_to_the_caller(daemon, write_id, stopped, answer)
     assert fake.deletes() == sent and fake.block_ids(P1) == stood
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 @HOW
@@ -915,10 +914,10 @@ def test_a_revert_of_a_replace_that_left_no_block_stopped_once_the_body_before_s
     assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
     assert fake.deletes() == sent
     assert fake.block_ids(P1) == stood and len(stood) == 2
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
     back = daemon.revert(answer["write_id"])
     assert back["ok"] is True and back["left"] == [], back
     assert (back["written"], back["trashed"]) == (0, 2), back
     # Only the blocks of the body before the replace, written back, go to the trash.
     assert fake.deletes() == [*sent, *stood]
-    assert fake.block_ids(P1) == [] and _read(daemon)["markdown"] == ""
+    assert fake.block_ids(P1) == [] and daemon.read_ok()["markdown"] == ""

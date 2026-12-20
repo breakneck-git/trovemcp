@@ -16,7 +16,6 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block, text
 from test_body_after_write import NESTED, _before_the_read_after, _link, _text
-from test_delete_blocks_own_content import _read
 from test_read_body import _put
 
 LONG = "\n\n".join(f"p{n}" for n in range(150))  # two requests
@@ -27,7 +26,7 @@ WHERE = ["written", "beside", "added"]
 
 def _call(daemon: Daemon, op: str, **extra: object) -> dict:
     return daemon.call(op=op, page_id=P1, profile="editor",
-                       expected_body_version=_read(daemon)["body_version"], **extra)
+                       expected_body_version=daemon.read_ok()["body_version"], **extra)
 
 
 def _edit(fake: FakeNotion, where: str) -> None:
@@ -47,7 +46,7 @@ def _assert_left_alone(daemon: Daemon, fake: FakeNotion, answer: dict) -> dict:
     row = daemon.writes()[-1]
     assert (row["state"], row["version_after"]) == ("failed", "unknown"), row
     fake.clear_failures()
-    held = _read(daemon)
+    held = daemon.read_ok()
     assert "EDITED" in held["markdown"]
     daemon.mark = len(fake.requests)
 
@@ -55,7 +54,7 @@ def _assert_left_alone(daemon: Daemon, fake: FakeNotion, answer: dict) -> dict:
 
     assert back["ok"] is False and back["code"] == "invalid_value", back
     assert daemon.sent() == []
-    assert _read(daemon) == held
+    assert daemon.read_ok() == held
     return back
 
 
@@ -79,7 +78,7 @@ def _call_after_mark(daemon: Daemon, fake: FakeNotion, op: str, **extra: object)
     """`op` at the version of the body read with the failures scripted set aside: the
     read the test makes is not one of those they count."""
     held, fake._failures = fake._failures, []
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     fake._failures = held
     return daemon.call(op=op, page_id=P1, profile="editor", expected_body_version=version,
                        **extra)
@@ -136,12 +135,12 @@ def test_the_revert_of_an_append_with_no_outcome_known_does_not_take_an_edit_for
     assert first["code"] == "outcome_unknown", first
     row = daemon.writes()[-1]
     assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
-    held = _read(daemon)
+    held = daemon.read_ok()
     daemon.mark = len(fake.requests)
     again = daemon.revert(write_id)
     assert again["ok"] is False and again["code"] == "version_conflict", again
     assert daemon.sent() == []
-    assert _read(daemon) == held and "EDITED" in held["markdown"]
+    assert daemon.read_ok() == held and "EDITED" in held["markdown"]
 
 
 @pytest.mark.parametrize("landed", [True, False])
@@ -153,10 +152,10 @@ def test_the_revert_of_an_append_goes_on_after_a_trash_with_no_outcome_known(
     first = daemon.revert(write_id)
 
     assert first["code"] == "outcome_unknown", first
-    assert daemon.writes()[-1]["version_after"] == _read(daemon)["body_version"]
+    assert daemon.writes()[-1]["version_after"] == daemon.read_ok()["body_version"]
     again = daemon.revert(write_id)
     assert again["ok"] is True, again
-    assert _read(daemon)["markdown"] == "kept\n"
+    assert daemon.read_ok()["markdown"] == "kept\n"
 
 
 # -- no edit: the version is the body's, and the revert goes through ----------------
@@ -181,7 +180,7 @@ def test_the_body_a_write_failed_part_way_left_is_known_and_reverted(
 ) -> None:
     held = [block("paragraph", "o0"), block("paragraph", "o1")]
     _put(fake, P1, held)
-    before = _read(daemon)
+    before = daemon.read_ok()
     extra: dict[str, Any] = {} if position is None else {
         "position": {"after_block": held[0]["id"]} if position == "after" else position}
     if fails == "children":  # the ids of the blocks to append under are not read
@@ -195,13 +194,13 @@ def test_the_body_a_write_failed_part_way_left_is_known_and_reverted(
 
     assert answer["code"] == "partial_write", answer
     fake.clear_failures()
-    assert daemon.writes()[-1]["version_after"] == _read(daemon)["body_version"]
+    assert daemon.writes()[-1]["version_after"] == daemon.read_ok()["body_version"]
     back = daemon.revert(answer["write_id"])
     assert back["ok"] is True, back
     while back.get("left"):
         back = daemon.revert(answer["write_id"])
         assert back["ok"] is True, back
-    assert _read(daemon)["markdown"] == before["markdown"]
+    assert daemon.read_ok()["markdown"] == before["markdown"]
 
 
 @pytest.mark.parametrize("op", ["append_body", "replace_body"])
@@ -220,15 +219,15 @@ def test_the_blocks_an_answer_did_not_name_are_known_to_have_landed(
     monkeypatch.undo()
 
     assert answer["code"] == "partial_write", answer
-    assert _read(daemon)["markdown"] == "old\n\na\n\nb\n"
-    assert daemon.writes()[-1]["version_after"] == _read(daemon)["body_version"]
+    assert daemon.read_ok()["markdown"] == "old\n\na\n\nb\n"
+    assert daemon.writes()[-1]["version_after"] == daemon.read_ok()["body_version"]
     back = daemon.revert(answer["write_id"])
     if op == "append_body":  # which blocks it made is not known
         assert back["code"] == "invalid_value" and "by hand" in back["error"], back
         assert fake.deletes() == []
     else:
         assert back["ok"] is True, back
-        assert _read(daemon)["markdown"] == "old\n"
+        assert daemon.read_ok()["markdown"] == "old\n"
 
 
 @pytest.mark.parametrize(("held", "known"), [
@@ -245,7 +244,7 @@ def test_the_form_notion_keeps_an_address_in_is_no_edit_of_a_write_that_failed(
 
     assert answer["code"] == "partial_write", answer
     assert daemon.writes()[-1]["version_after"] == (
-        _read(daemon)["body_version"] if known else "unknown")
+        daemon.read_ok()["body_version"] if known else "unknown")
 
 
 # -- delete_blocks that took the last children of a block ---------------------------
@@ -270,18 +269,18 @@ def test_a_delete_of_the_last_children_that_failed_after_them(
             EDIT(fake._children[P1][1])
 
     fake.fail(f"/v1/blocks/{last['id']}$", 400, 1, method="DELETE", then=then)
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
     answer = _call(daemon, "delete_blocks", block_ids=[child["id"], last["id"]])
 
     if edited:
         _assert_left_alone(daemon, fake, answer)
         return
     assert answer["code"] == "partial_write", answer
-    assert daemon.writes()[-1]["version_after"] == _read(daemon)["body_version"]
+    assert daemon.writes()[-1]["version_after"] == daemon.read_ok()["body_version"]
     _before_the_read_after(fake, lambda: fake._children[P1][0].update(has_children=True))
     back = daemon.revert(answer["write_id"])
     assert back["ok"] is True, back
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 # -- what the refused revert says to do ----------------------------------------------
@@ -337,4 +336,4 @@ def test_the_refused_revert_of_an_append_says_which_blocks_to_delete(
         for at in range(0, len(made), 33):
             done = _call(daemon, "delete_blocks", block_ids=made[at:at + 33])
             assert done["ok"] is True and not done["left"], done
-        assert _read(daemon)["markdown"] == "old\n\nEDITED\n"
+        assert daemon.read_ok()["markdown"] == "old\n\nEDITED\n"

@@ -199,6 +199,12 @@ class Daemon:
     def revert(self, write_id: int, profile: str = "editor", **extra: Any) -> dict:
         return self.call(op="revert", profile=profile, write_id=write_id, **extra)
 
+    def read_ok(self, pid: str = P1, **extra: Any) -> dict:
+        """The answer of `read_body` for the page, which must succeed."""
+        answer = self.call(op="read_body", page_id=pid, **extra)
+        assert answer["ok"] is True, answer
+        return answer
+
     def version(self, pid: str) -> str:
         """The version a caller reads for the page, as `query` shows it: its lists of
         25 or more whole (`stored_version`), not the sync's column."""

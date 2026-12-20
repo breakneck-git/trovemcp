@@ -19,7 +19,6 @@ import pytest
 from daemon import P1, P2, Daemon
 from fake_notion import FakeNotion
 from test_body import block
-from test_delete_blocks_own_content import _read
 from test_delete_blocks_repeat import (
     EDITED,
     FAULTS,
@@ -49,7 +48,7 @@ def _changes(daemon: Daemon) -> list[tuple[str, str]]:
 
 def _replace(daemon: Daemon, markdown: str = "new") -> dict:
     return daemon.call(op="replace_body", page_id=P1, profile="editor", markdown=markdown,
-                       expected_body_version=_read(daemon)["body_version"])
+                       expected_body_version=daemon.read_ok()["body_version"])
 
 
 def _assert_half_replaced(daemon: Daemon, fake: FakeNotion, answer: dict, *, written: int,
@@ -111,7 +110,7 @@ def test_old_blocks_not_edited_are_replaced_after_one_more_read_of_the_body(
     old = _paragraphs(fake, 2)
     if waits:
         _wait(fake, old[1]["id"], lambda: None)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     daemon.mark = len(fake.requests)
 
     answer = daemon.call(op="replace_body", page_id=P1, profile="editor", markdown="new",
@@ -164,7 +163,7 @@ def _appended(daemon: Daemon, fake: FakeNotion, count: int) -> tuple[int, list[d
     _paragraphs(fake, 1)
     answer = daemon.call(op="append_body", page_id=P1, profile="editor",
                          markdown="\n\n".join(f"new {n}" for n in range(count)),
-                         expected_body_version=_read(daemon)["body_version"])
+                         expected_body_version=daemon.read_ok()["body_version"])
     assert answer["ok"] is True, answer
     return answer["write_id"], list(fake._children[P1][1:])
 
@@ -243,7 +242,7 @@ def test_a_lost_trash_of_the_last_appended_block_that_lands_during_the_look_is_d
 
     assert answer["ok"] is True, answer
     assert (answer["trashed"], answer["left"]) == (2, [])
-    assert answer["body_version"] == _read(daemon)["body_version"]
+    assert answer["body_version"] == daemon.read_ok()["body_version"]
     assert fake.deletes() == [b["id"] for b in made]
 
 
@@ -331,7 +330,7 @@ def test_a_block_moved_away_is_not_written_over(
     def update() -> dict:
         return daemon.call(op="update_block", page_id=P1, profile="editor",
                            block_id=held["id"], markdown="mine",
-                           expected_body_version=_read(daemon)["body_version"])
+                           expected_body_version=daemon.read_ok()["body_version"])
 
     done = update() if reverted else {}
     said = _said(held)
@@ -370,7 +369,7 @@ def test_an_update_stopped_by_a_change_says_nothing_was_written(
               retry_after="30", then=lambda: change(fake, p0, held))
 
     answer = daemon.call(op="update_block", page_id=P1, profile="editor", block_id=held["id"],
-                         markdown="mine", expected_body_version=_read(daemon)["body_version"])
+                         markdown="mine", expected_body_version=daemon.read_ok()["body_version"])
 
     assert answer.get("code") == "version_conflict", answer
     assert len(fake.block_updates()) == 1

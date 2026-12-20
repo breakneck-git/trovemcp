@@ -11,7 +11,7 @@ import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_delete_blocks import _delete
-from test_replace_body import _old, _read, _replace
+from test_replace_body import _old, _replace
 from test_server_write import CALLER, _config, _session
 from test_update_block import _update
 
@@ -62,7 +62,7 @@ def test_each_write_of_a_body_one_call_does_not_read_is_body_too_large(
     """The writes of a body the tools name: each reads the body before it sends
     anything, and one a call does not read is refused there."""
     _old(fake)
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     first = fake.block_ids(P1)[0]
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)  # the body takes three
     sent = len(fake.requests)

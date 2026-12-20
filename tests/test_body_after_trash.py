@@ -14,7 +14,6 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block, text
 from test_body_after_write import WARNING, _before_the_read_after, _text
-from test_delete_blocks_own_content import _read
 from test_read_body import _put
 from test_server_write import CALLER, _config, _session
 
@@ -26,7 +25,7 @@ ITS_REVERTS = WARNING.removesuffix(" revert does not undo this write.")
 def _delete(daemon: Daemon, fake: FakeNotion, *gone: dict,
             then: Callable[[], object] | None = None) -> dict:
     """`then`: what happens before the body after it is read."""
-    version = _read(daemon)["body_version"]
+    version = daemon.read_ok()["body_version"]
     if then is not None:
         _before_the_read_after(fake, then)
     return daemon.call(op="delete_blocks", page_id=P1, profile="editor",
@@ -48,7 +47,7 @@ def _top(fake: FakeNotion, at: int) -> dict:
 
 def _assert_own(daemon: Daemon, answer: dict) -> None:
     assert answer["ok"] is True and "warning" not in answer, answer
-    assert answer["body_version"] == _read(daemon)["body_version"]
+    assert answer["body_version"] == daemon.read_ok()["body_version"]
     assert daemon.writes()[-1]["version_after"] == answer["body_version"]
 
 
@@ -57,7 +56,7 @@ def _assert_edited(daemon: Daemon, answer: dict, warning: str) -> None:
     assert answer["warning"] == warning
     row = daemon.writes()[-1]
     assert (row["state"], row["version_after"]) == ("done", "unknown"), row
-    assert "EDITED" in _read(daemon)["markdown"]
+    assert "EDITED" in daemon.read_ok()["markdown"]
 
 
 # -- delete_blocks that takes the last children of a block ---------------------------
@@ -76,7 +75,7 @@ def test_the_body_a_delete_of_the_last_children_left_is_known_and_so_is_its_reve
     """Whether Notion says a block emptied so has children is not known: neither way is
     an edit, nor is that it says so again once they are back."""
     _parent, child = _family(fake, kind)
-    before = _read(daemon)["markdown"]
+    before = daemon.read_ok()["markdown"]
 
     answer = _delete(daemon, fake, child,
                      then=lambda: _top(fake, 0).update(has_children=says))
@@ -86,7 +85,7 @@ def test_the_body_a_delete_of_the_last_children_left_is_known_and_so_is_its_reve
     _before_the_read_after(fake, lambda: _top(fake, 0).update(has_children=True))
     back = daemon.revert(answer["write_id"])
     _assert_own(daemon, back)
-    assert _read(daemon)["markdown"] == before
+    assert daemon.read_ok()["markdown"] == before
 
 
 @SAYS
@@ -108,12 +107,12 @@ def test_an_edit_made_before_the_body_after_a_delete_is_read_is_in_no_version(
 
     _assert_edited(daemon, answer, WARNING)
     assert answer["revertible"] is False  # as the warning says
-    held = _read(daemon)
+    held = daemon.read_ok()
     daemon.mark = len(fake.requests)
     back = daemon.revert(answer["write_id"])
     assert back["ok"] is False and back["code"] == "version_conflict", back
     assert daemon.sent() == []
-    assert _read(daemon) == held
+    assert daemon.read_ok() == held
 
 
 # -- the revert of a delete_blocks -----------------------------------------------------
@@ -190,10 +189,10 @@ def test_a_block_back_moved_before_the_body_after_is_read_is_in_no_version(
     assert answer["ok"] is True and answer["body_version"] is None, answer
     assert answer["warning"] == ITS_REVERTS
     assert daemon.writes()[-1]["version_after"] == "unknown"
-    moved = _read(daemon)
+    moved = daemon.read_ok()
     refused = daemon.call(op="replace_body", page_id=P1, profile="editor", markdown="new",
                           expected_body_version=answer["body_version"])
-    assert refused["ok"] is False and _read(daemon) == moved
+    assert refused["ok"] is False and daemon.read_ok() == moved
 
 
 def test_the_revert_of_a_delete_whose_body_after_is_not_read_has_no_warning(
@@ -227,7 +226,7 @@ def test_a_replace_at_the_version_of_the_answer_does_not_take_the_edit_away(
     daemon.call(op="replace_body", page_id=P1, profile="editor", markdown="new",
                 expected_body_version=answer["body_version"])
 
-    assert "EDITED" in _read(daemon)["markdown"]
+    assert "EDITED" in daemon.read_ok()["markdown"]
 
 
 # -- the descriptions ---------------------------------------------------------------------

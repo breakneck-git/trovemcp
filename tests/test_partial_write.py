@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_append_body import _append, _read, _row
+from test_append_body import _append, _row
 from test_body import block
 from test_read_body import _put
 from test_replace_body import _kept, _queued
@@ -50,7 +50,7 @@ def test_a_stop_after_the_first_request_of_an_append_is_a_partial_write(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
     _stop_after_first_append(daemon)
 
     answer = _append(daemon, MARKDOWN, expected_body_version=before)
@@ -79,7 +79,7 @@ def test_a_refusal_of_notion_on_the_second_request_of_an_append_is_a_partial_wri
 
 def test_a_stop_before_the_first_request_is_sync_down(daemon: Daemon, fake: FakeNotion) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
     stop = threading.Event()
     stop.set()
     daemon.client._stop = stop
@@ -96,7 +96,7 @@ def test_a_stop_on_the_first_request_of_an_append_is_sync_down(
     """The write is under way, but its first request is the one stopped: nothing
     landed, so it is the stop's own code."""
     _put(fake, P1, [block("paragraph", "kept")])
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
     stop = threading.Event()
     daemon.client._stop = stop
     real = daemon.client.append_block_children
@@ -120,7 +120,7 @@ def test_a_refusal_of_the_first_request_of_a_replace_is_notion_error(
     fake.fail(f"/v1/blocks/{P1}/children", 400, 1, method="PATCH")
 
     answer = daemon.call(op="replace_body", profile="editor", page_id=P1, markdown="new",
-                         expected_body_version=_read(daemon)["body_version"])
+                         expected_body_version=daemon.read_ok()["body_version"])
 
     assert answer["code"] == "notion_error", answer
 
@@ -189,7 +189,7 @@ def test_a_bug_before_any_request_was_sent_stays_an_internal_error(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
 
     def broken(*_args: object, **_kwargs: object) -> dict:
         raise RuntimeError("a bug of ours")
@@ -210,7 +210,7 @@ def test_an_interrupt_after_part_of_an_append_landed_closes_the_row_and_goes_on(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
     _broken_append(daemon, on=2, landed=False, exc=KeyboardInterrupt)
 
     with pytest.raises(KeyboardInterrupt):
@@ -247,7 +247,7 @@ def _three(daemon: Daemon, fake: FakeNotion) -> list[str]:
 
 def _delete_three(daemon: Daemon, ids: list[str]) -> dict:
     return daemon.call(op="delete_blocks", profile="editor", page_id=P1, block_ids=ids,
-                       expected_body_version=_read(daemon)["body_version"])
+                       expected_body_version=daemon.read_ok()["body_version"])
 
 
 @pytest.mark.parametrize("on", [1, 2])
@@ -356,7 +356,7 @@ def test_a_queue_that_fails_after_part_of_an_append_landed_still_answers_partial
     """The row is closed, then the body queued: a queue that fails is logged,
     and the client is told what landed, as it is with a queue that works."""
     _put(fake, P1, [block("paragraph", "kept")])
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
     if by == "a bug":
         _broken_append(daemon, on=2, landed=False)
         reason = "after the write landed: RuntimeError"
@@ -382,7 +382,7 @@ def test_a_queue_that_fails_after_a_write_done_still_answers_ok(
     caplog: pytest.LogCaptureFixture
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
     asked = _locked(monkeypatch)
 
     with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
@@ -440,7 +440,7 @@ def test_a_queue_that_fails_by_a_bug_of_ours_is_not_taken_for_a_busy_database(
     raised, not hidden behind the answer of the write: the caller is left with
     no answer, as by any bug of ours, and the row says the write was done."""
     _put(fake, P1, [block("paragraph", "kept")])
-    before = _read(daemon)["body_version"]
+    before = daemon.read_ok()["body_version"]
 
     def refresh(*_args: object) -> None:
         raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
