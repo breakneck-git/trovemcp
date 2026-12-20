@@ -390,6 +390,9 @@ def test_describe_shows_at_once_the_schema_a_move_added_to(
                                     TROVE_CALLER=CALLER)
 
     assert moved["ok"] is True, moved
+    # The page is written and shown by the schema read again: the property Notion
+    # added has its name, not its id.
+    assert moved["page"]["Labels"] == ["x"], moved["page"]
     assert "Labels" not in before["properties"] and "Labels" in after["properties"]
     assert after["schema_hash"] != before["schema_hash"]
     deleted = daemon.call(op="update_schema_destructive", profile="mover",
