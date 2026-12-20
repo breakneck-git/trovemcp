@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from trove import sources
@@ -69,9 +69,8 @@ from trove.notion import (
     WriteUncertain,
 )
 from trove.profiles import OP_LEVEL, Profile
-from trove.schema_map import with_name
 from trove.settings import Settings, Source, bare, hyphenated, is_id
-from trove.sync import discover, passes, write
+from trove.sync import discover, passes, schema_plan, write
 from trove.sync.write_journal import (
     VERSION_UNKNOWN,
     Failed,
@@ -87,14 +86,9 @@ from trove.sync.write_journal import (
 from trove.sync.write_journal import read as _read
 from trove.version import canonical_json, schema_hash
 from trove.write_values import (
-    OPTION_KINDS,
-    OPTIONS_MAX,
     Refused,
     emoji_icon,
     hosted_names,
-    named_by,
-    only,
-    option_key,
     restore,
     rich_text,
 )
@@ -146,67 +140,11 @@ REVERSE: Mapping[str, str] = {
     "update_view": "update_view",
 }
 
-# The keys of a relation's config: its target and its mode, nothing else.
-_RELATION_KEYS = ("data_source_id", "type", "single_property", "dual_property")
-# Properties the API does not make.
-_NOT_MADE = ("button", "verification")
 # The pages of each property in `lost_files` that an answer or a refusal names;
 # the rest are counted. The journal row keeps every one.
 LOST_PAGES_SHOWN = 20
-_SAFE = {
-    "add_property": {"name", "type", "config"},
-    "rename_property": {"property", "name"},
-    "set_config": {"property", "config"},
-    "add_options": {"property", "options"},
-    "update_options": {"property", "options"},
-    "set_title": {"title"},
-    "set_icon": {"icon"},
-}
-_DESTRUCTIVE = {
-    "delete_property": {"property"},
-    "change_type": {"property", "type", "config"},
-    "remove_options": {"property", "options"},
-    # Only a relation pointed elsewhere, or two-way made one-way.
-    "set_config": {"property", "config"},
-}
-_LOSES = (
-    "loses the values of the property in every page: it is a change of "
-    "update_schema_destructive, which a person confirms"
-)
-
-
-_LOSES_OPTIONS = (
-    "takes an option away from every page that holds it — what Notion does with "
-    "those values is not documented: take them as lost. It is a change of "
-    "update_schema_destructive, which a person confirms"
-)
-
-
-@dataclass
-class _Plan:
-    """A change of a schema made into one PATCH body: what it sends, what it held
-    before, and how to tell from a read of the data source that it landed."""
-
-    body: dict[str, Any] = field(default_factory=dict)
-    # Raw property objects by id before the write; `title` and `icon` when set.
-    before: dict[str, Any] = field(default_factory=lambda: {"properties": {}})
-    # The changes as the row keeps them: op, and the property id it touched.
-    changes: list[dict[str, Any]] = field(default_factory=list)
-    checks: list[Callable[[dict], bool]] = field(default_factory=list)
-    # The files properties the changes delete or convert, as (name, property).
-    losing: list[tuple[str, dict]] = field(default_factory=list)
-    # Why update_schema does not make these changes, once they are found sound.
-    refusal: Refused | None = None
-
-    def props(self) -> dict[str, Any]:
-        return self.body.setdefault("properties", {})
-
-    @property
-    def lost_files(self) -> dict[str, list[dict]] | None:
-        """What a destructive change loses that only a file upload writes back: the
-        files Notion hosts, by property name, page by page, as read last. None for
-        another change."""
-        return self.before.get("lost_files")
+# Whether a relation is two-way, as writes of pages read it here: the plan's rule.
+two_way = schema_plan.two_way
 
 
 class _Sent(NamedTuple):
@@ -311,7 +249,7 @@ class AdminWrites:
         destructive = op == "update_schema_destructive"
         for change in changes:
             if not isinstance(change.get("op"), str):
-                raise _no_change(change.get("op"), destructive=destructive)
+                raise schema_plan.no_change(change.get("op"), destructive=destructive)
         expected = request.get("expected_schema_hash")
         if not isinstance(expected, str) or not expected:
             raise Refused(
@@ -325,9 +263,9 @@ class AdminWrites:
         if schema_hash(held) == expected:
             for change in changes:
                 check_change(change, held)
-                _check_new_key(change, held)
-        def planner(live: dict) -> _Plan:
-            plan = _plan(changes, live, destructive=destructive)
+                schema_plan.check_new_key(change, held)
+        def planner(live: dict) -> schema_plan.Plan:
+            plan = schema_plan.plan_changes(changes, live, destructive=destructive)
             self._other_sides(profile, op, plan.body.get("properties") or {}, live, source)
             lost = self._lost_files(source, plan.losing)
             if lost and not destructive:
@@ -367,7 +305,7 @@ class AdminWrites:
 
     def _write_schema(
         self, journal: Journal, source: Source, expected: str,
-        planner: Callable[[dict], _Plan], *, dry_run: bool, destructive: bool = False,
+        planner: Callable[[dict], schema_plan.Plan], *, dry_run: bool, destructive: bool = False,
     ) -> dict:
         """GET, the hash, the plan, PATCH, the write-through of a change of a
         data source's schema. The PATCH holds the complete list of a select's
@@ -385,7 +323,7 @@ class AdminWrites:
                 raise Refused("version_conflict", _schema_conflict(stored, held))
             return live
 
-        def planned() -> _Plan:
+        def planned() -> schema_plan.Plan:
             plan = planner(look())
             journal.update(before_json=canonical_json(plan.before), version_before=expected)
             return plan
@@ -404,7 +342,7 @@ class AdminWrites:
         def untouched(seen: dict) -> bool:
             # The whole schema: an added property renamed since is not there by name.
             return schema_hash(seen.get("properties") or {}) == expected and all(
-                _page_level(seen, key) == plan.before[key]
+                schema_plan.page_level(seen, key) == plan.before[key]
                 for key in ("title", "icon") if key in plan.before)
 
         check = _Check(lambda: _read(self._client.get_data_source, ds_id),
@@ -520,8 +458,11 @@ class AdminWrites:
             )
         journal.reverts = row["id"]
 
-        def back(live: dict) -> _Plan:
-            plan = _plan_back(after, before, live)
+        def back(live: dict) -> schema_plan.Plan:
+            # The title and the icon are in no hash: compared with what the change left.
+            _unchanged_flat("data source",
+                            {k: after[k] for k in ("title", "icon") if k in after}, live)
+            plan = schema_plan.plan_back(after, before, live)
             self._other_sides(profile, reverse, plan.body.get("properties") or {}, live, source)
             return plan
 
@@ -902,9 +843,9 @@ class AdminWrites:
     def _other_sides(self, profile: Profile, op: str, props: Mapping[str, Any],
                      live: Mapping[str, Any] | None, own: Source | None) -> None:
         """The level of `op` on each collection whose schema a two-way relation in
-        `props` changes (`_two_way_targets`), `own` aside; one that is no synced collection is
-        refused."""
-        for target in sorted(_two_way_targets(props, live)):
+        `props` changes (`schema_plan.two_way_targets`), `own` aside; one that is no
+        synced collection is refused."""
+        for target in sorted(schema_plan.two_way_targets(props, live)):
             if own is not None and bare(target) == bare(own.data_source_id):
                 continue
             other = sources.of_data_source(self._conn, self._settings, target)
@@ -923,504 +864,6 @@ class AdminWrites:
                     f"a two-way relation changes the schema of its other side, collection "
                     f"{other.name!r}: {exc.message}",
                 ) from None
-
-
-# -- planning a change of the schema -------------------------------------------
-
-
-def _no_change(op: object, *, destructive: bool) -> Refused:
-    known = ", ".join(_DESTRUCTIVE if destructive else _SAFE)
-    return Refused("invalid_value", f"no change {op!r}; this tool makes: {known}")
-
-
-def _plan(changes: list[dict], live: dict, *, destructive: bool) -> _Plan:
-    """The PATCH of `changes` on the data source as read now (`live`)."""
-    props: dict[str, dict] = live.get("properties") or {}
-    names = set(props)
-    touched: set[str] = set()
-    plan = _Plan()
-    for change in changes:
-        op = change.get("op")
-        check_change(change, props)
-        # A change that takes a property's values: update_schema checks it as the
-        # destructive one it is, and refuses it only after all are found sound.
-        takes_values = op in ("delete_property", "change_type")
-        if op in _DESTRUCTIVE and not destructive and op != "set_config":
-            loses = _LOSES_OPTIONS if op == "remove_options" else _LOSES
-            refusal = Refused("invalid_value", f"{op} {loses}")
-            if not takes_values:
-                raise refusal
-            plan.refusal = plan.refusal or refusal
-        if op in _SAFE and destructive and op != "set_config":
-            raise Refused(
-                "invalid_value",
-                f"{op} loses nothing: it is a change of update_schema, not of "
-                "update_schema_destructive",
-            )
-        kinds = _DESTRUCTIVE if destructive or takes_values else _SAFE
-        if op not in kinds:
-            raise _no_change(op, destructive=destructive)
-        only(op, set(change) - {"op"}, kinds[op])
-        if op in ("set_title", "set_icon"):
-            if op in touched:
-                raise Refused("invalid_value", f"{op} is given twice")
-            touched.add(op)
-            _plan_page_level(plan, op, change, live)
-            continue
-        if op == "add_property":
-            _check_new_key(change, props)
-            _plan_add(plan, change, names)
-            continue
-        name, prop = _resolve(props, change.get("property"))
-        if prop["id"] in touched:
-            raise Refused("invalid_value", f"{name} is changed twice in one call")
-        touched.add(prop["id"])
-        plan.before["properties"][prop["id"]] = prop
-        plan.changes.append({"op": op, "property": prop["id"]})
-        if takes_values and prop.get("type") == "files":
-            plan.losing.append((name, prop))
-        if op == "rename_property":
-            _plan_rename(plan, name, prop, change, names)
-        elif op == "set_config":
-            _plan_config(plan, name, prop, change.get("config"), destructive=destructive)
-        elif op == "add_options":
-            _plan_options(plan, name, prop, change.get("options"))
-        elif op == "update_options":
-            _plan_update_options(plan, name, prop, change.get("options"))
-        elif op == "remove_options":
-            _plan_remove_options(plan, name, prop, change.get("options"))
-        elif op == "delete_property":
-            plan.props()[prop["id"]] = None
-            plan.checks.append(_gone(prop["id"]))
-        else:  # change_type
-            _plan_type(plan, name, prop, change)
-    return plan
-
-
-def _resolve(props: Mapping[str, dict], key: Any) -> tuple[str, dict]:
-    if not isinstance(key, str) or not key:
-        raise Refused("invalid_value", "property must be a property name or id")
-    found = named_by(props, key)
-    if found is None:
-        raise Refused("unknown_property", f"no property {key!r} in the schema")
-    name, prop = found
-    return name, with_name(name, prop)
-
-
-def _by_id(source: Mapping[str, Any], pid: str) -> dict | None:
-    for name, prop in (source.get("properties") or {}).items():
-        if prop.get("id") == pid:
-            return with_name(name, prop)
-    return None
-
-
-# The checks of a plan on the schema as read after its PATCH, each bound to its
-# own values when made: a lambda made in a loop would see the loop's last.
-def _titled(sent: list[dict]) -> Callable[[dict], bool]:
-    return lambda s: same_text(sent, s.get("title") or [])
-
-
-def _with_icon(icon: Any) -> Callable[[dict], bool]:
-    return lambda s: s.get("icon") == icon
-
-
-def _gone(pid: str) -> Callable[[dict], bool]:
-    return lambda s: _by_id(s, pid) is None
-
-
-def _named(pid: str, name: Any) -> Callable[[dict], bool]:
-    return lambda s: (_by_id(s, pid) or {}).get("name") == name
-
-
-def _configured(pid: str, kind: str, config: Any) -> Callable[[dict], bool]:
-    return lambda s: ((_by_id(s, pid) or {}).get(kind) or {}) == config
-
-
-# The id Notion gives the title property of every data source. ASSUMPTION: Notion
-# matches it exactly, so another case of it (`Title`) is a name like any other and
-# is not refused; not checked against Notion.
-_TITLE_ID = "title"
-
-
-def _check_new_key(change: Mapping[str, Any], props: Mapping[str, dict]) -> None:
-    """Refused where an add_property names its property by a key Notion reads as
-    the id of one the schema holds: the PATCH would change that one instead. The
-    title property's id is `title`, whatever its name."""
-    name = change.get("name")
-    if change.get("op") != "add_property" or not isinstance(name, str):
-        return
-    held = next((n for n, p in props.items() if p.get("id") == name), None)
-    if held is None and name != _TITLE_ID:
-        return
-    meant = "the title property" if name == _TITLE_ID else repr(held)
-    raise Refused(
-        "invalid_value",
-        f"add_property {name!r}: Notion reads {name!r} as the id of {meant} and would "
-        "change that one; give the new property another name",
-    )
-
-
-def _plan_add(plan: _Plan, change: dict, names: set[str]) -> None:
-    name, kind, config = change.get("name"), change.get("type"), change.get("config")
-    if not isinstance(name, str) or not name.strip():
-        raise Refused("invalid_value", "add_property takes a name")
-    if not isinstance(kind, str) or not kind:
-        raise Refused("invalid_value", f"add_property {name!r} takes a type")
-    if config is not None and not isinstance(config, dict):
-        raise Refused("invalid_value", f"config of {name!r} must be an object")
-    if kind in _NOT_MADE:
-        raise Refused(
-            "invalid_value",
-            f"a {kind} property is not made through the API",
-        )
-    if name in names:
-        raise Refused(
-            "invalid_value",
-            f"{name!r} is already a property: changing its type is change_type in "
-            "update_schema_destructive",
-        )
-    names.add(name)
-    plan.props()[name] = {kind: config or {}}
-    plan.changes.append({"op": "add_property", "name": name})
-    plan.checks.append(
-        lambda s: (s.get("properties") or {}).get(name, {}).get("type") == kind
-    )
-
-
-def _plan_rename(plan: _Plan, name: str, prop: dict, change: dict, names: set[str]) -> None:
-    new = change.get("name")
-    if not isinstance(new, str) or not new.strip():
-        raise Refused("invalid_value", f"rename_property of {name} takes the new name")
-    if new in names and new != name:
-        raise Refused("invalid_value", f"{new!r} is already a property")
-    names.discard(name)
-    names.add(new)
-    plan.props()[prop["id"]] = {"name": new}
-    plan.checks.append(_named(prop["id"], new))
-
-
-def _plan_config(plan: _Plan, name: str, prop: dict, config: Any, *,
-                 destructive: bool) -> None:
-    kind = prop["type"]
-    if not isinstance(config, dict):
-        raise Refused("invalid_value", f"config of {name} must be an object")
-    if kind in OPTION_KINDS and "options" in config:
-        raise Refused(
-            "invalid_value",
-            f"options of {name} are added by add_options: a list of options written "
-            "here removes every option it leaves out",
-        )
-    if kind == "relation" and (unknown := sorted(set(config) - set(_RELATION_KEYS))):
-        raise Refused(
-            "invalid_value",
-            f"config of relation {name} takes {', '.join(_RELATION_KEYS)}, not "
-            f"{', '.join(unknown)}: a relation is pointed by data_source_id",
-        )
-    held = prop.get("relation") or {}
-    elsewhere = kind == "relation" and (
-        ("data_source_id" in config and config["data_source_id"] != held.get("data_source_id"))
-        or any(mode != held.get("type") for mode in _relation_modes(config))
-    )
-    if elsewhere and not destructive:
-        raise Refused(
-            "invalid_value",
-            f"{name} is a relation: pointing it elsewhere, or a two-way relation into "
-            f"one way, loses its values or its other side: it is set_config of "
-            "update_schema_destructive, which a person confirms",
-        )
-    if destructive and not elsewhere:
-        raise Refused(
-            "invalid_value",
-            f"set_config of {name} loses nothing: it is a change of update_schema, not of "
-            "update_schema_destructive (which takes only a relation pointed elsewhere)",
-        )
-    plan.props()[prop["id"]] = {kind: config}
-    plan.checks.append(lambda s: all(
-        ((_by_id(s, prop["id"]) or {}).get(kind) or {}).get(k) == v for k, v in config.items()
-    ))
-
-
-def two_way(config: Mapping[str, Any]) -> bool:
-    """A relation is two-way unless its config says one-way."""
-    modes = _relation_modes(config)
-    return not (modes & {"single_property"} and not modes & {"dual_property"})
-
-
-def _two_way_targets(props: Mapping[str, Any], live: Mapping[str, Any] | None) -> set[str]:
-    """The data sources whose schema the PATCH of a schema's `props` changes through
-    two-way relations, where Notion keeps the property of their other side: the
-    target of each two-way relation it asks for, and the target a two-way relation
-    of `live` (the schema read) leaves — pointed elsewhere, made one-way, deleted or
-    made another type. A relation that names no target points where the property in
-    `live` points now."""
-    targets: set[str] = set()
-    for key, value in props.items():
-        held = ((_by_id(live, key) or {}) if live is not None else {}).get("relation")
-        was = held.get("data_source_id") if isinstance(held, dict) and two_way(held) else None
-        config = value.get("relation") if isinstance(value, dict) else None
-        if isinstance(config, dict):
-            target = config.get("data_source_id")
-            if target is None and isinstance(held, dict):
-                target = held.get("data_source_id")
-            both_ways = two_way(config)
-            if both_ways and isinstance(target, str):
-                targets.add(target)
-            if isinstance(was, str) and not (
-                both_ways and isinstance(target, str) and bare(target) == bare(was)
-            ):
-                targets.add(was)
-        elif isinstance(was, str) and (value is None or set(value) - {"name"}):
-            # Deleted, or made another type; a rename keeps its other side.
-            targets.add(was)
-    return targets
-
-
-def _relation_modes(config: Mapping[str, Any]) -> set[Any]:
-    """The modes a relation config asks for: its `type`, and the shape it
-    gives — single_property or dual_property, for `type` is not required."""
-    modes = {key for key in ("single_property", "dual_property") if key in config}
-    if "type" in config:
-        modes.add(config["type"])
-    return modes
-
-
-def _option_kind(name: str, prop: dict) -> str:
-    kind = prop["type"]
-    if kind not in OPTION_KINDS:
-        raise Refused(
-            "invalid_value",
-            f"{name} is {kind}: options are of select, multi_select and status",
-        )
-    return kind
-
-
-def _held_option(name: str, held: list[dict], ref: Any) -> dict:
-    """The option of `held` that `ref` names: its id, or its name as Notion
-    matches it."""
-    for option in held:
-        if ref == option["id"] or (
-            isinstance(ref, str) and option_key(ref) == option_key(option["name"])
-        ):
-            return option
-    known = ", ".join(o["name"] for o in held)
-    raise Refused("unknown_option", f"{name} has no option {ref!r}; known: {known or 'none'}")
-
-
-def _group_of(config: Mapping[str, Any], option_id: str) -> str | None:
-    """The name of the group of a status that holds the option."""
-    return next((g.get("name") for g in config.get("groups") or []
-                 if option_id in (g.get("option_ids") or [])), None)
-
-
-def _shown_option(config: Mapping[str, Any], option_id: str) -> dict | None:
-    """The option as read, by id, with `group` the name of its group (a status)."""
-    for option in config.get("options") or []:
-        if option.get("id") == option_id:
-            shown = {k: option.get(k) for k in ("color", "description")}
-            if "groups" in config:
-                shown["group"] = _group_of(config, option_id)
-            return shown
-    return None
-
-
-def _same_option(asked: Mapping[str, Any], shown: Mapping[str, Any] | None) -> bool:
-    """Whether an option as read holds the colour, description and group asked."""
-    if shown is None:
-        return False
-    for key, value in asked.items():
-        now = shown.get(key)
-        if key == "group":  # a group is matched by name, as an option is
-            if not isinstance(now, str) or option_key(now) != option_key(value):
-                return False
-        elif now != value:
-            return False
-    return True
-
-
-def _plan_update_options(plan: _Plan, name: str, prop: dict, options: Any) -> None:
-    """The colour, description and group of options the property holds: the
-    complete list, the others by id. A name is how an option is found, not
-    changed — a rename is api_unsupported."""
-    kind = _option_kind(name, prop)
-    changed = {"color", "description"} | ({"group"} if kind == "status" else set())
-    if not isinstance(options, list) or not options or not all(
-        isinstance(o, dict) and ("id" in o or "name" in o) and set(o) - {"id", "name"}
-        and set(o) <= changed | {"id", "name"}
-        for o in options
-    ):
-        raise Refused(
-            "invalid_value",
-            f"options of {name} must be a list of {{id or name, "
-            f"{', '.join(sorted(changed))}}}: an option found by its id or name, and "
-            "at least one of the rest",
-        )
-    held = (prop.get(kind) or {}).get("options") or []
-    asked: dict[str, dict] = {}
-    for option in options:
-        found = _held_option(name, held, option.get("id", option.get("name")))
-        if found["id"] in asked:
-            raise Refused("invalid_value", f"option {found['name']!r} of {name} is given twice")
-        asked[found["id"]] = {k: v for k, v in option.items() if k in changed}
-    _write_options(plan, prop["id"], kind, held, asked)
-    plan.changes[-1]["options"] = list(asked)
-
-
-def _write_options(plan: _Plan, pid: str, kind: str, held: list[dict],
-                   changes: Mapping[str, Mapping[str, Any]]) -> None:
-    """The complete list of the options `held`, those of `changes` (by id) with
-    what it gives, and the check that each of them reads so."""
-    plan.props()[pid] = {kind: {"options": [
-        {"id": o["id"], **changes.get(o["id"], {})} for o in held
-    ]}}
-    plan.checks.append(lambda s: all(
-        _same_option(a, _shown_option((_by_id(s, pid) or {}).get(kind) or {}, i))
-        for i, a in changes.items()
-    ))
-
-
-def _plan_remove_options(plan: _Plan, name: str, prop: dict, options: Any) -> None:
-    """Options taken away: the complete list without them. Notion takes an
-    option left out of the list as removed."""
-    kind = _option_kind(name, prop)
-    if not isinstance(options, list) or not options or not all(
-        isinstance(o, str) and o.strip() for o in options
-    ):
-        raise Refused("invalid_value", f"options of {name} must be a list of names or ids")
-    held = (prop.get(kind) or {}).get("options") or []
-    gone = {_held_option(name, held, ref)["id"] for ref in options}
-    plan.changes[-1]["options"] = sorted(gone)
-    plan.props()[prop["id"]] = {kind: {"options": [
-        {"id": o["id"]} for o in held if o["id"] not in gone
-    ]}}
-    plan.checks.append(lambda s: not gone & {
-        o.get("id") for o in (((_by_id(s, prop["id"]) or {}).get(kind) or {}).get("options") or [])
-    })
-
-
-def _plan_options(plan: _Plan, name: str, prop: dict, options: Any) -> None:
-    kind = _option_kind(name, prop)
-    allowed = {"name", "color", "description"} | ({"group"} if kind == "status" else set())
-    if not isinstance(options, list) or not options or not all(
-        isinstance(o, dict) and isinstance(o.get("name"), str) and o["name"].strip()
-        and set(o) <= allowed
-        for o in options
-    ):
-        raise Refused(
-            "invalid_value",
-            f"options of {name} must be a list of {{{', '.join(sorted(allowed))}}} "
-            "with a name",
-        )
-    held = (prop.get(kind) or {}).get("options") or []
-    taken = {option_key(o["name"]) for o in held}
-    for option in options:
-        key = option_key(option["name"])
-        if key in taken:
-            raise Refused("invalid_value", f"{option['name']!r} is already an option of {name}")
-        taken.add(key)
-    if len(taken) > OPTIONS_MAX:
-        raise Refused(
-            "invalid_value",
-            f"{name} would hold {len(taken)} options; Notion takes at most {OPTIONS_MAX}",
-        )
-    # The complete list: an option left out would be removed.
-    plan.props()[prop["id"]] = {kind: {"options": [{"id": o["id"]} for o in held] + options}}
-    wanted = {option_key(o["name"]) for o in options}
-    plan.checks.append(lambda s: wanted <= {
-        option_key(o["name"])
-        for o in (((_by_id(s, prop["id"]) or {}).get(kind) or {}).get("options") or [])
-    })
-
-
-def _plan_type(plan: _Plan, name: str, prop: dict, change: dict) -> None:
-    kind, config = change.get("type"), change.get("config")
-    if not isinstance(kind, str) or not kind:
-        raise Refused("invalid_value", f"change_type of {name} takes the new type")
-    if config is not None and not isinstance(config, dict):
-        raise Refused("invalid_value", f"config of {name} must be an object")
-    if kind in _NOT_MADE:
-        raise Refused("invalid_value", f"a {kind} property is not made through the API")
-    if kind == prop["type"]:
-        raise Refused("invalid_value", f"{name} is {kind} already: set_config changes it")
-    plan.props()[prop["id"]] = {kind: config or {}}
-    plan.checks.append(lambda s: (_by_id(s, prop["id"]) or {}).get("type") == kind)
-
-
-def _page_level(source: Mapping[str, Any], key: str) -> Any:
-    """The title or the icon (`key`) of a data source as read, in the form a row keeps
-    it from before a write."""
-    return strip_file(source.get(key)) if key == "icon" else source.get(key) or []
-
-
-def _plan_page_level(plan: _Plan, op: str, change: dict, live: dict) -> None:
-    if op == "set_title":
-        title = change.get("title")
-        if not isinstance(title, str):
-            raise Refused("invalid_value", "set_title takes the title as text")
-        plan.body["title"] = rich_text("title", title)
-        plan.before["title"] = _page_level(live, "title")
-        plan.checks.append(_titled(plan.body["title"]))
-    else:
-        icon = change.get("icon")
-        written = None if icon is None else emoji_icon(icon)
-        plan.body["icon"] = written
-        plan.before["icon"] = _page_level(live, "icon")
-        plan.checks.append(_with_icon(written))
-    plan.changes.append({"op": op})
-
-
-def _plan_back(after: dict, before: dict, live: dict) -> _Plan:
-    """The PATCH that puts back what a schema change's row holds from before it:
-    each name, configuration, the title and the icon it changed. The title and the
-    icon are in no hash: they are compared with what the change left (`after`)."""
-    _unchanged_flat("data source", {k: after[k] for k in ("title", "icon") if k in after}, live)
-    plan = _Plan()
-    held_before = before.get("properties") or {}
-    for change in after.get("changes") or []:
-        op = change["op"]
-        if op in ("set_title", "set_icon"):
-            key = "title" if op == "set_title" else "icon"
-            raw = before.get(key)
-            plan.before[key] = _page_level(live, key)
-            if key == "title":
-                plan.body["title"] = restore("title", "title", {"type": "title", "title": raw}).api
-                plan.checks.append(_titled(plan.body["title"]))
-            else:
-                plan.body["icon"] = raw
-                plan.checks.append(_with_icon(raw))
-            plan.changes.append({"op": op})
-            continue
-        pid = change["property"]
-        old = held_before.get(pid)
-        now = _by_id(live, pid)
-        if not isinstance(old, dict) or now is None:
-            raise Refused("invalid_value", f"the journal holds no property {pid} to put back")
-        plan.before["properties"][pid] = now
-        plan.changes.append({"op": op, "property": pid})
-        if op == "rename_property":
-            plan.props()[pid] = {"name": old["name"]}
-            plan.checks.append(_named(pid, old["name"]))
-        elif op == "update_options":
-            _plan_options_back(plan, pid, old, now, change.get("options") or [])
-        else:  # set_config
-            kind = old["type"]
-            config = old.get(kind) or {}
-            plan.props()[pid] = {kind: config}
-            plan.checks.append(_configured(pid, kind, config))
-    return plan
-
-
-def _plan_options_back(plan: _Plan, pid: str, old: dict, now: dict, ids: list[str]) -> None:
-    """The colour, description and group the options of an update_options held
-    before it; the other options held now, by id."""
-    kind = old["type"]
-    was, held = old.get(kind) or {}, (now.get(kind) or {}).get("options") or []
-    back: dict[str, dict] = {}
-    for option_id in ids:
-        shown = _shown_option(was, option_id)
-        if shown is None or not any(o.get("id") == option_id for o in held):
-            raise Refused("invalid_value", f"option {option_id} is not held now: nothing to put back")
-        back[option_id] = shown
-    _write_options(plan, pid, kind, held, back)
 
 
 def _database_body(request: dict) -> dict[str, Any]:
@@ -1645,7 +1088,7 @@ def _removed_options(row: sqlite3.Row) -> str:
     return "; ".join(parts)
 
 
-def _lost_shown(plan: _Plan) -> dict[str, Any]:
+def _lost_shown(plan: schema_plan.Plan) -> dict[str, Any]:
     """`lost_files` of the answer of a destructive change, by property: how many
     pages lose files and the first of them; nothing for another change."""
     if plan.lost_files is None:
@@ -1678,7 +1121,7 @@ def _loses_hosted(lost: Mapping[str, list[dict]]) -> str:
     )
 
 
-def _record(plan: _Plan, left: dict) -> dict[str, Any]:
+def _record(plan: schema_plan.Plan, left: dict) -> dict[str, Any]:
     """`after_json` of a schema change: the changes, what each property it touched
     holds after, and the title and the icon, all as the answer to the write shows the
     data source (`left`): a read after it may hold an edit made meanwhile. An answer
@@ -1686,7 +1129,8 @@ def _record(plan: _Plan, left: dict) -> dict[str, Any]:
     the one sent."""
     after: dict[str, Any] = {"changes": plan.changes, "properties": {}}
     if _properties(left) is not None:
-        after["properties"] = {pid: _by_id(left, pid) for pid in plan.before["properties"]}
+        after["properties"] = {pid: schema_plan.by_id(left, pid)
+                               for pid in plan.before["properties"]}
         for change in plan.changes:
             if change["op"] == "add_property":
                 after["properties"][change["name"]] = left["properties"].get(change["name"])
