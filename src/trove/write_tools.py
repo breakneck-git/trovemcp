@@ -1,7 +1,7 @@
 """The tools that write to Notion, registered on the MCP server.
 
-`server.build_server` registers them only for a profile that may write
-(`write_access`); each passes its call to the sync daemon's socket through
+`server.build_server` registers them all; the server offers a session those its
+profile allows (`write_access.Access.tools`), none without one. Each passes its call to the sync daemon's socket through
 `Tools`. Their descriptions are the contract an agent reads: what each tool
 writes, what it refuses and with which code.
 """

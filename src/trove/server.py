@@ -1187,8 +1187,9 @@ def build_server(tools: Tools) -> MCPServer:
         def list_templates(collection: str, after: str | None = None) -> str:
             return answers.as_json(tools.list_templates(collection, after))
 
-    if tools.access.writes:
-        write_tools.register(tool, tools)
+    # Registered for every session: the list and a call hide what its profile
+    # does not allow, all of them where it has none (`_Server`).
+    write_tools.register(tool, tools)
     return server
 
 

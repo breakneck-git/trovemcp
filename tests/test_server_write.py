@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, cast
 
 import pytest
 from daemon import MAIN, OTHER, P1, P2, PEOPLE, PROFILES, T11, Daemon, page_id
@@ -37,7 +37,7 @@ from mcp.server.mcpserver.tools import ToolManager
 from pydantic import FileUrl
 from test_body import block
 
-from trove import body
+from trove import body, write_access, write_tools
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.notion import Stopped
@@ -188,6 +188,32 @@ def test_without_a_profile_no_write_tool_is_offered(daemon: Daemon) -> None:
 
     assert set(tools) == READ_TOOLS
     assert all(t.annotations and t.annotations.read_only_hint for t in tools.values())
+
+
+def test_without_a_profile_a_write_tool_is_no_tool_to_a_call(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    async def body(s: Session) -> list[str]:
+        return [_refusal(await s.call(name)) for name in ("update_page", "no_such_tool")]
+
+    write, unknown = _session(_config(daemon), body)
+
+    assert write == unknown.replace("no_such_tool", "update_page")
+    assert fake.patches() == [] and daemon.writes() == []
+
+
+def test_every_tool_of_the_write_module_is_hidden_without_the_right() -> None:
+    """The list and a call hide the tools of `write_access.WRITE_TOOLS` alone: a
+    tool registered with the write tools and left out of it would be served to all."""
+    names: list[str] = []
+
+    def tool(*, name: str, **_: Any) -> Callable[[Any], Any]:
+        names.append(name)
+        return lambda function: function
+
+    write_tools.register(tool, cast(Any, None))
+
+    assert set(names) == set(write_access.WRITE_TOOLS)
 
 
 def test_a_profile_that_writes_is_offered_update_page(daemon: Daemon) -> None:
