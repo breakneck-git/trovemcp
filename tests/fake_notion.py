@@ -38,7 +38,7 @@ class _Rejected(Exception):
 
 
 def _whole_minute(stamp: str) -> str:
-    """A created_time as Notion gives it: to the minute."""
+    """A created_time or last_edited_time as Notion gives it: to the minute."""
     return stamp[:16] + ":00.000Z"
 
 
@@ -773,7 +773,7 @@ class FakeNotion:
         if "in_trash" in body:
             page["in_trash"] = body["in_trash"]
         self._edits += 1
-        page["last_edited_time"] = self.edited_as or (
+        page["last_edited_time"] = self.edited_as or _whole_minute(
             f"2026-11-01T00:{self._edits // 60:02d}:{self._edits % 60:02d}.000Z")
         for pid, before, after in moved:
             self._move_other_side(ds_id, pid, page_id, before, after)
@@ -884,7 +884,7 @@ class FakeNotion:
         now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         made = _whole_minute(now)
         self._pages[page_id] = {
-            "object": "page", "id": page_id, "created_time": made, "last_edited_time": now,
+            "object": "page", "id": page_id, "created_time": made, "last_edited_time": made,
             "created_by": {"object": "user", "id": BOT_ID},
             "in_trash": False, "parent": parent,
             "properties": {name: _empty(spec) for name, spec in schema.items()},
@@ -899,7 +899,7 @@ class FakeNotion:
                 held.pop(page_id, None)
             self._created -= 1
             raise
-        page["created_time"], page["last_edited_time"] = made, now
+        page["created_time"], page["last_edited_time"] = made, made
         return page
 
 

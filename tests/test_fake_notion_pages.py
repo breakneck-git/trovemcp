@@ -98,3 +98,11 @@ def test_the_time_a_page_was_made_is_to_the_minute(client: NotionClient) -> None
         {"parent": {"data_source_id": DS_MAIN}, "properties": NAME})
 
     assert page["created_time"].endswith(":00.000Z")
+
+
+def test_the_time_a_page_was_edited_is_to_the_minute(client: NotionClient) -> None:
+    made = create(client, properties=NAME)
+    patched = client.patch_page(made["id"], {"properties": NAME})
+
+    assert made["last_edited_time"].endswith(":00.000Z")
+    assert patched["last_edited_time"].endswith(":00.000Z")
