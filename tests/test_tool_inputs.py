@@ -13,8 +13,9 @@ from conftest import SCENARIOS
 from db_fixtures import NOW_DT, SyncDb, page_id, settings_for, spellings
 
 from trove.catalog import Catalog
-from trove.config import Scenarios, load_scenarios
+from trove.config import Scenarios
 from trove.errors import BadCondition, NothingRegistered
+from trove.scenarios import load_scenarios
 from trove.server import WRITES_MAX, Tools
 from trove.write_base import (
     Refused,

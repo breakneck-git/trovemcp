@@ -20,8 +20,8 @@ from db_fixtures import build, settings_toml, write_toml
 from mcp.client import Client
 
 from trove.catalog import Catalog
-from trove.config import load_scenarios
 from trove.db import now_utc
+from trove.scenarios import load_scenarios
 from trove.server import Tools, build_server
 from trove.settings import SyncSettings, load_settings
 from trove.write_access import Access

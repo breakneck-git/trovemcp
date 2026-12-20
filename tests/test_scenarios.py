@@ -14,9 +14,9 @@ from conftest import SCENARIOS
 from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for
 
 from trove.catalog import Catalog
-from trove.config import Scenarios, load_scenarios
+from trove.config import Scenarios
 from trove.errors import AmbiguousProject, UnknownProject
-from trove.scenarios import briefing, project_dossier
+from trove.scenarios import briefing, load_scenarios, project_dossier
 from trove.selection import aggregated
 from trove.sync import write
 

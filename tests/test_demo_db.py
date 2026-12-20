@@ -19,9 +19,9 @@ import pytest
 
 from trove.aggregate import aggregate
 from trove.catalog import Answer, Catalog
-from trove.config import load_scenarios
 from trove.domain import select_state
 from trove.query import run_query
+from trove.scenarios import load_scenarios
 from trove.settings import load_settings
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"

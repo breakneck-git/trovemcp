@@ -8,8 +8,12 @@ answers read one `Answer`: every collection they touch from one selection of
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
+from trove import settings
 from trove.aggregate import BadAggregate
 from trove.catalog import Answer
 from trove.config import Collection, Scenarios
@@ -19,6 +23,7 @@ from trove.errors import (
     AmbiguousProject,
     BadCondition,
     CollectionUnavailable,
+    ConfigInvalid,
     UnknownProject,
 )
 from trove.query import ANY_OF, condition_fields, run_query
@@ -27,6 +32,70 @@ from trove.settings import canonical_id
 from trove.write_base import (
     Refused,
 )
+
+# The keys each scenario table takes; any other is refused by name, as in the
+# sync's own tables: a typo must not turn a dossier or a section's part off.
+_BRIEFING_KEYS = {"sections", "today_token"}
+_DOSSIER_KEYS = {"limit", "projects_collection"}
+
+
+def _section_keys() -> set[str]:
+    """A section is a declared `query` or `aggregate`: its title and their
+    arguments, without those the briefing supplies itself."""
+    taken = {*inspect.signature(queried).parameters, *inspect.signature(aggregated).parameters}
+    return {"title"} | taken - {"answer", "calendar"}
+
+
+def load_scenarios(path: Path) -> Scenarios:
+    """Read [briefing] and [dossier], or say what is wrong with them in a sentence."""
+    where = str(path)
+    raw = settings.read_toml(path)
+    briefing = settings.as_table(raw.get("briefing", {}), "[briefing]", where)
+    dossier = settings.as_table(raw.get("dossier", {}), "[dossier]", where)
+    settings.reject_unknown(briefing, _BRIEFING_KEYS, "[briefing]", where)
+    settings.reject_unknown(dossier, _DOSSIER_KEYS, "[dossier]", where)
+    limit = dossier.get("limit", Scenarios.dossier_limit)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ConfigInvalid(where, "[dossier] limit must be a whole number, 0 or more")
+    projects = dossier.get("projects_collection")
+    if projects is not None and (not isinstance(projects, str) or not projects):
+        raise ConfigInvalid(where, "[dossier] projects_collection must be a collection name")
+    sections = briefing.get("sections", [])
+    if not isinstance(sections, list) or not all(isinstance(s, Mapping) for s in sections):
+        raise ConfigInvalid(
+            where, "briefing sections are written as [[briefing.sections]], one table each"
+        )
+    section_keys = _section_keys()
+    for index, section in enumerate(sections, start=1):
+        label = f"[[briefing.sections]] #{index}"
+        settings.reject_unknown(section, section_keys, label, where)
+        # The briefing names each section and reads its collection: neither is optional.
+        settings.text_value(section, "title", label, where)
+        settings.text_value(section, "collection", label, where)
+        fields = section.get("fields")
+        if fields is not None and (
+            not isinstance(fields, list) or not all(isinstance(f, str) for f in fields)
+        ):
+            raise ConfigInvalid(
+                where, "a briefing section's fields are a list of field names"
+            )
+        for key in ("sort", "value_field"):
+            if not isinstance(section.get(key, ""), str):
+                raise ConfigInvalid(where, f"a briefing section's {key} is one field name")
+        for key in ("limit", "offset"):
+            number = section.get(key, 0)
+            if isinstance(number, bool) or not isinstance(number, int):
+                raise ConfigInvalid(where, f"a briefing section's {key} is a whole number")
+        if not isinstance(section.get("where", {}), Mapping):
+            raise ConfigInvalid(where, "a briefing section's where is a table of conditions")
+        if not isinstance(section.get("include_empty", False), bool):
+            raise ConfigInvalid(where, "a briefing section's include_empty is true or false")
+    return Scenarios(
+        briefing_sections=tuple(sections),
+        today_token=briefing.get("today_token", Scenarios.today_token),
+        dossier_limit=limit,
+        projects_collection=projects,
+    )
 
 
 def briefing(answer: Answer, scenarios: Scenarios, today: str) -> dict[str, Any]:

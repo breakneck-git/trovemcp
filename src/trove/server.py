@@ -44,7 +44,7 @@ from pydantic import ValidationError
 from trove import answers, write_tools
 from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody, NotKept
 from trove.cli import answer_flags
-from trove.config import Scenarios, find_config, load_scenarios
+from trove.config import Scenarios, find_config
 from trove.db import now_utc
 from trove.describe import describe as describe_database
 from trove.domain import DATE_FORMS
@@ -55,6 +55,7 @@ from trove.errors import (
 )
 from trove.query import BODY_TEXT_MAX, body_texts
 from trove.scenarios import briefing as build_briefing
+from trove.scenarios import load_scenarios
 from trove.scenarios import project_dossier as build_dossier
 from trove.schema_map import BODY
 from trove.selection import aggregated

@@ -3,8 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from trove.config import Scenarios, find_config, load_scenarios
+from trove.config import Scenarios, find_config
 from trove.errors import ConfigInvalid, ConfigNotFound, TroveError
+from trove.scenarios import load_scenarios
 
 
 def test_the_config_path_comes_from_the_environment_first(

@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 from trove import settings
-from trove.config import load_scenarios
 from trove.errors import ConfigInvalid, UnknownCollection
+from trove.scenarios import load_scenarios
 
 EXAMPLE_TOML = Path(__file__).resolve().parent.parent / "trove.example.toml"
 
