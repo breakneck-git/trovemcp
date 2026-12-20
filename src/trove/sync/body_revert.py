@@ -109,7 +109,7 @@ from trove.version import canonical_json
 from trove.write_base import Refused
 
 # What a refusal says of a revert that keeps no version of the body it left.
-NOT_KNOWN ="the body it left is not known"
+NOT_KNOWN = "the body it left is not known"
 
 
 def as_they_stood(block_ids: list[str], siblings: dict[str, list[str]]) -> list[str]:
