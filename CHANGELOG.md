@@ -132,6 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The sync reads on a long page body from the request that got no answer (network,
+  5xx, 429), not from the start: what it read before is kept for its next round.
+  An edit of the page meanwhile, or a restart of the sync, reads it anew whole.
 - The description of `comments` says how far its `oldest first` goes: Notion gives
   a comment's `created_time` to the minute, so those of one minute stand as they
   were listed (the page's own, then block by block), not as they were made.

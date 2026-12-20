@@ -822,6 +822,64 @@ def test_a_body_longer_than_its_rounds_budget_is_read_on_in_the_next(conn, fake)
     assert len(body_gets(fake)) == 6 and stored(conn, 2) is not None
 
 
+def _cut_by_no_answer(conn, fake, clock: FakeClock) -> bodies.Worker:
+    """Page 1, a body of three requests, read two of them in a round, and the
+    third left unanswered in the next: every try of the client met a 503."""
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", f"one {i}") for i in range(250)])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    stop = threading.Event()
+    worker.drain(2, stop)
+    assert len(body_gets(fake)) == 2 and stored(conn, 1) is None
+    fake.fail(r"/v1/blocks/.*/children", 503, times=3, retry_after="0")
+    worker.drain(1, stop)
+    assert stored(conn, 1) is None
+    return worker
+
+
+def test_a_body_cut_by_a_request_with_no_answer_is_read_on_from_that_request(
+    conn, fake
+) -> None:
+    clock = FakeClock()
+    worker = _cut_by_no_answer(conn, fake, clock)
+    mark = len(fake.requests)
+
+    worker.drain(1, threading.Event())  # one request: the one that got no answer
+
+    assert len(body_gets(fake, mark)) == 1
+    kept, now = stored(conn, 1), live(conn, fake, 1)
+    assert (kept["markdown"], kept["body_version"]) == (now["markdown"], now["body_version"])
+
+
+def test_a_body_cut_by_no_answer_and_edited_since_is_read_anew_whole(conn, fake) -> None:
+    clock = FakeClock()
+    worker = _cut_by_no_answer(conn, fake, clock)
+    put_body(fake, page_id(1), [block("paragraph", f"two {i}") for i in range(250)])
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(1), db.stamp(clock.now + timedelta(seconds=1)))
+    mark = len(fake.requests)
+
+    worker.drain(3, threading.Event())
+
+    assert len(body_gets(fake, mark)) == 3  # from the first request, none kept
+    kept, now = stored(conn, 1), live(conn, fake, 1)
+    assert kept["markdown"].startswith("two 0\n")
+    assert (kept["markdown"], kept["body_version"]) == (now["markdown"], now["body_version"])
+
+
+def test_a_new_worker_reads_a_body_cut_by_no_answer_from_the_start(conn, fake) -> None:
+    clock = FakeClock()
+    _cut_by_no_answer(conn, fake, clock)
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60))  # a new process
+    mark = len(fake.requests)
+
+    worker.drain(3, threading.Event())
+
+    assert len(body_gets(fake, mark)) == 3
+    kept, now = stored(conn, 1), live(conn, fake, 1)
+    assert (kept["markdown"], kept["body_version"]) == (now["markdown"], now["body_version"])
+
+
 def test_pauses_too_short_for_one_request_add_up_to_one(conn, fake) -> None:
     clock = FakeClock()
     synced(conn, fake, clock, 1)

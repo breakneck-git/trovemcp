@@ -75,12 +75,16 @@ class Reader:
     its reader to `tree` and spends the rest itself. `known`: the children of
     blocks, by id, as a read before gave them: a block of those that still has
     children is given them, with no request, and a change under it since is not
-    seen."""
+    seen. `resumable`: a request of `steps` that gets no answer at all (network,
+    429, a stop) is yielded, not raised, and the next step sends it again, so a
+    read cut that way goes on from where it was (`sync/bodies.py`)."""
 
     def __init__(self, client: NotionClient, gets_max: int | None = None, *,
-                 known: Mapping[str, list[dict]] | None = None) -> None:
+                 known: Mapping[str, list[dict]] | None = None,
+                 resumable: bool = False) -> None:
         self._client = client
         self._known = known or {}
+        self._resumable = resumable
         self.gets_max = CALL_GETS_MAX if gets_max is None else gets_max
         self.gets = 0
         self.blocks = 0
@@ -115,15 +119,17 @@ class Reader:
                 tree: list[dict] = done.value
                 return tree
 
-    def steps(self, block_id: str) -> Generator[None, None, list[dict]]:
+    def steps(self, block_id: str) -> Generator[Failed | None, None, list[dict]]:
         """`children`, one request at a time: it yields before each request
         and returns the tree with the last, so a caller may leave off between
-        two requests and go on later from the same place."""
+        two requests and go on later from the same place. A `resumable` reader
+        yields the failure of a request that got no answer, and sends it again
+        at the next step."""
         out: list[dict] = []
         cursor: str | None = None
         while True:
-            yield
-            results, cursor = self.page(block_id, cursor)
+            yield None
+            results, cursor = yield from self._page_again(block_id, cursor)
             self.blocks += len(results)
             if self.blocks > TREE_BLOCKS_MAX:
                 raise Refused(*_too_large(self.gets_max))
@@ -136,6 +142,18 @@ class Reader:
                 child["children"] = (yield from self.steps(child["id"])) if kept is None \
                     else kept
         return out
+
+    def _page_again(self, block_id: str, cursor: str | None
+                    ) -> Generator[Failed, None, tuple[list[dict], str | None]]:
+        """`page`, sent again after each failure with no answer that a
+        `resumable` reader yields; any other failure is raised."""
+        while True:
+            try:
+                return self.page(block_id, cursor)
+            except Failed as exc:
+                if exc.answered or not self._resumable:
+                    raise
+                yield exc
 
 
 def reads(tree: list[dict], known: Container[str] = ()) -> tuple[int, int]:

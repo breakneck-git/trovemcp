@@ -106,6 +106,8 @@ class _Reading:
         self.began = began
         self.steps = reader.steps(item[0])
         next(self.steps)  # to just before the first request: none is sent
+        # A request of the tree got no answer: the steps send it again.
+        self.cut = False
 
 
 class Worker:
@@ -177,8 +179,8 @@ class Worker:
                 found = self._next(keeping)
                 if found is None:
                     break
-                self._reading = _Reading(*found, Reader(self._client, body_read.TREE_GETS_MAX),
-                                         db.stamp(self._clock()))
+                reader = Reader(self._client, body_read.TREE_GETS_MAX, resumable=True)
+                self._reading = _Reading(*found, reader, db.stamp(self._clock()))
             reading = self._reading
             spent = reading.reader.gets
             met_429 = self._client.stats().http_429
@@ -264,9 +266,11 @@ class Worker:
             if not exc.answered:
                 # No answer came at all (network, 429, a stop): the body is not
                 # to blame, and the next one would meet the same. The round ends
-                # and the queue stays as it was. An answer Notion left
-                # incomplete is the body's: it waits its turn like a refusal.
-                return False
+                # and the queue stays as it was; a request of the tree is sent
+                # again in the next round, what was read before it kept
+                # (`_walk`). An answer Notion left incomplete is the body's: it
+                # waits its turn like a refusal.
+                return None if reading.cut else False
             self._failed(page_id, queued_at, attempts, exc.message)
         except (sqlite3.Error, MemoryError):
             raise  # everyone's, not this body's: it ends the process
@@ -318,12 +322,17 @@ class Worker:
         """The body's tree, read on request by request; None when the pause
         ends, the reader has sent `gets` requests or a stop is asked for first.
         Each step is one request; the first is not checked: the round's own
-        check let it through."""
+        check let it through. A request that got no answer is raised as its
+        `Failed`, the steps left to send it again (`cut`)."""
         try:
-            next(reading.steps)
-            while (not stop.is_set() and self._clock() < deadline
-                   and reading.reader.gets + 1 <= gets):
-                next(reading.steps)
+            reading.cut = False
+            failed = next(reading.steps)
+            while failed is None and (not stop.is_set() and self._clock() < deadline
+                                      and reading.reader.gets + 1 <= gets):
+                failed = next(reading.steps)
+            if failed is not None:
+                reading.cut = True
+                raise failed
         except StopIteration as done:
             tree: list[dict] = done.value
             return tree
