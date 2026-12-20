@@ -1139,3 +1139,16 @@ def test_a_revert_of_a_row_in_the_old_form_says_how_to_read_its_values_whole(
     assert answer["code"] == "invalid_value", answer
     assert f"`writes` with id={done['write_id']}" in answer["error"], answer
     assert f"more than {WRITE_VALUE_CHARS_MAX} characters" in answer["error"], answer
+
+
+@pytest.mark.parametrize("since", [0, 500])
+def test_requests_since_a_mark_of_a_cleared_log_are_refused_not_empty(
+    daemon: Daemon, fake: FakeNotion, since: int
+) -> None:
+    """`since` requests come after the clear: fewer than the mark, then more."""
+    assert daemon.mark
+    fake.requests.clear()
+    fake.requests.extend(("GET", "/v1/pages", {}, {}) for _ in range(since))
+
+    with pytest.raises(AssertionError, match="lost entries"):
+        daemon.sent()

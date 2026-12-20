@@ -1272,7 +1272,7 @@ def test_a_dry_run_of_a_template_sends_no_write_and_says_what_it_would_send(
     extra: dict[str, object] = {}
     if op == "apply_template_destructive":
         extra["expected_body_version"] = daemon.call(op="read_body", page_id=P1)["body_version"]
-    fake.requests.clear()
+    daemon.mark = len(fake.requests)
 
     answer = daemon.call(op=op, profile="owner", page_id=P1, template="default",
                          dry_run=True, **extra)

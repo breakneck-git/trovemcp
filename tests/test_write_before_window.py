@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import daemon as write_daemon
+import db_fixtures
 import pytest
 from daemon import DS_MAIN, DS_OTHER, MAIN, NOW, P1, P2, P3, Daemon, main_page, page_id
 from fake_notion import FakeNotion, database_of
@@ -195,7 +196,7 @@ def test_a_revert_of_a_create_under_a_page_promises_no_pass_where_pages_are_left
         _forget(before, made["id"])
     finally:
         before.close()
-    monkeypatch.setattr(write_daemon, "SyncSettings",
+    monkeypatch.setattr(db_fixtures, "SyncSettings",
                         lambda: SyncSettings(exclude=(db.PAGES,)))
     d = Daemon(short_dir, fake)
     try:

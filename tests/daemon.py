@@ -225,9 +225,24 @@ class Daemon:
     def writes(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM writes ORDER BY id")]
 
+    @property
+    def mark(self) -> int:
+        """Where in the fake's log `requests` begins."""
+        return self._mark
+
+    @mark.setter
+    def mark(self, at: int) -> None:
+        self._mark = at
+        self._last_before = self.fake.requests[at - 1] if at else None
+
     def requests(self) -> list[tuple]:
         """The requests since the mark, whole: method, path, body, headers."""
-        return self.fake.requests[self.mark:]
+        log = self.fake.requests
+        # A log cleared since the mark would be cut to nothing, or short of its first
+        # requests, and an assertion that nothing was sent would pass on it.
+        if self.mark and (len(log) < self.mark or log[self.mark - 1] is not self._last_before):
+            raise AssertionError("fake.requests lost entries after daemon.mark was set")
+        return log[self.mark:]
 
     def since_mark(self) -> list[tuple[str, str]]:
         return [(m, p) for m, p, _b, _h in self.requests()]
