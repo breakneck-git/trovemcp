@@ -9,11 +9,14 @@ from __future__ import annotations
 import ast
 import gc
 import inspect
+import io
 import logging
 import threading
 import time
+import urllib.error
 import urllib.request
 import warnings
+from email.message import Message
 from typing import Any, Self
 
 import pytest
@@ -271,6 +274,29 @@ def test_an_error_answer_leaves_no_connection_open(
 
     assert unclosed_after(call) == []
     assert len(fake.requests) == (3 if status >= 500 else 1)
+
+
+def test_an_error_answer_whose_body_cannot_be_read_is_closed(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    """An error answer read to its end closes itself; one whose read fails does
+    not, and the client closes it."""
+    class Stalled(io.BytesIO):
+        def read(self, *args: object) -> bytes:
+            raise TimeoutError("timed out")
+
+    body = Stalled()
+    error = urllib.error.HTTPError("http://localhost", 404, "Not Found", Message(), body)
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise error
+
+    client = timed_client(fake, time_)
+    client._opener.open = refuse  # type: ignore[method-assign]
+    with pytest.raises(NotionHTTPError):
+        client.get_page(page_id(404))
+
+    assert body.closed
 
 
 def test_5xx_then_success(fake: FakeNotion, time_: FakeTime) -> None:
