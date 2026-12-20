@@ -303,6 +303,43 @@ def test_a_body_held_while_a_page_above_is_in_the_trash_answers_its_copy_as_stal
     assert setup.requests() == []
 
 
+def _hold(setup: Setup, page: str) -> None:
+    setup.sync.conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at, last_error) VALUES (?, ?, ?, ?)",
+        (page, "edited", NOW, body_queue.held(page)))
+
+
+def test_a_held_body_is_refused_with_ids_rather_than_read_empty(setup: Setup) -> None:
+    """The copy holds no ids, and the live read gives the body empty."""
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    _hold(setup, LOAN)
+    setup.daemon_up({**LIVE, "markdown": ""})
+
+    text = _refusal(setup.read(LOAN, {"with_ids": True}))
+
+    assert text.startswith("body_not_kept: ") and "in the trash" in text, text
+    assert "read without with_ids" in text, text
+    assert setup.requests() == []
+
+
+@pytest.mark.parametrize("args", [{}, {"with_ids": True}])
+def test_a_held_body_too_large_to_have_a_copy_is_refused_rather_than_read_empty(
+    setup: Setup, args: dict[str, Any]
+) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.conn.execute(
+        "UPDATE bodies SET markdown = NULL, body_version = NULL, lossless = NULL, "
+        "too_large = ? WHERE page_id = ?", (json.dumps({"blocks": 20001, "gets": 201}), LOAN))
+    _hold(setup, LOAN)
+    setup.daemon_up({**LIVE, "markdown": ""})
+
+    text = _refusal(setup.read(LOAN, args))
+
+    assert text.startswith("body_not_kept: ") and "in the trash" in text, text
+    assert "read without with_ids" not in text, text
+    assert setup.requests() == []
+
+
 def test_a_page_whose_body_was_never_read_is_read_live(setup: Setup) -> None:
     setup.daemon_up()
 

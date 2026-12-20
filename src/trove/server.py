@@ -270,32 +270,36 @@ class Tools:
         if not 1 <= max_chars <= PIECE_CHARS_MAX:
             raise Refused("invalid_value",
                           f"max_chars is from 1 to {PIECE_CHARS_MAX}, not {max_chars}")
-        if with_ids:
-            if not self.access.reads_live:
-                raise Refused("sync_down", f"with_ids reads the body live; {_NO_WRITE}")
-            whole = {**self.access.send("read_body", {"page_id": page_id, "with_ids": True}),
-                     "source": "live"}
-            return _piece(whole, offset, max_chars)
-        return _piece(self._whole_body(page_id), offset, max_chars)
+        if with_ids and not self.access.reads_live:
+            raise Refused("sync_down", f"with_ids reads the body live; {_NO_WRITE}")
+        return _piece(self._whole_body(page_id, with_ids), offset, max_chars)
 
-    def _whole_body(self, page_id: str) -> dict[str, Any]:
+    def _whole_body(self, page_id: str, with_ids: bool) -> dict[str, Any]:
         """The body of a page: the sync's copy while it is current and the sync
         has not fallen behind on the page's collection, else read live by the
         daemon; with the daemon down or the body past one live read, a copy
         behind is answered as stale. With no daemon at all (no [write]) only
         the copy answers, never Notion. An id in braces or after `urn:uuid:`
-        is read as the page id it names, from the copy and live alike."""
+        is read as the page id it names, from the copy and live alike. A body
+        the sync holds is never read live: its copy answers, and where there is
+        none to give — no text, or `with_ids`, whose ids no copy holds — it is
+        refused."""
         page_id = canonical_or_same(page_id)
         answer = self._catalog.answer()
         if not self.access.reads_live:
             return _copy_only(answer, page_id)
         kept = answer.body(page_id)
-        if kept is not None and kept.held is not None and kept.markdown is not None:
+        if kept is not None and kept.held is not None:
             # Read live, it would be the empty body Notion gives under the trash.
+            if kept.markdown is None or with_ids:
+                raise Refused("body_not_kept", _held_back(kept))
             return answers.wrap(answer, [kept.collection], {
                 **_kept(kept), "body_stale": True,
                 "warning": _stale(kept, f"the sync holds it: {kept.held}"),
             })
+        if with_ids:
+            return {**self.access.send("read_body", {"page_id": page_id, "with_ids": True}),
+                    "source": "live"}
         if kept is not None and kept.current and not answer.freshness([kept.collection]).stale:
             if kept.markdown is None:
                 raise Refused("body_too_large", _too_large(kept))
@@ -443,6 +447,15 @@ def _kept(kept: KeptBody) -> dict[str, Any]:
 # Said by a body too large for one live read when the sync keeps no copy of it.
 _KEEP_IT = ("the sync reads bodies far larger in the background: turn on [bodies] in "
             "trove.toml for the page's collection, and read_body answers from its copy")
+
+
+def _held_back(kept: KeptBody) -> str:
+    """The refusal of a held body that no copy answers for."""
+    why = f"the sync holds the body: {kept.held}"
+    if kept.markdown is None:
+        return f"{why}; its copy has no text ({_too_large(kept)})"
+    return (f"{why}; with_ids reads it live, and Notion gives it empty; "
+            "read without with_ids for the copy it keeps")
 
 
 def _piece(whole: dict[str, Any], offset: int, max_chars: int) -> dict[str, Any]:
@@ -1121,7 +1134,10 @@ def build_server(tools: Tools) -> MCPServer:
                 "puts the id of each block in the markdown, to name it to update_block: "
                 "a line <!-- b:<id> --> before the block at its indent, at any depth, and "
                 "for a row of a table at the end of its line; that markdown is for "
-                "reading, not to write back, and its body_version is the same."
+                "reading, not to write back, and its body_version is the same. While "
+                "the sync holds a body (the page or one above it is in the trash), "
+                "'with_ids' is refused with body_not_kept, and so, with [write], is "
+                "a read of one it has no text of."
             ),
             annotations=LIVE_READ if tools.access.reads_live else READ_ONLY,
         )
