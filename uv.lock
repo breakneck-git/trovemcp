@@ -1141,7 +1141,7 @@ requires-dist = [
     { name = "markdown-it-py", specifier = ">=4" },
     { name = "mcp", specifier = ">=2.0.0" },
     { name = "mcp-types", specifier = ">=2.0.0" },
-    { name = "pydantic", specifier = ">=2.14.1" },
+    { name = "pydantic", specifier = ">=2.12" },
 ]
 
 [package.metadata.requires-dev]

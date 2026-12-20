@@ -143,7 +143,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   daemon's one turn of writes is taken: a body of about a megabyte took seconds to parse
   while every other write waited, and was refused `busy`. A markdown out of the
   subset is still refused where it was, after the profile.
-- `pydantic`, which the server imports, is a declared dependency (`>=2.14.1`),
+- `pydantic`, which the server imports, is a declared dependency (`>=2.12`),
   not one that came in only through `mcp`.
 - `update_database` no longer sends null to remove the icon or the cover of a
   database: Notion takes an object there, never null, and refused every such
