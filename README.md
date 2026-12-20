@@ -770,15 +770,16 @@ the write overwrote and what it wrote (`before`, `after`): property values, or
 the markdown of a whole body for a body write. By default the journal keeps
 every row whole for ever, and the database grows by each write; a row of two
 1,000-character values takes about 4 KB of the file. `[sync] writes_keep_days`
-limits it: a full pass of `trove-sync` takes `before` and `after` out of every
-row created more than that many days ago, and that row keeps its metadata (id,
-op, profile, caller, `peer_uid`, target, state, times, `reverts` and
-`reverted_by`) and the ids a repeat with its `idempotency_key` answers, with
-`after` saying `{"past_writes_keep_days": "<when>"}`. A `revert` of such a row
-is refused `invalid_value`: what it overwrote is no longer kept. The key is how
-far back a revert reaches. A row left `pending` or `unknown` keeps everything,
-however old, and so does a row with an `idempotency_key` that is not `done`: a
-repeat with its key takes it up again.
+limits it: once a tick that reads the collections whole, `trove-sync` takes
+`before` and `after` out of every row created more than that many days ago, and
+that row keeps its metadata (id, op, profile, caller, `peer_uid`, target,
+state, times, `reverts` and `reverted_by`) and the ids a repeat with its
+`idempotency_key` answers, with `after` saying `{"past_writes_keep_days":
+"<when>"}`. A `revert` of such a row is refused `invalid_value`: what it
+overwrote is no longer kept. The key is how far back a revert reaches. A row
+left `pending` or `unknown` keeps everything, however old, and so does a row
+with an `idempotency_key` that is not `done`: a repeat with its key takes it up
+again.
 
 Taking values out does not shrink the file, and does not always stop it growing.
 A value shorter than a page of SQLite (4 KB) lies inside a page of the table with

@@ -244,6 +244,8 @@ _KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked")
 # Rows a transaction of `trim_past_keep` takes: the writer's lock is held that
 # long, and the daemon's writes wait.
 TRIM_BATCH = 500
+# A closed row: what became of its call is known.
+_CLOSED = "state NOT IN ('pending', 'unknown')"
 # Closed rows created before the cut that still hold a body, after the row
 # (`created_at`, `id`) the last batch ended on. A row with a key that is not done
 # is left whole: a call with its key takes it up again (`retry_keyed`).
@@ -251,7 +253,7 @@ TRIM_BATCH = 500
 # trim.
 _TRIMMABLE = (
     "SELECT id, created_at, after_json FROM writes WHERE created_at < ? "
-    "AND (created_at, id) > (?, ?) AND state NOT IN ('pending', 'unknown') "
+    f"AND (created_at, id) > (?, ?) AND {_CLOSED} "
     "AND (idempotency_key IS NULL OR state = 'done') "
     "AND (before_json IS NOT NULL OR (after_json IS NOT NULL AND CASE "
     f"WHEN json_valid(after_json) THEN json_extract(after_json, '$.{PAST_KEEP}') END IS NULL)) "
@@ -260,7 +262,7 @@ _TRIMMABLE = (
 # The row as it was read, and still closed: a row taken up since (`Journal.take`)
 # may be `pending` again, or its `after_json` changed; then it waits.
 _TRIM = ("UPDATE writes SET before_json = NULL, after_json = ? WHERE id = ? "
-         "AND after_json IS ? AND state NOT IN ('pending', 'unknown')")
+         f"AND after_json IS ? AND {_CLOSED}")
 
 
 def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:

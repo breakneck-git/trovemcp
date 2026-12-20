@@ -336,7 +336,19 @@ class Runner:
                 self._exporter.export()
         if whole and not self._stop.is_set():
             self._beat(failures)
+        if kind == "full" and whole and not self._stop.is_set():
+            self._trim_journal(db.stamp(now))  # last: nothing of the tick writes after
         return kind
+
+    def _trim_journal(self, now: str) -> None:
+        """[sync] writes_keep_days: once a full tick, however many collections it read."""
+        keep = self._settings.sync.writes_keep_days
+        if keep is None:
+            return
+        older_than = db.stamp(datetime.fromisoformat(now) - timedelta(days=keep))
+        if write_journal.trim_past_keep(self._conn, older_than, now):
+            # The file does not shrink (no VACUUM); its WAL is given back.
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def _writeback(self) -> list[tuple[str, str]]:
         """Fill the dates of closed pages; the failure the heartbeat is to tell, if

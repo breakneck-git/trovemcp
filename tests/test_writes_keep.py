@@ -20,7 +20,8 @@ from test_write_daemon import P1, Daemon
 from trove import db
 from trove.catalog import Catalog
 from trove.settings import Host, Settings, Source, SyncSettings
-from trove.sync import passes, write_journal
+from trove.sync import write_journal
+from trove.sync.runner import Runner
 from trove.sync.write_journal import PAST_KEEP
 from trove.version import canonical_json
 
@@ -79,8 +80,16 @@ def rows(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT * FROM writes ORDER BY id")]
 
 
+def full_tick(conn, client, settings: Settings, now: str) -> None:
+    """The daemon's ticks up to one that reads the collections whole."""
+    runner = Runner(conn, client, settings, clock=lambda: datetime.fromisoformat(now),
+                    sleep=lambda s: None)
+    while runner.tick() != "full":
+        pass
+
+
 def full(conn, notion: FakeNotion, path: Path, keep: int | None, now: str = NOW) -> None:
-    passes.full_pass(conn, client_for(notion), settings_for(path, keep), SOURCE, now)
+    full_tick(conn, client_for(notion), settings_for(path, keep), now)
 
 
 def test_without_the_key_a_full_pass_changes_no_row_of_the_journal(
@@ -197,6 +206,36 @@ def test_a_trim_stopped_between_batches_is_finished_by_the_next(
     assert all(json.loads(r["after_json"]) == {PAST_KEEP: NOW} for r in rows(conn))
 
 
+def test_a_tick_trims_the_journal_once_however_many_collections_it_reads(
+    loans, conn, tmp_path: Path
+) -> None:
+    other = "00000000-0000-4000-8000-0000000000d2"
+    loans.add_source(other, {"title": [], "properties": {}})
+    settings = replace(settings_for(tmp_path / "trove.db", 30),
+                       sources=(SOURCE, Source(name="fines", data_source_id=other)))
+    journal_row(conn, OLD)
+    looked: list[str] = []
+    conn.set_trace_callback(
+        lambda sql: looked.append(sql) if sql.startswith(
+            "SELECT id, created_at, after_json FROM writes") else None)
+
+    full_tick(conn, client_for(loans), settings, NOW)
+
+    assert len(looked) == 1
+    assert [r["before_json"] for r in rows(conn)] == [None]
+
+
+def test_the_wal_is_given_back_after_a_trim(loans, conn, tmp_path: Path) -> None:
+    for _ in range(50):
+        journal_row(conn, OLD)
+    wal = tmp_path / "trove.db-wal"
+    assert wal.stat().st_size > 0
+
+    full(conn, loans, tmp_path / "trove.db", 30)
+
+    assert wal.stat().st_size == 0
+
+
 def test_writes_shows_a_row_past_the_keep_with_its_mark(loans, conn, tmp_path: Path) -> None:
     rid = journal_row(conn, OLD)
     path = tmp_path / "trove.db"
@@ -216,8 +255,7 @@ def test_a_revert_of_a_row_past_the_keep_is_refused(daemon: Daemon, fake: FakeNo
     daemon.conn.execute("UPDATE writes SET created_at = ? WHERE id = ?",
                         (OLD, done["write_id"]))
     settings = replace(daemon.settings, sync=SyncSettings(writes_keep_days=30))
-    for source in settings.sources:
-        passes.full_pass(daemon.conn, daemon.client, settings, source, NOW)
+    full_tick(daemon.conn, daemon.client, settings, NOW)
     requests = len(fake.requests)
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
