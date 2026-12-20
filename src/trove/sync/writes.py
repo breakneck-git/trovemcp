@@ -581,20 +581,24 @@ class WriteService:
         # The client waits from here: what goes before the write's first request
         # comes off what the call has for them (`write_access.over_budget`).
         arrived = time.monotonic()
+        # Before the turn: a large body takes seconds to parse, no other write waits.
+        parse = body_write.parsed_ahead(op, request)
         held = self._one_write.acquire(timeout=self._write_wait_s)
         # Who kept it, as the wait ended: a write, or the sync's write-back.
         holder = None if held else self._one_write.holder
         try:
             return self._journaled(op, request, peer_uid, held=held, arrived=arrived,
-                                   holder=holder)
+                                   holder=holder, parse=parse)
         finally:
             if held:
                 self._one_write.release()
 
     def _journaled(self, op: str, request: dict, peer_uid: int | None, *, held: bool,
-                   arrived: float, holder: str | None = None) -> dict:
+                   arrived: float, holder: str | None = None,
+                   parse: Callable[[str], list[dict[str, Any]]]) -> dict:
         """One call, from the profile to its row's last state; `busy` without its turn,
-        saying who kept it (`WriteTurn.holder`)."""
+        saying who kept it (`WriteTurn.holder`). `parse`: the markdown of a body,
+        parsed before the turn (`body_write.parsed_ahead`)."""
         profile_name = request.get("profile")
         caller = request.get("caller") or "interactive"
         loaded = self._profiles.load()
@@ -665,10 +669,11 @@ class WriteService:
                                              live)
                 if op == "append_body":
                     return body_write.append_body(self._conn, self._client, journal, page_id,
-                                                  request, arrived=arrived)
+                                                  request, arrived=arrived, parse=parse)
                 if op == "replace_body":
                     return body_write.replace_body(self._conn, self._client, journal, page_id,
-                                                   request, admit=admit, arrived=arrived)
+                                                   request, admit=admit, arrived=arrived,
+                                                   parse=parse)
                 if op == "update_block":
                     return body_write.update_block(self._conn, self._client, journal, page_id,
                                                    _block_id(request.get("block_id")), request,

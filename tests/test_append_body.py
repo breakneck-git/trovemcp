@@ -1725,3 +1725,48 @@ def test_the_wait_for_the_write_under_way_comes_off_the_call(
     assert answers[P1]["code"] == "busy", answers
     assert "call again" in answers[P1]["error"], answers
     assert fake.appends() == []
+
+
+# -- the markdown is parsed before the daemon's one turn of writes is taken ----
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_the_markdown_of_a_body_is_parsed_while_other_writes_may_go(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A large body takes seconds to parse: no other write waits for it, so no
+    other write is refused busy for it. The turn is free while it is parsed."""
+    turn = daemon.client.write_turn
+    free: list[bool] = []
+    parse = body.parse
+
+    def watched(markdown: str) -> list[dict]:
+        took = turn.acquire(timeout=0)
+        if took:
+            turn.release()
+        free.append(took)
+        return parse(markdown)
+
+    monkeypatch.setattr(body, "parse", watched)
+    answer = daemon.call(op=op, profile="editor", page_id=P1, markdown="New text",
+                         expected_body_version=_read(daemon)["body_version"])
+
+    assert answer["ok"] is True, answer
+    assert free and all(free), free
+
+
+def test_markdown_out_of_the_subset_is_still_refused_after_the_profile(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Parsed ahead, the markdown is still judged where it was: a caller the
+    profile does not let write is told so, not what is wrong with the markdown."""
+    version = _read(daemon)["body_version"]
+    bad = daemon.call(op="append_body", profile="editor", page_id=P1,
+                      markdown="<details>x</details>", expected_body_version=version)
+    other_page = daemon.call(op="append_body", profile="bystander", page_id=P1,
+                             markdown="<details>x</details>", expected_body_version=version)
+
+    assert bad["code"] == "invalid_value", bad
+    assert other_page["code"] == "forbidden", other_page
+    assert [r["state"] for r in daemon.writes()] == ["refused", "refused"]
+    assert fake.appends() == []

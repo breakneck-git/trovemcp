@@ -197,22 +197,24 @@ T = TypeVar("T")
 
 def append_body(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    request: dict, *, arrived: float,
+    request: dict, *, arrived: float, parse: Callable[[str], list[dict[str, Any]]],
 ) -> dict:
     """The markdown added to the body at `position`. `arrived`: when the client's
-    wait began (`time.monotonic`)."""
-    return _write(conn, client, journal, page_id, request, replace=False, arrived=arrived)
+    wait began (`time.monotonic`); `parse`: the markdown's (`parsed_ahead`)."""
+    return _write(conn, client, journal, page_id, request, replace=False, arrived=arrived,
+                  parse=parse)
 
 
 def replace_body(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, *, admit: Callable[[str], None], arrived: float,
+    parse: Callable[[str], list[dict[str, Any]]],
 ) -> dict:
     """The body made the markdown: appended at the end, then the blocks of the
     top level before it to the trash, at the level `admit` gives
     (`_admit_trash`)."""
     return _write(conn, client, journal, page_id, request, replace=True, admit=admit,
-                  arrived=arrived)
+                  arrived=arrived, parse=parse)
 
 
 def update_block(
@@ -622,10 +624,10 @@ def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
 def _write(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, *, replace: bool, admit: Callable[[str], None] | None = None,
-    arrived: float,
+    arrived: float, parse: Callable[[str], list[dict[str, Any]]],
 ) -> dict:
     """The call, its row opened here and closed by any way out."""
-    blocks, position, expected = _asked(request, replace=replace)
+    blocks, position, expected = _asked(request, replace=replace, parse=parse)
     with nullcontext() if replace else _else(partial(_fewer, blocks)):
         of = _sized(blocks, "replace_body" if replace else "append_body")
     journal.open("pending")
@@ -866,7 +868,7 @@ def _unreplace_open(
         return _trash_some(conn, client, journal, page_id, live,
                            [b["id"] for b in live[found:]], expected, writer, admit=admit,
                            dry_run=dry_run, arrived=arrived, waited=waited, written=0)
-    blocks, _position, expected = _asked(request, replace=True)
+    blocks, _position, expected = _asked(request, replace=True, parse=body.parse)
     with _else(by_hand(began)):
         writer.of = _sized(blocks, "a revert", "the body before")
     # The markdown of this body is what a revert of this one writes back.
@@ -1490,7 +1492,33 @@ def queue_refresh(conn: sqlite3.Connection, page_id: str, *, after_s: float = 0)
         body_queue.refresh(conn, page_id, db.stamp(now), not_before)
 
 
-def _asked(request: dict, *, replace: bool) -> tuple[list[dict[str, Any]], Any, str]:
+def parsed_ahead(op: str, request: Mapping[str, Any]) -> Callable[[str], list[dict[str, Any]]]:
+    """The markdown of an append_body or a replace_body parsed now, before the
+    daemon's one turn of writes is taken: a large body takes seconds to parse,
+    and no other write waits for it. What it gives back is the parse the call
+    makes where it read the markdown, after the profile: what was parsed now, or
+    the refusal parsing it made, there; any other markdown is parsed then."""
+    markdown = request.get("markdown")
+    if op not in ("append_body", "replace_body") or not isinstance(markdown, str):
+        return body.parse
+    # Not swallowed: raised where the call reads the markdown, as it was before.
+    try:
+        made: list[dict[str, Any]] | Exception = body.parse(markdown)
+    except Exception as exc:  # noqa: BLE001 - deferred, raised again below
+        made = exc
+
+    def parse(text: str) -> list[dict[str, Any]]:
+        if text is not markdown:
+            return body.parse(text)
+        if isinstance(made, Exception):
+            raise made
+        return made
+
+    return parse
+
+
+def _asked(request: dict, *, replace: bool,
+           parse: Callable[[str], list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], Any, str]:
     markdown = request.get("markdown")
     if not isinstance(markdown, str) or not (markdown.strip() or replace):
         raise Refused("invalid_value", "markdown must be the text to append, not empty"
@@ -1503,7 +1531,7 @@ def _asked(request: dict, *, replace: bool) -> tuple[list[dict[str, Any]], Any, 
     ):
         raise Refused("invalid_value", 'position must be "start", "end" or '
                       '{"after_block": "<id of a block of the body>"}')
-    return body.parse(markdown), position, expected
+    return parse(markdown), position, expected
 
 
 def _expected(request: dict) -> str:
