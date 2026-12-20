@@ -41,7 +41,6 @@ import threading
 import tomllib
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -319,7 +318,7 @@ class ProfileStore:
                 self._loaded = Loaded(str(self._path), None, None, exc.strerror or str(exc))
                 return self._loaded
             known = frozenset(self._known())
-            around = _chains_of(self._path)
+            around = _walk(self._path)
             if self._loaded is not None and _stamp(st, known, around) == self._stamp:
                 return self._loaded
             # The stamp is of the file read: another put at the path since the
@@ -338,7 +337,7 @@ class ProfileStore:
         one open file: another put at the path since it was looked at cannot give
         one of them. `seen` is told for a file that cannot be read. A file others
         may write, or put another in the place of (`_loose`), is not used: whoever
-        may gives themself any profile. `around` is the links of its path (`_chains_of`)."""
+        may gives themself any profile. `around` is the links of its path (`_walk`)."""
         try:
             with self._path.open("rb") as file:
                 st = os.fstat(file.fileno())
@@ -361,11 +360,15 @@ class ProfileStore:
         return Loaded(str(self._path), profiles, sha, None, owner), st
 
 
-# The links of the path of the profile file, from the root down, each with its mode
-# and owner (`_chain`): the path the link names, where it is a link, then the file.
+# The links of the path of the profile file as walked (`_walk`): each with the
+# directory it lies in, both with their mode and owner; and whether the walk gave up
+# on too many symbolic links.
 _Link = tuple[str, int, int]
-_Around = tuple[tuple[_Link, ...], ...]
+_Around = tuple[tuple[tuple[_Link, _Link], ...], bool]
 _Stamp = tuple[int, int, int, int, int, _Around, frozenset[str]]
+
+# As the kernel's ELOOP: more symbolic links than this on the way is a loop.
+MAX_LINKS = 40
 
 
 def _stamp(st: os.stat_result, known: frozenset[str], around: _Around) -> _Stamp:
@@ -380,49 +383,85 @@ def _stamp(st: os.stat_result, known: frozenset[str], around: _Around) -> _Stamp
 _lstat = os.lstat
 
 
-def _chains_of(path: Path) -> _Around:
-    """The links of the path of the file, from the root down: of the path as
-    named, its directory's links followed, where it is a link, then of the file it
-    leads to. Whoever may put another in the place of any of them chooses the file."""
-    real = Path(os.path.realpath(path))
-    named = Path(os.path.realpath(path.parent)) / path.name
-    return tuple(_chain(p) for p in dict.fromkeys([named, real]))
-
-
-def _chain(path: Path) -> tuple[_Link, ...]:
-    """Each link of `path`, the root first: where, its mode and its owner; up to
-    the first that cannot be looked at."""
-    links: list[_Link] = []
-    for at in [*reversed(path.parents), path]:
+def _walk(path: Path) -> _Around:
+    """The path walked one link at a time, as ssh does: from the root (a relative
+    path from the working directory), each link looked at where it lies; a symbolic
+    link is walked on from its target, a relative one from the link's directory.
+    Every directory passed through is told, those of links on the way too: whoever
+    may put another in the place of any link chooses the file. Up to the first link
+    that cannot be looked at (opening the file then tells why)."""
+    todo = list(Path(os.path.join(os.getcwd(), path)).parts[1:])
+    here = "/"
+    try:
+        here_st = _lstat(here)
+    except OSError:
+        return (), False
+    steps: list[tuple[_Link, _Link]] = []
+    links = 0
+    while todo:
+        name = todo.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":
+            # `here` holds no symbolic link: its parent is the one by name.
+            here = os.path.dirname(here)
+            try:
+                here_st = _lstat(here)
+            except OSError:
+                break
+            continue
+        at = os.path.join(here, name)
         try:
             st = _lstat(at)
         except OSError:
             break
-        links.append((str(at), st.st_mode, st.st_uid))
-    return tuple(links)
+        steps.append(((here, here_st.st_mode, here_st.st_uid), (at, st.st_mode, st.st_uid)))
+        if not stat.S_ISLNK(st.st_mode):
+            here, here_st = at, st
+            continue
+        links += 1
+        if links > MAX_LINKS:
+            return tuple(steps), True
+        try:
+            target = Path(os.readlink(at))
+        except OSError:
+            break
+        parts = list(target.parts)
+        if target.is_absolute():
+            here, parts = "/", parts[1:]
+            try:
+                here_st = _lstat(here)
+            except OSError:
+                break
+        todo = parts + todo
+    return tuple(steps), False
 
 
 def _loose(path: Path, mode: int, around: _Around) -> str | None:
     """Why the profile file at `path` (links followed), of `mode`, may be written by
     others than its owner, or have another put in its place, by the links of its
-    path `around`, as ssh's StrictModes judges them; None when it may not. The
-    file is writable by its group or by all; or a directory on the way is, and
-    has no sticky bit; or it has, and what lies in it belongs to none of root, the
-    account this process runs as and the directory's owner. Where no one but its
-    owner may write a directory, the owner of what lies in it is not looked at."""
+    path `around` (`_walk`), as ssh's StrictModes judges them; None when it may not.
+    The file is writable by its group or by all; or a directory a link of the walk
+    lies in is, and has no sticky bit; or it has, and the link belongs to none of
+    root, the account this process runs as and the directory's owner. Where no one
+    but its owner may write a directory, the owner of what lies in it is not looked
+    at. A walk with more than `MAX_LINKS` symbolic links is a loop."""
     if mode & (stat.S_IWGRP | stat.S_IWOTH):
         return _open_to_others(Path(path), mode)
-    for chain in around:
-        for (where, of, owner), (inside, _mode, inside_owner) in pairwise(chain):
-            if not of & (stat.S_IWGRP | stat.S_IWOTH):
-                continue
-            if not of & stat.S_ISVTX:
-                return _open_to_others(Path(where), of)
-            if inside_owner not in (0, os.getuid(), owner):
-                return (f"{inside} is owned by uid {inside_owner} in {where}, which others "
-                        f"may write (mode {stat.S_IMODE(of):04o}): chown it to root, to the "
-                        f"account trove-sync runs as or to the owner of {where}, or run "
-                        f"chmod g-w,o-w {where}")
+    steps, too_many = around
+    if too_many:
+        return (f"more than {MAX_LINKS} symbolic links on the way to it: "
+                f"point the path at the file itself")
+    for (where, of, owner), (inside, _mode, inside_owner) in steps:
+        if not of & (stat.S_IWGRP | stat.S_IWOTH):
+            continue
+        if not of & stat.S_ISVTX:
+            return _open_to_others(Path(where), of)
+        if inside_owner not in (0, os.getuid(), owner):
+            return (f"{inside} is owned by uid {inside_owner} in {where}, which others "
+                    f"may write (mode {stat.S_IMODE(of):04o}): chown it to root, to the "
+                    f"account trove-sync runs as or to the owner of {where}, or run "
+                    f"chmod g-w,o-w {where}")
     return None
 
 

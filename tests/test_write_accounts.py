@@ -799,3 +799,117 @@ def test_the_rule_is_the_same_with_write_accounts(
 
     assert answer["ok"] is False and answer["code"] == "config_invalid", answer
     assert f"is owned by uid {STRANGER}" in answer["error"]
+
+
+# -- the path walked one link at a time, as ssh does -------------------------------
+#
+# Each link is judged by the directory it lies in; where a link is a symlink, its
+# target is walked on from the link's directory (or the root). Every directory a
+# link passes through is judged, not only those of the path realpath ends at.
+
+
+def open_and_safe(tmp_path: Path) -> tuple[Path, Path]:
+    """`open`, which all may write and has no sticky bit; `safe`, with a profile
+    file no one but its owner may write."""
+    open_dir = tmp_path / "open"
+    open_dir.mkdir()
+    safe = tmp_path / "safe"
+    safe.mkdir(mode=0o750)
+    (safe / "p.toml").write_text('[profiles.editor]\nwrite = ["example_db"]\n')
+    (safe / "p.toml").chmod(0o640)
+    return open_dir, safe
+
+
+def load_with_open(open_dir: Path, path: Path) -> object:
+    open_dir.chmod(0o777)
+    try:
+        return ProfileStore(path, lambda: {"example_db"}).load()
+    finally:
+        open_dir.chmod(0o750)
+
+
+def refused_for(loaded: object, where: Path) -> None:
+    real = Path(os.path.realpath(where))
+    assert loaded.profiles is None  # type: ignore[attr-defined]
+    assert loaded.error == (  # type: ignore[attr-defined]
+        f"{real} may be written by others (mode 0777): run chmod g-w,o-w {real}")
+
+
+def test_a_directory_link_in_a_directory_others_may_write_is_refused(tmp_path: Path) -> None:
+    """open/dirlink -> safe: whoever writes `open` points dirlink at their own."""
+    open_dir, safe = open_and_safe(tmp_path)
+    (open_dir / "dirlink").symlink_to(safe)
+
+    refused_for(load_with_open(open_dir, open_dir / "dirlink" / "p.toml"), open_dir)
+
+
+def test_a_link_on_the_way_in_a_directory_others_may_write_is_refused(tmp_path: Path) -> None:
+    """safe3/p.toml -> open/l3 -> safe/p.toml: `open` holds a link passed through."""
+    open_dir, safe = open_and_safe(tmp_path)
+    (open_dir / "l3").symlink_to(safe / "p.toml")
+    safe3 = tmp_path / "safe3"
+    safe3.mkdir(mode=0o750)
+    (safe3 / "p.toml").symlink_to(open_dir / "l3")
+
+    refused_for(load_with_open(open_dir, safe3 / "p.toml"), open_dir)
+
+
+def test_a_relative_link_is_walked_from_its_own_directory(tmp_path: Path) -> None:
+    open_dir, _safe = open_and_safe(tmp_path)
+    (open_dir / "l3").symlink_to(Path("..") / "safe" / "p.toml")
+    safe3 = tmp_path / "safe3"
+    safe3.mkdir(mode=0o750)
+    (safe3 / "p.toml").symlink_to(Path("..") / "open" / "l3")
+
+    refused_for(load_with_open(open_dir, safe3 / "p.toml"), open_dir)
+
+
+def test_a_relative_link_through_safe_directories_is_read(tmp_path: Path) -> None:
+    _open_dir, _safe = open_and_safe(tmp_path)
+    safe3 = tmp_path / "safe3"
+    safe3.mkdir(mode=0o750)
+    (safe3 / "p.toml").symlink_to(Path("..") / "safe" / "p.toml")
+
+    loaded = ProfileStore(safe3 / "p.toml", lambda: {"example_db"}).load()
+
+    assert loaded.error is None and loaded.profiles is not None
+
+
+def test_a_loop_of_links_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(tmp_path / "a")
+
+    loaded = ProfileStore(tmp_path / "a", lambda: {"example_db"}).load()
+
+    assert loaded.profiles is None
+    assert loaded.error is not None
+
+
+def test_a_link_repointed_after_the_load_is_noticed(tmp_path: Path) -> None:
+    """The links passed through are in the stamp: the store reads again."""
+    _open_dir, safe = open_and_safe(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir(mode=0o750)
+    (other / "p.toml").write_text('[profiles.reader]\nwrite = ["example_db"]\n')
+    (other / "p.toml").chmod(0o640)
+    (other / "p.toml").touch()
+    safe3 = tmp_path / "safe3"
+    safe3.mkdir(mode=0o750)
+    (safe3 / "dirlink").symlink_to(safe)
+    store = ProfileStore(safe3 / "dirlink" / "p.toml", lambda: {"example_db"})
+    assert set(store.load().usable()) == {"editor"}
+
+    (safe3 / "dirlink").unlink()
+    (safe3 / "dirlink").symlink_to(other)
+
+    assert set(store.load().usable()) == {"reader"}
+
+
+def test_the_walk_gives_up_on_a_loop_of_links(tmp_path: Path) -> None:
+    """The kernel refuses the loop first; the walk ends on its own too."""
+    (tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(tmp_path / "a")
+
+    _steps, too_many = profiles._walk(tmp_path / "a")
+
+    assert too_many is True

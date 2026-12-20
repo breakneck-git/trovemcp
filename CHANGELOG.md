@@ -104,8 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - A profile file its group or all may write is refused as a broken one is, and so
-  is one whose path, from the root down and links followed, holds a directory its
-  group or all may write: without the sticky bit at all, and with it where what
+  is one whose path, walked from the root down one link at a time as ssh does (a
+  symbolic link on the way walked on from its target, its own directory looked at
+  too; more than 40 links is a loop), holds a directory its group or all may write: without the sticky bit at all, and with it where what
   lies in it belongs to none of root, the account `trove-sync` runs as and the
   directory's owner (as ssh's StrictModes). Every write is then `config_invalid`,
   the refusal naming the link of the path and how to mend it (`chmod g-w,o-w` or
