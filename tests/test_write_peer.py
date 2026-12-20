@@ -145,7 +145,7 @@ def test_a_file_of_schema_10_gets_peer_uid_null_in_its_rows(
 
     for _ in range(2):  # a migration run again leaves the file as it was
         conn = db.open_writer(path)
-        assert db.migrate(conn) == 11
+        assert db.migrate(conn) == db.SCHEMA_VERSION
         rows = [tuple(r) for r in conn.execute("SELECT id, peer_uid FROM writes")]
         columns = [r[1] for r in conn.execute("PRAGMA table_info(writes)")]
         conn.close()

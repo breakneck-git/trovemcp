@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The journal of writes keeps the id of a target as the API spells it (dashed, lower
   case), however the request spelled it, and `writes` with `page_id` finds its rows
   through the index of targets: with 300,000 rows, 0.4 ms instead of 0.4 s.
+- Schema 12: `trove-sync` spells the targets of the rows the journal already holds
+  the same way when it starts, in one transaction; text that is no id stays as it
+  is. The server of schema 11 reads a database at 12 (it compares ids without
+  dashes, in lower case); an older `trove-sync` does not start on it, as after
+  every migration.
 - The refusal of a `revert` of a row whose values before are in an older form names
   `writes` with that row's `id` to read them whole: the list may give them as `null`.
 - An answer of `query` stops its items at 100,000 characters of JSON, sooner than

@@ -83,8 +83,8 @@ def test_migrate_is_idempotent(db_path: Path) -> None:
     db.open_writer(db_path).close()
     conn = db.open_writer(db_path)
     row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
-    assert row[0] == "11"
-    assert db.migrate(conn) == db.SCHEMA_VERSION == 11
+    assert row[0] == "12"
+    assert db.migrate(conn) == db.SCHEMA_VERSION == 12
 
 
 def test_reader_cannot_write(db_path: Path) -> None:
@@ -237,12 +237,12 @@ def test_v5_database_gets_the_row_a_revert_reverts_keeping_its_writes(
 
     conn = db.open_writer(db_path)
 
-    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "11"
+    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "12"
     assert [tuple(r) for r in conn.execute("SELECT id, reverted_by, reverts FROM writes")] == [
         (1, 2, None), (2, None, None)]
     # Opened again: nothing more to do, no error.
     conn.close()
-    assert db.migrate(db.open_writer(db_path)) == 11
+    assert db.migrate(db.open_writer(db_path)) == 12
 
 
 def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: Path) -> None:
@@ -714,12 +714,14 @@ def test_the_writer_says_the_oldest_schema_a_reader_reads_the_file_with(
     # V6 only adds a column a reader of 5 does not ask for, V7 tables it does not
     # read, V8 a column of sync_state only the sync reads, V9 columns of it a
     # reader of 5 does not ask for, V10 a column of sync_runs read by `SELECT *`,
-    # V11 a column of writes read by `SELECT *`.
+    # V11 a column of writes read by `SELECT *`, V12 the ids of its targets spelled
+    # as the API spells them.
     conn = db.open_writer(db_path)
     meta = dict(conn.execute("SELECT key, value FROM sync_meta").fetchall())
-    assert (meta["db_schema"], meta["db_read_schema"]) == ("11", "5")
+    assert (meta["db_schema"], meta["db_read_schema"]) == ("12", "5")
     assert db.reader_needs(10) == 5 and db.reader_needs(9) == 5 and db.reader_needs(8) == 5 and db.reader_needs(7) == 5
-    assert db.reader_needs(11) == 5 and db.reader_needs(6) == 5 and db.reader_needs(5) == 5
+    assert db.reader_needs(12) == 5 and db.reader_needs(11) == 5
+    assert db.reader_needs(6) == 5 and db.reader_needs(5) == 5
 
 
 def test_a_file_at_the_current_schema_without_the_word_gets_it_when_opened(
@@ -934,3 +936,121 @@ def test_a_v6_file_gets_the_body_tables_once_and_a_reader_of_6_still_reads_it(
         m.setattr(db, "SCHEMA_VERSION", 6)
         m.setattr(db, "MIN_READ_SCHEMA", 5)  # a reader of 6 read files from 5 on
         assert db.readable(7, 5)
+
+
+# -- V12: the journal's targets as the API spells an id -------------------------------
+
+VIEW = "00000000-0000-4000-a000-000000000001"
+TARGETS = [
+    (1, "update_view", "0000000000004000A000000000000001"),  # no dashes, upper case
+    (2, "update_page", "00000000-0000-4000-A000-000000000002"),  # upper case
+    (3, "update_page", "{00000000-0000-4000-a000-000000000003}"),  # in braces
+    (4, "update_page", "00000000-0000-4000-a000-000000000004"),  # as the API spells it
+    (5, "create_page", None),
+    (6, "update_page", "not an id"),
+]
+
+
+def _v11_with_targets(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file the code of schema 11 left, the journal's targets spelled as each
+    request spelled them."""
+    with monkeypatch.context() as m:
+        m.setattr(db, "SCHEMA_VERSION", 11)
+        old = db.open_writer(db_path)
+    for row_id, op, target in TARGETS:
+        old.execute("INSERT INTO writes(id, created_at, op, state, target_id) "
+                    "VALUES (?, ?, ?, 'done', ?)", (row_id, NOW, op, target))
+    old.commit()
+    old.close()
+
+
+def _targets(path: Path) -> tuple[str, list[tuple]]:
+    raw = sqlite3.connect(path)
+    try:
+        version = raw.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0]
+        rows = [tuple(r) for r in raw.execute("SELECT id, target_id FROM writes ORDER BY id")]
+    finally:
+        raw.close()
+    return version, rows
+
+
+@pytest.mark.parametrize("batch", [1000, 2])
+def test_a_v11_file_has_the_targets_of_its_journal_spelled_as_the_api_spells_them(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch, batch: int
+) -> None:
+    _v11_with_targets(db_path, monkeypatch)
+    monkeypatch.setattr(db, "_V12_BATCH", batch)
+
+    conn = db.open_writer(db_path)
+
+    assert _targets(db_path) == ("12", [
+        (1, VIEW),
+        (2, "00000000-0000-4000-a000-000000000002"),
+        (3, "00000000-0000-4000-a000-000000000003"),
+        (4, "00000000-0000-4000-a000-000000000004"),
+        (5, None),
+        (6, "not an id"),
+    ])
+    sql = "SELECT id FROM writes WHERE target_id = ?"
+    assert [r[0] for r in conn.execute(sql, (VIEW,))] == [1]
+    plan = [row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, (VIEW,))]
+    assert any("INDEX writes_by_target" in step for step in plan), plan
+
+
+def test_the_targets_of_the_journal_are_spelled_once(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _v11_with_targets(db_path, monkeypatch)
+    db.open_writer(db_path).close()
+    migrated = _targets(db_path)
+
+    conn = db.open_writer(db_path)
+    before = conn.total_changes
+    assert db.migrate(conn) == 12
+    assert db._canonical_targets(conn) == 0
+    assert conn.total_changes == before
+    conn.close()
+    assert _targets(db_path) == migrated
+
+
+def test_a_v12_migration_broken_halfway_leaves_the_file_at_11_and_the_next_start_ends_it(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from trove import settings
+
+    _v11_with_targets(db_path, monkeypatch)
+    before = _targets(db_path)
+    real = settings.canonical_id
+    calls: list[str] = []
+
+    def breaks_at_the_second_batch(value: str) -> str | None:
+        calls.append(value)
+        if len(calls) == 2:
+            raise OSError("the disk went away")
+        return real(value)
+
+    with monkeypatch.context() as m:
+        m.setattr(db, "_V12_BATCH", 1)
+        m.setattr(settings, "canonical_id", breaks_at_the_second_batch)
+        with pytest.raises(OSError, match="disk went away"):
+            db.open_writer(db_path)
+    assert len(calls) == 2
+    assert _targets(db_path) == ("11", before[1])
+
+    db.open_writer(db_path).close()
+    assert _targets(db_path)[0] == "12"
+    assert (1, VIEW) in _targets(db_path)[1]
+
+
+def test_the_code_of_schema_11_reads_a_file_at_12(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db.open_writer(db_path).close()
+    raw = sqlite3.connect(db_path)
+    needs = raw.execute("SELECT value FROM sync_meta WHERE key='db_read_schema'").fetchone()[0]
+    raw.close()
+
+    assert 12 in db._ADDITIVE and db.MIN_READ_SCHEMA == 9
+    with monkeypatch.context() as m:
+        m.setattr(db, "SCHEMA_VERSION", 11)
+        assert db.readable(12, int(needs))

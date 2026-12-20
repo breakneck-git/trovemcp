@@ -146,7 +146,7 @@ from trove.profiles import (
     ProfileStore,
     trash_level,
 )
-from trove.settings import Settings, Source, bare, is_id
+from trove.settings import Settings, Source, bare, canonical_id, is_id
 from trove.sync import (
     body_read,
     body_write,
@@ -405,11 +405,10 @@ def _block_ids(value: Any) -> list[str]:
 
 
 def _hyphenated(page_id: str) -> str:
-    """An id as the API and the database spell it: 8-4-4-4-12, lower case."""
-    if not is_id(page_id):
-        return page_id
-    hexes = bare(page_id)
-    return f"{hexes[:8]}-{hexes[8:12]}-{hexes[12:16]}-{hexes[16:20]}-{hexes[20:]}"
+    """An id as the API and the database spell it: 8-4-4-4-12, lower case
+    (`canonical_id`); text that is no id as it is, braces too: it goes into a
+    request's path."""
+    return (canonical_id(page_id) or page_id) if is_id(page_id) else page_id
 
 
 # What a refusal says of a revert that keeps no version of the body it left.

@@ -17,7 +17,7 @@ import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from itertools import islice
@@ -28,7 +28,7 @@ from trove.errors import DatabaseNotFound
 
 log = logging.getLogger("trove.db")
 
-SCHEMA_VERSION: int = 11
+SCHEMA_VERSION: int = 12
 # The oldest schema this code reads: an older file the sync must migrate first.
 # A migration that only adds, whose addition the reader then reads, raises it
 # to that schema: a bump decides both this and `_ADDITIVE`.
@@ -222,12 +222,40 @@ _V11 = """
 ALTER TABLE writes ADD COLUMN peer_uid INTEGER;
 """
 
-# MIGRATIONS[n] takes a database at version n-1 to version n.
-_MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9, 10: _V10,
-              11: _V11}
+# How many rows of the journal `_canonical_targets` writes in one statement.
+_V12_BATCH = 1000
+
+
+def _canonical_targets(conn: sqlite3.Connection) -> int:
+    """V12: the `target_id` of each row of the journal as the API spells an id
+    (`settings.canonical_id`), however the request spelled it, as rows are written
+    since: `writes` finds a target by it through `writes_by_target`. Text that is no
+    id stays as it is. How many rows it changed; inside the caller's transaction."""
+    from trove import settings  # settings reads `PAGES` from here
+
+    rows = conn.execute("SELECT id, target_id FROM writes WHERE target_id IS NOT NULL")
+    changes = [(spelled, row_id) for row_id, target in rows.fetchall()
+               if (spelled := settings.canonical_id(target) or target) != target]
+    for batch in _chunks(changes, _V12_BATCH):
+        conn.executemany("UPDATE writes SET target_id = ? WHERE id = ?", batch)
+    return len(changes)
+
+
+def _chunks(items: list, size: int) -> Iterator[list]:
+    it = iter(items)
+    while batch := list(islice(it, size)):
+        yield batch
+
+
+# MIGRATIONS[n] takes a database at version n-1 to version n: statements, or a step
+# that reads what is there.
+_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], object]] = {
+    1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9, 10: _V10,
+    11: _V11, 12: _canonical_targets}
 # The migrations a reader of the version before reads the file after as well:
-# they only add what that reader does not ask for.
-_ADDITIVE = frozenset({6, 7, 8, 9, 10, 11})
+# they only add what that reader does not ask for, or change no meaning (V12 spells
+# ids as the API does: a reader before compares them without dashes, in lower case).
+_ADDITIVE = frozenset({6, 7, 8, 9, 10, 11, 12})
 
 
 def reader_needs(version: int) -> int:
@@ -601,9 +629,13 @@ def _migrate_one(conn: sqlite3.Connection) -> int:
         version = _check_not_newer(_current_version(conn))
         if version < SCHEMA_VERSION:
             version += 1
-            # executescript would COMMIT first; run statements one by one.
-            for statement in _statements(_MIGRATIONS[version]):
-                conn.execute(statement)
+            step = _MIGRATIONS[version]
+            if isinstance(step, str):
+                # executescript would COMMIT first; run statements one by one.
+                for statement in _statements(step):
+                    conn.execute(statement)
+            else:
+                step(conn)
             set_meta(conn, "db_schema", str(version), utc_now())
             set_meta(conn, "db_read_schema", str(reader_needs(version)), utc_now())
     return version
