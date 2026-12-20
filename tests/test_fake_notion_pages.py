@@ -106,3 +106,51 @@ def test_the_time_a_page_was_edited_is_to_the_minute(client: NotionClient) -> No
 
     assert made["last_edited_time"].endswith(":00.000Z")
     assert patched["last_edited_time"].endswith(":00.000Z")
+
+
+# -- a page under one in the trash ---------------------------------------------------
+
+TOP, CHILD, GRANDCHILD = (f"00000000-0000-4000-9000-0000000000{n}" for n in (51, 52, 53))
+
+
+def _loose(fake: FakeNotion, page_id: str, parent_id: str) -> None:
+    fake.put_loose_page(
+        {"id": page_id, "last_edited_time": "2026-01-01T00:00:00.000Z",
+         "properties": {"title": {"id": "title", "type": "title", "title": []}}},
+        {"type": "page_id", "page_id": parent_id})
+    fake.put_children(page_id, [{"object": "block", "id": f"{page_id[:-2]}99",
+                                 "type": "paragraph", "has_children": False,
+                                 "paragraph": {"rich_text": []}}])
+
+
+def test_a_page_under_a_page_in_the_trash_is_served_in_the_trash_at_any_depth(
+    fake: FakeNotion, client: NotionClient,
+) -> None:
+    """As live Notion answered a child and a grandchild: in the trash themselves,
+    their parent as it was, their bodies listed empty; back once the top is."""
+    _loose(fake, TOP, P1)
+    _loose(fake, CHILD, TOP)
+    _loose(fake, GRANDCHILD, CHILD)
+    fake.trash(TOP)
+
+    for page_id in (CHILD, GRANDCHILD):
+        page = client.get_page(page_id)
+        assert page["in_trash"] is True
+        assert page["parent"]["page_id"] == (TOP if page_id == CHILD else CHILD)
+        assert client.block_children(page_id)["results"] == []
+    fake.restore(TOP)
+    assert client.get_page(GRANDCHILD)["in_trash"] is False
+    assert len(client.block_children(GRANDCHILD)["results"]) == 1
+
+
+def test_a_page_under_a_row_in_the_trash_is_served_live(
+    fake: FakeNotion, client: NotionClient,
+) -> None:
+    """Notion keeps serving a page under a row of a database in the trash live (not
+    measured otherwise): the fake does not pass the row's trash down to it."""
+    _loose(fake, CHILD, P1)
+    fake.trash(P1)
+
+    assert client.get_page(P1)["in_trash"] is True
+    assert client.get_page(CHILD)["in_trash"] is False
+    assert len(client.block_children(CHILD)["results"]) == 1

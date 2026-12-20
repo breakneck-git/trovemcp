@@ -1284,14 +1284,18 @@ class FakeNotion:
         return self._without_cursor(_listed(self._children.get(block_id, []), query))
 
     def _above_in_trash(self, page_id: str) -> bool:
-        """Whether a page above this one, at any depth, is in the trash."""
+        """Whether a page above this one, at any depth, is in the trash: a page
+        outside databases, not a row of one. Notion serves a page under a page in
+        the trash in the trash too (measured, a child and a grandchild); one under a
+        row in the trash was not measured, and is served live."""
         seen = {page_id}
         parent = (self._pages.get(page_id) or {}).get("parent") or {}
         while parent.get("type") == "page_id" and parent.get("page_id") not in seen:
             above = self._pages.get(parent["page_id"])
             if above is None:
                 return False
-            if above["in_trash"]:
+            row = (above.get("parent") or {}).get("type") in ("data_source_id", "database_id")
+            if above["in_trash"] and not row:
                 return True
             seen.add(above["id"])
             parent = above.get("parent") or {}
