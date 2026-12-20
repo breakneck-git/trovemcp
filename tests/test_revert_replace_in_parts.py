@@ -23,7 +23,6 @@ from test_read_body import _put
 from test_revert_replace_in_place import (
     _moved_away,
     _replace,
-    _revert,
     _row,
     _to_the_end,
 )
@@ -105,7 +104,7 @@ def test_no_block_goes_to_the_trash_before_the_body_before_is_written_read_and_j
     fake.slow("DELETE", at_a_trash)
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     sent = daemon.sent(writes_only=False)
@@ -141,7 +140,7 @@ def test_an_edit_before_the_body_before_is_read_back_sends_no_block_to_the_trash
     trashed = fake.deletes()
     fake.slow("PATCH", lambda: _edited(fake, new[1]))
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "partial_write", answer
     assert "3 of 3 blocks were written" in answer["error"], answer
@@ -165,7 +164,7 @@ def test_a_block_moved_away_while_the_body_before_is_written_sends_no_block_to_t
     copies: list[str] = []
     fake.slow("PATCH", lambda: copies.append(_moved_away(fake, new[1])))
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "partial_write", answer
     assert new[1] in answer["error"] and "nothing was written" not in answer["error"], answer
@@ -185,10 +184,10 @@ def test_a_replace_is_reverted_anew_though_a_revert_failed_before_its_revert_was
     write_id, before, after = _replaced(daemon, fake, old=2, new=5)
     new = fake.block_ids(P1)
     priced(monkeypatch, 8)
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     fake.fail(f"/v1/blocks/{new[3]}$", 400, 1, method="DELETE")
-    failed = _revert(daemon, write_id)
+    failed = daemon.revert(write_id)
     assert failed["code"] == "notion_error", failed
     assert _row(daemon, failed["write_id"])["version_after"] == first["body_version"]
     priced(monkeypatch, 100)
@@ -206,12 +205,12 @@ def test_a_revert_that_wrote_nothing_of_the_body_before_holds_back_no_revert(
 ) -> None:
     write_id, before, _after = _replaced(daemon, fake, old=3, new=2)
     fake.fail(f"/v1/blocks/{P1}/children", 400, 1, method="PATCH")
-    refused = _revert(daemon, write_id)
+    refused = daemon.revert(write_id)
     assert refused["code"] == "notion_error", refused
     assert json.loads(_row(daemon, refused["write_id"])["after_json"]) == {
         "written": 0, "of": 3, "copied": False, "trashed": 0, "of_old": 2}
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert _read(daemon)["markdown"] == before
@@ -223,12 +222,12 @@ def test_an_edit_between_the_parts_of_the_revert_is_a_version_conflict_that_name
     write_id, _before, _after = _replaced(daemon, fake, old=2, new=5)
     new = fake.block_ids(P1)
     priced(monkeypatch, 8)  # the read (2), an append, the read after (2), three trashes
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     assert _append(daemon, "later")["ok"] is True
     sent = fake.deletes()
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "version_conflict", answer
     assert answer["error"].endswith(
@@ -243,14 +242,14 @@ def test_a_trash_refused_after_the_body_before_was_written_says_all_that_landed(
     new = fake.block_ids(P1)
     fake.fail(f"/v1/blocks/{new[1]}$", 400, 1, method="DELETE")
 
-    failed = _revert(daemon, write_id)
+    failed = daemon.revert(write_id)
 
     assert failed["code"] == "partial_write", failed
     assert ("3 of 3 blocks were written, 1 of the 3 blocks were trashed, 2 of the replace's "
             f"left ({new[1]}, {new[2]}): revert write {write_id} again to trash them"
             ) in failed["error"], failed
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and (answer["written"], answer["trashed"]) == (0, 2), answer
     assert _read(daemon)["markdown"] == before
@@ -279,7 +278,7 @@ def test_a_call_that_only_writes_the_body_before_leaves_every_block_for_the_next
     new = fake.block_ids(P1)
     priced(monkeypatch, 5)  # the read (2), an append, the read after (2): no trash
 
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
 
     assert first["ok"] is True, first
     assert (first["written"], first["trashed"], first["left"]) == (2, 0, new)
@@ -313,7 +312,7 @@ def test_the_revert_of_a_revert_not_yet_done_brings_the_whole_replace_back(
 ) -> None:
     write_id, _before, after = _replaced(daemon, fake, old=2, new=5)
     priced(monkeypatch, 8)
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
     assert first["ok"] is True and len(first["left"]) == 2, first
 
     _to_the_end(daemon, first["write_id"])
@@ -321,7 +320,7 @@ def test_the_revert_of_a_revert_not_yet_done_brings_the_whole_replace_back(
     assert _read(daemon)["markdown"] == after
     # The replace stands as it left the body: its revert starts anew.
     priced(monkeypatch, 100)
-    back = _revert(daemon, write_id)
+    back = daemon.revert(write_id)
     assert back["ok"] is True and (back["written"], back["left"]) == (2, []), back
 
 
@@ -331,7 +330,7 @@ def test_the_revert_of_a_revert_that_trashed_nothing_yet_trashes_only_the_body_w
     write_id, _before, after = _replaced(daemon, fake, old=2, new=3)
     new = fake.block_ids(P1)
     priced(monkeypatch, 5)
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new, first
     daemon.mark = len(fake.requests)
 
@@ -356,7 +355,7 @@ def test_the_revert_of_the_revert_of_an_append_made_in_two_calls_brings_all_of_i
     kept = fake.block_ids(P1)
     priced(monkeypatch, 100)
 
-    again = _revert(daemon, parts[-1]["write_id"])
+    again = daemon.revert(parts[-1]["write_id"])
 
     # The blocks both calls took out come back, by one append; "kept" stays.
     assert again["ok"] is True and again["written"] == 5, again
@@ -383,7 +382,7 @@ def test_the_revert_of_the_revert_of_an_append_goes_back_past_a_call_that_kept_n
                             (json.dumps(progress), parts[0]["write_id"]))
     priced(monkeypatch, 100)
 
-    again = _revert(daemon, parts[-1]["write_id"])
+    again = daemon.revert(parts[-1]["write_id"])
 
     assert again["ok"] is True and again["written"] == 5, again
     assert _read(daemon)["markdown"] == after == "kept\n\na\n\nb\n\nc\n\nd\n\ne\n"
@@ -409,16 +408,16 @@ def test_an_append_whose_revert_was_reverted_with_no_block_moved_is_still_revert
         clock.now += 5 if len(gets) == 2 else 0
 
     fake.slow("GET", get_takes)
-    first = _revert(daemon, done["write_id"])
+    first = daemon.revert(done["write_id"])
     assert first["ok"] is True and (first["trashed"], first["left"]) == (0, made), first
-    undone = _revert(daemon, first["write_id"])
+    undone = daemon.revert(first["write_id"])
     assert undone["ok"] is True, undone
     assert (undone["written"], undone["trashed"], undone["left"]) == (0, 0, [])
     assert _row(daemon, first["write_id"])["reverted_by"] == undone["write_id"]
     assert fake.block_ids(P1) == made and fake.deletes() == []
     other = _moved_away(fake, made[1])
 
-    again = _revert(daemon, done["write_id"])
+    again = daemon.revert(done["write_id"])
 
     assert again["ok"] is False and again["code"] == "version_conflict", again
     assert f"block {made[1]} is no longer in the body" in again["error"]
@@ -439,9 +438,9 @@ def test_an_append_written_anew_by_a_revert_further_down_is_reverted_by_the_body
     made = fake.block_ids(P1)
     first = _unappend_out_of_time(daemon, fake, monkeypatch, done["write_id"])
     assert first["left"] == made
-    second = _revert(daemon, first["write_id"])
+    second = daemon.revert(first["write_id"])
     assert second["ok"] is True and (second["written"], second["trashed"]) == (0, 0), second
-    third = _revert(daemon, second["write_id"])
+    third = daemon.revert(second["write_id"])
     assert third["ok"] is True, third
     # As that version left the page and the row: the same body in other blocks.
     _put(fake, P1, [block("paragraph", text) for text in "abc"])
@@ -453,7 +452,7 @@ def test_an_append_written_anew_by_a_revert_further_down_is_reverted_by_the_body
             (json.dumps({"written": 3, "of": 3, "copied": True, "left": [], "trashed": 3,
                          "of_old": 3}), third["write_id"]))
 
-    again = _revert(daemon, done["write_id"])
+    again = daemon.revert(done["write_id"])
 
     assert again["ok"] is True, again
     assert (again["written"], again["trashed"], again["left"]) == (0, 3, [])
@@ -472,9 +471,9 @@ def test_an_append_written_anew_by_a_revert_that_broke_once_sent_is_reverted_by_
     made = fake.block_ids(P1)
     first = _unappend_out_of_time(daemon, fake, monkeypatch, done["write_id"])
     assert first["left"] == made
-    second = _revert(daemon, first["write_id"])
+    second = daemon.revert(first["write_id"])
     assert second["ok"] is True and (second["written"], second["trashed"]) == (0, 0), second
-    third = _revert(daemon, second["write_id"])
+    third = daemon.revert(second["write_id"])
     assert third["ok"] is True, third
     # As that version left the page and the rows: the same body in other blocks.
     _put(fake, P1, [block("paragraph", text) for text in "abc"])
@@ -488,7 +487,7 @@ def test_an_append_written_anew_by_a_revert_that_broke_once_sent_is_reverted_by_
         daemon.conn.execute(
             "UPDATE writes SET reverted_by = NULL WHERE id = ?", (second["write_id"],))
 
-    again = _revert(daemon, done["write_id"])
+    again = daemon.revert(done["write_id"])
 
     assert again["ok"] is True, again
     assert (again["written"], again["trashed"], again["left"]) == (0, 3, [])
@@ -508,7 +507,7 @@ def _unappend_out_of_time(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.
         clock.now += 5 if len(gets) == 2 else 0
 
     fake.slow("GET", get_takes)
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
     assert first["ok"] is True and first["trashed"] == 0, first
     fake.slow("GET", lambda: None)
     priced(monkeypatch, 60)
@@ -529,7 +528,7 @@ def test_the_reverts_of_a_revert_that_moved_no_block_move_none_however_far_down(
     daemon.mark = len(fake.requests)
 
     for _ in range(4):
-        last = _revert(daemon, last["write_id"])
+        last = daemon.revert(last["write_id"])
         assert last["ok"] is True, last
         assert (last["written"], last["trashed"], last["left"]) == (0, 0, [])
 
@@ -549,7 +548,7 @@ def test_the_revert_of_a_revert_of_an_append_that_trashed_none_leaves_the_blocks
     first = _unappend_out_of_time(daemon, fake, monkeypatch, done["write_id"])
     assert first["left"] == there[1:]
 
-    undone = _revert(daemon, first["write_id"])
+    undone = daemon.revert(first["write_id"])
 
     assert undone["ok"] is True, undone
     assert (undone["written"], undone["trashed"], undone["left"]) == (0, 0, [])
@@ -569,12 +568,12 @@ def test_the_revert_of_a_call_that_trashed_none_after_one_that_did_brings_the_bo
     there = fake.block_ids(P1)
     # The read (2) and one trash: the read after is not counted with the trashes.
     priced(monkeypatch, 3)
-    first = _revert(daemon, done["write_id"])
+    first = daemon.revert(done["write_id"])
     assert first["ok"] is True and (first["trashed"], first["left"]) == (1, there[2:]), first
     second = _unappend_out_of_time(daemon, fake, monkeypatch, done["write_id"])
     assert second["left"] == there[2:] and fake.deletes() == there[1:2]
 
-    undone = _revert(daemon, second["write_id"])
+    undone = daemon.revert(second["write_id"])
 
     assert undone["ok"] is True, undone
     assert (undone["written"], undone["trashed"], undone["left"]) == (4, 3, [])
@@ -594,10 +593,10 @@ def test_an_append_whose_revert_was_only_begun_to_be_reverted_is_still_reverted_
     done = _append(daemon, "a\n\nb\n\nc\n")
     there = fake.block_ids(P1)
     priced(monkeypatch, 3)  # the read (2) and one trash
-    first = _revert(daemon, done["write_id"])
+    first = daemon.revert(done["write_id"])
     assert first["ok"] is True and (first["trashed"], first["left"]) == (1, there[2:]), first
     priced(monkeypatch, 5)  # the read (2), an append, the read after (2): no trash
-    second = _revert(daemon, first["write_id"])
+    second = daemon.revert(first["write_id"])
     assert second["ok"] is True and (second["written"], second["trashed"]) == (4, 0), second
     priced(monkeypatch, 100)
     _to_the_end(daemon, second["write_id"])
@@ -608,7 +607,7 @@ def test_an_append_whose_revert_was_only_begun_to_be_reverted_is_still_reverted_
 
     assert said["ok"] is True and (said["trash"], said["left"]) == (2, 0), said
     assert "blocks" not in said, said
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
     assert answer["ok"] is True and (answer["trashed"], answer["left"]) == (2, []), answer
     assert _read(daemon)["markdown"] == "kept\n"
 
@@ -633,7 +632,7 @@ def test_a_revert_that_one_call_held_whole_is_not_too_large_now(
     priced(monkeypatch, 11)
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["ok"] is True and answer["left"] == [], answer
     methods = [method for method, _path in daemon.sent(writes_only=False, prefix="/v1/blocks/")]

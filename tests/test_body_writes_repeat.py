@@ -150,7 +150,7 @@ def test_a_lost_trash_of_an_old_block_that_lands_during_the_look_stops_the_next(
     assert f"block {old[1]['id']} is no longer in the body" in answer["error"], answer
     _assert_half_replaced(daemon, fake, answer, written=1, trashed=2)
     # Nobody edited the body: not said of anyone.
-    refused = _revert(daemon, answer["write_id"])
+    refused = daemon.revert(answer["write_id"])
     assert "is partly written" in refused["error"], refused
     assert "made in Notion" not in refused["error"]
 
@@ -169,10 +169,6 @@ def _appended(daemon: Daemon, fake: FakeNotion, count: int) -> tuple[int, list[d
     return answer["write_id"], list(fake._children[P1][1:])
 
 
-def _revert(daemon: Daemon, write_id: int) -> dict:
-    return daemon.call(op="revert", profile="editor", write_id=write_id)
-
-
 def _assert_revert_stopped(daemon: Daemon, fake: FakeNotion, write_id: int, answer: dict,
                            trashed: list[dict], left: list[dict]) -> None:
     """Stopped on a change, its row keeps what is left; a revert again sends nothing."""
@@ -186,7 +182,7 @@ def _assert_revert_stopped(daemon: Daemon, fake: FakeNotion, write_id: int, answ
     assert (after["trashed"], after["left"]) == (len(trashed), [b["id"] for b in left]), after
     daemon.mark = len(fake.requests)
 
-    again = _revert(daemon, write_id)
+    again = daemon.revert(write_id)
 
     assert again["code"] == "version_conflict", again
     assert all(b["id"] in again["error"] for b in left), again
@@ -201,7 +197,7 @@ def test_an_appended_block_edited_as_its_revert_waits_is_not_trashed(
     write_id, made = _appended(daemon, fake, 2)
     fault(fake, made[0]["id"], lambda: _edit(made[edited]))
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     _assert_revert_stopped(daemon, fake, write_id, answer, [], made)
     assert fake.deletes() == [made[0]["id"]]
@@ -214,7 +210,7 @@ def test_an_appended_block_edited_once_another_is_in_the_trash_is_not_trashed(
     write_id, made = _appended(daemon, fake, 3)
     _wait(fake, made[1]["id"], lambda: _edit(made[2]))
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert f"block {made[2]['id']} has changed" in answer.get("error", ""), answer
     _assert_revert_stopped(daemon, fake, write_id, answer, made[:1], made[1:])
@@ -230,7 +226,7 @@ def test_appended_blocks_not_edited_are_trashed_after_one_more_read_of_the_body(
         _wait(fake, made[1]["id"], lambda: None)
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True, answer
     assert [_said(b) for b in fake._children[P1]] == ["p0"]
@@ -243,7 +239,7 @@ def test_a_lost_trash_of_the_last_appended_block_that_lands_during_the_look_is_d
     write_id, made = _appended(daemon, fake, 2)
     _lands_in_the_look(fake, made[1]["id"])
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True, answer
     assert (answer["trashed"], answer["left"]) == (2, [])
@@ -258,12 +254,12 @@ def test_a_lost_trash_of_an_appended_block_that_lands_during_the_look_leaves_the
     write_id, made = _appended(daemon, fake, 2)
     _lands_in_the_look(fake, made[0]["id"])
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "partial_write", answer
     assert json.loads(daemon.writes()[-1]["after_json"])["left"] == [made[1]["id"]]
     assert fake.deletes() == [made[0]["id"]]
-    again = _revert(daemon, write_id)
+    again = daemon.revert(write_id)
     assert (again["ok"], again.get("left")) == (True, []), again
     assert [_said(b) for b in fake._children[P1]] == ["p0"]
 
@@ -319,7 +315,7 @@ def test_an_appended_block_moved_away_is_not_trashed_by_its_revert(
     _put(fake, P2, [block("paragraph", "there")])
     fault(fake, made[0]["id"], lambda: _move_away(fake, made[0], copied=True))
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     _assert_left_there(daemon, fake, answer, made[0], "new 0")
     assert fake.deletes() == [made[0]["id"]]
@@ -342,7 +338,7 @@ def test_a_block_moved_away_is_not_written_over(
     fake.fail(f"^/v1/blocks/{held['id']}$", 429, 1, method="PATCH", code="rate_limited",
               retry_after="30", then=lambda: _move_away(fake, held, copied=True))
 
-    answer = _revert(daemon, done["write_id"]) if reverted else update()
+    answer = daemon.revert(done["write_id"]) if reverted else update()
 
     _assert_left_there(daemon, fake, answer, held, said)
     _assert_nothing_written(answer)

@@ -33,10 +33,6 @@ def _delete(daemon: Daemon, fake: FakeNotion, *gone: dict,
                        block_ids=[b["id"] for b in gone], expected_body_version=version)
 
 
-def _revert(daemon: Daemon, write_id: int) -> dict:
-    return daemon.call(op="revert", profile="editor", write_id=write_id)
-
-
 def _family(fake: FakeNotion, kind: str) -> tuple[dict, dict]:
     """A body of a block with one child, and a block beside it. Gives the two ids'
     blocks: the parent, the child."""
@@ -88,7 +84,7 @@ def test_the_body_a_delete_of_the_last_children_left_is_known_and_so_is_its_reve
     _assert_own(daemon, answer)
     assert answer["revertible"] is True
     _before_the_read_after(fake, lambda: _top(fake, 0).update(has_children=True))
-    back = _revert(daemon, answer["write_id"])
+    back = daemon.revert(answer["write_id"])
     _assert_own(daemon, back)
     assert _read(daemon)["markdown"] == before
 
@@ -114,7 +110,7 @@ def test_an_edit_made_before_the_body_after_a_delete_is_read_is_in_no_version(
     assert answer["revertible"] is False  # as the warning says
     held = _read(daemon)
     daemon.mark = len(fake.requests)
-    back = _revert(daemon, answer["write_id"])
+    back = daemon.revert(answer["write_id"])
     assert back["ok"] is False and back["code"] == "version_conflict", back
     assert daemon.sent() == []
     assert _read(daemon) == held
@@ -147,7 +143,7 @@ def test_an_edit_made_before_the_body_after_the_revert_of_a_delete_is_read(
             fake._children[P1].pop()
 
     _before_the_read_after(fake, then)
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["ok"] is True and answer["body_version"] is None, answer
     assert answer["warning"] == ITS_REVERTS
@@ -189,7 +185,7 @@ def test_a_block_back_moved_before_the_body_after_is_read_is_in_no_version(
     assert done["ok"] is True and done["revertible"] is True, done
 
     _before_the_read_after(fake, lambda: _moved(fake, how, parent))
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["ok"] is True and answer["body_version"] is None, answer
     assert answer["warning"] == ITS_REVERTS
@@ -206,7 +202,7 @@ def test_the_revert_of_a_delete_whose_body_after_is_not_read_has_no_warning(
     _blocks, done = _deleted(daemon, fake)
     fake.fail(rf"^/v1/blocks/{P1}/children", 404, 1, method="GET", after=1)
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["ok"] is True and answer["body_version"] is None, answer
     assert "warning" not in answer
@@ -225,7 +221,7 @@ def test_a_replace_at_the_version_of_the_answer_does_not_take_the_edit_away(
     else:
         _blocks, done = _deleted(daemon, fake)
         _before_the_read_after(fake, lambda: EDIT(_top(fake, 0)))
-        answer = _revert(daemon, done["write_id"])
+        answer = daemon.revert(done["write_id"])
     assert answer["ok"] is True, answer
 
     daemon.call(op="replace_body", page_id=P1, profile="editor", markdown="new",

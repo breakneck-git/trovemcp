@@ -149,8 +149,8 @@ def test_a_revert_of_an_append_stopped_before_its_first_request_holds_back_no_re
     assert (_row(d, stopped)["state"], _row(d, stopped)["reason"]) == ("failed", "not_landed")
 
 
-def _revert(d: Daemon, write_id: int, profile: str = "editor") -> dict:
-    answer = d.call(op="revert", profile=profile, write_id=write_id)
+def _refused_revert(d: Daemon, write_id: int, profile: str = "editor") -> dict:
+    answer = d.revert(write_id, profile)
     assert answer["ok"] is False, answer
     return answer
 
@@ -175,7 +175,7 @@ def test_a_stopped_trash_that_landed_is_told_by_the_trash_flag(
                                                       page_id=P1))
     d = _restart(started, short_dir, fake)
 
-    _may_have_landed(d, write_id, _revert(d, write_id, "wide"))
+    _may_have_landed(d, write_id, _refused_revert(d, write_id, "wide"))
 
 
 def test_a_stopped_trash_that_did_not_land_says_so(
@@ -186,7 +186,7 @@ def test_a_stopped_trash_that_did_not_land_says_so(
     fake.page(P1)["in_trash"] = False  # as before the trash
     d = _restart(started, short_dir, fake)
 
-    _did_not_land(d, write_id, _revert(d, write_id, "wide"))
+    _did_not_land(d, write_id, _refused_revert(d, write_id, "wide"))
 
 
 def test_a_stopped_icon_that_landed_is_told_by_the_icon(
@@ -198,7 +198,7 @@ def test_a_stopped_icon_that_landed_is_told_by_the_icon(
                                   expected_version=d.version(P1), icon="\U0001F98A"))
     d = _restart(started, short_dir, fake)
 
-    _may_have_landed(d, write_id, _revert(d, write_id))
+    _may_have_landed(d, write_id, _refused_revert(d, write_id))
 
 
 def test_a_write_stopped_before_it_kept_its_version_did_not_land(
@@ -214,7 +214,7 @@ def test_a_write_stopped_before_it_kept_its_version_did_not_land(
     fake.page(P1)["properties"]["Amount"]["number"] = 1  # as before the write
     d = _restart(started, short_dir, fake)
 
-    _did_not_land(d, write_id, _revert(d, write_id))
+    _did_not_land(d, write_id, _refused_revert(d, write_id))
 
 
 def test_a_stopped_write_is_read_only_within_the_level_of_its_revert(
@@ -224,7 +224,7 @@ def test_a_stopped_write_is_read_only_within_the_level_of_its_revert(
     d = _restart(started, short_dir, fake)
     d.mark = len(fake.requests)
 
-    answer = _revert(d, write_id, "bystander")
+    answer = _refused_revert(d, write_id, "bystander")
 
     assert answer["code"] == "forbidden", answer
     assert d.since_mark() == []
@@ -248,7 +248,7 @@ def test_a_stopped_long_list_that_landed_is_told_by_the_whole_list(
     d = _restart(started, short_dir, fake)
 
     for _ in range(2):
-        _may_have_landed(d, write_id, _revert(d, write_id))
+        _may_have_landed(d, write_id, _refused_revert(d, write_id))
 
     assert owner(fake) == ids
 
@@ -260,7 +260,7 @@ def test_a_stopped_long_list_that_did_not_land_says_so(
     set_owner(fake, MANY)  # as before the write
     d = _restart(started, short_dir, fake)
 
-    _did_not_land(d, write_id, _revert(d, write_id))
+    _did_not_land(d, write_id, _refused_revert(d, write_id))
 
 
 def test_a_stopped_revert_of_a_long_list_that_landed_is_told_by_the_whole_list(
@@ -273,7 +273,7 @@ def test_a_stopped_revert_of_a_long_list_that_landed_is_told_by_the_whole_list(
     assert owner(fake) == MANY
     d = _restart(started, short_dir, fake)
 
-    _may_have_landed(d, write_id, _revert(d, write_id))
+    _may_have_landed(d, write_id, _refused_revert(d, write_id))
 
 
 @pytest.mark.parametrize("landed", [True, False], ids=["landed", "not landed"])
@@ -288,7 +288,7 @@ def test_a_stopped_long_list_that_cannot_be_read_is_unknown_until_it_can(
     before = _row(d, write_id)
     fake.fail(f"^/v1/pages/{P4}/properties/", status=status, times=99, method="GET")
 
-    answer = _revert(d, write_id)
+    answer = _refused_revert(d, write_id)
     fake.clear_failures()
 
     assert answer["code"] == "outcome_unknown", answer
@@ -297,7 +297,7 @@ def test_a_stopped_long_list_that_cannot_be_read_is_unknown_until_it_can(
     # The revert itself sent nothing: its own row is no write that may have landed.
     assert (d.writes()[-1]["op"], d.writes()[-1]["state"]) == ("revert", "failed")
 
-    (_may_have_landed if landed else _did_not_land)(d, write_id, _revert(d, write_id))
+    (_may_have_landed if landed else _did_not_land)(d, write_id, _refused_revert(d, write_id))
 
 
 def test_a_stop_while_the_list_of_a_stopped_write_is_read_is_sync_down(
@@ -311,7 +311,7 @@ def test_a_stop_while_the_list_of_a_stopped_write_is_read_is_sync_down(
     d.client._stop = stop
     fake.fail(f"^/v1/pages/{P4}/properties/", status=500, times=1, method="GET", then=stop.set)
 
-    answer = _revert(d, write_id)
+    answer = _refused_revert(d, write_id)
     stop.clear()
 
     assert answer["code"] == "sync_down", answer
@@ -333,7 +333,7 @@ def test_a_stopped_long_list_of_people_that_landed_is_told_by_the_whole_list(
     assert len(fake.page(P4)["properties"]["Who"]["people"]) == len(OURS)
     d = _restart(started, short_dir, fake)
 
-    _may_have_landed(d, write_id, _revert(d, write_id))
+    _may_have_landed(d, write_id, _refused_revert(d, write_id))
 
 
 def test_a_stopped_write_over_more_relations_than_one_write_takes_is_told_too(
@@ -348,4 +348,4 @@ def test_a_stopped_write_over_more_relations_than_one_write_takes_is_told_too(
     set_owner(fake, held)  # as before the write
     d = _restart(started, short_dir, fake)
 
-    _did_not_land(d, write_id, _revert(d, write_id))
+    _did_not_land(d, write_id, _refused_revert(d, write_id))

@@ -39,10 +39,6 @@ def _read(daemon: Daemon) -> dict:
     return answer
 
 
-def _revert(daemon: Daemon, write_id: int) -> dict:
-    return daemon.call(op="revert", profile="editor", write_id=write_id)
-
-
 def _row(daemon: Daemon, write_id: int) -> dict:
     return next(r for r in daemon.writes() if r["id"] == write_id)
 
@@ -80,7 +76,7 @@ def _appended(daemon: Daemon, fake: FakeNotion) -> tuple[int, list[str]]:
 def _unappend_stopped(daemon: Daemon, fake: FakeNotion, landed: bool) -> tuple[int, list[str], dict]:
     write_id, made = _appended(daemon, fake)
     _stopped_at(daemon, fake, "DELETE", made[1], landed)
-    row = _unknown(daemon, _revert(daemon, write_id))
+    row = _unknown(daemon, daemon.revert(write_id))
     _going_on(daemon, fake)
     return write_id, made, row
 
@@ -93,7 +89,7 @@ def test_the_revert_of_an_append_after_one_unknown_with_its_body_unread_goes_on(
     assert fake.block_ids(P1)[1:] == (made[2:] if landed else made[1:])
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert _read(daemon)["markdown"] == "kept\n"
@@ -124,7 +120,7 @@ def test_the_revert_of_an_append_after_one_unknown_meets_a_body_changed_since(
     daemon.client.delete_block(fake.block_ids(P1)[0])  # someone takes "kept" away
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer.get("code") == "version_conflict", answer
     assert all(block_id in answer["error"] for block_id in made[1:]), answer
@@ -144,12 +140,12 @@ def test_the_revert_of_a_replace_after_one_unknown_meets_a_body_changed_since(
     it made, as that of an append does: the refusal names them as the replace's."""
     write_id, stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=3)
     _stopped_at(daemon, fake, "DELETE", new[1], landed)
-    _unknown(daemon, _revert(daemon, write_id))
+    _unknown(daemon, daemon.revert(write_id))
     _going_on(daemon, fake)
     daemon.client.delete_block(stood[0])  # someone takes a block away
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer.get("code") == "version_conflict", answer
     assert answer["error"].endswith(
@@ -165,13 +161,13 @@ def test_the_revert_of_an_append_after_one_unknown_whose_body_cannot_be_read_fai
     fake.fail(r"^/v1/blocks/", 400, 1, method="GET")
     daemon.mark = len(fake.requests)
 
-    failed = _revert(daemon, write_id)
+    failed = daemon.revert(write_id)
 
     assert failed.get("code") == "notion_error", failed
     assert _row(daemon, failed["write_id"])["state"] == "failed"
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert _read(daemon)["markdown"] == "kept\n"
@@ -189,7 +185,7 @@ def test_the_revert_of_an_append_after_one_unknown_kept_without_its_versions_is_
                             (json.dumps(progress), row["id"]))
     sent = fake.deletes()
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer.get("code") == "invalid_value", answer
     assert f"by write {row['id']}" in answer["error"], answer
@@ -206,7 +202,7 @@ def test_an_append_whose_own_outcome_is_unknown_still_has_no_revert(
     assert lost.get("code") == "outcome_unknown", lost
     _going_on(daemon, fake)
 
-    answer = _revert(daemon, lost["write_id"])
+    answer = daemon.revert(lost["write_id"])
 
     assert answer.get("code") == "invalid_value" and "unknown" in answer["error"], answer
     assert fake.deletes() == []
@@ -230,7 +226,7 @@ def _undelete_stopped(daemon: Daemon, fake: FakeNotion,
                       landed: bool) -> tuple[int, list[str], str, dict]:
     write_id, gone, before = _deleted(daemon, fake)
     _stopped_at(daemon, fake, "PATCH", gone[1], landed)
-    row = _unknown(daemon, _revert(daemon, write_id))
+    row = _unknown(daemon, daemon.revert(write_id))
     _going_on(daemon, fake)
     return write_id, gone, before, row
 
@@ -242,7 +238,7 @@ def test_the_revert_of_a_delete_after_one_unknown_with_its_body_unread_goes_on(
     write_id, gone, before, row = _undelete_stopped(daemon, fake, landed)
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert _read(daemon)["markdown"] == before
@@ -261,7 +257,7 @@ def test_the_revert_of_a_delete_after_one_unknown_meets_a_body_changed_since(
     daemon.client.delete_block(fake.block_ids(P1)[0])  # someone takes p0 away
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer.get("code") == "version_conflict", answer
     assert all(block_id in answer["error"] for block_id in (gone[2:] if landed else gone[1:])), answer
@@ -275,13 +271,13 @@ def test_the_revert_of_a_delete_after_one_unknown_whose_body_cannot_be_read_fail
     fake.fail(r"^/v1/blocks/", 400, 1, method="GET")
     daemon.mark = len(fake.requests)
 
-    failed = _revert(daemon, write_id)
+    failed = daemon.revert(write_id)
 
     assert failed.get("code") == "notion_error", failed
     assert _row(daemon, failed["write_id"])["state"] == "failed"
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert _read(daemon)["markdown"] == before
@@ -296,7 +292,7 @@ def test_the_revert_of_a_delete_whose_blocks_back_are_not_the_first_to_restore_i
     daemon.client.update_block(gone[2], {"in_trash": False})
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer.get("code") == "version_conflict", answer
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []
@@ -312,7 +308,7 @@ def test_the_revert_of_a_delete_whose_blocks_back_stand_out_of_order_is_a_confli
     assert fake.block_ids(P1)[-2:] == [gone[1], gone[0]]
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer.get("code") == "version_conflict", answer
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []
@@ -330,7 +326,7 @@ def _nested_stopped(daemon: Daemon, fake: FakeNotion,
     done = _delete(daemon, gone)
     assert done["ok"] is True and done["revertible"] is True, done
     _stopped_at(daemon, fake, "PATCH", gone[1], landed)
-    _unknown(daemon, _revert(daemon, done["write_id"]))
+    _unknown(daemon, daemon.revert(done["write_id"]))
     _going_on(daemon, fake)
     return done["write_id"], gone, outer["id"], before
 
@@ -341,7 +337,7 @@ def test_the_revert_of_a_delete_below_the_top_level_after_one_unknown_goes_on(
 ) -> None:
     write_id, gone, _outer, before = _nested_stopped(daemon, fake, landed)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert _read(daemon)["markdown"] == before
@@ -359,7 +355,7 @@ def test_the_revert_of_a_delete_whose_child_back_is_not_at_the_end_of_its_parent
     assert fake.block_ids(outer)[-2:] == [gone[1], gone[0]]
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer.get("code") == "version_conflict", answer
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []
@@ -375,7 +371,7 @@ def test_a_delete_whose_own_outcome_is_unknown_still_has_no_revert(
     assert lost.get("code") == "outcome_unknown", lost
     _going_on(daemon, fake)
 
-    answer = _revert(daemon, lost["write_id"])
+    answer = daemon.revert(lost["write_id"])
 
     assert answer.get("code") == "invalid_value" and "unknown" in answer["error"], answer
     assert _restores(fake) == []

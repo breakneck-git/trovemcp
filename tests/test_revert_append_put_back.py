@@ -19,7 +19,7 @@ from fake_notion import FakeNotion
 from test_append_body import _append, _read, priced
 from test_body import block
 from test_read_body import _put
-from test_revert_replace_in_place import _replace, _revert, _row
+from test_revert_replace_in_place import _replace, _row
 
 _RUN = "a\n\nb\n\nc\n"
 
@@ -40,7 +40,7 @@ def _undone(daemon: Daemon, fake: FakeNotion, stood: list[dict], place: str,
     ids = fake.block_ids(P1)
     done = _append(daemon, markdown, position=_PLACES[place](ids))
     assert done["ok"] is True, done
-    undone = _revert(daemon, done["write_id"])
+    undone = daemon.revert(done["write_id"])
     assert undone["ok"] is True and undone["trashed"] == done["written"], undone
     assert fake.block_ids(P1) == ids
     return done, undone, ids
@@ -54,7 +54,7 @@ def test_the_revert_of_the_revert_of_an_append_puts_the_row_back_where_it_stood(
         daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], place)
     daemon.mark = len(fake.requests)
 
-    again = _revert(daemon, undone["write_id"])
+    again = daemon.revert(undone["write_id"])
 
     assert again["ok"] is True, again
     assert again["written"] == 3 and again.get("trashed", 0) == 0, again
@@ -78,7 +78,7 @@ def test_the_row_is_put_back_on_a_body_that_markdown_does_not_carry_all_of(
     done, undone, ids = _undone(daemon, fake, [callout], "end")
     assert _read(daemon)["lossless"] is False
 
-    again = _revert(daemon, undone["write_id"])
+    again = daemon.revert(undone["write_id"])
 
     assert again["ok"] is True, again
     assert again["written"] == 3 and fake.deletes()[3:] == []
@@ -96,7 +96,7 @@ def test_the_row_goes_back_where_it_stood_not_where_one_that_reads_the_same_woul
         daemon, fake, [block("paragraph", "x", color="red_background"),
                        block("paragraph", "x")], "after_block", "x\n")
 
-    again = _revert(daemon, undone["write_id"])
+    again = daemon.revert(undone["write_id"])
 
     assert again["ok"] is True and again["written"] == 1, again
     assert again["body_version"] == done["body_version"]
@@ -111,18 +111,18 @@ def test_the_revert_of_the_row_put_back_trashes_the_blocks_it_made_and_only_thos
     done, undone, ids = _undone(
         daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], place)
     before = _read(daemon)["markdown"]
-    again = _revert(daemon, undone["write_id"])
+    again = daemon.revert(undone["write_id"])
     assert again["ok"] is True, again
     made = [i for i in fake.block_ids(P1) if i not in ids]
     daemon.mark = len(fake.requests)
 
-    back = _revert(daemon, again["write_id"])
+    back = daemon.revert(again["write_id"])
 
     assert back["ok"] is True and back["trashed"] == 3, back
     assert daemon.sent() == [("DELETE", f"/v1/blocks/{i}") for i in made]
     assert fake.block_ids(P1) == ids
     assert _read(daemon)["markdown"] == before
-    refused = _revert(daemon, done["write_id"])
+    refused = daemon.revert(done["write_id"])
     assert refused["ok"] is False, refused
     assert (f"write {done['write_id']} is already reverted by write "
             f"{undone['write_id']}") in refused["error"]
@@ -134,12 +134,12 @@ def test_the_revert_of_a_revert_that_wrote_the_body_before_back_writes_it_whole_
     _put(fake, P1, [block("paragraph", "old")])
     done = _replace(daemon, "new\n")
     assert done["ok"] is True, done
-    undone = _revert(daemon, done["write_id"])
+    undone = daemon.revert(done["write_id"])
     assert undone["ok"] is True, undone
     assert json.loads(_row(daemon, undone["write_id"])["after_json"])["copied"] is True
     standing = fake.block_ids(P1)
 
-    again = _revert(daemon, undone["write_id"])
+    again = daemon.revert(undone["write_id"])
 
     assert again["ok"] is True, again
     assert (again["written"], again["trashed"]) == (1, 1), again
@@ -164,7 +164,7 @@ def test_a_revert_whose_put_back_is_unknown_is_named_by_the_conflict_of_the_one_
     assert _row(daemon, lost["write_id"])["state"] == "unknown"
     since = len(fake.requests)
 
-    answer = _revert(daemon, undone["write_id"])
+    answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
     assert answer["error"].startswith(f"version_conflict: {_BARE}; "), answer
@@ -181,7 +181,7 @@ def test_a_body_changed_by_someone_else_is_the_conflict_it_was(
         daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], "end")
     _put(fake, P1, [block("paragraph", "one"), block("paragraph", "edited")])
 
-    answer = _revert(daemon, undone["write_id"])
+    answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
     assert answer["error"] == f"version_conflict: {_BARE}", answer
@@ -192,10 +192,10 @@ def test_a_revert_whose_put_back_is_done_is_the_one_that_reverted_it(
 ) -> None:
     _done, undone, _ids = _undone(
         daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], "end")
-    again = _revert(daemon, undone["write_id"])
+    again = daemon.revert(undone["write_id"])
     assert again["ok"] is True, again
 
-    answer = _revert(daemon, undone["write_id"])
+    answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "invalid_value", answer
     assert (f"write {undone['write_id']} is already reverted by write "
@@ -205,7 +205,7 @@ def test_a_revert_whose_put_back_is_done_is_the_one_that_reverted_it(
 def _lost(daemon: Daemon, fake: FakeNotion, undone: dict) -> dict:
     """The revert of `undone` whose append landed with its answer lost: `unknown`."""
     fake.fail(rf"^/v1/blocks/{P1}/children$", 502, 1, method="PATCH", applied=True)
-    lost = _revert(daemon, undone["write_id"])
+    lost = daemon.revert(undone["write_id"])
     assert lost.get("code") == "outcome_unknown", lost
     return lost
 
@@ -214,11 +214,11 @@ def test_a_put_back_that_failed_is_not_named(daemon: Daemon, fake: FakeNotion) -
     _done, undone, _ids = _undone(
         daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], "end")
     fake.fail(rf"^/v1/blocks/{P1}/children$", 400, 1, method="PATCH", code="validation_error")
-    failed = _revert(daemon, undone["write_id"])
+    failed = daemon.revert(undone["write_id"])
     assert failed.get("code") == "notion_error", failed
     _put(fake, P1, [block("paragraph", "one"), block("paragraph", "edited")])
 
-    answer = _revert(daemon, undone["write_id"])
+    answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
     assert answer["error"] == f"version_conflict: {_BARE}", answer
@@ -233,19 +233,19 @@ def test_a_put_back_unknown_before_a_revert_of_a_later_one_is_not_named(
     priced(monkeypatch, 1000)
     _put(fake, P1, [block("paragraph", "one"), block("paragraph", "two")])
     done = _append(daemon, "\n\n".join(f"p{n}" for n in range(150)) + "\n")
-    undone = _revert(daemon, done["write_id"])
+    undone = daemon.revert(done["write_id"])
     assert undone["ok"] is True and undone["trashed"] == 150, undone
     _lost(daemon, fake, undone)
     _put(fake, P1, [block("paragraph", "one"), block("paragraph", "two")])  # by hand
     fake.fail(rf"^/v1/blocks/{P1}/children$", 400, 1, method="PATCH", after=1,
               code="validation_error")
-    part = _revert(daemon, undone["write_id"])
+    part = daemon.revert(undone["write_id"])
     assert part.get("code") == "partial_write", part
-    back = _revert(daemon, part["write_id"])
+    back = daemon.revert(part["write_id"])
     assert back["ok"] is True and back["body_version"] == undone["body_version"], back
     _put(fake, P1, [block("paragraph", "one"), block("paragraph", "edited")])
 
-    answer = _revert(daemon, undone["write_id"])
+    answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
     assert answer["error"] == f"version_conflict: {_BARE}", answer
@@ -261,7 +261,7 @@ def test_an_unknown_revert_that_kept_no_blocks_it_made_is_not_named(
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
                             (json.dumps({"of": 3, "written": 0}), lost["write_id"]))
 
-    answer = _revert(daemon, undone["write_id"])
+    answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
     assert answer["error"] == f"version_conflict: {_BARE}", answer

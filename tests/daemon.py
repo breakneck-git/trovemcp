@@ -196,6 +196,9 @@ class Daemon:
         request.setdefault("caller", "test-caller")
         return ask(self.socket_path, request)
 
+    def revert(self, write_id: int, profile: str = "editor", **extra: Any) -> dict:
+        return self.call(op="revert", profile=profile, write_id=write_id, **extra)
+
     def version(self, pid: str) -> str:
         """The version a caller reads for the page, as `query` shows it: its lists of
         25 or more whole (`stored_version`), not the sync's column."""

@@ -30,10 +30,6 @@ def _call(daemon: Daemon, op: str, **extra: object) -> dict:
                        expected_body_version=_read(daemon)["body_version"], **extra)
 
 
-def _revert(daemon: Daemon, write_id: int) -> dict:
-    return daemon.call(op="revert", profile="editor", write_id=write_id)
-
-
 def _edit(fake: FakeNotion, where: str) -> None:
     """Someone's edit of a body whose first block was there before the write, the
     second written by it: of one of them, or a block more."""
@@ -55,7 +51,7 @@ def _assert_left_alone(daemon: Daemon, fake: FakeNotion, answer: dict) -> dict:
     assert "EDITED" in held["markdown"]
     daemon.mark = len(fake.requests)
 
-    back = _revert(daemon, answer["write_id"])
+    back = daemon.revert(answer["write_id"])
 
     assert back["ok"] is False and back["code"] == "invalid_value", back
     assert daemon.sent() == []
@@ -135,14 +131,14 @@ def test_the_revert_of_an_append_with_no_outcome_known_does_not_take_an_edit_for
     _before_the_read_after(fake, lambda: EDIT(fake._children[P1][-1])
                            if where == "the append's" else _edit(fake, "added"))
 
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
 
     assert first["code"] == "outcome_unknown", first
     row = daemon.writes()[-1]
     assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
     held = _read(daemon)
     daemon.mark = len(fake.requests)
-    again = _revert(daemon, write_id)
+    again = daemon.revert(write_id)
     assert again["ok"] is False and again["code"] == "version_conflict", again
     assert daemon.sent() == []
     assert _read(daemon) == held and "EDITED" in held["markdown"]
@@ -154,11 +150,11 @@ def test_the_revert_of_an_append_goes_on_after_a_trash_with_no_outcome_known(
 ) -> None:
     write_id = _lost_trash(daemon, fake, landed)
 
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
 
     assert first["code"] == "outcome_unknown", first
     assert daemon.writes()[-1]["version_after"] == _read(daemon)["body_version"]
-    again = _revert(daemon, write_id)
+    again = daemon.revert(write_id)
     assert again["ok"] is True, again
     assert _read(daemon)["markdown"] == "kept\n"
 
@@ -200,10 +196,10 @@ def test_the_body_a_write_failed_part_way_left_is_known_and_reverted(
     assert answer["code"] == "partial_write", answer
     fake.clear_failures()
     assert daemon.writes()[-1]["version_after"] == _read(daemon)["body_version"]
-    back = _revert(daemon, answer["write_id"])
+    back = daemon.revert(answer["write_id"])
     assert back["ok"] is True, back
     while back.get("left"):
-        back = _revert(daemon, answer["write_id"])
+        back = daemon.revert(answer["write_id"])
         assert back["ok"] is True, back
     assert _read(daemon)["markdown"] == before["markdown"]
 
@@ -226,7 +222,7 @@ def test_the_blocks_an_answer_did_not_name_are_known_to_have_landed(
     assert answer["code"] == "partial_write", answer
     assert _read(daemon)["markdown"] == "old\n\na\n\nb\n"
     assert daemon.writes()[-1]["version_after"] == _read(daemon)["body_version"]
-    back = _revert(daemon, answer["write_id"])
+    back = daemon.revert(answer["write_id"])
     if op == "append_body":  # which blocks it made is not known
         assert back["code"] == "invalid_value" and "by hand" in back["error"], back
         assert fake.deletes() == []
@@ -283,7 +279,7 @@ def test_a_delete_of_the_last_children_that_failed_after_them(
     assert answer["code"] == "partial_write", answer
     assert daemon.writes()[-1]["version_after"] == _read(daemon)["body_version"]
     _before_the_read_after(fake, lambda: fake._children[P1][0].update(has_children=True))
-    back = _revert(daemon, answer["write_id"])
+    back = daemon.revert(answer["write_id"])
     assert back["ok"] is True, back
     assert _read(daemon)["markdown"] == before
 

@@ -24,10 +24,6 @@ def _replace(daemon: Daemon, markdown: str) -> dict:
                        expected_body_version=_read(daemon)["body_version"])
 
 
-def _revert(daemon: Daemon, write_id: int) -> dict:
-    return daemon.call(op="revert", profile="editor", write_id=write_id)
-
-
 def _stopped_before_the_trash(daemon: Daemon, fake: FakeNotion, old: int,
                               new: int) -> tuple[int, list[str], list[str], str]:
     """A replace of `old` blocks by `new` whose first DELETE Notion refused: the
@@ -63,7 +59,7 @@ def test_a_replace_stopped_before_its_first_trash_is_reverted_by_the_trash_of_it
     write_id, stood, new, before = _stopped_before_the_trash(daemon, fake, old=102, new=100)
     sent = len(fake.requests)
 
-    back = _revert(daemon, write_id)
+    back = daemon.revert(write_id)
 
     assert back["ok"] is True, back
     assert (back["written"], back["trashed"], back["left"]) == (0, 100, [])
@@ -83,7 +79,7 @@ def test_a_replace_with_more_new_blocks_than_a_call_trashes_is_reverted_over_sev
     answers = []
     for _ in range(3):
         assert _row(daemon, write_id)["reverted_by"] is None
-        answers.append(_revert(daemon, write_id))
+        answers.append(daemon.revert(write_id))
         assert answers[-1]["ok"] is True, answers[-1]
 
     assert [(a["trashed"], a["left"]) for a in answers] == [
@@ -101,12 +97,12 @@ def test_an_edit_between_the_parts_of_the_revert_of_a_replace_is_a_version_confl
 ) -> None:
     write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
     priced(monkeypatch, 5)
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     assert _append(daemon, "later")["ok"] is True
     sent = fake.deletes()
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "version_conflict", answer
     assert answer["error"].endswith(
@@ -119,14 +115,14 @@ def test_a_block_left_by_the_revert_of_a_replace_moved_away_with_one_like_it_in_
 ) -> None:
     write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
     priced(monkeypatch, 5)
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     version = _read(daemon)["body_version"]
     copy = _moved_away(fake, new[4])
     assert _read(daemon)["body_version"] == version  # the body reads the same
     sent = fake.deletes()
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "version_conflict", answer
     assert new[4] in answer["error"], answer
@@ -144,7 +140,7 @@ def test_a_block_of_an_append_moved_away_with_one_like_it_in_its_place_stops_its
     copy = _moved_away(fake, made[1])
     assert _read(daemon)["body_version"] == version
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["code"] == "version_conflict", answer
     assert made[1] in answer["error"], answer
@@ -164,7 +160,7 @@ def test_an_append_journaled_without_its_blocks_is_not_reverted_by_the_trash_alo
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
                             (json.dumps({"written": 2, "of": 2}), done["write_id"]))
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["ok"] is True, answer
     assert _read(daemon)["markdown"] == "kept\n"
@@ -182,14 +178,14 @@ def test_the_first_block_left_moved_away_with_the_body_at_the_version_left_stops
 ) -> None:
     write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
     priced(monkeypatch, 5)
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     version = _read(daemon)["body_version"]
     copy = _moved_away(fake, new[3])
     assert _read(daemon)["body_version"] == version
     sent = fake.deletes()
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "version_conflict", answer
     assert new[3] in answer["error"], answer
@@ -209,7 +205,7 @@ def test_a_first_block_gone_is_passed_over_only_at_the_version_with_its_trash_la
     made = fake.block_ids(P1)[1:]
     fake.fail(f"/v1/blocks/{made[1]}$", 502, 2, method="DELETE")
     fake.fail(f"/v1/blocks/{made[1]}$", 500, 9, method="GET")
-    lost = _revert(daemon, done["write_id"])
+    lost = daemon.revert(done["write_id"])
     assert lost["code"] == "outcome_unknown", lost
     row = _row(daemon, lost["write_id"])
     versions = json.loads(row["after_json"])["versions"]
@@ -219,7 +215,7 @@ def test_a_first_block_gone_is_passed_over_only_at_the_version_with_its_trash_la
     assert _read(daemon)["body_version"] == versions[0]
     sent = fake.deletes()
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["code"] == "version_conflict", answer
     assert made[1] in answer["error"], answer
@@ -242,7 +238,7 @@ def test_a_revert_journaled_without_what_it_left_does_not_hold_back_the_next(
             "'revert', 'page', ?, 'failed', 'notion_error', ?, ?, 'unknown')",
             (P1, write_id, json.dumps({"written": 2, "of": 2, "trashed": 1, "of_old": 5})))
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert fake.block_ids(P1) == stood
@@ -258,7 +254,7 @@ def _to_the_end(daemon: Daemon, write_id: int) -> list[dict]:
     answers: list[dict] = []
     while not answers or answers[-1]["left"]:
         assert len(answers) < 20, answers
-        answers.append(_revert(daemon, write_id))
+        answers.append(daemon.revert(write_id))
         assert answers[-1]["ok"] is True, answers[-1]
         assert answers[-1]["body_version"] == _read(daemon)["body_version"]
     return answers
@@ -270,14 +266,14 @@ def test_a_replace_is_reverted_anew_once_a_part_of_its_revert_was_reverted(
     write_id, _stood, new, before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
     with_both = _read(daemon)["markdown"]
     priced(monkeypatch, 5)
-    part = _revert(daemon, write_id)
+    part = daemon.revert(write_id)
     assert part["ok"] is True and part["left"] == new[3:], part
     priced(monkeypatch, 100)
     _to_the_end(daemon, part["write_id"])
     assert _read(daemon)["markdown"] == with_both
     assert _row(daemon, part["write_id"])["reverted_by"] is not None
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert _read(daemon)["markdown"] == before
@@ -294,7 +290,7 @@ def test_a_replace_is_reverted_anew_once_a_second_part_of_its_revert_was_reverte
     parts = []
     for _round in range(2):
         priced(monkeypatch, 5)
-        part = _revert(daemon, write_id)
+        part = daemon.revert(write_id)
         assert part["ok"] is True and part["left"], part
         assert _read(daemon)["markdown"] != with_both
         priced(monkeypatch, 100)
@@ -319,7 +315,7 @@ def test_an_append_is_reverted_anew_once_a_part_of_its_revert_was_reverted(
     done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
     with_all = _read(daemon)["markdown"]
     priced(monkeypatch, 5)  # the read before (2) and three trashes
-    part = _revert(daemon, done["write_id"])
+    part = daemon.revert(done["write_id"])
     assert part["ok"] is True and len(part["left"]) == 2, part
     priced(monkeypatch, 100)
     _to_the_end(daemon, part["write_id"])
@@ -345,7 +341,7 @@ def test_a_dry_run_with_the_blocks_before_in_place_says_it_writes_none(
 
     assert first["ok"] is True and first["dry_run"] is True, first
     assert (first["blocks"], first["trash"], first["left"]) == (0, 3, 2)
-    assert _revert(daemon, write_id)["left"] == new[3:]
+    assert daemon.revert(write_id)["left"] == new[3:]
 
     rest = daemon.call(op="revert", profile="editor", write_id=write_id, dry_run=True)
 

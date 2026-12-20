@@ -35,8 +35,8 @@ def _plain(title: Any) -> str:
     return "".join(part["plain_text"] for part in title or [])
 
 
-def _revert(d: Daemon, answer: dict, profile: str = "owner") -> None:
-    _done(d.call(op="revert", profile=profile, write_id=answer["write_id"]))
+def _reverted(d: Daemon, answer: dict, profile: str = "owner") -> None:
+    _done(d.revert(answer["write_id"], profile))
 
 
 def _sent_alike(d: Daemon, fake: FakeNotion, method: str) -> None:
@@ -65,7 +65,7 @@ def test_a_database_title_changed_meanwhile_is_the_one_kept_and_put_back(
     assert answer["diff"]["title"] == [EDITED, "Ours"]
     assert _plain(_before(daemon)["title"]) == EDITED
     _sent_alike(daemon, fake, "PATCH")
-    _revert(daemon, answer)
+    _reverted(daemon, answer)
     assert _plain(fake.database(DB_MAIN)["title"]) == EDITED
 
 
@@ -82,7 +82,7 @@ def test_a_collection_icon_changed_meanwhile_is_the_one_kept_and_put_back(
 
     assert _before(daemon)["icon"] == CACTUS
     _sent_alike(daemon, fake, "PATCH")
-    _revert(daemon, answer)
+    _reverted(daemon, answer)
     assert fake.source(DS_MAIN)["icon"] == CACTUS
 
 
@@ -125,7 +125,7 @@ def test_a_view_name_changed_meanwhile_is_the_one_kept_and_put_back(
     assert answer["diff"]["name"] == [EDITED, "Ours"]
     assert _before(daemon)["name"] == EDITED
     _sent_alike(daemon, fake, "PATCH")
-    _revert(daemon, answer)
+    _reverted(daemon, answer)
     assert fake.views()[view_id]["name"] == EDITED
 
 
@@ -161,7 +161,7 @@ def test_a_page_icon_changed_meanwhile_is_the_one_kept_and_put_back(
 
     assert _before(daemon)["icon"] == CACTUS
     _sent_alike(daemon, fake, "PATCH")
-    _revert(daemon, answer, "editor")
+    _reverted(daemon, answer, "editor")
     assert fake.page(P1)["icon"] == CACTUS
 
 

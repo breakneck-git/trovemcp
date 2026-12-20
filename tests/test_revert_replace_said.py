@@ -22,7 +22,6 @@ from test_revert_replace_in_parts import _edited, _replaced
 from test_revert_replace_in_place import (
     _moved_away,
     _replace,
-    _revert,
     _row,
     _stopped_before_the_trash,
     _to_the_end,
@@ -50,7 +49,7 @@ def test_a_revert_with_no_block_to_trash_answers_with_none_trashed(
     done = _replace(daemon, "")
     assert done["ok"] is True, done
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["ok"] is True and set(answer) == ANSWER, answer
     assert (answer["written"], answer["trashed"], answer["left"]) == (0, 0, [])
@@ -84,7 +83,7 @@ def test_a_revert_refused_among_its_appends_says_to_revert_again(
     assert done["ok"] is True, done
     fake.fail(APPENDS, 400, 1, method="PATCH", after=1)
 
-    stopped = _revert(daemon, done["write_id"])
+    stopped = daemon.revert(done["write_id"])
 
     assert stopped["code"] == "partial_write", stopped
     assert "100 of 102 blocks were written: " + AGAIN.format(done["write_id"]) \
@@ -101,12 +100,12 @@ def test_an_append_of_the_body_before_lost_and_not_landed_says_to_revert_again(
     write_id, before, _after = _replaced(daemon, fake, old=3, new=2)
     fake.fail(APPENDS, 502, 1, method="PATCH")
 
-    lost = _revert(daemon, write_id)
+    lost = daemon.revert(write_id)
 
     assert lost["code"] == "outcome_unknown", lost
     assert AGAIN.format(write_id) in lost["error"], lost
     assert "append_body" not in lost["error"], lost
-    assert _revert(daemon, write_id)["ok"] is True
+    assert daemon.revert(write_id)["ok"] is True
     assert _read(daemon)["markdown"] == before
 
 
@@ -118,13 +117,13 @@ def test_an_append_of_the_body_before_lost_and_landed_says_the_way_by_hand(
     write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
     fake.fail(APPENDS, 502, 1, method="PATCH", applied=True)
 
-    lost = _revert(daemon, write_id)
+    lost = daemon.revert(write_id)
 
     assert lost["code"] == "outcome_unknown", lost
     _the_way_by_hand(lost["error"], write_id)
     assert "revert write" not in lost["error"], lost
     assert "read the body before writing it again" not in lost["error"], lost
-    again = _revert(daemon, write_id)
+    again = daemon.revert(write_id)
     assert again["code"] == "invalid_value", again
     _the_way_by_hand(again["error"], write_id)
 
@@ -137,14 +136,14 @@ def test_a_bug_of_ours_at_the_first_append_of_the_body_before_says_the_way_by_ha
     write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
     _broken_append(daemon, on=1, landed=True)
 
-    broken = _revert(daemon, write_id)
+    broken = daemon.revert(write_id)
 
     assert broken["code"] == "outcome_unknown", broken
     assert "internal error: RuntimeError; a request was sent, whether it landed is not " \
         "known: the body before is in 'before'" in broken["error"], broken
     _the_way_by_hand(broken["error"], write_id)
     assert "read the body before writing it again" not in broken["error"], broken
-    again = _revert(daemon, write_id)
+    again = daemon.revert(write_id)
     assert again["code"] == "invalid_value", again
     _the_way_by_hand(again["error"], write_id)
 
@@ -160,7 +159,7 @@ def test_an_edit_before_anything_of_the_body_before_was_written_says_to_read_the
     new = fake.block_ids(P1)
     _wait_out(fake, "PATCH", lambda: _edited(fake, new[1]))
 
-    changed = _revert(daemon, write_id)
+    changed = daemon.revert(write_id)
 
     assert changed["code"] == "version_conflict", changed
     assert changed["error"].endswith("read the body before writing it again"), changed
@@ -188,7 +187,7 @@ def test_a_revert_of_a_revert_too_large_names_the_row_of_the_first_of_its_calls(
     priced(monkeypatch, 100, patch=97)  # the read (2), the append, the read after (2)
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, last)
+    answer = daemon.revert(last)
 
     assert answer["code"] == "body_too_large", answer
     _the_way_by_hand(answer["error"], first)
@@ -212,7 +211,7 @@ def test_a_revert_of_a_revert_too_large_names_no_row_of_a_revert_journaled_witho
     first, last = (a["write_id"] for a in _to_the_end(daemon, write_id))
     priced(monkeypatch, 100, patch=97)  # the read (2), the append, the read after (2)
 
-    answer = _revert(daemon, last)
+    answer = daemon.revert(last)
 
     assert answer["code"] == "body_too_large", answer
     _the_way_by_hand(answer["error"], first)
@@ -234,7 +233,7 @@ def test_a_revert_of_a_revert_of_an_append_to_too_many_blocks_puts_back_only_its
     priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, last)
+    answer = daemon.revert(last)
 
     assert answer["ok"] is True and answer["written"] == 5, answer
     assert answer["body_version"] == done["body_version"]
@@ -248,11 +247,11 @@ def test_a_revert_of_a_revert_broken_off_names_the_row_of_the_first_of_its_calls
     priced(monkeypatch, 100)
     fake.fail(APPENDS, 502, 1, method="PATCH", applied=True)
 
-    lost = _revert(daemon, last)
+    lost = daemon.revert(last)
 
     assert lost["code"] == "outcome_unknown", lost
     _the_way_by_hand(lost["error"], first)
-    again = _revert(daemon, last)
+    again = daemon.revert(last)
     assert again["code"] == "invalid_value", again
     _the_way_by_hand(again["error"], first)
 
@@ -267,11 +266,11 @@ def test_a_revert_of_a_revert_that_left_the_body_before_then_an_edit_names_the_f
     first, last = _reverted_in_two_calls(daemon, fake, monkeypatch)
     priced(monkeypatch, 100)
     fake.fail(APPENDS, 400, 1, method="GET", after=1)  # the read back
-    stopped = _revert(daemon, last)
+    stopped = daemon.revert(last)
     assert stopped["code"] == "partial_write", stopped
     _edited(fake, fake.block_ids(P1)[0])
 
-    answer = _revert(daemon, last)
+    answer = daemon.revert(last)
 
     assert answer["code"] == "version_conflict", answer
     assert (f"write {stopped['write_id']}, a revert of write {last} broken off, left all "
@@ -295,7 +294,7 @@ def test_an_append_whose_blocks_were_kept_is_not_said_to_be_journaled_without_th
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
     priced(monkeypatch, 5)  # the read before (2) and three trashes
-    part = _revert(daemon, done["write_id"])
+    part = daemon.revert(done["write_id"])
     assert part["ok"] is True and len(part["left"]) == 2, part
     priced(monkeypatch, 100)
     _to_the_end(daemon, part["write_id"])
@@ -305,7 +304,7 @@ def test_an_append_whose_blocks_were_kept_is_not_said_to_be_journaled_without_th
                             (_read(daemon)["body_version"], done["write_id"]))
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["code"] == "invalid_value", answer
     assert answer["error"].endswith("or edit it in Notion"), answer
@@ -325,7 +324,7 @@ def test_a_block_moved_away_while_the_body_before_is_written_is_said_of_the_body
     new = fake.block_ids(P1)
     fake.slow("PATCH", lambda: _moved_away(fake, new[1]))
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "partial_write", answer
     assert (f"block {new[1]} is no longer in the body, though the body reads as the blocks "
@@ -341,10 +340,10 @@ def test_a_block_left_gone_before_a_revert_again_is_said_of_the_body_as_it_was_l
 ) -> None:
     write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
     priced(monkeypatch, 5)
-    assert _revert(daemon, write_id)["left"] == new[3:]
+    assert daemon.revert(write_id)["left"] == new[3:]
     _moved_away(fake, new[4])
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "version_conflict", answer
     assert (f"block {new[4]} is no longer in the body, though the body reads as it was left: "

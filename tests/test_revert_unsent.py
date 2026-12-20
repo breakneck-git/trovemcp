@@ -20,7 +20,7 @@ from test_body import block
 from test_delete_blocks import _delete
 from test_read_body import _put
 from test_revert_replace_in_parts import _edited, _replaced
-from test_revert_replace_in_place import _revert, _row, _stopped_before_the_trash
+from test_revert_replace_in_place import _row, _stopped_before_the_trash
 
 from trove.sync import write_journal
 
@@ -67,7 +67,7 @@ def _killed(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, write_id: int, at: 
             for name in ("delete_block", "append_block_children", "update_block"):
                 m.setattr(client, name, landed(getattr(client, name)))
         sent = [method for method, _path, _body, _ in daemon.fake.requests]
-        _revert(daemon, write_id)
+        daemon.revert(write_id)
     assert held, "the revert was not killed"
     went = [method for method, _path, _body, _ in daemon.fake.requests][len(sent):]
     assert bool({"PATCH", "DELETE"} & set(went)) is (at == "after"), went
@@ -98,7 +98,7 @@ def _conflict(daemon: Daemon, fake: FakeNotion, write_id: int, stopped: int) -> 
     """A revert of write `write_id` now is version_conflict, nothing sent; revert
     `stopped` is closed as one that sent nothing, and the write is not reverted."""
     since = len(fake.requests)
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
     assert answer["code"] == "version_conflict", answer
     assert {m for m, _p, _b, _ in fake.requests[since:]} <= {"GET"}
     row = _row(daemon, stopped)
@@ -133,7 +133,7 @@ def test_the_revert_after_one_killed_before_it_sent_goes_on_once_the_edit_is_tak
         _conflict(daemon, fake, write_id, stopped)
     _undo(fake, kept, was)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert fake.deletes() == made and fake.block_ids(P1) == [kept]
@@ -149,7 +149,7 @@ def test_a_revert_of_an_append_killed_after_its_first_trash_then_an_edit_is_refu
     assert fake.deletes() == made[:1]
     _edited(fake, kept)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "invalid_value", answer
     assert (f"by write {stopped}, which was stopped before or while it sent to the trash "
@@ -166,7 +166,7 @@ def test_a_revert_of_an_append_killed_before_it_sent_with_the_body_untouched_is_
     write_id, kept, made = _appended(daemon, fake)
     stopped = _killed(daemon, monkeypatch, write_id, "before")
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and answer["left"] == [], answer
     assert fake.deletes() == made and fake.block_ids(P1) == [kept]
@@ -186,7 +186,7 @@ def test_a_row_kept_before_it_said_whether_a_request_went_is_refused_as_before(
         daemon.conn.execute("UPDATE writes SET after_json = NULL WHERE id = ?", (stopped,))
     _edited(fake, kept)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "invalid_value", answer
     assert f"by write {stopped}, which was stopped before or while" in answer["error"], answer
@@ -220,7 +220,7 @@ def test_a_revert_of_a_replace_whose_old_blocks_stand_killed_before_it_sent_then
 
     assert fake.block_ids(P1) == [*stood, *new]
     _undo(fake, stood[0], was)
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
     assert answer["ok"] is True, answer
     assert _read(daemon)["markdown"] == before
 
@@ -239,7 +239,7 @@ def test_a_revert_of_a_replace_killed_before_it_wrote_the_body_before_then_an_ed
 
     assert fake.block_ids(P1) == new
     _undo(fake, new[0], was)
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
     assert answer["ok"] is True, answer
     assert _read(daemon)["markdown"] == before
 
@@ -280,5 +280,5 @@ def test_the_row_of_a_revert_says_a_request_went_before_it_goes(
         return send(*args)
 
     monkeypatch.setattr(daemon.client, sends, sent)
-    assert _revert(daemon, write_id)["ok"] is True
+    assert daemon.revert(write_id)["ok"] is True
     assert kept and "unsent" not in kept[0], kept

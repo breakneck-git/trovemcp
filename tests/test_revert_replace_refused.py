@@ -26,7 +26,6 @@ from test_revert_replace_in_parts import _replaced
 from test_revert_replace_in_place import (
     _moved_away,
     _replace,
-    _revert,
     _row,
     _stopped_before_the_trash,
 )
@@ -63,7 +62,7 @@ def test_a_body_before_of_more_blocks_than_a_call_writes_is_put_back_by_the_way_
     assert done["ok"] is True, done
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     _names_the_way_by_hand(answer, done["write_id"])
     # It is the body before that is too many blocks, and a revert that writes them.
@@ -96,7 +95,7 @@ def test_a_body_before_whose_appends_pass_the_seconds_of_a_call_is_left_with_the
     write_id, _before, _after = _replaced(daemon, fake, old=102, new=1)
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     _names_the_way_by_hand(answer, write_id)
     assert "nothing was written" in answer["error"], answer
@@ -116,7 +115,7 @@ def _refused_with_items(daemon: Daemon, fake: FakeNotion, items: int) -> tuple[d
     before = _read(daemon)
     done = _replace(daemon, "new\n")
     assert done["ok"] is True, done
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
     _names_the_way_by_hand(answer, done["write_id"])
     return before, done, answer
 
@@ -189,7 +188,7 @@ def test_a_revert_whose_wait_took_the_seconds_it_needs_is_busy_and_names_no_way_
 
     fake.slow("GET", reads)
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     assert answer["code"] == "busy", answer
     assert answer["error"].endswith("nothing was written: call again"), answer
@@ -209,7 +208,7 @@ def test_a_replace_whose_body_one_call_does_not_read_is_left_to_the_page_history
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)  # the body takes two
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["code"] == "body_too_large", answer
     assert answer["error"].endswith("from the page history in Notion"), answer
@@ -226,7 +225,7 @@ def test_an_append_whose_body_one_call_does_not_read_is_left_to_the_page_history
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["code"] == "body_too_large", answer
     assert answer["error"].endswith("from the page history in Notion"), answer
@@ -246,7 +245,7 @@ def test_a_revert_stopped_whose_body_one_call_does_not_read_is_not_said_to_have_
     stopped = stopped_revert(daemon, done["write_id"])
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["code"] == "invalid_value", answer
     assert (f"by write {stopped}, which was stopped before or while it sent to the trash "
@@ -268,7 +267,7 @@ def test_an_append_whose_body_read_leaves_a_call_no_trash_is_left_to_the_page_hi
     priced(monkeypatch, 2.5)  # the read before (2) fits, a trash besides it does not
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     assert answer["code"] == "body_too_large", answer
     assert answer["error"].endswith("from the page history in Notion"), answer
@@ -292,11 +291,11 @@ def test_a_block_left_gone_from_the_body_leaves_the_rest_to_delete_blocks(
 ) -> None:
     write_id, stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
     priced(monkeypatch, 5)
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     copy = _moved_away(fake, new[4])
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     _left_to_trash(answer, "replace", new[3:])
     # The way it names: those of them read_body still names.
@@ -313,11 +312,11 @@ def test_an_edit_between_the_parts_of_a_revert_leaves_the_rest_to_delete_blocks(
     write_id, before, _after = _replaced(daemon, fake, old=2, new=5)
     new = fake.block_ids(P1)
     priced(monkeypatch, 8)  # the read (2), an append, the read after (2), three trashes
-    first = _revert(daemon, write_id)
+    first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     assert _append(daemon, "later")["ok"] is True
 
-    answer = _revert(daemon, write_id)
+    answer = daemon.revert(write_id)
 
     _left_to_trash(answer, "replace", new[3:])
     trashed = _delete(daemon, new[3:])
@@ -333,6 +332,6 @@ def test_a_block_of_an_append_gone_from_the_body_leaves_the_rest_to_delete_block
     made = fake.block_ids(P1)[1:]
     _moved_away(fake, made[1])
 
-    answer = _revert(daemon, done["write_id"])
+    answer = daemon.revert(done["write_id"])
 
     _left_to_trash(answer, "append", made)

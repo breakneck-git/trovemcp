@@ -33,10 +33,6 @@ def _deleted(daemon: Daemon, fake: FakeNotion, *gone: dict) -> int:
     return write_id
 
 
-def _revert(daemon: Daemon, write_id: int, profile: str, **extra: object) -> dict:
-    return daemon.call(op="revert", profile=profile, write_id=write_id, **extra)
-
-
 def _without_own(daemon: Daemon, write_id: int) -> None:
     """The row as one journaled before `own` was kept."""
     _without(daemon, write_id, "own")
@@ -79,7 +75,7 @@ def test_a_profile_without_the_level_does_not_bring_it_out_of_the_trash(
 ) -> None:
     write_id = _deleted(daemon, fake, _folded(_own(kind)) if inside else _own(kind))
 
-    answer = _revert(daemon, write_id, profile, dry_run=dry_run)
+    answer = daemon.revert(write_id, profile, dry_run=dry_run)
 
     _assert_refused(daemon, answer, *said)
 
@@ -92,7 +88,7 @@ def test_a_profile_with_the_level_brings_it_out_of_the_trash(
     own = _own(kind)
     write_id = _deleted(daemon, fake, own)
 
-    answer = _revert(daemon, write_id, profile)
+    answer = daemon.revert(write_id, profile)
 
     assert answer["ok"] is True, answer
     assert daemon.sent() == _restored(own)
@@ -105,7 +101,7 @@ def test_a_profile_with_write_alone_brings_back_blocks_of_the_body(
     gone = _folded()
     write_id = _deleted(daemon, fake, gone)
 
-    answer = _revert(daemon, write_id, "editor")
+    answer = daemon.revert(write_id, "editor")
 
     assert answer["ok"] is True, answer
     assert daemon.sent() == _restored(gone)
@@ -123,7 +119,7 @@ def test_the_refusal_is_true_of_a_delete_that_stopped_before_the_page(
     assert stopped["code"] == "partial_write", stopped
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, stopped["write_id"], "editor")
+    answer = daemon.revert(stopped["write_id"], "editor")
 
     _assert_refused(daemon, answer, f"write {stopped['write_id']} was asked to trash blocks "
                     "that are or hold a page", "level delete")
@@ -143,11 +139,11 @@ def test_a_delete_whose_row_does_not_say_what_it_took_is_reverted_at_admin_alone
     write_id = _deleted(daemon, fake, gone)
     _without_own(daemon, write_id)
 
-    answer = _revert(daemon, write_id, profile, dry_run=dry_run)
+    answer = daemon.revert(write_id, profile, dry_run=dry_run)
 
     _assert_refused(daemon, answer, "journaled before", "level admin", "page history in Notion")
 
-    undone = _revert(daemon, write_id, "full")
+    undone = daemon.revert(write_id, "full")
 
     assert undone["ok"] is True, undone
     assert daemon.sent() == _restored(gone)
@@ -168,15 +164,15 @@ def test_a_revert_that_stopped_part_way_goes_on_at_the_level_of_the_delete(
     if not keeps_own:
         _without_own(daemon, write_id)
     fake.fail(rf"^/v1/blocks/{plain['id']}$", 400, 1, method="PATCH", code="validation_error")
-    failed = _revert(daemon, write_id, "full")
+    failed = daemon.revert(write_id, "full")
     assert failed["ok"] is False and daemon.sent() == _restored(own, plain), failed
     again = write_id if by == "the delete again" else failed["write_id"]
     daemon.mark = len(fake.requests)
 
-    _assert_refused(daemon, _revert(daemon, again, "editor"))
+    _assert_refused(daemon, daemon.revert(again, "editor"))
     if not keeps_own:
-        _assert_refused(daemon, _revert(daemon, again, "wide"))
-    undone = _revert(daemon, again, "wide" if keeps_own else "full")
+        _assert_refused(daemon, daemon.revert(again, "wide"))
+    undone = daemon.revert(again, "wide" if keeps_own else "full")
 
     assert undone["ok"] is True, undone
     assert daemon.sent() == _restored(plain)
@@ -199,7 +195,7 @@ delete = ["example_db"]
               then=lambda: fake.set_parent(
                   P1, {"type": "data_source_id", "data_source_id": DS_OTHER}))
 
-    answer = _revert(daemon, write_id, "deletes_here")
+    answer = daemon.revert(write_id, "deletes_here")
 
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
     assert daemon.sent() == _restored(own)
@@ -223,7 +219,7 @@ def test_a_delete_no_level_reverts_is_refused_for_that_and_not_for_the_level(
         _without(daemon, write_id, "siblings")
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id, profile)
+    answer = daemon.revert(write_id, profile)
 
     assert answer["code"] == "invalid_value", answer
     assert "page history in Notion" in answer["error"] and "level" not in answer["error"]
@@ -240,7 +236,7 @@ def test_a_delete_no_level_reverts_is_not_told_to_a_profile_that_does_not_write_
     write_id = _delete(daemon, [own["id"]], "full")["write_id"]
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, write_id, "bystander")
+    answer = daemon.revert(write_id, "bystander")
 
     _assert_refused(daemon, answer)
     assert own["id"] not in answer["error"] and "history" not in answer["error"], answer
@@ -249,11 +245,11 @@ def test_a_delete_no_level_reverts_is_not_told_to_a_profile_that_does_not_write_
 def test_the_revert_of_a_restore_is_refused_as_before(daemon: Daemon, fake: FakeNotion) -> None:
     """Its row keeps no `own`, and it has no revert: no level would give one."""
     write_id = _deleted(daemon, fake, block("paragraph", "p1"))
-    undone = _revert(daemon, write_id, "editor")
+    undone = daemon.revert(write_id, "editor")
     assert undone["ok"] is True, undone
     daemon.mark = len(fake.requests)
 
-    answer = _revert(daemon, undone["write_id"], "editor")
+    answer = daemon.revert(undone["write_id"], "editor")
 
     assert answer["code"] == "invalid_value" and "delete_blocks them" in answer["error"], answer
     assert daemon.sent() == []
