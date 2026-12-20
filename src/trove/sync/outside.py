@@ -25,7 +25,9 @@ its page. A page marked gone and written live again, here or in a collection (a
 row the pages under it went with), and a row of a collection marked gone, have the
 next pass sweep (`write.sweep_needed`), or the pass that writes them go on as one:
 the pages that went or come back with it, their edit times as they were, are met
-only in the whole list. Not sooner than `full_interval_s` after the last sweep, and
+only in the whole list. Not sooner than search lists them (`write.SEARCH_LAG_S`
+after the change: a sweep before would not meet them, and would take the note off),
+nor than `full_interval_s` after the last sweep, and
 longer after sweeps that failed (`_note_due`): rows that go on every tick do not
 have the whole list read on every tick.
 
@@ -108,7 +110,7 @@ def outside_pass(
     """
     # The notes that a sweep is needed (`write.sweep_needed`) that the whole list read
     # here meets.
-    noted = write.sweep_needed(conn)
+    noted = write.sweep_needed(conn, now)
     sweep = _sweep_due(conn, settings, source, now) or (
         noted is not None and _note_due(conn, settings, source, now))
     since: datetime | None = None
@@ -133,7 +135,7 @@ def outside_pass(
             # same gap. A sweep that failed on its way may not have met them: the note
             # stays for the next.
             if error is None or newest_read:
-                write.swept(conn, noted)
+                write.swept(conn, noted, now)
             passes._finish(conn, client, source, now, counters, before, error,
                            attempt_failed=not newest_read, newest_read=newest_read)
         else:
@@ -145,7 +147,7 @@ def outside_pass(
         first = _read(conn, client, settings, source, now, counters, met, until=since)
         if (
             not sweep and not first.cut
-            and (noted := write.sweep_needed(conn)) is not None
+            and (noted := write.sweep_needed(conn, now)) is not None
             and _note_due(conn, settings, source, now)
         ):
             # A page marked gone is back, or a row went: the pages under it are met

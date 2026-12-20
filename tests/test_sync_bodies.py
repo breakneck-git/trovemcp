@@ -479,11 +479,12 @@ def test_a_body_held_for_a_page_in_the_trash_is_read_once_that_page_is_back(
     assert page_id(CHILD) not in queued(conn)
 
 
-def test_the_bodies_under_a_page_back_from_the_trash_are_read_in_the_next_pass(
+def test_the_bodies_under_a_page_back_from_the_trash_are_read_once_search_lists_them(
     conn, fake
 ) -> None:
     """The sweep marked the page under one in the trash gone with it, its body
-    dropped; the pass that meets the page above back brings it back too."""
+    dropped; the page above met back has a pass sweep once search lists what came
+    back with it (`write.SEARCH_LAG_S`), and that brings it back too."""
     put_family(fake)
     clock = FakeClock()
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
@@ -495,15 +496,19 @@ def test_the_bodies_under_a_page_back_from_the_trash_are_read_in_the_next_pass(
     clock.advance(SyncSettings().full_interval_s)  # a sweep for a note waits that long
     restore_top(fake, clock)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    assert stored(conn, CHILD) is None
+    clock.advance(write.SEARCH_LAG_S)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
 
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
 
 
-def test_the_bodies_under_a_row_back_from_the_trash_are_read_in_the_next_pass(
+def test_the_bodies_under_a_row_back_from_the_trash_are_read_once_search_lists_them(
     conn, fake
 ) -> None:
     """The page under a row went with it at a sweep; the pass of the collection
-    that meets the row back has the next pass of the pages bring it back too."""
+    that meets the row back has a pass of the pages bring it back too, once search
+    lists it (`write.SEARCH_LAG_S`)."""
     fake.put_page(DS_A, loan(1))
     fake.put_loose_page(loose_page(CHILD), {"type": "page_id", "page_id": page_id(1)})
     put_body(fake, page_id(CHILD), [block("paragraph", "kept text")])
@@ -522,6 +527,9 @@ def test_the_bodies_under_a_row_back_from_the_trash_are_read_in_the_next_pass(
     fake.put_page(DS_A, loan(1, db.stamp(clock.now)))  # restoring edits it
     for _ in range(2):  # the pages may come before the collection in a tick
         run_once(runner, clock)
+    assert stored(conn, CHILD) is None
+    clock.advance(write.SEARCH_LAG_S)
+    run_once(runner, clock)
 
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
 
@@ -541,13 +549,13 @@ def _row_with_a_page_under_it(fake: FakeNotion, conn, clock: FakeClock) -> Runne
     return runner
 
 
-def test_the_page_under_a_row_goes_in_the_pass_after_the_row_went_not_a_day_after(
+def test_the_page_under_a_row_goes_once_search_lists_it_not_a_day_after(
     conn, fake
 ) -> None:
-    """The full pass of the collection marks the row in the trash gone; the next pass
-    of the pages marks the page under it gone too, its body dropped, as a sweep would,
-    not at the next daily sweep. Back from the trash, the row brings it back, its
-    body read again."""
+    """The full pass of the collection marks the row in the trash gone; a pass of the
+    pages once search lists what went with it (`write.SEARCH_LAG_S`) marks the page
+    under it gone too, its body dropped, as a sweep would, not at the next daily
+    sweep. Back from the trash, the row brings it back, its body read again."""
     clock = FakeClock()
     runner = _row_with_a_page_under_it(fake, conn, clock)
     fake.trash(page_id(1))
@@ -555,6 +563,8 @@ def test_the_page_under_a_row_goes_in_the_pass_after_the_row_went_not_a_day_afte
     for _ in range(2):  # the pages may come before the collection in a tick
         run_once(runner, clock)
     assert _gone(conn, 1)
+    clock.advance(write.SEARCH_LAG_S)
+    run_once(runner, clock)
     assert _gone(conn, CHILD)
     assert stored(conn, CHILD) is None
 
@@ -563,6 +573,8 @@ def test_the_page_under_a_row_goes_in_the_pass_after_the_row_went_not_a_day_afte
     fake.put_page(DS_A, loan(1, db.stamp(clock.now)))  # restoring edits it
     for _ in range(2):
         run_once(runner, clock)
+    clock.advance(write.SEARCH_LAG_S)
+    run_once(runner, clock)
     assert not _gone(conn, CHILD)
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
 

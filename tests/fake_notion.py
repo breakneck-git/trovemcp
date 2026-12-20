@@ -446,6 +446,11 @@ class FakeNotion:
         """Leave the page out of every query while it stays live when read by id."""
         self._hidden.add(page_id)
 
+    def show(self, page_id: str) -> None:
+        """Have queries list a page `hide` left out again, as search's index does
+        some seconds after a page changed."""
+        self._hidden.discard(page_id)
+
     def set_parent(self, page_id: str, parent: dict) -> None:
         """Give the page another `parent` as is: it leaves every query of its old source."""
         self._pages[page_id]["parent"] = parent

@@ -13,7 +13,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, fields
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 from trove import body_search, db
@@ -335,48 +335,68 @@ def _upsert_row(
             touched.add(old["data_source_id"])
     if revived:
         # The pages that went with it, under it, are met only in the whole list.
-        note_sweep(conn)
+        note_sweep(conn, now)
     return Upsert(changed=changed, revived=revived)
 
 
 # Notes that the next pass of the pages outside databases must read the whole list
-# (sweep), once its wait after the last is over (`outside._note_due`): a page was marked gone and written live again, or a row of a collection
-# was marked gone — the pages under a row are in `pages`, and those that went with
-# it (a row in the trash) are met only by a sweep (`outside.outside_pass`), not by
-# the incremental pass: their edit times are as they were. A table of the writer's
-# connection alone (TEMP), no part of the file. Each note is numbered: a sweep takes
-# off only those made before it began to read the whole list, not one a write made
-# while it read (the writer's lock is held for a transaction, not a pass), and only
-# once it has read the list; one that failed on its way leaves them. A process
-# that stops between the note and the pass loses it (a restart of the daemon): the
-# daily sweep is left, a day at most.
-_SWEEP = "CREATE TEMP TABLE IF NOT EXISTS sweep_needed(n INTEGER PRIMARY KEY AUTOINCREMENT)"
+# (sweep), once its wait after the last is over (`outside._note_due`): a page was marked
+# gone and written live again, or a row of a collection was marked gone — the pages
+# under a row are in `pages`, and those that went with it (a row in the trash) are met
+# only by a sweep (`outside.outside_pass`), not by the incremental pass: their edit
+# times are as they were. A table of the writer's connection alone (TEMP), no part of
+# the file. A note is due `SEARCH_LAG_S` after the change: search lists the pages that
+# came back or went with it only some seconds later, and a sweep before would not meet
+# them. Each note is numbered: a sweep takes off only those due when it began to read
+# the whole list and made before it, not one a write made while it read (the writer's
+# lock is held for a transaction, not a pass), and only once it has read the list; one
+# that failed on its way leaves them. A process that stops between the note and the
+# pass loses it (a restart of the daemon): the daily sweep is left, a day at most.
+_SWEEP = ("CREATE TEMP TABLE IF NOT EXISTS sweep_needed("
+          "n INTEGER PRIMARY KEY AUTOINCREMENT, due_at TEXT NOT NULL)")
+# How long after a change search lists the pages under it: 17-20 s measured, three
+# times that. ASSUMPTION: Notion promises no bound on the lag of its index; a page
+# search lists later still is met by the daily sweep.
+SEARCH_LAG_S = 60
 
 
-def note_sweep(conn: sqlite3.Connection) -> None:
-    """Say that the next pass of the pages outside databases must sweep, inside the
-    caller's transaction."""
+def note_sweep(conn: sqlite3.Connection, at: str) -> None:
+    """Say that a pass of the pages outside databases must sweep once search lists
+    what changed at `at`, inside the caller's transaction."""
+    due = db.stamp(datetime.fromisoformat(at) + timedelta(seconds=SEARCH_LAG_S))
     conn.execute(_SWEEP)
-    conn.execute("INSERT INTO temp.sweep_needed DEFAULT VALUES")
+    conn.execute("INSERT INTO temp.sweep_needed(due_at) VALUES (?)", (due,))
 
 
-def sweep_needed(conn: sqlite3.Connection) -> int | None:
-    """The number of the last note that a sweep is needed (`note_sweep`), not taken
-    off by a sweep (`swept`); None when there is none."""
+def sweep_needed(conn: sqlite3.Connection, now: str) -> int | None:
+    """The number of the last note that a sweep is needed (`note_sweep`) due at `now`
+    and not taken off by a sweep (`swept`); None when there is none."""
     conn.execute(_SWEEP)
-    row = conn.execute("SELECT max(n) FROM temp.sweep_needed").fetchone()
+    row = conn.execute("SELECT max(n) FROM temp.sweep_needed WHERE " + _DUE,
+                       (_stamped(now),)).fetchone()
     return None if row[0] is None else int(row[0])
 
 
-def swept(conn: sqlite3.Connection, upto: int | None) -> None:
-    """A sweep of the pages outside databases that began to read the whole list
-    when `upto` was the last note (`sweep_needed`) ended: those notes are met. None:
-    no note is taken off."""
+def swept(conn: sqlite3.Connection, upto: int | None, now: str) -> None:
+    """A sweep of the pages outside databases that began to read the whole list at
+    `now`, when `upto` was the last note due (`sweep_needed`): those notes are met.
+    None: no note is taken off."""
     if upto is None:
         return
     with transaction(conn):
         conn.execute(_SWEEP)
-        conn.execute("DELETE FROM temp.sweep_needed WHERE n <= ?", (upto,))
+        conn.execute("DELETE FROM temp.sweep_needed WHERE n <= ? AND " + _DUE,
+                     (upto, _stamped(now)))
+
+
+# Which notes a sweep that begins at a time meets: one condition for the pass that
+# asks for a sweep and for the sweep that takes the notes off.
+_DUE = "due_at <= ?"
+
+
+def _stamped(moment: str) -> str:
+    """A time in the database's format, that sorts as text against `due_at`."""
+    return db.stamp(datetime.fromisoformat(moment))
 
 
 def unchanged(
@@ -458,7 +478,7 @@ def mark_gone(
             if source.data_source_id != db.PAGES:
                 # Rows went: the pages under one in the trash go with it. Those under
                 # pages are met in the pass that marks the pages above.
-                note_sweep(conn)
+                note_sweep(conn, at)
     return count
 
 

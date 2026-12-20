@@ -85,6 +85,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A row of a database or a page back from the trash, or a row gone, has the pages
+  outside databases swept a minute after it at the soonest: search lists the pages
+  that came back or went with it only some seconds later (17-20 s measured), and a
+  sweep sooner did not meet them and took the note off, so a page under a row
+  restored stayed gone until the daily sweep. A sweep, the daily one too, leaves a
+  note that is not due yet. The wait after the last sweep is as it was.
 - `update_page` and its revert refuse to write a title or text with 25 page or user
   mentions or more that cannot be read whole (`notion_error`), as they refused such a
   relation or people list: Notion gives no more than 25 in a page, so an edit past them

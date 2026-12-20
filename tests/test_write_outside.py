@@ -18,7 +18,7 @@ from test_write_daemon import DS_MAIN, NOW, P1, P2, PROFILES, Daemon
 
 from trove import db, sources
 from trove.settings import SyncSettings
-from trove.sync import outside
+from trove.sync import outside, write
 
 
 def _id(n: int) -> str:
@@ -401,14 +401,16 @@ def test_a_row_trashed_through_the_daemon_takes_the_page_under_it_in_the_next_pa
     daemon: Daemon,
 ) -> None:
     """The row goes to the trash and the page under it with it, in Notion: the next
-    pass of the pages, an hour on, reads the whole list (a sweep), not the edits
-    since its mark alone, and marks that page gone too."""
+    pass of the pages once search lists what went (`write.SEARCH_LAG_S` after the
+    trash, by the clock the write read) reads the whole list (a sweep), not the
+    edits since its mark alone, and marks that page gone too."""
     assert trash(daemon, P1, "rows")["ok"] is True
     assert not gone(daemon, UNDER_ROW)
 
     pages = sources.named(daemon.conn, daemon.settings, db.PAGES)
     assert pages is not None
-    later = db.stamp(datetime.fromisoformat(NOW) + timedelta(hours=1))
+    later = db.stamp(db.now_utc() + timedelta(seconds=write.SEARCH_LAG_S))
+    assert later > db.stamp(datetime.fromisoformat(NOW) + timedelta(hours=1))
     outside.outside_pass(daemon.conn, daemon.client, daemon.settings, pages, later)
 
     kind = daemon.conn.execute(

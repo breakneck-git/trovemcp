@@ -2176,6 +2176,170 @@ def test_a_row_gone_and_a_sweep_with_a_gap_take_the_note_off(
     assert last_run(conn)["kind"].startswith("incremental")
 
 
+# -- a note waits for search to see what changed ------------------------------------
+#
+# Search lists a page under a row that came back from the trash only some seconds
+# later (17-20 s measured). A note is due `write.SEARCH_LAG_S` after it was made: a
+# sweep before would not meet the page, and would take the note off.
+
+
+def with_bodies(path: Path) -> Settings:
+    settings = settings_for(db_path=path)
+    return dataclasses.replace(
+        settings, bodies=dataclasses.replace(settings.bodies, enabled=True))
+
+
+def pass_of_pages(conn: sqlite3.Connection, fake: FakeNotion, settings: Settings,
+                  at: datetime) -> None:
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+    outside.outside_pass(conn, client_for(fake), settings, pages, db.stamp(at))
+
+
+def a_row_gone_with_the_page_under_it(
+    conn: sqlite3.Connection, fake: FakeNotion, settings: Settings, child: dict
+) -> Source:
+    """Row 1 of DS_A with `child` under it, both read; the row then in the trash and
+    marked gone, and the child gone with it at the sweep after."""
+    put_pages(fake, 3)
+    row = page(1)
+    fake.put_loose_page(child, under(row["id"]))
+    pass_of_pages(conn, fake, settings, T0)
+    rows = a_row(conn, settings.host.db_path, T0)
+    fake.trash(row["id"])
+    assert write.mark_gone(conn, rows, [row["id"]], db.stamp(T0)) == 1
+    pass_of_pages(conn, fake, settings, windows(1))
+    assert child["id"] not in in_pages(conn)
+    return rows
+
+
+def swept(conn: sqlite3.Connection, fake: FakeNotion, settings: Settings, at: datetime
+          ) -> bool:
+    """Whether the pass of the pages at `at` was a sweep (an idle pass adds to the
+    hour's row, not one of its own)."""
+    before = full_runs(conn)
+    pass_of_pages(conn, fake, settings, at)
+    return full_runs(conn) > before
+
+
+def queued(conn: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT page_id FROM body_queue")}
+
+
+def test_a_row_back_has_its_sweep_once_search_lists_what_came_back(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    settings = with_bodies(path)
+    child = loose(50, T0 - timedelta(days=30))
+    a_row_gone_with_the_page_under_it(conn, fake, settings, child)
+    back = windows(3)
+    fake.restore(page(1)["id"])
+    fake.hide(child["id"])  # search does not list it yet
+    a_row(conn, path, back)  # the row back: a note
+
+    assert not swept(conn, fake, settings, back + timedelta(seconds=8))
+    assert child["id"] not in in_pages(conn)
+
+    fake.show(child["id"])  # 20 s on
+    assert swept(conn, fake, settings, back + timedelta(seconds=write.SEARCH_LAG_S))
+    assert child["id"] in in_pages(conn)
+    assert child["id"] in queued(conn)
+
+
+def test_the_daily_sweep_before_a_note_is_due_leaves_it(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    settings = with_bodies(path)
+    child = loose(50, T0 - timedelta(days=30))
+    a_row_gone_with_the_page_under_it(conn, fake, settings, child)
+    daily = windows(1) + timedelta(days=1)
+    back = daily - timedelta(seconds=8)
+    fake.restore(page(1)["id"])
+    fake.hide(child["id"])
+    a_row(conn, path, back)
+
+    assert swept(conn, fake, settings, daily)
+    assert child["id"] not in in_pages(conn)
+
+    fake.show(child["id"])
+    # The note is due; a sweep for it waits full_interval_s after the last, as it did.
+    assert not swept(conn, fake, settings, back + timedelta(seconds=write.SEARCH_LAG_S))
+    assert swept(conn, fake, settings,
+                 daily + timedelta(seconds=settings.sync.full_interval_s))
+    assert child["id"] in in_pages(conn)
+
+
+def test_a_row_gone_has_its_sweep_once_the_note_is_due(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    settings = with_bodies(path)
+    put_pages(fake, 3)
+    row = page(1)
+    child = loose(50, T0 - timedelta(days=30))
+    fake.put_loose_page(child, under(row["id"]))
+    pass_of_pages(conn, fake, settings, T0)
+    rows = a_row(conn, path, T0)
+    gone = windows(1)
+    fake.trash(row["id"])
+    assert write.mark_gone(conn, rows, [row["id"]], db.stamp(gone)) == 1
+
+    assert not swept(conn, fake, settings, gone + timedelta(seconds=8))
+    assert child["id"] in in_pages(conn)
+
+    assert swept(conn, fake, settings, gone + timedelta(seconds=write.SEARCH_LAG_S))
+    assert child["id"] not in in_pages(conn)
+    assert not swept(conn, fake, settings, windows(3))
+
+
+def test_a_sweep_leaves_a_note_made_before_it_that_is_not_due_yet(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """Notes are not made in the order of their times: a write through the daemon
+    reads the clock after the pass began. One made first and due later stays through
+    a sweep for one due now."""
+    settings = with_bodies(path)
+    put_pages(fake, 3)
+    pass_of_pages(conn, fake, settings, T0)
+    rows = a_row(conn, path, T0)
+    rows_b = Source(name="rows_b", data_source_id=DS_B)
+    write.ensure_source(conn, rows_b, None)
+    write.upsert_page(conn, rows_b, page(2), {}, "v-row", None, db.stamp(T0))
+    gone = windows(1)
+    write.mark_gone(conn, rows_b, [page(2)["id"]], db.stamp(gone + timedelta(seconds=30)))
+    write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(gone))
+
+    assert swept(conn, fake, settings, gone + timedelta(seconds=write.SEARCH_LAG_S))
+    later = gone + timedelta(seconds=write.SEARCH_LAG_S + settings.sync.full_interval_s)
+    assert swept(conn, fake, settings, later)
+    assert not swept(conn, fake, settings,
+                     later + timedelta(seconds=settings.sync.full_interval_s))
+
+
+def test_a_note_made_while_a_sweep_reads_is_left_for_the_next(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A note made while the sweep reads, already due by the time it began: the sweep
+    may have read the list before the change, so it does not take it off."""
+    settings = with_bodies(path)
+    put_pages(fake, 3)
+    pass_of_pages(conn, fake, settings, T0)
+    rows = a_row(conn, path, T0)
+    landed: list[bool] = []
+
+    def gone_while_read() -> None:
+        if not landed:
+            landed.append(True)
+            write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(T0))
+
+    fake.slow("POST", gone_while_read)
+    assert swept(conn, fake, settings, windows(1) + timedelta(days=1))
+    assert landed
+    fake.slow("POST", lambda: None)
+
+    assert swept(conn, fake, settings, windows(2) + timedelta(days=1))
+    assert not swept(conn, fake, settings, windows(3) + timedelta(days=1))
+
+
 def full_runs(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?"
                         " AND kind = 'full'", (db.PAGES,)).fetchone()[0]
