@@ -1064,6 +1064,10 @@ the API is down is half the point.
   edited or its body written through the daemon, once more after the minute
   of an edit (Notion stamps edits to the minute), and a week after its last
   read in any case: an edit deep inside a body may not mark the page edited.
+  So too a copy of a synced block: an edit of its original marks only the
+  original's page edited, so the copy in another page's body, as `read_body`
+  answers it from the database and as `search` finds it, may be up to that week
+  behind; read live (a page edited since, or `with_ids`), it is current.
   `read_body` then answers from that copy
   while the page has not been edited since and the sync is not behind, and
   reads live otherwise; with the daemon down, or with no `[write]`, a copy that
