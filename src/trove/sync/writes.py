@@ -1427,10 +1427,7 @@ class WriteService:
         """The page found with the lists it was asked to hold whole: one of 25 or
         more comes cut in a query."""
         props = by_id(page.get("properties") or {})
-        cut = {
-            p.pid for p in create.planned
-            if p.kind in ("relation", "people") and capped(props.get(p.pid) or {})
-        }
+        cut = _cut(props, create.planned)
         if not cut:
             return page
         try:
@@ -3386,8 +3383,9 @@ def _at_version(page: dict, read: _Read, expected: str, conflict: Callable[[], s
 
 
 def _check_cut(page: dict, planned: list[Planned], read: _Read) -> dict[str, Any]:
-    """The relation and people lists of `planned` that come cut in the page, as the
-    page at its version read them whole (`read`), by property id. One longer than
+    """The values of `planned` that may come cut in the page (`_cut`), as the page
+    at its version read them whole (`read`), by property id. The one check that a
+    write sends no value it could not read whole, whatever `_Beside` let by. One longer than
     Trove reads is not covered by the version, which is CAPPED for it on both
     sides: `version_conflict`; one that could not be read is no edit:
     `notion_error`."""
@@ -3409,10 +3407,10 @@ def _check_cut(page: dict, planned: list[Planned], read: _Read) -> dict[str, Any
 
 
 def _cut(properties: Mapping[str, Any], planned: list[Planned]) -> set[str]:
-    """The ids of the relation and people lists of a write that come cut in the
-    page (`properties` by id): 25 or more."""
-    return {p.pid for p in planned
-            if p.kind in ("relation", "people") and capped(properties.get(p.pid) or {})}
+    """The ids of the values of a write that may come cut in the page (`properties`
+    by id), by the rule the sync reads them whole by (`capped`): a relation or
+    people list of 25 or more, a title or text with 25 page or user mentions."""
+    return {p.pid for p in planned if capped(properties.get(p.pid) or {})}
 
 
 def _flat(prop: Any) -> Any:
@@ -3449,7 +3447,8 @@ def _refuse_uploaded_since(write_id: int, lost: list[str]) -> None:
 
 
 def _unread(names: list[str]) -> str:
-    return "a list of 25 or more could not be read whole: " + ", ".join(sorted(names))
+    return ("a list of 25 or more, or a text of 25 mentions or more, could not be read "
+            "whole: " + ", ".join(sorted(names)))
 
 
 def _unchanged(before: Any, now: Any) -> bool:

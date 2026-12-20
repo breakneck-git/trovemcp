@@ -76,6 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `update_page` and its revert refuse to write a title or text with 25 page or user
+  mentions or more that cannot be read whole (`notion_error`), as they refused such a
+  relation or people list: Notion gives no more than 25 in a page, so an edit past them
+  was not seen and the write went over it.
 - A profile file written in place at the same size, its mtime put back, is read again:
   the daemon told it by mtime, size, inode and owner, and went on with the old profiles.
 - A write call whose `profile` is not a string is refused (`config_invalid` or

@@ -37,9 +37,19 @@ MANY = [page_id(100 + i) for i in range(30)]
 CROWD = [page_id(300 + i) for i in range(30)]
 
 
-def _page(*, link: list[str] = MANY, who: list[str] = CROWD, edited: str = LATER) -> dict:
+def _mentions(ids: list[str]) -> list[dict]:
+    """A text of a mention of each page `ids`, as Notion gives one."""
+    return [{"type": "mention", "mention": {"type": "page", "page": {"id": i}},
+             "plain_text": "x", "href": None, "annotations": {}} for i in ids]
+
+
+MENTIONED = _mentions(MANY)
+
+
+def _page(*, link: list[str] = MANY, who: list[str] = CROWD, edited: str = LATER,
+          notes: list[dict] | None = None) -> dict:
     """P4 whole, as the fake keeps it: it answers with the lists cut."""
-    page = main_page(4, link=link, edited=edited)
+    page = main_page(4, link=link, edited=edited, notes=notes)
     page["properties"]["Who"]["people"] = [{"object": "user", "id": i} for i in who]
     return page
 
@@ -216,6 +226,67 @@ def test_a_list_that_cannot_be_read_now_hides_no_edit_synced_since_the_read(
                          properties={"Done": True})
 
     assert answer["ok"] is False, answer
+    assert fake.patches() == []
+
+
+def _start_mentioned(daemon: Daemon, fake: FakeNotion) -> str:
+    fake.cut_long_lists()
+    fake.put_page(DS_MAIN, _page(notes=MENTIONED, edited="2026-10-16T10:00:00.000Z"))
+    _synced(daemon)
+    return _queried(daemon)
+
+
+def test_a_text_that_cannot_be_read_now_stops_a_write_of_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start_mentioned(daemon, fake)
+    # Someone edits the text past its 25th mention; it cannot be read whole now.
+    fake.put_page(DS_MAIN, _page(notes=_mentions(MANY[:29] + [page_id(200)]),
+                                 edited="2026-10-16T12:00:00Z"))
+    fake.fail(r"/properties/enot", 400, times=10_000)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Notes": "over"}, allow_flatten=True)
+
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert "Notes" in answer["error"]
+    assert fake.patches() == []
+
+
+def test_a_text_the_sync_could_not_read_whole_stops_a_write_of_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail(r"/properties/enot", 400, times=10_000)
+    version = _start_mentioned(daemon, fake)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Notes": "over"}, allow_flatten=True)
+
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert fake.patches() == []
+
+
+def test_a_text_read_whole_is_written(daemon: Daemon, fake: FakeNotion) -> None:
+    version = _start_mentioned(daemon, fake)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Notes": "over"}, allow_flatten=True)
+
+    assert answer["ok"] is True, answer
+    assert answer["version"] == _queried(daemon)
+
+
+def test_a_text_edited_past_its_25th_mention_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start_mentioned(daemon, fake)
+    fake.put_page(DS_MAIN, _page(notes=_mentions(MANY[:29] + [page_id(200)]),
+                                 edited="2026-10-16T12:00:00Z"))
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Notes": "over"}, allow_flatten=True)
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert fake.patches() == []
 
 

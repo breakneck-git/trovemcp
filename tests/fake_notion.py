@@ -415,8 +415,9 @@ class FakeNotion:
 
     def cut_long_lists(self) -> None:
         """Answer pages as Notion does: a relation or people list past 25 comes
-        cut to its first 25, a relation with has_more true; the whole list is read
-        through the property item endpoint."""
+        cut to its first 25, a relation with has_more true, and a title or text
+        with more than 25 page or user mentions ends at the 25th; the whole value
+        is read through the property item endpoint, one rich text a property item."""
         self._cut_lists = True
 
     def drop_item_results(self) -> None:
@@ -1574,13 +1575,18 @@ class FakeNotion:
                 prop = {**prop, kind: prop[kind][:25]}
                 if kind == "relation":
                     prop["has_more"] = True
+            if kind in ("title", "rich_text"):
+                at = [n for n, x in enumerate(prop.get(kind) or []) if _referring(x)]
+                if len(at) > 25:
+                    prop = {**prop, kind: prop[kind][:at[24] + 1]}
             props[name] = prop
         return {**page, "properties": props}
 
     def _whole_items(self, page_id: str, prop_id: str) -> list[dict] | None:
         prop = next((p for p in self._pages[page_id]["properties"].values()
                      if p.get("id") == prop_id), None)
-        if prop is None or prop.get("type") not in ("relation", "people"):
+        if prop is None or prop.get("type") not in ("relation", "people", "title",
+                                                     "rich_text"):
             return None
         kind = prop["type"]
         return [{"object": "property_item", "type": kind, kind: item}
@@ -1604,6 +1610,13 @@ class FakeNotion:
         if self._resultless:
             del answer["results"]
         return answer
+
+
+def _referring(rich: dict) -> bool:
+    """Whether a rich text is a mention of a page or a person: Notion gives 25 of
+    them in a page's title or text, the rest through the property item endpoint."""
+    return rich.get("type") == "mention" and (rich.get("mention") or {}).get("type") in (
+        "page", "user")
 
 
 _READ_ONLY = frozenset({
