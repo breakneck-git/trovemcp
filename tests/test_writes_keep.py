@@ -53,13 +53,6 @@ def loans():
         yield fake
 
 
-@pytest.fixture
-def conn(tmp_path: Path):
-    conn = db.open_writer(tmp_path / "trove.db")
-    yield conn
-    conn.close()
-
-
 def client_for(fake: FakeNotion):
     from trove.notion import NotionClient
     return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)

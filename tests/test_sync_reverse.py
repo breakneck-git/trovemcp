@@ -14,14 +14,12 @@ import json
 import logging
 import sqlite3
 import threading
-from pathlib import Path
 
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
-from trove import db
 from trove.flatten import strip_volatile
 from trove.notion import (
     NotionClient,
@@ -115,13 +113,6 @@ def fake():
         fake.add_source(DS, {"title": [], "properties": dict(LOANS_SCHEMA)})
         fake.add_source(DS_OTHER, {"title": [], "properties": dict(OTHER_SCHEMA)})
         yield fake
-
-
-@pytest.fixture
-def conn(tmp_path: Path):
-    conn = db.open_writer(tmp_path / "trove.db")
-    yield conn
-    conn.close()
 
 
 def client_for(fake: FakeNotion) -> NotionClient:

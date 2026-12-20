@@ -109,13 +109,6 @@ def fake():
         yield fake
 
 
-@pytest.fixture
-def conn(tmp_path: Path):
-    conn = db.open_writer(tmp_path / "trove.db")
-    yield conn
-    conn.close()
-
-
 def client_for(fake: FakeNotion) -> NotionClient:
     return NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
                         sleep=lambda s: None)

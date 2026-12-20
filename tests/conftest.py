@@ -39,6 +39,8 @@ from daemon import (
 from db_fixtures import SyncDb, build, settings_toml
 from fake_notion import FakeNotion
 
+from trove import db
+
 # What the server answers with beyond [[sources]]: field names are those of
 # `db_fixtures.SCHEMAS`.
 SCENARIOS = """
@@ -129,6 +131,14 @@ def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
     d = Daemon(short_dir, fake)
     yield d
     d.close()
+
+
+@pytest.fixture
+def conn(tmp_path: Path) -> Iterator[sqlite3.Connection]:
+    """A writer of the database a sync test fills."""
+    conn = db.open_writer(tmp_path / "trove.db")
+    yield conn
+    conn.close()
 
 
 @pytest.fixture

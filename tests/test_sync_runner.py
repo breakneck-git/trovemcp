@@ -120,13 +120,6 @@ def runner_fake():
         yield fake
 
 
-@pytest.fixture(name="conn")
-def runner_conn(tmp_path: Path):
-    conn = db.open_writer(tmp_path / "trove.db")
-    yield conn
-    conn.close()
-
-
 def make_runner(
     conn: sqlite3.Connection,
     fake: FakeNotion,

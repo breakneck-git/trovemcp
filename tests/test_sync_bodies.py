@@ -15,7 +15,6 @@ import sqlite3
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -93,13 +92,6 @@ def fake():
         fake.add_source(DS_A, {"title": [], "properties": {}})
         fake.add_source(DS_B, {"title": [], "properties": {}})
         yield fake
-
-
-@pytest.fixture
-def conn(tmp_path: Path):
-    conn = db.open_writer(tmp_path / "trove.db")
-    yield conn
-    conn.close()
 
 
 def client_for(fake: FakeNotion) -> NotionClient:

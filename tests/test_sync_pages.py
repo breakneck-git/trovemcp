@@ -25,7 +25,6 @@ from test_sync_discover import (  # noqa: F401 - fixtures
     NOW,
     T0,
     client_for,
-    discover_conn,
     discover_fake,
     discover_path,
     page,

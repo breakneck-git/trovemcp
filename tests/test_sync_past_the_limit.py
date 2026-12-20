@@ -9,7 +9,6 @@ and value is invented.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
@@ -32,7 +31,6 @@ from test_sync_window import DS as WINDOW_DS
 from test_sync_window import ENTRIES, NOW, START, WINDOW_UTC, make_entry, window_schema
 from test_sync_window import SETTINGS as WINDOW_SETTINGS
 
-from trove import db
 from trove.notion import NotionClient, NotionHTTPError, NotionIncomplete
 from trove.sync import passes
 
@@ -45,13 +43,6 @@ def large_fake():
     with FakeNotion() as fake:
         fake.add_source(DS, {"title": [], "properties": {}})
         yield fake
-
-
-@pytest.fixture(name="conn")
-def large_conn(tmp_path: Path):
-    conn = db.open_writer(tmp_path / "trove.db")
-    yield conn
-    conn.close()
 
 
 def minute(n: int) -> str:

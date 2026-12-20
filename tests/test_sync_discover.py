@@ -78,13 +78,6 @@ def discover_path(tmp_path: Path) -> Path:
     return tmp_path / "trove.db"
 
 
-@pytest.fixture(name="conn")
-def discover_conn(path: Path):
-    conn = db.open_writer(path)
-    yield conn
-    conn.close()
-
-
 def client_for(fake: FakeNotion) -> NotionClient:
     return NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 

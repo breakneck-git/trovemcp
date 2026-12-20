@@ -9,14 +9,11 @@ and the database a fresh file per test. Every id and value is invented.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
-from trove import db
 from trove.notion import NotionClient
 from trove.settings import Source, SyncSettings
 from trove.sync import passes
@@ -58,13 +55,6 @@ def fake():
     with FakeNotion() as fake:
         fake.add_source(DS, {"title": [], "properties": dict(SCHEMA)})
         yield fake
-
-
-@pytest.fixture
-def conn(tmp_path: Path):
-    conn = db.open_writer(tmp_path / "trove.db")
-    yield conn
-    conn.close()
 
 
 def client_for(fake: FakeNotion) -> NotionClient:

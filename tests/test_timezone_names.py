@@ -17,7 +17,6 @@ from db_fixtures import SyncDb, build_for_readers, host_settings, settings_for
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
-from trove import db
 from trove.aggregate import aggregate
 from trove.catalog import Catalog
 from trove.config import Collection, Scenarios
@@ -198,13 +197,6 @@ def fake() -> Iterator[FakeNotion]:
             "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
             "Start": {"id": START, "name": "Start", "type": "date", "date": {}}}})
         yield fake
-
-
-@pytest.fixture
-def conn(tmp_path: Path):
-    conn = db.open_writer(tmp_path / "trove.db")
-    yield conn
-    conn.close()
 
 
 def run_full(fake: FakeNotion, conn, zone: str, now: str) -> passes.FullCounters:

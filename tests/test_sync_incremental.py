@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 from db_fixtures import host_settings
@@ -101,13 +100,6 @@ def fake():
         fake.add_source(DS_LOG, {"title": [], "properties": dict(LOG_SCHEMA)})
         fake.add_source(DS_OTHER, {"title": [], "properties": {}})
         yield fake
-
-
-@pytest.fixture
-def conn(tmp_path: Path):
-    conn = db.open_writer(tmp_path / "trove.db")
-    yield conn
-    conn.close()
 
 
 def client_for(fake: FakeNotion) -> NotionClient:

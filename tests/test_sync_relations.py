@@ -8,14 +8,12 @@ Notion is the fake on 127.0.0.1. Every id and value is invented.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
-from trove import db
 from trove.flatten import strip_volatile
 from trove.notion import NotionClient
 from trove.settings import Source
@@ -98,13 +96,6 @@ def fake():
     with FakeNotion() as fake:
         fake.add_source(DS, {"title": [], "properties": {}})
         yield fake
-
-
-@pytest.fixture
-def conn(tmp_path: Path):
-    conn = db.open_writer(tmp_path / "trove.db")
-    yield conn
-    conn.close()
 
 
 def client_for(fake: FakeNotion) -> NotionClient:
