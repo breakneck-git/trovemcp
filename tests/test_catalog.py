@@ -636,7 +636,7 @@ def _v1(path: Path) -> None:
     """A file the sync made at db_schema 1 and has not migrated yet."""
     conn = sqlite3.connect(path, isolation_level=None)
     conn.execute("PRAGMA journal_mode=WAL")
-    for statement in db._MIGRATIONS[1].split(";\n"):
+    for statement in db._V1.split(";\n"):
         if statement.strip():
             conn.execute(statement)
     db.set_meta(conn, "db_schema", "1", NOW)

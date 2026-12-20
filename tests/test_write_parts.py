@@ -301,8 +301,8 @@ def test_migration_adds_writes_and_fetched_at_and_repeats_harmlessly(tmp_path: P
 def test_a_v2_file_with_pages_migrates(tmp_path: Path) -> None:
     path = tmp_path / "t.db"
     raw = sqlite3.connect(path)
-    for version in (1, 2):
-        for statement in db._statements(db._MIGRATIONS[version]):
+    for script in (db._V1, db._V2):
+        for statement in db._statements(script):
             raw.execute(statement)
     raw.execute("INSERT INTO sync_meta VALUES ('db_schema', '2', 'x')")
     raw.execute(f"INSERT INTO data_sources(id, collection) VALUES ('{DS}', 'example_db')")
@@ -334,8 +334,8 @@ def _source():
 def test_a_v3_file_migrates_to_take_unknown_and_keeps_its_rows(tmp_path: Path) -> None:
     path = tmp_path / "t.db"
     raw = sqlite3.connect(path)
-    for version in (1, 2, 3):
-        for statement in db._statements(db._MIGRATIONS[version]):
+    for script in (db._V1, db._V2, db._V3):
+        for statement in db._statements(script):
             raw.execute(statement)
     raw.execute("INSERT INTO sync_meta VALUES ('db_schema', '3', 'x')")
     raw.execute(

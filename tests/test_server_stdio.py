@@ -474,7 +474,7 @@ def test_a_database_of_an_older_schema_is_refused_in_words(tmp_path: Path) -> No
     path = tmp_path / "trove.db"
     conn = sqlite3.connect(path, isolation_level=None)
     conn.execute("PRAGMA journal_mode=WAL")
-    for statement in db._MIGRATIONS[1].split(";\n"):
+    for statement in db._V1.split(";\n"):
         if statement.strip():
             conn.execute(statement)
     db.set_meta(conn, "db_schema", "1", NOW)
