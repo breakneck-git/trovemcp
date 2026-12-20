@@ -39,10 +39,12 @@ the answer gives as `diff`, `deleted` and `lost_files`: all are as the last look
 a request found them. What is sent stays as it was first made.
 
 A revert of a schema change writes back what the row holds from before: a
-rename, a configuration, the title, the icon. An added property or option is
-not taken away by a revert — that loses data, and the values in Trove are no
-proof that none was written: a property goes by update_schema_destructive, an
-option by hand in Notion. A destructive change has no
+rename, a configuration, the title, the icon. A change that added a property or
+an option is not reverted at all, its renames, title and icon included: taking
+the addition away loses data, and the values in Trove are no proof that none
+was written. The revert is refused whole before anything is sent: a property
+goes by update_schema_destructive, an option by hand in Notion, the rest by
+update_schema. A destructive change has no
 revert: a deleted property comes back only by hand in Notion; a removed option
 by add_options, without the values the pages held.
 """

@@ -154,6 +154,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   move. Before, `describe` gave the old hash until the next full pass, and
   `update_schema` with it was a `version_conflict` that `describe` could not
   resolve.
+- The descriptions of `revert` and `update_schema` say what is refused: a revert
+  of a schema change that added a property or an option is refused whole, and
+  the revert of a `delete_blocks` has no revert of its own.
 - The description of `comments` says how far its `oldest first` goes: Notion gives
   a comment's `created_time` to the minute, so those of one minute stand as they
   were listed (the page's own, then block by block), not as they were made.

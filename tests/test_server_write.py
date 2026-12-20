@@ -1092,6 +1092,17 @@ def test_the_tools_say_the_revert_of_a_replace_goes_in_parts(daemon: Daemon) -> 
     assert "in parts" in replace and "'left'" in replace
 
 
+def test_the_revert_tool_says_the_revert_of_a_delete_blocks_has_no_revert(
+    daemon: Daemon,
+) -> None:
+    async def body(s: Session) -> dict[str, types.Tool]:
+        return await s.tools()
+
+    text = _session(_config(daemon), body, TROVE_PROFILE="editor")["revert"].description or ""
+    assert "The revert of a delete_blocks has no revert of its own" in text
+    assert "to trash its blocks again, delete_blocks them" in text
+
+
 def test_update_block_says_how_an_empty_paragraph_is_written(daemon: Daemon) -> None:
     async def body(s: Session) -> dict[str, types.Tool]:
         return await s.tools()

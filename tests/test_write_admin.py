@@ -788,7 +788,10 @@ def test_the_descriptions_say_how_the_revert_of_what_was_added_is_refused(
 
     for op in ("revert", "update_schema"):
         said = tools[op].description or ""
-        assert "(invalid_value where it added a property or an option)" in said, op
+        # Refused whole: nothing of such a change, its names or title, is put back.
+        assert "added a property or an option is refused whole" in said, op
+        assert "not an added property or option" not in said, op
+        assert "it does not take away an added" not in said, op
 
 
 def answered_otherwise(fake: FakeNotion, **more: object) -> None:
