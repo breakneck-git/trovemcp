@@ -869,6 +869,26 @@ def test_requests_with_no_answer_do_not_make_a_body_read_on_too_large(
     assert (kept["markdown"], kept["body_version"]) == (now["markdown"], now["body_version"])
 
 
+def test_a_body_too_large_after_requests_with_no_answer_records_the_ones_answered(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_read, "TREE_GETS_MAX", 3)
+    clock = FakeClock()
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", f"{i}") for i in range(350)])  # 4 requests
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    stop = threading.Event()
+    worker.drain(2, stop)  # two answered
+    fake.fail(r"/v1/blocks/.*/children", 503, times=3, retry_after="0")
+    worker.drain(1, stop)  # the third with no answer
+    assert stored(conn, 1) is None
+
+    worker.drain(3, stop)  # the third answered; a fourth is past the bound
+
+    too_large = json.loads(stored(conn, 1)["too_large"])
+    assert (too_large["gets"], too_large["gets_max"], too_large["blocks"]) == (3, 3, 300)
+
+
 def test_a_body_cut_by_no_answer_and_edited_since_is_read_anew_whole(conn, fake) -> None:
     clock = FakeClock()
     worker = _cut_by_no_answer(conn, fake, clock)
