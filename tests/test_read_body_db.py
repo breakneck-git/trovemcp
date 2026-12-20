@@ -25,6 +25,7 @@ from db_fixtures import NOW, SyncDb, page_id, settings_for, settings_toml, write
 from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
+from support import NOTION_VERSION
 from test_body import block
 from test_server_write import Stub, _env, _payload, _refusal
 
@@ -69,7 +70,7 @@ class Setup:
             self.fake.put_children(page, blocks)
         settings = dataclasses.replace(settings_for(self.path),
                                        bodies=BodySettings(enabled=True, rpm=600))
-        client = NotionClient("synthetic-token-0000", version="2026-03-11",
+        client = NotionClient("synthetic-token-0000", version=NOTION_VERSION,
                               base_url=self.fake.base_url, sleep=lambda s: None)
         worker = bodies.Worker(self.sync.conn, client, settings,
                                lambda: datetime(2026, 10, 18, 8, 1, tzinfo=UTC))

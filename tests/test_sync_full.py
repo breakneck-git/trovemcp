@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from fake_notion import FakeNotion
 from interrupting import Interrupting
+from support import NOTION_VERSION
 
 from trove import db
 from trove.catalog import Catalog
@@ -94,7 +95,7 @@ def conn(tmp_path: Path):
 
 
 def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def fill(fake: FakeNotion, count: int, **kwargs) -> None:
@@ -1034,7 +1035,7 @@ def test_a_stopped_full_pass_keeps_the_error_of_the_one_that_failed(
     stop = threading.Event()
     stop.set()
     stopping = NotionClient(
-        "t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None, stop=stop
+        "t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None, stop=stop
     )
     with pytest.raises(Stopped):
         passes.full_pass(conn, stopping, SETTINGS, SOURCE, T2)

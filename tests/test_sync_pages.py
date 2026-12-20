@@ -18,6 +18,7 @@ from unittest import mock
 
 import pytest
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 from test_sync_discover import (  # noqa: F401 - fixtures
     DS_A,
     DS_B,
@@ -1267,7 +1268,7 @@ def test_a_sweep_that_keeps_failing_for_the_moment_waits_longer_each_time(
     stop = threading.Event()
     stop.set()
     with pytest.raises(Stopped):
-        _sweep_with(conn, NotionClient("t", version="2026-03-11", base_url=fake.base_url,
+        _sweep_with(conn, NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url,
                                        sleep=lambda s: None, stop=stop), path, at)
     waits_for(at, interval)
     at += timedelta(seconds=interval)
@@ -1401,7 +1402,7 @@ def test_a_sweep_a_stop_cut_short_is_tried_again_after_full_interval_s(
     stopped_at = T0 + timedelta(seconds=outside.SWEEP_S)
     stop = threading.Event()
     stop.set()
-    stopping = NotionClient("t", version="2026-03-11", base_url=fake.base_url,
+    stopping = NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url,
                             sleep=lambda s: None, stop=stop)
     with pytest.raises(Stopped):
         _sweep_with(conn, stopping, path, stopped_at)
@@ -2513,7 +2514,7 @@ def test_a_note_after_sweeps_that_failed_waits_longer_and_a_stop_ends_the_row(
     stop = threading.Event()
     stop.set()
     with pytest.raises(Stopped):
-        _sweep_with(conn, NotionClient("t", version="2026-03-11", base_url=fake.base_url,
+        _sweep_with(conn, NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url,
                                        sleep=lambda s: None, stop=stop), path, at)
     waits_for(at, interval)
     at += timedelta(seconds=interval)

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 
 from trove import db, sources
 from trove.catalog import Catalog
@@ -89,7 +90,7 @@ def discover_conn(path: Path):
 
 
 def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+    return NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def runner_for(conn: sqlite3.Connection, fake: FakeNotion, settings: Settings) -> Runner:

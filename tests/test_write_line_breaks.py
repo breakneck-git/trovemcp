@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 from daemon import DS_MAIN, Daemon, text
 from fake_notion import BOT_ID, FakeNotion
+from support import NOTION_VERSION
 from test_write_create import OTHERS, create, daemon  # noqa: F401
 
 from trove import db
@@ -18,7 +19,7 @@ from trove.notion import NotionClient
 
 def test_the_fake_keeps_the_line_breaks_of_a_rich_text_as_notion_does(fake: FakeNotion) -> None:
     """A "\\r\\n" becomes "\\n"; a lone "\\r" is dropped."""
-    client = NotionClient("secret-xyz", version="2026-03-11", base_url=fake.base_url)
+    client = NotionClient("secret-xyz", version=NOTION_VERSION, base_url=fake.base_url)
     made = client.create_page({
         "parent": {"data_source_id": DS_MAIN},
         "properties": {"Name": {"title": [{"type": "text", "text": {"content": "a\r\nb\rc"}}]}},

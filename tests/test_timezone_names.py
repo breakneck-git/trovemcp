@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from db_fixtures import SyncDb, build_for_readers, settings_for
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 
 from trove import db
 from trove.aggregate import aggregate
@@ -212,7 +213,7 @@ def conn(tmp_path: Path):
 
 
 def run_full(fake: FakeNotion, conn, zone: str, now: str) -> passes.FullCounters:
-    client = NotionClient("t", version="2026-03-11", base_url=fake.base_url,
+    client = NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url,
                           sleep=lambda s: None)
     return passes.full_pass(conn, client, window_settings(zone), ENTRIES, now)
 

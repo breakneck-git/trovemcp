@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from daemon import TOKEN, Daemon
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 from test_sync_runner import FakeClock
 from test_write_admin import PROFILES_4, schema_call
 
@@ -167,7 +168,7 @@ def test_a_full_pass_stopped_after_the_change_leaves_the_next_tick_full(
     assert schema_call(daemon, ADDED)["ok"] is True
     now_on(clock)
     stop = threading.Event()
-    stopping = NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url,
+    stopping = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
                             sleep=stop.wait, stop=stop)
     fake.fail(query_of(daemon), 429, times=1, retry_after="30", then=stop.set)
     with pytest.raises(Stopped):

@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 from test_body import block
 
 from trove import body, body_search, db
@@ -101,7 +102,7 @@ def conn(tmp_path: Path):
 
 
 def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("synthetic-token-0000", version="2026-03-11",
+    return NotionClient("synthetic-token-0000", version=NOTION_VERSION,
                         base_url=fake.base_url, sleep=lambda s: None)
 
 
@@ -1320,7 +1321,7 @@ def test_a_slow_answer_takes_its_round_trip_off_the_time_of_the_read(conn, fake)
     same_minute_setup(conn, fake, clock, said=58)
     ticks = iter(range(0, 10**6, 5))
     # Every reading of the client's clock is 5 s on: the answer took 5 s.
-    slow = NotionClient("synthetic-token-0000", version="2026-03-11",
+    slow = NotionClient("synthetic-token-0000", version=NOTION_VERSION,
                         base_url=fake.base_url, sleep=lambda s: None,
                         clock=lambda: float(next(ticks)))
     worker = bodies.Worker(conn, slow, settings_for(), clock)

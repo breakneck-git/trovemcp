@@ -16,6 +16,7 @@ from typing import Any, Self
 
 import pytest
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 
 from trove.errors import TroveError
 from trove.notion import (
@@ -33,7 +34,6 @@ from trove.notion import (
 
 DS = "00000000-0000-4000-8000-0000000000f1"
 TOKEN = "secret-xyz"
-VERSION = "2026-03-11"
 
 
 class FakeTime:
@@ -76,7 +76,7 @@ def fake(time_: FakeTime):
 def client_for(fake: FakeNotion, time_: FakeTime, **kwargs) -> NotionClient:
     return NotionClient(
         TOKEN,
-        version=VERSION,
+        version=NOTION_VERSION,
         base_url=fake.base_url,
         sleep=time_.sleep,
         clock=time_.clock,
@@ -96,7 +96,7 @@ def test_sends_version_and_token_headers(fake: FakeNotion, time_: FakeTime) -> N
     method, path, body, headers = fake.requests[0]
     assert (method, path) == ("POST", f"/v1/data_sources/{DS}/query")
     assert header(headers, "Authorization") == f"Bearer {TOKEN}"
-    assert header(headers, "Notion-Version") == VERSION
+    assert header(headers, "Notion-Version") == NOTION_VERSION
     assert header(headers, "Content-Type") == "application/json"
     assert body == {"page_size": 100}
 
@@ -256,7 +256,7 @@ def test_network_error_is_retried_then_unavailable(time_: FakeTime) -> None:
         url = gone.base_url
     client = NotionClient(
         TOKEN,
-        version=VERSION,
+        version=NOTION_VERSION,
         base_url=url,
         sleep=time_.sleep,
         clock=time_.clock,
@@ -359,7 +359,7 @@ def test_error_text_has_no_token(fake: FakeNotion, time_: FakeTime) -> None:
     with FakeNotion() as gone:
         url = gone.base_url
     dead = NotionClient(
-        TOKEN, version=VERSION, base_url=url, sleep=time_.sleep, clock=time_.clock
+        TOKEN, version=NOTION_VERSION, base_url=url, sleep=time_.sleep, clock=time_.clock
     )
     collect(lambda: dead.get_page(page_id(1)))
 
@@ -998,7 +998,7 @@ def test_stop_cuts_a_retry_after_pause_short(fake: FakeNotion) -> None:
     # Real time: the wait is the stop event's, as in the process.
     fake.fail(r"/query$", 429, times=3, retry_after="30")
     stop = threading.Event()
-    client = NotionClient(TOKEN, version=VERSION, base_url=fake.base_url, stop=stop)
+    client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url, stop=stop)
     timer = threading.Timer(0.3, stop.set)
     timer.start()
     began = time.monotonic()
@@ -1044,7 +1044,7 @@ def test_the_log_of_a_retry_after_past_the_ceiling_says_the_number_not_the_text(
 def test_stop_cuts_a_pause_of_a_retry_after_past_the_ceiling_short(fake: FakeNotion) -> None:
     fake.fail(r"/query$", 429, times=3, retry_after="1e9")
     stop = threading.Event()
-    client = NotionClient(TOKEN, version=VERSION, base_url=fake.base_url, stop=stop)
+    client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url, stop=stop)
     timer = threading.Timer(0.3, stop.set)
     timer.start()
     began = time.monotonic()
@@ -1095,7 +1095,7 @@ class _RecordingTimeout:
 def test_a_socket_waits_at_most_10_s_by_default(fake: FakeNotion) -> None:
     # A SIGTERM does not break a blocked recv (PEP 475): a request already
     # out may hold the stop that long, and launchd waits 20 s (ExitTimeOut).
-    client = NotionClient(TOKEN, version=VERSION, base_url=fake.base_url)
+    client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url)
     opener = _RecordingTimeout(client._opener)
     client._opener = opener  # type: ignore[assignment]
     client.get_data_source(DS)
@@ -1165,7 +1165,7 @@ def test_every_loopback_host_goes_past_the_proxy(
         monkeypatch.setenv("HTTP_PROXY", proxy.url)
         # Port 9 (discard) has no listener: past the proxy the read fails.
         client = NotionClient(
-            TOKEN, version=VERSION, base_url=f"http://{host}:9/v1",
+            TOKEN, version=NOTION_VERSION, base_url=f"http://{host}:9/v1",
             sleep=time_.sleep, clock=time_.clock, max_retries=1,
         )
         try:
@@ -1187,7 +1187,7 @@ def test_last_answer_gives_the_date_notion_sent_and_the_round_trip() -> None:
         fake.add_source(DS, {"title": [], "properties": {}})
         fake.date = lambda: "Sat, 17 Oct 2026 12:00:50 GMT"
         readings = iter([0.0, 10.0, 13.5])  # the throttle, the send, the answer
-        client = NotionClient(TOKEN, version=VERSION, base_url=fake.base_url,
+        client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
                               sleep=lambda s: None, clock=lambda: next(readings))
         assert client.last_answer() is None
 
@@ -1202,7 +1202,7 @@ def test_a_network_error_names_its_cause_and_not_the_address() -> None:
     """The journal says why the network failed (the OS error), never the URL: its
     text could carry a query string."""
     time_ = FakeTime()
-    client = NotionClient(TOKEN, version=VERSION, base_url="http://127.0.0.1:1",
+    client = NotionClient(TOKEN, version=NOTION_VERSION, base_url="http://127.0.0.1:1",
                           sleep=time_.sleep, clock=time_.clock)
     with pytest.raises(NotionUnavailable) as raised:
         client.get_page("00000000-0000-4000-8000-000000000001")

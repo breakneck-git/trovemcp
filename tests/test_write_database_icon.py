@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 from daemon import Daemon
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 from test_write_admin import DB_MAIN, admin_daemon, db_patches  # noqa: F401 - fixtures
 
 from trove.notion import NotionClient, NotionHTTPError
@@ -80,7 +81,7 @@ def test_only_update_database_says_whether_it_is_revertible(
 
 
 def test_notion_refuses_a_null_icon_or_cover_of_a_database(fake: FakeNotion) -> None:
-    client = NotionClient("secret-xyz", version="2026-03-11", base_url=fake.base_url)
+    client = NotionClient("secret-xyz", version=NOTION_VERSION, base_url=fake.base_url)
     fake.database(DB_MAIN)["icon"] = EMOJI
 
     for key in ("icon", "cover"):

@@ -16,6 +16,7 @@ import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from interrupting import Interrupting
+from support import NOTION_VERSION
 
 from trove import db
 from trove.catalog import Catalog
@@ -60,7 +61,7 @@ def conn(tmp_path: Path):
 
 def client_for(fake: FakeNotion):
     from trove.notion import NotionClient
-    return NotionClient("t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def journal_row(conn: sqlite3.Connection, created: str, state: str = "done", *,

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 
 from trove import db, sources
 from trove.notion import NotionClient
@@ -172,7 +173,7 @@ class Daemon:
             write=WriteSettings(socket=self.socket_path, profiles=self.profiles_path),
         )
         self.conn = db.open_writer(root / "t.db")
-        self.client = NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url,
+        self.client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
                                    sleep=sleep, rps=rps)
         for source in self.settings.sources:
             passes.full_pass(self.conn, self.client, self.settings, source, NOW)

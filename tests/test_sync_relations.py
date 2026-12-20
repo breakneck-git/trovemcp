@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 
 from trove import db
 from trove.flatten import strip_volatile
@@ -116,7 +117,7 @@ def conn(tmp_path: Path):
 
 
 def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def run_full(fake: FakeNotion, conn) -> None:

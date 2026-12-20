@@ -26,6 +26,7 @@ from db_fixtures import NOW, SyncDb, page_id, settings_for
 from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
+from support import NOTION_VERSION
 from test_body import block
 from test_read_body_db import LOAN, Setup
 from test_server_write import _env, _text
@@ -71,7 +72,7 @@ class Bodies:
         self.fake.put_children(page, [block("paragraph", text) for text in texts])
 
     def worker(self, settings: Settings | None = None) -> bodies.Worker:
-        client = NotionClient("synthetic-token-0000", version="2026-03-11",
+        client = NotionClient("synthetic-token-0000", version=NOTION_VERSION,
                               base_url=self.fake.base_url, sleep=lambda s: None)
         return bodies.Worker(self.sync_db.conn, client, settings or kept_settings(self.sync_db),
                              lambda: datetime(2026, 10, 18, 8, 1, tzinfo=UTC))

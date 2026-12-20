@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from daemon import DS_MAIN, P1
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 
 from trove.notion import NotionClient, NotionHTTPError
 
@@ -21,7 +22,7 @@ NAME = {"Name": {"title": [{"type": "text", "text": {"content": "New"}}]}}
 
 @pytest.fixture(name="client")
 def notion_client(fake: FakeNotion) -> NotionClient:
-    return NotionClient("secret-xyz", version="2026-03-11", base_url=fake.base_url)
+    return NotionClient("secret-xyz", version=NOTION_VERSION, base_url=fake.base_url)
 
 
 def refused(call: Any) -> NotionHTTPError:

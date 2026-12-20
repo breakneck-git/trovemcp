@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 
 from trove import db, sources
 from trove.catalog import Catalog
@@ -115,7 +116,7 @@ def conn(tmp_path: Path):
 
 
 def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url,
+    return NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
                         sleep=lambda s: None)
 
 
@@ -880,7 +881,7 @@ def test_a_stop_while_the_write_back_waits_for_its_turn_ends_it_at_once(
 ) -> None:
     fake.put_page(DS, page(1, "Done"))
     stop = threading.Event()
-    client = NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url,
+    client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
                           sleep=lambda s: None, stop=stop)
     settings = settings_for()
     passes.full_pass(conn, client, settings, SOURCE, db.stamp(T0))

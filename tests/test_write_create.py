@@ -32,6 +32,7 @@ from daemon import (
     text,
 )
 from fake_notion import BOT_ID, FakeNotion
+from support import NOTION_VERSION
 
 from trove import db
 from trove.notion import NotionClient, WriteUncertain
@@ -1441,7 +1442,7 @@ def test_the_same_key_after_a_revert_returns_the_page_in_the_trash(
 @pytest.mark.parametrize("status", [500, 503, 529])
 def test_post_of_a_page_is_not_retried_on_5xx(fake: FakeNotion, status: int) -> None:
     fake.fail("^/v1/pages$", status, times=3, method="POST")
-    client = NotionClient("synthetic-token-0000", version="2026-03-11",
+    client = NotionClient("synthetic-token-0000", version=NOTION_VERSION,
                           base_url=fake.base_url, sleep=lambda s: None, rps=1000)
     with pytest.raises(WriteUncertain):
         client.create_page({"parent": {"data_source_id": DS_OTHER}, "properties": {}})

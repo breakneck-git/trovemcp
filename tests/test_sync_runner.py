@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 from test_server_stdio import TOOLS, _calls, _payload
 
 from trove import db
@@ -140,7 +141,7 @@ def make_runner(
     heartbeat_url: str | None = None,
 ) -> Runner:
     client = NotionClient(
-        TOKEN, version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None
+        TOKEN, version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None
     )
     return Runner(
         conn, client, settings or settings_for(), clock=clock, sleep=clock.sleep,
@@ -403,7 +404,7 @@ def test_stop_in_a_retry_pause_ends_the_incremental_pass_on_record(conn, fake) -
             clock.stop.set()
 
     stopping = NotionClient(
-        TOKEN, version="2026-03-11", base_url=fake.base_url, sleep=pause, stop=clock.stop
+        TOKEN, version=NOTION_VERSION, base_url=fake.base_url, sleep=pause, stop=clock.stop
     )
     again = Runner(conn, stopping, settings_for(), clock=clock, sleep=clock.sleep)
     again.start()

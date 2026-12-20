@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 
 from trove import db
 from trove.errors import ConfigInvalid
@@ -99,7 +100,7 @@ def fake():
 
 
 def client(fake: FakeNotion, **kwargs) -> NotionClient:
-    return NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url,
+    return NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
                         sleep=lambda s: None, **kwargs)
 
 
@@ -128,7 +129,7 @@ def test_patch_is_not_retried_on_a_network_error() -> None:
     port = probe.getsockname()[1]
     probe.close()
     sent: list[float] = []
-    c = NotionClient(TOKEN, version="2026-03-11", base_url=f"http://127.0.0.1:{port}/v1",
+    c = NotionClient(TOKEN, version=NOTION_VERSION, base_url=f"http://127.0.0.1:{port}/v1",
                      sleep=sent.append)
     with pytest.raises(WriteUncertain):
         c.patch_page(PAGE, BODY)
@@ -205,7 +206,7 @@ def test_a_waiting_write_goes_before_the_waiting_reads(fake: FakeNotion) -> None
 
     # One request in 100 s: every request after the first waits in `sleep`,
     # which returns at once except the first time.
-    c = NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url, sleep=sleep,
+    c = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url, sleep=sleep,
                      rps=0.01)
     c.get_page(PAGE)  # the next request waits for its slot in `sleep`
     threads = [threading.Thread(target=c.get_page, args=(PAGE,), name="read-0")]

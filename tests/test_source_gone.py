@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from db_fixtures import SyncDb, build, ds_id, page_id, schema, settings_for
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 
 from trove.catalog import Catalog
 from trove.config import Scenarios
@@ -61,7 +62,7 @@ def cat(sync: SyncDb) -> Catalog:
 
 
 def client_for(fake: FakeNotion) -> NotionClient:
-    return NotionClient("t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+    return NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
 
 def incremental(sync: SyncDb, client: NotionClient, at: str) -> None:
@@ -136,7 +137,7 @@ class _Watching(NotionClient):
     data source is sent."""
 
     def __init__(self, fake: FakeNotion, cat: Catalog) -> None:
-        super().__init__("t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+        super().__init__("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
         self.cat = cat
         self.seen: list[tuple[str | None, int | None, str]] = []
 

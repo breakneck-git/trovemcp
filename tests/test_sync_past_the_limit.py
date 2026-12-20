@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
+from support import NOTION_VERSION
 from test_sync_full import (
     DS,
     SETTINGS,
@@ -347,7 +348,7 @@ def test_a_bound_notion_does_not_keep_is_an_error_and_ends(fake) -> None:
         put(fake, n, n)
     fake.limit_results(DS, 100)
     fake.fail(r"/query$", 400, times=1, after=5)
-    client = Unbounded("t", version="2026-03-11", base_url=fake.base_url, sleep=lambda s: None)
+    client = Unbounded("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
     with pytest.raises(NotionIncomplete):
         list(client.iter_query(DS, None))
