@@ -856,7 +856,7 @@ class NotionClient:
                 self._mine.pauses = self.pauses() + 1
                 if write:
                     self.look_before_repeat()
-        raise NotionUnavailable("no attempts were made")  # max_retries < 1
+        raise AssertionError("unreachable: max_retries is at least 1")
 
     def _check_stop(self) -> None:
         if self._stop is not None and self._stop.is_set():
