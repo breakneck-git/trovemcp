@@ -60,6 +60,13 @@ def canonical_id(value: str) -> str | None:
     return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
 
 
+def hyphenated(value: str) -> str:
+    """An id as the API and the database spell it: 8-4-4-4-12, lower case
+    (`canonical_id`); text that is no id as it is, braces too: it goes into a
+    request's path."""
+    return (canonical_id(value) or value) if is_id(value) else value
+
+
 @dataclass(frozen=True)
 class Source:
     name: str

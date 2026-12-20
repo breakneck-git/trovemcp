@@ -145,7 +145,7 @@ from trove.profiles import (
     ProfileStore,
     trash_level,
 )
-from trove.settings import Settings, Source, bare, canonical_id, is_id
+from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import (
     body_read,
     body_write,
@@ -373,7 +373,7 @@ def _template(value: Any) -> dict | None:
     if value == "default":
         return {"type": "default"}
     if is_id(value):
-        return {"type": "template_id", "template_id": _hyphenated(value)}
+        return {"type": "template_id", "template_id": hyphenated(value)}
     raise Refused(
         "invalid_value",
         'template is "default" or the id of a template page of the collection',
@@ -386,7 +386,7 @@ def _block_id(value: Any) -> str:
     if not is_id(value):
         raise Refused("invalid_value", "block_id must be the id of a block, as read_body "
                       "with_ids names it")
-    return _hyphenated(value)
+    return hyphenated(value)
 
 
 def _block_ids(value: Any) -> list[str]:
@@ -401,13 +401,6 @@ def _block_ids(value: Any) -> list[str]:
         if block_id in ids[:n]:
             raise Refused("invalid_value", f"block {block_id} is named twice")
     return ids
-
-
-def _hyphenated(page_id: str) -> str:
-    """An id as the API and the database spell it: 8-4-4-4-12, lower case
-    (`canonical_id`); text that is no id as it is, braces too: it goes into a
-    request's path."""
-    return (canonical_id(page_id) or page_id) if is_id(page_id) else page_id
 
 
 # What a refusal says of a revert that keeps no version of the body it left.
@@ -512,12 +505,12 @@ class WriteService:
             if not is_id(page_id):
                 raise Refused("invalid_value", "page_id must be a page id")
             if op == "comments":
-                return comments.read_comments(self._conn, self._client, _hyphenated(page_id),
+                return comments.read_comments(self._conn, self._client, hyphenated(page_id),
                                               request.get("anchor"), request.get("after"))
             with_ids = request.get("with_ids", False)
             if not isinstance(with_ids, bool):
                 raise Refused("invalid_value", "with_ids must be true or false")
-            return body_read.read_body(self._conn, self._client, _hyphenated(page_id),
+            return body_read.read_body(self._conn, self._client, hyphenated(page_id),
                                        with_ids=with_ids)
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)
@@ -561,7 +554,7 @@ class WriteService:
         while True:
             listed, cursor = self._templates(source, cursor)
             if any(isinstance(t.get("id"), str) and is_id(t["id"])
-                   and _hyphenated(t["id"]) == wanted for t in listed):
+                   and hyphenated(t["id"]) == wanted for t in listed):
                 return
             if cursor is None:
                 raise Refused(
@@ -595,7 +588,7 @@ class WriteService:
             profiles_sha=loaded.sha,
             caller=caller if isinstance(caller, str) else str(caller), peer_uid=peer_uid,
             target_kind="page",
-            target_id=_hyphenated(page_id) if isinstance(page_id, str) else None,
+            target_id=hyphenated(page_id) if isinstance(page_id, str) else None,
         )
         sent = self._client.writes_sent()
 
@@ -643,7 +636,7 @@ class WriteService:
                 return self._move_page(journal, profile, request)
             if not isinstance(page_id, str) or not page_id:
                 raise Refused("invalid_value", "page_id must be a page id")
-            page_id = _hyphenated(page_id)
+            page_id = hyphenated(page_id)
             source, stored = self._stored(
                 page_id, gone_too=op not in ("update_page", "update_page_destructive",
                                              "append_body", "replace_body",
@@ -1056,7 +1049,7 @@ class WriteService:
                 "idempotency_key is taken only with a collection parent: a page under a "
                 "page cannot be looked for after a lost answer",
             )
-        parent_id = _hyphenated(parent_id)
+        parent_id = hyphenated(parent_id)
         self._stored(parent_id)
         source = self._synced(db.PAGES)
         if journal is not None:
@@ -1070,7 +1063,7 @@ class WriteService:
         databases, not a new collection."""
         if not isinstance(parent_id, str) or not parent_id:
             raise Refused("invalid_value", "parent.page_id must be a page id")
-        parent_id = _hyphenated(parent_id)
+        parent_id = hyphenated(parent_id)
         self._stored(parent_id)
         self._allow_page(profile, LEVEL["create_database"], parent_id, every=ALL)
         return parent_id
@@ -1679,7 +1672,7 @@ class WriteService:
         missing = request.get("missing_properties")
         if missing is not None and missing not in ("add", "omit"):
             raise Refused("invalid_value", 'missing_properties is "add" or "omit"')
-        return self._move(journal, profile, _hyphenated(page_id), request.get("parent"),
+        return self._move(journal, profile, hyphenated(page_id), request.get("parent"),
                           missing=missing, expected=None, dry_run=bool(request.get("dry_run")))
 
     def _move(
@@ -1780,7 +1773,7 @@ class WriteService:
         if "collection" in parent:
             source = self._in_collection(None, profile, parent, level=level)
             return source, {"type": "data_source_id",
-                            "data_source_id": _hyphenated(source.data_source_id)}
+                            "data_source_id": hyphenated(source.data_source_id)}
         if missing is not None:
             raise Refused("invalid_value", "missing_properties is for a move into a "
                           "collection: under a page a page keeps its title alone")
@@ -3242,7 +3235,7 @@ def _same_parent(a: dict, b: dict) -> bool:
     if kind == "workspace":
         return True
     x, y = a.get(kind), b.get(kind)
-    return isinstance(x, str) and isinstance(y, str) and _hyphenated(x) == _hyphenated(y)
+    return isinstance(x, str) and isinstance(y, str) and hyphenated(x) == hyphenated(y)
 
 
 def _place_text(place: dict) -> str:

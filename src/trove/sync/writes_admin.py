@@ -70,7 +70,7 @@ from trove.notion import (
 )
 from trove.profiles import OP_LEVEL, Profile
 from trove.schema_map import with_name
-from trove.settings import Settings, Source, bare, is_id
+from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import discover, passes, write
 from trove.sync.write_journal import (
     Failed,
@@ -778,7 +778,9 @@ class AdminWrites:
         body: dict[str, Any] = {"data_source_id": source.data_source_id, "database_id": db_id,
                                 **fields, "type": kind}
         if position is not None:
-            body["position"] = position
+            follows = position.get("view_id")
+            body["position"] = position if not isinstance(follows, str) else {
+                **position, "view_id": hyphenated(follows)}
         if request.get("dry_run"):
             write_id = journal.end("dry_run")
             return {"ok": True, "dry_run": True, "write_id": write_id,
@@ -797,6 +799,7 @@ class AdminWrites:
         if not is_id(view_id):
             raise Refused("invalid_value", "view_id must be the id of a view, as list_views "
                           "gives it")
+        view_id = hyphenated(view_id)
         journal.note(target_kind="view", target_id=view_id)
         journal.open("pending")
         since = self._client.pauses()

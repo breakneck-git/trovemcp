@@ -1205,6 +1205,35 @@ def test_a_view_named_by_its_id_spelled_otherwise_is_journaled_as_the_api_spells
     assert (row["target_kind"], row["target_id"]) == ("view", view["id"])
 
 
+@pytest.mark.parametrize(("op", "extra"), [("update_view", {"name": "x"}), ("delete_view", {})])
+def test_a_view_id_in_capitals_without_dashes_goes_to_notion_as_the_api_spells_it(
+    daemon: Daemon, fake: FakeNotion, op: str, extra: dict
+) -> None:
+    # Notion answers 400 "should be a valid uuid" to such an id in the path.
+    # The last view of a database cannot be deleted: one more is made first.
+    view = daemon.call(op="create_view", profile="owner", collection="example_db",
+                       name="Open", type="table")["view"]
+    answer = daemon.call(op=op, profile="owner", view_id=view["id"].replace("-", "").upper(),
+                         **extra)
+    assert answer["ok"] is True, answer
+    paths = [p for _m, p, _b, _h in fake.requests if p.startswith("/v1/views/")]
+    assert paths and set(paths) == {f"/v1/views/{view['id']}"}, paths
+
+
+def test_a_view_to_follow_named_in_capitals_goes_to_notion_as_the_api_spells_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    (view,) = views_of(fake)
+    answer = daemon.call(op="create_view", profile="owner", collection="example_db",
+                         name="Next", type="table",
+                         position={"type": "after_view",
+                                   "view_id": view["id"].replace("-", "").upper()})
+    assert answer["ok"] is True, answer
+    ((_m, _p, body),) = view_requests(fake)
+    assert isinstance(body, dict)
+    assert body["position"] == {"type": "after_view", "view_id": view["id"]}
+
+
 def test_a_view_of_a_collection_out_of_the_profile_is_forbidden(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
