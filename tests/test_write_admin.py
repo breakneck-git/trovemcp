@@ -1539,7 +1539,8 @@ def test_a_lost_answer_and_nothing_changed_is_a_write_that_did_not_land(
     answer = write(daemon)
 
     assert answer.get("code") == "notion_error", answer
-    assert "did not land" in answer["error"]
+    # The request may land after the read: the refusal says what that read found.
+    assert "is as it was: the write did not land when last read" in answer["error"]
     assert daemon.writes()[0]["state"] == "failed"
 
 

@@ -3080,13 +3080,13 @@ class WriteService:
             if attempt == 2:
                 raise _Failed(
                     "notion_error",
-                    f"{lost}, twice; the page is as it was, the write did not land",
+                    f"{lost}, twice; the page is as it was, the write did not land when last read",
                 )
             try:
                 look_again(page)
             except _Failed as exc:
                 return after(exc)
-            log.info("%s: the write did not land (%s); once more", page_id, lost)
+            log.info("%s: the write did not land when last read (%s); once more", page_id, lost)
         raise AssertionError("unreachable")
 
     def _read_after(self, page_id: str) -> tuple[dict | None, str | None]:

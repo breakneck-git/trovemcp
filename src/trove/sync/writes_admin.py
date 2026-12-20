@@ -1254,4 +1254,5 @@ def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[
                       f"({exc.message})") from None
     if whether_landed(check.landed(seen), check.untouched(seen), lost, what):
         return _Sent(seen, lost)
-    raise Failed("notion_error", f"{lost}; {what} is as it was: the write did not land")
+    raise Failed("notion_error",
+                 f"{lost}; {what} is as it was: the write did not land when last read")

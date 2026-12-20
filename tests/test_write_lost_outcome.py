@@ -517,3 +517,15 @@ def test_a_delete_that_lands_after_the_answer_stops_the_next_by_the_body(
     assert answer.get("code") == "version_conflict", answer
     assert "read" in answer["error"], answer
     assert _sends(daemon, fake, path) == 0
+
+
+def test_an_answer_lost_twice_on_a_page_as_it_was_says_when_it_did_not_land(
+        daemon: Daemon, fake: FakeNotion) -> None:
+    """The request may land after the last read: what the refusal says is of that read."""
+    fake.fail(f"/v1/pages/{P1}$", 502, times=2, method="PATCH")
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Amount": 2})
+
+    assert answer["code"] == "notion_error", answer
+    assert "the page is as it was, the write did not land when last read" in answer["error"]
