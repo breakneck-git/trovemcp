@@ -63,3 +63,9 @@ def test_the_unknown_outcome_of_a_write_and_its_unknown_version_are_one_constant
         "db.py", "describe.py", "sync/runner.py", "sync/runner.py", "sync/runner.py",
         "sync/write_journal.py", "sync/write_journal.py",
     ]
+
+
+def test_the_answer_of_a_dry_run_is_made_in_one_place() -> None:
+    """Every write that stops at a dry run ends its row and answers through the
+    journal, so the answer keeps one form."""
+    assert _spelled(r'"dry_run": True') == ["sync/write_journal.py"]

@@ -151,6 +151,7 @@ def test_trash_with_a_stale_expected_version_is_a_conflict(
 
 def test_trash_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1, dry_run=True)
+    assert list(answer) == ["ok", "dry_run", "write_id", "version", "notion_request", "diff"]
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert answer["notion_request"] == {
         "method": "PATCH", "path": f"/v1/pages/{P1}", "body": {"in_trash": True},

@@ -431,6 +431,7 @@ def test_a_profile_without_write_on_the_collection_is_forbidden(
 def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     answer = _append(daemon, "new", dry_run=True)
 
+    assert list(answer) == ["ok", "dry_run", "write_id", "blocks", "notion_request"]
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert answer["notion_request"]["path"] == f"/v1/blocks/{P1}/children"
     assert answer["notion_request"]["body"]["position"] == {"type": "end"}

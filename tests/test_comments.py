@@ -88,6 +88,7 @@ def test_a_dry_run_shows_the_request_and_sends_nothing(
 ) -> None:
     answer = _comment(daemon, dry_run=True)
 
+    assert list(answer) == ["ok", "dry_run", "write_id", "notion_request"]
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert answer["notion_request"]["method"] == "POST"
     assert answer["notion_request"]["path"] == "/v1/comments"

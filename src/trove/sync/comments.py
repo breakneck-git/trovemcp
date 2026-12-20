@@ -114,9 +114,8 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
     post = _Post(client, journal, page_id, payload, where, text, keyed=key is not None)
     if request.get("dry_run"):
         journal.open("pending", after_json=canonical_json(post.asked()))
-        write_id = journal.end("dry_run")
-        return {"ok": True, "dry_run": True, "write_id": write_id,
-                "notion_request": {"method": "POST", "path": "/v1/comments", "body": payload}}
+        return journal.dry_run(
+            notion_request={"method": "POST", "path": "/v1/comments", "body": payload})
     if key is not None:
         earlier = conn.execute("SELECT * FROM writes WHERE idempotency_key = ?",
                                (key,)).fetchone()

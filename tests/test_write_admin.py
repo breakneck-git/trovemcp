@@ -185,6 +185,7 @@ def test_two_changes_of_one_property_are_refused(daemon: Daemon, fake: FakeNotio
 def test_update_schema_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     answer = schema_call(daemon, [{"op": "rename_property", "property": "Notes",
                                    "name": "Remarks"}], dry_run=True)
+    assert list(answer) == ["ok", "dry_run", "write_id", "schema_hash", "notion_request"]
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert answer["notion_request"] == {
         "method": "PATCH", "path": f"/v1/data_sources/{DS_MAIN}",
@@ -928,6 +929,7 @@ def test_update_database_takes_something_to_write(daemon: Daemon, fake: FakeNoti
 def test_update_database_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     answer = daemon.call(op="update_database", profile="owner", collection="example_db",
                          is_locked=True, dry_run=True)
+    assert list(answer) == ["ok", "dry_run", "write_id", "notion_request"]
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert answer["notion_request"] == {
         "method": "PATCH", "path": f"/v1/databases/{DB_MAIN}", "body": {"is_locked": True}}
@@ -1274,6 +1276,7 @@ def test_a_dry_run_of_a_view_write_sends_no_write_and_says_what_it_would_send(
     for request, shown in cases:
         answer = daemon.call(profile="owner", dry_run=True, **request)
 
+        assert list(answer) == ["ok", "dry_run", "write_id", "notion_request"]
         assert answer["ok"] is True and answer["dry_run"] is True, answer
         assert answer["notion_request"] == shown
         assert daemon.writes()[-1]["state"] == "dry_run"
@@ -1293,6 +1296,7 @@ def test_a_dry_run_of_a_template_sends_no_write_and_says_what_it_would_send(
     answer = daemon.call(op=op, profile="owner", page_id=P1, template="default",
                          dry_run=True, **extra)
 
+    assert list(answer) == ["ok", "dry_run", "write_id", "notion_request"]
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     sent = answer["notion_request"]
     assert (sent["method"], sent["path"]) == ("PATCH", f"/v1/pages/{P1}")

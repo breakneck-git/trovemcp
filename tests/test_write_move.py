@@ -182,6 +182,8 @@ def test_a_move_under_a_page_goes_to_pages(daemon: Daemon, fake: FakeNotion) -> 
 def test_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     answer = to_other(daemon, dry_run=True)
 
+    assert list(answer) == ["ok", "dry_run", "write_id", "moved", "notion_request", "adds_to_schema",
+                            "values_lost"]
     assert answer["ok"] is True and answer["dry_run"] is True
     assert answer["notion_request"] == {
         "method": "POST", "path": MOVE,

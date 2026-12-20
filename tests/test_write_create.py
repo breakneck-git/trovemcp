@@ -1526,6 +1526,7 @@ def test_a_template_by_id_is_sent_hyphenated(daemon: Daemon, fake: FakeNotion) -
 def test_a_dry_run_shows_the_template_it_would_send(daemon: Daemon, fake: FakeNotion) -> None:
     answer = create(daemon, properties={"Name": "Draft"}, template="default", dry_run=True)
 
+    assert list(answer) == ["ok", "dry_run", "write_id", "notion_request", "diff"]
     assert answer["notion_request"]["body"]["template"] == {"type": "default"}
     assert fake.posts() == []
 

@@ -248,10 +248,8 @@ def _update_open(
                    after_json=canonical_json({"block_id": target["id"]}))
     _within_one_call(live, live, 1, 0, "update_block", waited)
     if dry_run:
-        write_id = journal.end("dry_run")
-        return {"ok": True, "dry_run": True, "write_id": write_id,
-                "notion_request": {"method": "PATCH", "path": f"/v1/blocks/{target['id']}",
-                                   "body": sent}}
+        return journal.dry_run(notion_request={
+            "method": "PATCH", "path": f"/v1/blocks/{target['id']}", "body": sent})
     try:
         with body_kept(conn, client, page_id, expected, writer, live):
             writer.update(target, sent)
@@ -324,9 +322,7 @@ def _delete_open(
     _within_one_call(live, _pruned(live, gone) if emptied else None, 0, len(writer.old),
                      "delete_blocks", waited, above=above)
     if dry_run:
-        write_id = journal.end("dry_run")
-        return {"ok": True, "dry_run": True, "write_id": write_id, "trash": len(writer.old),
-                "revertible": back}
+        return journal.dry_run(trash=len(writer.old), revertible=back)
     journal.update(after_json=canonical_json(writer.kept()))
     try:
         with body_kept(conn, client, page_id, expected, writer, live):
@@ -464,8 +460,7 @@ def _undelete_open(
     body_read.readable(live, "revert", more=children)
     _within_one_call(live, live, len(writer.old), 0, "revert", waited, more=children)
     if dry_run:
-        write_id = journal.end("dry_run")
-        return {"ok": True, "dry_run": True, "write_id": write_id, "restore": len(writer.old)}
+        return journal.dry_run(restore=len(writer.old))
     try:
         with before_repeat(client, partial(writer.repeat_in_time, write_access.PATCH_COST_S),
                            also=True):
@@ -1046,9 +1041,8 @@ def _dry_trashing(journal: Journal, written: int | None, taken: int, left: int) 
     """The answer of a dry run of a revert that sends blocks to the trash, its
     row ended: the blocks the call would write (`written`; None: it says nothing
     of it), those it would trash (`taken`) and those it would leave (`left`)."""
-    write_id = journal.end("dry_run")
-    return {"ok": True, "dry_run": True, "write_id": write_id,
-            **({} if written is None else {"blocks": written}), "trash": taken, "left": left}
+    return journal.dry_run(**({} if written is None else {"blocks": written}),
+                           trash=taken, left=left)
 
 
 def _trash_taken(
@@ -1161,11 +1155,10 @@ def _after_read(
         writer.old = [b["id"] for b in live]
     if request.get("dry_run"):
         first = body.next_request(blocks)
-        write_id = journal.end("dry_run")
-        return {"ok": True, "dry_run": True, "write_id": write_id, "blocks": writer.of,
-                **({"trash": len(writer.old)} if replace else {}),
-                "notion_request": {"method": "PATCH", "path": f"/v1/blocks/{page_id}/children",
-                                   "body": _body(first.children, anchor)}}
+        return journal.dry_run(blocks=writer.of, **({"trash": len(writer.old)} if replace else {}),
+                               notion_request={"method": "PATCH",
+                                               "path": f"/v1/blocks/{page_id}/children",
+                                               "body": _body(first.children, anchor)})
     if not replace:
         return _carried_out(conn, client, journal, page_id, blocks, anchor, writer,
                             left=lambda: _placed(live, writer.tree, anchor))

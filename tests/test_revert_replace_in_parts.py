@@ -267,6 +267,7 @@ def test_a_dry_run_says_what_the_call_would_write_trash_and_leave(
 
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert (answer["blocks"], answer["trash"], answer["left"]) == (2, 3, 2)
+    assert list(answer) == ["ok", "dry_run", "write_id", "blocks", "trash", "left"]
     assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
     assert _read(daemon)["markdown"] == after
 

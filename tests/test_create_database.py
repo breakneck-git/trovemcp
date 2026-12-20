@@ -147,6 +147,7 @@ def test_a_parent_trove_does_not_hold_is_unknown(d: Daemon) -> None:
 def test_a_dry_run_returns_the_request_and_makes_nothing(d: Daemon) -> None:
     answer = make(d, "star_admin", dry_run=True)
 
+    assert list(answer) == ["ok", "dry_run", "write_id", "notion_request"]
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert answer["notion_request"]["method"] == "POST"
     assert answer["notion_request"]["path"] == "/v1/databases"

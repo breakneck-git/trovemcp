@@ -104,6 +104,7 @@ def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
 
     answer = _delete(daemon, [blocks[0]["id"]], dry_run=True)
 
+    assert list(answer) == ["ok", "dry_run", "write_id", "trash", "revertible"]
     assert answer == {"ok": True, "dry_run": True, "write_id": answer["write_id"],
                       "trash": 1, "revertible": False}, answer
     assert fake.deletes() == []
@@ -379,6 +380,7 @@ def test_a_dry_run_revert_closes_a_revert_an_earlier_daemon_left_pending_and_sen
 
     assert answer == {"ok": True, "dry_run": True, "write_id": answer["write_id"],
                       "restore": 2}, answer
+    assert list(answer) == ["ok", "dry_run", "write_id", "restore"]
     assert _restores(fake) == []
     row = next(r for r in daemon.writes() if r["id"] == stopped)
     assert (row["state"], row["reason"], row["version_after"]) == ("failed", "not_landed", None)

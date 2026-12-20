@@ -168,6 +168,7 @@ def test_a_dry_run_says_what_it_would_trash(daemon: Daemon, fake: FakeNotion) ->
 
     answer = _replace(daemon, "new", dry_run=True)
 
+    assert list(answer) == ["ok", "dry_run", "write_id", "blocks", "trash", "notion_request"]
     assert answer["ok"] is True and answer["trash"] == 2 and answer["blocks"] == 1, answer
     assert fake.appends() == [] and fake.deletes() == []
 

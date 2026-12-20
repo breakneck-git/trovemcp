@@ -353,6 +353,7 @@ def test_dry_run_sends_nothing_and_says_what_it_would(daemon: Daemon, fake: Fake
     answer = daemon.call(profile="editor", page_id=P1, expected_version=version,
                          properties={"Amount": 5}, dry_run=True)
 
+    assert list(answer) == ["ok", "dry_run", "write_id", "version", "notion_request", "diff"]
     assert answer["ok"] is True, answer
     assert answer["notion_request"] == {
         "method": "PATCH", "path": f"/v1/pages/{P1}",

@@ -794,9 +794,7 @@ class WriteService:
                                    erased_by=("apply_template_destructive", "apply_template"))
         notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": api}
         if request.get("dry_run"):
-            write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id,
-                    "notion_request": notion_request}
+            return journal.dry_run(notion_request=notion_request)
         try:
             if expected is None:
                 self._client.patch_page(page_id, api)
@@ -915,11 +913,9 @@ class WriteService:
         if request.get("dry_run"):
             self._of_collection(create.source, create.template)
             notion_request = {"method": "POST", "path": "/v1/pages", "body": create.api}
-            write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id,
-                    "notion_request": notion_request,
-                    "diff": {p.name: [None, p.flat] for p in create.planned},
-                    **_made_key(_to_make(create.planned))}
+            return journal.dry_run(notion_request=notion_request,
+                                   diff={p.name: [None, p.flat] for p in create.planned},
+                                   **_made_key(_to_make(create.planned)))
         if key is not None:
             earlier = self._conn.execute(
                 "SELECT * FROM writes WHERE idempotency_key = ?", (key,)
@@ -1611,9 +1607,7 @@ class WriteService:
         diff = {"in_trash": [was, trash]}
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}
-            write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id, "version": version,
-                    "notion_request": notion_request, "diff": diff}
+            return journal.dry_run(version=version, notion_request=notion_request, diff=diff)
 
         def holds(seen: dict) -> tuple[bool, bool]:
             # Of two values, one not sent is the one before.
@@ -1718,11 +1712,9 @@ class WriteService:
                        version_before=self._version(page))
         moved = {"from": self._place(was), "to": self._place(to)}
         if dry_run:
-            write_id = journal.end("dry_run")
-            planned: dict[str, Any] = {
-                "ok": True, "dry_run": True, "write_id": write_id, "moved": moved,
-                "notion_request": {"method": "POST", "path": f"/v1/pages/{page_id}/move",
-                                   "body": body}}
+            planned = journal.dry_run(
+                moved=moved, notion_request={"method": "POST",
+                                             "path": f"/v1/pages/{page_id}/move", "body": body})
             if to["type"] == "data_source_id":
                 planned["adds_to_schema"], planned["values_lost"] = _move_effects(
                     page, write.stored_schema(self._conn, source),
@@ -2746,10 +2738,8 @@ class WriteService:
         )
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}
-            write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id, "version": version,
-                    "notion_request": notion_request, "diff": diff,
-                    **_made_key(_to_make(planned))}
+            return journal.dry_run(version=version, notion_request=notion_request, diff=diff,
+                                   **_made_key(_to_make(planned)))
 
         icon_before = strip_file(page.get("icon"))
 

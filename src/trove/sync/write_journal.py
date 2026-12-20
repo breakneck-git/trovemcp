@@ -539,6 +539,11 @@ class Journal:
         self.close(state, **fields)
         return self.id
 
+    def dry_run(self, **answer: Any) -> dict:
+        """End the row `dry_run` and give the call's answer: what the write would
+        do (`answer`, in its order) after the keys every dry run answers with."""
+        return {"ok": True, "dry_run": True, "write_id": self.end("dry_run"), **answer}
+
     def fail(self, exc: BaseException, *, sent: bool, **fields: Any) -> int:
         """End the row `failed` by what broke the call in the daemon, the one rule of
         its reason: once a request of the write was `sent`, `landed_then_failed`, for

@@ -394,10 +394,8 @@ class AdminWrites:
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
                               "body": plan.body}
-            write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id,
-                    "schema_hash": expected, "notion_request": notion_request,
-                    **_lost_shown(plan)}
+            return journal.dry_run(schema_hash=expected, notion_request=notion_request,
+                                   **_lost_shown(plan))
 
         def untouched(seen: dict) -> bool:
             # The whole schema: an added property renamed since is not there by name.
@@ -577,10 +575,8 @@ class AdminWrites:
         }
         journal.open("pending", before_json=canonical_json({}))
         if request.get("dry_run"):
-            notion_request = {"method": "POST", "path": "/v1/databases", "body": body}
-            write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id,
-                    "notion_request": notion_request}
+            return journal.dry_run(
+                notion_request={"method": "POST", "path": "/v1/databases", "body": body})
         made = _send(self._client, lambda: self._client.create_database(body),
                      lambda: parent_of(parent_id), since, None, f"page {parent_id}").target
         with journal.failed_once_sent():
@@ -723,10 +719,8 @@ class AdminWrites:
                          lambda database: {key: strip_file(database.get(key)) for key in body},
                          unchanged)
         if dry_run:
-            notion_request = {"method": "PATCH", "path": f"/v1/databases/{db_id}", "body": body}
-            write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id,
-                    "notion_request": notion_request}
+            return journal.dry_run(
+                notion_request={"method": "PATCH", "path": f"/v1/databases/{db_id}", "body": body})
 
         check = _Check(lambda: _read(self._client.get_database, db_id), lambda seen: all(
             _database_holds(k, seen.get(k), v) for k, v in body.items()
@@ -780,9 +774,8 @@ class AdminWrites:
             body["position"] = position if not isinstance(follows, str) else {
                 **position, "view_id": hyphenated(follows)}
         if request.get("dry_run"):
-            write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id,
-                    "notion_request": {"method": "POST", "path": "/v1/views", "body": body}}
+            return journal.dry_run(
+                notion_request={"method": "POST", "path": "/v1/views", "body": body})
         made = _send(self._client, lambda: self._client.create_view(body),
                      lambda: self._database_id(source, db_id), since, None,
                      "the views; see list_views for whether the view was made").target
@@ -844,9 +837,8 @@ class AdminWrites:
         before = _Before(journal, look, lambda view: {key: view.get(key) for key in body},
                          unchanged)
         if dry_run:
-            write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id, "notion_request": {
-                "method": "PATCH", "path": f"/v1/views/{view_id}", "body": body}}
+            return journal.dry_run(
+                notion_request={"method": "PATCH", "path": f"/v1/views/{view_id}", "body": body})
 
         check = _Check(lambda: _read(self._client.get_view, view_id),
                        lambda seen: all(seen.get(k) == v for k, v in body.items()),
@@ -865,9 +857,8 @@ class AdminWrites:
         view_id = look.first["id"]
         before = _Before(journal, look, lambda view: view)
         if dry_run:
-            write_id = journal.end("dry_run")
-            return {"ok": True, "dry_run": True, "write_id": write_id, "notion_request": {
-                "method": "DELETE", "path": f"/v1/views/{view_id}"}}
+            return journal.dry_run(
+                notion_request={"method": "DELETE", "path": f"/v1/views/{view_id}"})
 
         def read() -> dict:
             try:

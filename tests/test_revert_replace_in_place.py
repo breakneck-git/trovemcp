@@ -366,4 +366,5 @@ def test_a_dry_run_of_the_revert_of_an_append_says_nothing_of_blocks_written(
 
     assert answer == {"ok": True, "dry_run": True, "write_id": answer["write_id"],
                       "trash": 3, "left": 2}, answer
+    assert list(answer) == ["ok", "dry_run", "write_id", "trash", "left"]
     assert fake.deletes() == []
