@@ -18,14 +18,14 @@ import sqlite3
 import threading
 import time
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
-from support import NOTION_VERSION, client_for
+from support import NOTION_VERSION, FakeClock, client_for
 
 from trove import db, sources
 from trove.catalog import Catalog
@@ -79,17 +79,6 @@ def settings_for(source: Source = SOURCE, *, role: Literal["primary", "replica"]
     )
 
 
-class Clock:
-    def __init__(self) -> None:
-        self.now = T0
-
-    def __call__(self) -> datetime:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.now += timedelta(seconds=seconds)
-
-
 class SpyExporter:
     def __init__(self) -> None:
         self.calls = 0
@@ -110,8 +99,8 @@ def fake():
 
 
 def runner(conn: sqlite3.Connection, fake: FakeNotion, settings: Settings | None = None,
-           exporter: SpyExporter | None = None, clock: Clock | None = None) -> Runner:
-    clock = clock or Clock()
+           exporter: SpyExporter | None = None, clock: FakeClock | None = None) -> Runner:
+    clock = clock or FakeClock(T0)
     r = Runner(conn, client_for(fake), settings or settings_for(), clock=clock,
                sleep=clock.sleep, exporter=exporter)
     r.start()
@@ -198,7 +187,7 @@ def test_a_replica_does_not_write(conn: sqlite3.Connection, fake: FakeNotion) ->
 
 
 def test_an_incremental_tick_does_not_write(conn: sqlite3.Connection, fake: FakeNotion) -> None:
-    clock = Clock()
+    clock = FakeClock(T0)
     r = runner(conn, fake, clock=clock)
     assert r.tick() == "full"
     fake.put_page(DS, page(1, "Done", edited="2026-10-17T07:00:05.000Z"))
@@ -284,7 +273,7 @@ def test_a_lost_answer_is_not_written_again(conn: sqlite3.Connection, fake: Fake
     and the page is no candidate; even were it one, the GET would show the date."""
     fake.put_page(DS, page(1, "Done"))
     fake.fail(r"/v1/pages/", 502, times=1, method="PATCH", applied=True)
-    clock = Clock()
+    clock = FakeClock(T0)
     r = runner(conn, fake, clock=clock)
 
     r.tick()
@@ -348,7 +337,7 @@ def test_the_quota_leaves_the_rest_for_the_next_full_pass(
 ) -> None:
     for n in (1, 2, 3):
         fake.put_page(DS, page(n, "Done"))
-    clock = Clock()
+    clock = FakeClock(T0)
     r = runner(conn, fake, settings_for(quota=2), clock=clock)
 
     r.tick()
@@ -385,7 +374,7 @@ def test_a_stop_during_the_last_collection_writes_nothing(
 
 def test_a_page_gone_from_notion_is_not_read(conn: sqlite3.Connection, fake: FakeNotion) -> None:
     fake.put_page(DS, page(1, "Done"))
-    clock = Clock()
+    clock = FakeClock(T0)
     r = runner(conn, fake, settings_for(replace(SOURCE, writeback_field=None)), clock=clock)
     r.tick()
     fake.trash(page_id(1))
@@ -658,7 +647,7 @@ def test_a_failure_of_ours_in_the_writeback_shows_in_status_and_heartbeat(
 
     monkeypatch.setattr(heartbeat, "send", send)
     spy = SpyExporter()
-    clock = Clock()
+    clock = FakeClock(T0)
     r = Runner(conn, client_for(fake), settings_for(), clock=clock, sleep=clock.sleep,
                exporter=spy, heartbeat_url="http://127.0.0.1:9/beat")
     r.start()

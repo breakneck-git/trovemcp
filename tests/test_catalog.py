@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from db_fixtures import NOW, SyncDb, build, page_id, settings_for
+from support import FakeClock
 
 from trove import catalog as catalog_module
 from trove import db
@@ -38,14 +39,6 @@ NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 LATER = "2026-10-18T08:05:00.000Z"
 
 
-class Clock:
-    def __init__(self, moment: datetime = NOW_DT) -> None:
-        self.moment = moment
-
-    def __call__(self) -> datetime:
-        return self.moment
-
-
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
     folder = tmp_path / "sync"
@@ -61,12 +54,12 @@ def sync(db_path: Path) -> Iterator[SyncDb]:
 
 
 @pytest.fixture
-def clock() -> Clock:
-    return Clock()
+def clock() -> FakeClock:
+    return FakeClock(NOW_DT)
 
 
 @pytest.fixture
-def cat(sync: SyncDb, clock: Clock) -> Catalog:
+def cat(sync: SyncDb, clock: FakeClock) -> Catalog:
     return Catalog(settings_for(sync.path), now=clock)
 
 
@@ -205,8 +198,8 @@ def test_freshness_envelope(cat: Catalog) -> None:
 @pytest.mark.parametrize(
     ("minutes", "stale"), [(19, False), (20, False), (21, True)]
 )
-def test_stale_by_age(cat: Catalog, clock: Clock, minutes: int, stale: bool) -> None:
-    clock.moment = NOW_DT + timedelta(minutes=minutes)
+def test_stale_by_age(cat: Catalog, clock: FakeClock, minutes: int, stale: bool) -> None:
+    clock.now = NOW_DT + timedelta(minutes=minutes)
     fresh = cat.answer().freshness(["loans"])
     assert fresh.age_minutes == minutes
     assert fresh.stale is stale
@@ -239,10 +232,10 @@ def test_a_sync_stopped_on_purpose_is_said_so_not_failed(cat: Catalog, sync: Syn
 
 
 def test_a_sync_stopped_long_ago_is_stale_by_age(
-    cat: Catalog, sync: SyncDb, clock: Clock
+    cat: Catalog, sync: SyncDb, clock: FakeClock
 ) -> None:
     _stopped(sync, LATER)
-    clock.moment = NOW_DT + timedelta(minutes=60)
+    clock.now = NOW_DT + timedelta(minutes=60)
     fresh = cat.answer().freshness(["loans"])
     assert fresh.stale is True and fresh.attempt_error is None
     assert fresh.warning == (f"the sync was stopped at {LATER}; "
@@ -250,10 +243,10 @@ def test_a_sync_stopped_long_ago_is_stale_by_age(
 
 
 def test_a_sync_that_stopped_without_a_word_is_said_not_to_answer(
-    cat: Catalog, sync: SyncDb, clock: Clock
+    cat: Catalog, sync: SyncDb, clock: FakeClock
 ) -> None:
     sync.succeed("loans", LATER)
-    clock.moment = NOW_DT + timedelta(minutes=60)
+    clock.now = NOW_DT + timedelta(minutes=60)
     fresh = cat.answer().freshness(["loans"])
     assert fresh.stale is True and fresh.stopped_at is None
     assert fresh.warning == (f"no sync attempt since {LATER}: the sync is not running "
@@ -269,7 +262,7 @@ def test_a_restarted_sync_is_no_longer_stopped(
     assert fresh.stopped_at is None and fresh.warning is None and fresh.stale is False
 
 
-def test_stale_without_success(db_path: Path, clock: Clock) -> None:
+def test_stale_without_success(db_path: Path, clock: FakeClock) -> None:
     sync = SyncDb(db_path)
     sync.register()
     cat = Catalog(settings_for(db_path), now=clock)
@@ -289,10 +282,10 @@ def test_full_error_does_not_make_stale(cat: Catalog, sync: SyncDb) -> None:
     assert fresh.full_error is not None and "listing failed" in fresh.full_error
 
 
-def test_freshness_is_oldest_of_collections(cat: Catalog, sync: SyncDb, clock: Clock) -> None:
+def test_freshness_is_oldest_of_collections(cat: Catalog, sync: SyncDb, clock: FakeClock) -> None:
     sync.succeed("loans", "2026-10-18T08:25:00.000Z")
     sync.full("members", "2026-10-17T08:00:00.000Z")
-    clock.moment = NOW_DT + timedelta(minutes=30)
+    clock.now = NOW_DT + timedelta(minutes=30)
     both = cat.answer().freshness(["loans", "members"])
     assert both.success_at == NOW
     assert both.age_minutes == 30
@@ -375,7 +368,7 @@ def test_window_start_moves_without_data_rev(cat: Catalog, sync: SyncDb) -> None
 
 
 @pytest.mark.parametrize("table", ["sync_state", "data_sources"])
-def test_missing_state_row_is_loud(db_path: Path, clock: Clock, table: str) -> None:
+def test_missing_state_row_is_loud(db_path: Path, clock: FakeClock, table: str) -> None:
     sync = build(db_path)
     if table == "sync_state":
         sync.conn.execute("DELETE FROM sync_state WHERE collection = 'branches'")
@@ -532,13 +525,13 @@ def test_reader_holds_no_snapshot(cat: Catalog, sync: SyncDb) -> None:
         assert busy == 0, n
 
 
-def test_missing_file_is_refused_at_start(tmp_path: Path, clock: Clock) -> None:
+def test_missing_file_is_refused_at_start(tmp_path: Path, clock: FakeClock) -> None:
     with pytest.raises(DatabaseNotFound):
         Catalog(settings_for(tmp_path / "absent.db"), now=clock)
 
 
 def test_no_wal_readonly_dir_refuses(
-    sync: SyncDb, db_path: Path, read_only_dir: Path, clock: Clock
+    sync: SyncDb, db_path: Path, read_only_dir: Path, clock: FakeClock
 ) -> None:
     sync.close()
     assert sorted(p.name for p in read_only_dir.iterdir()) == ["trove.db"]
@@ -594,7 +587,7 @@ def test_refusal_inside_a_read_closes_under_the_held_lock(cat: Catalog) -> None:
 
 
 def test_reads_while_writer_open(
-    sync: SyncDb, db_path: Path, read_only_dir: Path, clock: Clock
+    sync: SyncDb, db_path: Path, read_only_dir: Path, clock: FakeClock
 ) -> None:
     read_only_dir.chmod(0o555)
     cat = Catalog(settings_for(db_path), now=clock)
@@ -604,13 +597,13 @@ def test_reads_while_writer_open(
 
 
 def test_reads_after_writer_closed(
-    sync: SyncDb, db_path: Path, read_only_dir: Path, clock: Clock
+    sync: SyncDb, db_path: Path, read_only_dir: Path, clock: FakeClock
 ) -> None:
     read_only_dir.chmod(0o555)
     cat = Catalog(settings_for(db_path), now=clock)
     assert cat.answer().freshness(["loans"]).stale is False
     sync.close()
-    clock.moment = NOW_DT + timedelta(minutes=30)
+    clock.now = NOW_DT + timedelta(minutes=30)
     assert len(cat.answer().load("loans").items) == 2
     fresh = cat.answer().freshness(["loans"])
     assert fresh.stale is True
@@ -618,7 +611,7 @@ def test_reads_after_writer_closed(
 
 
 def test_refusal_then_writer_opens(
-    sync: SyncDb, db_path: Path, read_only_dir: Path, clock: Clock
+    sync: SyncDb, db_path: Path, read_only_dir: Path, clock: FakeClock
 ) -> None:
     sync.close()
     read_only_dir.chmod(0o555)
@@ -645,7 +638,7 @@ def _v1(path: Path) -> None:
 
 
 def test_an_older_schema_is_refused_in_words_until_the_sync_migrates(
-    db_path: Path, clock: Clock
+    db_path: Path, clock: FakeClock
 ) -> None:
     _v1(db_path)
     cat = Catalog(settings_for(db_path), now=clock)
@@ -695,7 +688,7 @@ def test_a_newer_schema_that_changes_what_this_server_reads_is_refused(
 
 
 def test_the_check_of_a_reader_at_schema_5_takes_a_file_of_schema_6(
-    db_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    db_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # This code, set to schema 5: a reader that has the `db_read_schema` check and
     # knows V6 only adds a column. The servers of schema 5 running now have no such check.
@@ -709,7 +702,7 @@ def test_the_check_of_a_reader_at_schema_5_takes_a_file_of_schema_6(
 
 
 def test_a_file_of_schema_6_has_no_bodies_to_read_and_is_refused_until_the_sync_migrates(
-    db_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    db_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # read_body reads `bodies` (schema 7): the sync is rolled out first.
     with monkeypatch.context() as m:
@@ -726,7 +719,7 @@ def test_a_file_of_schema_6_has_no_bodies_to_read_and_is_refused_until_the_sync_
 
 
 def test_a_file_of_schema_8_has_no_counts_of_bodies_and_is_refused_until_the_sync_migrates(
-    db_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    db_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # status reads bodies_pending and the rest (schema 9): the sync is rolled out first.
     with monkeypatch.context() as m:
@@ -743,7 +736,7 @@ def test_a_file_of_schema_8_has_no_counts_of_bodies_and_is_refused_until_the_syn
 
 
 def test_a_reader_of_schema_8_reads_a_file_of_schema_9(
-    db_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    db_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # V9 only adds columns a reader of 8 does not ask for.
     db.open_writer(db_path).close()
@@ -754,7 +747,7 @@ def test_a_reader_of_schema_8_reads_a_file_of_schema_9(
 
 
 def test_a_file_older_than_this_server_reads_is_refused_until_the_sync_migrates(
-    db_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    db_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with monkeypatch.context() as m:
         m.setattr(db, "SCHEMA_VERSION", db.MIN_READ_SCHEMA - 1)
@@ -765,7 +758,7 @@ def test_a_file_older_than_this_server_reads_is_refused_until_the_sync_migrates(
     assert "start trove-sync" in str(caught.value)
 
 
-def test_a_file_that_is_not_a_database_is_refused_in_words(db_path: Path, clock: Clock) -> None:
+def test_a_file_that_is_not_a_database_is_refused_in_words(db_path: Path, clock: FakeClock) -> None:
     db_path.write_bytes(b"not a database at all, just bytes" * 200)
     cat = Catalog(settings_for(db_path), now=clock)
 

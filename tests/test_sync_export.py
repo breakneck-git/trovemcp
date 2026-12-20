@@ -28,6 +28,7 @@ from db_fixtures import (
     settings_for,
     with_loan_checkins,
 )
+from support import FakeClock
 
 from trove import db
 from trove.catalog import Catalog
@@ -45,14 +46,6 @@ LATER_DT = datetime(2026, 10, 18, 8, 5, tzinfo=UTC)
 # Every collection synced, the pages outside databases too: the export covers
 # what the sync syncs (`sources.known`).
 EXPORTED = ["loans", "members", "notices", "branches", "checkins", "pages"]
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = NOW_DT
-
-    def __call__(self) -> datetime:
-        return self.now
 
 
 @pytest.fixture
@@ -80,12 +73,12 @@ def settings(sync_db: SyncDb, out: Path) -> Settings:
 
 
 @pytest.fixture
-def clock() -> Clock:
-    return Clock()
+def clock() -> FakeClock:
+    return FakeClock(NOW_DT)
 
 
 @pytest.fixture
-def ex(sync_db: SyncDb, settings: Settings, clock: Clock) -> Iterator[Exporter]:
+def ex(sync_db: SyncDb, settings: Settings, clock: FakeClock) -> Iterator[Exporter]:
     exporter = exporter_for(sync_db.conn, settings, clock=clock)
     assert exporter is not None
     yield exporter
@@ -216,7 +209,7 @@ def test_every_kind_of_value_goes_out_as_the_readers_take_it(ex: Exporter, out: 
 
 
 def test_pages_marked_not_exported_has_no_file_and_loses_the_old_one(
-    sync_db: SyncDb, ex: Exporter, settings: Settings, out: Path, clock: Clock
+    sync_db: SyncDb, ex: Exporter, settings: Settings, out: Path, clock: FakeClock
 ) -> None:
     """`pages` is turned off as any collection is: an override with export = false."""
     assert ex.export() is True
@@ -233,7 +226,7 @@ def test_pages_marked_not_exported_has_no_file_and_loses_the_old_one(
 
 
 def test_a_source_not_exported_has_no_file(sync_db: SyncDb, settings: Settings,
-                                           out: Path, clock: Clock) -> None:
+                                           out: Path, clock: FakeClock) -> None:
     """`export = false` on a source no reader takes keeps it out of the set."""
     private = Source(name="private", data_source_id=ds_id(9), export=False)
     settings = dataclasses.replace(settings, sources=(*settings.sources, private))
@@ -361,7 +354,7 @@ def test_a_link_at_the_manifest_is_someone_elses(
 
 
 def test_a_gone_collection_is_published_broken(
-    ex: Exporter, sync_db: SyncDb, out: Path, clock: Clock
+    ex: Exporter, sync_db: SyncDb, out: Path, clock: FakeClock
 ) -> None:
     ex.export()
     sync_db.fail("notices", LATER, "Could not find database", http=404)  # its rows are held
@@ -381,7 +374,7 @@ def test_a_gone_collection_is_published_broken(
 
 
 def test_a_database_refusal_publishes_nothing(
-    ex: Exporter, sync_db: SyncDb, out: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ex: Exporter, sync_db: SyncDb, out: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ex.export()
     before = files(out)
@@ -446,7 +439,7 @@ def _short_writes(monkeypatch: pytest.MonkeyPatch, *, then_full_disk: bool) -> N
 
 
 def test_a_short_write_on_a_full_disk_publishes_nothing(
-    ex: Exporter, sync_db: SyncDb, out: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ex: Exporter, sync_db: SyncDb, out: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ex.export()
     before = files(out)
@@ -559,7 +552,7 @@ def test_a_link_to_an_export_file_is_someone_elses(
 
 
 def test_a_crash_before_the_manifest_leaves_the_published_files_the_exports(
-    sync_db: SyncDb, ex: Exporter, settings: Settings, out: Path, clock: Clock,
+    sync_db: SyncDb, ex: Exporter, settings: Settings, out: Path, clock: FakeClock,
     monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The sync dies after the files are renamed and before the manifest names
@@ -595,7 +588,7 @@ def test_a_crash_before_the_manifest_leaves_the_published_files_the_exports(
 
 
 def test_a_rename_that_fails_partway_says_the_set_is_mixed(
-    sync_db: SyncDb, ex: Exporter, out: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    sync_db: SyncDb, ex: Exporter, out: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A set of files cannot be renamed at once: a rename that fails after another
     went through leaves the published files on two stamps. The error says which are
@@ -627,7 +620,7 @@ def test_a_rename_that_fails_partway_says_the_set_is_mixed(
 
 
 def test_a_file_the_export_published_before_is_written_over(
-    ex: Exporter, out: Path, clock: Clock
+    ex: Exporter, out: Path, clock: FakeClock
 ) -> None:
     assert ex.export() is True
     clock.now = LATER_DT
@@ -638,7 +631,7 @@ def test_a_file_the_export_published_before_is_written_over(
 
 
 def test_a_file_no_longer_exported_is_removed(
-    sync_db: SyncDb, ex: Exporter, settings: Settings, out: Path, clock: Clock
+    sync_db: SyncDb, ex: Exporter, settings: Settings, out: Path, clock: FakeClock
 ) -> None:
     assert ex.export() is True
     assert (out / "loans.json").exists()
@@ -658,10 +651,10 @@ def test_a_file_no_longer_exported_is_removed(
 def test_an_exporter_is_there_only_with_an_export_dir(
     sync_db: SyncDb, settings: Settings
 ) -> None:
-    named = exporter_for(sync_db.conn, settings, clock=Clock())
+    named = exporter_for(sync_db.conn, settings, clock=FakeClock(NOW_DT))
     assert named is not None
     named.close()
-    assert exporter_for(sync_db.conn, settings_for(sync_db.path), clock=Clock()) is None
+    assert exporter_for(sync_db.conn, settings_for(sync_db.path), clock=FakeClock(NOW_DT)) is None
 
 
 def test_close_releases_the_reader(ex: Exporter, sync_db: SyncDb) -> None:

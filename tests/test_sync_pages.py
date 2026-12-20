@@ -18,7 +18,7 @@ from unittest import mock
 
 import pytest
 from fake_notion import FakeNotion
-from support import NOTION_VERSION, client_for
+from support import NOTION_VERSION, FakeClock, client_for
 from test_sync_discover import (  # noqa: F401 - fixtures
     DS_A,
     DS_B,
@@ -62,23 +62,12 @@ def loose(n: int, edited: datetime) -> dict:
     }
 
 
-class Clock:
-    def __init__(self) -> None:
-        self.now = T0
-
-    def __call__(self) -> datetime:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += timedelta(seconds=seconds)
-
-
 @pytest.fixture
-def clock() -> Clock:
-    return Clock()
+def clock() -> FakeClock:
+    return FakeClock(T0)
 
 
-def runner_for(conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock) -> Runner:
+def runner_for(conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock) -> Runner:
     return Runner(conn, client_for(fake), settings_for(db_path=path), clock=clock,
                   sleep=lambda s: None)
 
@@ -191,7 +180,7 @@ def test_an_override_of_pages_turns_its_export_off(tmp_path: Path) -> None:
 
 
 def test_pages_outside_databases_are_synced_into_pages_and_read_over_mcp(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     under_page, in_workspace = loose(1, T0), loose(2, T0)
     fake.put_loose_page(under_page)
@@ -214,7 +203,7 @@ def test_pages_outside_databases_are_synced_into_pages_and_read_over_mcp(
 
 
 def test_pages_not_exported_are_still_synced(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     fake.put_loose_page(loose(1, T0))
     off = Source(name=db.PAGES, data_source_id=db.PAGES, export=False)
@@ -228,7 +217,7 @@ def test_pages_not_exported_are_still_synced(
 
 
 def test_a_tick_reads_the_pages_edited_since_its_mark_with_one_search(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     for n in range(150):
         fake.put_loose_page(loose(n, T0 - timedelta(days=1)))
@@ -250,7 +239,7 @@ def test_a_tick_reads_the_pages_edited_since_its_mark_with_one_search(
 # Listed above the pages that stop the walk; the second below its mark as text.
 @pytest.mark.parametrize("edited", ["not a time", "2026-10-17T05:00:00"])
 def test_a_page_with_no_edit_time_is_refused_and_the_walk_goes_on(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock, edited: str
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock, edited: str
 ) -> None:
     old = loose(1, T0 - timedelta(days=1))
     fake.put_loose_page(old)
@@ -272,7 +261,7 @@ def test_a_page_with_no_edit_time_is_refused_and_the_walk_goes_on(
 
 
 def test_a_partial_page_in_the_search_is_read_by_id(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     fake.put_loose_page(loose(1, T0))
     fake.partial_search()
@@ -615,7 +604,7 @@ def test_a_minute_the_limit_falls_in_is_read_whole(
 
 
 def test_a_list_past_both_ends_names_the_gap_and_is_no_failure(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The middle cannot be had: what the two searches gave is in, the next ticks go
     on from there, and the sweep is not taken for a whole one."""
@@ -965,7 +954,7 @@ def test_a_cut_search_between_sweeps_that_reached_the_mark_is_enough(
 
 
 def test_a_cut_search_short_of_the_mark_goes_on_as_a_sweep(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock, caplog: pytest.LogCaptureFixture
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The edits past the limit would be lost by moving the mark, and read on no later
     tick by leaving it: the pass has read all the first search gives, so it reads the
@@ -1051,7 +1040,7 @@ def test_the_end_of_a_cut_sweep_is_recorded_whole_or_not_at_all(
 
 
 def test_a_failing_pass_of_pages_does_not_make_the_answers_stale(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     """`pages` is shown by its own block only: the envelope of status, describe and
     the rest is that of the databases."""
@@ -1081,7 +1070,7 @@ def test_a_failing_pass_of_pages_does_not_make_the_answers_stale(
 
 
 def test_a_failed_sweep_waits_a_day_like_one_that_passed(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     """A sweep with a gap leaves `full_success_at`; the next is a day after it, not on
     every tick."""
@@ -1105,7 +1094,7 @@ def test_a_failed_sweep_waits_a_day_like_one_that_passed(
 
 
 def test_a_first_sweep_that_failed_waits_and_holds_up_nothing(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     """With no mark at all, the pages have nothing to read from: until the next
     sweep is due, `full_interval_s` after it, a tick passes them by, without a
@@ -1134,7 +1123,7 @@ def test_a_first_sweep_that_failed_waits_and_holds_up_nothing(
 
 
 def test_while_no_sweep_has_passed_the_heartbeat_stays_down(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock,
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A first sweep that failed leaves the pages unread until the next is due, up to
@@ -1169,7 +1158,7 @@ def test_while_no_sweep_has_passed_the_heartbeat_stays_down(
 
 
 def test_a_sweep_the_network_broke_is_tried_again_after_full_interval_s(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock,
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A sweep that failed on its way (the network, 5xx, 429) is no sweep that read
@@ -1414,7 +1403,7 @@ def test_a_sweep_a_stop_cut_short_is_tried_again_after_full_interval_s(
 
 
 def test_the_journal_names_the_kind_of_the_pages_own_pass(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock,
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The pages keep a rhythm of their own: in a full tick their pass between sweeps
@@ -1434,7 +1423,7 @@ def test_the_journal_names_the_kind_of_the_pages_own_pass(
 
 
 def test_a_full_pass_of_a_database_that_passed_is_journaled(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock,
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
@@ -1457,7 +1446,7 @@ def test_a_full_pass_of_a_database_that_passed_is_journaled(
 
 
 def test_a_trashed_page_stays_until_the_daily_sweep_then_goes(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     gone = loose(1, T0)
     fake.put_loose_page(gone)
@@ -1476,7 +1465,7 @@ def test_a_trashed_page_stays_until_the_daily_sweep_then_goes(
 
 
 def test_a_page_moved_into_a_database_leaves_pages_at_the_sweep(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     moved = loose(1, T0)
     fake.put_loose_page(moved)
@@ -1493,7 +1482,7 @@ def test_a_page_moved_into_a_database_leaves_pages_at_the_sweep(
 
 
 def test_a_sweep_keeps_a_page_search_missed_but_notion_still_has(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     kept = loose(1, T0)
     fake.put_loose_page(kept)
@@ -1508,7 +1497,7 @@ def test_a_sweep_keeps_a_page_search_missed_but_notion_still_has(
 
 
 def test_a_sweep_leaves_a_page_restored_while_it_was_checked(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     restored = loose(1, T0)
     fake.put_loose_page(restored)
@@ -1556,7 +1545,7 @@ def gone_at(conn: sqlite3.Connection) -> dict[str, str]:
 
 
 def test_the_pages_under_a_trashed_page_go_with_it_at_the_sweep(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     top, child, grandchild, other = family(fake)
     runner = runner_for(conn, fake, path, clock)
@@ -1573,7 +1562,7 @@ def test_the_pages_under_a_trashed_page_go_with_it_at_the_sweep(
 
 
 def test_the_pages_under_a_trashed_page_stay_gone_pass_after_pass(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     top, _, _, other = family(fake)
     runner = runner_for(conn, fake, path, clock)
@@ -1596,7 +1585,7 @@ def test_the_pages_under_a_trashed_page_stay_gone_pass_after_pass(
 
 
 def test_a_page_under_a_trashed_page_that_search_missed_goes_too(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     top, child, grandchild, other = family(fake)
     runner = runner_for(conn, fake, path, clock)
@@ -1614,7 +1603,7 @@ def test_a_page_under_a_trashed_page_that_search_missed_goes_too(
 
 
 def test_a_page_under_a_trashed_page_is_counted_gone_once(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     top, child, grandchild, other = family(fake)
     runner = runner_for(conn, fake, path, clock)
@@ -1640,7 +1629,7 @@ def test_a_page_under_a_trashed_page_is_counted_gone_once(
 
 
 def test_a_page_search_missed_under_a_page_marked_before_goes(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     """Read by id at the sweep, it stands under a page marked gone a day before,
     that the pass then reads by id to know it is in the trash."""
@@ -1664,7 +1653,7 @@ def test_a_page_search_missed_under_a_page_marked_before_goes(
 
 
 def test_the_pages_under_a_page_notion_refuses_stay(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     top, child, grandchild, other = family(fake)
     runner = runner_for(conn, fake, path, clock)
@@ -1682,7 +1671,7 @@ def test_the_pages_under_a_page_notion_refuses_stay(
 
 
 def test_the_pages_under_a_trashed_page_notion_then_refuses_with_403_stay_gone(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     """A 403 on the page above says nothing of the trash: whether it is in it is not
     known, the pages under it stay held as they were, gone, not written back live
@@ -1708,7 +1697,7 @@ def test_the_pages_under_a_trashed_page_notion_then_refuses_with_403_stay_gone(
 
 
 def test_the_pages_under_a_page_moved_into_a_database_stay(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     top, child, grandchild, other = family(fake)
     runner = runner_for(conn, fake, path, clock)
@@ -1725,7 +1714,7 @@ def test_the_pages_under_a_page_moved_into_a_database_stay(
 
 
 def test_a_page_listed_before_the_restored_page_above_it_comes_back_at_once(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     top, child, _, _ = family(fake)
     runner = runner_for(conn, fake, path, clock)
@@ -1757,7 +1746,7 @@ def page_reads(fake: FakeNotion, mark: int) -> list[str]:
 
 
 def two_trashed_families(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> tuple[Runner, list[dict], list[dict]]:
     """Two pages, each with a page under it, in the trash and marked gone with them."""
     tops = [loose(n, T0 - timedelta(minutes=n)) for n in (1, 3)]
@@ -1777,7 +1766,7 @@ def two_trashed_families(
 
 
 def test_a_page_above_that_cannot_be_read_leaves_the_pages_under_it_as_they_are(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     runner, tops, _ = two_trashed_families(conn, fake, path, clock)
     fake.fail(rf"/v1/pages/{tops[0]['id']}$", 500, times=50)
@@ -1789,7 +1778,7 @@ def test_a_page_above_that_cannot_be_read_leaves_the_pages_under_it_as_they_are(
 
 
 def test_a_read_that_fails_for_every_page_stops_the_reads_of_the_pages_above(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     runner, tops, _ = two_trashed_families(conn, fake, path, clock)
     for top in tops:
@@ -1803,7 +1792,7 @@ def test_a_read_that_fails_for_every_page_stops_the_reads_of_the_pages_above(
 
 
 def test_the_reads_of_the_pages_above_count_against_gone_check_max(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     _, tops, _ = two_trashed_families(conn, fake, path, clock)
     settings = settings_for(db_path=path)
@@ -1820,7 +1809,7 @@ def test_the_reads_of_the_pages_above_count_against_gone_check_max(
 
 
 def test_a_token_refused_stops_the_reads_of_the_pages_above(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     runner, tops, _ = two_trashed_families(conn, fake, path, clock)
     for top in tops:
@@ -1840,7 +1829,7 @@ def with_gone_check_max(path: Path, limit: int) -> Settings:
 
 
 def test_the_reads_of_the_pages_above_leave_the_sweep_the_rest_of_gone_check_max(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     two_trashed_families(conn, fake, path, clock)
     missed = [loose(n, T0 + timedelta(days=1, seconds=1050)) for n in (5, 6)]
@@ -1860,7 +1849,7 @@ def test_the_reads_of_the_pages_above_leave_the_sweep_the_rest_of_gone_check_max
 
 
 def test_the_sweeps_requests_leave_the_reads_of_the_pages_above_the_rest(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     """Every request of the sweep counts, a page refused for itself too: with the
     budget spent, the page above the page read by id is not known, and the pages
@@ -1896,7 +1885,7 @@ def test_the_sweeps_requests_leave_the_reads_of_the_pages_above_the_rest(
 
 
 def test_a_page_above_found_in_the_trash_at_the_sweep_takes_the_pages_held_under_it(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     """The page at the bottom is held under one marked gone, which is read by id
     live, under the top page, live in the database: only the sweep's read of the
@@ -1917,7 +1906,7 @@ def test_a_page_above_found_in_the_trash_at_the_sweep_takes_the_pages_held_under
 
 
 def test_the_pages_under_a_restored_page_come_back(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     top, child, grandchild, other = family(fake)
     runner = runner_for(conn, fake, path, clock)
@@ -1935,7 +1924,7 @@ def test_the_pages_under_a_restored_page_come_back(
 
 
 def test_a_page_under_a_trashed_row_of_a_database_goes_at_the_sweep_after(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: Clock
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     """The pass of `pages` may come before the one that marks the row: the page
     under it goes at the sweep after, that meets it under a row marked gone (the row

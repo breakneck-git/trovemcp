@@ -16,7 +16,8 @@ from typing import Any
 
 import pytest
 from fake_notion import FakeNotion
-from test_sync_runner import FakeClock, make_runner
+from support import FakeClock
+from test_sync_runner import T0, make_runner
 from test_sync_window import (
     DS,
     ENTRIES,
@@ -104,7 +105,7 @@ def setup(tmp_path: Path) -> Iterator[Setup]:
             "id": REL, "type": "relation", "has_more": False,
             "relation": [{"id": OLD}, {"id": RECENT}]}
         fake.put_page(DS_LOANS, loan)
-        made = Setup(conn, fake, FakeClock(), path)
+        made = Setup(conn, fake, FakeClock(T0), path)
         runner, _ = made.restarted(ENTRIES)
         assert runner.tick() == "full"
         assert made.stored() == {RECENT}

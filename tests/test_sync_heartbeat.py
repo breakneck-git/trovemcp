@@ -19,9 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from support import FakeClock
 from test_sync_runner import (  # noqa: F401 - fixtures
     DS_A,
-    FakeClock,
+    T0,
     SpyExporter,
     make_runner,
     runner_fake,
@@ -131,7 +132,7 @@ def monitor():
 
 
 def beating(conn, fake, monitor, exporter=None, url="") -> tuple:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, exporter=exporter, heartbeat_url=url or monitor.url)
     r.start()
     return r, clock
@@ -176,7 +177,7 @@ def test_a_change_of_state_is_sent_on_the_tick_it_happens(conn, fake, monitor) -
 
 
 def test_the_interval_is_read_from_the_settings(conn, fake, monitor) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, heartbeat_url=monitor.url,
                     settings=settings_for(sync=SyncSettings(heartbeat_interval_s=30)))
     r.start()
@@ -224,7 +225,7 @@ def test_the_message_is_cut_to_200_characters(conn, fake, monitor) -> None:
 
 
 def test_no_url_no_request(conn, fake, monitor) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, heartbeat_url=None)
     r.start()
     assert r.tick() == "full"
@@ -266,7 +267,7 @@ def test_a_monitor_that_is_gone_is_a_warning(conn, fake, monitor, caplog) -> Non
 
 
 def _tick_with(conn, fake, url, caplog):
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, heartbeat_url=url)
     r.start()
     with caplog.at_level(logging.WARNING):
@@ -340,7 +341,7 @@ def test_a_blank_url_is_no_url_and_another_is_taken_trimmed(env, url) -> None:
 
 
 def test_a_stop_before_the_last_collection_sends_nothing(conn, fake, monitor, monkeypatch) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
     r.start()
     real = passes.full_pass
@@ -357,7 +358,7 @@ def test_a_stop_before_the_last_collection_sends_nothing(conn, fake, monitor, mo
 
 
 def test_a_stop_during_the_last_collection_sends_nothing(conn, fake, monitor, monkeypatch) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
     r.start()
     real = passes.full_pass

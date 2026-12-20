@@ -23,7 +23,6 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
-import threading
 import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -32,7 +31,7 @@ from pathlib import Path
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
-from support import NOTION_VERSION
+from support import NOTION_VERSION, FakeClock
 from test_server_stdio import TOOLS, _calls, _payload
 
 from trove import db
@@ -80,34 +79,6 @@ def loan(n: int, edited: str = OLD_EDIT) -> dict:
         "properties": {"Fee": {"id": "pts", "type": "number", "number": n}},
     }
 
-
-
-class FakeClock:
-    """Wall time that `sleep` moves, plus `step` seconds on every reading.
-
-    `stop` is set once `stop_after` sleeps have been taken, so `run` ends there.
-    """
-
-    def __init__(self, start: datetime = T0, step: float = 0.0) -> None:
-        self.now = start
-        self.step = step
-        self.sleeps: list[float] = []
-        self.stop = threading.Event()
-        self.stop_after: int | None = None
-
-    def __call__(self) -> datetime:
-        moment = self.now
-        self.now += timedelta(seconds=self.step)
-        return moment
-
-    def sleep(self, seconds: float) -> None:
-        self.sleeps.append(seconds)
-        self.now += timedelta(seconds=seconds)
-        if self.stop_after is not None and len(self.sleeps) >= self.stop_after:
-            self.stop.set()
-
-    def advance(self, seconds: float) -> None:
-        self.now += timedelta(seconds=seconds)
 
 
 @pytest.fixture(name="fake")
@@ -230,7 +201,7 @@ def test_backoff_clean_without_a_429_changes_nothing() -> None:
 
 
 def test_empty_db_starts_with_full(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     assert r.tick() == "full"
@@ -239,7 +210,7 @@ def test_empty_db_starts_with_full(conn, fake) -> None:
 
 
 def test_after_downtime_incremental_then_full(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     first = make_runner(conn, fake, clock)
     first.start()
     assert first.tick() == "full"
@@ -256,7 +227,7 @@ def test_after_downtime_incremental_then_full(conn, fake) -> None:
 
 
 def test_schema_change_at_start_means_full(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     first = make_runner(conn, fake, clock)
     first.start()
     first.tick()
@@ -269,7 +240,7 @@ def test_schema_change_at_start_means_full(conn, fake) -> None:
 
 
 def test_first_incremental_after_first_full_uses_full_start(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, settings_for(LOANS))
     r.start()
     assert r.tick() == "full"
@@ -287,7 +258,7 @@ def test_first_incremental_after_first_full_uses_full_start(conn, fake) -> None:
 
 
 def test_full_every_15_minutes(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     clock.stop_after = 70
     r = make_runner(conn, fake, clock, settings_for(LOANS))
     r.start()
@@ -303,7 +274,7 @@ def test_full_every_15_minutes(conn, fake) -> None:
 
 def test_passes_do_not_overlap(conn, fake, monkeypatch) -> None:
     calls = spy_incremental(monkeypatch)
-    clock = FakeClock(step=20)  # every reading of the clock is 20 s later
+    clock = FakeClock(T0, step=20)  # every reading of the clock is 20 s later
     clock.stop_after = 4
     r = make_runner(conn, fake, clock, settings_for(LOANS))
     r.start()
@@ -324,7 +295,7 @@ def _meta(conn: sqlite3.Connection, key: str) -> str | None:
 def test_a_stop_is_marked_when_the_loop_ends_and_cleared_at_the_next_start(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     clock.stop_after = 2
     r = make_runner(conn, fake, clock)
     r.start()
@@ -342,7 +313,7 @@ def test_a_loop_ended_by_an_exception_is_not_marked_stopped(conn, fake, monkeypa
     asked for, and freshness must not call it one."""
     from trove import catalog
 
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
 
@@ -360,7 +331,7 @@ def test_a_loop_ended_by_an_exception_is_not_marked_stopped(conn, fake, monkeypa
 
 
 def test_stop_ends_the_tick_between_collections(conn, fake, monkeypatch) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     real = passes.full_pass
@@ -379,7 +350,7 @@ def test_stop_ends_the_tick_between_collections(conn, fake, monkeypatch) -> None
 
 
 def test_stop_in_a_retry_pause_ends_the_incremental_pass_on_record(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     first = make_runner(conn, fake, clock)
     first.start()
     assert first.tick() == "full"
@@ -411,7 +382,7 @@ def test_stop_in_a_retry_pause_ends_the_incremental_pass_on_record(conn, fake) -
 
 
 def test_429_slows_host(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     clock.stop_after = 3
     r = make_runner(conn, fake, clock)
     r.start()
@@ -424,7 +395,7 @@ def test_429_slows_host(conn, fake) -> None:
 
 
 def test_run_returns_to_the_base_interval_after_10_clean_minutes(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     clock.stop_after = 7
     r = make_runner(conn, fake, clock, settings_for(LOANS))
     r.start()
@@ -438,7 +409,7 @@ def test_run_returns_to_the_base_interval_after_10_clean_minutes(conn, fake) -> 
 
 
 def test_pause_after_a_429_is_less_the_tick_and_at_least_retry_after(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, settings_for(LOANS))
     r.start()
     assert r.tick() == "full"
@@ -461,7 +432,7 @@ def test_pause_after_a_429_is_less_the_tick_and_at_least_retry_after(conn, fake)
 
 def test_swallowed_429_still_pauses_by_retry_after(conn, fake) -> None:
     fake.put_page(DS_A, loan(3))
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, settings_for(LOANS))
     r.start()
     assert r.tick() == "full"
@@ -485,7 +456,7 @@ def test_swallowed_429_still_pauses_by_retry_after(conn, fake) -> None:
 
 def test_baseline_ok_rules(conn, fake, monkeypatch) -> None:
     calls = spy_incremental(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, settings_for(LOANS))
     r.start()
     assert r.tick() == "full"
@@ -529,7 +500,7 @@ def _attempts(conn: sqlite3.Connection) -> dict[str, str]:
 
 @pytest.mark.parametrize("back_ms", [1000, 0])
 def test_a_pass_stamp_is_never_one_a_pass_before_took(conn, fake, back_ms) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     r.tick()
@@ -547,7 +518,7 @@ def test_a_pass_stamp_is_never_one_a_pass_before_took(conn, fake, back_ms) -> No
 
 
 def test_a_restarted_runner_takes_no_stamp_of_the_database(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     r.tick()
@@ -567,7 +538,7 @@ def test_a_restarted_runner_takes_no_stamp_of_the_database(conn, fake) -> None:
 def test_after_the_clock_was_ahead_an_edit_of_now_is_read_by_the_next_pass(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     r.tick()
@@ -607,7 +578,7 @@ def test_after_the_clock_was_hours_ahead_the_age_and_the_window_follow_the_clock
 ) -> None:
     from trove import catalog
 
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     r.tick()
@@ -640,7 +611,7 @@ def test_after_the_clock_was_hours_ahead_the_age_and_the_window_follow_the_clock
 def test_after_the_clock_went_back_past_the_last_full_pass_the_next_is_full(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     r.tick()
@@ -663,7 +634,7 @@ def test_after_the_clock_went_back_past_the_last_full_pass_the_next_is_full(
 def test_after_the_clock_was_hours_ahead_the_pages_are_read_with_no_sweep_a_tick(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     r.tick()
@@ -683,7 +654,7 @@ def test_after_the_clock_was_hours_ahead_the_pages_are_read_with_no_sweep_a_tick
 def test_after_the_clock_was_ahead_the_pages_are_swept_again(conn, fake) -> None:
     """A sweep stamped while the clock was days ahead says nothing of when it ran:
     the pages outside databases are swept at the next tick, not days later."""
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     r.tick()
@@ -708,7 +679,7 @@ def test_an_end_that_did_not_commit_is_not_taken_for_the_last_pass_s(
 ) -> None:
     """The clean end of an incremental pass is told by `success_at` equal to its
     stamp: a pass stamped as the last one was would be taken for ended."""
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     r.tick()
@@ -736,7 +707,7 @@ def test_an_end_that_did_not_commit_is_not_taken_for_the_last_pass_s(
 
 
 def test_one_collection_failure_does_not_stop_tick(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     assert r.tick() == "full"
@@ -761,7 +732,7 @@ _ODD_LISTING = b'{"object": "list", "results": [{"object": "page"}], "has_more":
 def test_an_unexpected_error_in_one_collection_is_recorded_and_the_tick_goes_on(
     conn, fake, caplog
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     assert r.tick() == "full"
@@ -787,7 +758,7 @@ def test_an_unexpected_error_in_one_collection_is_recorded_and_the_tick_goes_on(
 
 
 def test_one_collection_failure_does_not_stop_full_tick(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     # A refusal that says nothing of the data source itself (not 403 / 404) nor of the
@@ -806,7 +777,7 @@ def test_a_source_notion_refuses_does_not_hold_every_tick_full(conn, fake, statu
     """DS_A is not shared with the integration (404), or the token lacks a permission
     for it (403), on every request: notes keeps its own rhythm, and loans is still
     tried on every tick, so sharing it later is picked up without a restart."""
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     fake.fail(rf"/data_sources/{DS_A}", status, times=10_000)
     r.start()
@@ -863,7 +834,7 @@ def test_a_source_notion_refuses_is_warned_of_once_not_every_tick(
     conn, fake, caplog, status: int
 ) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     fake.fail(rf"/data_sources/{DS_A}", status, times=10_000)
     r.start()
@@ -882,7 +853,7 @@ def test_a_changed_error_of_a_source_is_warned_of_again_with_the_count(
     conn, fake, caplog
 ) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     fake.fail(rf"/data_sources/{DS_A}", 404, times=10_000)
     r.start()
@@ -902,7 +873,7 @@ def test_a_changed_error_of_a_source_is_warned_of_again_with_the_count(
 
 def test_a_source_that_comes_back_is_said_to_have(conn, fake, caplog) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     fake.fail(rf"/data_sources/{DS_A}", 404, times=10_000)
     r.start()
@@ -925,7 +896,7 @@ def test_a_source_that_comes_back_is_said_to_have(conn, fake, caplog) -> None:
 
 def test_a_recovery_counts_every_failed_tick_across_a_changed_error(conn, fake, caplog) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     fake.fail(rf"/data_sources/{DS_A}", 404, times=10_000)
     r.start()
@@ -980,7 +951,7 @@ def _spy_beats(monkeypatch) -> list[tuple[bool, str]]:
 
 
 def test_a_source_not_given_whole_does_not_hold_every_tick_full(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     _cut_loans(fake)
     r = make_runner(conn, fake, clock)
     r.start()
@@ -1006,7 +977,7 @@ def test_a_source_not_given_whole_does_not_hold_every_tick_full(conn, fake) -> N
 
 def test_a_source_given_whole_again_is_read_by_the_next_full_tick(conn, fake, caplog) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
-    clock = FakeClock()
+    clock = FakeClock(T0)
     _cut_loans(fake)
     r = make_runner(conn, fake, clock)
     r.start()
@@ -1028,7 +999,7 @@ def test_a_source_not_given_whole_is_warned_of_once_and_stays_failed(
 ) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
     beats = _spy_beats(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     _cut_loans(fake)
     sync = replace(SyncSettings(), heartbeat_interval_s=1)  # every tick sends one
     r = make_runner(conn, fake, clock, settings_for(sync=sync), heartbeat_url="http://unused")
@@ -1047,7 +1018,7 @@ def test_a_source_with_a_mark_whose_full_pass_fails_still_gets_its_edits(
 ) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
     beats = _spy_beats(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     sync = replace(SyncSettings(), heartbeat_interval_s=1)
     r = make_runner(conn, fake, clock, settings_for(sync=sync), heartbeat_url="http://unused")
     r.start()
@@ -1072,7 +1043,7 @@ def test_a_source_with_a_mark_whose_full_pass_fails_still_gets_its_edits(
 
 
 def test_an_incremental_pass_not_given_whole_waits_for_the_next_full_tick(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     _ticks(r, clock, 1)
@@ -1093,7 +1064,7 @@ def test_an_incremental_pass_not_given_whole_waits_for_the_next_full_tick(conn, 
 
 
 def test_an_incremental_pass_is_tried_again_though_the_full_one_fails_too(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     _ticks(r, clock, 1)
@@ -1108,7 +1079,7 @@ def test_an_incremental_pass_is_tried_again_though_the_full_one_fails_too(conn, 
 
 def test_a_retry_that_fails_otherwise_is_tried_again_at_once(conn, fake) -> None:
     """Only what would fail the same way waits: a 401 in its place is tried every tick."""
-    clock = FakeClock()
+    clock = FakeClock(T0)
     _cut_loans(fake)
     r = make_runner(conn, fake, clock)
     r.start()
@@ -1128,7 +1099,7 @@ def test_the_error_of_a_source_that_waits_does_not_grow(conn, fake, monkeypatch)
         real(self, source, kind, exc)
 
     monkeypatch.setattr(Runner, "_failed", spy)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     _cut_loans(fake)
     r = make_runner(conn, fake, clock)
     r.start()
@@ -1166,7 +1137,7 @@ def test_a_source_always_refused_as_invalid_waits_for_the_full_tick(
 ) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
     beats = _spy_beats(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(
         conn, fake, clock, settings_for(sync=EVERY_TICK), heartbeat_url="http://unused")
     r.start()
@@ -1191,7 +1162,7 @@ def test_a_source_whose_window_field_is_wrong_waits_for_the_full_tick(
 ) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
     beats = _spy_beats(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     fake.set_schema(DS_A, DATED)
     r = make_runner(conn, fake, clock, _windowed("wrong"), heartbeat_url="http://unused")
     r.start()
@@ -1222,7 +1193,7 @@ def test_a_source_refused_once_is_read_by_the_next_full_tick(
 ) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
     beats = _spy_beats(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(
         conn, fake, clock, settings_for(sync=EVERY_TICK), heartbeat_url="http://unused")
     r.start()
@@ -1242,7 +1213,7 @@ def test_a_source_with_a_mark_whose_full_pass_is_refused_still_gets_its_edits(
 ) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
     beats = _spy_beats(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(
         conn, fake, clock, settings_for(sync=EVERY_TICK), heartbeat_url="http://unused")
     r.start()
@@ -1265,7 +1236,7 @@ def test_a_source_with_a_mark_whose_window_field_went_is_failed_until_it_is_back
 ) -> None:
     caplog.set_level(logging.INFO, logger="trove.sync")
     beats = _spy_beats(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     fake.set_schema(DS_A, DATED)
     r = make_runner(conn, fake, clock, _windowed(), heartbeat_url="http://unused")
     r.start()
@@ -1300,7 +1271,7 @@ def test_a_full_pass_that_fails_once_does_not_hold_its_source_failed(
     with no wait for the next full one."""
     caplog.set_level(logging.INFO, logger="trove.sync")
     beats = _spy_beats(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, settings_for(sync=EVERY_TICK),
                     heartbeat_url="http://unused")
     r.start()
@@ -1325,7 +1296,7 @@ def test_a_source_not_read_whole_stays_failed_though_its_next_full_pass_fails_ot
     """Only a full pass that went through tells that the source is read whole."""
     caplog.set_level(logging.INFO, logger="trove.sync")
     beats = _spy_beats(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     fake.set_schema(DS_A, DATED)
     settings = _windowed() if lasting == "window" else settings_for(sync=EVERY_TICK)
     r = make_runner(conn, fake, clock, settings, heartbeat_url="http://unused")
@@ -1378,7 +1349,7 @@ def test_a_source_that_waited_and_then_failed_otherwise_is_told_by_the_last_erro
     """The log, the heartbeat and `full_error` say the same: why the last try failed."""
     caplog.set_level(logging.INFO, logger="trove.sync")
     beats = _spy_beats(monkeypatch)
-    clock = FakeClock()
+    clock = FakeClock(T0)
     fake.set_schema(DS_A, DATED)
     settings = _windowed() if lasting == "window" else settings_for(sync=EVERY_TICK)
     r = make_runner(conn, fake, clock, settings, heartbeat_url="http://unused")
@@ -1422,7 +1393,7 @@ def test_a_source_that_waited_and_then_failed_otherwise_is_told_by_the_last_erro
 
 def test_a_source_that_waited_and_is_then_not_shared_is_tried_every_tick(conn, fake) -> None:
     """With no mark: shared again, it is read by the next tick, as any such source."""
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     fake.fail(rf"/data_sources/{DS_A}$", 400, times=1)
@@ -1436,7 +1407,7 @@ def test_a_source_that_waited_and_is_then_not_shared_is_tried_every_tick(conn, f
 
 
 def test_an_incremental_pass_refused_as_invalid_is_tried_again_at_once(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     _ticks(r, clock, 2)
@@ -1454,7 +1425,7 @@ def test_an_incremental_pass_refused_as_invalid_is_tried_again_at_once(conn, fak
 
 @pytest.mark.parametrize("status", [401, 500])
 def test_a_source_that_fails_for_now_is_tried_again_every_tick(conn, fake, status) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock)
     r.start()
     fake.fail(rf"/data_sources/{DS_A}", status, times=10_000)
@@ -1469,7 +1440,7 @@ def test_a_source_that_fails_for_now_is_tried_again_every_tick(conn, fake, statu
 
 def test_export_after_a_whole_full_tick_only(conn, fake) -> None:
     spy = SpyExporter()
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, exporter=spy)
     r.start()
 
@@ -1480,7 +1451,7 @@ def test_export_after_a_whole_full_tick_only(conn, fake) -> None:
 
 def test_stopped_full_tick_does_not_export(conn, fake, monkeypatch) -> None:
     spy = SpyExporter()
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, exporter=spy)
     r.start()
     real = passes.full_pass
@@ -1502,7 +1473,7 @@ def test_a_stop_during_the_last_collection_does_not_export(conn, fake, monkeypat
     """The tick went over every collection (it is whole), but the stop came while the
     last was read: the process is ending, and the export is not started."""
     spy = SpyExporter()
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, exporter=spy)
     r.start()
     real = passes.full_pass
@@ -1526,7 +1497,7 @@ def test_a_full_tick_with_a_failed_collection_still_exports(conn, fake) -> None:
     means (its rows held: exported with its error; unreadable: its file is broken and
     the rest are published)."""
     spy = SpyExporter()
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, exporter=spy)
     r.start()
     fake.fail(rf"/data_sources/{DS_A}$", 400, times=1)
@@ -1536,10 +1507,10 @@ def test_a_full_tick_with_a_failed_collection_still_exports(conn, fake) -> None:
 
 def test_close_closes_the_exporter(conn, fake) -> None:
     spy = SpyExporter()
-    r = make_runner(conn, fake, FakeClock(), exporter=spy)
+    r = make_runner(conn, fake, FakeClock(T0), exporter=spy)
     r.close()
     assert spy.closed
-    make_runner(conn, fake, FakeClock()).close()  # no exporter: nothing to close
+    make_runner(conn, fake, FakeClock(T0)).close()  # no exporter: nothing to close
 
 
 # -- sync_meta -------------------------------------------------------------
@@ -1548,7 +1519,7 @@ def test_close_closes_the_exporter(conn, fake) -> None:
 def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
     monkeypatch.setenv("TROVE_NOTION_TOKEN", TOKEN)
     monkeypatch.setenv("TROVE_SYNC_VERSION", "abc1234")
-    r = make_runner(conn, fake, FakeClock())
+    r = make_runner(conn, fake, FakeClock(T0))
     r.start()
 
     meta = {row["key"]: row["value"] for row in conn.execute("SELECT * FROM sync_meta")}
@@ -1580,7 +1551,7 @@ def test_the_label_in_the_database_is_that_of_the_last_start(
 
     def started(text: str) -> str:
         config.write_text(text)
-        make_runner(conn, fake, FakeClock(), load_settings(config)).start()
+        make_runner(conn, fake, FakeClock(T0), load_settings(config)).start()
         (value,) = conn.execute(
             "SELECT value FROM sync_meta WHERE key = 'integration'").fetchone()
         return value
@@ -1605,7 +1576,7 @@ def test_sync_version_from_git_else_unknown(monkeypatch) -> None:
 
 def test_start_survives_notion_out_of_reach(conn, fake) -> None:
     fake.fail(r"/data_sources/", 500, times=6)
-    r = make_runner(conn, fake, FakeClock())
+    r = make_runner(conn, fake, FakeClock(T0))
     r.start()
     meta = {row["key"] for row in conn.execute("SELECT key FROM sync_meta")}
     assert "process_started_at" in meta
@@ -2042,7 +2013,7 @@ def test_process_refuses_a_notion_url_off_this_machine(tmp_path: Path, fake) -> 
 
 def test_start_keeps_the_data_source_titles(conn, fake) -> None:
     fake.add_source(DS_A, {"title": [{"type": "text", "plain_text": "Loans"}], "properties": {}})
-    make_runner(conn, fake, FakeClock()).start()
+    make_runner(conn, fake, FakeClock(T0)).start()
 
     titles = dict(conn.execute(
         "SELECT collection, title FROM data_sources WHERE id != ?", (db.PAGES,)).fetchall())
@@ -2055,7 +2026,7 @@ def test_a_refused_discovery_says_to_check_the_token_and_the_connection(
 ) -> None:
     fake.fail(r"/v1/search", status, times=1, code="unauthorized")
 
-    make_runner(conn, fake, FakeClock()).start()
+    make_runner(conn, fake, FakeClock(T0)).start()
 
     (line,) = [r.getMessage() for r in caplog.records if "discovery" in r.getMessage()]
     assert str(status) in line
@@ -2068,7 +2039,7 @@ def test_a_discovery_that_failed_otherwise_gives_no_hint_of_the_token(
 ) -> None:
     fake.fail(r"/v1/search", 400, times=1, code="validation_error")
 
-    make_runner(conn, fake, FakeClock()).start()
+    make_runner(conn, fake, FakeClock(T0)).start()
 
     (line,) = [r.getMessage() for r in caplog.records if "discovery" in r.getMessage()]
     assert "token" not in line
@@ -2096,7 +2067,7 @@ def test_a_restart_after_downtime_names_no_full_pass_overdue_before_it_is_tried(
     """The first tick after a start is incremental, so the edits of the time the host was
     down come first: after a stop asked for, the full pass, not tried yet, is no problem
     until the next tick tries it. One that is tried and fails is."""
-    clock = FakeClock()
+    clock = FakeClock(T0)
     fake.set_schema(DS_A, {"Name": {"id": "title", "name": "Name", "type": "title"}})
     first = make_runner(conn, fake, clock, settings_for(LOANS))
     first.start()
@@ -2122,7 +2093,7 @@ def test_a_restart_after_downtime_names_no_full_pass_overdue_before_it_is_tried(
 def test_a_restart_after_a_crash_names_the_full_pass_overdue_at_once(conn, fake) -> None:
     """A process that ended without being asked to may keep ending before its full pass:
     the next is given no time to get to it."""
-    clock = FakeClock()
+    clock = FakeClock(T0)
     fake.set_schema(DS_A, {"Name": {"id": "title", "name": "Name", "type": "title"}})
     first = make_runner(conn, fake, clock, settings_for(LOANS))
     first.start()
@@ -2139,7 +2110,7 @@ def test_a_restart_after_a_crash_names_the_full_pass_overdue_at_once(conn, fake)
 def test_a_fresh_install_is_fresh_once_its_first_full_pass_passed(conn, fake) -> None:
     """The first tick of an empty database is a full pass: it read the whole collection,
     so the data is as fresh as an incremental pass would make it, before any has run."""
-    clock = FakeClock()
+    clock = FakeClock(T0)
     r = make_runner(conn, fake, clock, settings_for(LOANS))
     r.start()
     assert r.tick() == "full"

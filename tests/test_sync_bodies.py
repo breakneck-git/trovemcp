@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
-from support import NOTION_VERSION, client_for
+from support import NOTION_VERSION, FakeClock, client_for
 from test_body import block
 
 from trove import body, body_search, db
@@ -64,26 +64,6 @@ def settings_for(*sources: Source, enabled: bool = True, rpm: float = 600) -> Se
         interval=15,
         bodies=BodySettings(enabled=enabled, rpm=rpm),
     )
-
-
-class FakeClock:
-    """Wall time that only `sleep` and `advance` move."""
-
-    def __init__(self) -> None:
-        self.now = T0
-        self.sleeps: list[float] = []
-        self.stop = threading.Event()
-
-    def __call__(self) -> datetime:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.sleeps.append(seconds)
-        self.now += timedelta(seconds=seconds)
-        self.stop.set()
-
-    def advance(self, seconds: float) -> None:
-        self.now += timedelta(seconds=seconds)
 
 
 @pytest.fixture
@@ -139,7 +119,7 @@ def test_a_page_the_sync_reads_gets_the_body_a_live_read_body_answers(conn, fake
         block("bulleted_list_item", "a", children=[block("to_do", "deep", checked=True)]),
         block("paragraph", "end"),
     ])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     fake.date = lambda: T0 + timedelta(seconds=30)  # Notion's clock
 
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
@@ -161,7 +141,7 @@ def test_an_edited_page_has_its_body_read_again_and_an_unedited_one_not(conn, fa
     for n in (1, 2):
         fake.put_page(DS_A, loan(n))
         put_body(fake, page_id(n), [block("paragraph", f"first {n}")])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     runner = runner_for(conn, fake, clock, settings_for())
     run_once(runner, clock)
 
@@ -180,7 +160,7 @@ def test_an_edited_page_has_its_body_read_again_and_an_unedited_one_not(conn, fa
 def test_with_bodies_off_no_body_is_read_or_queued(conn, fake) -> None:
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [block("paragraph", "text")])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
 
     run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
 
@@ -190,7 +170,7 @@ def test_with_bodies_off_no_body_is_read_or_queued(conn, fake) -> None:
 
 
 def test_the_index_of_bodies_is_built_at_the_start_with_bodies_on_only(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
 
     runner_for(conn, fake, clock, settings_for(enabled=False))
     assert not body_search.exists(conn)
@@ -202,7 +182,7 @@ def test_the_index_of_bodies_is_built_at_the_start_with_bodies_on_only(conn, fak
 def test_a_collection_left_out_of_bodies_has_none_read(conn, fake) -> None:
     fake.put_page(DS_A, loan(1))
     fake.put_page(DS_B, loan(2))
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
 
     settings = settings_for(LOANS, replace(NOTICES, bodies=False))
     run_once(runner_for(conn, fake, clock, settings), clock)
@@ -226,7 +206,7 @@ def test_a_fresh_install_says_the_first_read_done_only_once_its_bodies_are_read(
     bodies is done when they are read, not at that start."""
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [block("paragraph", "kept")])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
 
     runner = runner_for(conn, fake, clock, settings_for(LOANS))
     assert first_done(conn, "loans") is None
@@ -242,7 +222,7 @@ def test_a_fresh_install_says_the_first_read_done_only_once_its_bodies_are_read(
 def test_pages_stored_before_bodies_were_on_are_queued_first_at_the_start(conn, fake) -> None:
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [block("paragraph", "kept")])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
 
     runner = runner_for(conn, fake, clock, settings_for())
@@ -260,7 +240,7 @@ def test_the_queue_spends_no_more_than_rpm_and_reads_the_freshest_first(conn, fa
     # Each empty body is one request; a pause of 15 s at 60 a minute allows 15.
     for n in range(1, 21):
         fake.put_page(DS_A, loan(n, edited=f"2026-10-16T10:{n:02d}:00.000Z"))
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
 
     run_once(runner_for(conn, fake, clock, settings_for(rpm=60)), clock)
 
@@ -277,7 +257,7 @@ def test_a_read_that_fails_part_way_keeps_the_old_body_and_is_tried_again(
     toggle = block("toggle", "open", children=[block("paragraph", "inside")])
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [toggle])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     runner = runner_for(conn, fake, clock, settings_for())
     run_once(runner, clock)
     before = stored(conn, 1)
@@ -312,7 +292,7 @@ def test_a_body_too_large_to_read_is_kept_as_a_row_without_text(
     monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 1000)
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [block("paragraph", f"line {i}") for i in range(1001)])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
 
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
 
@@ -335,7 +315,7 @@ def _too_large_at(conn, fake, monkeypatch: pytest.MonkeyPatch, clock: FakeClock)
 def test_a_body_too_large_under_other_bounds_is_read_anew_at_start(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     _too_large_at(conn, fake, monkeypatch, clock)
     monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 2000)
 
@@ -349,7 +329,7 @@ def test_a_body_too_large_under_other_bounds_is_read_anew_at_start(
 def test_a_body_too_large_under_the_same_bounds_is_not_read_again(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     _too_large_at(conn, fake, monkeypatch, clock)
     mark = len(fake.requests)
 
@@ -364,7 +344,7 @@ def test_a_body_too_large_kept_with_no_bounds_said_is_queued_anew(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A row kept before the bounds were written down with it was kept under others."""
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     _too_large_at(conn, fake, monkeypatch, clock)
     conn.execute("UPDATE bodies SET too_large = ? WHERE page_id = ?",
                  (json.dumps({"blocks": 1001, "gets": 11}), page_id(1)))
@@ -389,7 +369,7 @@ def test_a_body_the_sync_cannot_render_is_kept_queued_and_the_rest_are_read(
         return real(tree)
 
     monkeypatch.setattr(body, "render", render)
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
 
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
 
@@ -404,7 +384,7 @@ def test_a_page_outside_databases_has_its_body_kept_too(conn, fake) -> None:
     fake.put_loose_page({"id": loose, "last_edited_time": OLD_EDIT,
                          "properties": {"title": {"id": "title", "type": "title", "title": []}}})
     put_body(fake, loose, [block("paragraph", "outside")])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
 
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
 
@@ -435,7 +415,7 @@ def restore_top(fake: FakeNotion, clock: FakeClock) -> None:
 
 def test_an_empty_body_under_a_page_in_the_trash_keeps_the_body_before(conn, fake) -> None:
     put_family(fake)
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
     fake.trash(page_id(TOP))
@@ -454,7 +434,7 @@ def test_a_body_held_for_a_page_in_the_trash_is_read_once_that_page_is_back(
     conn, fake
 ) -> None:
     put_family(fake)
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     fake.trash(page_id(TOP))
     clock.advance(bodies.SWEEP_S + 60)
@@ -476,7 +456,7 @@ def test_the_bodies_under_a_page_back_from_the_trash_are_read_once_search_lists_
     dropped; the page above met back has a pass sweep once search lists what came
     back with it (`write.SEARCH_LAG_S`), and that brings it back too."""
     put_family(fake)
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     host_clock_is(monkeypatch, clock)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     fake.trash(page_id(TOP))
@@ -503,7 +483,7 @@ def test_the_bodies_under_a_row_back_from_the_trash_are_read_once_search_lists_t
     fake.put_page(DS_A, loan(1))
     fake.put_loose_page(loose_page(CHILD), {"type": "page_id", "page_id": page_id(1)})
     put_body(fake, page_id(CHILD), [block("paragraph", "kept text")])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     host_clock_is(monkeypatch, clock)
     runner = runner_for(conn, fake, clock, settings_for())
     run_once(runner, clock)
@@ -553,7 +533,7 @@ def test_the_page_under_a_row_goes_once_search_lists_it_not_a_day_after(
     pages once search lists what went with it (`write.SEARCH_LAG_S`) marks the page
     under it gone too, its body dropped, as a sweep would, not at the next daily
     sweep. Back from the trash, the row brings it back, its body read again."""
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     host_clock_is(monkeypatch, clock)
     runner = _row_with_a_page_under_it(fake, conn, clock)
     fake.trash(page_id(1))
@@ -580,7 +560,7 @@ def test_the_page_under_a_row_goes_once_search_lists_it_not_a_day_after(
 def test_the_page_under_a_row_notion_answers_404_for_stays(conn, fake) -> None:
     """A row gone by a 404 (unshared, not in the trash): the page under it stays,
     its body with it."""
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     runner = _row_with_a_page_under_it(fake, conn, clock)
     fake.hide(page_id(1))
     fake.fail(rf"^/v1/pages/{page_id(1)}$", 404, times=100, code="object_not_found")
@@ -600,7 +580,7 @@ def page_gets(fake: FakeNotion, mark: int = 0) -> list[str]:
 def test_an_empty_body_read_empty_again_asks_for_no_page(conn, fake) -> None:
     put_family(fake)
     put_body(fake, page_id(CHILD), [])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     assert stored(conn, CHILD)["markdown"] == ""
     mark = len(fake.requests)
@@ -616,7 +596,7 @@ def test_a_body_read_empty_of_a_page_notion_refuses_keeps_the_body_before(
     conn, fake
 ) -> None:
     put_family(fake)
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     put_body(fake, page_id(CHILD), [])
     fake.fail(rf"/v1/pages/{page_id(CHILD)}$", 404, times=5)
@@ -635,7 +615,7 @@ def test_a_body_read_empty_of_a_page_notion_refuses_with_a_403_is_not_held_gone(
     not that the page went. The body before stays, and the read is a failure that
     names it, to be tried again, not a page held for the trash."""
     put_family(fake)
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     put_body(fake, page_id(CHILD), [])
     fake.fail(rf"/v1/pages/{page_id(CHILD)}$", 403, times=5, code="restricted_resource")
@@ -653,7 +633,7 @@ def test_a_lasting_403_on_the_page_of_an_empty_body_waits_as_a_failed_read(
 ) -> None:
     """Not read again on every round: the failure waits 60 s, then twice as long."""
     put_family(fake)
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     put_body(fake, page_id(CHILD), [])
     fake.fail(rf"/v1/pages/{page_id(CHILD)}$", 403, times=1000, code="restricted_resource")
@@ -679,7 +659,7 @@ def test_a_lasting_403_on_the_page_of_an_empty_body_waits_as_a_failed_read(
 
 def test_a_body_emptied_under_a_page_not_in_the_trash_is_kept_empty(conn, fake) -> None:
     put_family(fake)
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     put_body(fake, page_id(CHILD), [])
     clock.advance(300)
@@ -700,7 +680,7 @@ def test_a_read_that_gets_no_answer_ends_the_round_and_leaves_the_queue_as_it_wa
     for n in (1, 2):
         fake.put_page(DS_A, loan(n))
         put_body(fake, page_id(n), [block("paragraph", f"text {n}")])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
     runner = runner_for(conn, fake, clock, settings_for())
     before = queued(conn)
@@ -738,7 +718,7 @@ def worker_for(conn, fake, clock, settings: Settings | None = None) -> bodies.Wo
 def test_a_body_read_while_its_page_was_queued_anew_is_not_kept_and_stays_queued(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "old")])
     worker = worker_for(conn, fake, clock, settings_for(rpm=15))
@@ -776,7 +756,7 @@ def test_an_edit_queues_the_page_anew_at_once_with_its_count_cleared(conn) -> No
 def test_a_failed_read_waits_60_then_120_seconds_and_never_more_than_6_hours(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=1000)
     worker = worker_for(conn, fake, clock)
@@ -797,7 +777,7 @@ def test_a_failed_read_waits_60_then_120_seconds_and_never_more_than_6_hours(
 
 
 def test_a_body_longer_than_its_rounds_budget_is_read_on_in_the_next(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1, 2)
     for n in (1, 2):  # 250 blocks: three requests a body
         put_body(fake, page_id(n), [block("paragraph", f"{n}.{i}") for i in range(250)])
@@ -830,7 +810,7 @@ def _cut_by_no_answer(conn, fake, clock: FakeClock) -> bodies.Worker:
 def test_a_body_cut_by_a_request_with_no_answer_is_read_on_from_that_request(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = _cut_by_no_answer(conn, fake, clock)
     mark = len(fake.requests)
 
@@ -845,7 +825,7 @@ def test_requests_with_no_answer_do_not_make_a_body_read_on_too_large(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(body_read, "TREE_GETS_MAX", 4)  # the body's three and one
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = _cut_by_no_answer(conn, fake, clock)
     fake.fail(r"/v1/blocks/.*/children", 503, times=3, retry_after="0")
     worker.drain(1, threading.Event())  # a second round with no answer
@@ -862,7 +842,7 @@ def test_a_body_too_large_after_requests_with_no_answer_records_the_ones_answere
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(body_read, "TREE_GETS_MAX", 3)
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", f"{i}") for i in range(350)])  # 4 requests
     worker = worker_for(conn, fake, clock, settings_for(rpm=60))
@@ -879,7 +859,7 @@ def test_a_body_too_large_after_requests_with_no_answer_records_the_ones_answere
 
 
 def test_a_body_cut_by_no_answer_and_edited_since_is_read_anew_whole(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = _cut_by_no_answer(conn, fake, clock)
     put_body(fake, page_id(1), [block("paragraph", f"two {i}") for i in range(250)])
     with db.transaction(conn):
@@ -895,7 +875,7 @@ def test_a_body_cut_by_no_answer_and_edited_since_is_read_anew_whole(conn, fake)
 
 
 def test_a_new_worker_reads_a_body_cut_by_no_answer_from_the_start(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     _cut_by_no_answer(conn, fake, clock)
     worker = worker_for(conn, fake, clock, settings_for(rpm=60))  # a new process
     mark = len(fake.requests)
@@ -908,7 +888,7 @@ def test_a_new_worker_reads_a_body_cut_by_no_answer_from_the_start(conn, fake) -
 
 
 def test_pauses_too_short_for_one_request_add_up_to_one(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "slow")])
     worker = worker_for(conn, fake, clock, settings_for(rpm=2))
@@ -921,7 +901,7 @@ def test_pauses_too_short_for_one_request_add_up_to_one(conn, fake) -> None:
 
 
 def test_a_round_with_nothing_to_read_saves_no_more_than_one_request(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1, 2, 3)
     for n in (1, 2, 3):  # one request a body
         put_body(fake, page_id(n), [block("paragraph", f"body {n}")])
@@ -950,7 +930,7 @@ def test_requests_up_the_pages_above_an_emptied_body_count_against_rpm(conn, fak
         fake.put_loose_page(loose_page(n))
         put_body(fake, page_id(n), [block("paragraph", f"filler {n}")])
     put_body(fake, chain[-1], [block("paragraph", "kept text")])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     put_body(fake, chain[-1], [])
     clock.advance(bodies.SWEEP_S + 60)  # every body read again by the sweep of bodies
@@ -968,7 +948,7 @@ def test_requests_up_the_pages_above_an_emptied_body_count_against_rpm(conn, fak
 def test_a_round_that_fails_part_way_carries_nothing(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "text")])
     worker = worker_for(conn, fake, clock, settings_for(rpm=2))
@@ -992,7 +972,7 @@ def test_a_round_that_fails_part_way_carries_nothing(
 def test_a_body_left_under_way_is_not_read_on_once_its_queuing_changed(
     conn, fake, meanwhile: str
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", f"1.{i}") for i in range(250)])
     worker = worker_for(conn, fake, clock, settings_for(rpm=60))
@@ -1014,7 +994,7 @@ def test_a_body_left_under_way_is_not_read_on_once_its_queuing_changed(
 
 
 def test_a_stop_ends_the_round_before_any_body(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     worker = worker_for(conn, fake, clock)
     stop = threading.Event()
@@ -1024,19 +1004,10 @@ def test_a_stop_ends_the_round_before_any_body(conn, fake) -> None:
     assert body_gets(fake) == [] and set(queued(conn)) == {page_id(1)}
 
 
-class SteppingClock(FakeClock):
-    """Ten seconds pass at every reading."""
-
-    def __call__(self) -> datetime:
-        moment = self.now
-        self.now += timedelta(seconds=10)
-        return moment
-
-
 def test_no_body_is_begun_past_the_end_of_the_pause(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, *range(1, 6))
-    stepping = SteppingClock()
+    stepping = FakeClock(T0, step=10, stop_after=1)
     stepping.now = clock.now
     worker = worker_for(conn, fake, stepping)
 
@@ -1046,7 +1017,7 @@ def test_no_body_is_begun_past_the_end_of_the_pause(conn, fake) -> None:
 
 def test_a_second_start_queues_none_of_the_bodies_already_read(conn, fake) -> None:
     fake.put_page(DS_A, loan(1))
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     assert stored(conn, 1) is not None and queued(conn) == {}
 
@@ -1057,7 +1028,7 @@ def test_a_second_start_queues_none_of_the_bodies_already_read(conn, fake) -> No
 
 def test_a_page_back_from_gone_is_queued_even_at_the_same_edit_time(conn, fake) -> None:
     fake.put_page(DS_A, loan(1))
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     conn.execute("UPDATE pages SET gone_at = ?", (db.stamp(clock.now),))
     row = conn.execute("SELECT props_json, version FROM pages").fetchone()
@@ -1070,7 +1041,7 @@ def test_a_page_back_from_gone_is_queued_even_at_the_same_edit_time(conn, fake) 
 
 
 def test_a_gone_page_has_no_body_read(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     worker = worker_for(conn, fake, clock)
     conn.execute("UPDATE pages SET gone_at = ?", (db.stamp(clock.now),))
@@ -1083,7 +1054,7 @@ def test_a_gone_page_has_no_body_read(conn, fake) -> None:
 def test_a_body_notion_answers_incomplete_waits_its_turn_and_the_next_is_read(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     fake.put_page(DS_A, loan(1, edited="2026-10-16T10:02:00.000Z"))  # the head
     fake.put_page(DS_A, loan(2))
     synced(conn, fake, clock)
@@ -1104,7 +1075,7 @@ def test_a_body_notion_answers_incomplete_waits_its_turn_and_the_next_is_read(
 def test_a_read_that_fails_after_its_page_was_queued_anew_writes_nothing_of_it(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "old")])
     worker = worker_for(conn, fake, clock, settings_for(rpm=4))  # one request a round
@@ -1138,7 +1109,7 @@ def test_a_body_longer_than_the_pause_lets_each_tick_through_and_is_read_whole(
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [block("toggle", f"t{i}", children=[block("paragraph", f"c{i}")])
                                 for i in range(39)])
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     runner = runner_for(conn, fake, clock, settings_for())
     real = Reader.page
 
@@ -1184,7 +1155,7 @@ def kept(conn, fake, clock: FakeClock, *pages: int, settings: Settings | None = 
 
 
 def test_a_page_gone_takes_its_body_and_its_queuing_with_it(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     kept(conn, fake, clock, 1, 2)
     with db.transaction(conn):
         body_queue.edited(conn, page_id(1), db.stamp(clock.now))
@@ -1196,7 +1167,7 @@ def test_a_page_gone_takes_its_body_and_its_queuing_with_it(conn, fake) -> None:
 
 
 def test_a_page_that_left_the_window_takes_its_body_and_its_queuing_with_it(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     kept(conn, fake, clock, 1, 2)
     with db.transaction(conn):
         body_queue.edited(conn, page_id(1), db.stamp(clock.now))
@@ -1210,7 +1181,7 @@ def test_a_page_that_left_the_window_takes_its_body_and_its_queuing_with_it(conn
 def test_a_collection_turned_to_bodies_false_has_its_bodies_dropped_at_the_start(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     for n in (9, 10):
         fake.put_page(DS_B, loan(n))
     kept(conn, fake, clock, 1, settings=settings_for(LOANS, NOTICES))
@@ -1229,7 +1200,7 @@ def test_a_collection_turned_to_bodies_false_has_its_bodies_dropped_at_the_start
 def test_a_page_gone_while_its_body_is_read_gets_no_body(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "text")])
     worker = worker_for(conn, fake, clock)
@@ -1267,7 +1238,7 @@ def same_minute_setup(conn, fake, clock: FakeClock, said: float,
 def test_a_body_read_in_the_minute_of_its_edit_is_read_again_after_that_minute(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = same_minute_setup(conn, fake, clock, said=50)
 
     worker.drain(15, threading.Event())
@@ -1295,7 +1266,7 @@ def test_a_body_read_in_the_minute_of_its_edit_is_read_again_after_that_minute(
 
 
 def test_a_body_read_after_the_minute_of_its_edit_is_done(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = same_minute_setup(conn, fake, clock, said=62)
 
     worker.drain(15, threading.Event())
@@ -1305,7 +1276,7 @@ def test_a_body_read_after_the_minute_of_its_edit_is_done(conn, fake) -> None:
 
 
 def test_a_slow_answer_takes_its_round_trip_off_the_time_of_the_read(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     same_minute_setup(conn, fake, clock, said=58)
     ticks = iter(range(0, 10**6, 5))
     # Every reading of the client's clock is 5 s on: the answer took 5 s.
@@ -1322,7 +1293,7 @@ def test_a_slow_answer_takes_its_round_trip_off_the_time_of_the_read(conn, fake)
 def test_a_page_queued_anew_while_read_in_its_minute_stays_edited(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = same_minute_setup(conn, fake, clock, said=50, rpm=4)  # one request a round
     real = Reader.page
     later = db.stamp(clock.now + timedelta(seconds=1))
@@ -1342,7 +1313,7 @@ def test_a_page_queued_anew_while_read_in_its_minute_stays_edited(
 
 
 def test_the_time_of_a_read_is_that_of_its_first_answer(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = same_minute_setup(conn, fake, clock, said=0)
     put_body(fake, page_id(1), [block("toggle", "t", children=[block("paragraph", "in")])])
     answers = iter(range(40, 10**6, 30))
@@ -1358,7 +1329,7 @@ def test_the_time_of_a_read_is_that_of_its_first_answer(conn, fake) -> None:
 def test_an_answer_with_no_date_takes_the_hosts_clock_at_the_start_of_the_read(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = same_minute_setup(conn, fake, clock, said=0)
     fake.date = lambda: "no date at all"
 
@@ -1368,7 +1339,7 @@ def test_an_answer_with_no_date_takes_the_hosts_clock_at_the_start_of_the_read(
 
 
 def test_a_body_written_through_the_daemon_is_read_before_fresher_edits(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     fake.put_page(DS_A, loan(1))  # the older edit
     fake.put_page(DS_A, loan(2, edited="2026-10-16T11:00:00.000Z"))
     synced(conn, fake, clock)
@@ -1396,7 +1367,7 @@ def read_at(conn, n: int, moment: datetime) -> None:
 
 
 def test_a_body_read_a_week_ago_is_read_again_and_a_younger_one_not(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     kept(conn, fake, clock, 1, 2)
     read_at(conn, 1, clock.now - WEEK - timedelta(seconds=1))
     read_at(conn, 2, clock.now - WEEK + timedelta(minutes=1))
@@ -1412,7 +1383,7 @@ def test_a_body_read_a_week_ago_is_read_again_and_a_younger_one_not(conn, fake) 
 
 
 def test_the_sweep_reads_the_longest_unread_first_and_after_any_edit(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     kept(conn, fake, clock, 1, 2, 3)
     read_at(conn, 1, clock.now - 2 * WEEK)
     read_at(conn, 2, clock.now - 3 * WEEK)
@@ -1434,7 +1405,7 @@ def test_the_sweep_reads_the_longest_unread_first_and_after_any_edit(conn, fake)
 def test_a_new_render_queues_every_body_made_by_an_older_one_at_the_start(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     kept(conn, fake, clock, 1, 2)
     conn.execute("UPDATE bodies SET render_rev = ? WHERE page_id = ?",
                  (body.RENDER_REV - 1, page_id(1)))
@@ -1452,7 +1423,7 @@ def test_a_new_render_queues_every_body_made_by_an_older_one_at_the_start(
 def test_a_new_render_leaves_a_page_queued_as_edited_as_it_is(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     kept(conn, fake, clock, 1)
     with db.transaction(conn):
         body_queue.edited(conn, page_id(1), db.stamp(clock.now))
@@ -1464,7 +1435,7 @@ def test_a_new_render_leaves_a_page_queued_as_edited_as_it_is(
 
 
 def test_the_sweep_leaves_a_page_already_queued_as_it_is(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     kept(conn, fake, clock, 1)
     read_at(conn, 1, clock.now - 2 * WEEK)
     later = db.stamp(clock.now + timedelta(hours=1))
@@ -1483,7 +1454,7 @@ def test_the_sweep_leaves_a_page_already_queued_as_it_is(conn, fake) -> None:
 def test_a_date_far_from_the_hosts_clock_is_not_taken_and_the_wait_is_bounded(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = same_minute_setup(conn, fake, clock, said=0)
     clock.now = T0  # the host's clock: 07:00, hours before the edit at 12:00
     fake.date = lambda: datetime(2020, 1, 1, tzinfo=UTC)  # a cached answer, say
@@ -1498,7 +1469,7 @@ def test_a_date_far_from_the_hosts_clock_is_not_taken_and_the_wait_is_bounded(
 
 
 def test_a_date_without_a_zone_takes_the_hosts_clock(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = same_minute_setup(conn, fake, clock, said=0)
     fake.date = lambda: "Sat, 17 Oct 2026 07:00:00 -0000"  # parsed as naive
 
@@ -1510,7 +1481,7 @@ def test_a_date_without_a_zone_takes_the_hosts_clock(conn, fake) -> None:
 def test_a_body_read_in_its_minute_after_failed_tries_starts_its_count_anew(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = same_minute_setup(conn, fake, clock, said=50)
     conn.execute("UPDATE body_queue SET attempts = 3, last_error = 'HTTP 500'")
 
@@ -1524,7 +1495,7 @@ def test_a_body_read_in_its_minute_after_failed_tries_starts_its_count_anew(
 def test_a_page_whose_edit_time_is_no_time_has_its_body_read_and_done(
     conn, fake, edited: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     # A row stored before the sync refused such a time (`pages.edited_at`).
     conn.execute("UPDATE pages SET last_edited_time = ? WHERE id = ?", (edited, page_id(1)))
@@ -1547,7 +1518,7 @@ def body_runs(conn: sqlite3.Connection) -> dict[str, tuple]:
 def test_the_requests_spent_on_bodies_are_counted_in_the_hours_row_of_each_collection(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     fake.put_page(DS_A, loan(1))
     fake.put_page(DS_A, loan(2))
     fake.put_page(DS_B, loan(3))
@@ -1570,7 +1541,7 @@ def test_the_requests_spent_on_bodies_are_counted_in_the_hours_row_of_each_colle
 
 
 def test_a_round_that_sends_no_request_writes_no_row_of_bodies(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     worker = worker_for(conn, fake, clock)
 
     worker.drain(15, threading.Event())
@@ -1587,9 +1558,9 @@ def test_a_round_that_sends_no_request_writes_no_row_of_bodies(conn, fake) -> No
 
 
 def test_a_round_across_the_hour_counts_in_the_hour_it_began(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1, 2)
-    stepping = SteppingClock()
+    stepping = FakeClock(T0, step=10, stop_after=1)
     stepping.now = T0 - timedelta(seconds=15)  # 06:59:45, ten seconds a reading
     worker = worker_for(conn, fake, stepping)
 
@@ -1600,7 +1571,7 @@ def test_a_round_across_the_hour_counts_in_the_hour_it_began(conn, fake) -> None
 
 
 def test_a_429_met_by_a_round_is_counted_in_its_row(conn, fake) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     fake.fail(r"/v1/blocks/.*/children", 429, times=1, retry_after="0")
     worker = worker_for(conn, fake, clock)
@@ -1616,7 +1587,7 @@ def test_a_body_found_too_large_at_the_start_of_a_round_is_counted_read(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(body_read, "TREE_GETS_MAX", 100)
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     # 100 items, each with a child: one request for the items and one a child,
     # 101 in all, past the TREE_GETS_MAX of one read.
@@ -1637,7 +1608,7 @@ def test_a_body_found_too_large_at_the_start_of_a_round_is_counted_read(
 def test_the_429s_of_a_round_are_counted_in_the_row_of_the_body_that_met_them(
     conn, fake
 ) -> None:
-    clock = FakeClock()
+    clock = FakeClock(T0, stop_after=1)
     # Read freshest first: 1 (loans), 3 (notices), then 2 (loans).
     fake.put_page(DS_A, loan(1, edited="2026-10-16T12:00:00.000Z"))
     fake.put_page(DS_B, loan(3, edited="2026-10-16T11:00:00.000Z"))
