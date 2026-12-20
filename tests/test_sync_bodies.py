@@ -550,13 +550,15 @@ def _row_with_a_page_under_it(fake: FakeNotion, conn, clock: FakeClock) -> Runne
 
 
 def test_the_page_under_a_row_goes_once_search_lists_it_not_a_day_after(
-    conn, fake
+    conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The full pass of the collection marks the row in the trash gone; a pass of the
     pages once search lists what went with it (`write.SEARCH_LAG_S`) marks the page
     under it gone too, its body dropped, as a sweep would, not at the next daily
     sweep. Back from the trash, the row brings it back, its body read again."""
     clock = FakeClock()
+    # The note counts from when the answer came: the host's clock is the test's too.
+    monkeypatch.setattr(db, "utc_now", lambda: db.stamp(clock.now))
     runner = _row_with_a_page_under_it(fake, conn, clock)
     fake.trash(page_id(1))
     clock.advance(SyncSettings().full_interval_s + 60)  # a full pass, no daily sweep

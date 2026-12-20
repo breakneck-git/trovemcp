@@ -452,7 +452,8 @@ def mark_gone(
     row made from a later answer stays as it is.
 
     A row of a collection set gone has the next pass of the pages outside databases
-    sweep (`note_sweep`): the pages under it may have gone with it."""
+    sweep (`note_sweep`): the pages under it may have gone with it. The note counts from
+    `fetched_at`, when given: a long pass began well before the answer."""
     with transaction(conn):
         gone = []
         for page_id in ids:
@@ -478,7 +479,7 @@ def mark_gone(
             if source.data_source_id != db.PAGES:
                 # Rows went: the pages under one in the trash go with it. Those under
                 # pages are met in the pass that marks the pages above.
-                note_sweep(conn, at)
+                note_sweep(conn, fetched_at or at)
     return count
 
 

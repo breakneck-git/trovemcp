@@ -2291,6 +2291,28 @@ def test_a_row_gone_has_its_sweep_once_the_note_is_due(
     assert not swept(conn, fake, settings, windows(3))
 
 
+def test_the_note_of_a_row_gone_counts_from_the_answer_that_showed_it(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A long full pass: the answer that shows the row gone comes well after the
+    pass began, and search is given its lag from that answer."""
+    settings = with_bodies(path)
+    put_pages(fake, 3)
+    child = loose(50, T0 - timedelta(days=30))
+    fake.put_loose_page(child, under(page(1)["id"]))
+    pass_of_pages(conn, fake, settings, T0)
+    rows = a_row(conn, path, T0)
+    began = windows(1)
+    answered = began + timedelta(seconds=50)
+    fake.trash(page(1)["id"])
+    assert write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(began),
+                           fetched_at=db.stamp(answered)) == 1
+
+    assert not swept(conn, fake, settings, began + timedelta(seconds=write.SEARCH_LAG_S))
+    assert swept(conn, fake, settings, answered + timedelta(seconds=write.SEARCH_LAG_S))
+    assert child["id"] not in in_pages(conn)
+
+
 def test_a_sweep_leaves_a_note_made_before_it_that_is_not_due_yet(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path
 ) -> None:
