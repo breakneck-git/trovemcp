@@ -330,7 +330,7 @@ def test_a_name_that_is_an_id_only_in_the_schema_read_from_notion_is_refused(
 
     assert answer["code"] == "invalid_value", answer
     assert "'Fresh'" in answer["error"], answer
-    assert [m for m, _path, _b, _h in fake.requests[daemon.mark:] if m != "GET"] == []
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("op", ["update_schema", "update_schema_destructive"])

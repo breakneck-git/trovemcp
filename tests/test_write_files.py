@@ -561,7 +561,7 @@ def test_the_files_are_read_once_before_each_request(
     answer = schema(hosted, LOSING[0])
 
     assert_lost(hosted, answer, "kept.txt")
-    asked = [m for m, _p, _b, _h in fake.requests[hosted.mark:]]
+    asked = [m for m, _p, _b, _h in hosted.requests()]
     # The schema, the files, the change; then the schema read into Trove.
     assert asked == ["GET", "POST", "PATCH"] * (waits + 1) + ["GET"]
 

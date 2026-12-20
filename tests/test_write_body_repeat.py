@@ -41,7 +41,7 @@ def _edit(fake: FakeNotion) -> None:
 
 def _body_gets(d: Daemon, fake: FakeNotion) -> int:
     return sum(m == "GET" and p.startswith(f"/v1/blocks/{P2}")
-               for m, p, _b, _h in fake.requests[d.mark:])
+               for m, p, _b, _h in d.requests())
 
 
 @pytest.mark.parametrize("what", ERASE)

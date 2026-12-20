@@ -159,7 +159,7 @@ def _holds(fake: FakeNotion, page_id: str) -> Any:
 
 def _reads(d: Daemon, fake: FakeNotion, page_id: str) -> int:
     return sum((m, p) == ("GET", f"/v1/pages/{page_id}")
-               for m, p, _b, _h in fake.requests[d.mark:])
+               for m, p, _b, _h in d.requests())
 
 
 def _assert_failed(d: Daemon, answer: dict, code: str, *, partial: bool = False) -> None:
@@ -552,7 +552,7 @@ def test_the_body_of_a_page_moved_away_before_anything_landed_is_not_read(
     answer = send(case)
 
     _assert_failed(daemon, answer, "forbidden")
-    sent = [(m, p) for m, p, _b, _h in fake.requests[daemon.mark:]]
+    sent = daemon.since_mark()
     after = sent[max(i for i, (m, _p) in enumerate(sent) if m != "GET") + 1:]
     assert [p for _m, p in after if p.startswith(f"/v1/blocks/{P2}")] == [], after
 

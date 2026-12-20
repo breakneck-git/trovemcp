@@ -145,7 +145,7 @@ def test_a_key_that_is_one_property_s_name_and_another_s_id_is_refused(
 
     assert answer["code"] == "invalid_value", answer
     assert "'Status'" in answer["error"] and "eamb" in answer["error"], answer
-    assert [m for m, _path, _b, _h in fake.requests[daemon.mark:] if m != "GET"] == []
+    assert daemon.sent() == []
 
 
 def test_title_and_options_take_the_api_form(daemon: Daemon, fake: FakeNotion) -> None:

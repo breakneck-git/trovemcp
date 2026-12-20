@@ -91,7 +91,7 @@ def test_a_page_where_trove_holds_it_takes_one_read_of_the_page(
     answer = daemon.call(op="trash_page", profile="old_only", page_id=P2)
 
     assert answer["ok"] is True, answer
-    reads = [p for m, p, _b, _h in fake.requests[daemon.mark:]
+    reads = [p for m, p, _b, _h in daemon.requests()
              if m == "GET" and p == f"/v1/pages/{P2}"]
     assert len(reads) == 1
 
@@ -143,7 +143,7 @@ admin = ["page:{FOLDER}"]
     answer = daemon.call(op="trash_page", profile=profile, page_id=FOLDER)
 
     assert answer["ok"] is True, answer
-    reads = [p for m, p, _b, _h in fake.requests[daemon.mark:]
+    reads = [p for m, p, _b, _h in daemon.requests()
              if m == "GET" and p == f"/v1/pages/{FOLDER}"]
     assert len(reads) == 1
 
@@ -156,4 +156,4 @@ def test_a_profile_without_the_collection_trove_holds_is_refused_before_any_read
     answer = daemon.call(op="trash_page", profile="new_only", page_id=P2)
 
     assert answer["ok"] is False and answer["code"] == "forbidden", answer
-    assert fake.requests[daemon.mark:] == []
+    assert daemon.requests() == []

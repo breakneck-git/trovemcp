@@ -239,7 +239,7 @@ def test_a_title_changed_meanwhile_is_the_one_a_revert_puts_back(
     done = _done(schema_call(daemon, [{"op": "set_title", "title": "Ours"}], profile="owner"))
 
     assert json.loads(daemon.writes()[-1]["before_json"])["title"] == edited
-    first, second = (body for m, _p, body, _h in fake.requests[daemon.mark:] if m == "PATCH")
+    first, second = (body for m, _p, body, _h in daemon.requests() if m == "PATCH")
     assert first == second
     _done(daemon.call(op="revert", profile="owner", write_id=done["write_id"]))
     assert fake.source(DS_MAIN)["title"][0]["text"]["content"] == "Edited"
@@ -427,7 +427,7 @@ def test_a_write_nothing_stands_against_goes_after_one_look(
     _done(ready.send())
 
     assert daemon.writes()[-1]["state"] == "done"
-    first, second = (body for m, _p, body, _h in fake.requests[daemon.mark:] if m != "GET")
+    first, second = (body for m, _p, body, _h in daemon.requests() if m != "GET")
     assert first == second
     look = _read_by_look(what, ready.target)
     if look[0] == "":  # the data source of the database made by the test
@@ -447,7 +447,7 @@ def test_a_write_rate_limited_twice_takes_a_look_before_each_repeat(
     _done(ready.send())
 
     assert daemon.writes()[-1]["state"] == "done"
-    asked = [m for m, _p, _b, _h in fake.requests[daemon.mark:]]
+    asked = [m for m, _p, _b, _h in daemon.requests()]
     sent = [i for i, method in enumerate(asked) if method != "GET"]
     assert len(sent) == 3
     look = len(_read_by_look(what, ready.target))
@@ -477,7 +477,7 @@ def test_a_write_that_does_not_wait_takes_no_second_look(
     _done(ready.send())
 
     assert len(daemon.sent()) == 1
-    asked = [m for m, _p, _b, _h in fake.requests[daemon.mark:]]
+    asked = [m for m, _p, _b, _h in daemon.requests()]
     reads = len(_read_by_look(what, ready.target))
     assert asked.index("GET") == 0 and asked[:reads + 1].count("GET") == reads
     # A schema is read again into Trove once written, a new one for the first time.

@@ -160,7 +160,7 @@ def _assert_not_sent(d: Daemon, fake: FakeNotion, answer: dict, code: str) -> No
 
 def _asked(d: Daemon, fake: FakeNotion) -> int:
     """The requests up to the first that writes, that one too."""
-    methods = [m for m, _p, _b, _h in fake.requests[d.mark:]]
+    methods = [m for m, _p, _b, _h in d.requests()]
     return next(n for n, m in enumerate(methods, 1) if m != "GET")
 
 
@@ -203,7 +203,7 @@ def test_a_page_that_stays_is_written_after_one_more_look(
     answer = send()
 
     assert answer["ok"] is True, answer
-    before = fake.requests[daemon.mark:][:_asked(daemon, fake)]
+    before = daemon.requests()[:_asked(daemon, fake)]
     page = ("GET", f"/v1/pages/{case.page_id}")
     assert [(m, p) for m, p, _b, _h in before].count(page) == 2
     assert len(daemon.sent()) == 1

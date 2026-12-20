@@ -96,7 +96,7 @@ def outside_daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
 
 
 def asked_after_setup(d: Daemon) -> list[tuple[str, str]]:
-    return [(m, p) for m, p, _b, _h in d.fake.requests[d.mark:]]
+    return d.since_mark()
 
 
 def retitle(d: Daemon, pid: str, profile: str, text: str = "Renamed") -> dict:
@@ -227,7 +227,7 @@ def test_a_parent_rate_limited_is_no_refusal_of_the_area(
 
 
 def created(d: Daemon) -> list[dict]:
-    return [body for m, p, body, _h in d.fake.requests[d.mark:]
+    return [body for m, p, body, _h in d.requests()
             if m == "POST" and p == "/v1/pages"]
 
 

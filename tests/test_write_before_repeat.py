@@ -41,7 +41,7 @@ def _reverted(d: Daemon, answer: dict, profile: str = "owner") -> None:
 
 def _sent_alike(d: Daemon, fake: FakeNotion, method: str) -> None:
     """The write went twice, the same both times."""
-    first, second = (body for m, _p, body, _h in fake.requests[d.mark:] if m == method)
+    first, second = (body for m, _p, body, _h in d.requests() if m == method)
     assert first == second
 
 

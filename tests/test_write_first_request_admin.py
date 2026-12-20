@@ -90,7 +90,7 @@ def _is_read(method: str, path: str) -> bool:
 def _asked(d: Daemon, fake: FakeNotion) -> list[str]:
     """What was read before the first request that writes, by id; a query is `query`."""
     out: list[str] = []
-    for method, path, _body, _headers in fake.requests[d.mark:]:
+    for method, path, _body, _headers in d.requests():
         if not _is_read(method, path):
             break
         out.append(path.rpartition("/")[2])
@@ -98,7 +98,7 @@ def _asked(d: Daemon, fake: FakeNotion) -> list[str]:
 
 
 def _writes(d: Daemon, fake: FakeNotion) -> list[str]:
-    return [p for m, p, _b, _h in fake.requests[d.mark:] if not _is_read(m, p)]
+    return [p for m, p, _b, _h in d.requests() if not _is_read(m, p)]
 
 
 def _look(fake: FakeNotion, what: str, target: str) -> list[str]:
@@ -183,7 +183,7 @@ def test_a_revert_waiting_to_be_sent_again_reads_the_database_by_its_id_again(
                                    "forbidden")
 
     assert STRANGER in error
-    reads = [p.rpartition("/")[2] for m, p, _b, _h in fake.requests[daemon.mark:]
+    reads = [p.rpartition("/")[2] for m, p, _b, _h in daemon.requests()
              if m == "GET"]
     assert reads == [ready.target, ready.target], reads
 
@@ -376,7 +376,7 @@ def test_the_block_is_looked_at_again_only_after_a_wait(
 
     _done(_note(daemon))
 
-    asked = [p for _m, p, _b, _h in fake.requests[daemon.mark:]]
+    asked = [p for _m, p, _b, _h in daemon.requests()]
     assert asked.count(f"/v1/blocks/{at}") == waits
     assert asked.count(f"/v1/pages/{P2}") == 1 + waits
     assert len(_writes(daemon, fake)) == 1

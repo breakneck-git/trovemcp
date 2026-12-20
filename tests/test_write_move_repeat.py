@@ -112,12 +112,12 @@ def _ready(d: Daemon, fake: FakeNotion, what: str) -> tuple[Move, Send]:
 
 
 def _gets(d: Daemon, fake: FakeNotion) -> list[str]:
-    return [p.rpartition("/")[2] for m, p, _b, _h in fake.requests[d.mark:] if m == "GET"]
+    return [p.rpartition("/")[2] for m, p, _b, _h in d.requests() if m == "GET"]
 
 
 def _look(d: Daemon, fake: FakeNotion) -> list[str]:
     """What was read between the first request that writes and the second."""
-    asked = [(m, p.rpartition("/")[2]) for m, p, _b, _h in fake.requests[d.mark:]]
+    asked = [(m, p.rpartition("/")[2]) for m, p, _b, _h in d.requests()]
     first, second = [i for i, (m, _p) in enumerate(asked) if m != "GET"]
     return [p for _m, p in asked[first + 1:second]]
 
@@ -296,7 +296,7 @@ def test_a_row_is_made_after_a_429_with_nothing_more_asked(
     answer = create_row(daemon, properties={"Name": "One"}, idempotency_key="k-1")
 
     assert answer["ok"] is True and answer["created"] is True, answer
-    asked = [(m, p) for m, p, _b, _h in fake.requests[daemon.mark:]]
+    asked = daemon.since_mark()
     assert asked[:2] == [("POST", "/v1/pages")] * 2
     assert len(created(daemon)) == 2
 

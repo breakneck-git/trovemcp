@@ -225,8 +225,12 @@ class Daemon:
     def writes(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM writes ORDER BY id")]
 
+    def requests(self) -> list[tuple]:
+        """The requests since the mark, whole: method, path, body, headers."""
+        return self.fake.requests[self.mark:]
+
     def since_mark(self) -> list[tuple[str, str]]:
-        return [(m, p) for m, p, _b, _h in self.fake.requests[self.mark:]]
+        return [(m, p) for m, p, _b, _h in self.requests()]
 
     def sent(self, writes_only: bool = True, prefix: str | None = None) -> list[tuple[str, str]]:
         """The requests since the mark: those that are not reads unless

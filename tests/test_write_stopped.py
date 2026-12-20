@@ -106,7 +106,7 @@ def test_a_revert_of_a_stopped_write_that_landed_says_it_may_have(
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
     assert "did not land" not in answer["error"], answer
     assert "landed" in answer["error"] and "look at the page" in answer["error"], answer
-    assert [m for m, *_ in fake.requests[d.mark:] if m != "GET"] == []
+    assert d.sent() == []
     assert fake.page(P1)["properties"]["Amount"]["number"] == 42
     assert _row(d, write_id)["state"] == "unknown"
 
@@ -123,7 +123,7 @@ def test_a_revert_of_a_stopped_write_that_did_not_land_says_so_and_closes_it_fai
 
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
     assert "did not land" in answer["error"], answer
-    assert [m for m, *_ in fake.requests[d.mark:] if m != "GET"] == []
+    assert d.sent() == []
     row = _row(d, write_id)
     assert (row["state"], row["reason"]) == ("failed", "not_landed"), row
 

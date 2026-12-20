@@ -183,5 +183,5 @@ def test_a_row_named_by_its_data_source_reads_no_database(
     answer = daemon.call(op="trash_page", profile="old_only", page_id=P2)
 
     assert answer["ok"] is True, answer
-    assert [p for m, p, _b, _h in fake.requests[daemon.mark:]
+    assert [p for m, p, _b, _h in daemon.requests()
             if m == "GET" and p.startswith("/v1/databases/")] == []

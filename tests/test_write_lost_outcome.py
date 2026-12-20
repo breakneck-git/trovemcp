@@ -138,7 +138,7 @@ def _lost_then(d: Daemon, fake: FakeNotion, path: Path, **last: Any) -> None:
 
 def _sends(d: Daemon, fake: FakeNotion, path: Path) -> int:
     return sum(m == path.method and p.startswith(path.target.lstrip("^").rstrip("$"))
-               for m, p, _b, _h in fake.requests[d.mark:])
+               for m, p, _b, _h in d.requests())
 
 
 def _assert_done(d: Daemon, answer: dict) -> None:

@@ -56,7 +56,7 @@ def make(d: Daemon, profile: str, parent: str = ROOT, title: str = "Reading list
 
 
 def posted(d: Daemon) -> list[dict]:
-    return [body for m, p, body, _h in d.fake.requests[d.mark:]
+    return [body for m, p, body, _h in d.requests()
             if m == "POST" and p == "/v1/databases"]
 
 
