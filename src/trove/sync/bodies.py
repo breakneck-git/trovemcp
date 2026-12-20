@@ -77,6 +77,10 @@ MIN_LEAD_S = 2
 # A Date further than this from the host's clock is not taken for when Notion
 # read the body: the host's clock is.
 MAX_SKEW_S = 300
+# The reasons a page is queued for that its `last_edited_time` may not show: a
+# body written through the daemon (its pages row not read since), a second edit
+# in the minute of the last (`same_minute`).
+_UNSEEN_BY_EDIT_TIME = ("refresh", "same_minute")
 
 
 def _edit_time(page_id: str, text: str) -> datetime | None:
@@ -251,7 +255,7 @@ class Worker:
             if tree is None:
                 return None
             rendered = body.render(tree)
-            trashed = self._in_trash(reading) if self._emptied(page_id, rendered.markdown) \
+            trashed = self._in_trash(reading) if self._emptied(reading, rendered.markdown) \
                 else None
         except Refused as exc:
             if exc.code != "body_too_large":
@@ -285,16 +289,23 @@ class Worker:
                                       int(rendered.lossless)), None)
         return True
 
-    def _emptied(self, page_id: str, markdown: str) -> bool:
+    def _emptied(self, reading: _Reading, markdown: str) -> bool:
         """Whether a body read empty may be one Notion gives under a page in the
-        trash: it would take the place of a body with text, or of none at all (a
-        page read for the first time). An empty copy read empty again is no
-        news, and asks nothing of the trash."""
+        trash: it would take the place of a body with text, of none at all (a
+        page read for the first time), or of an empty copy the page may have
+        outgrown — its `last_edited_time` is no longer the one the copy was read
+        at, or it is queued for what that time may not show (a body written
+        through the daemon, a second edit in the minute of the last). An empty
+        copy of the page as it was is no news, and asks nothing of the trash."""
         if markdown:
             return False
-        row = self._conn.execute("SELECT markdown FROM bodies WHERE page_id = ?",
-                                 (page_id,)).fetchone()
-        return row is None or row[0] != ""
+        page_id, queued_at, edited_at, _attempts = reading.item
+        row = self._conn.execute(
+            "SELECT b.markdown, b.page_edited_at, q.reason FROM bodies b "
+            "LEFT JOIN body_queue q ON q.page_id = b.page_id AND q.queued_at = ? "
+            "WHERE b.page_id = ?", (queued_at, page_id)).fetchone()
+        return (row is None or row[0] != "" or row[1] != edited_at
+                or row[2] in _UNSEEN_BY_EDIT_TIME)
 
     def _in_trash(self, reading: _Reading) -> str | None:
         """`body_read.in_trash` of the page, read by the body's reader."""

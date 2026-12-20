@@ -139,6 +139,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A page the sync kept with an empty body that then got text, with that page or
+  one above it put in the trash before the sync read the body again, had the empty
+  body Notion gives there kept as its current one and left the queue, until the
+  weekly sweep read it again. It is held now: the copy is not rewritten, and the
+  page is read once the page in the trash is back. An empty body read over an
+  empty copy asks whether it is under the trash only when the page may have
+  changed since the copy: its `last_edited_time` moved, or it is queued after a
+  body write through the daemon or an edit in the minute of the copy.
 - A body read empty by the sync for a page it had no copy of yet (a page new to
   it) while that page or one above it was in the trash was kept as the page's
   current body, empty, and stayed so after the restore. It is held as a body read

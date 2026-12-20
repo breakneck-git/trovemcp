@@ -452,6 +452,38 @@ def test_a_new_page_under_a_page_in_the_trash_has_no_empty_copy_then_its_body(
     assert page_id(CHILD) not in queued(conn)
 
 
+def test_text_added_to_an_empty_page_then_its_parent_trashed_holds_the_empty_copy(
+    conn, fake
+) -> None:
+    """A page kept with an empty body gets text, and the page above goes to the
+    trash before the body is read again: Notion gives the body empty there, and
+    the empty copy is no current body. The page is held, and read once that
+    page is back."""
+    put_family(fake)
+    put_body(fake, page_id(CHILD), [])
+    clock = FakeClock(T0, stop_after=1)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    assert stored(conn, CHILD)["markdown"] == ""
+
+    clock.advance(600)  # edited past the minute of the read: no `same_minute`
+    fake.put_loose_page(loose_page(CHILD, db.stamp(clock.now - timedelta(seconds=120))),
+                        {"type": "page_id", "page_id": page_id(TOP)})
+    put_body(fake, page_id(CHILD), [block("paragraph", "added text")])
+    fake.trash(page_id(TOP))
+    mark = len(fake.requests)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+
+    assert body_gets(fake, mark)  # read again: the edit queued it
+    assert queued(conn)[page_id(CHILD)]["last_error"] == body_queue.held(page_id(TOP))
+    assert stored(conn, CHILD)["page_edited_at"] == OLD_EDIT  # the copy before, as it was
+
+    restore_top(fake, clock)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+
+    assert stored(conn, CHILD)["markdown"] == "added text\n"
+    assert page_id(CHILD) not in queued(conn)
+
+
 def test_a_body_held_for_a_page_in_the_trash_is_read_once_that_page_is_back(
     conn, fake
 ) -> None:
@@ -1311,6 +1343,55 @@ def same_minute_setup(conn, fake, clock: FakeClock, said: float,
     fake.date = lambda: NOTION_NOON + timedelta(seconds=said)
     clock.now = NOTION_NOON + timedelta(seconds=said)  # the host's clock agrees
     return worker_for(conn, fake, clock, settings_for(rpm=rpm))
+
+
+def test_an_empty_copy_read_in_the_minute_of_its_edit_is_held_once_text_comes_under_the_trash(
+    conn, fake
+) -> None:
+    """Text added in the minute of the edit leaves `last_edited_time` as the
+    empty copy has it; read again after that minute under a page in the trash,
+    the body Notion gives empty is held, not kept as the current one."""
+    fake.put_loose_page(loose_page(TOP))
+    fake.put_loose_page(loose_page(CHILD, edited=MINUTE),
+                        {"type": "page_id", "page_id": page_id(TOP)})
+    put_body(fake, page_id(CHILD), [])
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock)
+    fake.date = lambda: NOTION_NOON + timedelta(seconds=50)
+    clock.now = NOTION_NOON + timedelta(seconds=50)
+    worker = worker_for(conn, fake, clock)
+    worker.drain(15, threading.Event())
+    assert stored(conn, CHILD)["markdown"] == ""
+    assert queued(conn)[page_id(CHILD)]["reason"] == "same_minute"
+
+    put_body(fake, page_id(CHILD), [block("paragraph", "added text")])
+    fake.trash(page_id(TOP))
+    clock.advance(12)
+    fake.date = lambda: NOTION_NOON + timedelta(seconds=63)
+    worker.drain(15, threading.Event())
+
+    assert queued(conn)[page_id(CHILD)]["last_error"] == body_queue.held(page_id(TOP))
+    assert stored(conn, CHILD)["synced_at"] == "2026-10-17T12:00:48.000Z"  # the copy before
+
+
+def test_an_empty_copy_queued_after_a_body_write_is_held_under_the_trash(conn, fake) -> None:
+    """A body written through the daemon may not move the `last_edited_time` the
+    sync has read yet: an empty body read for it under a page in the trash is
+    held, not kept over the empty copy."""
+    put_family(fake)
+    put_body(fake, page_id(CHILD), [])
+    clock = FakeClock(T0, stop_after=1)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    assert stored(conn, CHILD)["markdown"] == ""
+
+    put_body(fake, page_id(CHILD), [block("paragraph", "written text")])
+    fake.trash(page_id(TOP))
+    clock.advance(60)
+    with db.transaction(conn):
+        body_queue.refresh(conn, page_id(CHILD), db.stamp(clock.now))
+    worker_for(conn, fake, clock).drain(60, threading.Event())
+
+    assert queued(conn)[page_id(CHILD)]["last_error"] == body_queue.held(page_id(TOP))
 
 
 def test_a_body_read_in_the_minute_of_its_edit_is_read_again_after_that_minute(
