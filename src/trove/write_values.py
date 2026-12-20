@@ -434,7 +434,10 @@ def _ids(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
         raise Refused(
             "invalid_value", f"{prop['name']}: a relation takes at most {RELATION_MAX} pages"
         )
-    return [{"id": v} for v in value], sorted(value)
+    what = "page" if prop["type"] == "relation" else "user"
+    ids = [page_id_of(v, f"{prop['name']} ({prop['type']}) takes {what} ids; "
+                         f"{v!r} is not a {what} id") for v in value]
+    return [{"id": v} for v in ids], sorted(ids)
 
 
 def _files(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:

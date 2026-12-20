@@ -134,6 +134,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A write sent a relation or people value that is no id, such as a page title,
+  to Notion, which refused it `notion_error`. Now it is refused `invalid_value`,
+  naming the property, and not sent; an id is taken in any spelling
+  `query` takes.
 - `read_body` with `with_ids`, of a body the sync holds (the page or one above
   it is in the trash), answered the empty body Notion gives there, as whole. Now
   it is refused `body_not_kept`, and so is a read of a held body whose copy has

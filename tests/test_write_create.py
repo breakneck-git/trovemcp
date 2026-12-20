@@ -1928,3 +1928,35 @@ def test_the_icon_of_a_page_made_from_a_template_is_not_held_to_the_one_asked(
 
     assert answer["ok"] is True and answer["id"] == OTHERS, answer
     assert "not_as_asked" not in answer, answer
+
+
+# -- a page or a user by anything but an id ----------------------------------------
+
+
+@pytest.mark.parametrize("name", ["Owner", "Who"])
+@pytest.mark.parametrize("op", ["create_page", "update_page"])
+def test_a_title_in_place_of_an_id_is_refused_before_it_is_sent(
+    daemon: Daemon, fake: FakeNotion, op: str, name: str
+) -> None:
+    target = {"parent": MAIN_PARENT} if op == "create_page" else {
+        "page_id": P1, "expected_version": daemon.version(P1)}
+
+    answer = daemon.call(op=op, profile="editor", properties={name: [T11, "Some title"]},
+                         **target)
+
+    assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
+    assert name in answer["error"] and "'Some title'" in answer["error"], answer
+    # update_page has read the page by then, as before any refusal of a value.
+    assert daemon.sent() == []
+    assert op == "update_page" or daemon.requests() == []
+
+
+@pytest.mark.parametrize("spelled", ["%s", "{%s}", "urn:uuid:%s"])
+def test_a_relation_takes_an_id_in_any_spelling(
+    daemon: Daemon, fake: FakeNotion, spelled: str
+) -> None:
+    answer = create(daemon, properties={"Owner": [spelled % T11.replace("-", "").upper()]})
+
+    assert answer["ok"] is True, answer
+    (body,) = fake.posts()
+    assert body["properties"]["eown"] == {"relation": [{"id": T11}]}
