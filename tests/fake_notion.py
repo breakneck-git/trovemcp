@@ -1812,8 +1812,8 @@ def _block_count(blocks: Any) -> int:
 
 def _rich_text(value: Any, name: str) -> list[dict]:
     """A rich text array as sent in a write, as a page object carries it back:
-    text objects with their annotations and each "\r\n" as "\n", and mentions as
-    they are."""
+    text objects with their annotations, each "\r\n" as "\n" and no lone "\r", and
+    mentions as they are."""
     if not isinstance(value, list):
         raise _invalid(f"{name} should be an array")
     if len(value) > 100:
@@ -1832,8 +1832,8 @@ def _rich_text(value: Any, name: str) -> list[dict]:
             raise _invalid(f"{name}: only text objects and mentions are understood here")
         if len(text["content"]) > 2000:
             raise _invalid(f"{name}: text.content.length should be <= 2000")
-        # Notion keeps a "\r\n" of a rich text as "\n" (seen live, 20.12.2026).
-        content = text["content"].replace("\r\n", "\n")
+        # Notion keeps a "\r\n" of a rich text as "\n" and drops a lone "\r" (seen live).
+        content = text["content"].replace("\r\n", "\n").replace("\r", "")
         out.append({
             "type": "text",
             "text": {"content": content, "link": text.get("link")},

@@ -8,22 +8,23 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+from daemon import DS_MAIN, Daemon, text
 from fake_notion import BOT_ID, FakeNotion
 from test_write_create import OTHERS, create, daemon  # noqa: F401
-from test_write_daemon import DS_MAIN, Daemon, text
 
 from trove import db
 from trove.notion import NotionClient
 
 
-def test_the_fake_keeps_a_crlf_of_a_rich_text_as_notion_does(fake: FakeNotion) -> None:
+def test_the_fake_keeps_the_line_breaks_of_a_rich_text_as_notion_does(fake: FakeNotion) -> None:
+    """A "\\r\\n" becomes "\\n"; a lone "\\r" is dropped."""
     client = NotionClient("secret-xyz", version="2026-03-11", base_url=fake.base_url)
     made = client.create_page({
         "parent": {"data_source_id": DS_MAIN},
-        "properties": {"Name": {"title": [{"type": "text", "text": {"content": "a\r\nb"}}]}},
+        "properties": {"Name": {"title": [{"type": "text", "text": {"content": "a\r\nb\rc"}}]}},
     })
 
-    assert fake.page(made["id"])["properties"]["Name"]["title"][0]["plain_text"] == "a\nb"
+    assert fake.page(made["id"])["properties"]["Name"]["title"][0]["plain_text"] == "a\nbc"
 
 
 def test_a_lost_post_finds_its_page_as_asked_with_crlf_in_its_text(
@@ -78,3 +79,24 @@ def test_an_icon_a_template_put_on_the_page_found_is_not_named(
 
     assert answer["ok"] is True and answer["id"] == OTHERS, answer
     assert "not_as_asked" not in answer, answer
+
+
+def test_a_dry_run_shows_a_crlf_as_a_line_feed(daemon: Daemon) -> None:  # noqa: F811
+    """What a dry run says it would write is what Notion would hold."""
+    drafted = create(daemon, properties={"Name": "a\r\nb"}, dry_run=True)
+    made = create(daemon, properties={"Name": "Mine"})
+
+    updated = daemon.call(op="update_page", profile="editor", page_id=made["id"],
+                          expected_version=daemon.version(made["id"]),
+                          properties={"Notes": "c\r\nd"}, dry_run=True)
+
+    assert drafted["diff"]["Name"] == [None, "a\nb"], drafted
+    assert updated["diff"]["Notes"][1] == "c\nd", updated
+
+
+def test_a_text_past_the_limit_is_counted_as_it_would_be_sent(daemon: Daemon) -> None:  # noqa: F811
+    answer = create(daemon, properties={"Name": "Long", "Notes": "y" * 200_001 + "\r\n" * 5},
+                    dry_run=True)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "Notes: 200006 characters" in answer["error"], answer

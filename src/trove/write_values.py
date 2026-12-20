@@ -332,6 +332,7 @@ class Span:
 def line_breaks(value: str) -> str:
     """Text with each line break as "\n": Notion keeps a "\r\n" of a rich text as
     "\n", so text sent so is the text it reads back."""
+    # Notion drops a lone "\r", so the line break it stands for goes as "\n".
     return value.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -352,7 +353,7 @@ def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
                 item["annotations"] = dict(span.marks)
             out.append(item)
     if len(out) > TEXT_OBJECTS_MAX:
-        length = sum(len(span.text) for span in spans)
+        length = sum(len(line_breaks(span.text)) for span in spans)
         raise Refused(
             "invalid_value",
             f"{name}: {length} characters in {len(out)} text objects; one write carries "
