@@ -12,7 +12,7 @@ import json
 import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from trove import db
 from trove.settings import Host, Settings, Source, SyncSettings
@@ -93,23 +93,33 @@ def sources() -> tuple[Source, ...]:
     )
 
 
+def host_settings(
+    *sources: Source, sync: SyncSettings | None = None, role: Literal["primary", "replica"] = "replica",
+    path: Path = Path("unused.db"), interval: float = 30, integration: str = "Trove test",
+    **rest: Any,
+) -> Settings:
+    """Settings of host `example-host` over `sources`; `rest` is `Settings`' other fields."""
+    return Settings(
+        sync=sync or SyncSettings(),
+        host=Host(
+            name="example-host",
+            role=role,
+            db_path=path,
+            incremental_interval_s=interval,
+            integration=integration,
+        ),
+        sources=sources,
+        **rest,
+    )
+
+
 def settings_for(
     path: Path, *, stale_after_minutes: float = 20, timezone: str | None = None
 ) -> Settings:
     sync = SyncSettings(stale_after_minutes=stale_after_minutes)
     if timezone is not None:
         sync = dataclasses.replace(sync, timezone=timezone)
-    return Settings(
-        sync=sync,
-        host=Host(
-            name="example-host",
-            role="replica",
-            db_path=path,
-            incremental_interval_s=30,
-            integration="test-sync",
-        ),
-        sources=sources(),
-    )
+    return host_settings(*sources(), sync=sync, path=path, integration="test-sync")
 
 
 def settings_toml(path: Path, srcs: Iterable[Source] | None = None) -> str:

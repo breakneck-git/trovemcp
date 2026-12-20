@@ -13,7 +13,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
-from db_fixtures import SyncDb, build_for_readers, settings_for
+from db_fixtures import SyncDb, build_for_readers, host_settings, settings_for
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
@@ -25,7 +25,7 @@ from trove.domain import Calendar
 from trove.notion import NotionClient
 from trove.query import run_query
 from trove.server import Tools
-from trove.settings import Host, Settings, Source, SyncSettings, zone_of
+from trove.settings import Settings, Source, SyncSettings, zone_of
 from trove.sync import passes
 from trove.sync.export import exporter_for
 
@@ -153,12 +153,7 @@ ENTRIES = Source(name="checkins", data_source_id=DS, window_field=START, window_
 
 
 def window_settings(zone: str) -> Settings:
-    return Settings(
-        sync=SyncSettings(timezone=zone),
-        host=Host(name="test", role="primary", db_path=Path("unused.db"),
-                  incremental_interval_s=30),
-        sources=(ENTRIES,),
-    )
+    return host_settings(ENTRIES, sync=SyncSettings(timezone=zone), role="primary")
 
 
 @pytest.mark.parametrize(("zone", "now", "start"), [

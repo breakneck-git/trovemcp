@@ -19,13 +19,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 from test_body import block
 
 from trove import body, body_search, db
 from trove.notion import NotionClient
-from trove.settings import BodySettings, Host, Settings, Source, SyncSettings
+from trove.settings import BodySettings, Settings, Source, SyncSettings
 from trove.sync import bodies, body_queue, body_read, write
 from trove.sync.body_read import Reader
 from trove.sync.runner import Runner
@@ -57,11 +58,11 @@ def settings_for(*sources: Source, enabled: bool = True, rpm: float = 600) -> Se
     chosen = sources or (LOANS,)
     left_out = tuple(s.data_source_id for s in (LOANS, NOTICES)
                      if s.data_source_id not in {c.data_source_id for c in chosen})
-    return Settings(
+    return host_settings(
+        *chosen,
         sync=SyncSettings(exclude=left_out),
-        host=Host(name="example-host", role="primary", db_path=Path("unused.db"),
-                  incremental_interval_s=15, integration="Trove test"),
-        sources=chosen,
+        role="primary",
+        interval=15,
         bodies=BodySettings(enabled=enabled, rpm=rpm),
     )
 

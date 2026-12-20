@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 from test_server_stdio import TOOLS, _calls, _payload
@@ -38,7 +39,7 @@ from trove import db
 from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable, ConfigInvalid
 from trove.notion import STOPPED, NotionClient
-from trove.settings import Host, Settings, Source, SyncSettings, load_settings
+from trove.settings import Settings, Source, SyncSettings, load_settings
 from trove.sync import passes, runner, write
 from trove.sync.runner import Backoff, Runner
 
@@ -60,16 +61,10 @@ def settings_for(
     chosen = sources or (LOANS, NOTES)
     left_out = tuple(s.data_source_id for s in (LOANS, NOTES) if s not in chosen)
     sync = sync or SyncSettings()
-    return Settings(
+    return host_settings(
+        *chosen,
         sync=replace(sync, exclude=sync.exclude + left_out),
-        host=Host(
-            name="example-host",
-            role="replica",
-            db_path=Path("unused.db"),
-            incremental_interval_s=interval,
-            integration="Trove test",
-        ),
-        sources=chosen,
+        interval=interval,
     )
 
 

@@ -11,13 +11,14 @@ import json
 from pathlib import Path
 
 import pytest
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
 from trove import db
 from trove.flatten import strip_volatile
 from trove.notion import NotionClient
-from trove.settings import Host, Settings, Source, SyncSettings
+from trove.settings import Source
 from trove.sync import passes, relations
 from trove.version import page_version
 
@@ -89,17 +90,7 @@ def make_page(n: int, extra: dict) -> dict:
 
 
 SOURCE = Source(name="loans", data_source_id=DS)
-SETTINGS = Settings(
-    sync=SyncSettings(),
-    host=Host(
-        name="test",
-        role="primary",
-        db_path=Path("unused.db"),
-        incremental_interval_s=30,
-        integration="Trove test",
-    ),
-    sources=(SOURCE,),
-)
+SETTINGS = host_settings(SOURCE, role="primary")
 
 
 @pytest.fixture

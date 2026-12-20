@@ -12,13 +12,14 @@ import socket
 from pathlib import Path
 from typing import Any
 
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
 from trove import db, sources
 from trove.notion import NotionClient
 from trove.profiles import ProfileStore
-from trove.settings import Host, Settings, Source, SyncSettings, WriteSettings
+from trove.settings import Source, WriteSettings
 from trove.sync import accounts, passes
 from trove.sync.write_socket import WriteServer
 from trove.sync.writes import WriteService
@@ -165,11 +166,11 @@ class Daemon:
         self.socket_path = root / "w.sock"
         self.profiles_path = root / "profiles.toml"
         self.profiles_path.write_text(PROFILES)
-        self.settings = Settings(
-            sync=SyncSettings(),
-            host=Host(name="example-host", role="replica", db_path=root / "t.db",
-                      incremental_interval_s=30, integration="Trove test"),
-            sources=(MAIN, PEOPLE, OTHER),
+        self.settings = host_settings(
+            MAIN,
+            PEOPLE,
+            OTHER,
+            path=root / "t.db",
             write=WriteSettings(socket=self.socket_path, profiles=self.profiles_path),
         )
         self.conn = db.open_writer(root / "t.db")

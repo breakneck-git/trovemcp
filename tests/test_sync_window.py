@@ -15,12 +15,13 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
 from trove import db
 from trove.notion import NotionClient
-from trove.settings import Host, Settings, Source, SyncSettings
+from trove.settings import Source, SyncSettings
 from trove.sync import passes, write
 
 DS = "00000000-0000-4000-8000-0000000000e1"
@@ -33,17 +34,7 @@ WINDOW_UTC = "2026-10-09T22:00:00.000Z"
 EARLIER = "2026-10-10T07:00:00.000Z"
 
 ENTRIES = Source(name="checkins", data_source_id=DS, window_field=START, window_days=7)
-SETTINGS = Settings(
-    sync=SyncSettings(timezone="+02:00"),
-    host=Host(
-        name="test",
-        role="primary",
-        db_path=Path("unused.db"),
-        incremental_interval_s=30,
-        integration="Trove test",
-    ),
-    sources=(ENTRIES,),
-)
+SETTINGS = host_settings(ENTRIES, sync=SyncSettings(timezone="+02:00"), role="primary")
 
 
 def page_id(n: int) -> str:

@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 from daemon import P1, PROFILES, Daemon
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from test_write_create import age, create
 from test_write_peer import _update, _with_peer
@@ -29,7 +30,7 @@ from trove import profiles
 from trove import settings as trove_settings
 from trove.errors import ConfigInvalid
 from trove.profiles import ProfileStore
-from trove.settings import Host, Settings, SyncSettings, WriteSettings
+from trove.settings import Settings, WriteSettings
 from trove.sync import accounts, runner
 
 ME = pwd.getpwuid(os.getuid()).pw_name
@@ -455,11 +456,8 @@ def test_two_names_of_one_uid_are_config_invalid() -> None:
 def test_the_daemon_does_not_start_with_an_account_the_system_does_not_know(
     short_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    settings = Settings(
-        sync=SyncSettings(),
-        host=Host(name="example-host", role="replica", db_path=short_dir / "t.db",
-                  incremental_interval_s=30, integration="Trove test"),
-        sources=(),
+    settings = host_settings(
+        path=short_dir / "t.db",
         write=WriteSettings(socket=short_dir / "w.sock", profiles=short_dir / "p.toml",
                             accounts={"no-such-account-x": ()}),
     )

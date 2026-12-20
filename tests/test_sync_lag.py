@@ -12,12 +12,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
 from trove import db
 from trove.notion import NotionClient
-from trove.settings import Host, Settings, Source, SyncSettings
+from trove.settings import Source, SyncSettings
 from trove.sync import passes
 
 DS = "00000000-0000-4000-8000-0000000000e1"
@@ -28,17 +29,7 @@ T2 = "2026-10-17T07:01:15.000Z"
 OLD_EDIT = "2026-10-16T10:00:00.000Z"
 
 LOANS = Source(name="loans", data_source_id=DS)
-SETTINGS = Settings(
-    sync=SyncSettings(overlap_s=120),
-    host=Host(
-        name="test",
-        role="primary",
-        db_path=Path("unused.db"),
-        incremental_interval_s=30,
-        integration="Trove test",
-    ),
-    sources=(LOANS,),
-)
+SETTINGS = host_settings(LOANS, sync=SyncSettings(overlap_s=120), role="primary")
 
 TITLE = {"id": "title", "name": "Name", "type": "title", "title": {}}
 SCHEMA = {"Name": TITLE, "Fee": {"id": "pts", "name": "Fee", "type": "number", "number": {}}}

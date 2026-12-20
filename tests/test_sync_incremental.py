@@ -17,13 +17,14 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from interrupting import Interrupting
 from support import NOTION_VERSION
 
 from trove import db
 from trove.notion import NotionClient, NotionHTTPError, NotionUnavailable
-from trove.settings import Host, Settings, Source, SyncSettings
+from trove.settings import Settings, Source, SyncSettings
 from trove.sync import passes, write
 
 DS = "00000000-0000-4000-8000-0000000000c1"
@@ -42,16 +43,12 @@ OLD_EDIT = "2026-10-16T10:00:00.000Z"
 LOANS = Source(name="loans", data_source_id=DS)
 ENTRIES = Source(name="checkins", data_source_id=DS_LOG, window_field=START, window_days=7)
 OTHER = Source(name="other", data_source_id=DS_OTHER)
-SETTINGS = Settings(
+SETTINGS = host_settings(
+    LOANS,
+    ENTRIES,
+    OTHER,
     sync=SyncSettings(overlap_s=120, timezone="+02:00"),
-    host=Host(
-        name="test",
-        role="primary",
-        db_path=Path("unused.db"),
-        incremental_interval_s=30,
-        integration="Trove test",
-    ),
-    sources=(LOANS, ENTRIES, OTHER),
+    role="primary",
 )
 
 TITLE = {"id": "title", "name": "Name", "type": "title", "title": {}}

@@ -14,13 +14,14 @@ from pathlib import Path
 
 import pytest
 from daemon import P1, Daemon
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from interrupting import Interrupting
 from support import NOTION_VERSION
 
 from trove import db
 from trove.catalog import Catalog
-from trove.settings import Host, Settings, Source, SyncSettings
+from trove.settings import Settings, Source, SyncSettings
 from trove.sync import write_journal
 from trove.sync.runner import Runner
 from trove.sync.write_journal import PAST_KEEP
@@ -37,11 +38,11 @@ AFTER = canonical_json({"properties": {"Name": {"type": "title", "title": "new" 
 
 
 def settings_for(path: Path, keep: int | None) -> Settings:
-    return Settings(
+    return host_settings(
+        SOURCE,
         sync=SyncSettings(writes_keep_days=keep),
-        host=Host(name="test", role="primary", db_path=path, incremental_interval_s=30,
-                  integration="Trove test"),
-        sources=(SOURCE,),
+        role="primary",
+        path=path,
     )
 
 

@@ -14,12 +14,13 @@ from pathlib import Path
 
 import pytest
 from daemon import MAIN, P1, Daemon
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 
 from trove import db
 from trove.catalog import Catalog
 from trove.errors import ConfigInvalid
-from trove.settings import Host, Settings, SyncSettings, WriteSettings
+from trove.settings import Settings, SyncSettings, WriteSettings
 from trove.sync import runner, write_socket
 from trove.sync.write_socket import WriteServer
 
@@ -104,11 +105,9 @@ def test_the_daemon_with_write_does_not_start_where_the_peer_cannot_be_told(
     short_dir: Path, no_peer_credentials: None, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str]
 ) -> None:
-    settings = Settings(
-        sync=SyncSettings(),
-        host=Host(name="example-host", role="replica", db_path=short_dir / "t.db",
-                  incremental_interval_s=30, integration="Trove test"),
-        sources=(MAIN,),
+    settings = host_settings(
+        MAIN,
+        path=short_dir / "t.db",
         write=WriteSettings(socket=short_dir / "w.sock", profiles=short_dir / "p.toml"),
     )
     monkeypatch.setattr(runner, "find_config", lambda: short_dir / "trove.toml")
@@ -159,12 +158,7 @@ def test_a_reader_of_schema_10_reads_a_file_of_schema_11(
     path = tmp_path / "t.db"
     db.open_writer(path).close()
     monkeypatch.setattr(db, "SCHEMA_VERSION", 10)
-    settings = Settings(
-        sync=SyncSettings(),
-        host=Host(name="example-host", role="replica", db_path=path,
-                  incremental_interval_s=30, integration="Trove test"),
-        sources=(MAIN,),
-    )
+    settings = host_settings(MAIN, path=path)
 
     answer = Catalog(settings, now=lambda: datetime.now(UTC)).answer()
     assert answer.writes(None, None, None, 10) == []

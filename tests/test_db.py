@@ -17,10 +17,11 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from db_fixtures import host_settings
 
 from trove import db, sources
 from trove.errors import DatabaseNotFound, TroveError
-from trove.settings import Host, Settings, SyncSettings
+from trove.settings import Settings
 
 NOW = "2026-10-17T07:30:00.000Z"
 SOURCE = "00000000-0000-4000-8000-0000000000d1"
@@ -847,9 +848,7 @@ def test_an_in_memory_database_leaves_no_file(tmp_path: Path, monkeypatch: pytes
 
 
 def _settings(path: Path) -> Settings:
-    host = Host(name="example-host", role="replica", db_path=path,
-                incremental_interval_s=30, integration="test-sync")
-    return Settings(sync=SyncSettings(), host=host, sources=())
+    return host_settings(path=path, integration="test-sync")
 
 
 def test_threads_sharing_the_writer_each_read_the_collections_whole(db_path: Path) -> None:

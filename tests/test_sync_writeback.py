@@ -20,8 +20,10 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import pytest
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
@@ -31,7 +33,7 @@ from trove.config import Scenarios
 from trove.notion import REFUSALS_IN_A_ROW, NotionClient
 from trove.profiles import ProfileStore
 from trove.server import Tools
-from trove.settings import Host, Settings, Source, SyncSettings
+from trove.settings import Settings, Source, SyncSettings
 from trove.sync import accounts, heartbeat, outside, passes, writeback
 from trove.sync.pages import GONE_FLAGS
 from trove.sync.runner import Runner
@@ -69,12 +71,11 @@ def page(n: int, status: str, closed: str | None = None, edited: str = EDITED) -
     }
 
 
-def settings_for(source: Source = SOURCE, *, role: str = "primary", quota: int = 50) -> Settings:
-    return Settings(
+def settings_for(source: Source = SOURCE, *, role: Literal["primary", "replica"] = "primary", quota: int = 50) -> Settings:
+    return host_settings(
+        source,
         sync=SyncSettings(writeback_max_per_pass=quota),
-        host=Host(name="example-host", role=role, db_path=Path("unused.db"),  # type: ignore[arg-type]
-                  incremental_interval_s=30, integration="Trove test"),
-        sources=(source,),
+        role=role,
     )
 
 

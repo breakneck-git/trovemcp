@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import daemon as write_daemon
+import db_fixtures
 import pytest
 from daemon import DS_MAIN, NOW, P1, P2, PROFILES, Daemon
 from db_fixtures import spellings
@@ -295,7 +295,7 @@ def test_no_page_goes_under_a_page_where_pages_are_left_out(
     dry_run: bool,
 ) -> None:
     """`[sync] exclude = ["pages"]`: the page would be one of a collection not synced."""
-    monkeypatch.setattr(write_daemon, "SyncSettings",
+    monkeypatch.setattr(db_fixtures, "SyncSettings",
                         lambda: SyncSettings(exclude=(db.PAGES,)))
     d = Daemon(short_dir, fake)
     try:

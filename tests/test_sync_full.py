@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from interrupting import Interrupting
 from support import NOTION_VERSION
@@ -32,7 +33,7 @@ from trove.notion import (
     Stopped,
 )
 from trove.server import Tools
-from trove.settings import Host, Settings, Source, SyncSettings
+from trove.settings import Settings, Source, SyncSettings
 from trove.sync import passes, write
 
 DS = "00000000-0000-4000-8000-0000000000d1"
@@ -67,17 +68,7 @@ def make_page(n: int, title: str = "Loan", edited: str = "2026-10-16T10:00:00.00
 
 
 SOURCE = Source(name="loans", data_source_id=DS)
-SETTINGS = Settings(
-    sync=SyncSettings(),
-    host=Host(
-        name="test",
-        role="primary",
-        db_path=Path("unused.db"),
-        incremental_interval_s=30,
-        integration="Trove test",
-    ),
-    sources=(SOURCE,),
-)
+SETTINGS = host_settings(SOURCE, role="primary")
 
 
 @pytest.fixture

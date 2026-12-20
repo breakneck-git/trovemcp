@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
@@ -25,7 +26,7 @@ from trove.catalog import Catalog
 from trove.errors import UnknownCollection
 from trove.notion import NotionClient
 from trove.profiles import ProfileStore
-from trove.settings import Host, Settings, Source, SyncSettings
+from trove.settings import Settings, Source, SyncSettings
 from trove.sync import discover
 from trove.sync.export import Exporter
 from trove.sync.runner import Runner
@@ -59,12 +60,7 @@ def page(n: int) -> dict:
 
 
 def settings_for(*overrides: Source, exclude: tuple[str, ...] = (), db_path: Path) -> Settings:
-    return Settings(
-        sync=SyncSettings(exclude=exclude),
-        host=Host(name="example-host", role="replica", db_path=db_path,
-                  incremental_interval_s=30, integration="Trove test"),
-        sources=overrides,
-    )
+    return host_settings(*overrides, sync=SyncSettings(exclude=exclude), path=db_path)
 
 
 @pytest.fixture(name="fake")

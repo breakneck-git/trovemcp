@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
@@ -29,7 +30,7 @@ from trove.notion import (
     RateLimited,
     Stopped,
 )
-from trove.settings import Host, Settings, Source, SyncSettings
+from trove.settings import Settings, Source, SyncSettings
 from trove.sync import passes, relations
 from trove.version import page_version
 
@@ -47,16 +48,11 @@ PRESET_GONE = "2026-10-16T12:00:00.000Z"
 
 LOANS = Source(name="loans", data_source_id=DS)
 OTHER = Source(name="other", data_source_id=DS_OTHER)
-SETTINGS = Settings(
+SETTINGS = host_settings(
+    LOANS,
+    OTHER,
     sync=SyncSettings(overlap_s=120),
-    host=Host(
-        name="test",
-        role="primary",
-        db_path=Path("unused.db"),
-        incremental_interval_s=30,
-        integration="Trove test",
-    ),
-    sources=(LOANS, OTHER),
+    role="primary",
 )
 
 TITLE = {"id": "title", "name": "Name", "type": "title", "title": {}}
