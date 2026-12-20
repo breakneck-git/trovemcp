@@ -48,6 +48,7 @@ from trove.cli import answer_flags
 from trove.config import Scenarios, find_config, load_scenarios
 from trove.db import PAGES, now_utc
 from trove.describe import describe as describe_database
+from trove.domain import DATE_FORMS
 from trove.errors import (
     BadCondition,
     CollectionUnavailable,
@@ -107,6 +108,8 @@ _PRICES = (f"a read of a list of blocks about {GET_COST_S:g} s, a write of up to
 RUNS_IN_STATUS = 10
 # The most items one answer of query or search lists: past it, page with offset.
 LIMIT_MAX = 1000
+# The most rows of the journal one answer of `writes` lists: past it, page with before_id.
+WRITES_MAX = 100
 # The most of one text of the caller's that a refusal repeats, in characters;
 # past it the text is cut to its head and the length of what was cut.
 ECHO_MAX = 100
@@ -310,6 +313,7 @@ class Tools:
                               f"{name} is the id of a row of writes, 1 or more, not {value!r}")
         if id is not None and before_id is not None:
             raise Refused("invalid_value", "id names one row: give it without before_id")
+        _check_limit(limit, 1, WRITES_MAX)
         answer = self._catalog.answer()
         rows = answer.writes(since, page_id, caller, limit, row_id=id, before_id=before_id,
                              value_chars=None if id is not None else WRITE_VALUE_CHARS_MAX)
@@ -613,14 +617,14 @@ def _too_large(kept: KeptBody) -> str:
             f"{stop.get('gets')} requests, past what read_body reads in one call")
 
 
-def _check_limit(limit: int | None, least: int) -> None:
-    """Refused `invalid_value` unless `limit` is from `least` to `LIMIT_MAX`.
-    None, every item, is asked only inside Trove (the export): the tools take
-    no null."""
+def _check_limit(limit: int | None, least: int, most: int = LIMIT_MAX) -> None:
+    """Refused `invalid_value` unless `limit` is from `least` to `most`: the one
+    refusal of a limit in every tool. None, every item, is asked only inside
+    Trove (the export): the tools take no null."""
     if limit is None:
         return
-    if isinstance(limit, bool) or not isinstance(limit, int) or not least <= limit <= LIMIT_MAX:
-        raise Refused("invalid_value", f"limit is from {least} to {LIMIT_MAX}, not {limit!r}")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not least <= limit <= most:
+        raise Refused("invalid_value", f"limit is from {least} to {most}, not {limit!r}")
 
 
 def _echo_cut(message: str, arguments: Any) -> str:
@@ -1184,9 +1188,10 @@ def build_server(tools: Tools) -> MCPServer:
             "(pending, done, refused, failed, unknown, dry_run) and the reason of a refusal, the write that "
             "reverted it, and the raw property objects before and after. A caller "
             "is the launcher's name, or else the profile's, '@' and the session's "
-            "directory as `status` names it. 'since' is a date or a moment (read in the sync "
-            "timezone without an offset); 'page_id' and 'caller' narrow the rows, "
-            "'caller' to the exact name; 'limit' is 1 to 100. A 'before' or 'after' "
+            f"directory as `status` names it. 'since' is {DATE_FORMS}, as in query's "
+            "'where' (read in the sync timezone without an offset); 'page_id' and "
+            "'caller' narrow the rows, 'caller' to the exact name; 'limit' is 1 to "
+            f"{WRITES_MAX}. A 'before' or 'after' "
             f"of more than {WRITE_VALUE_CHARS_MAX} characters of JSON is null in the "
             "list, with '<before|after>_cut': true and '<before|after>_chars', its "
             "length; 'id', the id of a row, answers that row alone with both whole "

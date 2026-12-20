@@ -327,7 +327,7 @@ def test_a_page_that_cannot_be_read_is_unknown_and_says_so(
 
 def test_what_is_no_id_is_not_asked_of_notion(daemon: Daemon) -> None:
     """The id goes into the path of the request."""
-    _refused(daemon, _update(daemon, "../users/me"), "unknown_collection")
+    _refused(daemon, _update(daemon, "../users/me"), "invalid_value")
 
     assert daemon.since_mark() == []
 

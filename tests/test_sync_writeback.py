@@ -32,6 +32,7 @@ from trove.profiles import ProfileStore
 from trove.server import Tools
 from trove.settings import Host, Settings, Source, SyncSettings
 from trove.sync import accounts, heartbeat, outside, passes, writeback
+from trove.sync.pages import GONE_FLAGS
 from trove.sync.runner import Runner
 from trove.sync.writes import WriteService
 
@@ -582,12 +583,14 @@ def test_a_page_refused_does_not_hold_back_another_source(
     assert closed_start(fake, 2) == EDITED
 
 
+@pytest.mark.parametrize("flag", GONE_FLAGS)
 def test_a_page_moved_to_the_trash_since_the_pass_is_not_written(
-    conn: sqlite3.Connection, fake: FakeNotion
+    conn: sqlite3.Connection, fake: FakeNotion, flag: str
 ) -> None:
+    """Whichever deletion flag Notion serves it with, as the sync reads one."""
     fake.put_page(DS, page(1, "Done"))
     runner(conn, fake, settings_for(replace(SOURCE, writeback_field=None))).tick()
-    fake.trash(page_id(1))
+    fake.flag(page_id(1), flag)
 
     writeback.run(conn, client_for(fake), settings_for(), "2026-10-17T07:01:00.000Z")
 

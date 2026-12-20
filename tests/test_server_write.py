@@ -494,6 +494,37 @@ def test_a_read_the_daemon_gave_no_answer_to_is_sync_down(daemon: Daemon) -> Non
     assert "nothing was read" in text
 
 
+# -- a page id that is no id ---------------------------------------------------
+
+NO_PAGE_IDS = ["abc", P1[:-1], P1 + "0", f"{{{P1}}}", "", 7]
+
+
+@pytest.mark.parametrize("op", ["update_page", "trash_page", "restore_page", "move_page",
+                                "append_body", "add_comment"])
+@pytest.mark.parametrize("value", NO_PAGE_IDS)
+def test_a_page_id_that_is_no_id_is_refused_alike_by_every_write(
+    daemon: Daemon, fake: FakeNotion, op: str, value: Any
+) -> None:
+    daemon.profiles_path.write_text(PROFILES + CLEANER)
+
+    answer = daemon.call(op=op, profile="cleaner", page_id=value)
+
+    assert (answer["code"], answer["error"]) == ("invalid_value", "invalid_value: page_id must be a page id")
+    assert fake.patches() == []
+
+
+@pytest.mark.parametrize("op", ["create_page", "create_database"])
+@pytest.mark.parametrize("value", NO_PAGE_IDS)
+def test_a_parent_page_id_that_is_no_id_is_refused_alike(
+    daemon: Daemon, op: str, value: Any
+) -> None:
+    extra = {"title": "Lab", "properties": {}} if op == "create_database" else {}
+    answer = daemon.call(op=op, profile="wide", parent={"page_id": value}, **extra)
+
+    assert (answer["code"], answer["error"]) == (
+        "invalid_value", "invalid_value: parent.page_id must be a page id")
+
+
 # -- the journal -------------------------------------------------------------
 
 

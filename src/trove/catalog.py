@@ -43,13 +43,13 @@ import threading
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
 from trove import body, body_search, db
 from trove.config import Collection
-from trove.domain import Calendar
+from trove.domain import DATE_FORMS, Calendar, resolve_bound
 from trove.errors import (
     BadCondition,
     BadShown,
@@ -112,9 +112,6 @@ _STATE_COLUMNS = (
 _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
            f"{db.BEHIND_SCHEMA} AS behind_schema FROM sync_state")
 _RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
-# How many rows of the journal `writes` answers with at most.
-WRITES_MAX = 100
-
 # A queue row of these says the page was edited or written since its body was
 # read; `first`, `sweep` and `render` only check a body that may
 # well be current. A body made by another version of `body.render` is not
@@ -451,8 +448,6 @@ class Answer:
         raw property objects the row holds as JSON. `row_id` is that row alone,
         `before_id` the rows older than that one. A `before` or `after` of more than
         `value_chars` characters is None, with `<key>_cut` and `<key>_chars`."""
-        if isinstance(limit, bool) or not 1 <= limit <= WRITES_MAX:
-            raise BadCondition("limit", f"takes 1 to {WRITES_MAX}, got {limit!r}")
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -491,17 +486,20 @@ class Answer:
         return out
 
     def _moment(self, text: str) -> str:
-        """A bound of `since` in the journal's time format; a moment without an
-        offset is read in the sync timezone, as dates in `where` are. One that falls
-        outside years 1 to 9999 in UTC is refused, as one not read is."""
+        """A bound of `since` in the journal's time format, read as a bound of a
+        date in `where` is (`resolve_bound`): a day word counts from today, a date
+        is its first moment and a moment without an offset is read, in the sync
+        timezone. One that falls outside years 1 to 9999 in UTC is refused, as one
+        not read is."""
+        calendar = self.calendar()
         try:
-            moment = datetime.fromisoformat(text)
-        except (TypeError, ValueError):
-            raise BadCondition(
-                "since", f"expected a date or a moment such as 2026-10-21T09:00:00Z, got {text!r}"
-            ) from None
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=self.calendar().zone)
+            bound = resolve_bound(text, calendar) if isinstance(text, str) else None
+        except (OverflowError, ValueError):
+            bound = None
+        if bound is None:
+            raise BadCondition("since", f"expected {DATE_FORMS}, got {text!r}")
+        moment = (bound if isinstance(bound, datetime)
+                  else datetime.combine(bound, time(), tzinfo=calendar.zone))
         try:
             return db.stamp(moment)
         except OverflowError:

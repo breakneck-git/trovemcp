@@ -104,6 +104,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `input_differed: true`; none, it did not land, and the key goes to the new
   request. A key of a comment done or failed, of one on another page, or of a row
   that keeps no request is still `idempotency_mismatch`.
+- A `page_id`, or a `parent.page_id`, that is no page id (32 hex digits, with
+  dashes or without) is refused `invalid_value` by every write tool, as
+  `move_page` already did: `update_page`, `trash_page`, `restore_page`, the body
+  and comment writes, and `create_page` or `create_database` under a page answered
+  `unknown_collection` (`page abc is not in Trove`). An id in braces or after
+  `urn:uuid:` is no page id to a write.
+- A `limit` of `writes` out of 1 to 100 is refused `invalid_value` (`limit is from
+  1 to 100, not 101`), as `query` and `search` refuse theirs; it was refused as a
+  condition (`condition on 'limit': takes 1 to 100, got 101`).
+- `since` of `writes` takes the day words of `where`: `today`, `today-7d`,
+  `start_of_week`, `start_of_month`, `start_of_quarter`. A date is its first
+  moment in the sync timezone, as before.
 
 ### Security
 
@@ -128,6 +140,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sync's write-back of a closed page's date and a write through the daemon no
   longer run at once on a page: a date written between the write-back's read and
   its PATCH was overwritten.
+- The sync's write-back of a closed page's date passes over a page Notion serves
+  as archived (`is_archived` or `archived`), as it did one `in_trash`: it wrote the
+  date to it.
 - A row of a database or a page back from the trash, or a row gone, has the pages
   outside databases swept a minute after it at the soonest: search lists the pages
   that came back or went with it only some seconds later (17-20 s measured), and a

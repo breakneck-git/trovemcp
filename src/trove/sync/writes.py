@@ -380,6 +380,14 @@ def _template(value: Any) -> dict | None:
     )
 
 
+def _page_id(value: Any, field: str = "page_id") -> str:
+    """A page id asked for, as the API spells it; it goes into the path of a
+    request to Notion: nothing else may. One refusal for every write."""
+    if not is_id(value):
+        raise Refused("invalid_value", f"{field} must be a page id")
+    return hyphenated(value)
+
+
 def _block_id(value: Any) -> str:
     """A block id asked for, as the API spells it; it goes into the path of a
     request to Notion: nothing else may."""
@@ -501,18 +509,14 @@ class WriteService:
             only(op, request, READS[op])
             if op == "list_templates":
                 return self._list_templates(request.get("collection"), request.get("after"))
-            page_id = request.get("page_id")
-            # The id goes into the path of a request to Notion: nothing else may.
-            if not is_id(page_id):
-                raise Refused("invalid_value", "page_id must be a page id")
+            page_id = _page_id(request.get("page_id"))
             if op == "comments":
-                return comments.read_comments(self._conn, self._client, hyphenated(page_id),
+                return comments.read_comments(self._conn, self._client, page_id,
                                               request.get("anchor"), request.get("after"))
             with_ids = request.get("with_ids", False)
             if not isinstance(with_ids, bool):
                 raise Refused("invalid_value", "with_ids must be true or false")
-            return body_read.read_body(self._conn, self._client, hyphenated(page_id),
-                                       with_ids=with_ids)
+            return body_read.read_body(self._conn, self._client, page_id, with_ids=with_ids)
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)
 
@@ -639,9 +643,7 @@ class WriteService:
                 return self._admin.call(journal, profile, op, request)
             if op == "move_page":
                 return self._move_page(journal, profile, request)
-            if not isinstance(page_id, str) or not page_id:
-                raise Refused("invalid_value", "page_id must be a page id")
-            page_id = hyphenated(page_id)
+            page_id = _page_id(page_id)
             source, stored = self._stored(
                 page_id, gone_too=op not in ("update_page", "update_page_destructive",
                                              "append_body", "replace_body",
@@ -1046,15 +1048,13 @@ class WriteService:
         too): Trove must hold the parent, and the profile must
         hold the parent's place. No idempotency key: the look after a lost answer
         is through a collection."""
-        if not isinstance(parent_id, str) or not parent_id:
-            raise Refused("invalid_value", "parent.page_id must be a page id")
+        parent_id = _page_id(parent_id, "parent.page_id")
         if request.get("idempotency_key") is not None:
             raise Refused(
                 "invalid_value",
                 "idempotency_key is taken only with a collection parent: a page under a "
                 "page cannot be looked for after a lost answer",
             )
-        parent_id = hyphenated(parent_id)
         self._stored(parent_id)
         source = self._synced(db.PAGES)
         if journal is not None:
@@ -1066,9 +1066,7 @@ class WriteService:
         """The page a new database is made under: one Trove holds, within the
         profile's admin over `*` or a page:<id> above it — `pages` is pages outside
         databases, not a new collection."""
-        if not isinstance(parent_id, str) or not parent_id:
-            raise Refused("invalid_value", "parent.page_id must be a page id")
-        parent_id = hyphenated(parent_id)
+        parent_id = _page_id(parent_id, "parent.page_id")
         self._stored(parent_id)
         self._allow_page(profile, LEVEL["create_database"], parent_id, every=ALL)
         return parent_id
@@ -1671,13 +1669,11 @@ class WriteService:
     # -- move_page -----------------------------------------------------------
 
     def _move_page(self, journal: _Journal, profile: Profile, request: dict) -> dict:
-        page_id = request.get("page_id")
-        if not is_id(page_id):
-            raise Refused("invalid_value", "page_id must be a page id")
+        page_id = _page_id(request.get("page_id"))
         missing = request.get("missing_properties")
         if missing is not None and missing not in ("add", "omit"):
             raise Refused("invalid_value", 'missing_properties is "add" or "omit"')
-        return self._move(journal, profile, hyphenated(page_id), request.get("parent"),
+        return self._move(journal, profile, page_id, request.get("parent"),
                           missing=missing, expected=None, dry_run=bool(request.get("dry_run")))
 
     def _move(

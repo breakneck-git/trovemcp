@@ -148,7 +148,7 @@ def _fill(
     def candidate() -> dict:
         page = client.get_page(page_id)
         props = {p.get("id"): p for p in (page.get("properties") or {}).values()}
-        if page.get("in_trash") or not _closed_without_date(props, source):
+        if pages.flagged_gone(page) or not _closed_without_date(props, source):
             raise _NotACandidate
         return page
 

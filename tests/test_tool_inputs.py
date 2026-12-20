@@ -16,7 +16,7 @@ from db_fixtures import SyncDb, page_id, settings_for
 from trove.catalog import Catalog
 from trove.config import Scenarios, load_scenarios
 from trove.errors import BadCondition, NothingRegistered
-from trove.server import Tools
+from trove.server import WRITES_MAX, Tools
 from trove.write_values import Refused
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
@@ -54,6 +54,55 @@ def test_a_since_at_the_ends_of_the_calendar_in_utc_is_read(sync_db: SyncDb) -> 
 
     assert tools.writes(since="0001-01-01T00:00:00Z")["count"] == 0
     assert tools.writes(since="9999-12-31T23:59:59Z")["count"] == 0
+
+
+def _one_write(sync_db: SyncDb, created_at: str = "2026-10-18T07:00:00.000Z") -> None:
+    sync_db.conn.execute(
+        "INSERT INTO writes(created_at, op, target_kind, target_id, state) "
+        "VALUES (?, 'update_page', 'page', ?, 'done')", (created_at, page_id(1)))
+    sync_db.conn.commit()
+
+
+@pytest.mark.parametrize(("since", "count"), [
+    ("today", 1), ("today-7d", 1), ("today+1d", 0), ("start_of_week", 1),
+    ("start_of_month", 1), ("start_of_quarter", 1),
+])
+def test_since_takes_the_day_words_where_takes(sync_db: SyncDb, since: str, count: int) -> None:
+    """Today is 2026-10-18 in UTC; the one write was made at 07:00 of it."""
+    _one_write(sync_db)
+
+    assert tools_for(sync_db).writes(since=since)["count"] == count
+
+
+@pytest.mark.parametrize("since", ["today-99999999d", "yesterday", "", 7])
+def test_a_since_that_is_no_day_is_refused_naming_since(sync_db: SyncDb, since: Any) -> None:
+    with pytest.raises(BadCondition, match="since"):
+        tools_for(sync_db).writes(since=since)
+
+
+# -- limit: one refusal in every tool -----------------------------------------------
+
+
+@pytest.mark.parametrize("limit", [0, 101, -1, True, "5", 2.0])
+def test_a_limit_of_writes_out_of_its_range_is_refused_as_the_other_tools_refuse(
+    sync_db: SyncDb, limit: Any
+) -> None:
+    with pytest.raises(Refused) as caught:
+        tools_for(sync_db).writes(limit=limit)
+
+    assert caught.value.code == "invalid_value"
+    assert caught.value.message == f"limit is from 1 to {WRITES_MAX}, not {limit!r}"
+
+
+def test_query_and_writes_word_a_limit_alike(sync_db: SyncDb) -> None:
+    tools = tools_for(sync_db)
+    with pytest.raises(Refused) as by_query:
+        tools.query("loans", limit=-1)
+    with pytest.raises(Refused) as by_writes:
+        tools.writes(limit=-1)
+
+    assert by_query.value.message == "limit is from 0 to 1000, not -1"
+    assert by_writes.value.message == f"limit is from 1 to {WRITES_MAX}, not -1"
 
 
 # -- one reading of an id -----------------------------------------------------------
