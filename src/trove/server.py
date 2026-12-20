@@ -1274,7 +1274,10 @@ def build_server(tools: Tools) -> MCPServer:
             description=(
                 "The unresolved comments on one page, oldest first, read live from "
                 "Notion by the sync daemon (the tool is here only when trove.toml has "
-                "a [write] table naming its socket; no profile is needed). Each one: "
+                "a [write] table naming its socket; no profile is needed). Notion "
+                "gives 'created_time' to the minute: those of one minute stand as "
+                "they were listed, not as they were made: the page's own first, then "
+                "block by block, each list in Notion's order. Each one: "
                 "'id', 'discussion_id' (the thread it is in: add_comment answers in "
                 "it), 'created_time', 'created_by' (a user id), 'text' as markdown "
                 "of one paragraph and 'lossless': false when the markdown does not "

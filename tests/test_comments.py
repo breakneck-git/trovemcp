@@ -16,6 +16,7 @@ import pytest
 from daemon import P1, P2, Daemon
 from fake_notion import PERSON_ID, FakeNotion
 from test_body import block, other, text
+from test_server_write import _config, _session
 from test_write_create import age
 
 from trove.notion import LOOKS_MAX
@@ -1041,16 +1042,33 @@ def test_without_an_anchor_the_comments_of_every_block_are_read_each_naming_its_
     on_block = _comment(daemon, "on the block", anchor="nested")
     reply = _comment(daemon, "a reply", anchor="nested", discussion_id=on_block["discussion_id"])
     later = _comment(daemon, "later on the page")
+    for made in fake.comments():
+        made["created_time"] = "2026-10-18T07:00:00.000Z"
 
     answer = daemon.call(op="comments", page_id=P1)
 
+    # Of one minute they stand as listed: the page's own, then block by block.
     assert answer["ok"] is True, answer
     assert [(c["id"], c["text"]) for c in answer["comments"]] == [
-        (on_page["comment_id"], "on the page"), (on_block["comment_id"], "on the block"),
-        (reply["comment_id"], "a reply"), (later["comment_id"], "later on the page")]
+        (on_page["comment_id"], "on the page"), (later["comment_id"], "later on the page"),
+        (on_block["comment_id"], "on the block"), (reply["comment_id"], "a reply")]
     block_of = {"id": inner["id"], "type": "paragraph", "text": "the nested line"}
-    assert [c.get("block") for c in answer["comments"]] == [None, block_of, block_of, None]
+    assert [c.get("block") for c in answer["comments"]] == [None, None, block_of, block_of]
     assert "block" not in answer["comments"][0]
+
+    # An earlier minute comes first, wherever it is listed.
+    for made in fake.comments()[1:3]:
+        made["created_time"] = "2026-10-18T06:59:00.000Z"
+    assert [c["text"] for c in daemon.call(op="comments", page_id=P1)["comments"]] == [
+        "on the block", "a reply", "on the page", "later on the page"]
+
+
+def test_the_description_says_how_far_oldest_first_goes(daemon: Daemon) -> None:
+    async def body(s):
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="editor")
+    assert "to the minute" in (tools["comments"].description or "")
 
 
 def test_the_comments_of_a_block_read_by_its_anchor_name_their_block(

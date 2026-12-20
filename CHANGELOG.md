@@ -132,6 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The description of `comments` says how far its `oldest first` goes: Notion gives
+  a comment's `created_time` to the minute, so those of one minute stand as they
+  were listed (the page's own, then block by block), not as they were made.
 - Neighbouring pieces of text that share bold, italic or strikethrough, such as a
   bold word followed by bold code, are written in one pair of signs. `read_body`
   gave `**a****b**`, which wrote back as stars in the text, after which

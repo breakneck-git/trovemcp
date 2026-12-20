@@ -312,8 +312,9 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
 def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
                   anchor: Any = None, after: Any = None) -> dict:
     """The unresolved comments on the page and on each block of its tree, or on
-    the block of `anchor` alone, oldest first, each one's text as markdown and
-    whether it carries all of it (`lossless`); one on a block names it (`block`).
+    the block of `anchor` alone, oldest first to the minute (`_answer`), each one's
+    text as markdown and whether it carries all of it (`lossless`); one on a block
+    names it (`block`).
 
     Notion lists a block's comments only by that block: a request for each. One
     call spends at most `body_read.CALL_GETS_MAX` requests, the tree's and the
@@ -469,7 +470,8 @@ def _changed() -> Refused:
 
 
 def _answer(out: list[dict], next_id: str | None) -> dict:
-    # Each list is oldest first; Notion's times are ISO 8601 in UTC.
+    # Notion's times are ISO 8601 in UTC, to the minute: within one the comments
+    # stay as they were listed (the sort is stable), there being no key to order them.
     out.sort(key=lambda c: c["created_time"] or "")
     return {"ok": True, "comments": out, **({"next": next_id} if next_id else {})}
 

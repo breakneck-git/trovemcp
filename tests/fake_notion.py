@@ -1218,7 +1218,7 @@ class FakeNotion:
                 raise _Rejected(404, "object_not_found", f"no such {key.removesuffix('_id')}")
             on = {"type": key, key: target}
             discussion = f"00000000-0000-4000-d000-{len(self._comments) + 1:012d}"
-        now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        now = _whole_minute(datetime.now(UTC).isoformat())
         comment = {
             "object": "comment", "id": f"00000000-0000-4000-c000-{len(self._comments) + 1:012d}",
             "parent": on, "discussion_id": discussion, "created_time": now,
