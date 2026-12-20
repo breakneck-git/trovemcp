@@ -1117,3 +1117,18 @@ def test_a_source_bodies_key_must_be_true_or_false(tmp_path: Path) -> None:
     with pytest.raises(ConfigInvalid) as caught:
         settings.load_settings(write(tmp_path, HOSTS, text), host="example-replica")
     assert "source 'loans' bodies must be true or false" in str(caught.value)
+
+
+@pytest.mark.parametrize("spelled", [
+    "00000000-0000-4000-8000-00000000ABCD",
+    "0000000000004000800000000000ABCD",
+    "{00000000-0000-4000-8000-00000000ABCD}",
+    "urn:uuid:00000000-0000-4000-8000-00000000ABCD",
+])
+def test_an_id_in_any_spelling_comes_back_as_the_api_spells_it(spelled: str) -> None:
+    assert settings.canonical_or_same(spelled) == "00000000-0000-4000-8000-00000000abcd"
+
+
+@pytest.mark.parametrize("text", ["", "Example Page", "{Example}", "urn:uuid:example"])
+def test_text_that_is_no_id_comes_back_as_it_is(text: str) -> None:
+    assert settings.canonical_or_same(text) == text

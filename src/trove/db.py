@@ -228,14 +228,14 @@ _V12_BATCH = 1000
 
 def _canonical_targets(conn: sqlite3.Connection) -> int:
     """V12: the `target_id` of each row of the journal as the API spells an id
-    (`settings.canonical_id`), however the request spelled it, as rows are written
+    (`settings.canonical_or_same`), however the request spelled it, as rows are written
     since: `writes` finds a target by it through `writes_by_target`. Text that is no
     id stays as it is. How many rows it changed; inside the caller's transaction."""
     from trove import settings  # settings reads `PAGES` from here
 
     rows = conn.execute("SELECT id, target_id FROM writes WHERE target_id IS NOT NULL")
     changes = [(spelled, row_id) for row_id, target in rows.fetchall()
-               if (spelled := settings.canonical_id(target) or target) != target]
+               if (spelled := settings.canonical_or_same(target)) != target]
     for batch in _chunks(changes, _V12_BATCH):
         conn.executemany("UPDATE writes SET target_id = ? WHERE id = ?", batch)
     return len(changes)

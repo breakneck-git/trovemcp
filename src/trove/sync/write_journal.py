@@ -25,7 +25,7 @@ from trove.notion import (
     Stopped,
 )
 from trove.profiles import PAGE_PREFIX, Profile
-from trove.settings import canonical_id
+from trove.settings import canonical_or_same
 from trove.sync import write
 from trove.version import canonical_json
 from trove.write_values import Refused
@@ -558,7 +558,7 @@ def _spelled(fields: dict[str, Any]) -> dict[str, Any]:
     target = fields.get("target_id")
     if not isinstance(target, str):
         return fields
-    return {**fields, "target_id": canonical_id(target) or target}
+    return {**fields, "target_id": canonical_or_same(target)}
 
 
 def _sent_none(row: sqlite3.Row) -> bool:

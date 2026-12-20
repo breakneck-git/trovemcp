@@ -78,7 +78,7 @@ from trove.schema_map import (
     resolve,
     window_line,
 )
-from trove.settings import Settings, Source, canonical_id, zone_of
+from trove.settings import Settings, Source, canonical_id, canonical_or_same, zone_of
 from trove.sources import is_pages, merge
 from trove.version import schema_hash, stored_version
 
@@ -461,7 +461,7 @@ class Answer:
             # The journal holds an id as the API spells it (`Journal`): compared
             # as it is, the index of targets answers.
             clauses.append("target_id = ?")
-            args.append(canonical_id(page_id) or page_id)
+            args.append(canonical_or_same(page_id))
         if caller is not None:
             clauses.append("caller = ?")
             args.append(caller)

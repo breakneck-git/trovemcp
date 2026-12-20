@@ -26,7 +26,7 @@ from trove.domain import (
 )
 from trove.errors import BadCondition
 from trove.schema_map import BODY
-from trove.settings import canonical_id
+from trove.settings import canonical_id, canonical_or_same
 from trove.write_values import Refused
 
 __all__ = [
@@ -208,7 +208,7 @@ def with_linked_ids(
 
 def _as_ids(values: list[Any]) -> list[Any]:
     """Every id among `values` spelled as the database holds it."""
-    return [canonical_id(each) or each if isinstance(each, str) else each for each in values]
+    return [canonical_or_same(each) if isinstance(each, str) else each for each in values]
 
 
 def _on_field(where: Any, field: str, change: Callable[[Any], Any]) -> Any:
