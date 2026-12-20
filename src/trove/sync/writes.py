@@ -168,7 +168,9 @@ from trove.sync.write_journal import LANDED_THEN_FAILED as _LANDED_THEN_FAILED
 from trove.sync.write_journal import (
     LIST_DELAY,
     LOOK_BACK,
+    UNKNOWN,
     UNSENT,
+    VERSION_UNKNOWN,
     before_repeat,
     close_stopped,
     held_to_asked,
@@ -364,7 +366,7 @@ def _body_plain(create: _Create) -> str | None:
 
 def _unknown(journal: _Journal, exc: _Unknown) -> dict:
     """The row of a write whose outcome is not known closed, and its refusal."""
-    write_id = journal.end("unknown", reason="outcome_unknown")
+    write_id = journal.end(UNKNOWN, reason="outcome_unknown")
     return refusal(
         "outcome_unknown",
         f"{exc}; write {write_id} may have landed: {journal.next_step()}",
@@ -449,7 +451,7 @@ def _unended(journal: _Journal, exc: BaseException, *, sent: bool) -> None:
         # a lost answer leaves it, so a retry with the key looks for the
         # page before it makes one (`_create_again`, `_create_instead`)
         # rather than being refused as another request's.
-        journal.end("unknown", reason=type(exc).__name__)
+        journal.end(UNKNOWN, reason=type(exc).__name__)
     else:
         journal.fail(exc, sent=sent)
 
@@ -700,7 +702,7 @@ class WriteService:
             return refusal(exc.code, f"{exc.message}{said}",
                            journal.end("failed", reason=exc.reason))
         except _Ambiguous as exc:
-            write_id = journal.end("unknown", reason="ambiguous_retry")
+            write_id = journal.end(UNKNOWN, reason="ambiguous_retry")
             if exc.not_as_asked is not None:
                 why = (f"write {write_id} lost its answer, and {exc.made} {exc}, made by "
                        f"the same token since, is not what it asked "
@@ -1226,7 +1228,7 @@ class WriteService:
         a page that fresh: found, it answers that page; none, it did not land, and
         the key goes to the new request."""
         mismatch = key_mismatch(earlier, "page")
-        if earlier["state"] not in ("pending", "unknown"):
+        if earlier["state"] not in ("pending", UNKNOWN):
             raise mismatch
         asked = (json.loads(earlier["after_json"] or "null") or {}).get("asked")
         if not isinstance(asked, dict):
@@ -1420,7 +1422,7 @@ class WriteService:
         `page`, or None (`open_before`)."""
         return _open_before(self._conn.execute(
             "SELECT id, created_at, finished_at FROM writes WHERE op = 'create_page' "
-            "AND id != ? AND collection = ? AND state IN ('pending', 'unknown') "
+            f"AND id != ? AND collection = ? AND state IN ('pending', '{UNKNOWN}') "
             "AND target_id IS NULL ORDER BY id",
             (journal.id, create.source.name),
         ), datetime.fromisoformat(page["created_time"]))
@@ -1495,7 +1497,7 @@ class WriteService:
             if create.template is not None:
                 after["template"] = create.template
             # Notion fills a template's body after it answers: no version to keep.
-            after["body_version"] = "unknown" if create.template is not None \
+            after["body_version"] = VERSION_UNKNOWN if create.template is not None \
                 or found.not_as_asked or not found.body_told \
                 else body_write.version_after(self._conn, self._client, page_id)
             if found.not_as_asked:
@@ -1560,7 +1562,7 @@ class WriteService:
         names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
         read = self._read_whole(page)
         version = _version_of(read)
-        if body_since is not None and body_since[1] in (None, "unknown"):
+        if body_since is not None and body_since[1] in (None, VERSION_UNKNOWN):
             raise Refused("version_conflict", "cannot tell whether the body changed since "
                           f"write {body_since[0]}; {then}")
         moved = expected is not None and _moved(page, read, expected)
@@ -1912,16 +1914,16 @@ class WriteService:
             raise Refused("invalid_value", f"there is no write {write_id}")
         journal.note(target_kind=row["target_kind"], target_id=row["target_id"],
                      collection=row["collection"])
-        if row["op"] == "revert" and row["state"] in ("failed", "unknown") \
+        if row["op"] == "revert" and row["state"] in ("failed", UNKNOWN) \
                 and row["reverts"] is not None and self._done_op(row) == "delete_blocks":
             # A revert of a delete_blocks that stopped part way: the delete's
             # revert again, which takes up what it left in the trash.
             return self._revert(journal, profile, {**request, "write_id": row["reverts"]},
                                 arrived)
-        if row["state"] == "unknown" and row["reason"] == _STOPPED \
+        if row["state"] == UNKNOWN and row["reason"] == _STOPPED \
                 and self._done_op(row) in _BEFORE_SENT:
             self._stopped(profile, row)
-        if row["state"] == "unknown":
+        if row["state"] == UNKNOWN:
             raise Refused(
                 "invalid_value",
                 f"write {write_id} is unknown: it may or may not have landed; look at the "
@@ -1931,7 +1933,7 @@ class WriteService:
             raise Refused("invalid_value", f"journal row {write_id} past writes_keep_days: "
                           "what it overwrote is no longer kept")
         partly = _body_partly_written(row, self._done_op(row))
-        if partly and row["version_after"] in (None, "unknown") \
+        if partly and row["version_after"] in (None, VERSION_UNKNOWN) \
                 and self._done_op(row) == "delete_blocks":
             progress = json.loads(row["after_json"] or "{}")
             raise Refused(
@@ -1942,7 +1944,7 @@ class WriteService:
                 f"({', '.join(progress.get('trashed_ids') or [])}); "
                 f"it left {', '.join(progress.get('left') or [])}",
             )
-        if partly and row["version_after"] in (None, "unknown"):
+        if partly and row["version_after"] in (None, VERSION_UNKNOWN):
             # An edit of someone else's, a trash of its own that landed late, or a body
             # not read after: the row does not tell.
             progress = json.loads(row["after_json"] or "{}")
@@ -2339,7 +2341,7 @@ class WriteService:
             if in_body else None
         for row in self._conn.execute(
             "SELECT id, after_json, version_after FROM writes WHERE op = 'revert' "
-            "AND reverts = ? AND (state = 'pending' OR (state = 'unknown' AND reason = ?)) "
+            f"AND reverts = ? AND (state = 'pending' OR (state = '{UNKNOWN}' AND reason = ?)) "
             "ORDER BY id", (write_id, _STOPPED)
         ).fetchall():
             own = json.loads(row["after_json"] or "{}")
@@ -2370,7 +2372,7 @@ class WriteService:
             return made, version, 0
         left, after, by = last[1].get("left"), last[0]["version_after"], last[0]["id"]
         if last[1].get("copied") is False:
-            if after not in (None, "unknown"):
+            if after not in (None, VERSION_UNKNOWN):
                 assert made is None  # only the revert of a replace writes a body back
                 return None, after, 0
             # A row that ended by itself says what it wrote; one closed for a daemon
@@ -2388,16 +2390,16 @@ class WriteService:
         if left is None:  # journaled before `left` was kept: all the append made
             assert made is not None
             left = made
-        if after == "unknown":
+        if after == VERSION_UNKNOWN:
             taken = self._taken_up(write_id, by, page_id, made or [], version, left, siblings,
                                    in_body=in_body, whose=whose)
             if taken is not None:
                 return (*taken, self._gone(by, taken[1], left))
-        if after is None or after == "unknown":
+        if after is None or after == VERSION_UNKNOWN:
             # Closed for a daemon stopped, here or at a call before: the one `unknown`
             # left here. `_taken_up` has answered for a row with versions of its
             # own, and for that of a delete, whose body after is never without one.
-            stopped_at = last[0]["state"] == "unknown"
+            stopped_at = last[0]["state"] == UNKNOWN
             raise Refused(
                 "invalid_value",
                 f"write {write_id} was reverted in part by write {by}, "
@@ -2484,7 +2486,7 @@ class WriteService:
                 stopped.close("failed", reason=_STOPPED, version_after=now,
                               after_json=canonical_json({**keeps, "left": []}))
                 return False, there
-        stopped.close("unknown", reason="outcome_unknown", version_after="unknown", **after)
+        stopped.close(UNKNOWN, reason="outcome_unknown", version_after=VERSION_UNKNOWN, **after)
         return True, there
 
     @staticmethod
@@ -2566,7 +2568,7 @@ class WriteService:
         version after."""
         for row in self._conn.execute(
             "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND id < ? "
-            "AND state IN ('done', 'failed', 'unknown') AND id > ? ORDER BY id DESC",
+            f"AND state IN ('done', 'failed', '{UNKNOWN}') AND id > ? ORDER BY id DESC",
             (write_id, below if below is not None else 2**63 - 1,
              self._since_reverted(write_id)),
         ):
@@ -2618,7 +2620,7 @@ class WriteService:
         reverted: it may have moved the body. None with no such revert."""
         for row in self._conn.execute(
             "SELECT id, after_json FROM writes WHERE op = 'revert' AND reverts = ? "
-            "AND state = 'unknown' AND id > ? ORDER BY id DESC",
+            f"AND state = '{UNKNOWN}' AND id > ? ORDER BY id DESC",
             (write_id, self._since_reverted(write_id)),
         ):
             progress = json.loads(row["after_json"] or "{}")

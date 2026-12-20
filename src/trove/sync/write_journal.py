@@ -46,6 +46,12 @@ STOPPED = "daemon_stopped"
 # too (`Journal.sent_none`): the same request again makes it at once
 # (`Journal.again_unsent`).
 UNSENT = "unsent"
+# The state of a row whose write may or may not have landed: its outcome is not
+# known. Written to the journal and answered as it is.
+UNKNOWN = "unknown"
+# A version a row or a body was left at that is not known (`version_after`, a
+# body version): a revert of it is refused, or checks the body anew.
+VERSION_UNKNOWN = "unknown"
 # The most of Notion's own words a refusal passes on.
 _WORDS_MAX = 500
 # An idempotency key (of a create_page, of an add_comment) is at most this long.
@@ -245,7 +251,7 @@ _KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked")
 # long, and the daemon's writes wait.
 TRIM_BATCH = 500
 # A closed row: what became of its call is known.
-_CLOSED = "state NOT IN ('pending', 'unknown')"
+_CLOSED = f"state NOT IN ('pending', '{UNKNOWN}')"
 # Closed rows created before the cut that still hold a body, after the row
 # (`created_at`, `id`) the last batch ended on. A row with a key that is not done
 # is left whole: a call with its key takes it up again (`retry_keyed`).
@@ -364,7 +370,7 @@ def close_stopped(conn: sqlite3.Connection) -> int:
     closes none. The number closed."""
     with write.transaction(conn):
         cursor = conn.execute(
-            "UPDATE writes SET state = 'unknown', reason = ?, finished_at = ? "
+            f"UPDATE writes SET state = '{UNKNOWN}', reason = ?, finished_at = ? "
             "WHERE state = 'pending'", (STOPPED, db.utc_now()))
     return cursor.rowcount
 
@@ -408,7 +414,7 @@ class Journal:
         self.id, self.created_at = row["id"], row["created_at"]
         self.keeps_lost_at = True
         self.lost_at = (datetime.fromisoformat(row["finished_at"])
-                        if row["state"] == "unknown" and row["finished_at"] else None)
+                        if row["state"] == UNKNOWN and row["finished_at"] else None)
         self.sent_before = not _sent_none(row)
 
     def again_unsent(self, row: sqlite3.Row) -> bool:
@@ -512,7 +518,7 @@ class Journal:
 
     def close(self, state: str, **fields: Any) -> None:
         row = {**_spelled(fields), "state": state}
-        if not (state == "unknown" and self.keeps_lost_at):
+        if not (state == UNKNOWN and self.keeps_lost_at):
             row["finished_at"] = db.utc_now()
         with write.transaction(self._conn):
             self._conn.execute(

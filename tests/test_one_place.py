@@ -53,3 +53,13 @@ def test_the_clock_is_read_in_one_place() -> None:
 
 def test_a_message_of_the_write_socket_is_made_in_one_place() -> None:
     assert _spelled(r'\.encode\(\) \+ b"\\n"') == ["write_access.py"]
+
+
+def test_the_unknown_outcome_of_a_write_and_its_unknown_version_are_one_constant_each() -> None:
+    """A row whose outcome is not known and a version not known are spelled where
+    the journal declares them; the other words "unknown" are of other things: the
+    schema of the journal, a JSON type, a commit not read."""
+    assert _spelled(r"[\"']unknown[\"']") == [
+        "db.py", "describe.py", "sync/runner.py", "sync/runner.py", "sync/runner.py",
+        "sync/write_journal.py", "sync/write_journal.py",
+    ]

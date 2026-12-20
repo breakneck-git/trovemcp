@@ -164,6 +164,8 @@ from trove.profiles import TRASH_LEVEL, trash_level
 from trove.settings import bare
 from trove.sync import body_queue, body_read, write_area
 from trove.sync.write_journal import (
+    UNKNOWN,
+    VERSION_UNKNOWN,
     Failed,
     Journal,
     LookBroke,
@@ -1106,7 +1108,7 @@ def _guarded(conn: sqlite3.Connection, journal: Journal, page_id: str, writer: _
             _closed, journal, reason=landed_then_failed(exc),
             message=f"internal error: {type(exc).__name__}{said}",
             landed=writer.landed, unknown=not writer.landed,
-            after_json=canonical_json(writer.progress()), version_after="unknown"))
+            after_json=canonical_json(writer.progress()), version_after=VERSION_UNKNOWN))
     except BaseException as exc:
         _failed_row(journal, writer, exc)
         raise
@@ -1409,7 +1411,7 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
     changed = isinstance(exc, BodyChanged) or broke
     away = found_changed(exc) and not writer.landed
     after = version or (
-        "unknown" if changed or away
+        VERSION_UNKNOWN if changed or away
         else _read_after(conn, client, page_id, left, known=known)[0])
     if versions:
         # Kept also where the body is at one of them: at the second, the block that
@@ -1417,11 +1419,11 @@ def _ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, pag
         # (`_to_trash`).
         progress = {**progress, "versions": versions}
         if after not in versions:
-            after = "unknown"
+            after = VERSION_UNKNOWN
     done = {"after_json": canonical_json(progress),
             **({} if broke and not writer.landed else {"version_after": after})}
     said = writer.told(journal, lost=isinstance(exc, Unknown),
-                       known=(after != "unknown" or away) and not changed) if told else (
+                       known=(after != VERSION_UNKNOWN or away) and not changed) if told else (
                            "; nothing was written" if broke else "")
     if isinstance(exc, Unknown):
         return then_queued(conn, journal, page_id, partial(
@@ -1440,7 +1442,7 @@ def _closed(journal: Journal, *, reason: str, message: str, landed: bool, unknow
     else `partial_write` once part of it `landed`, else `code`, or `reason` itself. The
     one rule for a failure of Notion (`_ended`) and a bug of ours (`_guarded`)."""
     if unknown:
-        write_id = journal.end("unknown", reason="outcome_unknown", **done)
+        write_id = journal.end(UNKNOWN, reason="outcome_unknown", **done)
         return refusal("outcome_unknown", message, write_id)
     write_id = journal.end("failed", reason=reason, **done)
     return refusal("partial_write" if landed else code or reason, message, write_id)
@@ -1464,7 +1466,7 @@ def _finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, 
         version, own = _read_after(conn, client, page_id, left, back or {})
     then_queued(conn, journal, page_id, partial(
         journal.end, "done", after_json=canonical_json(progress), version_after=version))
-    return {"body_version": None if version == "unknown" else version,
+    return {"body_version": None if version == VERSION_UNKNOWN else version,
             **({} if own else
                {"warning": _NOT_AS_LEFT + (_NOT_UNDONE if back is None else "")})}
 
@@ -1598,7 +1600,7 @@ def still_there(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     `unknown`) nothing is read: not known to be, and None for both. So for a
     body Trove does not read whole. A read Notion fails is `Failed`, raised:
     nothing is known of it."""
-    if version in (None, "unknown"):
+    if version in (None, VERSION_UNKNOWN):
         return False, None, None
     try:
         live = body_read.tree(conn, client, page_id)
@@ -1632,15 +1634,15 @@ def _read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
         ours = {bare(block_id) for under in back.values() for block_id in under}
         if left is not None and not (_at_the_end(now, page_id, back)
                                      and body.alike(left, _pruned(now, ours))):
-            return "unknown", False
+            return VERSION_UNKNOWN, False
         return body.render(now).version, True
     except (Failed, Refused):
-        return "unknown", True
+        return VERSION_UNKNOWN, True
     except Stopped:
         raise
     except Exception:
         log.exception("the body of %s could not be read after the write", page_id)
-        return "unknown", True
+        return VERSION_UNKNOWN, True
 
 
 class _Writer:

@@ -73,6 +73,7 @@ from trove.schema_map import with_name
 from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import discover, passes, write
 from trove.sync.write_journal import (
+    VERSION_UNKNOWN,
     Failed,
     Journal,
     Unknown,
@@ -176,9 +177,6 @@ _LOSES_OPTIONS = (
     "those values is not documented: take them as lost. It is a change of "
     "update_schema_destructive, which a person confirms"
 )
-
-# The `version_after` of a schema whose version after the write is not known.
-_NO_VERSION = "unknown"
 
 
 @dataclass
@@ -431,7 +429,7 @@ class AdminWrites:
                     "schema again"
                     + ("" if destructive else ". revert does not undo this change"))
             journal.end("done", after_json=canonical_json(after),
-                        version_after=after_hash or _NO_VERSION)
+                        version_after=after_hash or VERSION_UNKNOWN)
             return answer
 
     def _refresh(self, source: Source) -> bool:
@@ -517,7 +515,7 @@ class AdminWrites:
                     f"write {row['id']} added options: a revert does not remove them — "
                     "remove an option by hand in Notion",
                 )
-        if row["version_after"] == _NO_VERSION:
+        if row["version_after"] == VERSION_UNKNOWN:
             raise Refused(
                 "version_conflict",
                 f"the row of write {row['id']} holds no version of the schema it left: its "

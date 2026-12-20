@@ -61,6 +61,7 @@ from trove.settings import bare, is_id
 from trove.sync import body_read, write_area
 from trove.sync.write_journal import (
     LOOK_BACK,
+    UNKNOWN,
     Failed,
     Journal,
     Unknown,
@@ -242,7 +243,7 @@ def _instead(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Ro
     that keeps no request, or one on another page, whose rights this call did not
     weigh, is refused."""
     asked = json.loads(earlier["after_json"] or "null") or {}
-    if earlier["state"] not in ("pending", "unknown") or "discussion_id" not in asked \
+    if earlier["state"] not in ("pending", UNKNOWN) or "discussion_id" not in asked \
             or not isinstance(asked.get("text"), str) or earlier["target_id"] != post.page_id:
         raise key_mismatch(earlier, "comment")
     journal = post.journal
@@ -295,7 +296,7 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     def open_other(found: dict) -> int | None:
         return open_before(conn.execute(
             "SELECT id, created_at, finished_at FROM writes WHERE op = 'add_comment' "
-            "AND id != ? AND state IN ('pending', 'unknown') "
+            f"AND id != ? AND state IN ('pending', '{UNKNOWN}') "
             "AND COALESCE(json_extract(after_json, '$.block_id'), target_id) = ? "
             "AND json_extract(after_json, '$.comment_id') IS NULL ORDER BY id",
             (journal.id, on),
