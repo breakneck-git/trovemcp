@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `after_chars`, and comes whole with `id`. Its rows stop at 100,000 characters, with
   `cut: "chars"` and `next_before_id`. Fifty rows of large property objects made an
   answer of over a million characters.
+- A relation or people list of 25 or more that cannot be read whole when `update_page`
+  (or the revert of one) looks at the page stops only a write that sends it. A write of
+  other fields goes on where the call names the version Trove holds and the rest of the
+  page is at it, the list held as cut on both sides; it was refused `notion_error`.
 - The `trash_database` description and the README say a database inline in a page's
   body goes to the trash with that page: by `delete_blocks` of its block at `admin` on
   the page, or by `trash_page` at `delete`, with no level on its own collection asked.

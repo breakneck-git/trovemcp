@@ -2709,7 +2709,10 @@ class WriteService:
             return _conflict(_changed(now, stored_props, _held_cut(stored), names),
                              unread=_held_unread(stored, names))
 
-        _at_version(page, read, expected, lambda: conflict(read), Refused)
+        beside = _Beside(stored_props, _held_cut(stored),
+                         stored_version(stored_props, stored["incomplete_json"],
+                                        stored["version"]))
+        _at_version(page, read, expected, lambda: conflict(read), Refused, beside)
         version = expected
 
         planned = planner(schema, live, page.get("icon"))
@@ -2777,7 +2780,7 @@ class WriteService:
             another icon stops the write: it may have been put over the one sent."""
             nonlocal icon_before
             seen, read = self._still_at(profile, level, page_id, source, expected, seen,
-                                        conflict)
+                                        conflict, beside)
             if refuse_lost is not None:
                 refuse_lost(_icon_lost(icon, seen.get("icon")))
             _check_cut(seen, planned, read)
@@ -2965,6 +2968,7 @@ class WriteService:
         expected: str | None,
         seen: dict | None,
         conflict: Callable[[_Read], str],
+        beside: _Beside | None = None,
     ) -> tuple[dict, _Read]:
         """The page, where Trove holds it and at `expected` (None: at any version),
         before its PATCH goes again: its place (`_at_place`), then the version, else
@@ -2974,7 +2978,7 @@ class WriteService:
         seen = self._at_place(profile, level, page_id, source, seen)
         read = self._read_whole(seen)
         if expected is not None:
-            _at_version(seen, read, expected, lambda: conflict(read), _Failed)
+            _at_version(seen, read, expected, lambda: conflict(read), _Failed, beside)
         return seen, read
 
     def _send(
@@ -3320,17 +3324,44 @@ def _over(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:
     return {pid for pid, why in incomplete.items() if "limit" in why}
 
 
-def _moved(page: dict, read: _Read, expected: str) -> bool:
+@dataclass(frozen=True)
+class _Beside:
+    """The page as Trove holds it, for a write that checks it against the version a
+    caller read there: `props` and `cut` of its row, `version` the one `query` shows
+    for it."""
+
+    props: Mapping[str, Any]
+    cut: Mapping[str, Any]
+    version: str
+
+    def moved(self, read: _Read, expected: str) -> bool | None:
+        """Whether the page `read` now, with lists that could not be read whole,
+        is at another version than `expected` beside them; None where the caller
+        read another version than the row's, which cannot be told. Each such list
+        is taken as cut on both sides; a write that sends one is refused by
+        `_check_cut`, which needs it whole."""
+        unread = set(read[1]) - _over(read[1])
+        if self.version != expected:
+            return None
+        held = page_version(self.props, {**self.cut, **{pid: read[1][pid] for pid in unread}})
+        return held != _version_of(read)
+
+
+def _moved(page: dict, read: _Read, expected: str, beside: _Beside | None = None) -> bool:
     """Whether `page`, `read` whole, is at another version than `expected`: every
     check of a page against a version a caller or a row holds. Not at it with a
     list that could not be read whole (but for one longer than Trove reads, which
-    is CAPPED on both sides) tells no edit: failed `notion_error`."""
+    is CAPPED on both sides) tells no edit: failed `notion_error`, unless the write
+    leaves every such list as it is and `beside` tells the rest (`_Beside.moved`)."""
     if _version_of(read) == expected:
         return False
     unread = _not_read(((prop.get("id"), name) for name, prop in page["properties"].items()),
                        read[1])
     if unread:
-        raise _Failed("notion_error", _unread(unread))
+        told = None if beside is None else beside.moved(read, expected)
+        if told is None:
+            raise _Failed("notion_error", _unread(unread))
+        return told
     return True
 
 
@@ -3343,10 +3374,10 @@ def _not_read(fields: Iterable[tuple[str | None, str]],
 
 
 def _at_version(page: dict, read: _Read, expected: str, conflict: Callable[[], str],
-                error: Callable[[str, str], Exception]) -> None:
+                error: Callable[[str, str], Exception], beside: _Beside | None = None) -> None:
     """Raise `error` `version_conflict` (in the words of `conflict`) when `page`,
     `read` whole, is not at `expected` (`_moved`)."""
-    if _moved(page, read, expected):
+    if _moved(page, read, expected, beside):
         raise error("version_conflict", conflict())
 
 

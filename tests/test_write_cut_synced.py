@@ -156,6 +156,69 @@ def test_a_list_that_could_not_be_read_whole_is_the_same_for_both(
     assert answer["ok"] is True, answer
 
 
+def test_a_list_that_cannot_be_read_now_does_not_stop_a_write_beside_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    fake.fail(r"/properties/ewho", 400, times=10_000)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is True, answer
+    ((_path, body),) = fake.patches()
+    assert body == {"properties": {"edon": {"checkbox": True}}}
+    # The version answered marks the list unread, as query shows it now.
+    assert answer["version"] == _queried(daemon) != version
+
+
+def test_a_list_that_cannot_be_read_now_stops_a_write_of_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    fake.fail(r"/properties/ewho", 400, times=10_000)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Who": CROWD + [page_id(401)]})
+
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert "Who" in answer["error"]
+    assert fake.patches() == []
+
+
+def test_a_list_that_cannot_be_read_now_hides_no_edit_beside_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    fake.fail(r"/properties/ewho", 400, times=10_000)
+    edited = _page(edited="2026-10-16T12:00:00Z")
+    edited["properties"]["Amount"]["number"] = 99
+    fake.put_page(DS_MAIN, edited)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert fake.patches() == []
+
+
+def test_a_list_that_cannot_be_read_now_hides_no_edit_synced_since_the_read(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    edited = _page(edited="2026-10-16T12:00:00Z")
+    edited["properties"]["Amount"]["number"] = 99
+    fake.put_page(DS_MAIN, edited)
+    _synced(daemon)
+    fake.fail(r"/properties/ewho", 400, times=10_000)
+
+    answer = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                         properties={"Done": True})
+
+    assert answer["ok"] is False, answer
+    assert fake.patches() == []
+
+
 def test_a_list_whose_reading_always_waits_stops_the_write_before_it_is_sent(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

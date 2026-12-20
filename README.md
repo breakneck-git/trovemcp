@@ -845,7 +845,11 @@ properties have changed; but Notion takes no condition on a write: an edit made
 in Notion at the same moment, after the daemon's last look, to a field the call
 writes is written over. The body, the cover and comments are not compared, nor is
 the icon, except that neither an `update_page` that writes it nor the `revert` of
-one replaces an icon Notion hosts.
+one replaces an icon Notion hosts. A relation or people list of 25 or more that
+cannot be read whole at that look stops only a write that sends it (`notion_error`):
+a write of other fields goes on, the list held as cut on both sides, if the call
+names the version Trove holds for the page and the rest of the page is at it; the
+version in the answer marks the list cut, as `query` shows it then.
 
 `update_page`, `add_comment`, `apply_template`, `apply_template_destructive`,
 `move_page`, `trash_page`, `restore_page` and the `revert` of a write of a page look at
