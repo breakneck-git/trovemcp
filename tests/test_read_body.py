@@ -261,7 +261,8 @@ def test_a_page_id_is_required(daemon: Daemon) -> None:
 
 
 @pytest.mark.parametrize("op", ["read_body", "comments"])
-@pytest.mark.parametrize("page_id", ["../../users/me", "abc", "x" * 32, "a/b?c=d"])
+@pytest.mark.parametrize("page_id", ["../../users/me", "abc", "x" * 32, "a/b?c=d",
+                                     "{" + P1, P1 + "}"])
 def test_a_page_id_that_is_not_an_id_is_refused_and_nothing_is_asked(
     daemon: Daemon, op: str, page_id: str
 ) -> None:

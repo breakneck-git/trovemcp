@@ -486,7 +486,8 @@ def test_a_read_the_daemon_gave_no_answer_to_is_sync_down(daemon: Daemon) -> Non
 
 # -- a page id that is no id ---------------------------------------------------
 
-NO_PAGE_IDS = ["abc", P1[:-1], P1 + "0", f"urn:{P1[1:]}", f"[{P1}]", "", 7]
+NO_PAGE_IDS = ["abc", P1[:-1], P1 + "0", f"urn:{P1[1:]}", f"[{P1}]", "{" + P1,
+               P1 + "}", "", 7]
 
 
 @pytest.mark.parametrize("spelled", spellings(P1))

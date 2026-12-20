@@ -427,7 +427,8 @@ BARE = LETTERED.replace("-", "")
 SPELLINGS = [LETTERED, BARE, LETTERED.upper(), BARE.upper(), f"{{{LETTERED}}}",
              f"urn:uuid:{LETTERED}"]
 NOT_IDS = [f"+{BARE[1:]}", f"{BARE[:8]}_{BARE[9:]}", f" {LETTERED}", f"{LETTERED} ",
-           BARE[:-1], "Drill", "", None, 7, [LETTERED]]
+           BARE[:-1], "Drill", "", None, 7, [LETTERED],
+           "{" + LETTERED, LETTERED + "}"]
 
 
 @pytest.fixture
