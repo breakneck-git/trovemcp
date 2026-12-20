@@ -448,6 +448,10 @@ def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
     return "this server has no [write] table to name the daemon's socket: it only reads"
 
 
+# The longest line the daemon reads as a request, its newline counted.
+MAX_REQUEST = 1 << 20
+
+
 def json_line(message: Mapping[str, Any]) -> bytes:
     """A message of the write socket as it crosses, either way: one JSON object
     on one line."""
@@ -472,6 +476,10 @@ def _lost(reading: bool, what: str, op: str) -> Refused:
 
 def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str) -> dict[str, Any]:
     line = json_line(request)
+    if len(line) > MAX_REQUEST:
+        # The daemon would close on it unread: say so before anything goes.
+        raise Refused("invalid_value", f"the request is {len(line)} bytes, longer than "
+                      "the daemon takes (1 MiB); nothing was sent")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(ANSWER_TIMEOUT_S)
         try:

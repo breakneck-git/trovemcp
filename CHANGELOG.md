@@ -68,6 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A write call longer than the daemon takes (1 MiB as one line) is refused before
+  it is sent, `invalid_value` with its length and `nothing was sent`: the daemon closed
+  on it unread, and the server answered `outcome_unknown`, "it may have landed".
 - `update_block` on a row of a table keeps a code span that holds `<br>` as its text:
   the row was cut at every `<br>`, so a cell read as `` `<br>` `` went back to Notion
   as plain backticks around a line break.

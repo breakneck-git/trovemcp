@@ -35,9 +35,11 @@ from trove.notion import NotionClient, Stopped
 from trove.profiles import ProfileStore
 from trove.settings import Host, Settings, Source, SyncSettings, WriteSettings
 from trove.sync import accounts, discover, passes, relations, write
-from trove.sync.write_socket import CALL_THREAD, WriteServer
+from trove.sync.write_socket import CALL_THREAD, MAX_REQUEST, WriteServer
 from trove.sync.writes import WriteService
 from trove.version import stored_version
+from trove.write_access import _ask, json_line
+from trove.write_values import Refused
 
 DS_MAIN = "00000000-0000-4000-8000-0000000000e1"
 DS_PEOPLE = "00000000-0000-4000-8000-0000000000e2"
@@ -885,6 +887,33 @@ def test_a_line_that_is_not_json_is_answered_not_dropped(daemon: Daemon) -> None
     # The server goes on.
     assert daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                        properties={"Done": True})["ok"] is True
+
+
+def _sized(length: int) -> dict:
+    """An append_body whose line, as the server sends it, is `length` bytes."""
+    request = {"op": "append_body", "page_id": P1, "profile": "editor",
+               "caller": "test-caller", "expected_body_version": "x", "markdown": ""}
+    request["markdown"] = "a" * (length - len(json_line(request)))
+    assert len(json_line(request)) == length
+    return request
+
+
+@pytest.mark.parametrize("length", [MAX_REQUEST + 1, 3 << 20])
+def test_a_request_longer_than_the_daemon_takes_is_refused_before_it_is_sent(
+    daemon: Daemon, length: int
+) -> None:
+    with pytest.raises(Refused) as refused:
+        _ask(daemon.socket_path, _sized(length), reading=False, op="append_body")
+
+    assert refused.value.code == "invalid_value"
+    assert "1 MiB" in refused.value.message and "nothing was sent" in refused.value.message
+    assert daemon.writes() == [] and daemon.since_mark() == []
+
+
+def test_a_request_of_the_whole_length_the_daemon_takes_goes(daemon: Daemon) -> None:
+    answer = _ask(daemon.socket_path, _sized(MAX_REQUEST), reading=False, op="append_body")
+
+    assert "1 MiB" not in str(answer.get("error")), answer
 
 
 def test_close_removes_the_socket_and_a_stale_one_is_replaced(

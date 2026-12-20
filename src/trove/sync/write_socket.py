@@ -30,12 +30,10 @@ from pathlib import Path
 from typing import Any
 
 from trove.errors import ConfigInvalid
-from trove.write_access import json_line
+from trove.write_access import MAX_REQUEST, json_line
 
 log = logging.getLogger("trove.sync.write")
 
-# A request is one line of JSON; anything longer is no request of ours.
-MAX_REQUEST = 1 << 20
 # How long a connection may take to send its line.
 READ_TIMEOUT_S = 10.0
 # The name of the thread a call is carried out in.
