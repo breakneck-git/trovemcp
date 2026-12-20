@@ -778,14 +778,32 @@ op, profile, caller, `peer_uid`, target, state, times, `reverts` and
 is refused `invalid_value`: what it overwrote is no longer kept. The key is how
 far back a revert reaches. A row left `pending` or `unknown` keeps everything,
 however old, and so does a row with an `idempotency_key` that is not `done`: a
-repeat with its key takes it up again. The file does not shrink: the space of a value larger than a page
-of SQLite (4 KB) goes to its free list and new rows take it, so the file stops
-growing; the space of a smaller one is left inside its page, and the file grows
-on with each new row. To shrink it, stop `trove-sync` and run `VACUUM`:
+repeat with its key takes it up again.
 
-```bash
-sqlite3 /path/to/trove.db "VACUUM;"
-```
+Taking values out does not shrink the file, and does not always stop it growing.
+A value shorter than a page of SQLite (4 KB) lies inside a page of the table with
+its row; taken out, its space stays in that page, and new rows, which go at the
+end of the table, do not take it: the file grows on with each write. A value
+longer than a page lies in pages of its own; taken out, they go to the file's
+free list and new values reuse them, so the file stops growing only where the
+values taken out are large ones, whole bodies for instance. Measured: 300,000
+rows of two 1,000-character values made a file of 1,203 MB, the same after
+`writes_keep_days` took them out, and 1,323 MB after 30,000 rows more; 60,000
+rows of 8,000 characters made 944 MB, the same after they were taken out and as
+many written again.
+
+The space comes back only by `VACUUM`, run by hand with `trove-sync` stopped. It
+writes a copy of the database first, so it needs free disk space of the size of
+the database, up to twice that:
+
+1. Stop `trove-sync`.
+2. Run `VACUUM`:
+
+   ```bash
+   sqlite3 /path/to/trove.db "VACUUM;"
+   ```
+
+3. Start `trove-sync` again.
 
 **Who may write is decided by the account that connected.** The daemon asks
 the kernel for the uid of the account on the other end of each connection,
