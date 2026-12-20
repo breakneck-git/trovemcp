@@ -14,6 +14,7 @@ an exception, a repr or a log line.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import threading
 import time
@@ -29,6 +30,12 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from trove import db
 from trove.errors import TroveError
+
+log = logging.getLogger("trove.notion")
+
+# The longest pause a 429 or 529 is waited out for, whatever Retry-After asks: a
+# write holds the turn of writes meanwhile, and the sync stands.
+RETRY_AFTER_MAX_S = 300
 
 _BACKOFF_BASE_S = 0.5
 # The most 429 pauses kept for `retry_after_since`; past it the oldest goes.
@@ -238,12 +245,18 @@ def _backoff(attempt: int) -> float:
 
 
 def _retry_after(raw: str | None, attempt: int) -> float:
-    """Seconds Notion asked for, or the back-off step if it said nothing usable."""
+    """Seconds Notion asked for, `RETRY_AFTER_MAX_S` at most, or the back-off step if
+    it said nothing usable."""
     try:
         seconds = float(raw) if raw is not None else -1.0
     except ValueError:
         seconds = -1.0
-    return seconds if 0 <= seconds < math.inf else _backoff(attempt)
+    if not 0 <= seconds < math.inf:
+        return _backoff(attempt)
+    if seconds > RETRY_AFTER_MAX_S:
+        log.warning("Notion asked to wait %s s; waiting %d s", raw, RETRY_AFTER_MAX_S)
+        return RETRY_AFTER_MAX_S
+    return seconds
 
 
 class WriteTurn:

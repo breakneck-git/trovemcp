@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import logging
 import threading
 import time
 import urllib.request
@@ -19,6 +20,7 @@ from fake_notion import FakeNotion
 from trove.errors import TroveError
 from trove.notion import (
     LOOPBACK,
+    RETRY_AFTER_MAX_S,
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
@@ -995,12 +997,12 @@ def test_retry_after_since_keeps_a_bounded_list(fake: FakeNotion, time_: FakeTim
     # a bound each 429 would stay for the life of the process.
     client = client_for(fake, time_)
     for n in range(200):
-        fake.fail(r"/query$", 429, times=1, retry_after=str(1000 - n))
+        fake.fail(r"/query$", 429, times=1, retry_after=str(250 - n))  # under RETRY_AFTER_MAX_S
         client.query_data_source(DS, filter=None)
     mark = client.seq  # the last 429 is request mark - 1, its retry mark
 
     assert len(client._429_pauses) <= 64
-    assert client.retry_after_since(mark - 2) == 801  # the latest 429 is kept
+    assert client.retry_after_since(mark - 2) == 51  # the latest 429 is kept
     assert client.retry_after_since(mark) is None
 
 
@@ -1019,6 +1021,36 @@ def test_stop_cuts_a_retry_after_pause_short(fake: FakeNotion) -> None:
         timer.cancel()
     assert time.monotonic() - began < 2
     assert len(fake.requests) == 1  # the 429; no attempt after the stop
+
+
+def test_a_retry_after_past_the_ceiling_waits_the_ceiling_and_says_so(
+    fake: FakeNotion, time_: FakeTime, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake.put_page(DS, make_page(1))
+    fake.fail(r"/query$", 429, times=1, retry_after="1e9")
+    client = client_for(fake, time_)
+
+    with caplog.at_level(logging.WARNING, logger="trove.notion"):
+        client.query_data_source(DS, filter=None)
+
+    assert time_.sleeps == [RETRY_AFTER_MAX_S] == [300]
+    assert client.retry_after_since(0) == RETRY_AFTER_MAX_S
+    assert any("1e9" in r.getMessage() for r in caplog.records), caplog.records
+
+
+def test_stop_cuts_a_pause_of_a_retry_after_past_the_ceiling_short(fake: FakeNotion) -> None:
+    fake.fail(r"/query$", 429, times=3, retry_after="1e9")
+    stop = threading.Event()
+    client = NotionClient(TOKEN, version=VERSION, base_url=fake.base_url, stop=stop)
+    timer = threading.Timer(0.3, stop.set)
+    timer.start()
+    began = time.monotonic()
+    try:
+        with pytest.raises(Stopped):
+            client.query_data_source(DS, filter=None)
+    finally:
+        timer.cancel()
+    assert time.monotonic() - began < 2
 
 
 def test_a_stopped_client_sends_nothing(fake: FakeNotion, time_: FakeTime) -> None:
