@@ -208,6 +208,9 @@ def narrow(
     unfollowed = [each for each, others in spelled.items()
                   if others and each not in names and each not in paths]
     index = _Index(answer)
+    # What a path reads depends on the ids of its first relation alone: items that
+    # link the same way share one reading (`_Index.reach`), and nothing changes it.
+    reads: dict[tuple[str, tuple[str, ...]], list[Any]] = {}
     copies = []
     for item in items:
         copy = dict(item)
@@ -222,7 +225,10 @@ def narrow(
             ids = _ids(item.get(each))
             copy[each] = _as_relation(ids, [], item.get(each), spelled[each])
         for text, path in paths.items():
-            copy[text] = _as_condition_reads(index.reach(path, item), spelled.get(text))
+            key = (text, _first(path, item))
+            if key not in reads:
+                reads[key] = _as_condition_reads(index.reach(path, item), spelled.get(text))
+            copy[text] = reads[key]
         copies.append(copy)
     view = replace(spec, joined=(*spec.joined, *paths))
     matched = run_query(copies, where=where, collection=view, calendar=calendar).items
@@ -304,6 +310,8 @@ class _Index:
         self._titles: dict[str, dict[str, str]] = {}
         # path -> for each step, the pages it reached from every item, by id.
         self._trails: dict[Path, list[dict[str, dict[str, Any]]]] = {}
+        # (path, the ids of its first relation) -> what it reached.
+        self._reached: dict[tuple[Path, tuple[str, ...]], _Found] = {}
         self.read: list[str] = []
 
     def pages(self, name: str) -> dict[str, dict[str, Any]]:
@@ -326,7 +334,15 @@ class _Index:
         return list(dict.fromkeys(known[each] for each in ids if each in known))
 
     def reach(self, path: Path, item: dict[str, Any]) -> _Found:
-        """What the path reaches from `item`, each value once in the order met."""
+        """What the path reaches from `item`, each value once in the order met: read
+        once for each list of ids its first relation holds, which is all it depends on."""
+        key = (path, _first(path, item))
+        found = self._reached.get(key)
+        if found is None:
+            found = self._reached[key] = self._walk(path, item)
+        return found
+
+    def _walk(self, path: Path, item: dict[str, Any]) -> _Found:
         trail = self._trails.setdefault(path, [{} for _ in path.steps])
         pages = [item]
         # For each step, the ids of the pages on it that the database does not hold.
@@ -462,6 +478,12 @@ def _as_group(found: _Found) -> Reached:
     """A path's value in `group_by`: what it reached, never the ids beside the titles; a
     lost link is `unresolved`."""
     return Reached(found.values, lost=found.lost)
+
+
+def _first(path: Path, item: dict[str, Any]) -> tuple[str, ...]:
+    """The ids the first relation of `path` holds on `item`: all a reading of the
+    path from it depends on."""
+    return tuple(_ids(item.get(path.steps[0].field)))
 
 
 def _ids(value: Any) -> list[str]:

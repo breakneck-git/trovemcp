@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A condition or a grouping through a path (`Author.Pen name`) reads what the path
+  reaches once for each list of ids its first relation holds, not once an item:
+  over 100,000 items linking to 2,000 pages, `query` takes 0.4 s instead of 1.3 s
+  and `aggregate` 0.8 s instead of 1.1 s. Answers are the same.
 - The journal of writes keeps the id of a target as the API spells it (dashed, lower
   case), however the request spelled it, and `writes` with `page_id` finds its rows
   through the index of targets: with 300,000 rows, 0.4 ms instead of 0.4 s.

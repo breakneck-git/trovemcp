@@ -23,6 +23,7 @@ from db_fixtures import (
     with_member_branches,
 )
 
+from trove import join
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.errors import BadCondition, CollectionUnavailable
@@ -1221,3 +1222,43 @@ def test_not_of_empty_text_is_in_doubt_where_a_hidden_title_may_be_empty(
     _lost_links(sync_db)
 
     assert _rows(tools, {path: negation}) == (_pages(41, 42, 43), _pages(*doubted))
+
+
+# --- a path is read once for the pages that link the same way ----------------------
+
+
+def test_items_linked_the_same_way_read_the_path_once(
+    tools: Tools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loans 11 and 12 both point at Greta: what `Member.Branch` reaches is read for
+    the one list of ids they share, not once an item (a path over a large collection
+    was read anew for every item, in time linear in the items, not in the links)."""
+    reads = []
+    real = join._as_condition_reads
+
+    def counted(*args: Any) -> Any:
+        reads.append(args)
+        return real(*args)
+
+    monkeypatch.setattr(join, "_as_condition_reads", counted)
+    answer = tools.query("loans", where={"Member.Branch": "Hill"}, sort="Name")
+
+    assert [item["id"] for item in answer["items"]] == [page_id(12), page_id(11)]
+    assert len(reads) == 1
+
+
+def test_a_path_grouped_by_is_walked_once_for_pages_that_link_the_same_way(
+    tools: Tools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    walks = []
+    real = join._Index._walk
+
+    def counted(self: Any, *args: Any) -> Any:
+        walks.append(args)
+        return real(self, *args)
+
+    monkeypatch.setattr(join._Index, "_walk", counted)
+    answer = tools.aggregate("loans", "Member.Branch")
+
+    assert [(group["key"], group["value"]) for group in answer["groups"]] == [("Hill", 2)]
+    assert len(walks) == 1
