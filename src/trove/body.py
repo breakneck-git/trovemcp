@@ -836,7 +836,9 @@ def _cells(line: str) -> list[str]:
 def _reader() -> Any:
     from markdown_it import MarkdownIt
 
-    reader = MarkdownIt("commonmark").enable("strikethrough")
+    # The table rule too, though no table is written: one read_body gives is
+    # refused by its line, not taken for a paragraph of its pipes.
+    reader = MarkdownIt("commonmark").enable(["strikethrough", "table"])
     # A link is written to Notion as it was written, not percent-encoded.
     reader.normalizeLink = lambda url: url  # type: ignore[method-assign]
     return reader

@@ -247,6 +247,8 @@ def test_a_link_reference_definition_is_refused_not_lost(
     ("[x](//e.x)\n", "whole URL"),
     ("[x](/../x)\n", "whole URL"),
     ("[x](/00000000000040008000000000000031#x)\n", "whole URL"),
+    ("| a | b |\n| --- | --- |\n| 1 | 2 |\n", "table"),
+    ("| a |\n|---|\n", "table"),
 ])
 def test_what_the_subset_lacks_is_refused_by_its_line(markdown: str, says: str) -> None:
     with pytest.raises(Refused) as refused:

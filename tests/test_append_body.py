@@ -358,6 +358,16 @@ def test_a_body_changed_since_it_was_read_is_a_version_conflict(
     assert _row(daemon)["state"] == "failed"
 
 
+def test_a_table_is_refused_by_its_line_and_nothing_is_sent(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = _append(daemon, "before\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n")
+
+    assert answer["code"] == "invalid_value", answer
+    assert "line 3" in answer["error"] and "table" in answer["error"], answer
+    assert fake.appends() == []
+
+
 def test_more_than_a_thousand_blocks_is_body_too_large(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

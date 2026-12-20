@@ -132,6 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A GFM table in the markdown of a body write (`append_body`, `replace_body`,
+  `create_page`, `update_block`) is refused `invalid_value` by its line, as the rest
+  outside the subset is; it went to Notion as a paragraph of its pipes.
 - The sync reads on a long page body from the request that got no answer (network,
   5xx, 429), not from the start: what it read before is kept for its next round.
   An edit of the page meanwhile, or a restart of the sync, reads it anew whole.
