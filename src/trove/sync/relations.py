@@ -87,6 +87,21 @@ def complete(
     return props, incomplete or None
 
 
+def to_store(
+    client: NotionClient, page: dict, limit: int
+) -> tuple[dict[str, Any], dict[str, dict[str, int]] | None]:
+    """The page's properties as the sync stores them: `complete`, through
+    `strip_volatile`, and the fields left cut."""
+    props, incomplete = complete(client, page, limit)
+    return strip_volatile(props), incomplete
+
+
+def listed_version(page: dict) -> str:
+    """The version of the page as it was read, before any field is completed: it
+    comes out the same whether completing succeeds."""
+    return page_version(strip_volatile(by_id(page["properties"])))
+
+
 def _read_all(
     client: NotionClient, page_id: str, pid: str, kind: str, limit: int
 ) -> list[Any]:
@@ -261,9 +276,8 @@ def reread_reverse(
             if window is not None and before_window(page, *window):
                 counters.pages_pruned += prune_ids(conn, source, [b])
             else:
-                props, incomplete = complete(client, page, settings.sync.relation_page_limit)
-                version = page_version(strip_volatile(by_id(page["properties"])))
-                upsert_page(conn, source, page, strip_volatile(props), version, incomplete, now,
+                props, incomplete = to_store(client, page, settings.sync.relation_page_limit)
+                upsert_page(conn, source, page, props, listed_version(page), incomplete, now,
                             fetched_at=fetched_at, keep_body=settings.keeps_bodies(source))
         except EditTimeRefused as exc:
             refused(exc, counters)  # neither written nor cut: B's row stays

@@ -7,6 +7,7 @@ and value is invented.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import sqlite3
 import threading
@@ -129,6 +130,20 @@ def test_first_full_pass_writes_all(fake, conn) -> None:
     row = page_row(conn, 7)
     assert '"pts"' in row["props_json"] and '"Fee"' not in row["props_json"]
     assert row["gone_at"] is None and row["synced_at"] == T0
+
+
+def test_a_page_is_stored_without_the_signed_link_of_a_file_notion_hosts(fake, conn) -> None:
+    signed = "https://hosted.example.test/plan.png?signature=z"
+    page = make_page(1)
+    page["properties"]["Plan"] = {"id": "efil", "type": "files", "files": [
+        {"name": "plan.png", "type": "file",
+         "file": {"url": signed, "expiry_time": "2026-10-17T10:00:00.000Z"}}]}
+    fake.put_page(DS, page)
+
+    passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, T0)
+
+    stored = json.loads(page_row(conn, 1)["props_json"])
+    assert stored["efil"]["files"] == [{"name": "plan.png", "type": "file", "file": {}}]
 
 
 @pytest.mark.parametrize("edited", ["not a time", "2026-10-16T10:00:00", ""])

@@ -27,7 +27,6 @@ from datetime import UTC, datetime, timedelta, tzinfo
 
 from trove import db, sources
 from trove.errors import TroveError
-from trove.flatten import strip_volatile
 from trove.notion import (
     GONE,
     REFUSED,
@@ -46,7 +45,6 @@ from trove.sync import relations, write
 from trove.sync.pages import (
     EditTimeRefused,
     before_window,
-    by_id,
     edited_at,
     flagged_gone,
     refused,
@@ -664,7 +662,7 @@ def write_listing(
             continue
         # `version` is taken from the page as listed, before any field is
         # completed: it comes out the same whether completing succeeds.
-        version = page_version(strip_volatile(by_id(page["properties"])))
+        version = relations.listed_version(page)
         if repeats and write.unchanged(
             conn, source, page, version, settings.sync.relation_page_limit
         ):
@@ -678,8 +676,7 @@ def write_listing(
             lag = (lag_from - edited).total_seconds()
             if counters.seen_lag_max_s is None or lag > counters.seen_lag_max_s:
                 counters.seen_lag_max_s = lag
-        props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
-        props = strip_volatile(props)
+        props, incomplete = relations.to_store(client, page, settings.sync.relation_page_limit)
         if reverse is not None:
             old, old_cut = _stored(conn, page["id"])
             moved = relations.diff(old, props, schema, incomplete, old_cut)
@@ -944,11 +941,9 @@ def write_through(
         refused(exc, counters)
         return None
     now = db.utc_now()
-    props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
-    props = strip_volatile(props)
-    version = page_version(strip_volatile(by_id(page["properties"])))
-    write.upsert_page(conn, source, page, props, version, incomplete, now, fetched_at=fetched_at,
-                      keep_body=settings.keeps_bodies(source))
+    props, incomplete = relations.to_store(client, page, settings.sync.relation_page_limit)
+    write.upsert_page(conn, source, page, props, relations.listed_version(page), incomplete, now,
+                      fetched_at=fetched_at, keep_body=settings.keeps_bodies(source))
     old = json.loads(stored["props_json"]) if stored is not None else {}
     old_cut = (
         json.loads(stored["incomplete_json"])

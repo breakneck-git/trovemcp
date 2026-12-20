@@ -58,7 +58,6 @@ from typing import Literal
 
 from trove import db
 from trove.errors import TroveError
-from trove.flatten import strip_volatile
 from trove.notion import (
     GONE,
     STOPPED,
@@ -74,7 +73,6 @@ from trove.settings import Settings, Source
 from trove.sync import passes, relations, write
 from trove.sync.pages import (
     EditTimeRefused,
-    by_id,
     edited_at,
     flagged_gone,
     parent_page,
@@ -82,7 +80,6 @@ from trove.sync.pages import (
     seen_of,
 )
 from trove.sync.write import RunCounters
-from trove.version import page_version
 
 log = logging.getLogger("trove.sync.outside")
 
@@ -559,11 +556,11 @@ def _take(
         return
     # `version` is taken from the page as listed, before any field is completed,
     # as a pass over a collection takes it (`passes.write_listing`).
-    version = page_version(strip_volatile(by_id(page["properties"])))
+    version = relations.listed_version(page)
     if write.unchanged(conn, source, page, version, settings.sync.relation_page_limit):
         return
-    props, incomplete = relations.complete(client, page, settings.sync.relation_page_limit)
-    answer.rows.append(write.Row(page, strip_volatile(props), version, incomplete, fetched_at))
+    props, incomplete = relations.to_store(client, page, settings.sync.relation_page_limit)
+    answer.rows.append(write.Row(page, props, version, incomplete, fetched_at))
 
 
 def _marked_gone(conn: sqlite3.Connection, page_id: str) -> bool:
