@@ -172,6 +172,7 @@ from trove.sync.write_journal import (
     UNKNOWN,
     UNSENT,
     VERSION_UNKNOWN,
+    WITHOUT_OUTCOME,
     after_of,
     before_of,
     before_repeat,
@@ -1433,7 +1434,7 @@ class WriteService:
         `page`, or None (`open_before`)."""
         return _open_before(self._conn.execute(
             "SELECT id, created_at, finished_at FROM writes WHERE op = 'create_page' "
-            f"AND id != ? AND collection = ? AND state IN ('pending', '{UNKNOWN}') "
+            f"AND id != ? AND collection = ? AND {WITHOUT_OUTCOME} "
             "AND target_id IS NULL ORDER BY id",
             (journal.id, create.source.name),
         ), datetime.fromisoformat(page["created_time"]))

@@ -515,8 +515,6 @@ def test_a_retry_while_a_write_without_a_key_is_without_an_outcome_is_ambiguous(
         "SELECT 1 FROM writes WHERE target_id = ?", (made,)).fetchone()
 
 
-@pytest.mark.xfail(strict=True, reason="a create_page row `failed` after its POST landed "
-                   "is not yet held to be without an outcome by the look of another")
 def test_a_retry_while_a_write_broken_after_its_post_landed_is_without_an_outcome_is_ambiguous(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
