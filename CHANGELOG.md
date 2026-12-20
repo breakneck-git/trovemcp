@@ -132,6 +132,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Neighbouring pieces of text that share bold, italic or strikethrough, such as a
+  bold word followed by bold code, are written in one pair of signs. `read_body`
+  gave `**a****b**`, which wrote back as stars in the text, after which
+  `update_block` and `revert` refused the block.
 - An id with a lone brace (`{<id>` or `<id>}`) is no id: braces are taken off only
   as a pair. `writes` refuses a `page_id` that is no page id with `invalid_value`,
   where it answered with no rows; a row of the journal whose target is no id is

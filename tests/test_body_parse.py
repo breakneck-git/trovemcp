@@ -8,6 +8,7 @@ invented.
 
 from __future__ import annotations
 
+import itertools
 import random
 from typing import Any
 
@@ -316,3 +317,36 @@ def test_a_link_with_no_text_is_refused_by_its_line_not_lost(markdown: str) -> N
 
     line = markdown.count("\n")
     assert f"body line {line}: a link with no text" in refused.value.message
+
+
+@pytest.mark.parametrize("runs", [
+    (text("a ", bold=True), text("x", bold=True, code=True), text(" b", bold=True)),
+    (text("a", bold=True), text("x", bold=True, code=True)),
+    (text("x", bold=True, code=True), text("b", bold=True)),
+    (text("a ", italic=True), text("x", italic=True, code=True)),
+    (text("a ", strikethrough=True), text("x", strikethrough=True, code=True)),
+    (text("a ", bold=True), text("b", bold=True, italic=True), text(" c", bold=True)),
+    (text("a ", italic=True), text("b", bold=True, italic=True)),
+    (text("a", bold=True, italic=True), text(" b", italic=True)),
+    (text("a ", strikethrough=True), text("b", strikethrough=True, bold=True)),
+    (text("a", italic=True), text("x", italic=True, code=True)),
+    (text("a", strikethrough=True), text("x", strikethrough=True, code=True)),
+    (text("a", bold=True), text("b", bold=True, italic=True), text("c", bold=True)),
+    (text("a", italic=True), text("b", bold=True, italic=True)),
+])
+def test_neighbours_that_share_a_mark_come_back(runs: tuple) -> None:
+    """Each run in its own pair of signs made `**a****b**`, which reads as stars."""
+    assert _back([block("paragraph", *runs)]) == (True, True)
+
+
+def test_every_three_neighbours_rendered_lossless_come_back() -> None:
+    marks: list[dict[str, Any]] = [dict(zip(("bold", "italic", "strikethrough", "code"), on))
+             for on in itertools.product((False, True), repeat=4)]
+    lossless = 0
+    for words in (("a", "b", "c"), ("a ", "(b)", " c"), ("a.", "b", ".c")):
+        for chosen in itertools.product(marks, repeat=3):
+            runs = [text(w, **m) for w, m in zip(words, chosen)]
+            kept, same = _back([block("paragraph", *runs)])
+            assert same or not kept, render([block("paragraph", *runs)]).markdown
+            lossless += kept
+    assert lossless > 4000

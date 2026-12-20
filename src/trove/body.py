@@ -414,32 +414,58 @@ class _Out:
         return [fence + info, *content.split("\n"), fence]
 
     def line(self, runs: list[_Run]) -> str:
-        # Text pieces as strings, emphasis delimiters as (sign, opens) — to check
-        # each delimiter flanks where it stands.
-        out: list[str | tuple[str, bool]] = []
-        for n, run in enumerate(runs):
+        for run in runs:
             if not run.plain_marks():
                 self.lossless = False
-            signs = [s for s, on in (("**", run.bold), ("*", run.italic),
-                                     ("~~", run.strikethrough)) if on]
+            # `parse` writes back only a link Notion takes (`_LINK`).
+            if run.href and not _LINK.match(run.href):
+                self.lossless = False
+        # Each run in its own signs; where that does not read back (`**a****b**`
+        # is no bold), a sign the next run shares stays open over both.
+        out = self.pieces(runs, shared=False)
+        if not _flanking(out):
+            joined = self.pieces(runs, shared=True)
+            if _flanking(joined):
+                out = joined
+            else:
+                self.lossless = False
+        return "".join(p if isinstance(p, str) else p[0] for p in out)
+
+    def pieces(self, runs: list[_Run], *, shared: bool) -> list[str | tuple[str, bool]]:
+        """A line as text pieces (strings) and emphasis delimiters (sign, opens),
+        to check each delimiter flanks where it stands."""
+        out: list[str | tuple[str, bool]] = []
+        held: list[str] = []  # the signs open at this point
+        wanted = [_signs(run) for run in runs]
+
+        def close(keep: int) -> None:
+            out.extend((s, False) for s in reversed(held[keep:]))
+            del held[keep:]
+
+        for n, run in enumerate(runs):
+            signs = wanted[n]
             if run.href:
+                close(0)
                 # `![` would open an image.
                 if out and isinstance(out[-1], str) and out[-1].endswith("!") \
                         and not runs[n - 1].code:
                     out[-1] = out[-1][:-1] + "\\!"
                 out.append("[")
-            out += [(s, True) for s in signs]
+            close(next((k for k, s in enumerate(held) if s not in signs), len(held)))
+            fresh = [s for s in signs if s not in held]
+            if shared:
+                # The sign the most runs on end share is opened first, outermost.
+                fresh.sort(key=lambda s: -_stretch(wanted, n, s))
+            out += [(s, True) for s in fresh]
+            held += fresh
             out.append(self.piped(_code_span(run.text)) if run.code
                        else _escaped(run.text, start=n == 0, end=n == len(runs) - 1))
-            out += [(s, False) for s in reversed(signs)]
+            if run.href or not shared:
+                close(0)
             if run.href:
                 out.append(f"]({self.piped(_url(run.href))})")
-                # `parse` writes back only a link Notion takes (`_LINK`).
-                if not _LINK.match(run.href):
-                    self.lossless = False
-        if not _flanking(out):
-            self.lossless = False
-        return "".join(p if isinstance(p, str) else p[0] for p in out)
+        close(0)
+        return out
 
 
 def _anchor(block: Mapping[str, Any]) -> str:
@@ -586,6 +612,17 @@ def _address(url: str) -> str:
             f"{(path or '/').replace(' ', '%20')}{query}{anchor or ''}")
 
 
+def _signs(run: _Run) -> list[str]:
+    """The emphasis signs of a run, in the order they open when nothing else says."""
+    return [s for s, on in (("**", run.bold), ("*", run.italic),
+                            ("~~", run.strikethrough)) if on]
+
+
+def _stretch(wanted: Sequence[Sequence[str]], n: int, sign: str) -> int:
+    """How many runs from the `n`th on want `sign` without a break."""
+    return next((k for k, signs in enumerate(wanted[n:]) if sign not in signs), len(wanted) - n)
+
+
 def _then(head: list[str], children: list[str]) -> list[str]:
     """A block's own lines, then its children after a blank line."""
     return head + ([""] + children if children else [])
@@ -604,6 +641,7 @@ def _flanking(pieces: Sequence[str | tuple[str, bool]]) -> bool:
         if not isinstance(p, str):
             spans.append((at, at + size, p[1]))
         at += size
+    held: list[tuple[str, int, int]] = []  # open delimiters: sign, their run's length, start
     for n, (start, end, opens) in enumerate(spans):
         sign = text[start]
         left = right = n
@@ -622,6 +660,20 @@ def _flanking(pieces: Sequence[str | tuple[str, bool]]) -> bool:
         near, far = (after, before) if opens else (before, after)
         if _space(near) or (_punct(near) and not (_space(far) or _punct(far))):
             return False
+        if not opens:
+            held.pop()
+            continue
+        # An opener that could close too closes what is open of its sign,
+        # unless the rule of three keeps the two apart.
+        length = end - start
+        closes = not (_space(before) or (_punct(before) and not (_space(after) or _punct(after))))
+        if closes and any(
+            other == sign and at != start
+            and ((size + length) % 3 or not (size % 3 or length % 3))
+            for other, size, at in held
+        ):
+            return False
+        held.append((sign, length, start))
     return True
 
 
