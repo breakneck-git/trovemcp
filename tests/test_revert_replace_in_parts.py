@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 from fake_notion import FakeNotion
@@ -102,7 +103,7 @@ def test_no_block_goes_to_the_trash_before_the_body_before_is_written_read_and_j
     rows: list[dict] = []
 
     def at_a_trash() -> None:
-        with sqlite3.connect(daemon.root / "t.db") as conn:
+        with closing(sqlite3.connect(daemon.root / "t.db")) as conn:
             conn.row_factory = sqlite3.Row
             rows.append(dict(conn.execute(
                 "SELECT * FROM writes ORDER BY id DESC LIMIT 1").fetchone()))

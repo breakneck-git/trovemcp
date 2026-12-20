@@ -12,9 +12,12 @@ version to a second module names the function apart from the fixture
 from __future__ import annotations
 
 import shutil
+import sqlite3
 import tempfile
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 import pytest
 from db_fixtures import SyncDb, build, settings_toml
@@ -71,6 +74,26 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if item.get_closest_marker("host"):
             item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _closed_connections(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every sqlite connection opened in this process while a test runs - by the
+    test, the product or a Catalog that holds its own - is closed when it ends.
+    One made in another thread with that check on is that thread's to close."""
+    made: list[sqlite3.Connection] = []
+    connect = sqlite3.connect
+
+    def noting(*args: Any, **kwargs: Any) -> Any:
+        conn = connect(*args, **kwargs)
+        made.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", noting)
+    yield
+    for conn in made:
+        with suppress(sqlite3.ProgrammingError):
+            conn.close()
 
 
 @pytest.fixture

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 from fake_notion import FakeNotion
@@ -182,7 +183,7 @@ def test_the_row_keeps_the_types_the_trash_takes_before_the_first_is_sent(
 
     def look() -> None:
         path = daemon.conn.execute("PRAGMA database_list").fetchone()[2]
-        with sqlite3.connect(path) as conn:
+        with closing(sqlite3.connect(path)) as conn:
             at_the_request.extend(
                 conn.execute("SELECT after_json FROM writes ORDER BY id DESC LIMIT 1").fetchone())
 
