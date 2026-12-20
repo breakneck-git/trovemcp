@@ -14,6 +14,7 @@ an exception, a repr or a log line.
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 import urllib.error
@@ -242,7 +243,7 @@ def _retry_after(raw: str | None, attempt: int) -> float:
         seconds = float(raw) if raw is not None else -1.0
     except ValueError:
         seconds = -1.0
-    return seconds if seconds >= 0 else _backoff(attempt)
+    return seconds if 0 <= seconds < math.inf else _backoff(attempt)
 
 
 def next_cursor(answer: dict) -> str | None:

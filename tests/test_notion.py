@@ -193,6 +193,19 @@ def test_429_respects_retry_after(fake: FakeNotion, time_: FakeTime) -> None:
     assert client.stats() == RequestStats(requests=2, http_429=1)
 
 
+@pytest.mark.parametrize("said", ["inf", "1e400"])
+def test_429_with_a_retry_after_that_is_no_number_of_seconds_backs_off(
+    fake: FakeNotion, time_: FakeTime, said: str
+) -> None:
+    fake.put_page(DS, make_page(1))
+    fake.fail(r"/query$", 429, times=1, retry_after=said)
+    client = client_for(fake, time_)
+
+    client.query_data_source(DS, filter=None)
+
+    assert time_.sleeps == [0.5]
+
+
 def test_429_without_header_backs_off(fake: FakeNotion, time_: FakeTime) -> None:
     fake.fail(r"/query$", 429, times=2)
     client_for(fake, time_).query_data_source(DS, filter=None)

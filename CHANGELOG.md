@@ -91,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `Retry-After` that is no finite number of seconds is passed over for the
+  back-off step, not slept on.
 - The sync's write-back of a closed page's date and a write through the daemon no
   longer run at once on a page: a date written between the write-back's read and
   its PATCH was overwritten.
