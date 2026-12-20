@@ -340,6 +340,18 @@ def test_a_held_body_too_large_to_have_a_copy_is_refused_rather_than_read_empty(
     assert setup.requests() == []
 
 
+def test_with_ids_reads_a_page_with_a_current_copy_live(setup: Setup) -> None:
+    """The copy holds no block ids."""
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.daemon_up()
+
+    answer = _payload(setup.read(LOAN, {"with_ids": True}))
+
+    assert (answer["source"], answer["markdown"]) == ("live", LIVE["markdown"]), answer
+    (request,) = setup.requests()
+    assert (request["op"], request["page_id"], request["with_ids"]) == ("read_body", LOAN, True)
+
+
 def test_a_page_whose_body_was_never_read_is_read_live(setup: Setup) -> None:
     setup.daemon_up()
 
