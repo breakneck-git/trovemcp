@@ -333,6 +333,8 @@ def test_a_link_with_no_text_is_refused_by_its_line_not_lost(markdown: str) -> N
     (text("a", strikethrough=True), text("x", strikethrough=True, code=True)),
     (text("a", bold=True), text("b", bold=True, italic=True), text("c", bold=True)),
     (text("a", italic=True), text("b", bold=True, italic=True)),
+    # The italic, which lasts longer, has to open first: `***a**b*`.
+    (text("a", bold=True, italic=True), text("b", italic=True)),
 ])
 def test_neighbours_that_share_a_mark_come_back(runs: tuple) -> None:
     """Each run in its own pair of signs made `**a****b**`, which reads as stars."""
