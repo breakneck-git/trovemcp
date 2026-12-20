@@ -254,7 +254,7 @@ def _retry_after(raw: str | None, attempt: int) -> float:
     if not 0 <= seconds < math.inf:
         return _backoff(attempt)
     if seconds > RETRY_AFTER_MAX_S:
-        log.warning("Notion asked to wait %s s; waiting %d s", raw, RETRY_AFTER_MAX_S)
+        log.warning("Notion asked to wait %g s; waiting %d s", seconds, RETRY_AFTER_MAX_S)
         return RETRY_AFTER_MAX_S
     return seconds
 

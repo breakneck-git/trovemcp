@@ -1035,7 +1035,22 @@ def test_a_retry_after_past_the_ceiling_waits_the_ceiling_and_says_so(
 
     assert time_.sleeps == [RETRY_AFTER_MAX_S] == [300]
     assert client.retry_after_since(0) == RETRY_AFTER_MAX_S
-    assert any("1e9" in r.getMessage() for r in caplog.records), caplog.records
+    assert [r.getMessage() for r in caplog.records] == [
+        "Notion asked to wait 1e+09 s; waiting 300 s"]
+
+
+def test_the_log_of_a_retry_after_past_the_ceiling_says_the_number_not_the_text(
+    fake: FakeNotion, time_: FakeTime, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake.put_page(DS, make_page(1))
+    fake.fail(r"/query$", 429, times=1, retry_after="9" + "0" * 60)
+    client = client_for(fake, time_)
+
+    with caplog.at_level(logging.WARNING, logger="trove.notion"):
+        client.query_data_source(DS, filter=None)
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "Notion asked to wait 9e+60 s; waiting 300 s"]
 
 
 def test_stop_cuts_a_pause_of_a_retry_after_past_the_ceiling_short(fake: FakeNotion) -> None:
