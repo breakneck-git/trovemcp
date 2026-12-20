@@ -621,7 +621,9 @@ def test_a_page_cut_by_the_limit_is_read_again_when_the_limit_is_raised(fake, co
 
 
 def test_a_new_signed_link_of_a_hosted_file_is_no_change(fake, conn) -> None:
-    # Notion signs the link of a file it hosts anew for every read.
+    # Notion signs the link of a file it hosts anew for every read. The page's
+    # version leaves that link out (`version.normalize_writable`): what this test
+    # holds. That `props_json` drops it too (`flatten.strip_volatile`) it does not.
     def with_file(signature: str) -> dict:
         page = loan(1, T0)
         page["properties"]["Scan"] = {"id": "scan", "type": "files", "files": [
