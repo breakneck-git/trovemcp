@@ -167,6 +167,16 @@ def spy_incremental(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 # -- Backoff ---------------------------------------------------------------
 
 
+@pytest.mark.parametrize("sleeps", [1, 3])
+def test_the_clock_of_the_tests_stops_on_the_sleep_it_is_told_to(sleeps: int) -> None:
+    """A runner under it ends there: one sleep later is one round more."""
+    clock = FakeClock(datetime(2026, 1, 1, tzinfo=UTC), stop_after=sleeps)
+
+    for taken in range(1, sleeps + 1):
+        clock.sleep(1)
+        assert clock.stop.is_set() == (taken == sleeps)
+
+
 def test_backoff_sequences() -> None:
     backoff = Backoff(base_s=15, floor_s=120, cap_s=480, recover_s=600)
     assert backoff.interval() == 15 and backoff.active is False

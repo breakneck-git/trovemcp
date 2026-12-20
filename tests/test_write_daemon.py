@@ -1140,6 +1140,18 @@ def test_a_revert_of_a_row_in_the_old_form_says_how_to_read_its_values_whole(
     assert f"more than {WRITE_VALUE_CHARS_MAX} characters" in answer["error"], answer
 
 
+def test_requests_since_a_mark_of_a_log_refilled_alike_are_refused(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Entries equal to the ones cleared are not the ones the mark was set after."""
+    daemon.mark = len(fake.requests)
+    # Unpacked into a display: `tuple(entry)` would give the same object back.
+    fake.requests[:] = [(*entry,) for entry in fake.requests]
+
+    with pytest.raises(AssertionError, match="lost entries"):
+        daemon.sent()
+
+
 @pytest.mark.parametrize("since", [0, 500])
 def test_requests_since_a_mark_of_a_cleared_log_are_refused_not_empty(
     daemon: Daemon, fake: FakeNotion, since: int

@@ -59,6 +59,10 @@ def test_every_block_of_the_subset_comes_back() -> None:
     ("snake", text("_case", italic=True)),
     ("a", text("+b+", italic=True), "c"),
     ("a", text("\u00abb\u00bb", bold=True), "c"),
+    # The reference goes beside the signs as each run has its own, where the
+    # shared signs read back neither with a reference nor without.
+    (text(":", italic=True, strikethrough=True), text("b", strikethrough=True), "a.b",
+     text("(", italic=True)),
 ])
 def test_emphasis_beside_a_letter_comes_back_by_a_character_reference(runs: tuple) -> None:
     """A delimiter between punctuation and a letter does not flank (`a**(b)**`):
@@ -262,6 +266,14 @@ def test_what_the_subset_lacks_is_refused_by_its_line(markdown: str, says: str) 
         parse("ok\n\n" + markdown)
     assert refused.value.code == "invalid_value"
     assert "body line 3" in refused.value.message and says in refused.value.message
+
+
+def test_a_delimiter_row_left_of_an_item_ends_it_as_the_head_of_a_table() -> None:
+    """As GitHub reads it: the row is not more of the item's text, so the table it
+    heads is refused by the row's own line."""
+    with pytest.raises(Refused) as refused:
+        parse("- a\n|--:|\n  |--:|\n")
+    assert "body line 2: a table" in refused.value.message
 
 
 # -- the layout of an append ------------------------------------------------------

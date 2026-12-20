@@ -69,6 +69,18 @@ def test_the_new_body_is_written_and_the_old_blocks_go_to_the_trash(
     assert row["version_after"] == after["body_version"]
 
 
+def test_a_table_is_refused_by_its_line_and_the_body_stays(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _old(fake)
+
+    answer = _replace(daemon, "new\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n")
+
+    assert answer["code"] == "invalid_value", answer
+    assert "line 3" in answer["error"] and "table" in answer["error"], answer
+    assert fake.appends() == [] and fake.deletes() == []
+
+
 def test_an_empty_markdown_empties_the_body(daemon: Daemon, fake: FakeNotion) -> None:
     _old(fake)
 

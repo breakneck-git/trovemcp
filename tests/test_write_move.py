@@ -168,6 +168,9 @@ def test_missing_properties_omit_is_passed_on(daemon: Daemon, fake: FakeNotion) 
     # "add" (Notion's default) put the page's unmatched properties into the schema;
     # "omit" left the schema as it was.
     assert set(fake.source(DS_OTHER)["properties"]) == {"Name"}
+    # So nothing is read of it again once the page is moved.
+    posted = next(i for i, (m, p, *_) in enumerate(fake.requests) if m == "POST" and p == MOVE)
+    assert [p for _m, p, *_ in fake.requests[posted:] if p.startswith("/v1/data_sources/")] == []
 
 
 def test_a_move_under_a_page_goes_to_pages(daemon: Daemon, fake: FakeNotion) -> None:

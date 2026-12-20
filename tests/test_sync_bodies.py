@@ -592,6 +592,52 @@ def test_an_empty_body_read_empty_again_asks_for_no_page(conn, fake) -> None:
     assert page_gets(fake, mark) == []
 
 
+def _emptied_under_trash(
+    conn, fake, pages: int, trashed: int
+) -> tuple[list[str], list[str]]:
+    """A chain of `pages` pages, the lowest `trashed` of them in the trash, the
+    body of the lowest read empty; the chain from the lowest up and the pages
+    then read by id."""
+    chain = [page_id(n) for n in range(700, 700 + pages)]  # the topmost first
+    fake.put_loose_page(loose_page(700))
+    for above, n in zip(chain, range(701, 700 + pages), strict=False):
+        fake.put_loose_page(loose_page(n), {"type": "page_id", "page_id": above})
+    put_body(fake, chain[-1], [block("paragraph", "kept text")])
+    clock = FakeClock(T0, stop_after=1)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    for gone in chain[-trashed:]:
+        fake.trash(gone)
+    put_body(fake, chain[-1], [])
+    mark = len(fake.requests)
+
+    clock.advance(bodies.SWEEP_S + 60)
+    worker_for(conn, fake, clock).drain(60, threading.Event())
+
+    return chain[::-1], [path.rsplit("/", 1)[1] for path in page_gets(fake, mark)]
+
+
+def _held_error(conn: sqlite3.Connection, page: str) -> str:
+    return conn.execute("SELECT error FROM bodies WHERE page_id = ?", (page,)).fetchone()[0]
+
+
+def test_the_pages_above_are_read_only_up_to_the_first_one_out_of_the_trash(conn, fake) -> None:
+    up, read = _emptied_under_trash(conn, fake, pages=6, trashed=2)
+
+    assert read == up[:3]  # two in the trash and the one above them
+    assert _held_error(conn, up[0]) == body_queue.held(up[1])
+
+
+def test_a_trash_longer_than_the_pages_read_holds_the_body_under_the_last_read(
+    conn, fake
+) -> None:
+    """Not the topmost of the trash then: the reads end at `ABOVE_MAX`."""
+    up, read = _emptied_under_trash(conn, fake, pages=bodies.ABOVE_MAX + 3,
+                                    trashed=bodies.ABOVE_MAX + 2)
+
+    assert read == up[:bodies.ABOVE_MAX]
+    assert _held_error(conn, up[0]) == body_queue.held(up[bodies.ABOVE_MAX - 1])
+
+
 def test_a_body_read_empty_of_a_page_notion_refuses_keeps_the_body_before(
     conn, fake
 ) -> None:

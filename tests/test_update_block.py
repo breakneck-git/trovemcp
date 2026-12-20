@@ -295,6 +295,19 @@ def test_a_malformed_request_is_refused(
     assert fake.block_updates() == []
 
 
+def test_a_table_as_the_markdown_of_a_paragraph_is_refused_by_its_line(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    para = block("paragraph", "text")
+    _put(fake, P1, [para])
+
+    answer = _update(daemon, para["id"], "| a | b |\n| --- | --- |\n| 1 | 2 |")
+
+    assert answer["code"] == "invalid_value", answer
+    assert "line 1" in answer["error"] and "table" in answer["error"], answer
+    assert fake.block_updates() == []
+
+
 # -- (d) a row of a table, by its cells -----------------------------------------
 
 

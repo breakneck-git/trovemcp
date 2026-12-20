@@ -147,6 +147,17 @@ def test_create_posts_the_page_writes_it_through_and_journals(
     assert after["icon"] == {"type": "emoji", "emoji": "🌱"}
 
 
+def test_a_table_in_the_body_is_refused_by_its_line_and_no_page_is_made(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = create(daemon, properties={"Name": "Grid"},
+                    body="intro\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n")
+
+    assert answer["code"] == "invalid_value", answer
+    assert "line 3" in answer["error"] and "table" in answer["error"], answer
+    assert fake.posts() == []
+
+
 def test_create_needs_write_on_that_collection(daemon: Daemon, fake: FakeNotion) -> None:
     for profile in ("cleaner", "bystander"):
         answer = create(daemon, profile, properties={"Name": "No"})
