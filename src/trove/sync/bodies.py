@@ -22,10 +22,11 @@ under way when it ends — is no copy: Notion may have answered part of it befor
 the write and part after; the old copy stays and the page is read again.
 
 Notion gives the body of a page under one in the trash empty, and serves the page
-itself in the trash too, its parent as it was. A body read empty where the kept
-one has text is checked: the page and the pages above it are read by id, and
-where some are in the trash the old copy stays and the page waits as a failed
-read does, its error `body_queue.held` naming the topmost of them, until that
+itself in the trash too, its parent as it was. A body read empty is checked
+unless an empty copy of the page as it is stands before it (`Worker._emptied`):
+the page and the pages above it are read by id, and where some are in the trash
+the read is not kept, the copy before (if any) stays, and the page waits as a
+failed read does, its error `body_queue.held` naming the topmost of them, until that
 page is written back live (`body_queue.release`).
 
 The requests a round sends for the bodies of a collection, and how many of its

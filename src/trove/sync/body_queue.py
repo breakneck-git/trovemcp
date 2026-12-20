@@ -66,19 +66,25 @@ def trashed(page_id: str) -> str:
 
 def held(page_id: str) -> str:
     """The error of a body read empty while `page_id`, the page or one above it,
-    is in the trash (`bodies.Worker`): the body before is kept, and the page
-    stays queued, tried again as a failed read is, and at once when the page
-    in the trash is written back live (`release`)."""
-    return f"{trashed(page_id)}, and the body before is kept"
+    is in the trash (`bodies.Worker`): the read is kept nowhere, the copy before
+    (if any) stays as it was, and the page stays queued, tried again as a
+    failed read is, and at once when the page in the trash is written back live
+    (`release`)."""
+    return f"{trashed(page_id)}, and that read is not kept"
+
+
+# The words `held` said before, still in the queue rows an earlier version held:
+# `release` finds them too.
+_HELD_BEFORE = ", and the body before is kept"
 
 
 def release(conn: sqlite3.Connection, page_id: str) -> None:
-    """The bodies held for `page_id` in the trash (`held`) tried again at once,
-    their count back at 0: the page is written live. Inside the caller's
-    transaction; run again, it changes none."""
+    """The bodies held for `page_id` in the trash (`held`, or in the words it
+    said before) tried again at once, their count back at 0: the page is
+    written live. Inside the caller's transaction; run again, it changes none."""
     conn.execute(
-        "UPDATE body_queue SET not_before = NULL, attempts = 0 WHERE last_error = ?",
-        (held(page_id),),
+        "UPDATE body_queue SET not_before = NULL, attempts = 0 WHERE last_error IN (?, ?)",
+        (held(page_id), f"{trashed(page_id)}{_HELD_BEFORE}"),
     )
 
 

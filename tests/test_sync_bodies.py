@@ -525,6 +525,27 @@ def test_a_body_held_for_a_page_in_the_trash_is_read_once_that_page_is_back(
     assert page_id(CHILD) not in queued(conn)
 
 
+def test_a_body_held_under_the_words_of_an_earlier_version_is_read_once_the_page_is_back(
+    conn, fake
+) -> None:
+    """A queue row an earlier version held says it in its own words: the page
+    back from the trash releases it as well."""
+    put_family(fake)
+    fake.trash(page_id(TOP))
+    clock = FakeClock(T0, stop_after=1)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    with db.transaction(conn):
+        conn.execute("UPDATE body_queue SET last_error = ?, not_before = ? WHERE page_id = ?",
+                     (f"{body_queue.trashed(page_id(TOP))}, and the body before is kept",
+                      db.stamp(clock.now + timedelta(days=1)), page_id(CHILD)))
+
+    restore_top(fake, clock)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+
+    assert stored(conn, CHILD)["markdown"] == "kept text\n"
+    assert page_id(CHILD) not in queued(conn)
+
+
 def test_the_bodies_under_a_page_back_from_the_trash_are_read_once_search_lists_them(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
