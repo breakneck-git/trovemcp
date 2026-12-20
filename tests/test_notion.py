@@ -7,11 +7,13 @@ No test here touches the network beyond loopback. Time is a fake clock that only
 from __future__ import annotations
 
 import ast
+import gc
 import inspect
 import logging
 import threading
 import time
 import urllib.request
+import warnings
 from typing import Any, Self
 
 import pytest
@@ -242,6 +244,33 @@ def test_5xx_retried_then_unavailable(fake: FakeNotion, time_: FakeTime) -> None
     # Three attempts and no fourth.
     assert len(fake.requests) == 3
     assert time_.sleeps == [0.5, 1.0]
+
+
+def unclosed_after(call) -> list[str]:
+    """The ResourceWarnings left once `call` is done and its garbage collected:
+    an error answer whose connection the client did not close."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        call()
+        gc.collect()
+    return [str(w.message) for w in caught if issubclass(w.category, ResourceWarning)]
+
+
+@pytest.mark.parametrize(("status", "error"), [(500, NotionUnavailable), (404, NotionHTTPError)])
+def test_an_error_answer_leaves_no_connection_open(
+    fake: FakeNotion, time_: FakeTime, status: int, error: type[Exception]
+) -> None:
+    fake.fail(r"/query$", status, times=10)
+
+    def call() -> None:
+        # Kept as a caller keeps it: the error, its traceback and this frame make
+        # a cycle, freed by the collector in whatever order it takes.
+        with pytest.raises(error) as caught:
+            timed_client(fake, time_).query_data_source(DS, filter=None)
+        assert caught.value is not None
+
+    assert unclosed_after(call) == []
+    assert len(fake.requests) == (3 if status >= 500 else 1)
 
 
 def test_5xx_then_success(fake: FakeNotion, time_: FakeTime) -> None:
@@ -815,6 +844,7 @@ def test_fake_deleted_page_is_404_and_odd_requests_are_400(
     )
     with pytest.raises(urllib.error.HTTPError) as odd:
         urllib.request.urlopen(request)
+    odd.value.close()
     assert odd.value.code == 400
 
 

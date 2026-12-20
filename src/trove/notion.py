@@ -928,6 +928,9 @@ class NotionClient:
             self._mine.at = db.utc_now()
             status = err.code
             code, message = _error_body(err) if status < 500 else (None, None)
+            # Its connection is closed here, not when the error is collected: an
+            # error kept in a cycle (a traceback) would hold the socket till then.
+            err.close()
             if status == 429 and code == "public_api_request_blocked":
                 # Not load but a block: waiting does not help, and it is no reason
                 # for the sync to slow down, so it is not counted as a 429.
