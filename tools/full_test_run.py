@@ -5,6 +5,8 @@
 Several full runs at once on one machine slow each other down and time out,
 so they take turns. The wrapper runs `uv run pytest -q` from the root of its
 own clone, plus any arguments given, and exits with pytest's exit code.
+Without a `TROVE_DEPLOYMENT_GUARD` file the last line says the guard's tests did
+not run; the exit code stays pytest's.
 
 * The lock is `fcntl.flock` on a local file outside the repository: a second
   run with the same lock file waits for the first. `TROVE_FULL_RUN_LOCK`
@@ -49,6 +51,11 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Run as a script, the path starts at tools/: the package is found from the root.
+sys.path.append(str(ROOT))
+
+from tools.text_guard import why_no_guard
+
 LOCK_PATH = "/tmp/trove-full-test-run.lock"
 LOCK_ENV = "TROVE_FULL_RUN_LOCK"
 PYTEST_CMD = ["uv", "run", "pytest", "-q"]
@@ -246,6 +253,10 @@ def main(argv):
         release(fd)
     print(f"queue wait: {_fmt(waited)} | run: {_fmt(time.monotonic() - t0)}",
           flush=True)
+    # The guard's tests are skipped then, which a green run does not show.
+    skipped = why_no_guard(os.environ)
+    if skipped:
+        print(f"GUARD NOT RUN: {skipped}", flush=True)
     return rc
 
 

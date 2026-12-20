@@ -265,3 +265,23 @@ def test_a_directory_as_the_lock_is_refused(tmp_path, by_env):
     assert proc.returncode == 125, out
     assert "REFUSED" in out and "Traceback" not in out
     assert "the run happened" not in out
+
+
+@pytest.mark.parametrize("named", [None, "", "no-such-guard.toml", "there"],
+                         ids=["unset", "empty", "not_a_file", "a_file"])
+def test_a_run_without_the_deployment_guard_says_so_and_stays_as_green(tmp_path, named):
+    env = {k: v for k, v in os.environ.items() if k != "TROVE_DEPLOYMENT_GUARD"}
+    if named == "there":
+        (tmp_path / "guard.toml").write_text("")
+        named = str(tmp_path / "guard.toml")
+    if named is not None:
+        env["TROVE_DEPLOYMENT_GUARD"] = named
+    proc = run_wrapper(tmp_path / "lock", py("print('ran')"), env=env)
+    out, _ = proc.communicate(timeout=30)
+
+    assert proc.returncode == 0, out
+    last = out.strip().splitlines()[-1]
+    if named and named.endswith("guard.toml") and Path(named).is_file():
+        assert "GUARD NOT RUN" not in out
+    else:
+        assert last.startswith("GUARD NOT RUN: TROVE_DEPLOYMENT_GUARD"), out

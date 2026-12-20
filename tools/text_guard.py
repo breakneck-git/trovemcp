@@ -93,15 +93,19 @@ def load_deployment_guard(path: Path) -> DeploymentGuard:
     )
 
 
-def guard_from_environment(environ: Mapping[str, str]) -> DeploymentGuard | str:
-    """The guard `TROVE_DEPLOYMENT_GUARD` names, or why there is none."""
+def why_no_guard(environ: Mapping[str, str]) -> str | None:
+    """Why `TROVE_DEPLOYMENT_GUARD` names no guard file; None when it names one."""
     where = environ.get(GUARD_ENV)
     if not where:
         return f"{GUARD_ENV} is not set: no deployment's names to keep out"
-    path = Path(where)
-    if not path.is_file():
-        return f"{GUARD_ENV} {path} is not a file"
-    return load_deployment_guard(path)
+    if not Path(where).is_file():
+        return f"{GUARD_ENV} {Path(where)} is not a file"
+    return None
+
+
+def guard_from_environment(environ: Mapping[str, str]) -> DeploymentGuard | str:
+    """The guard `TROVE_DEPLOYMENT_GUARD` names, or why there is none."""
+    return why_no_guard(environ) or load_deployment_guard(Path(environ[GUARD_ENV]))
 
 
 def id_hash(found: str) -> str:
