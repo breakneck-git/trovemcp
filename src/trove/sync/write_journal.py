@@ -11,6 +11,7 @@ import sqlite3
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
@@ -24,6 +25,7 @@ from trove.notion import (
     NotionUnavailable,
     RateLimited,
     Stopped,
+    WriteUncertain,
 )
 from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same
@@ -735,6 +737,77 @@ def landed_after(stop: Failed | Unknown, lost: str | None,
     if found is None:
         raise stop from None
     return found
+
+
+@dataclass(frozen=True)
+class NotLanded:
+    """What `send_write` gives when every request of a write lost its answer and the
+    read after the last found the target as it was: `lost`, the reason the last answer
+    was lost."""
+
+    lost: str
+
+
+def _nothing(*_args: object) -> None:
+    """No look, nothing told."""
+
+
+def send_write(
+    send: Callable[[], T],
+    landed: Callable[[str], T | None],
+    *,
+    times: int,
+    again: Callable[[], object] = _nothing,
+    late: Callable[[str], T | None] | None = None,
+    going: Callable[[], object] = _nothing,
+    stopped: Callable[[Failed | Unknown], object] = _nothing,
+    unavailable_late: bool = False,
+) -> T | NotLanded:
+    """The one way a write's request goes, and goes again: look, send, landed, and
+    the guard against a repeat that lands twice.
+
+    `send` sends the request once and gives what it answered. `going` is told before
+    each request goes, and `again` is the look taken before each one past the first: a
+    look that does not pass stops the write. After an answer lost, `landed(lost)` reads
+    the target: what it read where the write is there (done), None where the target is
+    as it was (the request goes once more, `times` in all), and it raises where it tells
+    neither. Once every answer was lost and the last read found nothing, NotLanded.
+
+    A request that ends otherwise than answered after an answer was lost may have landed
+    late, past the read (`landed_after`, by `late`, else `landed`): a refusal of Notion's,
+    a 429 waited out to the last, a look that stops it — the last two telling `stopped`
+    what stopped it where the write landed all the same — and, with `unavailable_late`,
+    Notion unavailable. Without it Notion unavailable, as the daemon stopping, leaves the
+    outcome unknown once an answer was lost (`look_failed`); with none lost, each ends
+    the write as what it is (`failure`)."""
+    look_late = landed if late is None else late
+    lost: str | None = None
+    for attempt in range(1, times + 1):
+        going()
+        try:
+            if attempt > 1:
+                again()
+            return send()
+        except WriteUncertain as exc:
+            lost = exc.reason
+        except NotionHTTPError as exc:
+            return landed_after(failure(exc), lost, look_late)
+        except (RateLimited, Failed) as exc:  # Failed: a look before it was sent
+            stop = failure(exc) if isinstance(exc, RateLimited) else look_failed(exc, lost)
+            late_found = landed_after(stop, lost, look_late)
+            stopped(stop)
+            return late_found
+        except NotionUnavailable as exc:
+            if unavailable_late:
+                return landed_after(failure(exc), lost, look_late)
+            raise look_failed(failure(exc), lost) from None
+        except Stopped as exc:
+            raise look_failed(failure(exc), lost) from None
+        found = landed(lost)
+        if found is not None:
+            return found
+    assert lost is not None, "times must be at least 1"
+    return NotLanded(lost)
 
 
 def notion_error(exc: NotionHTTPError) -> str:

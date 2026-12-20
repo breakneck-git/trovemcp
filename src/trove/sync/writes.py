@@ -172,6 +172,7 @@ from trove.sync.write_journal import (
     UNSENT,
     VERSION_UNKNOWN,
     WITHOUT_OUTCOME,
+    NotLanded,
     after_of,
     before_of,
     before_repeat,
@@ -180,13 +181,13 @@ from trove.sync.write_journal import (
     held_to_asked,
     key_checked,
     key_mismatch,
-    landed_after,
     look_failed,
     once_sent,
     one_made,
     other_listed,
     past_keep,
     retry_keyed,
+    send_write,
     target_name,
     whether_landed,
 )
@@ -3026,6 +3027,8 @@ class WriteService:
         that ends otherwise than answered the page is read once more, by the same rule
         (`landed_after`)."""
         lost: str | None = None
+        since = self._client.looked_at()
+        last_read: dict[str, Any] | None = None  # the page read after the last lost answer
 
         def there(page: dict) -> bool:
             """Whether the write, its answer lost, is in the page read since."""
@@ -3035,12 +3038,9 @@ class WriteService:
             log.info("%s: the write landed though its answer was lost (%s)", page_id, lost)
             return True
 
-        def after(stop: _Failed) -> dict:
-            def look(_lost: str) -> dict | None:
-                page = self._get(page_id)
-                return page if there(page) else None
-
-            return landed_after(stop, lost, look)
+        def late(_lost: str) -> dict[str, Any] | None:
+            page = self._get(page_id)
+            return page if there(page) else None
 
         @contextmanager
         def looking() -> Iterator[None]:
@@ -3054,20 +3054,13 @@ class WriteService:
             with looking():
                 still(seen, lost is not None)
 
-        since = self._client.looked_at()
-        for attempt in (1, 2):
-            try:
-                with before_repeat(self._client, look_again, since=since):
-                    return self._client.patch_page(page_id, body)
-            except WriteUncertain as exc:
-                lost = exc.reason
-            except Stopped as exc:
-                # Before the look, or before any PATCH.
-                raise look_failed(_failure(exc), lost) from None
-            except (NotionHTTPError, RateLimited, NotionUnavailable) as exc:
-                return after(_failure(exc))  # NotionUnavailable: each look waited itself
-            except _Failed as exc:  # the look before it was sent, or sent again
-                return after(exc)
+        def send() -> dict[str, Any]:
+            with before_repeat(self._client, look_again, since=since):
+                return self._client.patch_page(page_id, body)
+
+        def landed(reason: str) -> dict[str, Any] | None:
+            nonlocal lost, since, last_read
+            lost = reason
             since = self._client.pauses()
             with looking():
                 page = self._get(page_id)
@@ -3080,17 +3073,23 @@ class WriteService:
             if moved and read is not None:
                 raise _Failed("version_conflict",
                               f"the answer to the write was lost ({lost}) and {conflict(read)}")
-            if attempt == 2:
-                raise _Failed(
-                    "notion_error",
-                    f"{lost}, twice; the page is as it was, the write did not land when last read",
-                )
-            try:
-                look_again(page)
-            except _Failed as exc:
-                return after(exc)
+            last_read = page
+            return None
+
+        def again() -> None:
+            look_again(last_read)
             log.info("%s: the write did not land when last read (%s); once more", page_id, lost)
-        raise AssertionError("unreachable")
+
+        # NotionUnavailable after a lost answer: each look waited itself.
+        sent = send_write(send, landed, times=2, again=again, late=late,
+                          unavailable_late=True)
+        if isinstance(sent, NotLanded):
+            raise _Failed(
+                "notion_error",
+                f"{sent.lost}, twice; the page is as it was, the write did not land when "
+                "last read",
+            )
+        return sent
 
     def _read_after(self, page_id: str) -> tuple[dict | None, str | None]:
         try:

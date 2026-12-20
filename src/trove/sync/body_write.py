@@ -169,15 +169,15 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     LookBroke,
+    NotLanded,
     Unknown,
     before_repeat,
     failure,
     found_changed,
-    landed_after,
     landed_then_failed,
-    look_failed,
     once_sent,
     read,
+    send_write,
 )
 from trove.sync.write_socket import refusal
 from trove.version import canonical_json
@@ -1870,7 +1870,7 @@ class _Writer:
             raise Failed("notion_error", f"{lost}, twice; block {block_id} is not in the trash")
 
     def _twice(self, send: Callable[[], object], landed: Callable[[str], bool]) -> str | None:
-        """A request that is the same sent again: after an answer lost, `landed`
+        """A request that is the same sent again (`send_write`): after an answer lost, `landed`
         reads whether it did; not, it is sent once more. That once more ended
         otherwise than answered, the first may have landed late, past the read,
         or the once more before its error: `landed` is read again
@@ -1891,33 +1891,16 @@ class _Writer:
         if self.stopped is not None:
             raise self.stopped
         self._look_if_paused()
-        lost: str | None = None
 
         def there(why: str) -> bool | None:
             return landed(why) or None
 
-        for attempt in (1, 2):
-            self._going()
-            try:
-                if attempt == 2:
-                    self._client.look_before_repeat()
-                send()
-                return None
-            except WriteUncertain as exc:
-                lost = exc.reason
-            except NotionHTTPError as exc:
-                landed_after(failure(exc), lost, there)
-                return None
-            except (RateLimited, Failed) as exc:  # Failed: the look before a repeat
-                stop = failure(exc) if isinstance(exc, RateLimited) else look_failed(exc, lost)
-                landed_after(stop, lost, there)
-                self.stopped = stop
-                return None
-            except (NotionUnavailable, Stopped) as exc:
-                raise look_failed(failure(exc), lost) from None
-            if landed(lost):
-                return None
-        return lost
+        def stop(what: Failed | Unknown) -> None:
+            self.stopped = what
+
+        sent = send_write(send, there, times=2, again=self._client.look_before_repeat,
+                          going=self._going, stopped=stop)
+        return sent.lost if isinstance(sent, NotLanded) else None
 
     def update(self, target: dict[str, Any], sent: dict[str, Any]) -> None:
         """PATCH a block with `sent`, its own content. Sent once: after an answer

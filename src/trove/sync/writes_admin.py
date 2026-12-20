@@ -66,7 +66,6 @@ from trove.notion import (
     NotionUnavailable,
     RateLimited,
     Stopped,
-    WriteUncertain,
 )
 from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source, bare, hyphenated, is_id
@@ -75,12 +74,14 @@ from trove.sync.write_journal import (
     VERSION_UNKNOWN,
     Failed,
     Journal,
+    NotLanded,
     Unknown,
     after_of,
     allow,
     before_of,
     before_repeat,
     failure,
+    send_write,
     whether_landed,
 )
 from trove.sync.write_journal import read as _read
@@ -1237,22 +1238,29 @@ def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[
     that check was first made. After a lost answer it is not sent again: `check` reads
     the target. Holding what was sent, the write is done; as it was before, it did not
     land; neither, for someone edited it meanwhile, or a read that fails, or no way to
-    read, leaves the outcome unknown."""
-    try:
+    read, leaves the outcome unknown (`send_write`, sent once)."""
+    def send() -> _Sent:
         with before_repeat(client, look, since=since):
             return _Sent(write_call())
-    except WriteUncertain as exc:
-        lost = f"the answer to the write was lost ({exc.reason})"
-    except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
-        raise failure(exc) from None
-    if check is None:
-        raise Unknown(f"{lost}; nothing tells whether it landed: read {what}")
-    try:
-        seen = check.read()
-    except Failed as exc:
-        raise Unknown(f"{lost} and {what} could not be read to see whether it landed "
-                      f"({exc.message})") from None
-    if whether_landed(check.landed(seen), check.untouched(seen), lost, what):
-        return _Sent(seen, lost)
-    raise Failed("notion_error",
-                 f"{lost}; {what} is as it was: the write did not land when last read")
+
+    def landed(reason: str) -> _Sent | None:
+        lost = said(reason)
+        if check is None:
+            raise Unknown(f"{lost}; nothing tells whether it landed: read {what}")
+        try:
+            seen = check.read()
+        except Failed as exc:
+            raise Unknown(f"{lost} and {what} could not be read to see whether it landed "
+                          f"({exc.message})") from None
+        if whether_landed(check.landed(seen), check.untouched(seen), lost, what):
+            return _Sent(seen, lost)
+        return None
+
+    def said(reason: str) -> str:
+        return f"the answer to the write was lost ({reason})"
+
+    sent = send_write(send, landed, times=1)
+    if isinstance(sent, NotLanded):
+        raise Failed("notion_error", f"{said(sent.lost)}; {what} is as it was: the write "
+                     "did not land when last read")
+    return sent
