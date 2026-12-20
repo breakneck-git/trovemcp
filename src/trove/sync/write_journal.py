@@ -25,6 +25,7 @@ from trove.notion import (
     Stopped,
 )
 from trove.profiles import PAGE_PREFIX, Profile
+from trove.settings import canonical_id
 from trove.sync import write
 from trove.version import canonical_json
 from trove.write_values import Refused
@@ -440,7 +441,8 @@ class Journal:
         self._fields.update(fields)
 
     def open(self, state: str, **fields: Any) -> int:
-        row = {**self._fields, **fields, "state": state, "created_at": db.utc_now(),
+        row = {**_spelled({**self._fields, **fields}), "state": state,
+               "created_at": db.utc_now(),
                **({"reverts": self.reverts} if self.reverts is not None else {})}
         self.created_at = row["created_at"]
         if state != "pending":
@@ -499,6 +501,7 @@ class Journal:
 
     def update(self, **fields: Any) -> None:
         """Write fields into the open row, its state left as it is."""
+        fields = _spelled(fields)
         with write.transaction(self._conn):
             self._conn.execute(
                 f"UPDATE writes SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
@@ -506,7 +509,7 @@ class Journal:
             )
 
     def close(self, state: str, **fields: Any) -> None:
-        row = {**fields, "state": state}
+        row = {**_spelled(fields), "state": state}
         if not (state == "unknown" and self.keeps_lost_at):
             row["finished_at"] = db.utc_now()
         with write.transaction(self._conn):
@@ -545,6 +548,15 @@ class Journal:
         except BaseException as exc:
             self.fail(exc, sent=True)
             raise
+
+
+def _spelled(fields: dict[str, Any]) -> dict[str, Any]:
+    """The fields of a row with its `target_id` as the API spells an id, however
+    the request spelled it: `writes` compares it as it is stored."""
+    target = fields.get("target_id")
+    if not isinstance(target, str):
+        return fields
+    return {**fields, "target_id": canonical_id(target) or target}
 
 
 def _sent_none(row: sqlite3.Row) -> bool:

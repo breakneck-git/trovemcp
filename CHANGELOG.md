@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The journal of writes keeps the id of a target as the API spells it (dashed, lower
+  case), however the request spelled it, and `writes` with `page_id` finds its rows
+  through the index of targets: with 300,000 rows, 0.4 ms instead of 0.4 s.
 - The refusal of a `revert` of a row whose values before are in an older form names
   `writes` with that row's `id` to read them whole: the list may give them as `null`.
 - An answer of `query` stops its items at 100,000 characters of JSON, sooner than

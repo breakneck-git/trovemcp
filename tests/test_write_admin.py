@@ -1194,6 +1194,17 @@ def test_update_view_patches_only_what_is_given(daemon: Daemon, fake: FakeNotion
     assert row["target_kind"] == "view" and row["collection"] == "example_db"
 
 
+def test_a_view_named_by_its_id_spelled_otherwise_is_journaled_as_the_api_spells_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    # `writes` finds the rows of a target by its id compared as it is stored.
+    (view,) = views_of(fake)
+    daemon.call(op="update_view", profile="owner", view_id=view["id"].replace("-", "").upper(),
+                name="Everything")
+    (row,) = daemon.writes()
+    assert (row["target_kind"], row["target_id"]) == ("view", view["id"])
+
+
 def test_a_view_of_a_collection_out_of_the_profile_is_forbidden(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

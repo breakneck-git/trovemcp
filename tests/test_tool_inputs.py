@@ -82,6 +82,20 @@ def test_the_writes_to_a_page_are_found_by_its_id_however_spelled(
     assert tools_for(sync_db).writes(page_id=spelled)["count"] == 1
 
 
+def test_the_writes_to_a_page_are_read_by_the_index_of_targets(sync_db: SyncDb) -> None:
+    catalog = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
+    tools = Tools(catalog, Scenarios())
+    tools.writes()
+    asked: list[str] = []
+    catalog._connection().set_trace_callback(asked.append)
+
+    tools.writes(page_id=page_id(1).replace("-", "").upper())
+
+    (sql,) = [each for each in asked if "FROM writes" in each]
+    plan = [row[-1] for row in sync_db.conn.execute("EXPLAIN QUERY PLAN " + sql)]
+    assert any("USING INDEX writes_by_target" in step for step in plan), plan
+
+
 # -- aggregate: a metric of numbers over what is no number ---------------------------
 
 

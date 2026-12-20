@@ -78,7 +78,7 @@ from trove.schema_map import (
     resolve,
     window_line,
 )
-from trove.settings import Settings, Source, bare, canonical_id, zone_of
+from trove.settings import Settings, Source, canonical_id, zone_of
 from trove.sources import is_pages, merge
 from trove.version import schema_hash, stored_version
 
@@ -458,8 +458,10 @@ class Answer:
             clauses.append("created_at >= ?")
             args.append(self._moment(since))
         if page_id is not None:
-            clauses.append("lower(replace(target_id, '-', '')) = ?")
-            args.append(bare(canonical_id(page_id) or page_id))
+            # The journal holds an id as the API spells it (`Journal`): compared
+            # as it is, the index of targets answers.
+            clauses.append("target_id = ?")
+            args.append(canonical_id(page_id) or page_id)
         if caller is not None:
             clauses.append("caller = ?")
             args.append(caller)
