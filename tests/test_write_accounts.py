@@ -557,3 +557,79 @@ def test_a_file_put_back_after_another_was_read_in_its_place_is_read_again(
     kept.replace(path)
 
     assert list(store.load().usable()) == ["example-before"]
+
+
+# -- a profile file others may write -----------------------------------------------
+#
+# Whoever may write the profile file, or put another in its place, gives themself any
+# profile: such a file is refused as a broken one is, whatever it holds.
+
+
+def profile_file_in(tmp_path: Path, file_mode: int, dir_mode: int) -> Path:
+    where = tmp_path / "conf"
+    where.mkdir()
+    path = where / "profiles.toml"
+    path.write_text('[profiles.editor]\nwrite = ["example_db"]\n')
+    path.chmod(file_mode)
+    where.chmod(dir_mode)
+    return path
+
+
+@pytest.mark.parametrize("file_mode, dir_mode, loose", [
+    (0o666, 0o750, "file"),
+    (0o620, 0o750, "file"),
+    (0o640, 0o777, "directory"),
+])
+def test_a_profile_file_others_may_write_is_refused(
+    tmp_path: Path, file_mode: int, dir_mode: int, loose: str
+) -> None:
+    path = profile_file_in(tmp_path, file_mode, dir_mode)
+    try:
+        loaded = ProfileStore(path, lambda: {"example_db"}).load()
+    finally:
+        path.parent.chmod(0o750)
+
+    assert loaded.profiles is None
+    named = path if loose == "file" else path.parent
+    mode = file_mode if loose == "file" else dir_mode
+    assert loaded.error == (
+        f"{named} may be written by others (mode {mode:04o}): run chmod g-w,o-w {named}")
+    with pytest.raises(ConfigInvalid):
+        loaded.profile("editor")
+
+
+@pytest.mark.parametrize("file_mode, dir_mode", [(0o640, 0o750), (0o640, 0o1777),
+                                                 (0o600, 0o700)])
+def test_a_profile_file_only_its_owner_may_write_is_read(
+    tmp_path: Path, file_mode: int, dir_mode: int
+) -> None:
+    path = profile_file_in(tmp_path, file_mode, dir_mode)
+    try:
+        loaded = ProfileStore(path, lambda: {"example_db"}).load()
+    finally:
+        path.parent.chmod(0o750)
+
+    assert loaded.error is None
+    assert loaded.profile("editor").name == "editor"
+
+
+def test_the_profile_file_is_read_again_once_its_directory_is_closed(tmp_path: Path) -> None:
+    path = profile_file_in(tmp_path, 0o640, 0o777)
+    store = ProfileStore(path, lambda: {"example_db"})
+    try:
+        assert store.load().profiles is None
+    finally:
+        path.parent.chmod(0o750)
+
+    assert store.load().error is None
+
+
+def test_a_write_by_a_profile_file_others_may_write_is_config_invalid(daemon: Daemon) -> None:
+    daemon.profiles_path.chmod(0o666)
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "config_invalid", answer
+    assert "chmod g-w,o-w" in answer["error"]
+    assert daemon.since_mark() == []

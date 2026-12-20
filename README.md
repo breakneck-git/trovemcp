@@ -822,7 +822,11 @@ so is a connection whose account the kernel did not tell. `trove-sync` checks
 the account before the profile: one that may not write is `forbidden` whatever
 the file holds, and a broken file or an unknown profile is `config_invalid` for
 one that may (and, with no table, for any account when there is no file to have
-an owner). The server looks at the profile file before it calls `trove-sync` at
+an owner). A profile file its group or all may write, or in a directory its group
+or all may write that has no sticky bit, counts as broken: whoever may write it, or
+put another in its place, gives themself any profile. The refusal names the file
+or the directory and its mode; `chmod g-w,o-w` on it mends it. A group may read it
+(0640 on the file, 0750 on its directory). The server looks at the profile file before it calls `trove-sync` at
 all, and then refuses a write itself, whatever the account and with no row in
 the journal: under `TROVE_PROFILE`, while the file cannot be used or lacks that
 profile, with `config_invalid`; without it, while the file cannot be used or

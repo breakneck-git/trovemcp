@@ -101,6 +101,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request. A key of a comment done or failed, of one on another page, or of a row
   that keeps no request is still `idempotency_mismatch`.
 
+### Security
+
+- A profile file its group or all may write, or in a directory its group or all
+  may write without the sticky bit, is refused as a broken one is: every write
+  is `config_invalid` until `chmod g-w,o-w` mends it. Whoever could write it gave
+  themself any profile.
+
 ### Fixed
 
 - A `Retry-After` that is no finite number of seconds is passed over for the

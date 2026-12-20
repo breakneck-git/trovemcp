@@ -36,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import stat
 import threading
 import tomllib
 from collections.abc import Callable, Collection, Mapping
@@ -304,7 +305,7 @@ class ProfileStore:
         self._path = Path(path)
         self._known = known
         self._lock = threading.Lock()
-        self._stamp: tuple[int, int, int, int, int, frozenset[str]] | None = None
+        self._stamp: _Stamp | None = None
         self._loaded: Loaded | None = None
 
     def load(self) -> Loaded:
@@ -317,23 +318,26 @@ class ProfileStore:
                 self._loaded = Loaded(str(self._path), None, None, exc.strerror or str(exc))
                 return self._loaded
             known = frozenset(self._known())
-            if self._loaded is not None and _stamp(st, known) == self._stamp:
+            around = _mode_of(self._path.parent)
+            if self._loaded is not None and _stamp(st, known, around) == self._stamp:
                 return self._loaded
             # The stamp is of the file read: another put at the path since the
             # look at it, then taken away, is not taken for the one read.
-            self._loaded, read = self._read(known, st)
-            self._stamp = _stamp(read, known)
+            self._loaded, read = self._read(known, st, around)
+            self._stamp = _stamp(read, known, around)
             if self._loaded.error is not None:
                 # Read again only when the file or the collections moved: once each.
                 # A profile naming a collection renamed away or excluded lands here.
                 log.error("profiles %s cannot be used: %s", self._path, self._loaded.error)
             return self._loaded
 
-    def _read(self, known: frozenset[str], seen: os.stat_result,
+    def _read(self, known: frozenset[str], seen: os.stat_result, around: int | None,
               ) -> tuple[Loaded, os.stat_result]:
-        """The bytes, their owner and the stat they are stamped by, from one open
-        file: another put at the path since it was looked at cannot give one of
-        them. `seen` is told for a file that cannot be read."""
+        """The bytes, their owner, their mode and the stat they are stamped by, from
+        one open file: another put at the path since it was looked at cannot give
+        one of them. `seen` is told for a file that cannot be read. A file others
+        may write, or put another in the place of (`_loose`), is not used: whoever
+        may gives themself any profile. `around` is the mode of its directory."""
         try:
             with self._path.open("rb") as file:
                 st = os.fstat(file.fileno())
@@ -343,6 +347,9 @@ class ProfileStore:
                           seen.st_uid), seen
         owner = st.st_uid
         sha = hashlib.sha256(data).hexdigest()
+        loose = _loose(self._path, st.st_mode, around)
+        if loose is not None:
+            return Loaded(str(self._path), None, sha, loose, owner), st
         try:
             text = data.decode("utf-8")
             profiles = parse(text, known, str(self._path))
@@ -353,9 +360,38 @@ class ProfileStore:
         return Loaded(str(self._path), profiles, sha, None, owner), st
 
 
-def _stamp(st: os.stat_result, known: frozenset[str],
-           ) -> tuple[int, int, int, int, int, frozenset[str]]:
+_Stamp = tuple[int, int, int, int, int, int | None, frozenset[str]]
+
+
+def _stamp(st: os.stat_result, known: frozenset[str], around: int | None) -> _Stamp:
     """What, moved, has the file read again: mtime, ctime (a write whose mtime was
-    put back, of the same size, moves it; no call sets it), size, inode, owner (a
-    chown leaves the mtime as it was), and the collections."""
-    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, st.st_uid, known)
+    put back, of the same size, moves it; no call sets it; a chmod moves it too),
+    size, inode, owner (a chown leaves the mtime as it was), the mode of its
+    directory, and the collections."""
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, st.st_uid, around, known)
+
+
+def _mode_of(directory: Path) -> int | None:
+    """The mode of `directory`; None when it cannot be looked at."""
+    try:
+        return os.stat(directory).st_mode
+    except OSError:
+        return None
+
+
+def _loose(path: Path, mode: int, around: int | None) -> str | None:
+    """Why the profile file at `path`, of `mode` in a directory of mode `around`,
+    may be written by others than its owner, or put in its place: it is writable
+    by its group or by all, or its directory is without the sticky bit; None when it
+    is not. A directory that cannot be looked at is not judged."""
+    if mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return _open_to_others(path, mode)
+    if around is not None and around & (stat.S_IWGRP | stat.S_IWOTH) and not (
+            around & stat.S_ISVTX):
+        return _open_to_others(path.parent, around)
+    return None
+
+
+def _open_to_others(path: Path, mode: int) -> str:
+    return (f"{path} may be written by others (mode {stat.S_IMODE(mode):04o}): "
+            f"run chmod g-w,o-w {path}")
