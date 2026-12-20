@@ -1730,7 +1730,7 @@ def test_the_wait_for_the_write_under_way_comes_off_the_call(
 # -- the markdown is parsed before the daemon's one turn of writes is taken ----
 
 
-@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+@pytest.mark.parametrize("op", ["append_body", "replace_body", "create_page"])
 def test_the_markdown_of_a_body_is_parsed_while_other_writes_may_go(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
@@ -1747,9 +1747,14 @@ def test_the_markdown_of_a_body_is_parsed_while_other_writes_may_go(
         free.append(took)
         return parse(markdown)
 
+    if op == "create_page":
+        request: dict = {"parent": {"collection": "example_db"},
+                         "properties": {"Name": "New"}, "body": "New text"}
+    else:
+        request = {"page_id": P1, "markdown": "New text",
+                   "expected_body_version": _read(daemon)["body_version"]}
     monkeypatch.setattr(body, "parse", watched)
-    answer = daemon.call(op=op, profile="editor", page_id=P1, markdown="New text",
-                         expected_body_version=_read(daemon)["body_version"])
+    answer = daemon.call(op=op, profile="editor", **request)
 
     assert answer["ok"] is True, answer
     assert free and all(free), free

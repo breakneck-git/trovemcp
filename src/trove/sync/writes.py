@@ -336,6 +336,8 @@ class _Create:
     planned: list[Planned]
     icon: dict | None
     body: str | None
+    # The blocks the body makes, parsed once.
+    tree: list[dict]
     # The template Notion applies after it answers, as the POST names it.
     template: dict | None
     # The request as asked, but its body: what its request_hash and a retry
@@ -361,7 +363,7 @@ def _body_plain(create: _Create) -> str | None:
     where a template fills it after Notion answers."""
     if create.template is not None:
         return None
-    return body_blocks.plain_text_of(body_blocks.parse(create.body) if create.body else [])
+    return body_blocks.plain_text_of(create.tree)
 
 
 def _unknown(journal: _Journal, exc: _Unknown) -> dict:
@@ -645,7 +647,7 @@ class WriteService:
             if op == "revert":
                 return self._revert(journal, profile, request, arrived)
             if op == "create_page":
-                return self._create(journal, profile, request)
+                return self._create(journal, profile, request, parse)
             if op == "create_database":
                 return self._admin.create_database(
                     journal, profile, request,
@@ -906,11 +908,12 @@ class WriteService:
 
     # -- create_page ------------------------------------------------------
 
-    def _create(self, journal: _Journal, profile: Profile, request: dict) -> dict:
-        """A new page in a collection, by one POST with its body; its
-        idempotency key looked up first."""
+    def _create(self, journal: _Journal, profile: Profile, request: dict,
+                parse: Callable[[str], list[dict[str, Any]]]) -> dict:
+        """A new page in a collection, by one POST with its body (`parse`: its
+        markdown's, `body_write.parsed_ahead`); its idempotency key looked up first."""
         key = key_checked(request.get("idempotency_key"))
-        create = self._checked(journal, profile, request)
+        create = self._checked(journal, profile, request, parse=parse)
         request_hash = hashlib.sha256(canonical_json({
             "op": "create_page", **create.asked, "body": create.body,
         }).encode()).hexdigest()
@@ -943,7 +946,8 @@ class WriteService:
         journal.open("pending", **fields)
 
     def _checked(
-        self, journal: _Journal | None, profile: Profile, request: Mapping[str, Any]
+        self, journal: _Journal | None, profile: Profile, request: Mapping[str, Any], *,
+        parse: Callable[[str], list[dict[str, Any]]],
     ) -> _Create:
         """The page a create request asks for, checked against the collection's
         schema and the profile's level on it."""
@@ -991,7 +995,7 @@ class WriteService:
             api["icon"] = icon_object
         if template is not None:
             api["template"] = template
-        tree = body_blocks.parse(body) if body else []
+        tree = parse(body) if body else []
         children = body_blocks.one_request(tree)
         body_read.readable(tree, "create")
         if children:
@@ -1006,7 +1010,8 @@ class WriteService:
         return _Create(
             source=source, schema=schema,
             names={p["id"]: n for n, p in (schema.get("properties") or {}).items()},
-            api=api, planned=planned, icon=icon_object, body=body, template=template,
+            api=api, planned=planned, icon=icon_object, body=body, tree=tree,
+            template=template,
             asked={"parent": parent, "properties": properties, "icon": icon,
                    **({"template": template.get("template_id", "default")}
                       if template is not None else {})},
@@ -1236,7 +1241,7 @@ class WriteService:
             raise mismatch
         other_listed(journal, earlier, "page")
         try:
-            before = self._checked(None, profile, asked)
+            before = self._checked(None, profile, asked, parse=body_blocks.parse)
         except Refused as exc:
             raise Refused(
                 exc.code,

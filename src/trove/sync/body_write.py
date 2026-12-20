@@ -1492,14 +1492,20 @@ def queue_refresh(conn: sqlite3.Connection, page_id: str, *, after_s: float = 0)
         body_queue.refresh(conn, page_id, db.stamp(now), not_before)
 
 
+# The key of the markdown each write whose markdown is parsed before its turn takes.
+_PARSED_AHEAD = {"append_body": "markdown", "replace_body": "markdown", "create_page": "body"}
+
+
 def parsed_ahead(op: str, request: Mapping[str, Any]) -> Callable[[str], list[dict[str, Any]]]:
-    """The markdown of an append_body or a replace_body parsed now, before the
-    daemon's one turn of writes is taken: a large body takes seconds to parse,
-    and no other write waits for it. What it gives back is the parse the call
-    makes where it read the markdown, after the profile: what was parsed now, or
-    the refusal parsing it made, there; any other markdown is parsed then."""
-    markdown = request.get("markdown")
-    if op not in ("append_body", "replace_body") or not isinstance(markdown, str):
+    """The markdown of an append_body or a replace_body, and the body of a
+    create_page, parsed now, before the daemon's one turn of writes is taken: a
+    large body takes seconds to parse, and no other write waits for it. What it
+    gives back is the parse the call makes where it read the markdown, after the
+    profile: what was parsed now, or the refusal parsing it made, there; any
+    other markdown is parsed then. update_block is not among them: which parse
+    its markdown takes is of the kind of the block, read in the turn."""
+    markdown = request.get(_PARSED_AHEAD[op]) if op in _PARSED_AHEAD else None
+    if not isinstance(markdown, str):
         return body.parse
     # Not swallowed: raised where the call reads the markdown, as it was before.
     try:

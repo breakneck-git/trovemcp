@@ -138,8 +138,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sync reads on a long page body from the request that got no answer (network,
   5xx, 429), not from the start: what it read before is kept for its next round.
   An edit of the page meanwhile, or a restart of the sync, reads it anew whole.
-- The markdown of `append_body` and `replace_body` is parsed before the daemon's
-  one turn of writes is taken: a body of about a megabyte took seconds to parse
+- The markdown of `append_body` and `replace_body`, and the `body` of
+  `create_page`, is parsed before the
+  daemon's one turn of writes is taken: a body of about a megabyte took seconds to parse
   while every other write waited, and was refused `busy`. A markdown out of the
   subset is still refused where it was, after the profile.
 - `pydantic`, which the server imports, is a declared dependency (`>=2.14.1`),
