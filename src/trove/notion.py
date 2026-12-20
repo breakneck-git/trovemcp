@@ -314,6 +314,9 @@ class NotionClient:
         self._lock = threading.Lock()
         # The slot: one request at a time goes through the throttle, a waiting
         # priority request first.
+        # The turn to change a page: a write through the daemon holds it for the
+        # whole call, the sync's writeback for a page it reads and then writes.
+        self.write_turn = threading.Lock()
         self._slot = threading.Condition()
         self._slot_busy = False
         self._priority_waiting = 0

@@ -103,7 +103,6 @@ import hashlib
 import json
 import logging
 import sqlite3
-import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -476,7 +475,7 @@ class WriteService:
         # Writes go one at a time: what one checks (the version, an idempotency
         # key, a row left without an outcome) holds until it is done. Reads
         # take no turn.
-        self._one_write = threading.Lock()
+        self._one_write = client.write_turn
         self._write_wait_s = write_wait_s
 
     def open(self) -> None:

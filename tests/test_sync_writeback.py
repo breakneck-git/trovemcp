@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
+import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,14 +23,16 @@ from pathlib import Path
 import pytest
 from fake_notion import FakeNotion
 
-from trove import db
+from trove import db, sources
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.notion import REFUSALS_IN_A_ROW, NotionClient
+from trove.profiles import ProfileStore
 from trove.server import Tools
 from trove.settings import Host, Settings, Source, SyncSettings
-from trove.sync import heartbeat, outside, writeback
+from trove.sync import accounts, heartbeat, outside, passes, writeback
 from trove.sync.runner import Runner
+from trove.sync.writes import WriteService
 
 DS = "00000000-0000-4000-8000-0000000000c1"
 TOKEN = "synthetic-token-0000"
@@ -699,3 +703,42 @@ def test_a_database_error_on_the_way_in_is_not_swallowed(
 
     with pytest.raises(sqlite3.OperationalError):
         writeback.run(conn, client_for(fake), settings_for(), "2026-10-17T07:01:00.000Z")
+
+
+def test_a_write_through_the_daemon_waits_for_the_page_the_write_back_fills(
+    conn: sqlite3.Connection, fake: FakeNotion, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write-back has read the page and not yet written its date: a write of that
+    date through the daemon must not land in between and be overwritten."""
+    fake.put_page(DS, page(1, "Done"))
+    client = client_for(fake)
+    settings = settings_for()
+    passes.full_pass(conn, client, settings, SOURCE, db.stamp(T0))
+    profiles = tmp_path / "profiles.toml"
+    profiles.write_text('[profiles.editor]\nwrite = ["example_db"]\n')
+    service = WriteService(conn, client, settings,
+                           ProfileStore(profiles, lambda: sources.names(conn, settings)),
+                           accounts=accounts.Accounts(None))
+    version = conn.execute("SELECT version FROM pages WHERE id = ?", (page_id(1),)).fetchone()[0]
+    answers: list[dict] = []
+    other = threading.Thread(target=lambda: answers.append(service.handle(
+        {"op": "update_page", "profile": "editor", "caller": "test", "page_id": page_id(1),
+         "expected_version": version, "properties": {"Closed At": {"start": "2026-10-10"}}},
+        os.getuid())))
+    send = client.patch_page
+
+    def patch_page(pid: str, body: dict) -> dict:
+        if threading.current_thread() is not other and other.ident is None:
+            other.start()
+            other.join(timeout=1)
+        return send(pid, body)
+
+    monkeypatch.setattr(client, "patch_page", patch_page)
+    writeback.run(conn, client, settings, db.stamp(T0))
+    other.join(timeout=30)
+
+    (answer,) = answers
+    # Its turn came after: the page had changed, and it is told so. Never "written"
+    # and then overwritten.
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert closed_start(fake, 1) == EDITED

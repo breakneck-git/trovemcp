@@ -714,8 +714,9 @@ Notion's answer was lost the daemon reads what the write changes, and gives this
 too if that holds neither what was there before nor what was sent: someone edited it
 meanwhile, so read it before writing it again.
 `sync_down` is a call that was never sent: the daemon cannot be reached. Writes
-go one at a time and reads beside them: a write kept waiting a minute for the
-one under way is refused `busy`, with nothing written. A read whose answer is
+go one at a time and reads beside them (the sync's write-back takes the same
+turn, a page at a time): a write kept waiting a minute for the one under way is
+refused `busy`, with nothing written. A read whose answer is
 lost is `sync_down` too: nothing was read.
 
 A write whose answer was lost may land late, after the last time the daemon looked for

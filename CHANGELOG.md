@@ -91,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The sync's write-back of a closed page's date and a write through the daemon no
+  longer run at once on a page: a date written between the write-back's read and
+  its PATCH was overwritten.
 - A row of a database or a page back from the trash, or a row gone, has the pages
   outside databases swept a minute after it at the soonest: search lists the pages
   that came back or went with it only some seconds later (17-20 s measured), and a

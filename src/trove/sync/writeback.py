@@ -22,7 +22,8 @@ That probe says a read is served, not a PATCH: a PATCH every page refuses alike
 is passed over page by page, counted in the row's `error` with the first named.
 
 A page written is read back by GET and into the database before the export,
-as the daemon does with its own writes (`passes.write_through`).
+as the daemon does with its own writes (`passes.write_through`). A page is read, written
+and read back in one turn of the daemon's writes (`NotionClient.write_turn`).
 
 Each source written to leaves a `sync_runs` row of kind `writeback`:
 `pages_read` the pages read by GET, `pages_upserted` the dates written,
@@ -38,6 +39,7 @@ import json
 import logging
 import sqlite3
 import threading
+from collections.abc import Callable
 from typing import Any
 
 from trove import db
@@ -145,6 +147,17 @@ def _fill(
             raise _NotACandidate
         return page
 
+    # Its turn among the daemon's writes, from the look to the row in the database:
+    # one of them in between would be written over.
+    with client.write_turn:
+        return _write_date(conn, client, settings, source, page_id, counters, candidate)
+
+
+def _write_date(
+    conn: sqlite3.Connection, client: NotionClient, settings: Settings, source: Source,
+    page_id: str, counters: write.RunCounters, candidate: Callable[[], dict],
+) -> int:
+    """`_fill`, the turn taken."""
     try:
         page = candidate()
         pages.edited_at(page)  # the date written is this text: EditTimeRefused before any PATCH
