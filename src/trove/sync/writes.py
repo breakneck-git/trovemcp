@@ -465,7 +465,8 @@ class WriteService:
         # The id of the token's bot, asked at the first look and kept: the
         # daemon starts while Notion cannot be reached too.
         self._bot_id: str | None = None
-        # Writes go one at a time: what one checks (the version, an idempotency
+        # Writes go one at a time, and the sync's write-back a page at a time
+        # among them (`WriteTurn`): what one checks (the version, an idempotency
         # key, a row left without an outcome) holds until it is done. Reads
         # take no turn.
         self._one_write = client.write_turn
@@ -569,15 +570,19 @@ class WriteService:
         # comes off what the call has for them (`write_access.over_budget`).
         arrived = time.monotonic()
         held = self._one_write.acquire(timeout=self._write_wait_s)
+        # Who kept it, as the wait ended: a write, or the sync's write-back.
+        holder = None if held else self._one_write.holder
         try:
-            return self._journaled(op, request, peer_uid, held=held, arrived=arrived)
+            return self._journaled(op, request, peer_uid, held=held, arrived=arrived,
+                                   holder=holder)
         finally:
             if held:
                 self._one_write.release()
 
     def _journaled(self, op: str, request: dict, peer_uid: int | None, *, held: bool,
-                   arrived: float) -> dict:
-        """One call, from the profile to its row's last state; `busy` without its turn."""
+                   arrived: float, holder: str | None = None) -> dict:
+        """One call, from the profile to its row's last state; `busy` without its turn,
+        saying who kept it (`WriteTurn.holder`)."""
         profile_name = request.get("profile")
         caller = request.get("caller") or "interactive"
         loaded = self._profiles.load()
@@ -600,7 +605,7 @@ class WriteService:
 
         try:
             if not held:
-                raise Refused("busy", f"another write held the daemon for "
+                raise Refused("busy", f"{holder or 'another write'} held the daemon for "
                               f"{self._write_wait_s:g} s; nothing was written: call again")
             name = profile_name if isinstance(profile_name, str) else ""
             # The account is checked first, before the profile file is asked for

@@ -714,11 +714,7 @@ def test_a_write_through_the_daemon_waits_for_the_page_the_write_back_fills(
     client = client_for(fake)
     settings = settings_for()
     passes.full_pass(conn, client, settings, SOURCE, db.stamp(T0))
-    profiles = tmp_path / "profiles.toml"
-    profiles.write_text('[profiles.editor]\nwrite = ["example_db"]\n')
-    service = WriteService(conn, client, settings,
-                           ProfileStore(profiles, lambda: sources.names(conn, settings)),
-                           accounts=accounts.Accounts(None))
+    service = a_write_service(conn, client, settings, tmp_path)
     version = conn.execute("SELECT version FROM pages WHERE id = ?", (page_id(1),)).fetchone()[0]
     answers: list[dict] = []
     other = threading.Thread(target=lambda: answers.append(service.handle(
@@ -742,3 +738,77 @@ def test_a_write_through_the_daemon_waits_for_the_page_the_write_back_fills(
     # and then overwritten.
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert closed_start(fake, 1) == EDITED
+
+
+def a_write_service(conn: sqlite3.Connection, client: NotionClient, settings: Settings,
+                    tmp_path: Path, **more) -> WriteService:
+    profiles = tmp_path / "profiles.toml"
+    profiles.write_text('[profiles.editor]\nwrite = ["example_db"]\n')
+    return WriteService(conn, client, settings,
+                        ProfileStore(profiles, lambda: sources.names(conn, settings)),
+                        accounts=accounts.Accounts(None), **more)
+
+
+def test_the_write_back_takes_the_turn_of_writes_a_page_at_a_time(
+    conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between two pages the turn is free: a write waiting for it is not kept out
+    for the whole write-back."""
+    for n in (1, 2, 3):
+        fake.put_page(DS, page(n, "Done"))
+    client = client_for(fake)
+    settings = settings_for()
+    passes.full_pass(conn, client, settings, SOURCE, db.stamp(T0))
+    seen: list[str] = []
+    fill, write_date = writeback._fill, writeback._write_date
+
+    def free() -> bool:
+        if not client.write_turn.acquire(0):
+            return False
+        client.write_turn.release()
+        return True
+
+    def each_page(*args, **kwargs) -> int:
+        seen.append("free" if free() else "held")
+        return fill(*args, **kwargs)
+
+    def the_page(*args, **kwargs) -> int:
+        seen.append(client.write_turn.holder or "")
+        return write_date(*args, **kwargs)
+
+    monkeypatch.setattr(writeback, "_fill", each_page)
+    monkeypatch.setattr(writeback, "_write_date", the_page)
+    writeback.run(conn, client, settings, db.stamp(T0))
+
+    assert seen == ["free", writeback.WRITING_BACK] * 3
+    assert [closed_start(fake, n) for n in (1, 2, 3)] == [EDITED] * 3
+
+
+def test_a_write_kept_waiting_by_the_write_back_says_so(
+    conn: sqlite3.Connection, fake: FakeNotion, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    fake.put_page(DS, page(2, "Done"))
+    client = client_for(fake)
+    settings = settings_for()
+    passes.full_pass(conn, client, settings, SOURCE, db.stamp(T0))
+    service = a_write_service(conn, client, settings, tmp_path, write_wait_s=0.05)
+    version = conn.execute("SELECT version FROM pages WHERE id = ?", (page_id(2),)).fetchone()[0]
+    answers: list[dict] = []
+    send = client.patch_page
+
+    def patch_page(pid: str, body: dict) -> dict:
+        if not answers:
+            answers.append(service.handle(
+                {"op": "update_page", "profile": "editor", "caller": "test",
+                 "page_id": page_id(2), "expected_version": version,
+                 "properties": {"Closed At": {"start": "2026-10-10"}}}, os.getuid()))
+        return send(pid, body)
+
+    monkeypatch.setattr(client, "patch_page", patch_page)
+    writeback.run(conn, client, settings, db.stamp(T0))
+
+    (answer,) = answers
+    assert answer["ok"] is False and answer["code"] == "busy", answer
+    assert answer["error"].startswith(
+        "busy: the sync is writing a page back held the daemon for 0.05 s"), answer

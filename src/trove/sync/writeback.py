@@ -52,6 +52,10 @@ from trove.sync.write_journal import notion_error
 
 log = logging.getLogger("trove.sync")
 
+# Why the turn of writes is held while a page is written back: a write kept waiting
+# says so.
+WRITING_BACK = "the sync is writing a page back"
+
 
 def run(
     conn: sqlite3.Connection,
@@ -149,7 +153,7 @@ def _fill(
 
     # Its turn among the daemon's writes, from the look to the row in the database:
     # one of them in between would be written over.
-    with client.write_turn:
+    with client.write_turn.taken(WRITING_BACK):
         return _write_date(conn, client, settings, source, page_id, counters, candidate)
 
 

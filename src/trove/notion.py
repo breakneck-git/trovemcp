@@ -246,6 +246,37 @@ def _retry_after(raw: str | None, attempt: int) -> float:
     return seconds if 0 <= seconds < math.inf else _backoff(attempt)
 
 
+class WriteTurn:
+    """The turn to change pages in Notion: a write through the daemon holds it for
+    the whole call, the sync's write-back for one page it reads, writes and reads
+    back. Taken one at a time, in no order: a write waiting for it has no priority
+    over the write-back's next page. `holder` says why it is held, for a write kept
+    waiting to tell; None while a write through the daemon holds it, or nobody."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.holder: str | None = None
+
+    def acquire(self, timeout: float, holder: str | None = None) -> bool:
+        if not self._lock.acquire(timeout=timeout):
+            return False
+        self.holder = holder
+        return True
+
+    def release(self) -> None:
+        self.holder = None
+        self._lock.release()
+
+    @contextmanager
+    def taken(self, holder: str) -> Iterator[None]:
+        """Held, by `holder`, for the block; waited for as long as it takes."""
+        self.acquire(-1, holder)
+        try:
+            yield
+        finally:
+            self.release()
+
+
 def next_cursor(answer: dict) -> str | None:
     """The cursor of the next page; None only when Notion says has_more is false."""
     has_more = answer.get("has_more")
@@ -313,11 +344,10 @@ class NotionClient:
         self._clock = clock
         self._timeout_s = timeout_s
         self._lock = threading.Lock()
+        # The turn to change a page (`WriteTurn`).
+        self.write_turn = WriteTurn()
         # The slot: one request at a time goes through the throttle, a waiting
         # priority request first.
-        # The turn to change a page: a write through the daemon holds it for the
-        # whole call, the sync's writeback for a page it reads and then writes.
-        self.write_turn = threading.Lock()
         self._slot = threading.Condition()
         self._slot_busy = False
         self._priority_waiting = 0
