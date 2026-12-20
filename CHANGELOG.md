@@ -24,12 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The export writes each file to disk in pieces of about 1 MiB, the same bytes as
-  before, rather than making one text of the whole answer and then its bytes: over
-  100,000 items the peak of `trove-sync` during an export is 412 MB instead of 580 MB,
-  about that of the `query` itself. It lets go of the collections it read and of its
-  reader after every export, so a pass that changed nothing reads them anew
-  (about 3 s for 100,000 items).
+- The memory of `trove-sync` between passes no longer grows with the export: over
+  100,000 items it held 580 MB after the second export and grew on, and now stays
+  at about 225 MB. The export lets go of the collections it read and of its reader
+  after every export, so a pass that changed nothing reads them anew (about 3 s for
+  100,000 items). It writes each file to disk in pieces of about 1 MiB, the same
+  bytes as before, rather than making one text of the whole answer and then its
+  bytes: the peak during an export is 412 MB instead of 580 MB, about that of the
+  `query` itself.
 - A condition or a grouping through a path (`Author.Pen name`) reads what the path
   reaches once for each list of ids its first relation holds, not once an item:
   over 100,000 items linking to 2,000 pages, `query` takes 0.4 s instead of 1.3 s
