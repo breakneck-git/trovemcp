@@ -258,7 +258,8 @@ class Worker:
                 self._unexpected(page_id, queued_at, attempts, exc)
             else:
                 # The bounds it was read under go with it: other bounds, read anew.
-                too_large = json.dumps({"blocks": reader.blocks, "gets": reader.gets,
+                too_large = json.dumps({"blocks": reader.blocks,
+                                        "gets": reader.gets - reader.unanswered,
                                         "blocks_max": body_read.TREE_BLOCKS_MAX,
                                         "gets_max": reader.gets_max})
                 self._store(reading, (None, None, None), too_large)

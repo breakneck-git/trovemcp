@@ -87,13 +87,16 @@ class Reader:
         self._resumable = resumable
         self.gets_max = CALL_GETS_MAX if gets_max is None else gets_max
         self.gets = 0
+        # Of `gets`, those that got no answer and were sent again (`resumable`):
+        # spent, but no part of reading the tree, so not held to `gets_max`.
+        self.unanswered = 0
         self.blocks = 0
         # The first answer: when Notion read the body (`sync/bodies.py`).
         self.first_answer: Answer | None = None
 
     def get(self, call: Any, oid: str) -> dict:
         """One GET, counted; its failure is `write_journal.read`'s `Failed`."""
-        if self.gets >= self.gets_max:
+        if self.gets - self.unanswered >= self.gets_max:
             raise OutOfGets(*_too_large(self.gets_max))
         self.gets += 1
         result: dict = read(call, oid)
@@ -153,6 +156,7 @@ class Reader:
             except Failed as exc:
                 if exc.answered or not self._resumable:
                     raise
+                self.unanswered += 1
                 yield exc
 
 

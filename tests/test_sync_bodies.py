@@ -851,6 +851,23 @@ def test_a_body_cut_by_a_request_with_no_answer_is_read_on_from_that_request(
     assert (kept["markdown"], kept["body_version"]) == (now["markdown"], now["body_version"])
 
 
+def test_requests_with_no_answer_do_not_make_a_body_read_on_too_large(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_read, "TREE_GETS_MAX", 4)  # the body's three and one
+    clock = FakeClock()
+    worker = _cut_by_no_answer(conn, fake, clock)
+    fake.fail(r"/v1/blocks/.*/children", 503, times=3, retry_after="0")
+    worker.drain(1, threading.Event())  # a second round with no answer
+    assert stored(conn, 1) is None
+
+    worker.drain(3, threading.Event())
+
+    kept, now = stored(conn, 1), live(conn, fake, 1)
+    assert kept["too_large"] is None
+    assert (kept["markdown"], kept["body_version"]) == (now["markdown"], now["body_version"])
+
+
 def test_a_body_cut_by_no_answer_and_edited_since_is_read_anew_whole(conn, fake) -> None:
     clock = FakeClock()
     worker = _cut_by_no_answer(conn, fake, clock)
