@@ -52,6 +52,10 @@ def test_the_clock_is_read_in_one_place() -> None:
     assert _spelled(r"datetime\.now\(") == ["db.py"]
 
 
+def test_the_requests_of_a_pass_are_charged_in_one_place() -> None:
+    assert _spelled(r"\.requests - before\.requests") == ["sync/write.py"]
+
+
 def test_a_message_of_the_write_socket_is_made_in_one_place() -> None:
     assert _spelled(r'\.encode\(\) \+ b"\\n"') == ["write_protocol.py"]
 

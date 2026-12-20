@@ -18,7 +18,7 @@ from typing import Any
 
 from trove import body_search, db
 from trove.flatten import capped, strip_volatile
-from trove.notion import STOPPED
+from trove.notion import STOPPED, RequestStats
 from trove.schema_map import property_name
 from trove.settings import Source
 from trove.sync import body_queue
@@ -47,6 +47,12 @@ class RunCounters:
     seen_lag_max_s: float | None = None
     # Pages not written: their `last_edited_time` is no time (`pages.edited_at`).
     pages_refused: int = 0
+
+    def charge(self, before: RequestStats, after: RequestStats) -> None:
+        """The requests and 429 answers of the pass: what the client counted from
+        `before` to `after`."""
+        self.requests = after.requests - before.requests
+        self.http_429 = after.http_429 - before.http_429
 
 
 @dataclass(frozen=True)

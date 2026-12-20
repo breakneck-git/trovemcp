@@ -567,9 +567,7 @@ def finish_incremental(
     error: str | None,
 ) -> None:
     """Record the end of an incremental pass in one transaction."""
-    after = client.stats()
-    counters.requests = after.requests - before.requests
-    counters.http_429 = after.http_429 - before.http_429
+    counters.charge(before, client.stats())
     with write.transaction(conn):
         write.record_attempt(conn, source.name, "incremental", started_at, error)
         if error is None:
@@ -904,9 +902,7 @@ def finish_pass(
     """Record the end of a full pass; `attempt_failed=False` keeps `error` off the attempt,
     `newest_read` moves `success_at` though the pass is not whole: the next incremental
     one goes on from here."""
-    after = client.stats()
-    counters.requests = after.requests - before.requests
-    counters.http_429 = after.http_429 - before.http_429
+    counters.charge(before, client.stats())
     # One transaction: the state never says a pass ended that the journal lacks.
     with write.transaction(conn):
         write.record_attempt(

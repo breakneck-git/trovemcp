@@ -114,9 +114,7 @@ def discover(
             hint = ("; check the token, and that the integration is connected to the "
                     "databases in Notion")
         log.warning("discovery of data sources failed: %s%s", error, hint)
-    after = client.stats()
-    counters.requests = after.requests - before.requests
-    counters.http_429 = after.http_429 - before.http_429
+    counters.charge(before, client.stats())
     with write.transaction(conn):
         write.write_run(conn, "discover", None, now, db.utc_now(), error is None, error, counters)
     return added

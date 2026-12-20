@@ -102,9 +102,7 @@ def run(
         parts = ([f"{len(refused)} refused, the first {refused[0]}"] if refused else []) + (
             [stopped] if stopped else [])
         error = "; ".join(parts) or None
-        after = client.stats()
-        counters.requests = after.requests - before.requests
-        counters.http_429 = after.http_429 - before.http_429
+        counters.charge(before, client.stats())
         with write.transaction(conn):
             write.write_run(conn, "writeback", source.name, at, db.utc_now(),
                             error is None, error, counters)
