@@ -95,6 +95,51 @@ def test_text_that_is_lossless_comes_back(runs: tuple) -> None:
     assert _back([block("paragraph", *runs)]) == (True, True)
 
 
+def _marks(rich: list[dict[str, Any]]) -> list[tuple[str, bool, bool]]:
+    """Each character of a text with its bold and its code."""
+    return [(c, bool(r.get("annotations", {}).get("bold")),
+             bool(r.get("annotations", {}).get("code")))
+            for r in rich for c in r["text"]["content"]]
+
+
+@pytest.mark.parametrize("runs", [
+    (text("a ", bold=True), text("b", bold=True, code=True), text(" c", bold=True)),
+    (text("a", bold=True), text(" ", bold=True), text("b", bold=True, code=True),
+     text(" ", bold=True), text("c", bold=True)),
+])
+def test_spaces_inside_a_bold_stretch_around_code_stay_bold(runs: tuple) -> None:
+    """A space between bold text and a bold code span is inside the bold: it
+    keeps it through markdown and back, and the version tells it from a plain one."""
+    blocks = [block("paragraph", *runs)]
+    plain = [block("paragraph", text("a", bold=True), " ",
+                   text("b", bold=True, code=True), " ", text("c", bold=True))]
+
+    (back,) = parse(render(blocks).markdown)
+
+    assert _back(blocks) == (True, True), render(blocks).markdown
+    assert _marks(back["paragraph"]["rich_text"]) == [
+        ("a", True, False), (" ", True, False), ("b", True, True),
+        (" ", True, False), ("c", True, False)]
+    assert render(blocks).version != render(plain).version
+
+
+@pytest.mark.parametrize("runs", [
+    (text("a ", bold=True), "b"),
+    ("a", text(" b", italic=True)),
+    (text("a ", bold=True), text("b", italic=True)),
+    (text("a ", bold=True), text("b", href="https://example.com/"),),
+])
+def test_a_space_at_the_edge_of_a_mark_s_stretch_leaves_it(runs: tuple) -> None:
+    """Where the mark ends at the space, markdown cannot hold the mark on it."""
+    blocks = [block("paragraph", *runs)]
+
+    (back,) = parse(render(blocks).markdown)
+
+    assert _back(blocks) == (True, True), render(blocks).markdown
+    assert [c for c, bold, _ in _marks(back["paragraph"]["rich_text"]) if bold] in (
+        [], ["a"])
+
+
 def test_a_language_notion_lacks_is_plain_text() -> None:
     (code,) = parse("```brainfudge\n+\n```\n")
     assert code["code"]["language"] == "plain text"

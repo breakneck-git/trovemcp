@@ -33,8 +33,9 @@ children attached under its own key `children`, and answers three things:
   It holds no time and no other id.
 
 The normalized text is the text markdown can carry: split into lines, spaces
-and tabs at the ends of a line dropped, the spaces at the edges of a marked run
-taken out of its marks, runs of the same marks merged. `render` writes that
+and tabs at the ends of a line dropped, the spaces at the edges of a linked run
+taken out of its marks and link, those at the edges of a stretch of bold,
+slanted or struck runs out of that mark, runs of the same marks merged. `render` writes that
 text, so its markdown read back is the same tree (the parser, next commit).
 """
 
@@ -44,7 +45,7 @@ import hashlib
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 from urllib.parse import quote
 
@@ -55,7 +56,7 @@ from trove.write_base import Refused, Span, rich_text
 # The version of `render` the sync's stored bodies were made by: raised when
 # a change to it changes the markdown or the version of a tree already
 # rendered, so the stored ones are read and rendered again.
-RENDER_REV = 3
+RENDER_REV = 4
 
 HEADINGS = {f"heading_{n}": n for n in (1, 2, 3, 4)}
 LIST_ITEMS = ("bulleted_list_item", "numbered_list_item", "to_do")
@@ -183,25 +184,51 @@ def _trimmed(line: list[_Run]) -> list[_Run]:
     return line
 
 
+_EMPHASIS = ("bold", "italic", "strikethrough")
+
+
 def _edges(line: list[_Run]) -> list[_Run]:
-    """Spaces at the edges of a bold, slanted, struck or linked run moved out of it."""
-    out = []
+    """Spaces at the edges of a linked run moved out of it, and those at the edges
+    of a stretch of bold, slanted or struck runs out of that mark: a space between
+    two runs of a mark stays in it (`**a `b` c**`)."""
+    pieces: list[_Run] = []  # each run of text cut into its edge spaces and its core
     for run in line:
         if run.code or not (run.bold or run.italic or run.strikethrough or run.href):
-            out.append(run)
+            pieces.append(run)
             continue
         core = run.text.strip(_SPACE)
         if not core:
-            out.append(_Run(run.text, underline=run.underline, color=run.color))
-            continue
-        head = run.text[: len(run.text) - len(run.text.lstrip(_SPACE))]
-        tail = run.text[len(run.text.rstrip(_SPACE)):]
-        if head:
-            out.append(_Run(head, underline=run.underline, color=run.color))
-        out.append(_Run(core, *run.key()))
-        if tail:
-            out.append(_Run(tail, underline=run.underline, color=run.color))
-    return out
+            head, tail = run.text, ""
+        else:
+            head = run.text[: len(run.text) - len(run.text.lstrip(_SPACE))]
+            tail = run.text[len(run.text.rstrip(_SPACE)):]
+        # A space is text, not a mention's; a link holds none at its edge, nor
+        # do the marks of its text.
+        bare = (_Run("", underline=run.underline, color=run.color) if run.href
+                else replace(run, kind="text", raw=None))
+        pieces += [replace(bare, text=head)] if head else []
+        pieces += [replace(run, text=core)] if core else []
+        pieces += [replace(bare, text=tail)] if tail else []
+    for mark in _EMPHASIS:
+        n = 0
+        while n < len(pieces):
+            if not getattr(pieces[n], mark):
+                n += 1
+                continue
+            end = next((k for k in range(n, len(pieces)) if not getattr(pieces[k], mark)),
+                       len(pieces))
+            inside = [k for k in range(n, end) if pieces[k].code or pieces[k].text.strip(_SPACE)]
+            for k in range(n, end):
+                if not inside or k < inside[0] or k > inside[-1]:
+                    pieces[k] = _without(pieces[k], mark)
+            n = end
+    return pieces
+
+
+def _without(run: _Run, mark: str) -> _Run:
+    return replace(run, bold=run.bold and mark != "bold",
+                   italic=run.italic and mark != "italic",
+                   strikethrough=run.strikethrough and mark != "strikethrough")
 
 
 def _merged(line: list[_Run]) -> list[_Run]:
