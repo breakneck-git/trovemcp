@@ -814,8 +814,7 @@ class AdminWrites:
             after = {key: target.taken(patched, key) for key in body}
             answer = {
                 "ok": True, "write_id": journal.id, target.kind: target.shown(patched),
-                "diff": {key: [target.flat(key, before.held[key]), target.flat(key, after[key])]
-                         for key in body},
+                "diff": _flat_diff(body, before.held, after, target.flat),
                 **target.extra(before.held),
             }
             journal.end("done", after_json=canonical_json(after))
@@ -1057,11 +1056,10 @@ def _database_flat(key: str, raw: Any) -> Any:
     return raw
 
 
-def _flat_diff(keys: Iterable[str], before: Mapping[str, Any],
-               after: Mapping[str, Any]) -> dict[str, list[Any]]:
-    """{field: [before, after]} for `keys`, each as an answer shows it."""
-    return {key: [_database_flat(key, before[key]), _database_flat(key, after[key])]
-            for key in keys}
+def _flat_diff(keys: Iterable[str], before: Mapping[str, Any], after: Mapping[str, Any],
+               flat: Callable[[str, Any], Any] = _database_flat) -> dict[str, list[Any]]:
+    """{field: [before, after]} for `keys`, each as an answer shows it (`flat`)."""
+    return {key: [flat(key, before[key]), flat(key, after[key])] for key in keys}
 
 
 def _database_holds(key: str, now: Any, sent: Any) -> bool:
