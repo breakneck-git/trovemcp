@@ -1563,3 +1563,17 @@ def test_a_prefix_is_not_taken_off_the_anchor(
     answer = _comment(daemon, "x", anchor="## Weekly plan")
 
     assert answer["code"] == "invalid_value" and "matches 0 blocks" in answer["error"], answer
+
+
+def test_a_comment_found_in_another_form_of_its_text_is_as_asked(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = _comment(daemon, "Cafe\u0301 note", idempotency_key="note-form")
+    age(daemon, lost["write_id"], 61)
+    others = _others_comment(fake, "Caf\u00e9 note ")
+
+    again = _comment(daemon, "Cafe\u0301 note", idempotency_key="note-form")
+
+    assert again["ok"] is True and again["comment_id"] == others["id"], again
+    assert "not_as_asked" not in again, again

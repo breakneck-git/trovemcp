@@ -65,6 +65,7 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     Unknown,
+    as_compared,
     before_repeat,
     failure,
     held_to_asked,
@@ -304,8 +305,8 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     found = one_made(candidates, open_other, "comment")
     if found is None:
         return None
-    differs = [] if body.plain_of(found.get("rich_text") or []) \
-        == body.plain_of(body.inline(text)) else ["text"]
+    differs = [] if as_compared(body.plain_of(found.get("rich_text") or [])) \
+        == as_compared(body.plain_of(body.inline(text))) else ["text"]
     return found, held_to_asked(found, differs, journal.lost_at, "comment")
 
 

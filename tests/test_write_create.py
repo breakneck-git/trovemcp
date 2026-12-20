@@ -1853,3 +1853,36 @@ def test_another_request_after_a_lost_post_that_breaks_before_its_post_says_none
     again = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
     assert again["ok"] is True and again["created"] is True, again
     assert len(fake.posts()) == 2 and len(created_ids(fake)) == 1
+
+
+# -- what the look compares: text and emoji as Notion may keep them -----------------
+
+
+def test_a_text_and_an_emoji_found_in_another_form_are_as_asked(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Composed or not, with blanks at the ends or not; an emoji with its variation
+    selector or without: the same text, the same icon."""
+    put_others(fake, "Caf\u00e9")
+    fake.page(OTHERS)["icon"] = {"type": "emoji", "emoji": "\u2764"}
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    answer = create(daemon, properties={"Name": " Cafe\u0301 "}, icon="\u2764\ufe0f")
+
+    assert answer["ok"] is True and answer["id"] == OTHERS, answer
+    assert "not_as_asked" not in answer, answer
+
+
+def test_the_icon_of_a_page_made_from_a_template_is_not_held_to_the_one_asked(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A template may set its own icon over the one asked."""
+    put_others(fake, "Mine")
+    fake.page(OTHERS)["icon"] = {"type": "emoji", "emoji": "\U0001f4cc"}
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    answer = create(daemon, properties={"Name": "Mine"}, icon="\U0001f4da",
+                    template="default")
+
+    assert answer["ok"] is True and answer["id"] == OTHERS, answer
+    assert "not_as_asked" not in answer, answer

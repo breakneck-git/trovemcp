@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import sqlite3
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -152,6 +153,12 @@ def one_made(candidates: list[dict], open_other: Callable[[dict], int | None],
     if other is not None:
         raise Ambiguous([found["id"]], other, made=made)
     return found
+
+
+def as_compared(text: str) -> str:
+    """A text as a look for a lost POST compares it: composed (NFC), without the
+    blanks at its ends."""
+    return unicodedata.normalize("NFC", text).strip()
 
 
 def held_to_asked(found: dict, not_as_asked: list[str], lost_at: datetime | None,

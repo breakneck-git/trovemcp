@@ -104,9 +104,10 @@ import json
 import logging
 import sqlite3
 import time
+import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from typing import Any, NamedTuple, overload
@@ -1407,8 +1408,10 @@ class WriteService:
         was read: one that could not be is not named, nor one whose body asked is not
         kept (`body_kept` False)."""
         props = by_id(page.get("properties") or {})
-        differs = [p.name for p in create.planned if not landed(p, props.get(p.pid))]
-        if create.icon is not None and not _icon_as(page, create.icon):
+        differs = [p.name for p in create.planned if not _found_as(p, props.get(p.pid))]
+        # A template may set its own icon over the one asked, as it fills the body.
+        if create.icon is not None and create.template is None \
+                and not _icon_as(page, create.icon):
             differs.append("icon")
         if not body_kept:
             return False, differs
@@ -3478,8 +3481,44 @@ def _unchanged(before: Any, now: Any) -> bool:
 
 def _icon_as(page: dict, icon: Any) -> bool:
     """Whether the page's icon is `icon`, as asked: the one rule of an icon, a file's
-    signed link left out (`strip_file`)."""
-    return strip_file(page.get("icon")) == strip_file(icon)
+    signed link left out (`strip_file`), an emoji with its variation selector or
+    without."""
+    return _one_emoji(strip_file(page.get("icon"))) == _one_emoji(strip_file(icon))
+
+
+def _one_emoji(icon: Any) -> Any:
+    if not isinstance(icon, dict) or icon.get("type") != "emoji":
+        return icon
+    emoji = unicodedata.normalize("NFC", icon.get("emoji") or "").replace("\ufe0f", "")
+    return {**icon, "emoji": emoji}
+
+
+def _found_as(planned: Planned, prop: dict | None) -> bool:
+    """`landed` for a page found after a lost answer: a text is compared composed
+    (NFC) and without the blanks at its ends."""
+    if planned.kind not in ("title", "rich_text") or not prop:
+        return landed(planned, prop)
+    return landed(
+        replace(planned, api=_compared_runs(planned.api)),
+        {**prop, planned.kind: _compared_runs(prop.get(planned.kind) or [])},
+    )
+
+
+def _compared_runs(rich: list[dict]) -> list[dict]:
+    """A rich text with each text composed, and no blanks at the ends of the whole."""
+    out = []
+    for item in rich:
+        if (item.get("type") or "text") == "text":
+            content = (item.get("text") or {}).get("content", item.get("plain_text", ""))
+            item = {**item, "text": {**(item.get("text") or {}),
+                                     "content": unicodedata.normalize("NFC", content)}}
+            item.pop("plain_text", None)
+        out.append(item)
+    for index, strip in ((0, str.lstrip), (-1, str.rstrip)):
+        if out and (out[index].get("type") or "text") == "text":
+            text = out[index]["text"]
+            out[index] = {**out[index], "text": {**text, "content": strip(text["content"])}}
+    return out
 
 
 def _icon_landed(page: dict, body: dict) -> bool:

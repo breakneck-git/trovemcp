@@ -132,6 +132,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The look for what a lost `create_page` or `add_comment` made compares texts
+  composed (NFC) and without blanks at their ends, and an emoji icon with or
+  without its variation selector: what is the same is no longer named in
+  `not_as_asked`. A page asked with a `template` is not held to the `icon`
+  asked, which the template may replace.
 - Emphasis beside a letter where its sign meets punctuation (`a**(b)**`, bold text
   then a bold code span then a letter) is read back: `read_body` writes that letter
   as a character reference (`&#x61;`), and the block is lossless. Its markdown wrote
