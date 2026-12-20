@@ -1024,7 +1024,8 @@ uv run python tools/text_guard.py FILE   # an issue or release notes, before the
 
 The wrapper runs `uv run pytest -q` in parallel processes (pytest-xdist: `-n 4`, or
 `--workers N`, or `TROVE_TEST_WORKERS=N`; 0 runs it in one process) and exits with
-pytest's exit code; with 125 when it cannot start: a count of workers that is not a
+pytest's exit code (without a `TROVE_DEPLOYMENT_GUARD` file its last line says the
+deployment guard did not run, see CONTRIBUTING.md); with 125 when it cannot start: a count of workers that is not a
 whole number of 0 or more, or a lock path that is not a plain file. If another full
 run holds the lock it prints who holds it and waits; extra arguments go straight to
 pytest, and a `-n` among them wins. For a quick run of a single file while working,

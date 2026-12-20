@@ -25,6 +25,20 @@ uv run mypy              # types of src, tests, tools and examples, as CI runs i
 Tests build their own synthetic databases (`tests/db_fixtures.py`) and never
 touch a real workspace.
 
+One marker is left out of that run, and of CI: `host`
+(`tests/test_readonly_account.py`), which checks that an account allowed only to
+read a live sync database cannot write to it. It is run by hand, on the machine
+that runs the sync, as that reader:
+
+```bash
+TROVE_LIVE_DB=<sync database> TROVE_SYNC_USER=<sync account> \
+TROVE_READER_GROUP=<readers' group> \
+uv run pytest -m host tests/test_readonly_account.py
+```
+
+A test without one of the three variables it needs is skipped, so read the
+summary: a skipped `host` test checked nothing.
+
 ## Tests and data
 
 - Use synthetic data only: invented collections, fields and names
