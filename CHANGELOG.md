@@ -103,10 +103,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- A profile file its group or all may write, or in a directory its group or all
-  may write without the sticky bit (the link's and the file's, where the path is a
-  link), is refused as a broken one is: every write
-  is `config_invalid` until `chmod g-w,o-w` mends it. Whoever could write it gave
+- A profile file its group or all may write is refused as a broken one is, and so
+  is one whose path, from the root down and links followed, holds a directory its
+  group or all may write: without the sticky bit at all, and with it where what
+  lies in it belongs to none of root, the account `trove-sync` runs as and the
+  directory's owner (as ssh's StrictModes). Every write is then `config_invalid`,
+  the refusal naming the link of the path and how to mend it (`chmod g-w,o-w` or
+  `chown`). Whoever could write the file, or put another in its place, gave
   themself any profile.
 
 ### Fixed

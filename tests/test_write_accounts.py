@@ -25,6 +25,7 @@ from test_write_create import age, create
 from test_write_daemon import P1, PROFILES, Daemon
 from test_write_peer import _update, _with_peer
 
+from trove import profiles
 from trove import settings as trove_settings
 from trove.errors import ConfigInvalid
 from trove.profiles import ProfileStore
@@ -672,3 +673,129 @@ def test_a_link_in_a_directory_others_may_write_to_a_profile_file_is_refused(
     assert loaded.profiles is None
     assert loaded.error == (
         f"{loose} may be written by others (mode 0777): run chmod g-w,o-w {loose}")
+
+
+# -- every link of the path, from the root down (as ssh's StrictModes) --------------
+#
+# A directory others may write, with the sticky bit, lets each remove only what is
+# theirs: what lies in it must belong to root, to the account trove-sync runs as, or
+# to the owner of that directory. Another owner is no account a test can make: its
+# uid is put in what the look at the path sees.
+
+STRANGER = 4_000_001
+
+
+def owned_by(monkeypatch: pytest.MonkeyPatch, owners: dict[Path, int]) -> None:
+    """The look at each link of the path sees each of `owners` owned by its uid."""
+    real_lstat = profiles._lstat
+    uids = {os.path.realpath(path): uid for path, uid in owners.items()}
+
+    def lstat(at: str | os.PathLike[str]) -> os.stat_result:
+        st = real_lstat(at)
+        uid = uids.get(os.path.realpath(at))
+        if uid is None:
+            return st
+        fields = list(st)
+        fields[4] = uid
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(profiles, "_lstat", lstat)
+
+
+def sticky_with_a_file(tmp_path: Path) -> Path:
+    where = tmp_path / "shared"
+    where.mkdir()
+    where.chmod(0o1777)
+    path = where / "profiles.toml"
+    path.write_text('[profiles.editor]\nwrite = ["example_db"]\n')
+    path.chmod(0o640)
+    return path
+
+
+def test_a_profile_file_of_another_owner_in_a_sticky_directory_others_write_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = sticky_with_a_file(tmp_path)
+    owned_by(monkeypatch, {path: STRANGER})
+    try:
+        loaded = ProfileStore(path, lambda: {"example_db"}).load()
+    finally:
+        path.parent.chmod(0o750)
+
+    real, where = Path(os.path.realpath(path)), Path(os.path.realpath(path.parent))
+    assert loaded.profiles is None
+    assert loaded.error == (
+        f"{real} is owned by uid {STRANGER} in {where}, which others may write "
+        f"(mode 1777): chown it to root, to the account trove-sync runs as or to the "
+        f"owner of {where}, or run chmod g-w,o-w {where}")
+
+
+@pytest.mark.parametrize("owner", ["root", "the directory's"])
+def test_a_profile_file_of_root_or_the_directorys_owner_in_a_sticky_directory_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str
+) -> None:
+    path = sticky_with_a_file(tmp_path)
+    if owner == "root":
+        owned_by(monkeypatch, {path: 0})
+    else:
+        owned_by(monkeypatch, {path.parent: STRANGER, path: STRANGER})
+    try:
+        loaded = ProfileStore(path, lambda: {"example_db"}).load()
+    finally:
+        path.parent.chmod(0o750)
+
+    assert loaded.error is None
+
+
+def test_a_grandparent_others_may_write_without_the_sticky_bit_is_refused(
+    tmp_path: Path
+) -> None:
+    top = tmp_path / "top"
+    top.mkdir()
+    path = profile_file_in(top, 0o640, 0o750)
+    top.chmod(0o777)
+    try:
+        loaded = ProfileStore(path, lambda: {"example_db"}).load()
+    finally:
+        top.chmod(0o750)
+
+    real = Path(os.path.realpath(top))
+    assert loaded.profiles is None
+    assert loaded.error == (
+        f"{real} may be written by others (mode 0777): run chmod g-w,o-w {real}")
+
+
+def test_a_link_to_a_file_of_another_owner_in_a_sticky_directory_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = sticky_with_a_file(tmp_path)
+    owned_by(monkeypatch, {target: STRANGER})
+    safe = tmp_path / "safe"
+    safe.mkdir(mode=0o750)
+    link = safe / "link.toml"
+    link.symlink_to(target)
+    try:
+        loaded = ProfileStore(link, lambda: {"example_db"}).load()
+    finally:
+        target.parent.chmod(0o750)
+
+    assert loaded.profiles is None
+    assert loaded.error is not None and f"is owned by uid {STRANGER}" in loaded.error
+
+
+def test_the_rule_is_the_same_with_write_accounts(
+    short_dir: Path, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    d = Daemon(short_dir, fake, accounts=_accounts({ME: ("*",)}))
+    try:
+        assert _update(d)["ok"] is True
+        short_dir.chmod(0o1777)
+        owned_by(monkeypatch, {d.profiles_path: STRANGER})
+
+        answer = _update(d)
+    finally:
+        short_dir.chmod(0o700)
+        d.close()
+
+    assert answer["ok"] is False and answer["code"] == "config_invalid", answer
+    assert f"is owned by uid {STRANGER}" in answer["error"]

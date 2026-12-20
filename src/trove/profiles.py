@@ -41,6 +41,7 @@ import threading
 import tomllib
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -318,7 +319,7 @@ class ProfileStore:
                 self._loaded = Loaded(str(self._path), None, None, exc.strerror or str(exc))
                 return self._loaded
             known = frozenset(self._known())
-            around = _directories_of(self._path)
+            around = _chains_of(self._path)
             if self._loaded is not None and _stamp(st, known, around) == self._stamp:
                 return self._loaded
             # The stamp is of the file read: another put at the path since the
@@ -337,7 +338,7 @@ class ProfileStore:
         one open file: another put at the path since it was looked at cannot give
         one of them. `seen` is told for a file that cannot be read. A file others
         may write, or put another in the place of (`_loose`), is not used: whoever
-        may gives themself any profile. `around` is its directories (`_directories_of`)."""
+        may gives themself any profile. `around` is the links of its path (`_chains_of`)."""
         try:
             with self._path.open("rb") as file:
                 st = os.fstat(file.fileno())
@@ -360,47 +361,68 @@ class ProfileStore:
         return Loaded(str(self._path), profiles, sha, None, owner), st
 
 
-# The directories of the profile file, each with its mode (None: it cannot be
-# looked at): the one the path names it in, and the one it is in once links are
-# followed. Either may put another file in its place.
-_Around = tuple[tuple[Path, int | None], ...]
+# The links of the path of the profile file, from the root down, each with its mode
+# and owner (`_chain`): the path the link names, where it is a link, then the file.
+_Link = tuple[str, int, int]
+_Around = tuple[tuple[_Link, ...], ...]
 _Stamp = tuple[int, int, int, int, int, _Around, frozenset[str]]
 
 
 def _stamp(st: os.stat_result, known: frozenset[str], around: _Around) -> _Stamp:
     """What, moved, has the file read again: mtime, ctime (a write whose mtime was
     put back, of the same size, moves it; no call sets it; a chmod moves it too),
-    size, inode, owner (a chown leaves the mtime as it was), its directories and
-    their modes, and the collections."""
+    size, inode, owner (a chown leaves the mtime as it was), the links of its path
+    with their modes and owners, and the collections."""
     return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, st.st_uid, around, known)
 
 
-def _directories_of(path: Path) -> _Around:
-    """The directory `path` names the file in and the one the file is in, links
-    followed, each once, with its mode."""
-    dirs = dict.fromkeys([path.parent, Path(os.path.realpath(path)).parent])
-    return tuple((d, _mode_of(d)) for d in dirs)
+# The look at one link of the path, a link itself not followed.
+_lstat = os.lstat
 
 
-def _mode_of(directory: Path) -> int | None:
-    """The mode of `directory`; None when it cannot be looked at."""
-    try:
-        return os.stat(directory).st_mode
-    except OSError:
-        return None
+def _chains_of(path: Path) -> _Around:
+    """The links of the path of the file, from the root down: of the path as
+    named, its directory's links followed, where it is a link, then of the file it
+    leads to. Whoever may put another in the place of any of them chooses the file."""
+    real = Path(os.path.realpath(path))
+    named = Path(os.path.realpath(path.parent)) / path.name
+    return tuple(_chain(p) for p in dict.fromkeys([named, real]))
+
+
+def _chain(path: Path) -> tuple[_Link, ...]:
+    """Each link of `path`, the root first: where, its mode and its owner; up to
+    the first that cannot be looked at."""
+    links: list[_Link] = []
+    for at in [*reversed(path.parents), path]:
+        try:
+            st = _lstat(at)
+        except OSError:
+            break
+        links.append((str(at), st.st_mode, st.st_uid))
+    return tuple(links)
 
 
 def _loose(path: Path, mode: int, around: _Around) -> str | None:
-    """Why the profile file at `path` (links followed), of `mode`, in the
-    directories `around`, may be written by others than its owner, or have
-    another put in its place: it is writable by its group or by all, or one of
-    them is without the sticky bit; None when it is not. A directory that cannot be
-    looked at is not judged."""
+    """Why the profile file at `path` (links followed), of `mode`, may be written by
+    others than its owner, or have another put in its place, by the links of its
+    path `around`, as ssh's StrictModes judges them; None when it may not. The
+    file is writable by its group or by all; or a directory on the way is, and
+    has no sticky bit; or it has, and what lies in it belongs to none of root, the
+    account this process runs as and the directory's owner. Where no one but its
+    owner may write a directory, the owner of what lies in it is not looked at."""
     if mode & (stat.S_IWGRP | stat.S_IWOTH):
-        return _open_to_others(path, mode)
-    for directory, of in around:
-        if of is not None and of & (stat.S_IWGRP | stat.S_IWOTH) and not of & stat.S_ISVTX:
-            return _open_to_others(directory, of)
+        return _open_to_others(Path(path), mode)
+    for chain in around:
+        for (where, of, owner), (inside, _mode, inside_owner) in pairwise(chain):
+            if not of & (stat.S_IWGRP | stat.S_IWOTH):
+                continue
+            if not of & stat.S_ISVTX:
+                return _open_to_others(Path(where), of)
+            if inside_owner not in (0, os.getuid(), owner):
+                return (f"{inside} is owned by uid {inside_owner} in {where}, which others "
+                        f"may write (mode {stat.S_IMODE(of):04o}): chown it to root, to the "
+                        f"account trove-sync runs as or to the owner of {where}, or run "
+                        f"chmod g-w,o-w {where}")
     return None
 
 

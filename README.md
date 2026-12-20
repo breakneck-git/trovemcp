@@ -824,8 +824,11 @@ the file holds, and a broken file or an unknown profile is `config_invalid` for
 one that may (and, with no table, for any account when there is no file to have
 an owner). A profile file its group or all may write, or in a directory its group
 or all may write that has no sticky bit, counts as broken: whoever may write it, or
-put another in its place, gives themself any profile. A link is followed: the
-file it leads to, its directory and the link's own are looked at. The refusal names the file
+put another in its place, gives themself any profile. Every directory of its path
+is looked at, from the root down, links followed (the link's own path too): one
+its group or all may write with the sticky bit is fine only where what lies in it
+belongs to root, to the account `trove-sync` runs as or to that directory's
+owner, as ssh's StrictModes has it. The refusal names the file
 or the directory and its mode; `chmod g-w,o-w` on it mends it. A group may read it
 (0640 on the file, 0750 on its directory). The server looks at the profile file before it calls `trove-sync` at
 all, and then refuses a write itself, whatever the account and with no row in
