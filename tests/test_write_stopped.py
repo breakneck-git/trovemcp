@@ -156,7 +156,12 @@ def _refused_revert(d: Daemon, write_id: int, profile: str = "editor") -> dict:
 
 
 def _did_not_land(d: Daemon, write_id: int, answer: dict) -> None:
-    assert answer["code"] == "invalid_value" and "did not land" in answer["error"], answer
+    assert answer["code"] == "invalid_value", answer
+    # The page as before says the write is not there now, not that it never landed: a
+    # write undone since looks the same.
+    assert f"write {write_id}: its daemon stopped in the middle of it" in answer["error"]
+    assert "holds what it held before it: it did not land, or was undone since; nothing to " \
+        "revert" in answer["error"], answer
     row = _row(d, write_id)
     assert (row["state"], row["reason"]) == ("failed", "not_landed"), row
 

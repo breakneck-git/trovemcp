@@ -1842,9 +1842,9 @@ class WriteService:
     def _stopped(self, profile: Profile, row: sqlite3.Row) -> None:
         """A write of `_BEFORE_SENT` an earlier daemon stopped in (`close_stopped`):
         the page read, within the profile's level for its revert, to tell whether
-        it landed. Still as before the write, it did not: the row is closed
-        `failed`. Otherwise it landed, or the page was edited since: the row stays
-        `unknown`. Refused either way: there is nothing to revert, or nothing
+        it landed. Holding what it held before the write, it did not land, or was
+        undone since: the two look the same, and the row is closed `failed`.
+        Otherwise it landed, or the page was edited since: the row stays `unknown`. Refused either way: there is nothing to revert, or nothing
         journaled after the write to check a revert against. A list of 25 or more
         that cannot be read whole does not tell: `outcome_unknown`, and the row stays
         as it is for the next revert to look again."""
@@ -1868,9 +1868,9 @@ class WriteService:
             stopped = _Journal(self._conn)
             stopped.id = write_id
             stopped.close("failed", reason="not_landed")
-            raise Refused("invalid_value", f"write {write_id} did not land: its daemon "
-                          f"stopped before it, and page {page_id} holds what it held "
-                          "before the write; nothing to revert")
+            raise Refused("invalid_value", f"write {write_id}: its daemon stopped in the "
+                          f"middle of it, and page {page_id} holds what it held before it: "
+                          "it did not land, or was undone since; nothing to revert")
         raise Refused("invalid_value", f"write {write_id} may have landed: its daemon "
                       f"stopped in the middle of it, and page {page_id} is not as it was "
                       "before the write, by it or by another edit; look at the page and "
