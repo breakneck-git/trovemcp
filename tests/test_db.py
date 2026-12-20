@@ -79,6 +79,12 @@ def test_writer_enables_wal(db_path: Path) -> None:
     assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
 
 
+def test_reader_waits_for_a_busy_database(db_path: Path) -> None:
+    db.open_writer(db_path).close()
+    reader = db.open_reader(db_path)
+    assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+
+
 def test_migrate_is_idempotent(db_path: Path) -> None:
     db.open_writer(db_path).close()
     conn = db.open_writer(db_path)
