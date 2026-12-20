@@ -431,6 +431,28 @@ def test_an_empty_body_under_a_page_in_the_trash_keeps_the_body_before(conn, fak
     assert queued(conn)[page_id(CHILD)]["last_error"] == held
 
 
+def test_a_body_kept_too_large_read_empty_under_a_page_in_the_trash_is_held(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy kept too large has no text, and is no empty body either: one read
+    empty over it under a page in the trash is held, the copy as it was."""
+    monkeypatch.setattr(body_read, "TREE_BLOCKS_MAX", 1000)
+    put_family(fake)
+    put_body(fake, page_id(CHILD), [block("paragraph", f"line {i}") for i in range(1001)])
+    clock = FakeClock(T0, stop_after=1)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    too_large = stored(conn, CHILD)["too_large"]
+    assert stored(conn, CHILD)["markdown"] is None and too_large is not None
+    fake.trash(page_id(TOP))
+
+    clock.advance(bodies.SWEEP_S + 60)  # read again by the sweep of bodies
+    worker_for(conn, fake, clock).drain(60, threading.Event())
+
+    assert queued(conn)[page_id(CHILD)]["last_error"] == body_queue.held(page_id(TOP))
+    assert (stored(conn, CHILD)["markdown"], stored(conn, CHILD)["too_large"]) == (None,
+                                                                                too_large)
+
+
 def test_a_new_page_under_a_page_in_the_trash_has_no_empty_copy_then_its_body(
     conn, fake
 ) -> None:
