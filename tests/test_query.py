@@ -3,7 +3,8 @@ from typing import Any
 import pytest
 
 from trove.config import Collection
-from trove.query import BadCondition, condition_fields, run_query
+from trove.errors import BadCondition
+from trove.query import condition_fields, run_query
 
 ITEMS: list[dict[str, Any]] = [
     {"id": "a", "Name": "Sharpen the saw", "Stage": "In progress", "Labels": ["tools"]},
