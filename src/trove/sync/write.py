@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 from trove import body_search, db
-from trove.flatten import capped, strip_volatile
+from trove.flatten import capped
 from trove.notion import STOPPED, RequestStats
 from trove.schema_map import property_name
 from trove.settings import Source
@@ -432,9 +432,9 @@ def _held_as_listed(page: dict, props_json: str, cut: dict) -> bool:
     though it does not say it is cut: a page outside databases was once written so,
     not completed. Read only where the listing has such a field."""
     # pages reads this module: imported here, not at the top.
-    from trove.sync.pages import by_id
+    from trove.sync.pages import props_as_read
 
-    listed = strip_volatile(by_id(page.get("properties") or {}))
+    listed = props_as_read(page)
     slices = {pid: prop for pid, prop in listed.items() if capped(prop) and pid not in cut}
     if not slices:
         return False

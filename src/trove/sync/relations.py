@@ -30,9 +30,9 @@ from trove.sources import known
 from trove.sync.pages import (
     EditTimeRefused,
     before_window,
-    by_id,
     edited_at,
     flagged_gone,
+    props_as_read,
     refused,
 )
 from trove.sync.write import RunCounters, prune_ids, upsert_page
@@ -99,7 +99,7 @@ def to_store(
 def listed_version(page: dict) -> str:
     """The version of the page as it was read, before any field is completed: it
     comes out the same whether completing succeeds."""
-    return page_version(strip_volatile(by_id(page["properties"])))
+    return page_version(props_as_read(page))
 
 
 def _read_all(

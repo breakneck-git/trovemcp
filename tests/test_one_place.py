@@ -59,8 +59,12 @@ def test_the_requests_of_a_pass_are_charged_in_one_place() -> None:
     assert spelled == ["sync/write.py", "sync/write.py"]
 
 
+def test_the_properties_of_a_page_as_read_are_taken_in_one_place() -> None:
+    assert _spelled(r"strip_volatile\(by_id\(") == ["sync/pages.py"]
+
+
 def test_the_version_of_a_page_as_read_is_taken_in_one_place() -> None:
-    assert _spelled(r"page_version\(strip_volatile\(by_id\(") == ["sync/relations.py"]
+    assert _spelled(r"page_version\(props_as_read\(") == ["sync/relations.py"]
 
 
 def test_a_message_of_the_write_socket_is_made_in_one_place() -> None:

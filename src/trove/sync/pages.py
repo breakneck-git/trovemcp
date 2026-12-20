@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from datetime import datetime, tzinfo
 from typing import Any
 
+from trove.flatten import strip_volatile
 from trove.sync.write import RunCounters, start_of
 
 log = logging.getLogger("trove.sync")
@@ -20,6 +21,12 @@ GONE_FLAGS = ("in_trash", "is_archived", "archived")
 def by_id(properties: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """A page's properties re-keyed from name to property id."""
     return {prop["id"]: prop for prop in properties.values()}
+
+
+def props_as_read(page: Mapping[str, Any]) -> dict[str, Any]:
+    """The properties of a page object as the API gave them, keyed by property id,
+    through `strip_volatile`: a list of 25 or more stays the slice it came as."""
+    return strip_volatile(by_id(page["properties"]))
 
 
 def flagged_gone(page: dict) -> bool:

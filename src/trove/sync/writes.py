@@ -164,7 +164,7 @@ from trove.sync import (
     writes_admin,
 )
 from trove.sync.accounts import Accounts
-from trove.sync.pages import before_window, by_id, flagged_gone
+from trove.sync.pages import before_window, by_id, flagged_gone, props_as_read
 from trove.sync.write_journal import (
     LIST_DELAY,
     LOOK_BACK,
@@ -1493,7 +1493,7 @@ class WriteService:
             fresh = written is not None
             shown, version = _shown(page_id, page, create.names,
                                     self._version_written(page, written))
-            live = strip_volatile(by_id(page["properties"]))
+            live = props_as_read(page)
             after: dict[str, Any] = {"properties": {p.pid: live.get(p.pid)
                                                     for p in create.planned}}
             if create.icon is not None:
@@ -2768,7 +2768,7 @@ class WriteService:
             """Whether the page holds all that was sent, and whether it holds all that
             was there before. A list of 25 or more is judged whole, never by its cut in
             the page, and read only where the rest does not tell that it is neither."""
-            properties = strip_volatile(by_id(seen["properties"]))
+            properties = props_as_read(seen)
             cut = _cut(properties, planned)
             short = [p for p in planned if p.pid not in cut]
             sent = _icon_landed(seen, body) and all(
@@ -2831,7 +2831,7 @@ class WriteService:
         """Read the page back, write it through, close the row, answer."""
         fresh, fetched_at = self._read_after(page_id)
         result = fresh if fresh is not None else patched
-        after_live = strip_volatile(by_id(result["properties"]))
+        after_live = props_as_read(result)
         schema = self._learn(source, schema, planned, result)
         written = None if fresh is None else self._write_through(
             source, schema, fresh, fetched_at, stored)
@@ -3304,7 +3304,7 @@ def _held_unread(stored: sqlite3.Row, names: Mapping[str, str]) -> list[str]:
 def _shown(page_id: str, page: dict, names: Mapping[str, str], version: str) -> tuple[dict, str]:
     """A page object as `query` shows it, and its `version` (`WriteService._version`):
     the answer of a write."""
-    props = strip_volatile(by_id(page["properties"]))
+    props = props_as_read(page)
     meta = PageMeta(
         id=page_id, url=page_url(page_id), created_time=page.get("created_time", ""),
         last_edited_time=page.get("last_edited_time", ""), in_trash=flagged_gone(page),
