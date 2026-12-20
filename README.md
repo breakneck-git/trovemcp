@@ -264,6 +264,8 @@ changes between workspaces**. It holds:
   long a dossier's lists get. Both are optional: the tool `briefing` is offered
   only with a `[[briefing.sections]]`, and `project_dossier` only with `[dossier]
   projects_collection`, the collection that holds projects (there is no default).
+  A section is a `query`, or with `group_by` an `aggregate`: it takes a `title`
+  and their arguments.
 
 ```toml
 [[sources]]

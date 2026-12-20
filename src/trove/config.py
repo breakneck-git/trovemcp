@@ -9,6 +9,7 @@ schema) and what the server composes beyond single queries (`Scenarios`).
 
 from __future__ import annotations
 
+import inspect
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -63,9 +64,16 @@ class Scenarios:
 # sync's own tables: a typo must not turn a dossier or a section's part off.
 _BRIEFING_KEYS = {"sections", "today_token"}
 _DOSSIER_KEYS = {"limit", "projects_collection"}
-_SECTION_KEYS = {
-    "title", "collection", "where", "fields", "sort", "limit", "state", "group_by", "bucket",
-}
+
+
+def _section_keys() -> set[str]:
+    """A section is a declared `query` or `aggregate`: its title and their
+    arguments, without those the briefing supplies itself."""
+    # Imported here: `selection` reads collections, which this module describes.
+    from trove.selection import aggregated, queried
+
+    taken = {*inspect.signature(queried).parameters, *inspect.signature(aggregated).parameters}
+    return {"title"} | taken - {"answer", "calendar"}
 
 
 def load_scenarios(path: Path) -> Scenarios:
@@ -87,9 +95,10 @@ def load_scenarios(path: Path) -> Scenarios:
         raise ConfigInvalid(
             where, "briefing sections are written as [[briefing.sections]], one table each"
         )
+    section_keys = _section_keys()
     for index, section in enumerate(sections, start=1):
         label = f"[[briefing.sections]] #{index}"
-        settings.reject_unknown(section, _SECTION_KEYS, label, where)
+        settings.reject_unknown(section, section_keys, label, where)
         # The briefing names each section and reads its collection: neither is optional.
         settings.text_value(section, "title", label, where)
         settings.text_value(section, "collection", label, where)
@@ -103,6 +112,11 @@ def load_scenarios(path: Path) -> Scenarios:
         sort = section.get("sort")
         if sort is not None and not isinstance(sort, str):
             raise ConfigInvalid(where, "a briefing section's sort is one field name")
+        offset = section.get("offset", 0)
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            raise ConfigInvalid(where, "a briefing section's offset is a whole number")
+        if not isinstance(section.get("include_empty", False), bool):
+            raise ConfigInvalid(where, "a briefing section's include_empty is true or false")
     return Scenarios(
         briefing_sections=tuple(sections),
         today_token=briefing.get("today_token", Scenarios.today_token),

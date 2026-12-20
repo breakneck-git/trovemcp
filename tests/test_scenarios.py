@@ -18,6 +18,7 @@ from trove.catalog import Catalog
 from trove.config import Scenarios, load_scenarios
 from trove.errors import AmbiguousProject, UnknownProject
 from trove.scenarios import briefing, project_dossier
+from trove.selection import aggregated
 from trove.sync import write
 
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
@@ -373,3 +374,59 @@ def test_a_cut_relation_of_the_project_itself_is_not_a_hint_that_something_is_mi
     members = project_dossier(parents.answer(), scenarios, "Greta")["related"]["members"]
 
     assert members["truncated"] is None
+
+
+def _sections(cat: Catalog, tmp_path: Path, *bodies: str) -> list[dict[str, Any]]:
+    path = tmp_path / "sections.toml"
+    path.write_text("".join(
+        f'[[briefing.sections]]\ntitle = "s{n}"\ncollection = "loans"\n{body}\n'
+        for n, body in enumerate(bodies)
+    ))
+    return briefing(cat.answer(), load_scenarios(path), today="2026-11-01")["sections"]
+
+
+def test_a_sections_order_and_offset_reach_its_items(cat: Catalog, tmp_path: Path) -> None:
+    up, down, later = _sections(
+        cat, tmp_path, 'sort = "Name"', 'sort = "Name"\norder = "desc"',
+        'sort = "Name"\noffset = 1',
+    )
+
+    names = [item["Name"] for item in up["items"]]
+    assert len(set(names)) > 1
+    assert [item["Name"] for item in down["items"]] == names[::-1]
+    assert [item["Name"] for item in later["items"]] == names[1:]
+    assert later["count"] == up["count"]
+
+
+def test_a_sections_metric_value_field_and_include_empty_reach_its_groups(
+    cat: Catalog, tmp_path: Path
+) -> None:
+    counted, latest, empty = _sections(
+        cat, tmp_path, 'group_by = "Member"',
+        'group_by = "Member"\nmetric = "sum"\nvalue_field = "Fee"',
+        'group_by = "Due"\ninclude_empty = true',
+    )
+    answered = cat.answer()
+    asked = aggregated(answered, "loans", {}, "Member", calendar=answered.calendar(),
+                       metric="sum", value_field="Fee")
+
+    assert latest["groups"] == asked.result.groups != counted["groups"]
+    assert None in [group["key"] for group in empty["groups"]]
+
+
+@pytest.mark.parametrize("body, named", [
+    ('metric = "max"', "metric"),
+    ('value_field = "Due"', "value_field"),
+    ("include_empty = true", "include_empty"),
+    ('group_by = "Member"\norder = "desc"', "order"),
+    ('group_by = "Member"\noffset = 1', "offset"),
+    ('group_by = "Member"\nmetric = "median of all"', "median of all"),
+    ('sort = "Name"\norder = "down"', "down"),
+])
+def test_a_section_argument_that_cannot_be_answered_breaks_that_section_alone(
+    cat: Catalog, tmp_path: Path, body: str, named: str
+) -> None:
+    broken, fine = _sections(cat, tmp_path, body, "")
+
+    assert named in broken["broken"]
+    assert "broken" not in fine

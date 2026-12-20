@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from trove.aggregate import BadAggregate
 from trove.catalog import Answer
 from trove.config import Collection, Scenarios
 from trove.describe import about, truncation
@@ -45,7 +46,7 @@ def _section(
     ) or {}
     try:
         return _answered(answer, declared, name, where, calendar)
-    except (BadCondition, CollectionUnavailable, Refused) as exc:
+    except (BadAggregate, BadCondition, CollectionUnavailable, Refused) as exc:
         return {"title": declared["title"], "collection": name, "broken": str(exc)}
 
 
@@ -57,11 +58,13 @@ def _answered(
     state = declared.get("state", "any")
     section: dict[str, Any] = {"title": declared["title"]}
     if not group_by:
-        if declared.get("bucket"):
-            # Read only by a grouped section: a bucket here would be dropped without a word.
-            raise BadCondition("bucket", "a section's bucket needs a group_by to cut")
+        # Read only by a grouped section: here they would be dropped without a word.
+        for key in ("bucket", "metric", "value_field", "include_empty"):
+            if key in declared:
+                raise BadCondition(key, f"a section's {key} needs a group_by")
         found = queried(answer, name, where, fields=declared.get("fields"),
                         sort=declared.get("sort"), limit=declared.get("limit"),
+                        order=declared.get("order", "asc"), offset=declared.get("offset", 0),
                         calendar=calendar, state=state)
         section.update(found.block)
         _note_joins(section, found.read)
@@ -71,9 +74,14 @@ def _answered(
         if found.left_out:
             section["fields_not_returned"] = found.left_out
         return section
-    # A grouped section answers with its groups: its fields and sort are not read.
+    # A grouped section answers with its groups: its fields, sort and limit are not read.
+    for key in ("order", "offset"):
+        if key in declared:
+            raise BadCondition(key, f"a section with a group_by takes no {key}")
     grouped = aggregated(answer, name, where, group_by, calendar=calendar, state=state,
-                         bucket=declared.get("bucket"))
+                         bucket=declared.get("bucket"), metric=declared.get("metric", "count"),
+                         value_field=declared.get("value_field"),
+                         include_empty=declared.get("include_empty", False))
     measured = grouped.result
     section.update(grouped.block)
     _note_joins(section, grouped.read)

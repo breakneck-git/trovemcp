@@ -243,3 +243,21 @@ def test_the_example_config_shows_a_briefing_and_a_dossier_commented_out(
         "overdue", "open items by place", "log by week"
     ]
     assert scenarios.dossier_limit == 10
+
+
+@pytest.mark.parametrize("line, key", [
+    ('offset = "1"', "offset"),
+    ("offset = true", "offset"),
+    ('include_empty = "no"', "include_empty"),
+])
+def test_a_section_argument_of_the_wrong_type_is_refused_on_load(
+    tmp_path: Path, line: str, key: str
+) -> None:
+    """`offset = "1"` raised TypeError in the briefing itself, past its error handling."""
+    path = tmp_path / "trove.toml"
+    path.write_text(f'[[briefing.sections]]\ntitle = "a"\ncollection = "loans"\n{line}\n')
+
+    with pytest.raises(ConfigInvalid) as raised:
+        load_scenarios(path)
+
+    assert key in str(raised.value)

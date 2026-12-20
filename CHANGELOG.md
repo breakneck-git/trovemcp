@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A `[[briefing.sections]]` entry takes every argument of `query` and `aggregate`:
+  `order` and `offset` for a list, `metric`, `value_field` and `include_empty` for a
+  grouped section. One that does not fit the section (a `metric` without a
+  `group_by`, an `order` with one) breaks that section alone, with the reason.
 - `[sync] writes_keep_days`: how many days the journal of writes keeps what each
   write overwrote and wrote. Not set, as before, it keeps every row whole. Set, a
   tick that reads the collections whole takes `before` and `after` out of the rows
