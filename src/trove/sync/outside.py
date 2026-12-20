@@ -23,9 +23,9 @@ the trash, at any depth, are marked too, in the same pass; a pass after leaves
 them as they are. A page under a block (a column, a toggle) is not followed up to
 its page. A page marked gone and written live again, here or in a collection (a
 row the pages under it went with), and a row of a collection marked gone, have the
-next pass sweep (`write.sweep_needed`), or the pass that writes them go on as one:
-the pages that went or come back with it, their edit times as they were, are met
-only in the whole list. Not sooner than search lists them (`write.SEARCH_LAG_S`
+next pass due for it
+sweep (`write.sweep_needed`): the pages that went or come back with it, their edit
+times as they were, are met only in the whole list. Not sooner than search lists them (`write.SEARCH_LAG_S`
 after the change: a sweep before would not meet them, and would take the note off),
 nor than `full_interval_s` after the last sweep, and
 longer after sweeps that failed (`_note_due`): rows that go on every tick do not
@@ -145,16 +145,6 @@ def outside_pass(
         met = _Met()
         gap: str | None = None
         first = _read(conn, client, settings, source, now, counters, met, until=since)
-        if (
-            not sweep and not first.cut
-            and (noted := write.sweep_needed(conn, now)) is not None
-            and _note_due(conn, settings, source, now)
-        ):
-            # A page marked gone is back, or a row went: the pages under it are met
-            # only by a read of the whole list. A sweep from here on.
-            sweep = True
-            write.record_attempt(conn, source.name, "full", now, None)
-            first = _read(conn, client, settings, source, now, counters, met, until=None)
         if first.cut:
             if not sweep:
                 # Short of the mark: the edits between are unread. A sweep from here on,
