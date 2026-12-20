@@ -166,7 +166,7 @@ def held_to_asked(found: dict, not_as_asked: list[str], lost_at: datetime | None
     """What `found`, the one candidate of a lost POST, holds not as asked, where it
     may still be the one made: a person may have edited it since. One that holds
     something not as asked and was made more than `LOOK_BACK` after the POST lost
-    its answer (`lost_at`, of a row left `unknown`; None, not known) is another's
+    its answer (`lost_at`, when its row ended; None, not known) is another's
     of the same token: `Ambiguous`, nothing is taken and nothing made. Notion gives
     its time cut to the minute, down: it was made no sooner."""
     if not_as_asked and lost_at is not None \
@@ -430,8 +430,9 @@ class Journal:
         """Go on with a row an earlier call left open, instead of a row of its own."""
         self.id, self.created_at = row["id"], row["created_at"]
         self.keeps_lost_at = True
+        # Of a row `unknown` or `failed`: no POST of it went after it ended.
         self.lost_at = (datetime.fromisoformat(row["finished_at"])
-                        if row["state"] == UNKNOWN and row["finished_at"] else None)
+                        if row["finished_at"] else None)
         self.sent_before = not _sent_none(row)
 
     def again_unsent(self, row: sqlite3.Row) -> bool:

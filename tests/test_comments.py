@@ -384,6 +384,36 @@ def test_a_comment_as_asked_made_after_the_answer_was_lost_is_taken(
     assert "not_as_asked" not in again
 
 
+def test_a_comment_of_the_bot_made_long_after_the_daemon_broke_is_not_taken_for_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The POST landed and the daemon broke closing its row, which keeps no comment id:
+    the look of a retry holds a comment to the time the row ended."""
+    real = daemon.client.create_comment
+
+    def answered_without_an_id(body: dict) -> dict:
+        real(body)
+        return {}
+
+    monkeypatch.setattr(daemon.client, "create_comment", answered_without_an_id)
+    call = {"op": "add_comment", "profile": "editor", "caller": "t", "page_id": P1,
+            "text": "a **note**", "idempotency_key": "note-closed"}
+    with pytest.raises(KeyError):
+        daemon.service.handle(call, os.getuid())
+    monkeypatch.setattr(daemon.client, "create_comment", real)
+    (row,) = _rows(daemon)
+    assert row["state"] == "failed", row
+    age(daemon, row["id"], 600)
+    fake._comments.clear()  # a person deleted the one made
+    others = _others_comment(fake, "someone else's note")
+
+    again = _comment(daemon, idempotency_key="note-closed")
+
+    assert again["ok"] is False and again["code"] == "ambiguous_retry", again
+    assert f"comment {others['id']}" in again["error"], again
+    assert _comment_posts(fake) == 1
+
+
 # -- another request with the key ----------------------------------------------------
 # A client that retries regenerates its text, as with create_page: another request
 # with the key of a comment left without an outcome is looked for as that one asked,

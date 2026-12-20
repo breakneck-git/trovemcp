@@ -132,6 +132,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A retry with the `idempotency_key` of an `add_comment` that landed, and whose
+  daemon broke as it closed the row, took a comment holding another text, made by
+  the same token long after, for its own. Now it is refused `ambiguous_retry`, as
+  after a lost answer.
 - The look for what a lost `create_page` or `add_comment` made compares texts
   composed (NFC) and without blanks at their ends, and an emoji icon with or
   without its variation selector: what is the same is no longer named in
