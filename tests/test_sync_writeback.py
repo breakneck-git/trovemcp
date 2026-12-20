@@ -16,6 +16,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -812,3 +813,83 @@ def test_a_write_kept_waiting_by_the_write_back_says_so(
     assert answer["ok"] is False and answer["code"] == "busy", answer
     assert answer["error"].startswith(
         "busy: the sync is writing a page back held the daemon for 0.05 s"), answer
+
+
+# -- a write through the daemon goes before the write-back's next page --------------
+
+
+def dates_written(fake: FakeNotion) -> list[tuple[str, str]]:
+    """(page, date) of every PATCH of a date, in the order they came."""
+    return [(path.rsplit("/", 1)[1], body["properties"]["wcls"]["date"]["start"])
+            for path, body in patches(fake)]
+
+
+def test_a_write_waiting_goes_right_after_the_page_the_write_back_is_on(
+    conn: sqlite3.Connection, fake: FakeNotion, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in (1, 2, 3):
+        fake.put_page(DS, page(n, "Done"))
+    client = client_for(fake)
+    settings = settings_for()
+    passes.full_pass(conn, client, settings, SOURCE, db.stamp(T0))
+    service = a_write_service(conn, client, settings, tmp_path)
+    version = conn.execute("SELECT version FROM pages WHERE id = ?", (page_id(3),)).fetchone()[0]
+    answers: list[dict] = []
+    other = threading.Thread(target=lambda: answers.append(service.handle(
+        {"op": "update_page", "profile": "editor", "caller": "test", "page_id": page_id(3),
+         "expected_version": version, "properties": {"Closed At": {"start": "2026-10-10"}}},
+        os.getuid())))
+    send = client.patch_page
+
+    def patch_page(pid: str, body: dict) -> dict:
+        if threading.current_thread() is not other and other.ident is None:
+            other.start()
+            deadline = time.monotonic() + 5
+            while client.write_turn.writes_waiting() == 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return send(pid, body)
+
+    monkeypatch.setattr(client, "patch_page", patch_page)
+    writeback.run(conn, client, settings, db.stamp(T0))
+    other.join(timeout=30)
+
+    assert answers[0]["ok"] is True, answers
+    assert dates_written(fake) == [(page_id(1), EDITED), (page_id(3), "2026-10-10"),
+                                   (page_id(2), EDITED)]
+
+
+def test_with_no_write_waiting_the_write_back_writes_every_page_in_a_row(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    for n in (1, 2, 3):
+        fake.put_page(DS, page(n, "Done"))
+    client = client_for(fake)
+    settings = settings_for()
+    passes.full_pass(conn, client, settings, SOURCE, db.stamp(T0))
+
+    writeback.run(conn, client, settings, db.stamp(T0))
+
+    assert dates_written(fake) == [(page_id(n), EDITED) for n in (1, 2, 3)]
+
+
+def test_a_stop_while_the_write_back_waits_for_its_turn_ends_it_at_once(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    stop = threading.Event()
+    client = NotionClient(TOKEN, version="2026-03-11", base_url=fake.base_url,
+                          sleep=lambda s: None, stop=stop)
+    settings = settings_for()
+    passes.full_pass(conn, client, settings, SOURCE, db.stamp(T0))
+    assert client.write_turn.acquire(1)  # a write through the daemon, under way
+    timer = threading.Timer(0.3, stop.set)
+    timer.start()
+    began = time.monotonic()
+    try:
+        writeback.run(conn, client, settings, db.stamp(T0))
+    finally:
+        timer.cancel()
+        client.write_turn.release()
+
+    assert time.monotonic() - began < 2
+    assert patches(fake) == []

@@ -466,7 +466,7 @@ class WriteService:
         # daemon starts while Notion cannot be reached too.
         self._bot_id: str | None = None
         # Writes go one at a time, and the sync's write-back a page at a time
-        # among them (`WriteTurn`): what one checks (the version, an idempotency
+        # among them, a write waiting before its next page (`WriteTurn`): what one checks (the version, an idempotency
         # key, a row left without an outcome) holds until it is done. Reads
         # take no turn.
         self._one_write = client.write_turn

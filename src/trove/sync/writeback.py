@@ -23,7 +23,8 @@ is passed over page by page, counted in the row's `error` with the first named.
 
 A page written is read back by GET and into the database before the export,
 as the daemon does with its own writes (`passes.write_through`). A page is read, written
-and read back in one turn of the daemon's writes (`NotionClient.write_turn`).
+and read back in one turn of the daemon's writes (`NotionClient.write_turn`); a
+write through the daemon that waits goes before the next page.
 
 Each source written to leaves a `sync_runs` row of kind `writeback`:
 `pages_read` the pages read by GET, `pages_upserted` the dates written,
@@ -153,7 +154,7 @@ def _fill(
 
     # Its turn among the daemon's writes, from the look to the row in the database:
     # one of them in between would be written over.
-    with client.write_turn.taken(WRITING_BACK):
+    with client.write_turn.background(WRITING_BACK):
         return _write_date(conn, client, settings, source, page_id, counters, candidate)
 
 

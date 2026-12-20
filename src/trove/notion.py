@@ -260,30 +260,60 @@ def _retry_after(raw: str | None, attempt: int) -> float:
 
 
 class WriteTurn:
-    """The turn to change pages in Notion: a write through the daemon holds it for
-    the whole call, the sync's write-back for one page it reads, writes and reads
-    back. Taken one at a time, in no order: a write waiting for it has no priority
-    over the write-back's next page. `holder` says why it is held, for a write kept
-    waiting to tell; None while a write through the daemon holds it, or nobody."""
+    """The turn to change pages in Notion. Two take it: a write through the daemon
+    (`acquire`), for the whole call, and the sync's write-back (`background`), for
+    one page it reads, writes and reads back. The write-back gives way: before each
+    page it waits until no write waits and none holds the turn, so a write that
+    comes while it is on a page goes right after that page, before the next. Writes
+    among themselves take it in no order. The write-back does not wait for ever:
+    writes end; a stop (`stop`) ends its wait, with Stopped. `holder` says why it is
+    held, for a write kept waiting to tell; None while a write holds it, or nobody."""
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
+    # How often the write-back's wait looks at the stop.
+    _STOP_LOOK_S = 0.05
+
+    def __init__(self, stop: threading.Event | None = None) -> None:
+        self._changed = threading.Condition()
+        self._held = False
+        self._waiting = 0  # writes waiting for the turn
+        self._stop = stop
         self.holder: str | None = None
 
+    def writes_waiting(self) -> int:
+        """How many writes wait for the turn."""
+        with self._changed:
+            return self._waiting
+
     def acquire(self, timeout: float, holder: str | None = None) -> bool:
-        if not self._lock.acquire(timeout=timeout):
-            return False
-        self.holder = holder
-        return True
+        """The turn for a write, within `timeout` seconds; False when it did not come."""
+        with self._changed:
+            self._waiting += 1
+            try:
+                if not self._changed.wait_for(lambda: not self._held, timeout):
+                    return False
+            finally:
+                self._waiting -= 1
+                self._changed.notify_all()  # the write-back may go once none waits
+            self._held, self.holder = True, holder
+            return True
 
     def release(self) -> None:
-        self.holder = None
-        self._lock.release()
+        with self._changed:
+            self._held, self.holder = False, None
+            self._changed.notify_all()
 
     @contextmanager
-    def taken(self, holder: str) -> Iterator[None]:
-        """Held, by `holder`, for the block; waited for as long as it takes."""
-        self.acquire(-1, holder)
+    def background(self, holder: str) -> Iterator[None]:
+        """The turn for one page of the write-back, by `holder`, once no write waits
+        and none holds it; Stopped when the stop comes first."""
+        with self._changed:
+            while self._held or self._waiting:
+                if self._stop is not None and self._stop.is_set():
+                    raise Stopped()
+                self._changed.wait(self._STOP_LOOK_S if self._stop is not None else None)
+            if self._stop is not None and self._stop.is_set():
+                raise Stopped()
+            self._held, self.holder = True, holder
         try:
             yield
         finally:
@@ -358,7 +388,7 @@ class NotionClient:
         self._timeout_s = timeout_s
         self._lock = threading.Lock()
         # The turn to change a page (`WriteTurn`).
-        self.write_turn = WriteTurn()
+        self.write_turn = WriteTurn(stop)
         # The slot: one request at a time goes through the throttle, a waiting
         # priority request first.
         self._slot = threading.Condition()

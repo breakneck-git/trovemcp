@@ -717,8 +717,8 @@ meanwhile, so read it before writing it again.
 through Trove and the sync's write-back of completion dates go one at a time, the
 write-back a page at a time, and reads beside them: a write kept waiting a minute
 is refused `busy`, with nothing written, and the refusal says whether the sync
-was writing a page back. A write waiting has no priority over the write-back's
-next page. A read whose answer is lost is `sync_down` too: nothing was read.
+was writing a page back. A write waiting goes before the write-back's next
+page. A read whose answer is lost is `sync_down` too: nothing was read.
 
 A write whose answer was lost may land late, after the last time the daemon looked for
 it: the answer then says it failed, has no known outcome or left a block, though it lands
