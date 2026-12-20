@@ -50,7 +50,7 @@ from urllib.parse import quote
 
 from trove.flatten import file_url, hosted, strip_file
 from trove.version import canonical_json, normalize_writable
-from trove.write_values import Refused, Span, rich_text
+from trove.write_base import Refused, Span, rich_text
 
 # The version of `render` the sync's stored bodies were made by: raised when
 # a change to it changes the markdown or the version of a tree already

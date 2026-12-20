@@ -13,7 +13,7 @@ from trove.domain import outside_entry
 from trove.errors import CollectionUnavailable
 from trove.flatten import CAP
 from trove.settings import bare
-from trove.write_values import OPTION_KINDS
+from trove.write_base import OPTION_KINDS
 
 _JSON_TYPES = {
     dict: "object",

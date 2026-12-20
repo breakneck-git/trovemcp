@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any
 
-from trove.write_values import OPTION_KINDS, Refused, named_by, option_key
+from trove.write_base import OPTION_KINDS, Refused, named_by, option_key
 
 LIMITS: Mapping[str, str] = MappingProxyType({
     "option_rename": "an option of a select, multi_select or status is not renamed",

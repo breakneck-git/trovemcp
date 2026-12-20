@@ -14,20 +14,39 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from types import MappingProxyType
 from typing import Any
 
-from trove.errors import TroveError
+from trove.api_limits import refused
+from trove.body import same_text
 from trove.flatten import READ_ONLY_TYPES, file_url, flatten_value, hosted
 from trove.schema_map import with_name
 from trove.settings import bare, canonical_id, named_zone
 from trove.version import verification_state
+from trove.write_base import (
+    OPTION_KINDS,
+    TEXT_OBJECTS_MAX,
+    Refused,
+    Span,
+    line_breaks,
+    named_by,
+    option_key,
+    rich_text,
+)
 
-# The property types that carry a list of options.
-OPTION_KINDS = ("select", "multi_select", "status")
+# What other modules take from here of what `write_base` declares.
+__all__ = [
+    "OPTION_KINDS",
+    "TEXT_OBJECTS_MAX",
+    "Refused",
+    "Span",
+    "named_by",
+    "option_key",
+    "rich_text",
+]
+
 # The kinds whose options a page write makes (page-property-values: "A new option
 # name adds an option to the schema"); a status option it never makes.
 MADE_BY_A_WRITE = ("select", "multi_select")
@@ -36,13 +55,6 @@ OPTIONS_MAX = 100
 # The keys not taken that one refusal names at most.
 EXTRA_KEYS_SHOWN = 10
 
-# A text object holds at most 2000 characters, and a property or a
-# block at most 100 of them: 200 000 characters is the most one write
-# carries. Notion does not say in what it counts a character; a chunk is cut by
-# the strictest count, UTF-16 units, which holds under any other.
-TEXT_CHUNK = 2000
-TEXT_OBJECTS_MAX = 100
-TEXT_MAX = TEXT_CHUNK * TEXT_OBJECTS_MAX
 # A request is at most 500 KB, counted as 500 000 bytes of its JSON, the
 # stricter reading.
 REQUEST_BYTES_MAX = 500_000
@@ -69,15 +81,6 @@ VERIFICATION_STATES = ("verified", "unverified")
 # strings. Notion looks nothing up from a name or an address.
 PLACE_LIMITS = {"lat": 90, "lon": 180}
 PLACE_STRINGS = ("name", "address", "aws_place_id", "google_place_id")
-
-
-class Refused(TroveError):
-    """A write refused before it reached Notion: `code` names the reason."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(f"{code}: {message}")
-        self.code = code
-        self.message = message
 
 
 def page_id_of(value: Any, refusal: str | None = None) -> str:
@@ -124,24 +127,6 @@ class Planned:
     flat: Any
     # The names of the options the write makes, as sent.
     created: tuple[str, ...] = ()
-
-
-def named_by(properties: Mapping[str, Any], key: Any) -> tuple[str, Mapping[str, Any]] | None:
-    """The property `key` names, by name or by id, as (its key in `properties`, its
-    entry); None where it names none. Refused where it is the name of one and the
-    id of another: no one of them is taken for it."""
-    by_name = properties.get(key) if isinstance(key, str) else None
-    by_id = next(((n, p) for n, p in properties.items()
-                  if isinstance(p, dict) and p.get("id") == key), None)
-    if isinstance(by_name, dict) and by_id is not None and by_id[0] != key:
-        raise Refused(
-            "invalid_value",
-            f"{key!r} is the name of one property (its id {by_name.get('id')!r}) and the "
-            f"id of another, {by_id[0]!r}: give the one meant by its other key",
-        )
-    if isinstance(by_name, dict):
-        return key, by_name
-    return by_id
 
 
 def resolve(schema: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -239,9 +224,6 @@ def hosted_names(raw: Any) -> list[Any]:
 
 
 def _hosted(name: str, file: Any) -> Refused:
-    # api_limits reads this module: imported here, not at the top.
-    from trove.api_limits import refused
-
     return refused("hosted_file", f"{name}, file {file!r}")
 
 
@@ -268,20 +250,11 @@ def _option_ref(option: Mapping[str, Any]) -> dict[str, Any]:
     return {"id": option["id"]} if option.get("id") else {"name": option["name"]}
 
 
-def option_key(name: str) -> str:
-    """An option's name as Notion matches it: without regard to case and the
-    spaces around. How Notion folds case is not documented: `lower`."""
-    return name.strip().lower()
-
-
 def landed(planned: Planned, prop: Mapping[str, Any] | None) -> bool:
     """Whether a property as read from a page holds what `planned` writes."""
     if not isinstance(prop, Mapping) or prop.get("type") != planned.kind:
         return False
     if planned.kind in ("title", "rich_text"):
-        # body reads this module: imported here, not at the top.
-        from trove.body import same_text
-
         return same_text(planned.api, prop.get(planned.kind) or [])
     now = flatten_value(prop)
     if planned.kind == "date":
@@ -317,64 +290,6 @@ def _expect(ok: bool, prop: Mapping[str, Any], wanted: str) -> None:
         raise Refused(
             "invalid_value", f"{prop['name']} ({prop.get('type')}) takes {wanted}"
         )
-
-
-@dataclass(frozen=True)
-class Span:
-    """A stretch of text with its marks (`annotations` of the API, only those
-    set) and its link."""
-
-    text: str
-    marks: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
-    href: str | None = None
-
-
-def line_breaks(value: str) -> str:
-    """Text with each line break as "\n": Notion keeps a "\r\n" of a rich text as
-    "\n", so text sent so is the text it reads back."""
-    # Notion drops a lone "\r", so the line break it stands for goes as "\n".
-    return value.replace("\r\n", "\n").replace("\r", "\n")
-
-
-def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
-    """Plain text, or spans, as the rich text of one property or one block: text
-    objects of at most `TEXT_CHUNK` UTF-16 units, a code point never split, at
-    most `TEXT_OBJECTS_MAX` of them in all, each line break as "\n"
-    (`line_breaks`); Refused past that."""
-    spans = [Span(value)] if isinstance(value, str) else value
-    out: list[dict[str, Any]] = []
-    for span in spans:
-        for chunk in _chunks(line_breaks(span.text)):
-            text: dict[str, Any] = {"content": chunk}
-            if span.href is not None:
-                text["link"] = {"url": span.href}
-            item: dict[str, Any] = {"type": "text", "text": text}
-            if span.marks:
-                item["annotations"] = dict(span.marks)
-            out.append(item)
-    if len(out) > TEXT_OBJECTS_MAX:
-        length = sum(len(line_breaks(span.text)) for span in spans)
-        raise Refused(
-            "invalid_value",
-            f"{name}: {length} characters in {len(out)} text objects; one write carries "
-            f"at most {TEXT_MAX} ({TEXT_OBJECTS_MAX} text objects of {TEXT_CHUNK}, an "
-            "emoji counted as two)",
-        )
-    return out
-
-
-def _chunks(value: str) -> list[str]:
-    chunks: list[str] = []
-    start = units = 0
-    for i, char in enumerate(value):
-        width = 2 if ord(char) > 0xFFFF else 1
-        if units + width > TEXT_CHUNK:
-            chunks.append(value[start:i])
-            start, units = i, 0
-        units += width
-    if start < len(value):
-        chunks.append(value[start:])
-    return chunks
 
 
 def _text(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
