@@ -265,7 +265,7 @@ def test_two_data_sources_of_one_title_get_two_names(
     takes in a data source of the same title meanwhile waits, then takes the next
     name, never the same one (UNIQUE data_sources.collection)."""
     other_ds = _id(900)
-    choose = discover.collection_name
+    choose = sources.collection_name
     names: dict[str, str] = {}
     errors: list[sqlite3.Error] = []
     racers: list[threading.Thread] = []

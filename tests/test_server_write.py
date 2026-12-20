@@ -37,13 +37,14 @@ from mcp.server.mcpserver.tools import ToolManager
 from pydantic import FileUrl
 from test_body import block
 
+from trove import body
 from trove.catalog import Catalog
+from trove.config import Scenarios
 from trove.notion import Stopped
 from trove.profiles import TRASH_LEVEL
-from trove.scenarios import Scenarios
 from trove.server import Tools, build_server
 from trove.settings import load_settings
-from trove.sync import body_write
+from trove.sync import body_read
 from trove.write_access import Access
 from trove.write_values import Refused
 
@@ -984,7 +985,7 @@ def _unreadable_after(monkeypatch: pytest.MonkeyPatch) -> None:
     def render(*_args: object) -> None:
         raise RuntimeError("render broke")
 
-    monkeypatch.setattr(body_write.body, "render", render)
+    monkeypatch.setattr(body, "render", render)
 
 
 def _logged_unreadable(caplog: pytest.LogCaptureFixture, page_id: str) -> None:
@@ -1024,7 +1025,7 @@ def test_a_stop_while_the_body_is_read_after_a_create_is_not_taken_for_a_bug(
     def tree(*_args: object) -> None:
         raise Stopped()
 
-    monkeypatch.setattr(body_write.body_read, "tree", tree)
+    monkeypatch.setattr(body_read, "tree", tree)
 
     async def body(s: Session) -> str:
         return _refusal(await s.call(

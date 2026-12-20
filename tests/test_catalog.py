@@ -507,7 +507,7 @@ def test_not_held_is_a_database_not_found() -> None:
     error = DatabaseNotHeld("/x/trove.db", "SQLITE_READONLY_DIRECTORY")
     assert isinstance(error, DatabaseNotFound)
     assert "does not hold it open" in str(error)
-    assert catalog_module.DatabaseNotHeld is DatabaseNotHeld
+    assert vars(catalog_module)["DatabaseNotHeld"] is DatabaseNotHeld
 
 
 def test_reader_holds_no_snapshot(cat: Catalog, sync: SyncDb) -> None:

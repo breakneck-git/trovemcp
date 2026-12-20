@@ -422,7 +422,7 @@ def _spy_connections(monkeypatch: pytest.MonkeyPatch) -> list[sqlite3.Connection
         opened.append(conn)
         return conn
 
-    monkeypatch.setattr(db.sqlite3, "connect", connect)
+    monkeypatch.setattr(sqlite3, "connect", connect)
     return opened
 
 

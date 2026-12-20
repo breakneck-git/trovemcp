@@ -142,7 +142,7 @@ def test_a_file_goes_to_disk_in_pieces_not_as_one_text(
         sizes.append(len(data))
         return real(fd, data)
 
-    monkeypatch.setattr(export.os, "write", counted)
+    monkeypatch.setattr(os, "write", counted)
 
     assert ex.export() is True
 
@@ -428,7 +428,7 @@ def _short_writes(monkeypatch: pytest.MonkeyPatch, *, then_full_disk: bool) -> N
         written.add(file)
         return real(fd, bytes(data[: max(1, len(data) // 2)]))
 
-    monkeypatch.setattr(export.os, "write", short)
+    monkeypatch.setattr(os, "write", short)
 
 
 def test_a_short_write_on_a_full_disk_publishes_nothing(
@@ -522,7 +522,7 @@ def test_a_big_file_without_a_manifest_is_judged_by_its_head(
         taken.append(len(data))
         return data
 
-    monkeypatch.setattr(export.os, "read", counted)
+    monkeypatch.setattr(os, "read", counted)
 
     assert ex.export() is True
 
@@ -560,10 +560,10 @@ def test_a_crash_before_the_manifest_leaves_the_published_files_the_exports(
         if Path(dst).suffix == ".json":
             renamed.append(Path(dst).name)
 
-    monkeypatch.setattr(export.os, "replace", dies_at_the_last_manifest)
+    monkeypatch.setattr(os, "replace", dies_at_the_last_manifest)
     assert ex.export() is False
     assert (out / "loans.json").exists()
-    monkeypatch.setattr(export.os, "replace", real)
+    monkeypatch.setattr(os, "replace", real)
     off = Source(name="loans", data_source_id=ds_id(1), export=False)
     without = dataclasses.replace(
         settings, sources=tuple(s for s in settings.sources if s.name != "loans") + (off,)
@@ -597,7 +597,7 @@ def test_a_rename_that_fails_partway_says_the_set_is_mixed(
         if Path(dst).suffix == ".json":
             renamed.append(Path(dst).name)
 
-    monkeypatch.setattr(export.os, "replace", fails_at_the_second)
+    monkeypatch.setattr(os, "replace", fails_at_the_second)
     clock.now = LATER_DT
     assert ex.export() is False
 
@@ -607,7 +607,7 @@ def test_a_rename_that_fails_partway_says_the_set_is_mixed(
     assert "mixed" in error and renamed[0] in error, error
     assert meta(sync_db)["export.last_at"] == FIRST
 
-    monkeypatch.setattr(export.os, "replace", real)
+    monkeypatch.setattr(os, "replace", real)
     assert ex.export() is True
     assert {json.loads(body)["export_generated_at"] for body in files(out).values()} == {LATER}
 

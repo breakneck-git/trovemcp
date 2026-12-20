@@ -22,6 +22,7 @@ from test_server_write import CALLER, CONFIRM, _config, _payload, _refusal, _ses
 from test_write_admin import PROFILES_4, stored_hash
 from test_write_place_repeat import _assert_failed, _wait_out
 
+from trove.flatten import strip_record
 from trove.sync import write_journal
 from trove.sync.writes_admin import LOST_PAGES_SHOWN
 
@@ -1029,7 +1030,7 @@ def test_a_scrub_stopped_half_way_goes_on_after_the_last_row_it_scrubbed(
 
     for done in (first, second):
         _sign_again(daemon, done["write_id"], "before_json", files_back)
-    strip, calls = write_journal.strip_record, []
+    strip, calls = strip_record, []
 
     def broken(value: object) -> object:
         calls.append(value)

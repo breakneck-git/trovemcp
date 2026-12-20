@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from trove.errors import TroveError
-from trove.flatten import PageMeta, UnknownType, capped, flatten_page, flatten_value
+from trove.errors import TroveError, UnknownType
+from trove.flatten import PageMeta, capped, flatten_page, flatten_value
 
 A = "00000000-0000-4000-8000-0000000000a1"
 B = "00000000-0000-4000-8000-0000000000b1"

@@ -53,8 +53,8 @@ from fake_notion import FakeNotion
 from trove import db, sources
 from trove.notion import Stopped
 from trove.sync import discover, passes, relations, write
-from trove.sync.write_socket import CALL_THREAD, MAX_REQUEST, WriteServer
-from trove.write_access import WRITE_VALUE_CHARS_MAX, _ask, json_line
+from trove.sync.write_socket import CALL_THREAD, WriteServer
+from trove.write_access import MAX_REQUEST, WRITE_VALUE_CHARS_MAX, _ask, json_line
 from trove.write_values import Refused
 
 # -- 1. a write by a profile that may ---------------------------------------
@@ -675,7 +675,6 @@ def test_the_socket_is_never_open_to_others_even_before_its_chmod(
 ) -> None:
     """Between bind and chmod a socket made under umask 022 would let anyone
     connect: it is bound under a umask that already leaves others out."""
-    from trove.sync import write_socket
 
     seen: list[int] = []
     real_chmod = os.chmod
@@ -684,7 +683,7 @@ def test_the_socket_is_never_open_to_others_even_before_its_chmod(
         seen.append(stat.S_IMODE(os.stat(path).st_mode))
         return real_chmod(path, mode, *args, **kwargs)
 
-    monkeypatch.setattr(write_socket.os, "chmod", spy)
+    monkeypatch.setattr(os, "chmod", spy)
     folder = Path(tempfile.mkdtemp(prefix="tw", dir="/tmp"))
     old = os.umask(0o022)
     try:

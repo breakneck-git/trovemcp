@@ -140,7 +140,7 @@ def _body_text(test: Any, parameter: str | None = None) -> str:
     return text
 
 
-def with_bodies(where: dict[str, Any], found: dict[str, frozenset[str]]) -> dict[str, Any]:
+def with_bodies(where: Any, found: dict[str, frozenset[str]]) -> Any:
     """The condition with each test on the body made a test on the id: the ids
     of the pages whose body holds the text, `found` by text (`body_texts`). The
     rest of each condition stays as it was, an `any_of` beside it with it."""

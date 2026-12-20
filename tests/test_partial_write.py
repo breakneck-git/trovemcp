@@ -22,7 +22,7 @@ from test_body import block
 from test_read_body import _put
 from test_replace_body import _kept, _queued
 
-from trove.sync import body_write
+from trove.sync import body_queue, body_write
 
 MARKDOWN = "\n\n".join(f"p{n}" for n in range(250))
 
@@ -328,7 +328,7 @@ def _locked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         asked.append((page_id, state))
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(body_write.body_queue, "refresh", refresh)
+    monkeypatch.setattr(body_queue, "refresh", refresh)
     return asked
 
 
@@ -445,7 +445,7 @@ def test_a_queue_that_fails_by_a_bug_of_ours_is_not_taken_for_a_busy_database(
     def refresh(*_args: object) -> None:
         raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
 
-    monkeypatch.setattr(body_write.body_queue, "refresh", refresh)
+    monkeypatch.setattr(body_queue, "refresh", refresh)
 
     with caplog.at_level(logging.ERROR, logger="trove.sync.write"), \
             pytest.raises(json.JSONDecodeError):  # the socket closed with no answer

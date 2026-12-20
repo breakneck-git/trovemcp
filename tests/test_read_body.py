@@ -22,7 +22,7 @@ from trove import notion
 from trove.body import REQUEST_BLOCKS_MAX, render
 from trove.notion import PAGE_SIZE, Stopped
 from trove.sync import body_read
-from trove.write_access import Access
+from trove.write_access import CALL_GETS_MAX, Access
 from trove.write_values import Refused
 
 LOOSE = page_id(501)
@@ -199,20 +199,20 @@ def _chain(depth: int) -> list[dict]:
 def test_more_requests_than_one_call_has_is_body_too_large(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    _put(fake, LOOSE, _chain(body_read.CALL_GETS_MAX - 1))
+    _put(fake, LOOSE, _chain(CALL_GETS_MAX - 1))
 
     answer = _read(daemon, LOOSE)
 
     assert answer["code"] == "body_too_large", answer
-    assert f"{body_read.CALL_GETS_MAX} requests" in answer["error"]
-    assert len(_gets(daemon)) == body_read.CALL_GETS_MAX
+    assert f"{CALL_GETS_MAX} requests" in answer["error"]
+    assert len(_gets(daemon)) == CALL_GETS_MAX
 
 
 def test_the_requests_of_one_call_are_read(daemon: Daemon, fake: FakeNotion) -> None:
-    _put(fake, LOOSE, _chain(body_read.CALL_GETS_MAX - 2))
+    _put(fake, LOOSE, _chain(CALL_GETS_MAX - 2))
 
     assert "leaf" in _read(daemon, LOOSE)["markdown"]
-    assert len(_gets(daemon)) == body_read.CALL_GETS_MAX
+    assert len(_gets(daemon)) == CALL_GETS_MAX
 
 
 def test_the_requests_a_read_is_counted_to_take_are_those_it_makes_at_any_page_size(
@@ -242,7 +242,7 @@ def test_a_body_one_call_reads_and_writes_to_is_fewer_blocks_than_a_read_takes()
     body at the version the delete, or a revert of it before, left: the body
     after is that one body or a part of it, no more than `read` blocks, which
     the sum below is not less than."""
-    read = (body_read.CALL_GETS_MAX - 1) * PAGE_SIZE
+    read = (CALL_GETS_MAX - 1) * PAGE_SIZE
 
     assert read + REQUEST_BLOCKS_MAX <= body_read.TREE_BLOCKS_MAX, (
         "a write may now leave a body of more blocks than a read takes: bring back "

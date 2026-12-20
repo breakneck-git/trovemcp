@@ -39,7 +39,7 @@ from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable, ConfigInvalid
 from trove.notion import STOPPED, NotionClient
 from trove.settings import Settings, Source, SyncSettings, load_settings
-from trove.sync import passes, runner, write
+from trove.sync import heartbeat, passes, runner, write
 from trove.sync.runner import Backoff, Runner
 
 DS_A = "00000000-0000-4000-8000-0000000000d1"
@@ -688,14 +688,14 @@ def test_an_end_that_did_not_commit_is_not_taken_for_the_last_pass_s(
     last = _attempts(conn)["loans"]
     assert state(conn, "loans")["success_at"] == last
 
-    real = passes._finish_incremental
+    real = passes.finish_incremental
 
     def interrupted(conn, client, source, started_at, counters, before, error):
         if error is None:
             raise KeyboardInterrupt  # before its COMMIT: nothing of this end stays
         return real(conn, client, source, started_at, counters, before, error)
 
-    monkeypatch.setattr(passes, "_finish_incremental", interrupted)
+    monkeypatch.setattr(passes, "finish_incremental", interrupted)
     clock.now = datetime.fromisoformat(last)  # the clock is back where it was
     with pytest.raises(KeyboardInterrupt):
         r.tick()
@@ -946,7 +946,7 @@ def _spy_beats(monkeypatch) -> list[tuple[bool, str]]:
         beats.append((up, why))
         return True
 
-    monkeypatch.setattr(runner.heartbeat, "send", send)
+    monkeypatch.setattr(heartbeat, "send", send)
     return beats
 
 

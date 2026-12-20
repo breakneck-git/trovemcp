@@ -20,6 +20,7 @@ from support import client_for
 
 from trove.settings import Source, SyncSettings
 from trove.sync import passes, write
+from trove.sync.pages import by_id
 
 DS = "00000000-0000-4000-8000-0000000000e1"
 START = "strt"
@@ -211,7 +212,7 @@ def test_rows_without_start_never_pruned(fake, conn) -> None:
 
 def test_date_only_start_compared_in_local_tz(fake, conn) -> None:
     def props(start: str | None) -> dict:
-        return passes.by_id(make_entry(0, start)["properties"])
+        return by_id(make_entry(0, start)["properties"])
 
     # A bare date is local midnight of that date, not UTC midnight.
     assert write.start_of(props("2026-10-10"), START, PLUS2) == datetime(

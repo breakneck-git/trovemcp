@@ -119,7 +119,7 @@ def outside_pass(
     if not sweep:
         try:
             since = datetime.fromisoformat(
-                passes._since(conn, source, settings.sync.overlap_s, now))
+                passes.read_since(conn, source, settings.sync.overlap_s, now))
         except passes.NoBaseline:
             # No sweep has passed yet and the last failed: nothing to read from
             # until the next is due (`_sweep_due`). Its error stays in full_error, and is
@@ -138,10 +138,10 @@ def outside_pass(
             # stays for the next.
             if error is None or newest_read:
                 write.swept(conn, noted, now)
-            passes._finish(conn, client, source, now, counters, before, error,
-                           attempt_failed=not newest_read, newest_read=newest_read)
+            passes.finish_pass(conn, client, source, now, counters, before, error,
+                               attempt_failed=not newest_read, newest_read=newest_read)
         else:
-            passes._finish_incremental(conn, client, source, now, counters, before, error)
+            passes.finish_incremental(conn, client, source, now, counters, before, error)
 
     try:
         met = _Met()
@@ -213,7 +213,7 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
     is due `full_interval_s` after it, as a full pass of a database is, and twice as long
     after each one before it in a row that the network, 5xx or 429 broke, up to a day
     or `full_interval_s`, the longer (`_backed_off`): a stop breaks the row.
-    While no sweep has passed yet (no mark to read the pages from, `passes._since`),
+    While no sweep has passed yet (no mark to read the pages from, `passes.read_since`),
     the pages are not read at all: a sweep that failed for any cause, a refusal too,
     is tried again the same way, up to `FIRST_SWEEP_MAX_S` in place of a day.
 
@@ -225,7 +225,7 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
     if not rows or rows[0][0] is None:
         return True
     started, ok, error = rows[0]
-    if not ok and passes._success_mark(conn, source, now) is None:
+    if not ok and passes.success_mark(conn, source, now) is None:
         wait = _backed_off(settings.sync.full_interval_s, rows, FIRST_SWEEP_MAX_S,
                            lambda _error: True)
     elif not ok and _passing(error):
@@ -527,7 +527,7 @@ def _read(
             continue
         met.all.add(page["id"])
         counters.pages_read += 1
-        if (page.get("parent") or {}).get("type") not in passes._ELSEWHERE:
+        if (page.get("parent") or {}).get("type") not in passes.ELSEWHERE:
             continue  # a page of a data source is its collection's
         met.seen[page["id"]] = seen_of(page)
         if flagged_gone(page):
@@ -558,7 +558,7 @@ def _take(
         refused(refusal, counters)
         return
     # `version` is taken from the page as listed, before any field is completed,
-    # as a pass over a collection takes it (`passes._write_listing`).
+    # as a pass over a collection takes it (`passes.write_listing`).
     version = page_version(strip_volatile(by_id(page["properties"])))
     if write.unchanged(conn, source, page, version, settings.sync.relation_page_limit):
         return

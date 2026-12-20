@@ -29,7 +29,8 @@ from trove.notion import (
     Stopped,
 )
 from trove.settings import Settings, Source, SyncSettings
-from trove.sync import passes, relations
+from trove.sync import passes, relations, write
+from trove.sync.pages import by_id
 from trove.version import page_version
 
 DS = "00000000-0000-4000-8000-0000000000d1"
@@ -584,14 +585,14 @@ def fail_after_a(how: str, fake: FakeNotion, client: NotionClient, monkeypatch) 
     the database fails writing the second answer, the listing is rate limited, or
     the sync is stopped; the exception the pass raises."""
     if how == "database":
-        real = passes.write.upsert_pages
+        real = write.upsert_pages
 
         def failing(conn, source, rows, *args, **kwargs):
             if any(r.page["id"] == page_id(300) for r in rows):
                 raise sqlite3.OperationalError("disk I/O error")
             return real(conn, source, rows, *args, **kwargs)
 
-        monkeypatch.setattr(passes.write, "upsert_pages", failing)
+        monkeypatch.setattr(write, "upsert_pages", failing)
         return sqlite3.OperationalError
     if how == "rate_limited":
         fake.fail(r"/query$", 429, times=3, after=1, retry_after="0", code="rate_limited")
@@ -859,7 +860,7 @@ def test_b_version_is_the_listing_form(fake, conn) -> None:
     assert counters.rel_reread == 1
     stored = row(conn, b_id(1))
     assert len(json.loads(stored["props_json"])[BACK]["relation"]) == 60
-    assert stored["version"] == page_version(strip_volatile(passes.by_id(listed["properties"])))
+    assert stored["version"] == page_version(strip_volatile(by_id(listed["properties"])))
 
 
 def test_one_b_reread_once_per_pass(fake, conn) -> None:

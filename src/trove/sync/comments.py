@@ -394,7 +394,7 @@ def _walk(client: NotionClient, reader: body_read.Reader, page_id: str,
                 out += _whole(client, block["id"], block, reader, first=False)
             except body_read.OutOfGets:
                 if stuck is not None and bare(block["id"]) == bare(stuck):
-                    raise _too_many() from None
+                    raise _too_many(reader) from None
                 raise
         if body_read.holds_body(block) and not body_read.is_copy(block):
             stack.append(_Level(None, None, False))
@@ -494,7 +494,7 @@ def _whole(client: NotionClient, on: str, where: dict | None, reader: body_read.
             out.append(one)
     except body_read.OutOfGets:
         if first:
-            raise _too_many() from None
+            raise _too_many(reader) from None
         raise
     return out
 
@@ -521,10 +521,11 @@ def _discussion(client: NotionClient, on: str, named: str, discussion: str) -> s
     """The discussion as Notion names it, found among the comments of the page
     or block `on`, which the refusal calls `named`."""
     wanted = bare(discussion)
+    reader = body_read.Reader(client)
     try:
-        listed = list(_listed(client, on, body_read.Reader(client)))
+        listed = list(_listed(client, on, reader))
     except body_read.OutOfGets:
-        raise _too_many() from None
+        raise _too_many(reader) from None
     for comment in listed:
         if bare(comment.get("discussion_id") or "") == wanted:
             return comment["discussion_id"]
@@ -582,10 +583,10 @@ def _texts(block: dict) -> tuple[str, ...]:
     return tuple(out)
 
 
-def _too_many() -> Refused:
+def _too_many(reader: body_read.Reader) -> Refused:
     return Refused("too_many_comments", "the comments of one page or block take more "
                    "requests than one call has for them: it makes at most "
-                   f"{body_read.CALL_GETS_MAX} requests to Notion, those spent on finding "
+                   f"{reader.gets_max} requests to Notion, those spent on finding "
                    "the block among them")
 
 

@@ -6,6 +6,7 @@ second spelling of it fails here, so it comes back through the one.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -74,3 +75,26 @@ def test_the_answer_of_a_dry_run_is_made_in_one_place() -> None:
 def test_a_column_of_json_of_a_row_of_the_journal_is_parsed_in_one_place() -> None:
     """`before_json` and `after_json` are read by the journal's two readers."""
     assert _spelled(r"json\.loads\(.*(before|after)_json") == ["sync/write_journal.py"] * 2
+
+
+def _private_reaches() -> list[str]:
+    """Every use in the package of another module's private name, imported by name
+    or read off the imported module."""
+    found = []
+    for path in sorted(SRC.rglob("*.py")):
+        nodes = list(ast.walk(ast.parse(path.read_text("utf-8"))))
+        modules: set[str] = set()
+        for node in nodes:
+            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "trove":
+                if node.module in ("trove", "trove.sync"):
+                    modules.update(alias.asname or alias.name for alias in node.names)
+                found += [f"{path.name}: {alias.name}" for alias in node.names
+                          if alias.name.startswith("_")]
+        found += [f"{path.name}: {node.value.id}.{node.attr}" for node in nodes
+                  if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                  and node.value.id in modules and node.attr.startswith("_")]
+    return found
+
+
+def test_no_module_reaches_into_the_private_names_of_another() -> None:
+    assert _private_reaches() == []

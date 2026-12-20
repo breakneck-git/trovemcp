@@ -34,7 +34,7 @@ from trove.notion import (
 )
 from trove.server import Tools
 from trove.settings import Settings, Source, SyncSettings
-from trove.sync import passes, write
+from trove.sync import passes, relations, write
 
 DS = "00000000-0000-4000-8000-0000000000d1"
 BARE_DS = DS.replace("-", "")
@@ -607,7 +607,7 @@ def test_interrupted_pass_records_the_attempt_error(fake, conn, monkeypatch) -> 
     client = client_for(fake)
     passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
 
-    real = passes.relations.complete
+    real = relations.complete
     calls = []
 
     def interrupted(*args, **kwargs):
@@ -616,7 +616,7 @@ def test_interrupted_pass_records_the_attempt_error(fake, conn, monkeypatch) -> 
             raise KeyboardInterrupt
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(passes.relations, "complete", interrupted)
+    monkeypatch.setattr(relations, "complete", interrupted)
     fake.delete(page_id(3))
     with pytest.raises(KeyboardInterrupt):
         passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
@@ -1077,7 +1077,7 @@ def test_a_pass_interrupted_while_it_gathers_an_answer_writes_none_of_it(
     client = client_for(fake)
     start = schema_read(fake, conn, client)
     fill(fake, 250)
-    real = passes.relations.complete
+    real = relations.complete
     calls = []
 
     def interrupted(*args, **kwargs):
@@ -1086,7 +1086,7 @@ def test_a_pass_interrupted_while_it_gathers_an_answer_writes_none_of_it(
             raise KeyboardInterrupt
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(passes.relations, "complete", interrupted)
+    monkeypatch.setattr(relations, "complete", interrupted)
     with pytest.raises(KeyboardInterrupt):
         passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
 

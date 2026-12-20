@@ -320,17 +320,17 @@ def full_pass(
     except BaseException as exc:
         # BaseException too: an interrupted pass must not be left looking clean,
         # since the attempt row was reset to "no error" when the pass began.
-        _finish(conn, client, source, now, counters, before, describe(exc))
+        finish_pass(conn, client, source, now, counters, before, describe(exc))
         raise
     else:
         error, attempt_failed = None, True
     try:
-        _finish(conn, client, source, now, counters, before, error, attempt_failed)
+        finish_pass(conn, client, source, now, counters, before, error, attempt_failed)
     except BaseException as exc:
         # An end that committed stands, though the process was interrupted
         # right after it; one rolled back makes the pass a failure.
         if not _full_ended(conn, source, now):
-            _finish(conn, client, source, now, counters, before, describe(exc))
+            finish_pass(conn, client, source, now, counters, before, describe(exc))
         raise
     write.prune_runs(conn, _before(now, timedelta(days=settings.sync.runs_keep_days)))
     return counters
@@ -370,7 +370,7 @@ def incremental_pass(
 
     The bound is the later of `success_at` and `full_success_at`; with neither
     there is NoBaseline and nothing is asked; a mark after the start of the pass
-    is not taken (`_since`). A windowed collection asks only
+    is not taken (`read_since`). A windowed collection asks only
     for its window, as the full pass does, unless the stored schema says the
     window field cannot be filtered on; a filter Notion refuses as invalid has
     the schema read again and the listing asked once more. Nothing is marked gone and
@@ -397,7 +397,7 @@ def incremental_pass(
     written before it stays. A pass that changed no page writes no row of its
     own: its counters go to the hour's `incremental_idle` row.
     """
-    since = _since(conn, source, settings.sync.overlap_s, started_at)
+    since = read_since(conn, source, settings.sync.overlap_s, started_at)
     write.record_attempt(conn, source.name, "incremental", started_at, None)
     counters = RunCounters()
     reverse = _Reverse()
@@ -425,15 +425,17 @@ def incremental_pass(
         # error of this pass.
         _other_side(conn, client, settings, started_at, reverse, counters, read=True)
     except BaseException as exc:
-        _finish_incremental(conn, client, source, started_at, counters, before, describe(exc))
+        finish_incremental(
+            conn, client, source, started_at, counters, before, describe(exc)
+        )
         raise
     try:
-        _finish_incremental(conn, client, source, started_at, counters, before, None)
+        finish_incremental(conn, client, source, started_at, counters, before, None)
     except BaseException as exc:
         # An end that committed stands, though the process was interrupted
         # right after it; one rolled back makes the pass a failure.
         if not _incremental_ended(conn, source, started_at):
-            _finish_incremental(
+            finish_incremental(
                 conn, client, source, started_at, counters, before, describe(exc)
             )
         raise
@@ -457,7 +459,7 @@ def _incremental_listing(
     flt = incremental_filter(source, write.stored_schema(conn, source), since, start)
     read_before = counters.pages_read
     try:
-        _write_listing(
+        write_listing(
             conn, client, settings, source, started_at, flt, counters,
             repeats=True, reverse=reverse, lag_from=lag_from,
         )
@@ -476,7 +478,7 @@ def _incremental_listing(
         # and counting them twice would make `pages_read` more than the pages
         # there are. What was written stays written; only the count starts over.
         counters.pages_read = read_before
-        _write_listing(
+        write_listing(
             conn, client, settings, source, started_at, again, counters,
             repeats=True, reverse=reverse, lag_from=lag_from,
         )
@@ -515,20 +517,22 @@ def _other_side(
     counters.pages_pruned = other_side.pages_pruned
 
 
-def _since(conn: sqlite3.Connection, source: Source, overlap_s: float, started_at: str) -> str:
+def read_since(
+    conn: sqlite3.Connection, source: Source, overlap_s: float, started_at: str
+) -> str:
     """The incremental pass's lower bound: the later success mark less the overlap.
 
     A mark after `started_at`, the start of this pass, was taken while the clock
     was ahead: what it read is from an earlier time than it says, and a bound
     from it would skip the edits in between. It is not used; with no other mark
     there is NoBaseline, and the collection is read whole."""
-    mark = _success_mark(conn, source, started_at)
+    mark = success_mark(conn, source, started_at)
     if mark is None:
         raise NoBaseline(source.name)
     return _before(mark, timedelta(seconds=overlap_s))
 
 
-def _success_mark(conn: sqlite3.Connection, source: Source, started_at: str) -> datetime | None:
+def success_mark(conn: sqlite3.Connection, source: Source, started_at: str) -> datetime | None:
     """The later of `success_at` and `full_success_at` not after `started_at`: the
     start of the last pass that ended well. None when there is none."""
     row = conn.execute(
@@ -553,7 +557,7 @@ def _written_since(
     return (mark is None or synced > mark) and synced < datetime.fromisoformat(now)
 
 
-def _finish_incremental(
+def finish_incremental(
     conn: sqlite3.Connection,
     client: NotionClient,
     source: Source,
@@ -619,10 +623,10 @@ def _list(
 ) -> set[str]:
     """List the collection, or its window, and write every page; the ids seen."""
     flt = window_filter(window[0], window[1]) if window is not None else None
-    return _write_listing(conn, client, settings, source, now, flt, counters, repeats=False)
+    return write_listing(conn, client, settings, source, now, flt, counters, repeats=False)
 
 
-def _write_listing(
+def write_listing(
     conn: sqlite3.Connection,
     client: NotionClient,
     settings: Settings,
@@ -647,7 +651,7 @@ def _write_listing(
     seen: set[str] = set()
     schema = write.stored_schema(conn, source) if reverse is not None else {}
     # A collection with no relation has no other side: its pages are not marked.
-    mark = _success_mark(conn, source, now) if reverse is not None else None
+    mark = success_mark(conn, source, now) if reverse is not None else None
     related = relations.has_relation(schema)
     answer = Answer(conn, source, now, settings.keeps_bodies(source), counters)
     for seq, fetched_at, page in answer.read(_query(conn, client, source, flt)):
@@ -729,7 +733,7 @@ def _stored(
 
 
 # Parents that are never a data source: the page left every collection.
-_ELSEWHERE = ("page_id", "workspace", "block_id")
+ELSEWHERE = ("page_id", "workspace", "block_id")
 
 
 def left_source(page: dict, source: Source) -> bool | None:
@@ -742,8 +746,8 @@ def left_source(page: dict, source: Source) -> bool | None:
     if sources.is_pages(source):
         if kind == "data_source_id":
             return True
-        return False if kind in _ELSEWHERE else None
-    if kind in _ELSEWHERE:
+        return False if kind in ELSEWHERE else None
+    if kind in ELSEWHERE:
         return True
     if kind == "data_source_id":
         ds_id = parent.get("data_source_id")
@@ -886,7 +890,7 @@ def live_page_probe(
     return probe
 
 
-def _finish(
+def finish_pass(
     conn: sqlite3.Connection,
     client: NotionClient,
     source: Source,

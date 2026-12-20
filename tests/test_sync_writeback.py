@@ -616,7 +616,7 @@ def test_a_page_written_that_fails_on_its_way_into_the_database_counts_as_writte
     def broken(*args, **kwargs):
         raise NotionUnavailable("relations could not be read")
 
-    monkeypatch.setattr(writeback.passes, "write_through", broken)
+    monkeypatch.setattr(passes, "write_through", broken)
 
     runner(conn, fake).tick()
 
@@ -682,7 +682,7 @@ def test_a_database_error_on_the_way_in_is_not_swallowed(
     def broken(*args, **kwargs):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(writeback.passes, "write_through", broken)
+    monkeypatch.setattr(passes, "write_through", broken)
 
     with pytest.raises(sqlite3.OperationalError):
         writeback.run(conn, client_for(fake), settings_for(), "2026-10-17T07:01:00.000Z")

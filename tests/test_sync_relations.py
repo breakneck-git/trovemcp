@@ -17,6 +17,7 @@ from support import client_for
 from trove.flatten import strip_volatile
 from trove.settings import Source
 from trove.sync import passes, relations
+from trove.sync.pages import by_id
 from trove.version import page_version
 
 DS = "00000000-0000-4000-8000-0000000000d1"
@@ -216,7 +217,7 @@ def test_version_from_query_form(fake, conn) -> None:
 
     props, _, version = stored(conn, 1)
     assert len(props["rel"]["relation"]) == 60
-    assert version == page_version(strip_volatile(passes.by_id(page["properties"])))
+    assert version == page_version(strip_volatile(by_id(page["properties"])))
     assert version != page_version(props)
 
 

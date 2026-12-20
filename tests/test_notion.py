@@ -1179,7 +1179,7 @@ def test_loopback_hosts_are_the_runner_s() -> None:
     from trove.sync import runner
 
     assert set(LOOPBACK) == {"127.0.0.1", "::1", "localhost"}
-    assert runner.LOOPBACK is LOOPBACK
+    assert vars(runner)["LOOPBACK"] is LOOPBACK
 
 
 def test_last_answer_gives_the_date_notion_sent_and_the_round_trip() -> None:
