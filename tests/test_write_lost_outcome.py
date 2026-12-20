@@ -15,9 +15,10 @@ is invented.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,8 +38,9 @@ from test_write_place_repeat import (
 from test_write_trash_window import break_reads, rename
 from test_write_update_window import MANY, OURS, crowd, name, owner, set_owner
 
-from trove.notion import LOOKS_MAX, RateLimited
-from trove.sync.write_journal import Failed, landed_after
+from trove.notion import LOOKS_MAX, NotionHTTPError, RateLimited, WriteUncertain
+from trove.sync.body_write import Writer
+from trove.sync.write_journal import Failed, Unknown, landed_after
 
 
 @dataclass
@@ -564,3 +566,48 @@ def test_a_move_whose_answer_was_lost_and_page_is_where_it_was_says_when_it_did_
     assert answer["code"] == "notion_error", answer
     assert "the page is where it was: the move did not land when last read; call again" \
         in answer["error"], answer
+
+
+class _Stub:
+    """A client whose requests answer as a test says: no pause, no look of its own."""
+
+    def __init__(self, deletes: list[Exception], blocks: list[dict | Exception]) -> None:
+        self.deletes, self.blocks, self.sent = deletes, blocks, []
+
+    def delete_block(self, block_id: str) -> dict:
+        self.sent.append(block_id)
+        if self.deletes:
+            raise self.deletes.pop(0)
+        return {"id": block_id, "in_trash": True}
+
+    def get_block(self, block_id: str) -> dict:
+        got = self.blocks.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    def look_before_repeat(self) -> None: ...
+
+    def look_if_paused(self) -> None: ...
+
+    @contextlib.contextmanager
+    def before_repeat(self, look: Callable[[], object], *, also: bool = False,
+                      since: int | None = None) -> Iterator[None]:
+        look()  # a 429 answered: the look before the request goes again
+        yield
+
+
+def test_a_late_look_that_tells_nothing_after_the_last_429_stops_no_request_after() -> None:
+    """The answer to a DELETE lost, the block read not in the trash, the DELETE again
+    answered 429s to the last, and the read once more fails: the outcome is unknown,
+    and that is no stop of a request landed, which would refuse the next one."""
+    client = _Stub([WriteUncertain("HTTP 502"), RateLimited(30.0)],
+                   [{"in_trash": False}, NotionHTTPError(400, "validation_error")])
+    writer = Writer(client, 0)  # type: ignore[arg-type]
+
+    with pytest.raises(Unknown):
+        writer._trash("b1")
+    writer._trash("b2")
+
+    assert client.sent == ["b1", "b1", "b2"]
+
