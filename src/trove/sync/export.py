@@ -4,7 +4,7 @@ After every whole full pass the sync writes into `export_dir` one file per
 collection synced (`sources.known`, discovered ones too) that no override marks
 `export = false`: `<collection>.json`, the answer of MCP
 `query(<collection>, state="any")` with no limit, plus `export_generated_at`. The
-answer is made by `server.Tools.query` over a `Catalog` of its own (a `mode=ro`
+answer is made by `answers.query` over a `Catalog` of its own (a `mode=ro`
 reader of the same database): the code is the MCP's, so the contract is one.
 
 The set is published whole or not at all, up to its renames. Every file is written
@@ -57,11 +57,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from trove import db, sources
+from trove import answers, db, sources
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import CollectionUnavailable, TroveError
-from trove.server import Tools
 from trove.settings import Settings
 from trove.sync import contract, write
 
@@ -123,7 +121,7 @@ class Exporter:
         error: str | None = None
         try:
             before = self._published_before()
-            tools = Tools(self._open(), Scenarios())
+            catalog = self._open()
             for source in sources.known(self._conn, self._settings):
                 if not source.export:
                     continue
@@ -137,8 +135,8 @@ class Exporter:
                     log.warning("export: %s not published: %s", source.name, reason)
                     continue
                 try:
-                    answer = tools.query(source.name, limit=None, state="any",
-                                         answer_chars=None)
+                    answer = answers.query(catalog, source.name, limit=None, state="any",
+                                           answer_chars=None)
                 except CollectionUnavailable as exc:
                     # One collection that cannot be read does not hold up the rest: its
                     # file says so in the block MCP gives an unreadable collection.

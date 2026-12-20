@@ -31,11 +31,12 @@ from db_fixtures import (
 )
 from support import FakeClock
 
-from trove import db
+from trove import answers, db
+from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.errors import DatabaseBusy
-from trove.server import ANSWER_CHARS_MAX, Tools
+from trove.server import Tools
 from trove.settings import Settings, Source
 from trove.sync import export, write
 from trove.sync.export import Exporter, exporter_for
@@ -371,14 +372,14 @@ def test_a_database_refusal_publishes_nothing(
 ) -> None:
     ex.export()
     before = files(out)
-    real = Tools.query
+    real = answers.query
 
-    def busy_on_notes(self: Tools, collection: str, **kwargs: Any) -> dict[str, Any]:
+    def busy_on_notes(catalog: Catalog, collection: str, **kwargs: Any) -> dict[str, Any]:
         if collection == "notices":
             raise DatabaseBusy(sync_db.path, "SQLITE_BUSY")
-        return real(self, collection, **kwargs)
+        return real(catalog, collection, **kwargs)
 
-    monkeypatch.setattr(Tools, "query", busy_on_notes)
+    monkeypatch.setattr(answers, "query", busy_on_notes)
     clock.now = LATER_DT
 
     assert ex.export() is False

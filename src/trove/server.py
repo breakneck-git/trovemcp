@@ -15,7 +15,6 @@ import logging
 import os
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
 from functools import wraps
 from importlib import metadata
 from typing import Annotated, Any, NoReturn
@@ -43,16 +42,16 @@ from mcp.types import Tool as MCPTool
 from mcp_types.version import is_version_at_least
 from pydantic import ValidationError
 
+from trove import answers
 from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody, NotKept
 from trove.cli import answer_flags
 from trove.config import Scenarios, find_config, load_scenarios
-from trove.db import PAGES, now_utc
+from trove.db import now_utc
 from trove.describe import describe as describe_database
 from trove.domain import DATE_FORMS
 from trove.errors import (
     BadCondition,
     CollectionUnavailable,
-    NothingRegistered,
     TroveError,
 )
 from trove.profiles import TRASH_LEVEL
@@ -60,7 +59,7 @@ from trove.query import BODY_TEXT_MAX, body_texts
 from trove.scenarios import briefing as build_briefing
 from trove.scenarios import project_dossier as build_dossier
 from trove.schema_map import BODY
-from trove.selection import aggregated, queried
+from trove.selection import aggregated
 from trove.settings import canonical_or_same, load_settings
 from trove.write_access import WRITE_TOOLS, Access, root_paths
 from trove.write_protocol import (
@@ -94,18 +93,12 @@ LIVE_READ = ToolAnnotations(
 CONFIRM = {"anthropic/requiresUserInteraction": True}
 # The most of a body one answer of read_body carries, in characters.
 PIECE_CHARS_MAX = 40000
-# The most characters of JSON the items of one answer of query, or the rows of one
-# of writes, take: past it the answer stops sooner than its limit and says where
-# to page on. The first item comes whatever its size.
-ANSWER_CHARS_MAX = 100_000
 # What each request of a body write takes, as the tools say it.
 _PRICES = (f"a read of a list of blocks about {GET_COST_S:g} s, a write of up to 100 "
            f"blocks {PATCH_COST_S:g} s, a block to the trash {DELETE_COST_S:g} s")
 
 # How many `sync_runs` rows `status` reports.
 RUNS_IN_STATUS = 10
-# The most items one answer of query or search lists: past it, page with offset.
-LIMIT_MAX = 1000
 # The most rows of the journal one answer of `writes` lists: past it, page with before_id.
 WRITES_MAX = 100
 # The most of one text of the caller's that a refusal repeats, in characters;
@@ -154,7 +147,7 @@ class Tools:
     def describe(self) -> dict[str, Any]:
         answer = self._catalog.answer()
         payload = describe_database(answer)
-        return _wrap(answer, _registered(answer), payload)
+        return answers.wrap(answer, answers.registered(answer), payload)
 
     def query(
         self,
@@ -166,20 +159,12 @@ class Tools:
         limit: int | None = 50,
         offset: int = 0,
         state: str = "any",
-        answer_chars: int | None = ANSWER_CHARS_MAX,
+        answer_chars: int | None = answers.ANSWER_CHARS_MAX,
     ) -> dict[str, Any]:
         """`answer_chars` None answers every item up to `limit`: the export's
         file is the whole collection."""
-        _check_limit(limit, 0)
-        answer = self._catalog.answer()
-        found = self._query(answer, collection, where or {}, fields, sort, order, limit,
-                            offset, state)
-        payload = found.payload
-        kept = _within(payload["items"], answer_chars)
-        if kept < len(payload["items"]):
-            payload = {**payload, "items": payload["items"][:kept], "returned": kept,
-                       "cut": "chars", "next_offset": offset + kept}
-        return _wrap(answer, found.touched, payload)
+        return answers.query(self._catalog, collection, where, fields, sort, order, limit,
+                             offset, state, answer_chars)
 
     def search(
         self, text: str, collections: list[str] | None = None, limit: int = 20
@@ -189,7 +174,7 @@ class Tools:
         of `query` in each, the same index and rule, with a fragment of the
         body around the first match."""
         body_texts({BODY: {"contains": text}}, "text")  # refused as query refuses it
-        _check_limit(limit, 1)
+        answers.check_limit(limit, 1)
         if collections is not None and not collections:
             raise BadCondition("collections", "is empty: name one or more, or leave "
                                               "it out to search every one")
@@ -204,8 +189,8 @@ class Tools:
         unread: dict[str, int] = {}
         for name in dict.fromkeys(names):
             title = answer.collection(name).title_field
-            found = self._query(answer, name, {BODY: {"contains": text}}, [title], None, "asc",
-                                None, 0, "any")
+            found = answers.query_one(answer, name, {BODY: {"contains": text}}, [title], None,
+                                      "asc", None, 0, "any")
             touched += found.touched
             if found.body_unread:
                 unread[name] = found.body_unread
@@ -215,35 +200,12 @@ class Tools:
         for hit in returned:
             kept = answer.body(hit["id"])
             hit["fragment"] = fragment(kept.markdown if kept else None, text)
-        return _wrap(answer, touched, {
+        return answers.wrap(answer, touched, {
             "count": len(hits),
             "returned": len(returned),
             "items": returned,
             **({"body_unread": unread} if unread else {}),
         })
-
-    def _query(
-        self,
-        answer: Answer,
-        collection: str,
-        where: dict[str, Any],
-        fields: list[str] | None,
-        sort: str | None,
-        order: str,
-        limit: int | None,
-        offset: int,
-        state: str,
-    ) -> _Queried:
-        """`query` of one collection, before the envelope."""
-        found = queried(answer, collection, where, fields=fields, sort=sort, limit=limit,
-                        calendar=answer.calendar(), order=order, offset=offset, state=state)
-        return _Queried(_touched(answer, [found.block]) + found.read, {
-            **_own_freshness(found.block),
-            "count": found.result.count,
-            "returned": found.result.returned,
-            "items": found.result.items,
-            **({"fields_not_returned": found.left_out} if found.left_out else {}),
-        }, found.body_unread)
 
     def aggregate(
         self,
@@ -261,9 +223,9 @@ class Tools:
                            calendar=answer.calendar(), metric=metric, value_field=value_field,
                            state=state, include_empty=include_empty, bucket=bucket)
         result, block = found.result, found.block
-        touched = _touched(answer, [block]) + found.targets + found.read
-        return _wrap(answer, touched, {
-            **_own_freshness(block),
+        touched = answers.touched(answer, [block]) + found.targets + found.read
+        return answers.wrap(answer, touched, {
+            **answers.own_freshness(block),
             "group_by": result.group_by,
             "metric": result.metric,
             "item_count": result.item_count,
@@ -282,14 +244,14 @@ class Tools:
         answer = self._catalog.answer()
         today = today or answer.calendar().today.isoformat()
         payload = build_briefing(answer, self._scenarios, today)
-        touched = _touched(answer, payload["sections"])
-        return _wrap(answer, touched or _registered(answer), payload)
+        touched = answers.touched(answer, payload["sections"])
+        return answers.wrap(answer, touched or answers.registered(answer), payload)
 
     def project_dossier(self, project: str) -> dict[str, Any]:
         answer = self._catalog.answer()
         payload = build_dossier(answer, self._scenarios, project)
         touched = [self._scenarios.projects()]
-        return _wrap(answer, touched + _touched(answer, payload["related"].values()), payload)
+        return answers.wrap(answer, touched + answers.touched(answer, payload["related"].values()), payload)
 
     def writes(
         self,
@@ -302,7 +264,7 @@ class Tools:
     ) -> dict[str, Any]:
         """The journal of writes, newest first: in the list a long `before` or
         `after` is left out (`WRITE_VALUE_CHARS_MAX`), the row asked for by `id`
-        has them whole; the rows stop past `ANSWER_CHARS_MAX`, saying where to
+        has them whole; the rows stop past `answers.ANSWER_CHARS_MAX`, saying where to
         page on with `before_id`."""
         for name, value in (("id", id), ("before_id", before_id)):
             if value is not None and (isinstance(value, bool) or not isinstance(value, int)
@@ -311,15 +273,15 @@ class Tools:
                               f"{name} is the id of a row of writes, 1 or more, not {value!r}")
         if id is not None and before_id is not None:
             raise Refused("invalid_value", "id names one row: give it without before_id")
-        _check_limit(limit, 1, WRITES_MAX)
+        answers.check_limit(limit, 1, WRITES_MAX)
         answer = self._catalog.answer()
         rows = answer.writes(since, page_id, caller, limit, row_id=id, before_id=before_id,
                              value_chars=None if id is not None else WRITE_VALUE_CHARS_MAX)
-        kept = _within(rows, None if id is not None else ANSWER_CHARS_MAX)
+        kept = answers.within(rows, None if id is not None else answers.ANSWER_CHARS_MAX)
         payload: dict[str, Any] = {"count": kept, "writes": rows[:kept]}
         if kept < len(rows):
             payload.update(cut="chars", next_before_id=rows[kept - 1]["id"])
-        return _wrap(answer, _registered(answer), payload)
+        return answers.wrap(answer, answers.registered(answer), payload)
 
     def read_body(self, page_id: str, offset: int = 0,
                   max_chars: int = PIECE_CHARS_MAX, with_ids: bool = False) -> dict[str, Any]:
@@ -351,14 +313,14 @@ class Tools:
         kept = answer.body(page_id)
         if kept is not None and kept.held is not None and kept.markdown is not None:
             # Read live, it would be the empty body Notion gives under the trash.
-            return _wrap(answer, [kept.collection], {
+            return answers.wrap(answer, [kept.collection], {
                 **_kept(kept), "body_stale": True,
                 "warning": _stale(kept, f"the sync holds it: {kept.held}"),
             })
         if kept is not None and kept.current and not answer.freshness([kept.collection]).stale:
             if kept.markdown is None:
                 raise Refused("body_too_large", _too_large(kept))
-            return _wrap(answer, [kept.collection], _kept(kept))
+            return answers.wrap(answer, [kept.collection], _kept(kept))
         try:
             live = self.access.send("read_body", {"page_id": page_id})
         except Refused as exc:
@@ -370,7 +332,7 @@ class Tools:
                 # The sync keeps the body and stopped reading it itself, or keeps none.
                 raise Refused(exc.code, _too_large(kept) if kept is not None
                               else f"{exc.message}; {_KEEP_IT}") from None
-            return _wrap(answer, [kept.collection], {
+            return answers.wrap(answer, [kept.collection], {
                 **_kept(kept), "body_stale": True,
                 "warning": _stale(kept, f"reading it now failed ({exc})"),
             })
@@ -457,60 +419,13 @@ class Tools:
                 for key in BODY_STATE:
                     del state[key]
             states[name] = state
-        return _wrap(answer, _registered(answer), {
+        return answers.wrap(answer, answers.registered(answer), {
             "sync_state": states,
             "sync_runs": answer.runs(RUNS_IN_STATUS),
             "sync_meta": answer.meta(),
             "problems": answer.problems(),
             "access": self.access.state(),
         })
-
-
-def _registered(answer: Answer) -> list[str]:
-    """The collections the sync has a `sync_state` row for; one without is named
-    in its own block, and the envelope is of the rest. None at all is a refusal
-    that says so (`NothingRegistered`).
-
-    `pages` is not among them while any other is: its own block says how it
-    stands, and a lag of its search must not mark every answer stale."""
-    held = []
-    for name in answer.names:
-        try:
-            answer.state(name)
-        except CollectionUnavailable:
-            continue
-        held.append(name)
-    if answer.names and not held:
-        raise NothingRegistered(answer.names)
-    return [name for name in held if name != PAGES] or held
-
-
-def _touched(answer: Answer, blocks: Iterable[dict[str, Any]]) -> list[str]:
-    """The collections behind these collection blocks: each block's own, and the
-    windowed one its `outside_window` read. A block that is `broken` touched none."""
-    names: list[str] = []
-    for block in blocks:
-        if "broken" in block:
-            continue
-        names.append(block["collection"])
-        relations = answer.collection(block["collection"]).relations
-        # A key that is a path (join.Notes) is read through collections in `joined_with`
-        # or the answer's own `read`.
-        names += [relations[field] for field, ids in (block.get("outside_window") or {}).items()
-                  if ids is not None and field in relations]
-        names += block.get("joined_with") or []
-    return names
-
-
-@dataclass(frozen=True)
-class _Queried:
-    """`query` of one collection: the collections it read, its answer before
-    the envelope, and how many pages a condition on the body could not look
-    into (None: no such condition)."""
-
-    touched: list[str]
-    payload: dict[str, Any]
-    body_unread: int | None
 
 
 # How much of the body `search` shows on each side of the first match.
@@ -538,22 +453,6 @@ def fragment(markdown: str | None, text: str) -> str | None:
     left, right = max(0, start - FRAGMENT_SIDE), min(len(markdown), stop + FRAGMENT_SIDE)
     return (("…" if left else "") + markdown[left:right].strip()
             + ("…" if right < len(markdown) else ""))
-
-
-def _own_freshness(block: dict[str, Any]) -> dict[str, Any]:
-    """A collection block for the top level of an answer: query and aggregate answer
-    with it there, where `freshness` is the oldest the answer touched, so the
-    collection's own goes as `collection_freshness`."""
-    out = dict(block)
-    out["collection_freshness"] = out.pop("freshness")
-    return out
-
-
-def _wrap(answer: Answer, touched: list[str], payload: dict[str, Any]) -> dict[str, Any]:
-    """The answer under the envelope of the oldest collection it touched."""
-    names = list(dict.fromkeys(touched))
-    envelope = answer.freshness(names).envelope()
-    return {"freshness": envelope, **{k: v for k, v in payload.items() if k != "freshness"}}
 
 
 def _kept(kept: KeptBody) -> dict[str, Any]:
@@ -601,8 +500,8 @@ def _copy_only(answer: Answer, page_id: str) -> dict[str, Any]:
     if kept.markdown is None:
         raise Refused("body_too_large", _too_large(kept))
     if kept.current and not answer.freshness([kept.collection]).stale:
-        return _wrap(answer, [kept.collection], _kept(kept))
-    return _wrap(answer, [kept.collection], {
+        return answers.wrap(answer, [kept.collection], _kept(kept))
+    return answers.wrap(answer, [kept.collection], {
         **_kept(kept), "body_stale": True,
         "warning": _stale(kept, _NO_WRITE),
     })
@@ -619,16 +518,6 @@ def _too_large(kept: KeptBody) -> str:
     stop = kept.too_large or {}
     return (f"the sync stopped reading this body at {stop.get('blocks')} blocks in "
             f"{stop.get('gets')} requests, past what read_body reads in one call")
-
-
-def _check_limit(limit: int | None, least: int, most: int = LIMIT_MAX) -> None:
-    """Refused `invalid_value` unless `limit` is from `least` to `most`: the one
-    refusal of a limit in every tool. None, every item, is asked only inside
-    Trove (the export): the tools take no null."""
-    if limit is None:
-        return
-    if isinstance(limit, bool) or not isinstance(limit, int) or not least <= limit <= most:
-        raise Refused("invalid_value", f"limit is from {least} to {most}, not {limit!r}")
 
 
 def _echo_cut(message: str, arguments: Any) -> str:
@@ -669,23 +558,6 @@ def _wrong_arguments(exc: ValidationError) -> str:
              for error in errors[:ARGUMENT_ERRORS_SHOWN]]
     more = len(errors) - len(named)
     return "; ".join(named) + (f"; and {more} more" if more else "")
-
-
-def _within(items: list[dict[str, Any]], chars: int | None) -> int:
-    """How many of `items`, from the first, fit in `chars` characters of JSON;
-    the first always does. None: every one."""
-    if chars is None:
-        return len(items)
-    total = 0
-    for n, item in enumerate(items):
-        total += len(_json(item)) + 2
-        if n and total > chars:
-            return n
-    return len(items)
-
-
-def _json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False)
 
 
 class _Coded(ToolError):
@@ -940,7 +812,7 @@ def build_server(tools: Tools) -> MCPServer:
         annotations=READ_ONLY,
     )
     def describe() -> str:
-        return _json(tools.describe())
+        return answers.as_json(tools.describe())
 
     @tool(
         name="query",
@@ -1015,11 +887,11 @@ def build_server(tools: Tools) -> MCPServer:
             "not kept, or their index not built yet, the condition is refused. "
             "'state' is active, closed or any; 'order' is asc or desc, and a "
             "date field sorts by its date rather than by the object around it. "
-            f"'limit' is 0 to {LIMIT_MAX}; page on with 'offset'. "
+            f"'limit' is 0 to {answers.LIMIT_MAX}; page on with 'offset'. "
             "The answer reports how many items "
             "matched as well as how many were returned, so a truncated result is "
             "never mistaken for the whole of it. Items past "
-            f"{ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': "
+            f"{answers.ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': "
             "it then says 'cut': 'chars' and 'next_offset', the offset to page on "
             "with (the first item comes whatever its size); a result cut by 'limit' "
             "alone has neither. A field in 'fields' of a type "
@@ -1039,7 +911,7 @@ def build_server(tools: Tools) -> MCPServer:
         offset: int = 0,
         state: str = "any",
     ) -> str:
-        return _json(tools.query(collection, where, fields, sort, order, limit, offset, state))
+        return answers.as_json(tools.query(collection, where, fields, sort, order, limit, offset, state))
 
     @tool(
         name="search",
@@ -1057,7 +929,7 @@ def build_server(tools: Tools) -> MCPServer:
             "the title holds it). A copy of a synced block is found by what it held "
             "when the body was last read, which may be behind its original until the "
             "weekly sweep, as in read_body. 'count' is how many pages matched, 'returned' how "
-            f"many are listed, at most 'limit' (1 to {LIMIT_MAX}). A page whose body "
+            f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}). A page whose body "
             "the sync has not "
             "read yet matches nothing: 'body_unread' counts them by collection. "
             "Where bodies are not kept, or a collection named keeps none, or their "
@@ -1068,7 +940,7 @@ def build_server(tools: Tools) -> MCPServer:
         annotations=READ_ONLY,
     )
     def search(text: str, collections: list[str] | None = None, limit: int = 20) -> str:
-        return _json(tools.search(text, collections, limit))
+        return answers.as_json(tools.search(text, collections, limit))
 
     @tool(
         name="aggregate",
@@ -1117,7 +989,7 @@ def build_server(tools: Tools) -> MCPServer:
         include_empty: bool = False,
         bucket: str | None = None,
     ) -> str:
-        return _json(tools.aggregate(
+        return answers.as_json(tools.aggregate(
             collection, group_by, metric, value_field, where, state, include_empty, bucket
         ))
 
@@ -1134,7 +1006,7 @@ def build_server(tools: Tools) -> MCPServer:
             annotations=READ_ONLY,
         )
         def briefing(today: str | None = None) -> str:
-            return _json(tools.briefing(today))
+            return answers.as_json(tools.briefing(today))
 
     if tools.offers_dossier:
         @tool(
@@ -1149,7 +1021,7 @@ def build_server(tools: Tools) -> MCPServer:
             annotations=READ_ONLY,
         )
         def project_dossier(project: str) -> str:
-            return _json(tools.project_dossier(project))
+            return answers.as_json(tools.project_dossier(project))
 
     @tool(
         name="status",
@@ -1175,7 +1047,7 @@ def build_server(tools: Tools) -> MCPServer:
         annotations=READ_ONLY,
     )
     def status() -> str:
-        return _json(tools.status())
+        return answers.as_json(tools.status())
 
     @tool(
         name="writes",
@@ -1202,7 +1074,7 @@ def build_server(tools: Tools) -> MCPServer:
             "list, with '<before|after>_cut': true and '<before|after>_chars', its "
             "length; 'id', the id of a row, answers that row alone with both whole "
             "(none such: an empty list). Rows past "
-            f"{ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': it "
+            f"{answers.ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': it "
             "then says 'cut': 'chars' and 'next_before_id', to pass as 'before_id' "
             "for the older rows. 'id' and 'before_id' do not go together."
         ),
@@ -1216,7 +1088,7 @@ def build_server(tools: Tools) -> MCPServer:
         id: int | None = None,
         before_id: int | None = None,
     ) -> str:
-        return _json(tools.writes(since, page_id, caller, limit, id, before_id))
+        return answers.as_json(tools.writes(since, page_id, caller, limit, id, before_id))
 
     if tools.offers_read_body:
         @tool(
@@ -1276,7 +1148,7 @@ def build_server(tools: Tools) -> MCPServer:
         )
         def read_body(page_id: str, offset: int = 0,
                       max_chars: int = PIECE_CHARS_MAX, with_ids: bool = False) -> str:
-            return _json(tools.read_body(page_id, offset, max_chars, with_ids))
+            return answers.as_json(tools.read_body(page_id, offset, max_chars, with_ids))
 
     if tools.access.reads_live:
         @tool(
@@ -1320,7 +1192,7 @@ def build_server(tools: Tools) -> MCPServer:
             annotations=LIVE_READ,
         )
         def comments(page_id: str, anchor: str | None = None, after: str | None = None) -> str:
-            return _json(tools.comments(page_id, anchor, after))
+            return answers.as_json(tools.comments(page_id, anchor, after))
 
         @tool(
             name="list_templates",
@@ -1335,7 +1207,7 @@ def build_server(tools: Tools) -> MCPServer:
             annotations=LIVE_READ,
         )
         def list_templates(collection: str, after: str | None = None) -> str:
-            return _json(tools.list_templates(collection, after))
+            return answers.as_json(tools.list_templates(collection, after))
 
     if not tools.access.writes:
         return server
@@ -1389,7 +1261,7 @@ def build_server(tools: Tools) -> MCPServer:
         dry_run: bool = False,
         allow_flatten: bool = False,
     ) -> str:
-        return _json(tools.update_page(
+        return answers.as_json(tools.update_page(
             page_id=page_id, expected_version=expected_version, properties=properties,
             icon=icon, dry_run=dry_run, allow_flatten=allow_flatten,
         ))
@@ -1416,7 +1288,7 @@ def build_server(tools: Tools) -> MCPServer:
         dry_run: bool = False,
         allow_flatten: bool = False,
     ) -> str:
-        return _json(tools.update_page(
+        return answers.as_json(tools.update_page(
             "update_page_destructive", page_id=page_id, expected_version=expected_version,
             properties=properties, icon=icon, dry_run=dry_run, allow_flatten=allow_flatten,
         ))
@@ -1494,7 +1366,7 @@ def build_server(tools: Tools) -> MCPServer:
         idempotency_key: str | None = None,
         dry_run: bool = False,
     ) -> str:
-        return _json(tools.create_page(
+        return answers.as_json(tools.create_page(
             parent=parent, properties=properties, icon=icon, body=body,
             template=template, idempotency_key=idempotency_key, dry_run=dry_run,
         ))
@@ -1556,7 +1428,7 @@ def build_server(tools: Tools) -> MCPServer:
         position: str | dict[str, str] = "end",
         dry_run: bool = False,
     ) -> str:
-        return _json(tools.append_body(
+        return answers.as_json(tools.append_body(
             page_id=page_id, markdown=markdown, expected_body_version=expected_body_version,
             position=position, dry_run=dry_run,
         ))
@@ -1599,7 +1471,7 @@ def build_server(tools: Tools) -> MCPServer:
     def replace_body(
         page_id: str, markdown: str, expected_body_version: str, dry_run: bool = False
     ) -> str:
-        return _json(tools.replace_body(
+        return answers.as_json(tools.replace_body(
             page_id=page_id, markdown=markdown, expected_body_version=expected_body_version,
             dry_run=dry_run,
         ))
@@ -1637,7 +1509,7 @@ def build_server(tools: Tools) -> MCPServer:
         page_id: str, block_id: str, markdown: str, expected_body_version: str,
         dry_run: bool = False,
     ) -> str:
-        return _json(tools.update_block(
+        return answers.as_json(tools.update_block(
             page_id=page_id, block_id=block_id, markdown=markdown,
             expected_body_version=expected_body_version, dry_run=dry_run,
         ))
@@ -1692,7 +1564,7 @@ def build_server(tools: Tools) -> MCPServer:
     def delete_blocks(
         page_id: str, block_ids: list[str], expected_body_version: str, dry_run: bool = False,
     ) -> str:
-        return _json(tools.delete_blocks(
+        return answers.as_json(tools.delete_blocks(
             page_id=page_id, block_ids=block_ids, expected_body_version=expected_body_version,
             dry_run=dry_run,
         ))
@@ -1718,7 +1590,7 @@ def build_server(tools: Tools) -> MCPServer:
         annotations=WRITES,
     )
     def apply_template(page_id: str, template: str, dry_run: bool = False) -> str:
-        return _json(tools.apply_template(
+        return answers.as_json(tools.apply_template(
             "apply_template", page_id=page_id, template=template, dry_run=dry_run))
 
     @tool(
@@ -1741,7 +1613,7 @@ def build_server(tools: Tools) -> MCPServer:
     def apply_template_destructive(
         page_id: str, template: str, expected_body_version: str, dry_run: bool = False
     ) -> str:
-        return _json(tools.apply_template(
+        return answers.as_json(tools.apply_template(
             "apply_template_destructive", page_id=page_id, template=template,
             expected_body_version=expected_body_version, dry_run=dry_run))
 
@@ -1796,7 +1668,7 @@ def build_server(tools: Tools) -> MCPServer:
             arguments["anchor"] = anchor
         if idempotency_key is not None:
             arguments["idempotency_key"] = idempotency_key
-        return _json(tools.add_comment(**arguments))
+        return answers.as_json(tools.add_comment(**arguments))
 
     @tool(
         name="trash_page",
@@ -1818,7 +1690,7 @@ def build_server(tools: Tools) -> MCPServer:
     def trash_page(
         page_id: str, expected_version: str | None = None, dry_run: bool = False
     ) -> str:
-        return _json(tools.trash_page(
+        return answers.as_json(tools.trash_page(
             page_id=page_id, expected_version=expected_version, dry_run=dry_run,
         ))
 
@@ -1834,7 +1706,7 @@ def build_server(tools: Tools) -> MCPServer:
         annotations=WRITES,
     )
     def restore_page(page_id: str, dry_run: bool = False) -> str:
-        return _json(tools.restore_page(page_id=page_id, dry_run=dry_run))
+        return answers.as_json(tools.restore_page(page_id=page_id, dry_run=dry_run))
 
     @tool(
         name="revert",
@@ -1920,7 +1792,7 @@ def build_server(tools: Tools) -> MCPServer:
         annotations=WRITES,
     )
     def revert(write_id: int, dry_run: bool = False) -> str:
-        return _json(tools.revert(write_id=write_id, dry_run=dry_run))
+        return answers.as_json(tools.revert(write_id=write_id, dry_run=dry_run))
 
     _schema_changes = (
         "'changes' is a list, each {\"op\": ...}: add_property {name, type, config?} — "
@@ -1975,7 +1847,7 @@ def build_server(tools: Tools) -> MCPServer:
         collection: str, changes: list[dict[str, Any]], expected_schema_hash: str,
         dry_run: bool = False,
     ) -> str:
-        return _json(tools.admin(
+        return answers.as_json(tools.admin(
             "update_schema", collection=collection, changes=changes,
             expected_schema_hash=expected_schema_hash, dry_run=dry_run,
         ))
@@ -2017,7 +1889,7 @@ def build_server(tools: Tools) -> MCPServer:
         collection: str, changes: list[dict[str, Any]], expected_schema_hash: str,
         dry_run: bool = False,
     ) -> str:
-        return _json(tools.admin(
+        return answers.as_json(tools.admin(
             "update_schema_destructive", collection=collection, changes=changes,
             expected_schema_hash=expected_schema_hash, dry_run=dry_run,
         ))
@@ -2043,7 +1915,7 @@ def build_server(tools: Tools) -> MCPServer:
         is_locked: bool | None = None, clear: list[str] | None = None,
         dry_run: bool = False,
     ) -> str:
-        return _json(tools.admin(
+        return answers.as_json(tools.admin(
             "update_database", collection=collection, title=title, description=description,
             icon=icon, cover=cover, is_inline=is_inline, is_locked=is_locked, clear=clear,
             dry_run=dry_run,
@@ -2071,7 +1943,7 @@ def build_server(tools: Tools) -> MCPServer:
         parent: dict[str, Any], title: str, properties: dict[str, Any],
         dry_run: bool = False,
     ) -> str:
-        return _json(tools.admin(
+        return answers.as_json(tools.admin(
             "create_database", parent=parent, title=title, properties=properties,
             dry_run=dry_run,
         ))
@@ -2090,7 +1962,7 @@ def build_server(tools: Tools) -> MCPServer:
         annotations=WRITES,
     )
     def trash_database(collection: str, dry_run: bool = False) -> str:
-        return _json(tools.admin("trash_database", collection=collection, dry_run=dry_run))
+        return answers.as_json(tools.admin("trash_database", collection=collection, dry_run=dry_run))
 
     @tool(
         name="restore_database",
@@ -2101,7 +1973,7 @@ def build_server(tools: Tools) -> MCPServer:
         annotations=WRITES,
     )
     def restore_database(collection: str, dry_run: bool = False) -> str:
-        return _json(tools.admin("restore_database", collection=collection, dry_run=dry_run))
+        return answers.as_json(tools.admin("restore_database", collection=collection, dry_run=dry_run))
 
     @tool(
         name="move_page",
@@ -2143,7 +2015,7 @@ def build_server(tools: Tools) -> MCPServer:
         arguments: dict[str, Any] = {"page_id": page_id, "parent": parent, "dry_run": dry_run}
         if missing_properties is not None:
             arguments["missing_properties"] = missing_properties
-        return _json(tools.admin("move_page", **arguments))
+        return answers.as_json(tools.admin("move_page", **arguments))
 
     @tool(
         name="list_views",
@@ -2155,7 +2027,7 @@ def build_server(tools: Tools) -> MCPServer:
         annotations=LIVE_READ,
     )
     def list_views(collection: str) -> str:
-        return _json(tools.admin("list_views", collection=collection))
+        return answers.as_json(tools.admin("list_views", collection=collection))
 
     @tool(
         name="create_view",
@@ -2177,7 +2049,7 @@ def build_server(tools: Tools) -> MCPServer:
         configuration: dict[str, Any] | None = None, position: dict[str, Any] | None = None,
         dry_run: bool = False,
     ) -> str:
-        return _json(tools.admin(
+        return answers.as_json(tools.admin(
             "create_view", collection=collection, name=name, type=type, filter=filter,
             sorts=sorts, quick_filters=quick_filters, configuration=configuration,
             position=position, dry_run=dry_run,
@@ -2201,7 +2073,7 @@ def build_server(tools: Tools) -> MCPServer:
         configuration: dict[str, Any] | None = None, clear: list[str] | None = None,
         dry_run: bool = False,
     ) -> str:
-        return _json(tools.admin(
+        return answers.as_json(tools.admin(
             "update_view", view_id=view_id, name=name, filter=filter, sorts=sorts,
             quick_filters=quick_filters, configuration=configuration, clear=clear,
             dry_run=dry_run,
@@ -2219,7 +2091,7 @@ def build_server(tools: Tools) -> MCPServer:
         meta=CONFIRM,
     )
     def delete_view(view_id: str, dry_run: bool = False) -> str:
-        return _json(tools.admin("delete_view", view_id=view_id, dry_run=dry_run))
+        return answers.as_json(tools.admin("delete_view", view_id=view_id, dry_run=dry_run))
 
     return server
 

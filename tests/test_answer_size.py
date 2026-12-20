@@ -23,9 +23,10 @@ from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
 from support import empty_fake  # noqa: F401 - fixture
 from test_body_search import Bodies, kept, kept_settings  # noqa: F401 - fixtures
 
+from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
 from trove.config import Scenarios
-from trove.server import ANSWER_CHARS_MAX, Tools
+from trove.server import Tools
 from trove.write_protocol import WRITE_VALUE_CHARS_MAX
 from trove.write_values import Refused
 

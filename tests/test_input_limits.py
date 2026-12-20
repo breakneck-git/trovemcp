@@ -19,8 +19,9 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from test_server_stdio import _call, _env
 
+from trove.answers import LIMIT_MAX
 from trove.query import BODY_TEXT_MAX, run_query
-from trove.server import ECHO_MAX, LIMIT_MAX
+from trove.server import ECHO_MAX
 
 HUGE = 200_000
 # A refusal is short: its own words, and at most a short head of an input.
