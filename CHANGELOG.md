@@ -140,6 +140,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `**a*****b***`), and some
   lines that were `lossless: false` are `true`; `body_version` and what comes back
   by the round trip do not change.
+- A write takes every line break of the text it sends (`\r\n`, a lone `\r`) as
+  `\n`, the form Notion keeps it in: a title, a rich text property, a database's
+  title or description. A page found after `create_page` lost its answer is no
+  longer named `not_as_asked` for line breaks alone.
 - An id with a lone brace (`{<id>` or `<id>}`) is no id: braces are taken off only
   as a pair. `writes` refuses a `page_id` that is no page id with `invalid_value`,
   where it answered with no rows; a row of the journal whose target is no id is

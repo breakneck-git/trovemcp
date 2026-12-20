@@ -329,14 +329,21 @@ class Span:
     href: str | None = None
 
 
+def line_breaks(value: str) -> str:
+    """Text with each line break as "\n": Notion keeps a "\r\n" of a rich text as
+    "\n", so text sent so is the text it reads back."""
+    return value.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
     """Plain text, or spans, as the rich text of one property or one block: text
     objects of at most `TEXT_CHUNK` UTF-16 units, a code point never split, at
-    most `TEXT_OBJECTS_MAX` of them in all; Refused past that."""
+    most `TEXT_OBJECTS_MAX` of them in all, each line break as "\n"
+    (`line_breaks`); Refused past that."""
     spans = [Span(value)] if isinstance(value, str) else value
     out: list[dict[str, Any]] = []
     for span in spans:
-        for chunk in _chunks(span.text):
+        for chunk in _chunks(line_breaks(span.text)):
             text: dict[str, Any] = {"content": chunk}
             if span.href is not None:
                 text["link"] = {"url": span.href}
@@ -371,7 +378,7 @@ def _chunks(value: str) -> list[str]:
 
 def _text(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     _expect(isinstance(value, str), prop, "a string")
-    return rich_text(prop["name"], value), value
+    return rich_text(prop["name"], value), line_breaks(value)
 
 
 def _number(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
