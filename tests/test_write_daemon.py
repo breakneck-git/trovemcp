@@ -1318,3 +1318,19 @@ def test_a_write_names_a_property_whose_name_is_null_by_its_key(
 
     assert answer["ok"] is True, answer
     assert answer["diff"] == {"Done": [False, True]}
+
+
+def test_a_revert_of_a_row_in_the_old_form_says_how_to_read_its_values_whole(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       properties={"Done": True})
+    # A row of an older version: the properties alone, unwrapped.
+    daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                        (json.dumps({"edon": {"type": "checkbox", "checkbox": False}}),
+                         done["write_id"]))
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert f"`writes` with id={done['write_id']}" in answer["error"], answer

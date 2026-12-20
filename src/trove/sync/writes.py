@@ -2174,7 +2174,9 @@ class WriteService:
                 raise Refused(
                     "invalid_value",
                     f"write {write_id} keeps its values before in a form a revert does not "
-                    "read (raw objects by property id): put them back by hand from `writes`",
+                    "read (raw objects by property id): put them back by hand from `writes` "
+                    f"with id={write_id}, which gives them whole, where the list of `writes` "
+                    "leaves out one of more than 2,000 characters (null)",
                 )
             before, icon = record
             if hosted(icon):

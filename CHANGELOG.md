@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The refusal of a `revert` of a row whose values before are in an older form names
+  `writes` with that row's `id` to read them whole: the list may give them as `null`.
 - An answer of `query` stops its items at 100,000 characters of JSON, sooner than
   `limit`, and says `cut: "chars"` with `next_offset`; the first item comes whatever
   its size. A thousand long items made an answer of hundreds of thousands of
