@@ -1072,6 +1072,31 @@ def test_the_description_says_how_far_oldest_first_goes(daemon: Daemon) -> None:
     assert "to the minute" in (tools["comments"].description or "")
 
 
+def test_the_comments_of_a_block_read_by_its_anchor_are_oldest_first(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion's list is not sorted here: the answer is, as without an anchor."""
+    _nested(fake)
+    _comment(daemon, "listed first", anchor="nested")
+    _comment(daemon, "listed second", anchor="nested")
+    first, second = fake.comments()
+    first["created_time"], second["created_time"] = (
+        "2026-10-18T07:01:00.000Z", "2026-10-18T07:00:00.000Z")
+
+    answer = daemon.call(op="comments", page_id=P1, anchor="nested")
+
+    assert [c["text"] for c in answer["comments"]] == ["listed second", "listed first"]
+
+
+def test_the_description_says_oldest_first_holds_within_one_answer(daemon: Daemon) -> None:
+    async def body(s):
+        return await s.tools()
+
+    tools = _session(_config(daemon), body, TROVE_PROFILE="editor")
+    assert "oldest first holds within one answer, not across them" in (
+        tools["comments"].description or "")
+
+
 def test_the_comments_of_a_block_read_by_its_anchor_name_their_block(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

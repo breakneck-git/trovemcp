@@ -333,7 +333,7 @@ def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     reader = body_read.Reader(client)
     if anchor is not None:
         found = _anchored_block(conn, client, page_id, anchor, reader)
-        return {"ok": True, "comments": _whole(client, found["id"], found, reader, first=True)}
+        return _answer(_whole(client, found["id"], found, reader, first=True), None)
     out: list[dict] = []
     if after is None:
         out += _whole(client, page_id, None, reader, first=True)
