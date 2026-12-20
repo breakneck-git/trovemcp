@@ -477,28 +477,29 @@ class AdminWrites:
             raise Refused("invalid_value", f"write {row['id']} ({row['op']}) has no revert")
         dry = dry_run
         if reverse == "delete_view":
-            look = self._view(journal, profile, reverse, row["target_id"])
+            # Before the look: it opens the row, which takes `reverts` then.
             journal.reverts = row["id"]
+            look = self._view(journal, profile, reverse, row["target_id"])
             return self._delete_view(journal, look, dry_run=dry)
         before = json.loads(row["before_json"] or "null")
         after = json.loads(row["after_json"] or "null")
         if not isinstance(before, dict) or not isinstance(after, dict):
             raise Refused("invalid_value", f"write {row['id']} holds no state to put back")
         if reverse in ("trash_database", "restore_database"):
-            look = self._database_named(journal, profile, reverse, row)
             journal.reverts = row["id"]
+            look = self._database_named(journal, profile, reverse, row)
             return self._write_database(journal, look,
                                         {"in_trash": reverse == "trash_database"}, None,
                                         dry_run=dry)
         if reverse == "update_view":
-            look = self._view(journal, profile, reverse, row["target_id"])
             journal.reverts = row["id"]
+            look = self._view(journal, profile, reverse, row["target_id"])
             return self._write_view(journal, look, before, after, dry_run=dry)
         if reverse == "update_database":
             _no_hosted(row["id"], before)
+            journal.reverts = row["id"]
             look = self._database_named(journal, profile, reverse, row)
             body = {key: _database_back(key, value) for key, value in before.items()}
-            journal.reverts = row["id"]
             return self._write_database(journal, look, body, after, dry_run=dry)
         _no_hosted(row["id"], before)
         source = self._collection(journal, profile, reverse, row["collection"])

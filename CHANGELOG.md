@@ -68,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `writes` row of a `revert` of a database or a view names the write it reverts
+  (`reverts`), as a revert of a page's did; it was empty, done or failed.
 - A write call longer than the daemon takes (1 MiB as one line) is refused before
   it is sent, `invalid_value` with its length and `nothing was sent`: the daemon closed
   on it unread, and the server answered `outcome_unknown`, "it may have landed".

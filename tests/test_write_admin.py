@@ -1663,3 +1663,54 @@ def test_a_view_there_after_a_lost_delete_was_not_deleted_whoever_edited_it(
 
     assert answer.get("code") == "notion_error", answer
     assert "did not land" in answer["error"]
+
+
+def test_the_row_of_a_revert_of_a_database_or_a_view_names_the_write_it_reverts(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    trashed = daemon.call(op="trash_database", profile="owner", collection="example_db")
+    untrashed = daemon.call(op="revert", profile="owner", write_id=trashed["write_id"])
+    locked = daemon.call(op="update_database", profile="owner", collection="example_db",
+                         is_locked=True)
+    unlocked = daemon.call(op="revert", profile="owner", write_id=locked["write_id"])
+    (view,) = views_of(fake)
+    renamed = daemon.call(op="update_view", profile="owner", view_id=view["id"], name="X")
+    named_back = daemon.call(op="revert", profile="owner", write_id=renamed["write_id"])
+    made = daemon.call(op="create_view", profile="owner", collection="example_db",
+                       name="Open", type="table")
+    unmade = daemon.call(op="revert", profile="owner", write_id=made["write_id"])
+    pairs = [(trashed, untrashed), (locked, unlocked), (renamed, named_back), (made, unmade)]
+    assert all(back["ok"] for _, back in pairs), pairs
+
+    rows = {r["id"]: r for r in daemon.writes()}
+
+    assert [rows[back["write_id"]]["reverts"] for _, back in pairs] \
+        == [write["write_id"] for write, _ in pairs]
+
+
+def test_a_failed_revert_of_a_database_names_the_write_it_reverts(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    trashed = daemon.call(op="trash_database", profile="owner", collection="example_db")
+    fake.fail(f"/v1/databases/{DB_MAIN}$", 400, 1, method="PATCH")
+
+    back = daemon.call(op="revert", profile="owner", write_id=trashed["write_id"])
+
+    rows = {r["id"]: r for r in daemon.writes()}
+    assert rows[back["write_id"]]["state"] == "failed", back
+    assert rows[back["write_id"]]["reverts"] == trashed["write_id"]
+    assert rows[trashed["write_id"]]["reverted_by"] is None
+
+
+def test_the_revert_of_a_revert_of_a_trash_trashes_the_database_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    trashed = daemon.call(op="trash_database", profile="owner", collection="example_db")
+    back = daemon.call(op="revert", profile="owner", write_id=trashed["write_id"])
+
+    again = daemon.call(op="revert", profile="owner", write_id=back["write_id"])
+
+    assert again["ok"] is True, again
+    assert fake.database(DB_MAIN)["in_trash"] is True
+    assert {r["id"]: r["reverts"] for r in daemon.writes()}[again["write_id"]] \
+        == back["write_id"]
