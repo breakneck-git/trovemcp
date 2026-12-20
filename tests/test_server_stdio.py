@@ -53,14 +53,36 @@ def _env(config: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     return {**env, **(extra or {})}
 
 
+# The server itself.
+_SERVER = ("-m", "trove.server")
+
+# The server itself, its reader waiting a busy file out for 100 ms and not 5 s.
+_IMPATIENT_SERVER = ("-c", """
+from trove import db, server
+
+opened = db.open_reader
+
+def impatient(path):
+    conn = opened(path)
+    conn.execute("PRAGMA busy_timeout=100")
+    return conn
+
+db.open_reader = impatient
+server.main()
+""")
+
+
 def _calls(
-    config: Path, calls: list[tuple[str, dict[str, Any]]], env: dict[str, str] | None = None
+    config: Path,
+    calls: list[tuple[str, dict[str, Any]]],
+    env: dict[str, str] | None = None,
+    server: tuple[str, str] = _SERVER,
 ) -> tuple[list[str], list[Any]]:
     """The tool names the server offers and the result of each call, in one session."""
 
     async def run():
         params = StdioServerParameters(
-            command=sys.executable, args=["-m", "trove.server"], env=_env(config, env)
+            command=sys.executable, args=list(server), env=_env(config, env)
         )
         async with (
             stdio_client(params) as (read, write_),
@@ -592,6 +614,7 @@ def test_a_database_not_read_now_is_every_calls_refusal_with_or_without_a_profil
                 ("update_page", {"page_id": page_id(11), "expected_version": "v"}),
             ],
             profile,
+            _IMPATIENT_SERVER,
         )
 
     assert "update_page" not in names
