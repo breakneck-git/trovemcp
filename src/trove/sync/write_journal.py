@@ -793,6 +793,8 @@ def send_write(
         except NotionHTTPError as exc:
             return landed_after(failure(exc), lost, look_late)
         except (RateLimited, Failed) as exc:  # Failed: a look before it was sent
+            if isinstance(exc, Failed) and lost is None:
+                raise  # nothing may land late: the stop as it was made, its cause kept
             stop = failure(exc) if isinstance(exc, RateLimited) else look_failed(exc, lost)
             late_found = landed_after(stop, lost, look_late)
             stopped(stop)

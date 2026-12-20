@@ -39,8 +39,9 @@ from test_write_trash_window import break_reads, rename
 from test_write_update_window import MANY, OURS, crowd, name, owner, set_owner
 
 from trove.notion import LOOKS_MAX, NotionHTTPError, RateLimited, WriteUncertain
+from trove.sync import writes_admin
 from trove.sync.body_write import Writer
-from trove.sync.write_journal import Failed, Unknown, landed_after
+from trove.sync.write_journal import Failed, LookBroke, Unknown, landed_after
 
 
 @dataclass
@@ -611,3 +612,14 @@ def test_a_late_look_that_tells_nothing_after_the_last_429_stops_no_request_afte
 
     assert client.sent == ["b1", "b1", "b2"]
 
+
+def test_a_bug_in_the_look_before_a_repeat_keeps_its_cause() -> None:
+    """Logged with its traceback, the stop shows the bug it was made of."""
+    def look() -> None:
+        raise KeyError("bug of ours")
+
+    with pytest.raises(LookBroke) as caught:
+        writes_admin._send(_Stub([], []), dict, look, 0, None,  # type: ignore[arg-type]
+                           "the collection")
+
+    assert isinstance(caught.value.__cause__, KeyError), caught.value.__cause__
