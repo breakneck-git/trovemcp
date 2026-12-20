@@ -59,6 +59,10 @@ def test_the_requests_of_a_pass_are_charged_in_one_place() -> None:
     assert spelled == ["sync/write.py", "sync/write.py"]
 
 
+def test_the_marks_of_the_tools_are_made_in_one_place() -> None:
+    assert _spelled(r"ToolAnnotations\(") == ["tool_marks.py"] * 3
+
+
 def test_the_properties_of_a_page_as_read_are_taken_in_one_place() -> None:
     assert _spelled(r"strip_volatile\(by_id\(") == ["sync/pages.py"]
 

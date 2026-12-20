@@ -36,7 +36,6 @@ from mcp.types import (
     ListToolsResult,
     PaginatedRequestParams,
     Result,
-    ToolAnnotations,
 )
 from mcp.types import Tool as MCPTool
 from mcp_types.version import is_version_at_least
@@ -60,6 +59,7 @@ from trove.scenarios import project_dossier as build_dossier
 from trove.schema_map import BODY
 from trove.selection import aggregated
 from trove.settings import canonical_or_same, load_settings
+from trove.tool_marks import LIVE_READ, READ_ONLY
 from trove.write_access import WRITE_TOOLS, Access, root_paths
 from trove.write_base import (
     Refused,
@@ -68,16 +68,10 @@ from trove.write_protocol import (
     CALL_GETS_MAX,
     WRITE_VALUE_CHARS_MAX,
 )
-from trove.write_tools import LIVE_READ
 from trove.write_values import only
 
 log = logging.getLogger("trove.server")
 
-# Each of the three (WRITES and LIVE_READ are in write_tools) sets all four hints:
-# one left out is for the client to guess.
-READ_ONLY = ToolAnnotations(
-    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
-)
 # The most of a body one answer of read_body carries, in characters.
 PIECE_CHARS_MAX = 40000
 
