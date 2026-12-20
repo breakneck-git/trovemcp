@@ -1,12 +1,13 @@
-"""What the tests of the client and the sync share: the API version, a client of the
-fake Notion and a clock a test moves."""
+"""What test modules share beside the daemon: the API version, a client of the fake
+Notion, an empty fake and a clock a test moves."""
 
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 
+import pytest
 from fake_notion import FakeNotion
 
 from trove.notion import NotionClient
@@ -20,6 +21,13 @@ def client_for(
 ) -> NotionClient:
     """A client of the fake that does not wait."""
     return NotionClient(token, version=NOTION_VERSION, base_url=fake.base_url, sleep=sleep)
+
+
+@pytest.fixture(name="fake")
+def empty_fake() -> Iterator[FakeNotion]:
+    """A fake Notion with nothing in it, in place of the seeded `fake`."""
+    with FakeNotion() as fake:
+        yield fake
 
 
 class FakeClock:

@@ -16,8 +16,8 @@ import pytest
 from daemon import DS_MAIN, Daemon
 from fake_notion import FakeNotion
 from test_write_admin import (
-    PROFILES_4,
     SOURCE,
+    admin_daemon,  # noqa: F401 - fixture
     answer_patch_as,
     schema_call,
     source_patches,
@@ -28,12 +28,6 @@ from test_write_place_repeat import _wait_out
 TITLE = {"op": "set_title", "title": "Ours"}
 ICON = {"op": "set_icon", "icon": "🌱"}
 CACTUS = {"type": "emoji", "emoji": "🌵"}
-
-
-@pytest.fixture(name="daemon")
-def admin_daemon(daemon: Daemon) -> Daemon:
-    daemon.profiles_path.write_text(PROFILES_4)
-    return daemon
 
 
 def done(answer: dict) -> dict:

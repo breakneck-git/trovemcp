@@ -11,11 +11,11 @@ Every id and value here is invented.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from db_fixtures import (
+    NOW_DT,
     SyncDb,
     build_for_readers,
     page_id,
@@ -29,7 +29,6 @@ from trove.config import Scenarios
 from trove.errors import BadCondition, CollectionUnavailable
 from trove.server import Tools
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 EARLIER = "2026-10-18T07:30:00.000Z"
 
 

@@ -25,7 +25,10 @@ from db_fixtures import NOW, SyncDb, page_id, settings_for, settings_toml, write
 from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
-from support import NOTION_VERSION
+from support import (
+    NOTION_VERSION,
+    empty_fake,  # noqa: F401 - fixture
+)
 from test_body import block
 from test_server_write import Stub, _env, _payload, _refusal
 
@@ -39,12 +42,6 @@ LIVE = {"ok": True, "markdown": "live text\n", "body_version": "v-live", "lossle
 EDITED = "2026-10-17T10:00:00.000Z"
 LOAN = page_id(11)
 MEMBER = page_id(1)
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeNotion]:
-    with FakeNotion() as fake:
-        yield fake
 
 
 class Setup:

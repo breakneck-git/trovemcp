@@ -6,13 +6,12 @@ Every id and value here is invented.
 from __future__ import annotations
 
 import dataclasses
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import SCENARIOS
-from db_fixtures import SyncDb, page_id, schema, settings_for
+from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for
 
 from trove.catalog import Catalog
 from trove.config import Scenarios, load_scenarios
@@ -21,13 +20,7 @@ from trove.scenarios import briefing, project_dossier
 from trove.selection import aggregated
 from trove.sync import write
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 LATER = "2026-10-18T08:05:00.000Z"
-
-
-@pytest.fixture
-def cat(sync_db: SyncDb) -> Catalog:
-    return Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
 
 
 @pytest.fixture

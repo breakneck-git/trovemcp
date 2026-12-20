@@ -14,13 +14,14 @@ import pytest
 from daemon import DS_OTHER, P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block
-from test_delete_blocks_own_content import FULL, _delete, _folded, _own
+from test_delete_blocks_own_content import (
+    FULL,
+    _delete,
+    _folded,
+    _own,
+    _profiles,  # noqa: F401 - fixture
+)
 from test_read_body import _put
-
-
-@pytest.fixture(autouse=True)
-def _profiles(daemon: Daemon) -> None:
-    daemon.profiles_path.write_text(FULL)
 
 
 def _deleted(daemon: Daemon, fake: FakeNotion, *gone: dict) -> int:

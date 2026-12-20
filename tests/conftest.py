@@ -36,10 +36,11 @@ from daemon import (
     person_page,
     text,
 )
-from db_fixtures import SyncDb, build, settings_toml
+from db_fixtures import NOW_DT, SyncDb, build, settings_for, settings_toml
 from fake_notion import FakeNotion
 
 from trove import db
+from trove.catalog import Catalog
 
 # What the server answers with beyond [[sources]]: field names are those of
 # `db_fixtures.SCHEMAS`.
@@ -154,6 +155,24 @@ def sync_db(tmp_path: Path) -> Iterator[SyncDb]:
 @pytest.fixture
 def db_file(sync_db: SyncDb) -> Path:
     return sync_db.path
+
+
+@pytest.fixture
+def sync(sync_db: SyncDb) -> SyncDb:
+    return sync_db
+
+
+@pytest.fixture
+def cat(sync_db: SyncDb) -> Catalog:
+    return Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
+
+
+@pytest.fixture
+def out(tmp_path: Path) -> Path:
+    """The folder an export is written to."""
+    folder = tmp_path / "export"
+    folder.mkdir()
+    return folder
 
 
 @pytest.fixture

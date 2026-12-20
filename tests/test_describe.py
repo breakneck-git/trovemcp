@@ -7,11 +7,17 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from db_fixtures import SyncDb, page_id, schema, settings_for, with_loan_checkins
+from db_fixtures import (
+    NOW_DT,
+    SyncDb,
+    page_id,
+    schema,
+    settings_for,
+    with_loan_checkins,
+)
 
 from trove import db
 from trove.catalog import Catalog
@@ -19,15 +25,9 @@ from trove.describe import about, describe, truncation
 from trove.settings import Settings, Source
 from trove.sync import write
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 LATER = "2026-10-18T08:05:00.000Z"
 # A checkin the database does not hold: older than the window.
 OLD_LOG = page_id(49)
-
-
-@pytest.fixture
-def cat(sync_db: SyncDb) -> Catalog:
-    return Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
 
 
 @pytest.fixture

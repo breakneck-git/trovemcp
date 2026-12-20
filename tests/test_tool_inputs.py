@@ -5,21 +5,18 @@ Every id and value here is invented.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import SCENARIOS
-from db_fixtures import SyncDb, page_id, settings_for, spellings
+from db_fixtures import NOW_DT, SyncDb, page_id, settings_for, spellings
 
 from trove.catalog import Catalog
 from trove.config import Scenarios, load_scenarios
 from trove.errors import BadCondition, NothingRegistered
 from trove.server import WRITES_MAX, Tools
 from trove.write_values import Refused
-
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 
 
 def tools_for(sync_db: SyncDb, timezone: str | None = None,

@@ -17,16 +17,18 @@ import dataclasses
 import json
 import sys
 import threading
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from db_fixtures import NOW, SyncDb, page_id, settings_for
+from db_fixtures import NOW, NOW_DT, SyncDb, page_id, settings_for
 from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
-from support import NOTION_VERSION
+from support import (
+    NOTION_VERSION,
+    empty_fake,  # noqa: F401 - fixture
+)
 from test_body import block
 from test_read_body_db import LOAN, Setup
 from test_server_write import _env, _text
@@ -41,7 +43,6 @@ from trove.settings import BodySettings, Settings
 from trove.sync import bodies, body_queue, body_read, write
 from trove.write_values import Refused
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 DRILL, SAW, LADDER = page_id(11), page_id(12), page_id(13)
 HAMMER = page_id(14)
 
@@ -53,12 +54,6 @@ def kept_settings(sync_db: SyncDb, *, enabled: bool = True) -> Settings:
                  for s in base.sources)
     return dataclasses.replace(base, sources=srcs,
                                bodies=BodySettings(enabled=enabled, rpm=600))
-
-
-@pytest.fixture(name="fake")
-def empty_fake() -> Iterator[FakeNotion]:
-    with FakeNotion() as fake:
-        yield fake
 
 
 class Bodies:

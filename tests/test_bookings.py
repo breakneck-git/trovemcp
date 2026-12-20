@@ -8,12 +8,11 @@ Every id and value here is invented.
 from __future__ import annotations
 
 import dataclasses
-from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from db_fixtures import NOW, page_id
+from db_fixtures import NOW, NOW_DT, page_id
 
 from trove import db
 from trove.catalog import Catalog
@@ -24,7 +23,6 @@ from trove.sync import write
 from trove.version import page_version
 
 EXAMPLE_TOML = Path(__file__).resolve().parents[1] / "trove.example.toml"
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 CLOSED = ("Completed", "Declined", "Lapsed")
 OPEN = ("Requested", "Confirmed", "Waitlisted")
 # When each booking above arrives, in the same order.

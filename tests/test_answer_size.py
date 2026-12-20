@@ -16,19 +16,18 @@ The database is the synthetic file of `db_fixtures`; every name is invented.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from db_fixtures import SyncDb, page_id, settings_for
-from test_body_search import Bodies, empty_fake, kept, kept_settings  # noqa: F401 - fixtures
+from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
+from support import empty_fake  # noqa: F401 - fixture
+from test_body_search import Bodies, kept, kept_settings  # noqa: F401 - fixtures
 
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.server import ANSWER_CHARS_MAX, WRITE_VALUE_CHARS_MAX, Tools
 from trove.write_values import Refused
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 # A title long enough that a few of them pass the bound of an answer.
 LONG = ANSWER_CHARS_MAX // 4
 

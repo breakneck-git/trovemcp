@@ -17,7 +17,10 @@ from pathlib import Path
 import pytest
 from daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, Daemon
 from fake_notion import FakeNotion
-from test_create_database import ADMIN, posted
+from test_create_database import (
+    admins_daemon,  # noqa: F401 - fixture
+    posted,
+)
 from test_write_admin import PROFILES_4, schema_call, source_patches
 from test_write_outside import ROOT, outside_daemon  # noqa: F401 - fixture
 
@@ -238,12 +241,6 @@ def test_a_revert_of_a_two_way_relation_needs_admin_on_its_other_side(
 def _make(d: Daemon, profile: str, properties: dict, **extra: object) -> dict:
     return d.call(op="create_database", profile=profile, parent={"page_id": ROOT},
                   title="Reading list", properties=properties, **extra)
-
-
-@pytest.fixture
-def d(daemon: Daemon) -> Daemon:
-    daemon.profiles_path.write_text(daemon.profiles_path.read_text() + ADMIN)
-    return daemon
 
 
 @pytest.mark.parametrize("dry_run", [False, True])

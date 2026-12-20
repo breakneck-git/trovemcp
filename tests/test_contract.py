@@ -16,14 +16,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import SyncDb, build_for_readers, settings_for, settings_toml
+from db_fixtures import NOW_DT, SyncDb, build_for_readers, settings_for, settings_toml
 
 from trove.errors import ConfigInvalid
 from trove.settings import Settings, load_export_contract, load_settings
 from trove.sync import contract, export
 from trove.sync.export import Exporter, exporter_for
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 LATER_DT = datetime(2026, 10, 18, 8, 5, tzinfo=UTC)
 LATER = "2026-10-18T08:05:00.000Z"
 
@@ -107,13 +106,6 @@ def _files(out: Path) -> dict[str, bytes]:
 
 def _check(config: Path, out: Path) -> int:
     return contract.main(["--config", str(config), str(out)])
-
-
-@pytest.fixture
-def out(tmp_path: Path) -> Path:
-    folder = tmp_path / "export"
-    folder.mkdir()
-    return folder
 
 
 @pytest.fixture

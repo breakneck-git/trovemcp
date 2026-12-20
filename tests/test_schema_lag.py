@@ -10,9 +10,7 @@ tick, whether it noticed the change itself or another process wrote it
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,7 +18,10 @@ from daemon import TOKEN, Daemon
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 from test_sync_runner import FakeClock
-from test_write_admin import PROFILES_4, schema_call
+from test_write_admin import (
+    admin_daemon,  # noqa: F401 - fixture
+    schema_call,
+)
 
 from trove import db
 from trove.catalog import Catalog
@@ -31,14 +32,6 @@ from trove.sync import passes
 from trove.sync.runner import Runner
 
 ADDED = [{"op": "add_property", "name": "Size", "type": "number", "config": {}}]
-
-
-@pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion) -> Iterator[Daemon]:
-    d = Daemon(short_dir, fake)
-    d.profiles_path.write_text(PROFILES_4)
-    yield d
-    d.close()
 
 
 def freshness(d: Daemon) -> dict[str, Any]:

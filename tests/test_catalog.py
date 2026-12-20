@@ -11,11 +11,11 @@ import os
 import sqlite3
 import threading
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from db_fixtures import NOW, SyncDb, build, page_id, settings_for
+from db_fixtures import NOW, NOW_DT, SyncDb, build, page_id, settings_for
 from support import FakeClock
 
 from trove import catalog as catalog_module
@@ -35,7 +35,6 @@ from trove.notion import STOPPED
 from trove.schema_map import SchemaMap
 from trove.sync import write
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 LATER = "2026-10-18T08:05:00.000Z"
 
 

@@ -14,11 +14,9 @@ here is invented.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
-from db_fixtures import SyncDb, build, ds_id, page_id, schema, settings_for
+from db_fixtures import SyncDb, ds_id, page_id, schema, settings_for
 from fake_notion import FakeNotion
 from support import NOTION_VERSION, client_for
 
@@ -35,7 +33,6 @@ from trove.notion import (
 from trove.server import Tools
 from trove.sync import passes, write
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 T1 = "2026-10-18T08:01:00.000Z"
 T2 = "2026-10-18T08:02:00.000Z"
 T3 = "2026-10-18T08:03:00.000Z"
@@ -43,22 +40,10 @@ PROJECTS_DS = ds_id(2)
 
 
 @pytest.fixture
-def sync(tmp_path: Path) -> Iterator[SyncDb]:
-    sync = build(tmp_path / "trove.db")
-    yield sync
-    sync.close()
-
-
-@pytest.fixture
 def fake() -> Iterator[FakeNotion]:
     with FakeNotion() as fake:
         fake.add_source(PROJECTS_DS, schema("members"))
         yield fake
-
-
-@pytest.fixture
-def cat(sync: SyncDb) -> Catalog:
-    return Catalog(settings_for(sync.path), now=lambda: NOW_DT)
 
 
 def incremental(sync: SyncDb, client: NotionClient, at: str) -> None:

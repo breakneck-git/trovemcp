@@ -6,12 +6,12 @@ from __future__ import annotations
 import json
 
 from daemon import Daemon
-from test_create_database import d, make, posted  # noqa: F401 - fixtures
+from test_create_database import admins_daemon, make, posted  # noqa: F401 - fixtures
 from test_write_outside import outside_daemon  # noqa: F401 - fixtures
 
 
 def test_a_database_is_made_with_each_line_break_of_its_title_as_a_line_feed(
-    d: Daemon,  # noqa: F811
+    d: Daemon,
 ) -> None:
     answer = make(d, "star_admin", title="Reading\r\nlist")
 
@@ -21,7 +21,7 @@ def test_a_database_is_made_with_each_line_break_of_its_title_as_a_line_feed(
 
 
 def test_a_database_takes_its_title_and_description_with_line_feeds(
-    d: Daemon,  # noqa: F811
+    d: Daemon,
 ) -> None:
     made = make(d, "star_admin")
     assert made["ok"] is True, made

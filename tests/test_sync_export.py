@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 from db_fixtures import (
+    NOW_DT,
     SyncDb,
     build_for_readers,
     ds_id,
@@ -39,7 +40,6 @@ from trove.settings import Settings, Source
 from trove.sync import export, write
 from trove.sync.export import Exporter, exporter_for
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 FIRST = "2026-10-18T08:00:00.000Z"
 LATER = "2026-10-18T08:05:00.000Z"
 LATER_DT = datetime(2026, 10, 18, 8, 5, tzinfo=UTC)
@@ -57,13 +57,6 @@ def sync_db(tmp_path: Path) -> Iterator[SyncDb]:
     sync = build_for_readers(folder / "trove.db")
     yield sync
     sync.close()
-
-
-@pytest.fixture
-def out(tmp_path: Path) -> Path:
-    folder = tmp_path / "export"
-    folder.mkdir()
-    return folder
 
 
 @pytest.fixture

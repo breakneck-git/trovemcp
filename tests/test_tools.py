@@ -8,11 +8,18 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from db_fixtures import NOW, SyncDb, page_id, schema, settings_for, with_loan_checkins
+from db_fixtures import (
+    NOW,
+    NOW_DT,
+    SyncDb,
+    page_id,
+    schema,
+    settings_for,
+    with_loan_checkins,
+)
 
 from trove.catalog import Catalog
 from trove.config import Scenarios
@@ -21,7 +28,6 @@ from trove.server import Tools
 from trove.sync import write
 from trove.write_values import Refused
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 LATER = "2026-10-18T08:05:00.000Z"
 EARLIER = "2026-10-18T07:30:00.000Z"
 CUT_LOANS = {"fields": ["Loans"], "limit": 25}

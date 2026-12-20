@@ -43,8 +43,8 @@ PROPERTIES = {
 }
 
 
-@pytest.fixture
-def d(daemon: Daemon) -> Daemon:
+@pytest.fixture(name="d")
+def admins_daemon(daemon: Daemon) -> Daemon:
     daemon.profiles_path.write_text(daemon.profiles_path.read_text() + ADMIN)
     return daemon
 

@@ -7,22 +7,14 @@ Every id and value here is invented.
 from __future__ import annotations
 
 import dataclasses
-from datetime import UTC, datetime
 
 import pytest
-from db_fixtures import SyncDb, page_id, settings_for
+from db_fixtures import page_id
 
 from trove.catalog import Catalog
 from trove.config import Collection
 from trove.domain import date_of, is_closed, select_state
 from trove.errors import BadCondition
-
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
-
-
-@pytest.fixture
-def cat(sync_db: SyncDb) -> Catalog:
-    return Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
 
 
 @pytest.fixture

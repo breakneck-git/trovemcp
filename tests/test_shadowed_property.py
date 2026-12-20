@@ -8,19 +8,17 @@ Every id and value here is invented.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from daemon import DS_MAIN, P1, Daemon, _p, main_page, text
-from db_fixtures import SyncDb, page_id, settings_for
+from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
 from fake_notion import FakeNotion
 
 from trove.catalog import Catalog
 from trove.describe import about, describe
 from trove.query import run_query
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 LINE = (
     "property 'url' is shadowed by the page's own url: it cannot be read or filtered "
     "(writes by name still reach it); rename it in Notion to read it"

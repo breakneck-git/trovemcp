@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
-from db_fixtures import NOW, SCHEMAS, SyncDb, schema, settings_for
+from db_fixtures import NOW, NOW_DT, SCHEMAS, SyncDb, schema, settings_for
 
 from trove import db
 from trove.catalog import Catalog
@@ -16,7 +16,6 @@ from trove.config import Scenarios
 from trove.server import Tools
 from trove.sync import write
 
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 LATER = "2026-10-18T08:05:00.000Z"
 
 

@@ -11,6 +11,7 @@ import dataclasses
 import json
 import sqlite3
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -20,6 +21,8 @@ from trove.sync import write
 from trove.version import page_version
 
 NOW = "2026-10-18T08:00:00.000Z"
+# The moment the reading tests ask at.
+NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 
 
 def ds_id(n: int) -> str:

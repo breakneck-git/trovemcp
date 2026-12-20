@@ -11,13 +11,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import pytest
-from db_fixtures import SyncDb, build, page_id, schema, settings_for
+from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for
 
 from trove.catalog import Catalog
 from trove.errors import BadCondition, CollectionUnavailable
@@ -26,7 +24,6 @@ from trove.schema_map import SchemaMap
 from trove.sync import write
 
 LATER = "2026-10-18T08:05:00.000Z"
-NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 
 # Fee as a text, the way a page carries it after the column became rich_text.
 TEXT_THREE = {"id": "p005", "type": "rich_text", "rich_text": [
@@ -37,20 +34,6 @@ NO_ARCHIVE = "archive: field deleted (archive is not filtered)"
 NO_STATUS = "status: field deleted (status is not counted)"
 NO_DATE = "dates: field deleted (the field is not read as a date)"
 NO_RELATION = "relations: field deleted (the relation is not followed)"
-
-
-@pytest.fixture
-def sync(tmp_path: Path) -> Iterator[SyncDb]:
-    folder = tmp_path / "sync"
-    folder.mkdir()
-    sync = build(folder / "trove.db")
-    yield sync
-    sync.close()
-
-
-@pytest.fixture
-def cat(sync: SyncDb) -> Catalog:
-    return Catalog(settings_for(sync.path), now=lambda: NOW_DT)
 
 
 def edit_schema(sync: SyncDb, collection: str, edit: Callable[[dict[str, Any]], object]) -> None:
