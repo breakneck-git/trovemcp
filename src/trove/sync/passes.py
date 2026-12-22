@@ -42,7 +42,7 @@ from trove.notion import (
 )
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
 from trove.settings import Settings, Source, bare, zone_of
-from trove.sync import relations, write
+from trove.sync import body_queue, relations, write
 from trove.sync.pages import (
     EditTimeRefused,
     before_window,
@@ -320,17 +320,17 @@ def full_pass(
     except BaseException as exc:
         # BaseException too: an interrupted pass must not be left looking clean,
         # since the attempt row holds the outcome of the attempt before it.
-        finish_pass(conn, client, source, now, counters, before, describe(exc))
+        finish_pass(conn, client, settings, source, now, counters, before, describe(exc))
         raise
     else:
         error, attempt_failed = None, True
     try:
-        finish_pass(conn, client, source, now, counters, before, error, attempt_failed)
+        finish_pass(conn, client, settings, source, now, counters, before, error, attempt_failed)
     except BaseException as exc:
         # An end that committed stands, though the process was interrupted
         # right after it; one rolled back makes the pass a failure.
         if not _full_ended(conn, source, now):
-            finish_pass(conn, client, source, now, counters, before, describe(exc))
+            finish_pass(conn, client, settings, source, now, counters, before, describe(exc))
         raise
     write.prune_runs(conn, _before(now, timedelta(days=settings.sync.runs_keep_days)))
     return counters
@@ -919,6 +919,7 @@ def live_page_probe(
 def finish_pass(
     conn: sqlite3.Connection,
     client: NotionClient,
+    settings: Settings,
     source: Source,
     now: str,
     counters: RunCounters,
@@ -929,10 +930,13 @@ def finish_pass(
 ) -> None:
     """Record the end of a full pass; `attempt_failed=False` keeps `error` off the attempt,
     `newest_read` moves `success_at` though the pass is not whole: the next incremental
-    one goes on from here."""
+    one goes on from here. One that went through queues the pages it left with no body
+    where the collection keeps bodies: a queuing lost for any reason is found here."""
     counters.charge(before, client.stats())
     # One transaction: the state never says a pass ended that the journal lacks.
     with write.transaction(conn):
+        if error is None and settings.keeps_bodies(source):
+            body_queue.first(conn, [source.data_source_id], now)
         write.record_attempt(
             conn, source.name, "full", now, error if attempt_failed else None
         )

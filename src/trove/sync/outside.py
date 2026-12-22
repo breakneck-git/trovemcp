@@ -139,7 +139,7 @@ def outside_pass(
             # stays for the next.
             if error is None or newest_read:
                 write.swept(conn, noted, now)
-            passes.finish_pass(conn, client, source, now, counters, before, error,
+            passes.finish_pass(conn, client, settings, source, now, counters, before, error,
                                attempt_failed=not newest_read, newest_read=newest_read)
         else:
             passes.finish_incremental(conn, client, source, now, counters, before, error)

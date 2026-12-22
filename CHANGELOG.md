@@ -93,9 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while a pass runs does not have it mark gone, or write over, a page written through
   Trove meanwhile.
 - A page moved in Notion from a database with `bodies = false` to one whose bodies are
-  kept gets its body at once. Before, it had none until it was edited or the sync
-  restarted, and `status` counted nothing to read. A page that has no body for another
-  reason is found while the sync runs, not only when it starts.
+  kept gets its body after the full pass that finds it moved (a move leaves the edit time
+  of the page as it was, so no pass of the edits does). Before, it had none until it was
+  edited or the sync restarted, and `status` counted nothing to read. A page that has no
+  body for another reason is found by the next full pass, not only when the sync starts.
 - A page moved to a database with `bodies = false` has its body taken out of the
   database and of its index with the move, not at the next start of the sync.
 - `search` answers from the other collections when one cannot be read, such as a

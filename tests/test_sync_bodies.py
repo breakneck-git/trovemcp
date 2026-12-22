@@ -267,11 +267,11 @@ def test_a_page_moved_to_a_collection_that_keeps_no_bodies_loses_its_own(conn, f
     assert body_gets(fake, mark) == []
 
 
-def test_a_live_page_with_neither_a_body_nor_a_queuing_is_found_by_the_check_of_bodies(
+def test_a_live_page_with_neither_a_body_nor_a_queuing_is_found_by_the_next_full_pass(
     conn, fake
 ) -> None:
-    """However it came to be so, an older version's move included: the check that queues
-    the bodies read long ago queues the ones missing too, with no start between."""
+    """However it came to be so, an older version's move included, with no start
+    between; a round of bodies looks for none, for that reads every page."""
     clock = FakeClock(T0)
     fake.put_page(DS_A, loan(1))
     fake.put_page(DS_B, loan(2))
@@ -282,9 +282,36 @@ def test_a_live_page_with_neither_a_body_nor_a_queuing_is_found_by_the_check_of_
         body_queue.forget(conn, [page_id(1)])
 
     run_rounds(runner, clock, 1)
+    assert stored(conn, 1) is None and queued(conn) == {}
+    clock.advance(3600)
+    fake.fail(rf"/data_sources/{DS_A}/query", 503, times=3)  # one that fails finds none
+    run_rounds(runner, clock, 1)
+    assert stored(conn, 1) is None and queued(conn) == {}
+    clock.advance(3600)
+    run_rounds(runner, clock, 1)
 
     assert stored(conn, 1)["markdown"] == "kept text\n"
     assert stored(conn, 2) is None and queued(conn) == {}
+
+
+def test_the_first_body_of_a_moved_page_is_queued_without_reading_the_others(
+    conn, fake
+) -> None:
+    """It goes with each move, in the writer's transaction: the plan of its query looks
+    up the page by its id, not all of its collection."""
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, 1, 2, 3)
+    asked: list[str] = []
+    conn.set_trace_callback(asked.append)
+    with db.transaction(conn):
+        conn.execute("DELETE FROM body_queue")
+        assert body_queue.first(conn, [DS_A], db.stamp(T0), page_id=page_id(2)) == 1
+    conn.set_trace_callback(None)
+
+    assert list(queued(conn)) == [page_id(2)]
+    query = next(sql for sql in asked if sql.startswith("INSERT OR IGNORE INTO body_queue"))
+    plan = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}")]
+    assert plan[0].startswith("SEARCH p ") and plan[0].endswith("(id=?)"), plan
 
 
 def first_done(conn: sqlite3.Connection, collection: str) -> str | None:
