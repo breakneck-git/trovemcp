@@ -15,7 +15,8 @@ reads only a database at schema 13, which that sync moves it to when it starts
 from Notion, at the pace of `[bodies]`, for their markdown changed; until then
 `read_body` answers the copy it holds, not as current. Check `trove.toml` first:
 a `data_source_id` or an `exclude` entry that is no Notion id, and a key
-`[briefing]` or `[dossier]` does not take, are now refused.
+`[briefing]`, `[dossier]` or a `[[briefing.sections]]` entry does not take, are
+now refused.
 
 ### Added
 
@@ -56,7 +57,7 @@ a `data_source_id` or an `exclude` entry that is no Notion id, and a key
   may read that field again, once a page. A new signed link
   of the same icon writes nothing. The server reads databases of schema 13 and
   later only: start `trove-sync` of this version once before its server. The
-  server of schema 12 reads a database at 13; an older `trove-sync` does not
+  server of 0.2.5 reads a database at 13; an older `trove-sync` does not
   start on it, as after every migration.
 - Fewer requests to know whether a page is under one in the trash: Notion serves
   a page under a page or a row of a database in the trash in the trash itself, so

@@ -493,7 +493,9 @@ the `sqlite3` command line tool.
    - a `data_source_id` or an `exclude` entry that is no Notion id, and a key
      `[briefing]`, `[dossier]` or a `[[briefing.sections]]` entry does not take,
      are refused: neither `trove-sync` nor `trove` starts with the first, `trove`
-     not with the second.
+     not with the second;
+   - `[sync] writes_keep_days` is a new key. Put it in only once the new version
+     is installed (step 3): neither `trove-sync` nor `trove` of 0.2.5 starts with it.
 2. **Stop `trove-sync`** and copy the database, as the account that runs it:
 
    ```bash
@@ -533,7 +535,7 @@ the `sqlite3` command line tool.
   server). The server starts, and every call is answered so, with
   `TROVE_PROFILE` set too.
 - An older `trove-sync` does not start on a database a newer one has migrated:
-  `database schema 11 is newer than this code (10)`.
+  `database schema 13 is newer than this code (11)`.
 
 ### Going back
 
@@ -543,7 +545,10 @@ the `sqlite3` command line tool.
    of every source that has it, put `coverage = "window"` there beside its
    `window_field`, and the number into `[sync] window_days`. That is one number for all
    such sources, 7 without it: where theirs differ, take the largest, so that none
-   loses pages it kept.
+   loses pages it kept. Before 0.3.0, take `writes_keep_days` out of `[sync]`; the
+   arguments of `query` and `aggregate` that 0.3.0 added to a `[[briefing.sections]]`
+   entry (`order`, `offset`, `metric`, `value_field`, `include_empty`) are passed
+   over by 0.2.5, which starts with them.
 3. Put the copy back, as the account that runs `trove-sync`:
 
    ```bash
