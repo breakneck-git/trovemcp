@@ -152,7 +152,8 @@ class Tools:
         """The pages whose title or body holds `text`, across the collections
         (all that keep bodies by default): `where: {"body": {"contains": text}}`
         of `query` in each, the same index and rule, with a fragment of the
-        body around the first match."""
+        body around the first match. A collection that cannot be read is named in
+        `broken` and the others are searched; with none left, its refusal stands."""
         body_texts({BODY: {"contains": text}}, "text")  # refused as query refuses it
         answers.check_limit(limit, 1)
         if collections is not None and not collections:
@@ -167,15 +168,22 @@ class Tools:
         touched: list[str] = []
         hits: list[dict[str, Any]] = []
         unread: dict[str, int] = {}
+        broken: dict[str, CollectionUnavailable] = {}
         for name in dict.fromkeys(names):
-            title = answer.collection(name).title_field
-            found = answers.query_one(answer, name, {BODY: {"contains": text}}, [title], None,
-                                      "asc", None, 0, "any")
+            try:
+                title = answer.collection(name).title_field
+                found = answers.query_one(answer, name, {BODY: {"contains": text}}, [title],
+                                          None, "asc", None, 0, "any")
+            except CollectionUnavailable as exc:
+                broken[name] = exc
+                continue
             touched += found.touched
             if found.body_unread:
                 unread[name] = found.body_unread
             hits += [{"id": item["id"], "collection": name, "title": item.get(title),
                       "version": item.get("version")} for item in found.payload["items"]]
+        if broken and not touched:
+            raise next(iter(broken.values()))
         returned = hits[:limit]
         for hit in returned:
             kept = answer.body(hit["id"])
@@ -185,6 +193,7 @@ class Tools:
             "returned": len(returned),
             "items": returned,
             **({"body_unread": unread} if unread else {}),
+            **({"broken": {name: exc.reason for name, exc in broken.items()}} if broken else {}),
         })
 
     def aggregate(
@@ -953,6 +962,9 @@ def build_server(tools: Tools) -> MCPServer:
             f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}). A page whose body "
             "the sync has not "
             "read yet matches nothing: 'body_unread' counts them by collection. "
+            "A collection that cannot be read now is not searched: 'broken' gives the "
+            "reason by collection (absent when all were read), and with none left to "
+            "search the call is refused. "
             "Where bodies are not kept, or a collection named keeps none, or their "
             "index is not built yet, search is refused; so is an empty "
             "'collections'. To narrow by properties "

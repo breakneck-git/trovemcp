@@ -29,7 +29,7 @@ from support import aged
 from test_body_search import Bodies, empty_fake, kept_settings, tools_for  # noqa: F401 - fixtures
 
 from trove import db
-from trove.errors import BadCondition
+from trove.errors import BadCondition, CollectionUnavailable
 from trove.settings import Settings
 from trove.sync import bodies
 from trove.write_base import (
@@ -162,6 +162,49 @@ def test_search_where_bodies_are_off_is_refused(two: Bodies, sync_db) -> None:
 def test_search_before_the_sync_built_the_index_is_refused(two: Bodies, sync_db) -> None:
     with pytest.raises(BadCondition, match="index of page bodies is not built"):
         tools_for(sync_db, two_kept(sync_db)).search("spare")
+
+
+def refused_by_notion(sync_db: SyncDb, *names: str) -> None:
+    """Notion answers 404 for these data sources: removed, or no longer shared."""
+    with sync_db.conn:
+        sync_db.conn.executemany(
+            "UPDATE sync_state SET attempt_http = 404 WHERE collection = ?",
+            [(name,) for name in names])
+
+
+@pytest.mark.parametrize("asked", [None, ["members", "loans"]], ids=["every one", "named"])
+def test_a_collection_that_cannot_be_read_is_named_and_the_rest_are_searched(
+    two: Bodies, sync_db, asked: list[str] | None
+) -> None:
+    two.put(DRILL, "spare key")
+    two.put(ALICE, "spare key")
+    two.read(two_kept(sync_db))
+    tools = tools_for(sync_db, two_kept(sync_db))
+    assert "broken" not in tools.search("spare", asked)
+    refused_by_notion(sync_db, "members")
+
+    answer = tools.search("spare", asked)
+
+    assert [hit["id"] for hit in answer["items"]] == [DRILL]
+    assert (answer["count"], answer["returned"]) == (1, 1)
+    # Said as `describe` says it of the same collection.
+    broken = tools.describe()["collections"]["members"]["broken"]
+    assert broken and answer["broken"] == {"members": broken}
+    assert answer["freshness"]["stale"] is False
+
+
+@pytest.mark.parametrize(("gone", "asked"), [
+    (("members",), ["members"]), (("loans", "members"), ["loans", "members"])],
+    ids=["one", "two"])
+def test_search_with_no_collection_left_to_read_is_refused(
+    two: Bodies, sync_db, gone: tuple[str, ...], asked: list[str]
+) -> None:
+    """No hits would read as nothing found."""
+    two.read(two_kept(sync_db))
+    refused_by_notion(sync_db, *gone)
+
+    with pytest.raises(CollectionUnavailable, match=f"'{gone[0]}' cannot be read"):
+        tools_for(sync_db, two_kept(sync_db)).search("spare", asked)
 
 
 # -- status --------------------------------------------------------------------------

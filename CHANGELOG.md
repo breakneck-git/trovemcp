@@ -55,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reason is found while the sync runs, not only when it starts.
 - A page moved to a database with `bodies = false` has its body taken out of the
   database and of its index with the move, not at the next start of the sync.
+- `search` answers from the other collections when one cannot be read, such as a
+  database deleted in Notion or no longer shared with the integration, and names it
+  with the reason in `broken`. Before, one such database refused every search that did
+  not name the others in `collections`. With no collection left to search it is still
+  refused.
 
 ## [0.3.1] - 2026-12-22
 
