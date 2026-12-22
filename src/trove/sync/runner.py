@@ -622,15 +622,39 @@ class Runner:
                 if stop.is_set():
                     break
                 pause -= asked
-            # The bodies' stretch: the pause before the next tick, and at least
-            # the time their bucket takes, so a tick longer than the interval
-            # leaves them some (`bodies.Worker.due`). Time they leave unspent
-            # past the pause is not slept: the next tick comes at once.
-            stretch = max(pause, self._bodies.due())
-            left = self._bodies.drain(stretch, stop)
-            sleep(max(0.0, left - (stretch - pause)))
+            self._pause(pause, sleep, stop)
         with write.transaction(self._conn):
             write.record_process_stop(self._conn, db.stamp(self._clock()))
+
+    def _pause(
+        self, pause: float, sleep: Callable[[float], object], stop: threading.Event
+    ) -> None:
+        """The `pause` seconds before the next tick, the bodies read in them.
+
+        The bodies' stretch is the pause, and at least the time their bucket
+        takes, so a tick longer than the interval leaves them some
+        (`bodies.Worker.due`). Time they leave unspent past the pause is not
+        slept: the next tick comes at once.
+
+        The bucket holds one interval of requests, so a pause longer than that,
+        as after a 429, is cut into stretches that begin an interval apart: each
+        finds the bucket full again, and the bodies go on at rpm. A stretch
+        begins no sooner than a 429 met by a request of the one before allows."""
+        interval = self._settings.host.incremental_interval_s
+        stretch = max(pause, self._bodies.due())
+        while True:
+            mark, began = self._client.seq, self._clock()
+            left = max(0.0, self._bodies.drain(stretch, stop) - (stretch - pause))
+            if not self._bodies.enabled or left <= interval:
+                sleep(left)
+                return
+            to_fill = interval - (self._clock() - began).total_seconds()
+            asked = self._client.retry_after_since(mark) or 0.0
+            nap = min(left, max(0.0, to_fill, asked))
+            sleep(nap)
+            pause = stretch = left - nap
+            if stop.is_set() or pause <= 0:
+                return
 
 
 def _notion_url() -> str | None:

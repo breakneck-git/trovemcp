@@ -6,7 +6,9 @@ When [bodies] is on, the sync reads the body of each queued page
 rpm, never fuller than one `incremental_interval_s` of them (`_bucket`); the
 stretch is the pause before the next tick, and at least the time the bucket
 takes at `[sync] rps` (`due`): a tick longer than the interval leaves no pause,
-and the bodies still get their share. So properties wait for bodies at most
+and the bodies still get their share. A pause longer than the interval, as after
+a 429, is several stretches an interval apart, the bucket filled anew for each
+(`Runner._pause`). So properties wait for bodies at most
 that long and one request more, but for two things: a body read empty has its
 page and the pages above read whether they are in the trash, up to
 `body_read.ABOVE_MAX` requests past the stretch, and a request that meets a 429

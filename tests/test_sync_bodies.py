@@ -1424,33 +1424,134 @@ def test_a_debt_is_paid_before_any_body_is_read(conn, fake) -> None:
     assert len(body_gets(fake)) == 1 and stored(conn, 1) is not None
 
 
-def test_no_body_is_asked_for_while_notion_asks_to_wait_after_a_429(conn, fake) -> None:
-    for n in range(1, 41):  # more bodies than a round reads
+def before_a_429(conn, fake, clock: FakeClock, *, pages: int) -> Runner:
+    """A runner at `rpm` 60 whose next tick meets a 429 that asks for 30 s, its
+    bucket of requests full: the backoff makes the pause after it 120 s. Of the
+    bodies of `pages`, one request each, a first round has read 15."""
+    for n in range(1, pages + 1):
         fake.put_page(DS_A, loan(n))
         put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
-    clock = FakeClock(T0, stop_after=1)
     runner = runner_for(conn, fake, clock, settings_for(rpm=60))
     run_once(runner, clock)
-    assert queued(conn)
     clock.advance(15)
     fake.fail(r"/query$", 429, times=1, retry_after="30")
-    mark = len(fake.requests)
+    return runner
+
+
+def to_the_next_tick(
+    monkeypatch: pytest.MonkeyPatch, runner: Runner, clock: FakeClock, fake: FakeNotion
+) -> tuple[float, list[tuple[float, int]]]:
+    """One tick of the loop and all that comes before the next: the seconds from
+    tick to tick, and each sleep with the body requests sent before it."""
     stop = threading.Event()
-    seen: list[tuple[float, int]] = []
+    mark = len(fake.requests)
+    ticks: list[datetime] = []
+    sleeps: list[tuple[float, int]] = []
+    real_tick = Runner.tick
+
+    def tick(self: Runner):
+        ticks.append(clock.now)
+        if len(ticks) == 2:
+            stop.set()
+            return "incremental"
+        return real_tick(self)
 
     def sleep(seconds: float) -> None:
-        seen.append((seconds, len(body_gets(fake, mark))))
+        sleeps.append((seconds, len(body_gets(fake, mark))))
+        assert len(sleeps) < 100, "the next tick never comes"
         clock.advance(seconds)
-        if len(seen) >= 2:
-            stop.set()
+
+    monkeypatch.setattr(Runner, "tick", tick)
+    runner._sleep = sleep
+    runner.run(stop)
+    return (ticks[1] - ticks[0]).total_seconds(), sleeps
+
+
+def test_no_body_is_asked_for_while_notion_asks_to_wait_after_a_429(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_429(conn, fake, clock, pages=40)
+    assert queued(conn)
+
+    _pause, sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert sleeps[0] == (30, 0)  # the wait Notion asked for, and no body asked meanwhile
+    assert sleeps[-1][1] > 0  # read after it
+    # The pause of the backoff in all, the wait Notion asked for part of it.
+    assert sum(seconds for seconds, _ in sleeps) == runner.backoff.interval() == 120
+
+
+def test_bodies_are_read_at_rpm_through_the_long_pause_after_a_429(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_429(conn, fake, clock, pages=150)
+    mark = len(fake.requests)
+
+    pause, _sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    earned = 60 * (120 - 30) / 60
+    bucket = 60 * 15 / 60
+    assert earned <= len(body_gets(fake, mark)) <= earned + bucket
+    assert pause == 120  # the next tick is no later for it
+
+
+def test_the_pause_after_a_429_with_no_body_to_read_is_as_long(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_429(conn, fake, clock, pages=1)
+    assert queued(conn) == {}
+    mark = len(fake.requests)
+
+    pause, sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert pause == sum(seconds for seconds, _ in sleeps) == 120
+    assert body_gets(fake, mark) == []
+
+
+def test_a_stop_between_two_stretches_of_a_long_pause_ends_it(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_429(conn, fake, clock, pages=150)
+    mark = len(fake.requests)
+    stop = threading.Event()
+    sleeps: list[tuple[float, int]] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append((seconds, len(body_gets(fake, mark))))
+        clock.advance(seconds)
+        if len(sleeps) == 2:
+            stop.set()  # SIGTERM after the first stretch
 
     runner._sleep = sleep
     runner.run(stop)
 
-    assert seen[0] == (30, 0)  # the wait Notion asked for, and no body asked meanwhile
-    assert len(body_gets(fake, mark)) > 0  # read after it
-    # The pause of the backoff in all, the wait Notion asked for part of it.
-    assert seen[1][0] == runner.backoff.interval() - 30
+    assert sleeps == [(30, 0), (15, 15)]  # nothing slept after the stop
+    assert len(body_gets(fake, mark)) == 15  # nor asked for
+
+
+def test_a_body_request_told_to_wait_holds_the_next_stretch_as_long(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 429 on every try of a body request asks for more than the interval: the
+    next body request of the same pause comes no sooner."""
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_429(conn, fake, clock, pages=150)
+    tries = inspect.signature(NotionClient).parameters["max_retries"].default
+    fake.fail(r"/v1/blocks/.*/children", 429, times=tries, retry_after="40")
+    real = Reader.page
+    asked: list[datetime] = []
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        asked.append(clock.now)
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    pause, _sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert (asked[1] - asked[0]).total_seconds() == 40
+    assert pause == 120
 
 
 def test_a_stop_in_the_wait_notion_asked_for_reads_no_body(conn, fake) -> None:
