@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request was sent up to three times in place, which held the next pass for two
   such waits, and the pass then began without waiting out the last. The body is
   read on later from the request that met the 429.
+- One page can no longer keep `[sources.writeback]` from every other. A pass goes
+  on from the page after the last one tried, through all the sources and round
+  again, where before each began anew from the first: a page whose write always
+  ended in a 409 or a 5xx, or `writeback_max_per_pass` pages Notion always
+  refused, left all those after them without their date for good. `sync_meta` in
+  `status` has a new key for the place, `writeback.last_page`.
 
 ## [0.3.1] - 2026-12-22
 

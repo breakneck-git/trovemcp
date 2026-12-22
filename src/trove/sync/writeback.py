@@ -11,11 +11,14 @@ Every candidate is read by GET first, and only one still closed and still
 without the date is written; so a PATCH whose answer was lost, or a date someone
 set meanwhile, is never written over. A PATCH Notion put off with a 429 goes again
 only after the same look. At most `writeback_max_per_pass` pages are
-read a pass; the rest wait for the next. A refusal of one page (400, 403, 404 and
-the other 4xx Notion answers about the page itself) passes that page over and
+read a pass; the rest wait for the next, which goes on from the page after the last
+one tried, through every source and round to the first again (`_from_the_last`): the
+place is kept in the database, so a restart does not lose it.
+A refusal of one page (400, 403, 404 and the other 4xx Notion answers about the page itself) passes that page over and
 the rest are written; any other failure ends the writeback of the pass, of every
 source: 401 or 429 would answer every page alike, and so would a 5xx, a broken
-connection or a PATCH Notion did not say landed; 408 and 409 are of the moment, and wait for the next pass.
+connection or a PATCH Notion did not say landed; 408 and 409 are of the moment. The
+page it ended at has its turn again once the others have had theirs.
 Refusals alike in a row are told from one that answers every page as the other
 reads one by one tell them (`notion.PageRefusals`): by a live page read by GET.
 That probe says a read is served, not a PATCH: a PATCH every page refuses alike
@@ -36,6 +39,7 @@ failure is the row's `ok = 0` and `error`, and stops neither the pass nor the ex
 
 from __future__ import annotations
 
+import bisect
 import json
 import logging
 import sqlite3
@@ -57,6 +61,9 @@ log = logging.getLogger("trove.sync")
 # says so.
 WRITING_BACK = "the sync's write-back of a page"
 
+# The sync_meta key of the last page tried: "<data source id> <page id>".
+LAST_PAGE = "writeback.last_page"
+
 
 def run(
     conn: sqlite3.Connection,
@@ -68,44 +75,92 @@ def run(
     """Fill the date of the closed pages of every source that names one."""
     if settings.host.role != "primary":
         return
+    given = [_Given(source, _candidates(conn, source), conn, client)
+             for source in known(conn, settings) if source.writeback_field is not None]
+    for one in given:
+        if not one.waiting:
+            one.record(conn, at)
     left = settings.sync.writeback_max_per_pass
     failed = False
-    for source in known(conn, settings):
-        if source.writeback_field is None:
-            continue
-        candidates = _candidates(conn, source)
-        refusals = PageRefusals(passes.live_page_probe(conn, client, source, exclude=candidates))
-        counters = write.RunCounters()
-        before = client.stats()
-        refused: list[str] = []  # "page <id>: <what Notion said>", in order
-        stopped: str | None = None
-        for page_id in candidates:
-            if failed or left <= 0 or (stop is not None and stop.is_set()):
-                counters.gone_unchecked += 1
-                continue
+    for one, page_id in _from_the_last(conn, given):
+        if failed or left <= 0 or (stop is not None and stop.is_set()):
+            one.counters.gone_unchecked += 1
+        else:
             left -= 1
-            try:
-                counters.pages_upserted += _fill(conn, client, settings, source, page_id, counters)
-                refusals.read()
-            except pages.EditTimeRefused as exc:
-                pages.refused(exc, counters)  # no date to write: the page is passed over
-            except TroveError as exc:
-                said = notion_error(exc) if isinstance(exc, NotionHTTPError) else str(exc)
-                if refusals.for_the_page(exc, page_id):
-                    refused.append(f"page {page_id}: {said}")
-                    counters.gone_unchecked += 1
-                else:
-                    stopped = f"stopped at page {page_id}: {said}"
-                    failed = True
-                log.warning("writeback of %s: page %s: %s", source.name, page_id, said)
-            counters.pages_read += 1
+            # Before the page is read: one that ends the process is passed too.
+            with write.transaction(conn):
+                db.set_meta(conn, LAST_PAGE, f"{one.source.data_source_id} {page_id}",
+                            db.utc_now())
+            failed = not one.fill(conn, client, settings, page_id)
+        one.waiting -= 1
+        if not one.waiting:
+            one.record(conn, at)
+
+
+class _Given:
+    """What one source gives the writeback of a pass, and what comes of it."""
+
+    def __init__(self, source: Source, candidates: list[str], conn: sqlite3.Connection,
+                 client: NotionClient) -> None:
+        self.source = source
+        self.candidates = candidates
+        self.waiting = len(candidates)  # those the pass has not come to
+        self.counters = write.RunCounters()
+        self._refusals = PageRefusals(
+            passes.live_page_probe(conn, client, source, exclude=candidates))
+        self._refused: list[str] = []  # "page <id>: <what Notion said>", in order
+        self._stopped: str | None = None
+
+    def fill(self, conn: sqlite3.Connection, client: NotionClient, settings: Settings,
+             page_id: str) -> bool:
+        """Fill the date of one page; whether the next is to be tried."""
+        source, counters = self.source, self.counters
+        before = client.stats()
+        try:
+            counters.pages_upserted += _fill(conn, client, settings, source, page_id, counters)
+            self._refusals.read()
+        except pages.EditTimeRefused as exc:
+            pages.refused(exc, counters)  # no date to write: the page is passed over
+        except TroveError as exc:
+            said = notion_error(exc) if isinstance(exc, NotionHTTPError) else str(exc)
+            if self._refusals.for_the_page(exc, page_id):
+                self._refused.append(f"page {page_id}: {said}")
+                counters.gone_unchecked += 1
+            else:
+                self._stopped = f"stopped at page {page_id}: {said}"
+            log.warning("writeback of %s: page %s: %s", source.name, page_id, said)
+        counters.pages_read += 1
+        spent = write.RunCounters()
+        spent.charge(before, client.stats())
+        counters.requests += spent.requests
+        counters.http_429 += spent.http_429
+        return self._stopped is None
+
+    def record(self, conn: sqlite3.Connection, at: str) -> None:
+        """The source's row of the pass in `sync_runs`."""
+        refused = self._refused
         parts = ([f"{len(refused)} refused, the first {refused[0]}"] if refused else []) + (
-            [stopped] if stopped else [])
+            [self._stopped] if self._stopped else [])
         error = "; ".join(parts) or None
-        counters.charge(before, client.stats())
         with write.transaction(conn):
-            write.write_run(conn, "writeback", source.name, at, db.utc_now(),
-                            error is None, error, counters)
+            write.write_run(conn, "writeback", self.source.name, at, db.utc_now(),
+                            error is None, error, self.counters)
+
+
+def _from_the_last(conn: sqlite3.Connection, given: list[_Given]) -> list[tuple[_Given, str]]:
+    """The candidates of every source as one ring, by the ids of source and page,
+    from the one after the last page tried (`LAST_PAGE`): a page that ends every
+    pass, or pages refused past the quota, keep no other from its turn. The place
+    is held by its ids, so it stands when that page or source is gone."""
+    def place(it: tuple[_Given, str]) -> tuple[str, ...]:
+        return it[0].source.data_source_id, it[1]
+
+    ring = sorted(((one, page_id) for one in given for page_id in one.candidates), key=place)
+    row = conn.execute("SELECT value FROM sync_meta WHERE key = ?", (LAST_PAGE,)).fetchone()
+    if row is None:
+        return ring
+    start = bisect.bisect_right(ring, tuple(row[0].split(" ")), key=place)
+    return ring[start:] + ring[:start]
 
 
 def _candidates(conn: sqlite3.Connection, source: Source) -> list[str]:

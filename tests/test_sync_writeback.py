@@ -351,6 +351,137 @@ def test_the_quota_leaves_the_rest_for_the_next_full_pass(
     assert all(closed_at(fake, n) for n in (1, 2, 3))
 
 
+# -- where a pass goes on from ----------------------------------------------------
+
+
+LOW_DS = "00000000-0000-4000-8000-0000000000b1"
+HIGH_DS = "00000000-0000-4000-8000-0000000000d1"
+
+
+def two_sources(conn: sqlite3.Connection, fake: FakeNotion, *, other: str, quota: int,
+                mine: int, theirs: int) -> Settings:
+    """`mine` closed pages without a date in `example_db`, numbered from 1, and
+    `theirs` in `other_db`, numbered from 101; the database holds them, and no
+    writeback has gone yet."""
+    fake.add_source(other, SCHEMA)
+    for n in range(1, mine + 1):
+        fake.put_page(DS, page(n, "Done"))
+    for n in range(101, 101 + theirs):
+        fake.put_page(other, page(n, "Done"))
+    both = (SOURCE, replace(SOURCE, name="other_db", data_source_id=other))
+    settings = replace(settings_for(quota=quota), sources=both)
+    off = replace(settings, sources=tuple(replace(s, writeback_field=None) for s in both))
+    runner(conn, fake, off).tick()
+    return settings
+
+
+def writeback_pass(conn: sqlite3.Connection, fake: FakeNotion, settings: Settings) -> list[str]:
+    """One writeback as a process just started does it, with nothing from the one
+    before but the database; the pages it looked at, in order."""
+    mark = len(fake.requests)
+    writeback.run(conn, client_for(fake), settings, "2026-10-17T07:01:00.000Z")
+    looked = [path.rsplit("/", 1)[1] for method, path, *_ in fake.requests[mark:]
+              if method == "GET" and path.startswith("/v1/pages/")]
+    return list(dict.fromkeys(looked))
+
+
+@pytest.mark.parametrize("other", [LOW_DS, HIGH_DS])
+@pytest.mark.parametrize(("status", "code"), [
+    (409, "conflict_error"), (503, "service_unavailable"),
+])
+def test_a_page_that_always_ends_the_writeback_does_not_keep_the_rest_from_it(
+    conn: sqlite3.Connection, fake: FakeNotion, status: int, code: str, other: str
+) -> None:
+    settings = two_sources(conn, fake, other=other, quota=50, mine=3, theirs=2)
+    fake.fail(rf"/v1/pages/{page_id(1)}$", status, times=1000, method="PATCH", code=code)
+
+    for _ in range(2):  # it ends one pass; the next goes on past it
+        writeback_pass(conn, fake, settings)
+
+    assert all(closed_at(fake, n) for n in (2, 3, 101, 102))
+    assert closed_at(fake, 1) is None
+    assert page_id(1) in writeback_pass(conn, fake, settings)  # nor is it given up
+
+
+@pytest.mark.parametrize("other", [LOW_DS, HIGH_DS])
+def test_pages_refused_for_ever_past_the_quota_do_not_keep_the_rest_from_it(
+    conn: sqlite3.Connection, fake: FakeNotion, other: str
+) -> None:
+    """Every page has its turn, whatever its source, within as many passes as the
+    quota takes to go over them all."""
+    settings = two_sources(conn, fake, other=other, quota=2, mine=5, theirs=1)
+    for n in (1, 2, 3, 4):
+        fake.fail(rf"/v1/pages/{page_id(n)}$", 403, times=1000, method="PATCH",
+                  code="restricted_resource")
+
+    passes_ = [writeback_pass(conn, fake, settings) for _ in range(3)]
+
+    assert closed_at(fake, 5) and closed_at(fake, 101)
+    assert [len(looked) for looked in passes_] == [2, 2, 2]  # no more than the quota
+    assert len({page for looked in passes_ for page in looked}) == 6
+
+
+def test_a_page_that_breaks_the_writeback_does_not_keep_the_rest_from_it(
+    conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bug of ours met at one page, not a failure Notion answered."""
+    settings = two_sources(conn, fake, other=HIGH_DS, quota=50, mine=2, theirs=1)
+    real = writeback._fill
+
+    def fill(conn, client, settings, source, page, counters):
+        if page == page_id(1):
+            raise KeyError("status")
+        return real(conn, client, settings, source, page, counters)
+
+    monkeypatch.setattr(writeback, "_fill", fill)
+
+    for _ in range(2):
+        with pytest.raises(KeyError):
+            writeback_pass(conn, fake, settings)
+
+    assert closed_at(fake, 2) and closed_at(fake, 101)
+
+
+def test_a_pass_that_goes_on_midway_leaves_one_row_a_source(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    """It begins past page 1 of `example_db` and comes back to it after `other_db`:
+    one row still counts all of a source."""
+    settings = two_sources(conn, fake, other=HIGH_DS, quota=50, mine=3, theirs=2)
+    fake.fail(rf"/v1/pages/{page_id(1)}$", 409, times=1000, method="PATCH",
+              code="conflict_error")
+    writeback_pass(conn, fake, settings)
+    first = {r["collection"]: r for r in runs(conn)}
+    mark = len(fake.requests)
+
+    writeback_pass(conn, fake, settings)
+
+    second = {r["collection"]: r for r in runs(conn)[len(first):]}
+    assert len(runs(conn)) == 4 and set(first) == set(second) == {"example_db", "other_db"}
+    mine, theirs = first["example_db"], first["other_db"]
+    assert (mine["ok"], mine["pages_read"], mine["gone_unchecked"]) == (0, 1, 2)
+    assert (theirs["ok"], theirs["pages_read"], theirs["gone_unchecked"]) == (1, 0, 2)
+    mine, theirs = second["example_db"], second["other_db"]
+    assert (mine["pages_read"], mine["pages_upserted"], mine["gone_unchecked"]) == (3, 2, 0)
+    assert mine["ok"] == 0 and mine["error"].startswith(f"stopped at page {page_id(1)}")
+    assert (theirs["ok"], theirs["pages_read"], theirs["pages_upserted"]) == (1, 2, 2)
+    assert mine["requests"] + theirs["requests"] == len(fake.requests) - mark
+
+
+def test_a_pass_with_every_date_written_sends_and_keeps_nothing_new(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    settings = two_sources(conn, fake, other=HIGH_DS, quota=50, mine=2, theirs=1)
+    writeback_pass(conn, fake, settings)
+    kept = [tuple(r) for r in conn.execute("SELECT * FROM sync_meta ORDER BY key")]
+    mark = len(fake.requests)
+
+    assert writeback_pass(conn, fake, settings) == []
+
+    assert len(fake.requests) == mark
+    assert [tuple(r) for r in conn.execute("SELECT * FROM sync_meta ORDER BY key")] == kept
+
+
 def test_a_stop_during_the_last_collection_writes_nothing(
     conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
