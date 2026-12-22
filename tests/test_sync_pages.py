@@ -1763,6 +1763,62 @@ def test_a_page_above_read_by_id_out_of_the_trash_asks_nothing_above_it(
     assert grandchild["id"] in in_pages(conn)
 
 
+def test_a_page_search_lists_partial_is_read_by_id_and_asks_nothing_above_it(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
+) -> None:
+    """A page search lists with no properties is read by id: read out of the
+    trash, it has none above it in it, so the page marked gone above it is not
+    read, and the page comes back."""
+    top, child, _, _ = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    fake.trash(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+    assert child["id"] not in in_pages(conn)
+
+    fake.restore(top["id"])
+    fake.unsearchable(top["id"])  # marked gone, not met by search
+    fake.put_loose_page(
+        {**child, "last_edited_time": db.stamp(clock.now + timedelta(seconds=5))},
+        under(top["id"]))
+    fake.partial_page(child["id"])
+    mark = len(fake.requests)
+    clock.advance(1000)  # a pass between sweeps
+    runner.tick()
+
+    assert page_reads(fake, mark) == [child["id"]]
+    assert child["id"] in in_pages(conn)
+
+
+def test_a_page_the_sweep_reads_by_id_asks_nothing_above_it(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
+) -> None:
+    """A live page search no longer lists is read by id at the sweep: read out
+    of the trash, it has none above it in it, so the page marked gone above it is
+    not read, and the page stays."""
+    top, child, _, _ = family(fake)
+    runner = runner_for(conn, fake, path, clock)
+    runner.start()
+    runner.tick()
+    for one in (top, child):
+        fake.unsearchable(one["id"])
+    fake.delete(top["id"])
+    clock.advance(86400 + 1000)
+    runner.tick()
+    assert top["id"] not in in_pages(conn) and child["id"] in in_pages(conn)
+
+    fake.put_loose_page(top)  # back, and still marked gone
+    fake.unsearchable(top["id"])
+    mark = len(fake.requests)
+    clock.advance(86400 + 1000)
+    runner.tick()
+
+    assert page_reads(fake, mark) == [child["id"]]
+    assert child["id"] in in_pages(conn)
+
+
 def page_reads(fake: FakeNotion, mark: int) -> list[str]:
     """The ids of the pages read by id since `mark`, a retry counted once."""
     found: list[str] = []

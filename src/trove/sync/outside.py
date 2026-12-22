@@ -175,14 +175,12 @@ def outside_pass(
             met.by_id.update(read)
             trash.left -= client.stats().requests - sent  # one budget for both
             trash.forget()  # the reads by id may have found a page above in the trash
-            refuted = {i for i in candidates if met.seen.get(i) is not None}
-        else:
-            refuted = set()
         # `trash` reads by id what it has not seen, and adds it: a copy is walked.
+        # A page the sweep read live by id (`by_id`) stands under none, so none
+        # it counted refuted is marked gone here.
         under = {i for i, seen in list(met.seen.items())
                  if seen is not None and not flagged_gone(seen) and trash.under(i)}
         counters.pages_gone += write.mark_gone(conn, source, under, now)
-        counters.gone_refuted -= len(under & refuted)
     except BaseException as exc:
         finish(passes.describe(exc))
         raise
