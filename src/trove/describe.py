@@ -63,22 +63,24 @@ def about(
     conditioned: Iterable[str] = (),
     candidates: list[dict[str, Any]] | None = None,
     body_asked: bool = False,
+    shown: Iterable[str] = (),
 ) -> dict[str, Any]:
     """What a caller needs in order to judge an answer from this collection.
 
     It travels with every answer rather than living only in `describe`: a count
     taken through a field the sync could not read whole is wrong in a way that
     looks right, and an agent that never called `describe` has no way to suspect
-    it. `items` are the pages the answer is made of; `conditioned` and
-    `candidates` as for `truncation`, `body_asked` as for `Answer.degraded`.
+    it. `items` are the pages the answer is made of; `conditioned`, `candidates`
+    and `shown` as for `truncation`, `body_asked` and `shown` as for
+    `Answer.degraded`.
     """
     answer.load(name)  # reads its state anew if it is behind: coverage comes from it
     coverage = answer.coverage(name)
     block: dict[str, Any] = {
         "collection": name,
         "coverage": coverage,
-        "truncated": truncation(answer, name, items, conditioned, candidates),
-        "degraded": answer.degraded(name, body_asked),
+        "truncated": truncation(answer, name, items, conditioned, candidates, shown),
+        "degraded": answer.degraded(name, body_asked, shown),
     }
     if coverage == "window":
         block["window_start"] = answer.window_start(name)
@@ -98,6 +100,7 @@ def truncation(
     items: list[dict[str, Any]],
     conditioned: Iterable[str] = (),
     candidates: list[dict[str, Any]] | None = None,
+    shown: Iterable[str] = (),
 ) -> dict[str, Any] | None:
     """The fields the sync could not read whole (`incomplete_json`) that the
     answer rests on: those of `items`, the pages it is made of, and each field of
@@ -113,13 +116,21 @@ def truncation(
     A cut field is usually rescued by the other side of the relation. Not when
     that side is a windowed collection: there neither side is whole, and
     the answer says so.
+
+    A key of the page itself asked in `shown`, the names in `fields`, that the
+    sync has not read yet for one of `items` (`Loaded.shown`) is named too.
     """
-    incomplete = answer.load(name).incomplete
+    loaded = answer.load(name)
+    incomplete = loaded.incomplete
+    wanted = set(shown)
+    asked_keys = [key for key in answer.page_keys_shown(name) if key in wanted]
     cut: list[str] = []
     for item in items:
         for field in sorted(incomplete.get(item.get("id", ""), ())):
             if field not in cut:
                 cut.append(field)
+        read = loaded.shown.get(item.get("id", ""), {})
+        cut += [key for key in asked_keys if key not in read and key not in cut]
     asked = set(conditioned)
     for item in candidates or ():
         for field in sorted(incomplete.get(item.get("id", ""), set()) & asked):

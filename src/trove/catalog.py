@@ -64,7 +64,14 @@ from trove.errors import (
     UnknownCollection,
     UnknownType,
 )
-from trove.flatten import PAGE_KEYS, PageMeta, flatten_page, flatten_value, page_url
+from trove.flatten import (
+    PAGE_KEYS,
+    SHOWN_KEYS,
+    PageMeta,
+    flatten_page,
+    flatten_value,
+    page_url,
+)
 from trove.join import Path as JoinPath
 from trove.join import parse_path
 from trove.notion import GONE, STOPPED
@@ -100,6 +107,22 @@ NOT_HELD = frozenset(
 # twin of the line `_flat` gives a property a page's own key shadows, said only
 # where the condition asked for the body.
 BODY_SHADOWS = f"field {BODY}: not filterable — {BODY} in where is the page body"
+
+
+def shown_only(field_name: str) -> str:
+    """Why a key of `SHOWN_KEYS` is refused anywhere but in `fields`."""
+    return (f"the page's own {field_name} is answered only in fields: not in where, sort, "
+            "group_by, value_field or a path")
+
+
+def shown_shadowed(field_name: str) -> str:
+    """The `degraded` line of a key of `SHOWN_KEYS` asked in `fields` of a collection
+    with a property of that name: the twin of the line of a shadowed property,
+    said only where `fields` asked for it."""
+    return (f"property '{field_name}' is read for {field_name}: the page's own "
+            f"{field_name} is not answered in this collection; rename the property in "
+            "Notion to get it")
+
 
 # How the queue of bodies of a collection stands (`sync/body_queue.py` `count`).
 BODY_STATE = ("bodies_pending", "bodies_first_done_at", "bodies_sweep_at")
@@ -175,6 +198,9 @@ class Loaded:
     type_mismatch: int = 0
     # page id -> names of the fields holding such a value.
     mismatched: dict[str, set[str]] = field(default_factory=dict)
+    # page id -> the keys of `SHOWN_KEYS` the sync has read for it, by name: what
+    # `query` gives when `fields` names them. A key not read yet is missing.
+    shown: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Fields of a type the flattener has no rule for -> those types. They are in the
     # schema and in no item, so a condition on one cannot be answered.
     unsupported: dict[str, set[str]] = field(default_factory=dict)
@@ -353,7 +379,7 @@ class Catalog:
             if source:
                 pages = conn.execute(
                     "SELECT id, props_json, version, last_edited_time, created_time, "
-                    "incomplete_json FROM pages "
+                    "incomplete_json, icon_json, parent_json FROM pages "
                     "WHERE data_source_id = ? AND gone_at IS NULL ORDER BY id",
                     (source[0]["id"],),
                 ).fetchall()
@@ -554,10 +580,14 @@ class Answer:
         """The collection's properties as the sync stored them, by name."""
         return self._current(name).properties
 
-    def degraded(self, name: str, body_asked: bool = False) -> list[str]:
+    def degraded(
+        self, name: str, body_asked: bool = False, shown: Iterable[str] = ()
+    ) -> list[str]:
         """What a schema change takes from this collection's answer: the
         roles switched off, values of another type, the window that stands still;
-        with `body_asked`, a condition on the page body, the property it hides.
+        with `body_asked`, a condition on the page body, the property it hides;
+        for each key of `SHOWN_KEYS` in `shown`, the names asked in `fields`, the
+        property that hides it.
 
         The window line also comes from the sync's `full_error`: a field that is
         back keeps the window frozen until the next full pass.
@@ -571,7 +601,16 @@ class Answer:
                 lines.append(window_line(cached.schema, pid, gone=error == WINDOW_FIELD_GONE))
         if body_asked and self.has_field(name, BODY):
             lines.append(BODY_SHADOWS)
+        wanted = set(shown)
+        lines += [shown_shadowed(key) for key in SHOWN_KEYS
+                  if key in wanted and key not in self.page_keys_shown(name)]
         return lines
+
+    def page_keys_shown(self, name: str) -> tuple[str, ...]:
+        """The keys of `SHOWN_KEYS` this collection answers in `fields`, in that
+        order: those no property of its schema is named."""
+        schema = self._current(name).schema
+        return tuple(key for key in SHOWN_KEYS if schema.id_of(key) is None)
 
     def has_field(self, name: str, field_name: str) -> bool:
         """Whether the schema of the collection (or the page itself) has the field."""
@@ -592,6 +631,8 @@ class Answer:
             return f"type {', '.join(sorted(cached.loaded.unsupported[field_name]))} is not supported"
         if self.has_field(name, field_name):
             return None
+        if field_name in self.page_keys_shown(name):
+            return shown_only(field_name)
         return _missing(cached.schema, field_name)
 
     def path(self, name: str, text: str) -> JoinPath | None:
@@ -651,6 +692,10 @@ class Answer:
                 )
             if field_name in PAGE_KEYS or pid is not None:
                 continue
+            if field_name in self.page_keys_shown(name):
+                if refusal is BadShown:
+                    continue
+                raise refusal(field_name, shown_only(field_name))
             raise refusal(field_name, _missing(schema, field_name))
 
     def problems(self) -> list[str]:
@@ -856,8 +901,13 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
     incomplete: dict[str, set[str]] = {}
     mismatched: dict[str, set[str]] = {}
     unsupported: dict[str, set[str]] = {}
+    shown: dict[str, dict[str, Any]] = {}
     for page in pages:
         props: dict[str, Any] = json.loads(page["props_json"])
+        read = {key: json.loads(page[f"{key}_json"]) for key in SHOWN_KEYS
+                if page[f"{key}_json"] is not None}
+        if read:
+            shown[page["id"]] = read
         meta = PageMeta(
             id=page["id"],
             url=page_url(page["id"]),
@@ -910,7 +960,7 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
         lines.append(f"values of another type: {count} (until the collection is read again)")
     return Loaded(
         items=items, incomplete=incomplete, degraded=lines, type_mismatch=count,
-        mismatched=mismatched, unsupported=unsupported,
+        mismatched=mismatched, unsupported=unsupported, shown=shown,
     )
 
 

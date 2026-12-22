@@ -93,7 +93,12 @@ def queried(
     )
     returned = {item.get("id") for item in result.items}
     pages = [item for item in loaded.items if item["id"] in returned]
-    block = about(answer, collection, pages, conditioned, items, body_asked=read is not None)
+    keys = [key for key in answer.page_keys_shown(collection) if key in (shown or ())]
+    for item in result.items if keys else ():
+        held = loaded.shown.get(item["id"], {})
+        item.update({key: held[key] for key in keys if key in held})
+    block = about(answer, collection, pages, conditioned, items, body_asked=read is not None,
+                  shown=shown or ())
     annotate(block, narrowed.notes)
     unread = None
     if read is not None:

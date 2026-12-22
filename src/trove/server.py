@@ -900,7 +900,21 @@ def build_server(tools: Tools) -> MCPServer:
             "alone has neither. A field in 'fields' of a type "
             "Trove does not read is left out of the items and named, with why, in "
             "'fields_not_returned'; the other fields are answered. As a condition "
-            "or a sort such a field is refused."
+            "or a sort such a field is refused. "
+            "'icon' and 'parent', the page's own, come back only when 'fields' names "
+            "them, and are refused in where, sort, group_by, value_field and paths. "
+            "icon is null when the page has none, else {type: emoji, emoji}, "
+            "{type: external, url}, {type: file or file_upload, url: null} (a file "
+            "Notion hosts: its link is signed and is not given), {type: custom_emoji, "
+            "id, name}, or {type} alone for a kind Trove does not know. parent is "
+            "{type: data_source_id, id, database_id} (database_id null when Notion "
+            "does not say it), {type: page_id or block_id, id}, or {type: workspace}. "
+            "A page whose icon or parent the sync has not read yet has no such key, "
+            "and the field is named in 'truncated'. In a collection with a property "
+            "named icon or parent the property is answered, and 'degraded' says so. "
+            "They are as the sync last read the page: one changed with no edit to the "
+            "page shows after the next full pass (for pages outside databases, the "
+            "daily sweep)."
         ),
         annotations=READ_ONLY,
     )

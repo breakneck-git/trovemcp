@@ -514,10 +514,11 @@ the `sqlite3` command line tool.
 
 ### When the versions differ
 
-- A server reads a database of schema 9 or later, as long as the sync that
+- A server reads a database of schema 13 or later, as long as the sync that
   wrote it says a reader of the server's own schema is enough. So the server of
-  0.1.0 reads a database that 0.2.0 has migrated, and the server of 0.2.0 one
-  not migrated yet.
+  0.1.0 reads a database that a later sync has migrated; a server that reads
+  schema 13 (the icon and parent of each page) needs its own `trove-sync` to have
+  started once on the database first.
 - Otherwise it refuses: `sync database … has schema N, this server reads schemas
   A to B`, then what to do (start the sync of this version, or update the
   server). The server starts, and every call is answered so, with
@@ -566,7 +567,7 @@ tools; the rest appear only when you allow them.
 | tool | answers | offered |
 |---|---|---|
 | `describe` | what collections exist, their fields and types, what is truncated, what could not be read; per collection the Notion `data_source_id`, `schema_hash` and `properties` (type, the `options` of a select, multi-select or status, a relation's `target`) for writing; `api_limits`, what the Notion API cannot do at any level (a write that asks for it is refused `api_unsupported`) | always |
-| `query` | items from one collection, filtered, sorted, sliced | always |
+| `query` | items from one collection, filtered, sorted, sliced; the page's own `icon` and `parent` when `fields` names them | always |
 | `search` | pages found by a text in their title or body across collections at once, each with a fragment; refused where bodies are not kept (`[bodies]`) | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes | always |
 | `briefing` | the standing sections your config declares | with `[[briefing.sections]]` |

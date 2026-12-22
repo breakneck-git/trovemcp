@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `query` gives a page's own `icon` and `parent` when `fields` names them, and
+  only then: an answer without them in `fields` is as before, and so is the
+  export. `icon` is `null` when the page has none, else its emoji, its link,
+  `{"type": "file", "url": null}` for a file Notion hosts (its signed link is
+  neither kept nor given), a custom emoji's id and name, or `{"type": …}` alone
+  for a kind Trove does not know; `parent` is its type and the id it names, as
+  the API spells ids. A page whose icon or parent the sync has not read yet has
+  no such key, and the field is named in `truncated`. They are refused in
+  `where`, `sort`, `group_by`, `value_field` and paths. A property named `icon`
+  or `parent` is answered instead, and `degraded` says so when `fields` asks for it.
 - A `[[briefing.sections]]` entry takes every argument of `query` and `aggregate`:
   `order` and `offset` for a list, `metric`, `value_field` and `include_empty` for a
   grouped section. One that does not fit the section (a `metric` without a
@@ -28,6 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Schema 13: `trove-sync` keeps each page's icon and parent as it lists the
+  page. Rows written before hold neither until the sync reads them again: a
+  full pass of a collection, the next sweep of the pages outside databases, or
+  any pass that lists the page; no request is added for them. A new signed link
+  of the same icon writes nothing. The server reads databases of schema 13 and
+  later only: start `trove-sync` of this version once before its server. The
+  server of schema 12 reads a database at 13; an older `trove-sync` does not
+  start on it, as after every migration.
 - Fewer requests to know whether a page is under one in the trash: Notion serves
   a page under a page or a row of a database in the trash in the trash itself, so
   a page read by id out of it has the pages above it read no more, for a body read
