@@ -34,7 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     by a relation not declared, after the declared ones; `field` stays the first
     declared.
   - An answer of a database with a relation into one kept by `window_days` has
-    `outside_window`, and its `freshness` counts that database too.
+    `outside_window`.
+  - `freshness` counts the related database too wherever a condition or a group is on
+    the relation, a condition by page id included. Until the sync has read that
+    database once, such an answer says `stale: true` with `success_at: null`: a
+    condition by id still selects the right pages, but groups by the relation are
+    empty, with every linked page in `unresolved`.
+  - A condition by page id on a relation takes longer and more memory, for the pages
+    of the related database are read too: with 60,000 pages in each of the two, about
+    2.6 s the first time and 0.6 s after that, where it took 0.13 s, and about 90 MB
+    more. The first time comes again after each change to the related database.
 - A path that ends in a declared `created_time` or `last_edited_time` takes `contains`,
   `eq` and `in`, as text; before, any condition on it was refused.
 - The `mcp` package is taken from 2.1.0 up to, but not including, 3, and
