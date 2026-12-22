@@ -11,10 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `query` gives a page's built-in Notion icon as `{"type": "icon", "name": …,
   "color": …}`, not `{"type": "icon"}` alone. Such an icon is no file Notion
-  hosts: `update_page` now writes over it, and a `revert` puts it back, where
-  before it was refused as a file it would lose.
+  hosts: `update_page` now writes over it, and `update_database` over the icon
+  of a database, each with a `revert` that puts it back, where before the first
+  was refused and the second said it was not revertible.
 - `aggregate` refused with `group_by` or `value_field` names that argument
-  (`group_by 'parent': …`), not `condition on 'parent'`; the refusal is the same.
+  (`group_by 'parent': …`), not `condition on 'parent'`: only the text changed,
+  the request is refused as before.
 
 ## [0.3.0] - 2026-12-22
 

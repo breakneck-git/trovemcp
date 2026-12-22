@@ -151,3 +151,25 @@ def test_a_write_that_changes_an_icon_and_a_cover_is_reverted_in_one_patch(
     assert len(db_patches(fake)) == 2
     assert fake.database(DB_MAIN)["icon"] == EMOJI
     assert fake.database(DB_MAIN)["cover"] == COVER
+
+
+# A built-in Notion icon (developers.notion.com/reference/emoji-and-icon): a name
+# and a color, no file Notion hosts, so a write over it can be reverted.
+NATIVE = {"type": "icon", "icon": {"name": "gear", "color": "green"}}
+
+
+def test_an_emoji_over_a_built_in_icon_is_reverted_to_that_icon(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.database(DB_MAIN).update(icon=dict(NATIVE), cover=COVER)
+
+    answer = update(daemon, icon="🌱")
+
+    assert answer["ok"] is True and answer["revertible"] is True, answer
+    assert fake.database(DB_MAIN)["icon"] == {"type": "emoji", "emoji": "🌱"}
+
+    back = daemon.call(op="revert", profile="owner", write_id=answer["write_id"])
+
+    assert back["ok"] is True, back
+    assert db_patches(fake)[-1] == {"icon": NATIVE}
+    assert fake.database(DB_MAIN)["icon"] == NATIVE
