@@ -36,7 +36,7 @@ from support import NOTION_VERSION
 
 from trove import db
 from trove.notion import NotionClient, WriteUncertain
-from trove.sync import body_read, passes
+from trove.sync import body_read, passes, write
 from trove.sync.write_journal import LANDED_THEN_FAILED
 
 PROFILES_3 = PROFILES + """
@@ -1497,14 +1497,19 @@ def test_post_of_a_page_is_not_retried_on_5xx(fake: FakeNotion, status: int) -> 
 
 
 def test_a_row_newer_than_the_answer_to_a_trash_is_not_marked_gone(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A pass that read the page after the trash's answer came — the page back in
     use — wrote a row the older answer must not mark gone."""
-    with daemon.conn:
-        daemon.conn.execute(
-            "UPDATE pages SET fetched_at = '2999-01-01T00:00:00.000Z' WHERE id = ?", (P1,)
-        )
+    real = write.mark_gone
+
+    def read_again_first(conn, source, ids, at, *, fetched_at=None):
+        while (now := db.utc_now()) <= fetched_at:  # the pass reads later than the answer
+            pass
+        conn.execute("UPDATE pages SET fetched_at = ? WHERE id = ?", (now, P1))
+        return real(conn, source, ids, at, fetched_at=fetched_at)
+
+    monkeypatch.setattr(write, "mark_gone", read_again_first)
 
     answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1)
 

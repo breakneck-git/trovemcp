@@ -770,6 +770,88 @@ def test_page_restored_before_a_later_gone_answer_is_still_not_marked_gone(fake,
     assert counters.pages_gone == 1
 
 
+# -- a time of reading later than the clock --------------------------------------------
+
+AHEAD = "2026-10-17T09:00:00.000Z"  # what the host's clock says at T0, two hours ahead
+
+
+def read_while_ahead(fake, conn, client, monkeypatch, count: int) -> None:
+    """`count` pages read by a full pass while the host's clock is ahead, which is put
+    right after it, at T1."""
+    fill(fake, count)
+    monkeypatch.setattr(db, "utc_now", lambda: AHEAD)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    assert page_row(conn, 1)["fetched_at"] == AHEAD
+    monkeypatch.setattr(db, "utc_now", lambda: T1)
+
+
+def test_a_page_read_while_the_clock_was_ahead_is_marked_gone(fake, conn, monkeypatch) -> None:
+    client = client_for(fake)
+    read_while_ahead(fake, conn, client, monkeypatch, 4)
+    fake.trash(page_id(3))
+    fake.delete(page_id(4))
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert [page_row(conn, n)["gone_at"] for n in (1, 2, 3, 4)] == [None, None, T1, T1]
+    assert counters.pages_gone == 2
+    assert {page_row(conn, n)["fetched_at"] for n in (1, 2, 3, 4)} == {T1}
+
+    # The same pass again changes nothing.
+    rev = rev_of(conn)
+    monkeypatch.setattr(db, "utc_now", lambda: T2)
+    again = passes.full_pass(conn, client, SETTINGS, SOURCE, T2)
+    assert (again.pages_gone, again.pages_upserted, rev_of(conn)) == (0, 0, rev)
+    assert [page_row(conn, n)["gone_at"] for n in (1, 2, 3, 4)] == [None, None, T1, T1]
+
+
+def test_an_edit_in_the_same_minute_is_written_over_a_page_read_while_ahead(
+    fake, conn, monkeypatch
+) -> None:
+    """Notion gives the edit time to the minute: a second edit in it leaves
+    `last_edited_time` as it is, and only the time of reading tells the answers apart."""
+    client = client_for(fake)
+    read_while_ahead(fake, conn, client, monkeypatch, 1)
+    fill(fake, 1, title="Edited")  # at the same last_edited_time
+
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert "Edited 1" in page_row(conn, 1)["props_json"]
+
+
+def test_a_page_marked_gone_while_the_clock_was_ahead_comes_back(
+    fake, conn, monkeypatch
+) -> None:
+    client = client_for(fake)
+    fill(fake, 2)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    monkeypatch.setattr(db, "utc_now", lambda: AHEAD.replace("2026", "2027"))
+    fake.trash(page_id(2))
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+    assert page_row(conn, 2)["gone_at"] == T1
+
+    monkeypatch.setattr(db, "utc_now", lambda: T2)
+    fake.restore(page_id(2))
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T2)
+
+    assert page_row(conn, 2)["gone_at"] is None
+
+
+def test_a_row_made_this_very_moment_stays_over_an_older_answer(conn, monkeypatch) -> None:
+    """The time now is no time ahead: a row written in the same millisecond is newer
+    than an answer that came before it."""
+    monkeypatch.setattr(db, "utc_now", lambda: T2)
+    write.ensure_source(conn, SOURCE, None)
+    page = make_page(1)
+    write.upsert_page(conn, SOURCE, page, {}, "v-new", None, T2, fetched_at=T2)
+
+    assert write.mark_gone(conn, SOURCE, [page_id(1)], T1, fetched_at=T1) == 0
+    old = write.upsert_page(conn, SOURCE, page, {}, "v-old", None, T1, fetched_at=T1)
+
+    assert (old.changed, page_row(conn, 1)["version"]) == (False, "v-new")
+    assert page_row(conn, 1)["gone_at"] is None
+
+
 def test_upsert_reports_revived(conn) -> None:
     write.ensure_source(conn, SOURCE, None)
     page = make_page(1)

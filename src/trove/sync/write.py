@@ -262,6 +262,16 @@ def upsert_pages(
     return results
 
 
+def _read_later(held: str | None, fetched_at: str) -> bool:
+    """Whether a row whose answer came at `held` was made from a later answer than the
+    one that came at `fetched_at`. Asked inside the transaction that writes.
+
+    A `held` after the time now says nothing: the host's clock was ahead when the row
+    was read and has been set back since. When it was read is not known, and no answer
+    is held off by it; the next row written has a time of the clock as it is."""
+    return held is not None and fetched_at < held <= db.utc_now()
+
+
 def _upsert_row(
     conn: sqlite3.Connection,
     source: Source,
@@ -275,9 +285,9 @@ def _upsert_row(
     (`Settings.keeps_bodies`), a page new, back, or at a new `last_edited_time` has
     its body queued.
 
-    A row already made from a later answer stays as it is: a pass that listed the
-    page before a write through the daemon must not put the old values back. An
-    equal time writes: the same answer again. A later `last_edited_time` writes
+    A row already made from a later answer (`_read_later`) stays as it is: a pass that
+    listed the page before a write through the daemon must not put the old values back.
+    An equal time writes: the same answer again. A later `last_edited_time` writes
     whatever the times: Notion's clock, not this host's, says the answer is newer,
     and a host clock set back must not keep an edit out until the next full pass.
     Not over a gone mark: `mark_gone` moves no `last_edited_time`, and an older
@@ -291,7 +301,7 @@ def _upsert_row(
         "incomplete_json, icon_json, parent_json, fetched_at FROM pages WHERE id = ?",
         (page["id"],),
     ).fetchone()
-    if (old is not None and old["fetched_at"] is not None and fetched_at < old["fetched_at"]
+    if (old is not None and _read_later(old["fetched_at"], fetched_at)
             and (page["last_edited_time"] <= old["last_edited_time"]
                  or old["gone_at"] is not None)):
         return Upsert(changed=False, revived=False)
@@ -479,7 +489,7 @@ def mark_gone(
     dropped; how many were set.
 
     With `fetched_at` — when the answer that showed the page gone came — the row
-    takes that time too, by the rule of `upsert_page`: an older
+    takes that time too, by the rule of `upsert_page` (`_read_later`): an older
     answer, of a pass that read the page live before, cannot bring it back; a
     row made from a later answer stays as it is.
 
@@ -489,21 +499,18 @@ def mark_gone(
     with transaction(conn):
         gone = []
         for page_id in ids:
-            if fetched_at is None:
-                set_ = conn.execute(
-                    "UPDATE pages SET gone_at = ? "
-                    "WHERE id = ? AND data_source_id = ? AND gone_at IS NULL",
-                    (at, page_id, source.data_source_id),
-                ).rowcount
-            else:
-                set_ = conn.execute(
-                    "UPDATE pages SET gone_at = ?, fetched_at = ? "
-                    "WHERE id = ? AND data_source_id = ? AND gone_at IS NULL "
-                    "AND (fetched_at IS NULL OR fetched_at <= ?)",
-                    (at, fetched_at, page_id, source.data_source_id, fetched_at),
-                ).rowcount
-            if set_:
-                gone.append(page_id)
+            row = conn.execute(
+                "SELECT fetched_at FROM pages "
+                "WHERE id = ? AND data_source_id = ? AND gone_at IS NULL",
+                (page_id, source.data_source_id),
+            ).fetchone()
+            if row is None or (
+                    fetched_at is not None and _read_later(row["fetched_at"], fetched_at)):
+                continue
+            conn.execute(
+                "UPDATE pages SET gone_at = ?, fetched_at = COALESCE(?, fetched_at) "
+                "WHERE id = ?", (at, fetched_at, page_id))
+            gone.append(page_id)
         body_queue.forget(conn, gone)
         count = len(gone)
         if count:

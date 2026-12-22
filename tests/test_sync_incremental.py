@@ -495,16 +495,19 @@ def test_an_edit_read_after_the_clock_was_set_back_is_written(fake, conn, monkey
     assert json.loads(row[1])["pts"]["number"] == 7
 
 
-def test_an_older_answer_does_not_bring_back_a_page_marked_gone(fake, conn) -> None:
+def test_an_older_answer_does_not_bring_back_a_page_marked_gone(
+    fake, conn, monkeypatch
+) -> None:
     # The gone mark came from a later answer; a listing answered before it, of
     # an edit Notion dates after the stored one, does not take the mark away.
     fake.put_page(DS, loan(1))
+    monkeypatch.setattr(db, "utc_now", lambda: T0)
     passes.full_pass(conn, client_for(fake), SETTINGS, LOANS, T0)
-    write.mark_gone(conn, LOANS, [page_id(1)], T1, fetched_at="2099-01-01T00:00:00.000Z")
+    monkeypatch.setattr(db, "utc_now", lambda: T2)
+    write.mark_gone(conn, LOANS, [page_id(1)], T1, fetched_at=T2)
     edited = loan(1, edited="2026-10-17T07:01:00.000Z", points=7)
 
-    write.upsert_page(conn, LOANS, edited, {}, "v2", None, T2,
-                      fetched_at="2098-01-01T00:00:00.000Z")
+    write.upsert_page(conn, LOANS, edited, {}, "v2", None, T2, fetched_at=T1)
 
     assert conn.execute("SELECT gone_at FROM pages").fetchone()[0] == T1
 

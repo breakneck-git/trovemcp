@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, each new attempt cleared the error when it began, and an answer given while
   it ran said `stale: false` with no warning. The error now stays until an attempt
   ends: one that passes clears it.
+- After the clock of the computer was ahead and was set right, a page deleted in
+  Notion is marked gone by the next full pass, a page restored comes back, and a
+  second edit within one minute is written. Before, the time of reading stored while
+  the clock was ahead held them off until the clock reached it.
 
 ## [0.3.1] - 2026-12-22
 
