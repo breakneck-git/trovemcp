@@ -11,6 +11,7 @@ is invented.
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import sqlite3
 import subprocess
@@ -787,6 +788,8 @@ def test_a_failed_database_is_told_without_it_and_in_one_timeout(
 def test_a_database_that_cannot_be_made_is_told_without_its_path(
     tmp_path: Path, fake, monitor, path: str, why: str
 ) -> None:
+    if path.startswith("closed/") and os.geteuid() == 0:
+        pytest.skip("root writes into a read-only directory")
     (tmp_path / "file").write_text("")
     (tmp_path / "closed").mkdir(mode=0o500)
     env = process_env(tmp_path, fake.base_url, TROVE_HEARTBEAT_URL=monitor.url)

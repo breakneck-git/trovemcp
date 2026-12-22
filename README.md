@@ -531,7 +531,8 @@ the account that runs `trove-sync`.
 
 3. **Put a new one in its place.** First an empty file with the mode and the group of
    the one before, or an account that reads the database by its group (a client that
-   runs as another user) no longer can:
+   runs as another user) no longer can. `cp` copies the whole file before it is
+   emptied, so the disk needs as much free space as the damaged database takes:
 
    ```bash
    (umask 077 && cp -p /path/to/damaged/trove.db /path/to/trove.db && : > /path/to/trove.db)
@@ -566,7 +567,8 @@ the account that runs `trove-sync`.
    sqlite3 /path/to/trove.db "ATTACH '/path/to/damaged/recovered.db' AS old; SELECT count(*), min(o.id), max(o.id) FROM old.writes o WHERE EXISTS (SELECT 1 FROM writes n WHERE n.id = o.id OR n.idempotency_key = o.idempotency_key);"
    ```
 
-   If it says `0`, copy them. This copies all or, with `UNIQUE constraint failed`, none:
+   If it says `0||`, none has: copy them. This copies all or, with
+   `UNIQUE constraint failed`, none:
 
    ```bash
    sqlite3 /path/to/trove.db "ATTACH '/path/to/damaged/recovered.db' AS old; INSERT INTO writes SELECT * FROM old.writes; SELECT count(*) FROM writes;"
