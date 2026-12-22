@@ -153,6 +153,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   empty copy asks whether it is under the trash only when the page may have
   changed since the copy: its `last_edited_time` moved, or it is queued after a
   body write through the daemon or an edit in the minute of the copy.
+- `read_body` of a page whose body the sync holds while that page or one above it
+  is in the trash did not say to restore the page in the trash, as the same
+  answer says before the sync holds the body; its warning and its refusals say it
+  now, in the same words.
 - A space between two runs of bold, slanted or struck text, a code span among
   them (``**a `b` c**``), lost its mark in the markdown of a body, and a write of
   that markdown back wrote it plain, while `body_version` and `lossless: true` did

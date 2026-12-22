@@ -23,6 +23,19 @@ def trashed(page_id: str) -> str:
     return f"{page_id}{HELD}"
 
 
+def restore(page_id: str) -> str:
+    """How to read again a body read empty while `page_id`, the page or one
+    above it, is in the trash: said alike by the daemon's refusal of it and by
+    the server's answers of a body the sync holds for it."""
+    return (f"restore {page_id} from the trash to read it; a page deleted for good "
+            "has no body left to read")
+
+
+def held_page(held: str) -> str:
+    """The page in the trash that `held` (or `held_before`) names."""
+    return held.partition(HELD)[0]
+
+
 def held(page_id: str) -> str:
     """The error of a body read empty while `page_id`, the page or one above it,
     is in the trash: the read is kept nowhere, the copy before (if any) stays as

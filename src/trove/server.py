@@ -41,7 +41,7 @@ from mcp.types import Tool as MCPTool
 from mcp_types.version import is_version_at_least
 from pydantic import ValidationError
 
-from trove import answers, write_tools
+from trove import answers, body_held, write_tools
 from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody, NotKept
 from trove.cli import answer_flags
 from trove.config import Scenarios, find_config
@@ -294,10 +294,11 @@ class Tools:
         if kept is not None and kept.held is not None:
             # Read live, it would be the empty body Notion gives under the trash.
             if kept.markdown is None or with_ids:
-                raise Refused("body_not_kept", _held_back(kept))
+                raise Refused("body_not_kept", _held_back(kept, kept.held))
             return answers.wrap(answer, [kept.collection], {
                 **_kept(kept), "body_stale": True,
-                "warning": _stale(kept, f"the sync holds it: {kept.held}"),
+                "warning": _stale(kept, f"the sync holds it: {kept.held}; "
+                                        f"{body_held.restore(body_held.held_page(kept.held))}"),
             })
         if with_ids:
             return {**self.access.send("read_body", {"page_id": page_id, "with_ids": True}),
@@ -455,13 +456,14 @@ _KEEP_IT = ("the sync reads bodies far larger in the background: turn on [bodies
             "trove.toml for the page's collection, and read_body answers from its copy")
 
 
-def _held_back(kept: KeptBody) -> str:
-    """The refusal of a held body that no copy answers for."""
-    why = f"the sync holds the body: {kept.held}"
+def _held_back(kept: KeptBody, held: str) -> str:
+    """The refusal of a body held (`held`, of `kept`) that no copy answers for."""
+    why = f"the sync holds the body: {held}"
+    restore = body_held.restore(body_held.held_page(held))
     if kept.markdown is None:
-        return f"{why}; its copy has no text ({_too_large(kept)})"
+        return f"{why}; its copy has no text ({_too_large(kept)}); {restore}"
     return (f"{why}; with_ids reads it live, and Notion gives it empty; "
-            "read without with_ids for the copy it keeps")
+            f"read without with_ids for the copy it keeps, or {restore}")
 
 
 def _piece(whole: dict[str, Any], offset: int, max_chars: int) -> dict[str, Any]:

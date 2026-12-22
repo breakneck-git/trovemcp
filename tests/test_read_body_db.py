@@ -309,6 +309,42 @@ def _hold(setup: Setup, page: str) -> None:
         (page, "edited", NOW, body_held.held(page)))
 
 
+def _held_under(setup: Setup, markdown: str | None) -> None:
+    """The body of LOAN held while MEMBER, above it, is in the trash."""
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    if markdown is None:
+        setup.sync.conn.execute(
+            "UPDATE bodies SET markdown = NULL, body_version = NULL, lossless = NULL, "
+            "too_large = ? WHERE page_id = ?",
+            (json.dumps({"blocks": 20001, "gets": 201}), LOAN))
+    setup.sync.conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at, last_error) VALUES (?, ?, ?, ?)",
+        (LOAN, "edited", NOW, body_held.held(MEMBER)))
+    setup.daemon_up({**LIVE, "markdown": ""})
+
+
+@pytest.mark.parametrize(("markdown", "args"), [
+    ("Kept text", {}),               # the copy answers, stale
+    ("Kept text", {"with_ids": True}),  # refused: the copy holds no ids
+    (None, {}),                      # refused: the copy has no text
+])
+def test_a_held_body_says_how_to_read_it_again_as_the_daemon_does(
+    setup: Setup, markdown: str | None, args: dict[str, Any]
+) -> None:
+    """Held or still refused live, the body under a page in the trash comes back
+    the same way: the advice of the daemon's refusal, word for word."""
+    _held_under(setup, markdown)
+    advice = body_held.restore(MEMBER)
+    assert advice in str(body_read.trash_refused(MEMBER))
+
+    result = setup.read(LOAN, args)
+    text = (_payload(result)["warning"] if markdown is not None and not args
+            else _refusal(result))
+
+    assert advice in text, text
+    assert setup.requests() == []
+
+
 def test_a_held_body_is_refused_with_ids_rather_than_read_empty(setup: Setup) -> None:
     """The copy holds no ids, and the live read gives the body empty."""
     setup.keep((LOAN, [block("paragraph", "Kept text")]))

@@ -241,8 +241,7 @@ def trash_refused(found: str) -> Refused:
     """The refusal of a body read empty under `found` in the trash: the daemon's
     one `body_not_kept`, which the server answers with its copy where it keeps
     one with text. It says nothing of that copy: the daemon does not know it."""
-    return Refused("body_not_kept", f"{body_held.trashed(found)}; restore {found} from "
-                   "the trash to read it; a page deleted for good has no body left to read")
+    return Refused("body_not_kept", f"{body_held.trashed(found)}; {body_held.restore(found)}")
 
 
 def _answer(blocks: list[dict], with_ids: bool) -> dict[str, Any]:
