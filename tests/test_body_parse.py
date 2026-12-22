@@ -140,6 +140,29 @@ def test_a_bold_code_span_of_spaces_keeps_the_bold(runs: tuple) -> None:
         (c, True, r["annotations"]["code"]) for r in runs for c in r["text"]["content"]]
 
 
+LINK = "https://example.com/"
+
+
+@pytest.mark.parametrize("runs", [
+    (text("a", bold=True), text(" b", bold=True, href=LINK)),
+    (text("a ", bold=True, italic=True, strikethrough=True, href=LINK),
+     text("b", bold=True, italic=True, strikethrough=True)),
+])
+def test_a_space_at_the_edge_of_a_link_in_a_mark_s_stretch_leaves_link_and_marks(
+        runs: tuple) -> None:
+    """A link holds no space at its edge, nor do the marks of its text: the space
+    goes plain, though the mark runs on past it."""
+    blocks = [block("paragraph", *runs)]
+
+    (back,) = parse(render(blocks).markdown)
+
+    assert _back(blocks) == (True, True), render(blocks).markdown
+    (space,) = [r for r in back["paragraph"]["rich_text"] if r["text"]["content"] == " "]
+    marks = space.get("annotations", {})
+    assert space["text"].get("link") is None
+    assert not any(marks.get(m) for m in ("bold", "italic", "strikethrough")), space
+
+
 @pytest.mark.parametrize("runs", [
     (text("a ", bold=True), "b"),
     ("a", text(" b", italic=True)),
