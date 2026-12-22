@@ -17,7 +17,9 @@ The database stays at schema 13, as in 0.3.0.
   "color": …}`, not `{"type": "icon"}` alone. Such an icon is no file Notion
   hosts: `update_page` now writes over it, and `update_database` over the icon
   of a database, each with a `revert` that puts it back, where before the first
-  was refused and the second said it was not revertible.
+  was refused and the second said it was not revertible. A page synced by 0.3.0
+  has the name and color once the sync lists it again: at the next full pass, or
+  the daily sweep of the pages outside databases.
 - `aggregate` refused with `group_by` or `value_field` names that argument
   (`group_by 'parent': …`), not `condition on 'parent'`: only the text changed,
   the request is refused as before.
