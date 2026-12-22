@@ -26,7 +26,6 @@ from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.notion import (
     REFUSALS_IN_A_ROW,
-    STOPPED,
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
@@ -852,6 +851,63 @@ def test_a_row_made_this_very_moment_stays_over_an_older_answer(conn, monkeypatc
     assert page_row(conn, 1)["gone_at"] is None
 
 
+@pytest.mark.parametrize("back_before_the_write", [False, True])
+def test_a_page_restored_during_the_check_stays_though_the_clock_goes_back(
+    fake, conn, monkeypatch, back_before_the_write: bool
+) -> None:
+    """The check reads the page in the trash, the daemon restores it and writes the row,
+    and the host's clock is set back before that write or right after it: no time of
+    reading tells which was first, only that the row is not the one the check began with."""
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    answered, back = "2026-12-01T07:20:00.000Z", "2026-12-01T06:20:00.000Z"
+    clock = [answered]
+    monkeypatch.setattr(db, "utc_now", lambda: clock[0])
+    conn.execute("UPDATE pages SET fetched_at = ?", (T0,))
+    fake.trash(page_id(2))
+    fake.trash(page_id(3))
+    real = passes._confirmed_gone
+
+    def checked(*args, **kwargs):
+        found = real(*args, **kwargs)
+        clock[0] = back if back_before_the_write else "2026-12-01T07:20:05.000Z"
+        fake.restore(page_id(2))
+        write.upsert_page(conn, SOURCE, make_page(2), {}, "v-restored", None, clock[0],
+                          fetched_at=clock[0])
+        clock[0] = back
+        return found
+
+    monkeypatch.setattr(passes, "_confirmed_gone", checked)
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert [page_row(conn, n)["gone_at"] for n in (1, 2, 3)] == [None, None, T1]
+    assert counters.pages_gone == 1
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_an_older_edit_read_before_does_not_replace_a_row_from_a_clock_since_set_back(
+    conn, monkeypatch, gone: bool
+) -> None:
+    """The row's time is ahead of the clock now, so it says nothing by itself; Notion's
+    edit time, earlier in the answer, says the answer is the older one. A row marked gone
+    is not kept by it: its edit time is from before it went."""
+    ahead = "2026-10-17T07:20:05.000Z"
+    monkeypatch.setattr(db, "utc_now", lambda: ahead)
+    write.ensure_source(conn, SOURCE, None)
+    write.upsert_page(conn, SOURCE, make_page(1, edited="2026-10-17T07:20:00.000Z"), {},
+                      "v-daemon", None, ahead, fetched_at=ahead)
+    if gone:
+        write.mark_gone(conn, SOURCE, [page_id(1)], ahead)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-10-17T07:19:00.000Z")
+
+    write.upsert_page(conn, SOURCE, make_page(1), {}, "v-old", None, T1,
+                      fetched_at="2026-10-17T07:18:00.000Z")
+
+    row = page_row(conn, 1)
+    assert (row["version"], row["gone_at"]) == ("v-old" if gone else "v-daemon", None)
+
+
 def test_upsert_reports_revived(conn) -> None:
     write.ensure_source(conn, SOURCE, None)
     page = make_page(1)
@@ -1140,10 +1196,16 @@ def test_a_stopped_full_pass_keeps_the_error_of_the_one_that_failed(
     with pytest.raises(Stopped):
         passes.full_pass(conn, stopping, SETTINGS, SOURCE, T2)
 
+    # A stop is no outcome of either: started again with Notion still out of reach, the
+    # sync says at once what failed, not after the first attempt.
+    write.record_process_start(conn, T2)
+    write.begin_attempt(conn, "loans", "incremental", T2)
     status = status_of(tmp_path)
     assert status["sync_state"]["loans"]["full_error"] == failed
     assert status["freshness"]["full_error"] == f"loans: {failed}"
-    assert status["sync_state"]["loans"]["attempt_error"] == STOPPED
+    assert status["sync_state"]["loans"]["attempt_error"] == failed
+    assert status["freshness"]["stale"] is True
+    assert f"the last sync attempt failed: loans: {failed}" in status["freshness"]["warning"]
 
     passes.full_pass(conn, client, SETTINGS, SOURCE, T3)  # a clean one clears it
     assert status_of(tmp_path)["sync_state"]["loans"]["full_error"] is None

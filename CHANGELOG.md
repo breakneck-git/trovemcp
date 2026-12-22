@@ -44,11 +44,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - While Notion is out of reach, every answer says that the last sync attempt failed.
   Before, each new attempt cleared the error when it began, and an answer given while
   it ran said `stale: false` with no warning. The error now stays until an attempt
-  ends: one that passes clears it.
+  ends: one that passes clears it. A stop of the sync does not: started again with
+  Notion still out of reach, it says so at once.
 - After the clock of the computer was ahead and was set right, a page deleted in
   Notion is marked gone by the next full pass, a page restored comes back, and a
   second edit within one minute is written. Before, the time of reading stored while
-  the clock was ahead held them off until the clock reached it.
+  the clock was ahead held them off until the clock reached it. A clock set back
+  while a pass runs does not have it mark gone, or write over, a page written through
+  Trove meanwhile.
 - A page moved in Notion from a database with `bodies = false` to one whose bodies are
   kept gets its body at once. Before, it had none until it was edited or the sync
   restarted, and `status` counted nothing to read. A page that has no body for another

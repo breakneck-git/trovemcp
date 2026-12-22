@@ -247,7 +247,7 @@ def test_a_stop_after_the_refusal_is_not_called_a_failure(sync, fake, cat) -> No
     remove_source(sync, fake)
     write.record_attempt(sync.conn, "members", "incremental", T2, STOPPED)
 
-    assert refusal(cat) == f"the data source is gone: Notion answered 404; {STOPPED}"
+    assert refusal(cat) == "the data source is gone: Notion answered 404 (object_not_found)"
 
 
 def _served(cat: Catalog) -> dict:

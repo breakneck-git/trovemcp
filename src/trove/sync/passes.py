@@ -770,15 +770,16 @@ def mark_confirmed_gone(
     was read of each candidate (`seen_of`), None for a 404 (`GONE`) or a page that is
     a database now; one refused otherwise, a 403 too, or left unread has no entry.
 
-    The marks are dated by the first answer that showed a page gone: a row
-    written after it, a page the daemon restored while the check ran, is newer
-    than what the check knows and stays as it is (`write.mark_gone`'s
-    `fetched_at`)."""
+    The marks are dated by the first answer that showed a page gone. A row written
+    while the check ran, a page the daemon restored, is not the one the check asked
+    about and stays as it is (`write.mark_gone`'s `held`)."""
+    held = write.read_times(conn, source)
     gone, left_window, answered_at = _confirmed_gone(
         client, source, candidates, now, limit, counters, window,
         probe=live_page_probe(conn, client, source, exclude=candidates), read=read,
     )
-    counters.pages_gone = write.mark_gone(conn, source, gone, now, fetched_at=answered_at)
+    counters.pages_gone = write.mark_gone(
+        conn, source, [i for i in gone if i in held], now, fetched_at=answered_at, held=held)
     return left_window
 
 

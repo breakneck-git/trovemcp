@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
@@ -294,6 +294,8 @@ def _upsert_row(
     and a host clock set back must not keep an edit out until the next full pass.
     Not over a gone mark: `mark_gone` moves no `last_edited_time`, and an older
     answer must not bring back a page later found gone.
+    An earlier `last_edited_time` in an answer that came earlier too is not written over
+    a live row, whatever the clock says now: both clocks say the answer is the older one.
     """
     page, fetched_at = row.page, row.fetched_at
     props_json = canonical_json(row.props)
@@ -303,10 +305,14 @@ def _upsert_row(
         "incomplete_json, icon_json, parent_json, fetched_at FROM pages WHERE id = ?",
         (page["id"],),
     ).fetchone()
-    if (old is not None and _read_later(old["fetched_at"], fetched_at)
-            and (page["last_edited_time"] <= old["last_edited_time"]
-                 or old["gone_at"] is not None)):
-        return Upsert(changed=False, revived=False)
+    if old is not None:
+        gone = old["gone_at"] is not None
+        later = _read_later(old["fetched_at"], fetched_at)
+        if later and (gone or page["last_edited_time"] <= old["last_edited_time"]):
+            return Upsert(changed=False, revived=False)
+        if (not gone and old["fetched_at"] is not None and fetched_at < old["fetched_at"]
+                and page["last_edited_time"] < old["last_edited_time"]):
+            return Upsert(changed=False, revived=False)
     # A key the answer lacks says nothing of it: what the row holds stays.
     icon_json, parent_json = (
         listed if listed is not None or old is None else old[column]
@@ -484,6 +490,13 @@ def _held_as_listed(page: dict, props_json: str, cut: dict) -> bool:
     return any(held.get(pid) == prop for pid, prop in slices.items())
 
 
+def read_times(conn: sqlite3.Connection, source: Source) -> dict[str, str | None]:
+    """The `fetched_at` of each live row of the collection by page (`mark_gone`)."""
+    return {row["id"]: row["fetched_at"] for row in conn.execute(
+        "SELECT id, fetched_at FROM pages WHERE data_source_id = ? AND gone_at IS NULL",
+        (source.data_source_id,))}
+
+
 def mark_gone(
     conn: sqlite3.Connection,
     source: Source,
@@ -491,6 +504,7 @@ def mark_gone(
     at: str,
     *,
     fetched_at: str | None = None,
+    held: Mapping[str, str | None] | None = None,
 ) -> int:
     """Set `gone_at` on the collection's live pages among `ids`, their bodies
     dropped; how many were set.
@@ -499,6 +513,11 @@ def mark_gone(
     takes that time too, by the rule of `upsert_page` (`_read_later`): an older
     answer, of a pass that read the page live before, cannot bring it back; a
     row made from a later answer stays as it is.
+
+    With `held`, the `fetched_at` of each row before Notion was asked about it
+    (`read_times`), a row stays as it is when it has another one now: it was written
+    while the check ran, before the answer or after it, and the next check asks again.
+    No clock is asked, so one set back meanwhile does not matter.
 
     A row of a collection set gone has the next pass of the pages outside databases
     sweep (`note_sweep`): the pages under it may have gone with it. The note counts from
@@ -511,8 +530,12 @@ def mark_gone(
                 "WHERE id = ? AND data_source_id = ? AND gone_at IS NULL",
                 (page_id, source.data_source_id),
             ).fetchone()
-            if row is None or (
-                    fetched_at is not None and _read_later(row["fetched_at"], fetched_at)):
+            if row is None:
+                continue
+            if held is not None:
+                if row["fetched_at"] != held[page_id]:
+                    continue
+            elif fetched_at is not None and _read_later(row["fetched_at"], fetched_at):
                 continue
             conn.execute(
                 "UPDATE pages SET gone_at = ?, fetched_at = COALESCE(?, fetched_at) "
@@ -644,10 +667,13 @@ def begin_attempt(conn: sqlite3.Connection, collection: str, kind: str, at: str)
 def record_attempt(
     conn: sqlite3.Connection, collection: str, kind: str, at: str, error: str | None
 ) -> None:
-    """The attempt begun at `at` ended: with `error`, or well (None)."""
+    """The attempt begun at `at` ended: with `error`, or well (None). A stop
+    (`STOPPED`) is no failure of it, and is recorded only where there is no error to
+    keep, as in `record_full`: started again, the sync still says what failed."""
     conn.execute(
-        "UPDATE sync_state SET attempt_at = ?, attempt_kind = ?, attempt_error = ? "
-        "WHERE collection = ?",
+        "UPDATE sync_state SET attempt_at = ?, attempt_kind = ?, attempt_error = "
+        + ("COALESCE(attempt_error, ?) " if error == STOPPED else "? ")
+        + "WHERE collection = ?",
         (at, kind, error, collection),
     )
 
