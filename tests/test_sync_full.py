@@ -682,20 +682,22 @@ def test_restored_page_clears_gone_at(fake, conn) -> None:
 
 
 def restored_while_checked(conn, client: NotionClient, fake: FakeNotion, source: Source,
-                           pid: str) -> None:
+                           pid: str, last_read: str = "get_page") -> None:
     """Notion answers the pass's check of `pid` in the trash; right after that
     answer the daemon, with a client of its own, restores the page and writes it
-    through as `restore_page` does, before the pass marks anything."""
-    read = client.get_page
+    through as `restore_page` does, before the pass marks anything. `last_read`: the
+    read whose answer ends the check."""
+    read = getattr(client, last_read)
     daemon = client_for(fake)
 
-    def get_page(page_id: str) -> dict:
+    def checked(page_id: str) -> dict:
         page = read(page_id)
         if page_id == pid:
             answered = client.received_at()
             assert answered is not None
             while db.utc_now() <= answered:  # the restore comes after, not in the same ms
                 pass
+            fake.clear_failures()
             fake.restore(pid)
             live = daemon.get_page(pid)
             props = {p["id"]: p for p in live["properties"].values()}
@@ -703,7 +705,7 @@ def restored_while_checked(conn, client: NotionClient, fake: FakeNotion, source:
                               fetched_at=daemon.received_at())
         return page
 
-    client.get_page = get_page  # type: ignore[method-assign]
+    setattr(client, last_read, checked)
 
 
 def test_page_restored_during_the_gone_check_is_not_marked_gone(fake, conn) -> None:
@@ -722,6 +724,27 @@ def test_page_restored_during_the_gone_check_is_not_marked_gone(fake, conn) -> N
                         (page_id(3),)).fetchone()[0] == "kept"
     assert counters.pages_gone == 0
     assert state(conn)["pages_live"] == 3
+
+
+def test_page_written_after_the_answer_that_it_is_a_database_is_not_marked_gone(
+    fake, conn
+) -> None:
+    """The mark of a page found to be a database is dated by that answer too."""
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    pid = page_id(3)
+    fake.trash(pid)
+    fake.fail(rf"^/v1/pages/{pid}$", 400, times=1, code="validation_error")
+    fake.fail(rf"^/v1/blocks/{pid}$", 200, times=1,
+              raw=json.dumps({"id": pid, "type": "child_database"}).encode())
+    restored_while_checked(conn, client, fake, SOURCE, pid, last_read="get_block")
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_row(conn, 3)["gone_at"] is None
+    assert page_row(conn, 3)["version"] == "v-restored"
+    assert (counters.pages_gone, counters.gone_unchecked) == (0, 0)
 
 
 def test_page_restored_before_a_later_gone_answer_is_still_not_marked_gone(fake, conn) -> None:

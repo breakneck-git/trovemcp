@@ -9,6 +9,7 @@ as a rule; once a day a whole sweep notices the pages that went.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import logging
 import sqlite3
@@ -1667,6 +1668,166 @@ def test_a_row_of_a_database_turned_into_a_database_leaves_its_collection(
     live = {tuple(r) for r in conn.execute(
         "SELECT id, data_source_id FROM pages WHERE gone_at IS NULL")}
     assert live == {(kept, DS_A), (page(2)["id"], DS_B), (page(7)["id"], DS_C)}
+
+
+def renamed(page: dict, name: str, edited: datetime) -> dict:
+    """The page under another title, edited at `edited`."""
+    return {**page, "last_edited_time": db.stamp(edited),
+            "properties": {"title": {"id": "title", "type": "title", "title": title(name)}}}
+
+
+def title_of(conn: sqlite3.Connection, page_id: str) -> str:
+    props = json.loads(conn.execute(
+        "SELECT props_json FROM pages WHERE id = ?", (page_id,)).fetchone()[0])
+    return props["title"]["title"][0]["plain_text"]
+
+
+def reads_of(fake: FakeNotion, page_id: str, mark: int) -> list[str]:
+    """The requests that read the id as a page or a block since `mark`, each counted."""
+    return [p for m, p, _b, _h in fake.requests[mark:]
+            if m == "GET" and p in (f"/v1/pages/{page_id}", f"/v1/blocks/{page_id}")]
+
+
+def test_a_page_under_a_page_turned_into_a_wiki_database_keeps_its_edits(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A database is not in the trash: what stands under its id is written, by a
+    pass between sweeps and by a sweep, as under a page Notion answers 404 for."""
+    turned, child = loose(1, T0), loose(2, T0)
+    fake.put_loose_page(turned)
+    fake.put_loose_page(child, under(turned["id"]))
+    sweep(conn, fake, path, T0)
+    turned_into_a_wiki(fake, turned["id"], DS_C)
+    day = T0 + timedelta(days=1, seconds=1000)
+    sweep(conn, fake, path, day)
+    assert in_pages(conn) == [child["id"]]
+
+    for name, at, kind in (("Between", day + timedelta(minutes=5), "incremental"),
+                           ("At a sweep", day + timedelta(days=1, minutes=5), "full")):
+        fake.put_loose_page(renamed(child, name, at), under(turned["id"]))
+        mark = len(fake.requests)
+        sweep(conn, fake, path, at)
+        assert last_run(conn)["kind"] == kind
+        assert title_of(conn, child["id"]) == name
+        assert in_pages(conn) == [child["id"]]
+        assert reads_of(fake, turned["id"], mark) == [
+            f"/v1/pages/{turned['id']}", f"/v1/blocks/{turned['id']}"]
+
+
+def test_a_page_the_sweep_found_to_be_a_database_is_not_read_again_for_the_pages_under_it(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    turned, child = loose(1, T0), loose(2, T0)
+    fake.put_loose_page(turned)
+    fake.put_loose_page(child, under(turned["id"]))
+    sweep(conn, fake, path, T0)
+    turned_into_a_wiki(fake, turned["id"], DS_C)
+    mark = len(fake.requests)
+
+    sweep(conn, fake, path, T0 + timedelta(days=1, seconds=1000))
+
+    assert in_pages(conn) == [child["id"]]
+    assert reads_of(fake, turned["id"], mark) == [
+        f"/v1/pages/{turned['id']}", f"/v1/blocks/{turned['id']}"]
+
+
+def test_a_page_turned_into_a_database_ends_a_row_of_refusals(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """It is an answer for a page: the refusals on both sides of it are not in a row."""
+    at = T0 + timedelta(days=1, seconds=1000)
+    checked = sorted(ids(put_pages(fake, REFUSALS_IN_A_ROW + 2)), key=lambda i: hashlib.sha256(
+        (db.stamp(at) + i).encode()).hexdigest())  # the order the sweep checks them in
+    sweep(conn, fake, path, T0)
+    turned = checked[REFUSALS_IN_A_ROW - 1]
+    for one in checked:
+        if one == turned:
+            turned_into_a_wiki(fake, one, DS_C)
+        else:
+            fake.unsearchable(one)
+            fake.fail(rf"^/v1/pages/{one}$", 400, times=100, code="invalid_request")
+    mark = len(fake.requests)
+
+    sweep(conn, fake, path, at)
+
+    assert asked(fake, "pages", set(checked), mark) == checked
+    assert in_pages(conn) == sorted(set(checked) - {turned})
+    assert last_run(conn)["gone_unchecked"] == len(checked) - 1
+
+
+def tops_gone(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, count: int
+) -> tuple[list[str], list[str]]:
+    """The ids of pages in the trash and of the page under each, all marked gone, in
+    the order search lists the pages under them."""
+    tops = [loose(n, T0 - timedelta(minutes=n)) for n in range(1, count + 1)]
+    children = [loose(50 + n, T0 - timedelta(minutes=n)) for n in range(1, count + 1)]
+    for top, child in zip(tops, children, strict=True):
+        fake.put_loose_page(top)
+        fake.put_loose_page(child, under(top["id"]))
+    sweep(conn, fake, path, T0)
+    for top in tops:
+        fake.trash(top["id"])
+    sweep(conn, fake, path, T0 + timedelta(days=1, seconds=1000))
+    assert in_pages(conn) == []
+    return [p["id"] for p in tops], [p["id"] for p in children]
+
+
+TWO_DAYS = timedelta(days=2, seconds=2000)
+
+
+@pytest.mark.parametrize(("status", "read"), [(401, 1), (429, 1), (500, 1), (403, 2)])
+def test_a_page_above_whose_kind_cannot_be_read_leaves_the_pages_under_it_as_they_are(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int, read: int
+) -> None:
+    """A read of the block that fails for every page stops the reads of the pages
+    above, as the same failure of the read of the page does; a refusal of the block
+    alone (403) does not."""
+    tops, _ = tops_gone(conn, fake, path, 2)
+    for one, ds_id in zip(tops, (DS_C, DS_NEW), strict=True):
+        turned_into_a_wiki(fake, one, ds_id)
+    fake.fail(r"^/v1/blocks/", status, times=100)
+    mark = len(fake.requests)
+
+    sweep(conn, fake, path, T0 + TWO_DAYS)
+
+    assert len(asked(fake, "pages", set(tops), mark)) == read
+    assert in_pages(conn) == []
+
+
+def test_the_read_of_a_page_above_as_a_block_counts_against_gone_check_max(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    tops, children = tops_gone(conn, fake, path, 2)
+    for one, ds_id in zip(tops, (DS_C, DS_NEW), strict=True):
+        turned_into_a_wiki(fake, one, ds_id)
+    settings = with_gone_check_max(path, 2)
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+    mark = len(fake.requests)
+
+    outside.outside_pass(conn, client_for(fake), settings, pages, db.stamp(T0 + TWO_DAYS))
+
+    assert asked(fake, "pages", set(tops), mark) == tops[:1]  # the page and its block: two
+    assert in_pages(conn) == children[:1]
+
+
+def test_a_page_above_turned_into_a_database_ends_a_row_of_refusals(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    tops, children = tops_gone(conn, fake, path, REFUSALS_IN_A_ROW + 2)
+    turned = REFUSALS_IN_A_ROW - 1
+    for n, one in enumerate(tops):
+        if n == turned:
+            turned_into_a_wiki(fake, one, DS_C)
+        else:
+            fake.fail(rf"^/v1/pages/{one}$", 400, times=100, code="invalid_request")
+    mark = len(fake.requests)
+
+    sweep(conn, fake, path, T0 + TWO_DAYS)
+
+    assert asked(fake, "pages", set(tops), mark) == tops
+    assert in_pages(conn) == [children[turned]]
 
 
 def test_a_sweep_keeps_a_page_search_missed_but_notion_still_has(

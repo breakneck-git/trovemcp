@@ -782,14 +782,17 @@ def mark_confirmed_gone(
     return left_window
 
 
-def _now_a_database(client: NotionClient, page_id: str, exc: NotionHTTPError) -> bool:
-    """Whether the page Notion refused with `exc` is a database now, its id the same.
+def no_page_now(client: NotionClient, page_id: str, exc: NotionHTTPError) -> bool:
+    """Whether the read by id Notion refused with `exc` tells that the page is one no
+    more: a 404 (`GONE`), or a database now, turned into a wiki one with its id kept.
 
     Notion refuses to give a database as a page with a 400 `validation_error`, which
-    may as well be for another reason: only after one is the id read as a block, one
-    request, and only a block of that id that is a database is a yes. A block refused
-    for itself, a 404 too, is a no; a read that fails for a reason that is not the
-    page's own is raised, as the same failure of the read of the page."""
+    may as well be for another reason: only after such a refusal is the id read as a
+    block, one request, and only a block of that id that is a database is a yes. A
+    block refused for itself, a 404 too, is a no; a read that fails for a reason that
+    is not the page's own is raised, as the same failure of the read of the page."""
+    if exc.status in GONE:
+        return True
     if exc.status != 400 or exc.code != "validation_error":
         return False
     try:
@@ -821,7 +824,7 @@ def _confirmed_gone(
     it proves nothing. Gone: 404, a trash or archive flag, or a parent that
     is not this collection; a parent of unknown shape is not. Gone too: a page that
     is a database now, turned into a wiki one with its id kept, which Notion refuses
-    to give as a page (`_now_a_database`). A 403 is not:
+    to give as a page (`no_page_now`). A 403 is not:
     Notion gives it when the token lacks a permission, on the page or on every
     page, or the workspace is past a limit, and a page not shared is a 404.
     A live page of a windowed collection whose date, as read by id, is now
@@ -847,7 +850,7 @@ def _confirmed_gone(
             page = client.get_page(page_id)
         except NotionHTTPError as exc:
             try:
-                went = exc.status in GONE or _now_a_database(client, page_id, exc)
+                went = no_page_now(client, page_id, exc)
             except (NotionHTTPError, NotionUnavailable, RateLimited):
                 break
             if not went:

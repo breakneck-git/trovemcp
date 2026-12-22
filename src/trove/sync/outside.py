@@ -8,8 +8,9 @@ inventory, so being absent from it proves nothing: once a day a sweep reads
 the whole list (one the network or Notion broke on its way is tried again after
 `full_interval_s`, doubled for each such failure in a row, a day at most; any that
 failed while none has passed yet, an hour at most) and asks Notion by id about each live page it did not meet
-(`passes.mark_confirmed_gone`): gone on 404, a trash flag, or a parent that is a
-data source now.
+(`passes.mark_confirmed_gone`): gone on 404, a trash flag, a parent that is a
+data source now, or a page that is a database now, turned into a wiki one with its id
+kept (`passes.no_page_now`).
 
 A page under a page in the trash goes with it: Notion carries in_trash down to the
 pages under a page in the trash, a grandchild too, and to those under a row of a
@@ -18,7 +19,8 @@ above it in it and nothing above it is read; the pages above one search listed a
 climbed, as search's flags were not measured; a page under a block is not followed
 up (below). What tells is the trash flag of the page above, as read in the
 pass, not that the page above is marked gone: one Notion answers 404
-for or one moved into a database is marked gone too, and the pages under it stay
+for, one moved into a database or one turned into one is marked gone too, and the
+pages under it stay
 (`_Trash`). A page met under one marked gone is held to the end of the reads, then
 written if the page above is not in the trash after all (it came back, or went for
 another reason), and is no candidate for the sweep's reads by id. Once the pages
@@ -313,7 +315,7 @@ class _Met:
     # Those of them that are live and outside databases.
     outside: set[str] = field(default_factory=set)
     # What the pass read of each page outside databases, listed or by id: its
-    # deletion flags and parent; None for one Notion answered 404 (`GONE`).
+    # deletion flags and parent; None for one that is no page now (`passes.no_page_now`).
     seen: dict[str, dict | None] = field(default_factory=dict)
     # Those of `seen` read by id, not as search listed them.
     by_id: set[str] = field(default_factory=set)
@@ -330,10 +332,11 @@ class _Trash:
     read by id out of it (`met.by_id`) stands under none: what is above it is not
     read.
 
-    The reads by id share the sweep's `gone_check_max` (`left`); past it a page
-    not read is not known. A read refused for the page alone leaves that page not
-    known; one that fails for a reason not the page's own (5xx, the network, 429,
-    401, refusals alike in a row, as `PageRefusals` tells) leaves every page not
+    The reads by id share the sweep's `gone_check_max` (`left`), the read of a page
+    as a block (`passes.no_page_now`) too; past it a page not read is not known. A
+    read refused for the page alone leaves that page not known; one that fails for a
+    reason not the page's own (5xx, the network, 429, 401, refusals alike in a row, as
+    `PageRefusals` tells) leaves every page not
     read after it in the pass not known too, with no request."""
 
     def __init__(self, conn: sqlite3.Connection, client: NotionClient, source: Source,
@@ -376,15 +379,22 @@ class _Trash:
         return known
 
     def _read(self, page_id: str) -> dict | None | Literal[False]:
-        """What a read by id tells (`seen_of`), None for a 404 (`GONE`); False when
-        it tells nothing."""
+        """What a read by id tells (`seen_of`), None for one that is no page now
+        (`passes.no_page_now`): it is not in the trash; False when it tells nothing."""
         if self._stopped or self.left <= 0:
             return False
         self.left -= 1
         try:
             page = self._client.get_page(page_id)
         except NotionHTTPError as exc:
-            if exc.status in GONE:
+            sent = self._client.stats().requests
+            try:
+                went = passes.no_page_now(self._client, page_id, exc)
+            except (NotionHTTPError, NotionUnavailable, RateLimited):
+                self._stopped = True
+                return False
+            self.left -= self._client.stats().requests - sent
+            if went:
                 self._refusals.read()
                 return None
             if not self._refusals.for_the_page(exc, page_id):
