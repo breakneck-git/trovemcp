@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -58,6 +59,9 @@ from trove.write_base import Refused, Span, rich_text
 # a change to it changes the markdown or the version of a tree already
 # rendered, so the stored ones are read and rendered again.
 RENDER_REV = 4
+# The version of `visible`: raised when a change to it changes the text of a
+# markdown already read, so an index of that text is built again.
+TEXT_REV = 1
 
 HEADINGS = {f"heading_{n}": n for n in (1, 2, 3, 4)}
 LIST_ITEMS = ("bulleted_list_item", "numbered_list_item", "to_do")
@@ -1121,6 +1125,72 @@ def _code(tok: Any) -> dict[str, Any]:
         "rich_text": rich_text("code", content), "caption": [],
         "language": language if language in LANGUAGES else PLAIN_CODE,
     }}
+
+
+# -- the text as read (a search) -------------------------------------------------
+
+
+def visible(markdown: str) -> str:
+    """The text of a body `render` wrote, as it is read: its words without the
+    signs of markdown, a block on its own lines, the cells of a row of a table
+    joined by ` | `. After a block's text its links' addresses, one to a line;
+    before code its language. Of a placeholder, only what the file is called.
+    Nothing is refused: any markdown has a text."""
+    reader = _reader()
+    # A text that looks like a definition is text here: none is written.
+    reader.disable("reference")
+    # Every link is one, whatever its scheme, and a block is read at any depth:
+    # the bounds of a reader that makes a page of HTML would lose text.
+    reader.validateLink = lambda url: True
+    reader.options["maxNesting"] = sys.maxsize
+    tokens = reader.parse(markdown, {})
+    out: list[str] = []
+    row: list[tuple[str, list[str]]] | None = None  # the cells of the open row
+    for n, tok in enumerate(tokens):
+        if tok.type == "inline":
+            if n > 1 and tokens[n - 2].type == "list_item_open" and _TASK.match(tok.content):
+                tok = _without_task(tok)
+            words, urls = _words(tok)
+            if row is None:
+                out += [words, *urls]
+            else:
+                row.append((words.replace("\n", " "), urls))
+        elif tok.type == "tr_open":
+            row = []
+        elif tok.type == "tr_close" and row is not None:
+            if any(words for words, _urls in row):
+                out.append(" | ".join(words for words, _urls in row))
+            out += [url for _text, urls in row for url in urls]
+            row = None
+        elif tok.type in ("fence", "code_block"):
+            out += [tok.info.strip(), tok.content.removesuffix("\n")]
+        elif tok.type == "html_block":
+            # A placeholder is a comment, an empty paragraph a tag: neither is
+            # text. What stands after a placeholder on its line is.
+            for rest in reader.parseInline(tok.content.strip(), {}):
+                words, urls = _words(rest)
+                out += [words.strip(), *urls]
+    return "\n".join(part for part in out if part)
+
+
+def _words(tok: Any) -> tuple[str, list[str]]:
+    """The text of an inline token and the addresses of its links and images."""
+    words: list[str] = []
+    urls: list[str] = []
+    for child in tok.children or []:
+        # An escaped sign is a `text_special` where the reader has not joined it to
+        # the text beside it: the label of an image, in some versions.
+        if child.type in ("text", "text_special", "code_inline"):
+            words.append(child.content)
+        elif child.type in ("softbreak", "hardbreak") or child.content == _CELL_BREAK:
+            words.append("\n")
+        elif child.type == "image":
+            label, inside = _words(child)
+            words.append(label)
+            urls += [*inside, str(child.attrGet("src"))]
+        elif child.type == "link_open":
+            urls.append(str(child.attrGet("href")))
+    return "".join(words), urls
 
 
 # One request to Notion carries at most this many blocks in an array, this many
