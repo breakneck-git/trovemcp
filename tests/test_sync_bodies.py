@@ -861,10 +861,22 @@ def synced(conn, fake, clock: FakeClock, *pages: int, **settings) -> None:
     run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
 
 
-def worker_for(conn, fake, clock, settings: Settings | None = None) -> bodies.Worker:
+def worker_for(conn, fake, clock, settings: Settings | None = None, *,
+               empty: bool = False) -> bodies.Worker:
+    """A started worker; its bucket of requests full, as a new process has it,
+    or with `empty` spent now: a round reads what the clock earns from here."""
     worker = bodies.Worker(conn, client_for(fake), settings or settings_for(), clock)
     worker.start()
+    if empty:
+        worker._carried, worker._filled = 0.0, clock.now
     return worker
+
+
+def after(worker: bodies.Worker, clock: FakeClock, seconds: float,
+          stop: threading.Event | None = None) -> float:
+    """A round of `seconds` after as many of the clock: the bucket earned rpm of them."""
+    clock.advance(seconds)
+    return worker.drain(seconds, stop or threading.Event())
 
 
 def test_a_body_read_while_its_page_was_queued_anew_is_not_kept_and_stays_queued(
@@ -873,7 +885,7 @@ def test_a_body_read_while_its_page_was_queued_anew_is_not_kept_and_stays_queued
     clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "old")])
-    worker = worker_for(conn, fake, clock, settings_for(rpm=15))
+    worker = worker_for(conn, fake, clock, settings_for(rpm=15), empty=True)
     real = Reader.page
     later = db.stamp(clock.now + timedelta(seconds=1))
 
@@ -885,7 +897,7 @@ def test_a_body_read_while_its_page_was_queued_anew_is_not_kept_and_stays_queued
         return answer
 
     monkeypatch.setattr(Reader, "page", page)
-    worker.drain(4, threading.Event())  # budget for one body: 15 a minute, 4 s
+    after(worker, clock, 4)  # budget for one body: 15 a minute, 4 s
 
     assert stored(conn, 1) is None  # Notion may have answered part before the write
     entry = queued(conn)[page_id(1)]
@@ -933,14 +945,14 @@ def test_a_body_longer_than_its_rounds_budget_is_read_on_in_the_next(conn, fake)
     synced(conn, fake, clock, 1, 2)
     for n in (1, 2):  # 250 blocks: three requests a body
         put_body(fake, page_id(n), [block("paragraph", f"{n}.{i}") for i in range(250)])
-    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
     stop = threading.Event()
 
-    worker.drain(1, stop)  # one request allowed: the first of body 1
+    after(worker, clock, 1, stop)  # one request allowed: the first of body 1
     assert len(body_gets(fake)) == 1 and stored(conn, 1) is None
-    worker.drain(3, stop)  # three: body 1 read on and done, and the first of body 2
+    after(worker, clock, 3, stop)  # three: body 1 read on and done, and the first of body 2
     assert len(body_gets(fake)) == 4 and stored(conn, 1) is not None
-    worker.drain(2, stop)
+    after(worker, clock, 2, stop)
     assert len(body_gets(fake)) == 6 and stored(conn, 2) is not None
 
 
@@ -949,12 +961,12 @@ def _cut_by_no_answer(conn, fake, clock: FakeClock) -> bodies.Worker:
     third left unanswered in the next: every try of the client met a 503."""
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", f"one {i}") for i in range(250)])
-    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
     stop = threading.Event()
-    worker.drain(2, stop)
+    after(worker, clock, 2, stop)
     assert len(body_gets(fake)) == 2 and stored(conn, 1) is None
     fake.fail(r"/v1/blocks/.*/children", 503, times=3, retry_after="0")
-    worker.drain(1, stop)
+    after(worker, clock, 1, stop)
     assert stored(conn, 1) is None
     return worker
 
@@ -966,7 +978,7 @@ def test_a_body_cut_by_a_request_with_no_answer_is_read_on_from_that_request(
     worker = _cut_by_no_answer(conn, fake, clock)
     mark = len(fake.requests)
 
-    worker.drain(1, threading.Event())  # one request: the one that got no answer
+    after(worker, clock, 1)  # one request: the one that got no answer
 
     assert len(body_gets(fake, mark)) == 1
     kept, now = stored(conn, 1), live(conn, fake, 1)
@@ -980,10 +992,10 @@ def test_requests_with_no_answer_do_not_make_a_body_read_on_too_large(
     clock = FakeClock(T0, stop_after=1)
     worker = _cut_by_no_answer(conn, fake, clock)
     fake.fail(r"/v1/blocks/.*/children", 503, times=3, retry_after="0")
-    worker.drain(1, threading.Event())  # a second round with no answer
+    after(worker, clock, 1)  # a second round with no answer
     assert stored(conn, 1) is None
 
-    worker.drain(3, threading.Event())
+    after(worker, clock, 3)
 
     kept, now = stored(conn, 1), live(conn, fake, 1)
     assert kept["too_large"] is None
@@ -997,14 +1009,14 @@ def test_a_body_too_large_after_requests_with_no_answer_records_the_ones_answere
     clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", f"{i}") for i in range(350)])  # 4 requests
-    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
     stop = threading.Event()
-    worker.drain(2, stop)  # two answered
+    after(worker, clock, 2, stop)  # two answered
     fake.fail(r"/v1/blocks/.*/children", 503, times=3, retry_after="0")
-    worker.drain(1, stop)  # the third with no answer
+    after(worker, clock, 1, stop)  # the third with no answer
     assert stored(conn, 1) is None
 
-    worker.drain(3, stop)  # the third answered; a fourth is past the bound
+    after(worker, clock, 3, stop)  # the third answered; a fourth is past the bound
 
     too_large = json.loads(stored(conn, 1)["too_large"])
     assert (too_large["gets"], too_large["gets_max"], too_large["blocks"]) == (3, 3, 300)
@@ -1018,7 +1030,7 @@ def test_a_body_cut_by_no_answer_and_edited_since_is_read_anew_whole(conn, fake)
         body_queue.edited(conn, page_id(1), db.stamp(clock.now + timedelta(seconds=1)))
     mark = len(fake.requests)
 
-    worker.drain(3, threading.Event())
+    after(worker, clock, 3)
 
     assert len(body_gets(fake, mark)) == 3  # from the first request, none kept
     kept, now = stored(conn, 1), live(conn, fake, 1)
@@ -1029,10 +1041,10 @@ def test_a_body_cut_by_no_answer_and_edited_since_is_read_anew_whole(conn, fake)
 def test_a_new_worker_reads_a_body_cut_by_no_answer_from_the_start(conn, fake) -> None:
     clock = FakeClock(T0, stop_after=1)
     _cut_by_no_answer(conn, fake, clock)
-    worker = worker_for(conn, fake, clock, settings_for(rpm=60))  # a new process
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)  # a new process
     mark = len(fake.requests)
 
-    worker.drain(3, threading.Event())
+    after(worker, clock, 3)
 
     assert len(body_gets(fake, mark)) == 3
     kept, now = stored(conn, 1), live(conn, fake, 1)
@@ -1043,12 +1055,12 @@ def test_pauses_too_short_for_one_request_add_up_to_one(conn, fake) -> None:
     clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "slow")])
-    worker = worker_for(conn, fake, clock, settings_for(rpm=2))
+    worker = worker_for(conn, fake, clock, settings_for(rpm=2), empty=True)
     stop = threading.Event()
 
-    worker.drain(15, stop)  # half a request: none sent
+    after(worker, clock, 15, stop)  # half a request: none sent
     assert body_gets(fake) == [] and stored(conn, 1) is None
-    worker.drain(15, stop)  # the second half: the one request the body takes
+    after(worker, clock, 15, stop)  # the second half: the one request the body takes
     assert len(body_gets(fake)) == 1 and stored(conn, 1) is not None
 
 
@@ -1063,11 +1075,11 @@ def test_a_round_with_nothing_to_read_saves_no_more_than_one_request(conn, fake)
                      (db.stamp(clock.now + timedelta(hours=1)),))
     stop = threading.Event()
     for _ in range(3):
-        worker.drain(10, stop)  # ten requests each, none spent
+        after(worker, clock, 10, stop)  # ten requests each, none spent
     with db.transaction(conn):
         conn.execute("UPDATE body_queue SET not_before = NULL")
 
-    worker.drain(1, stop)  # one request of its own, and at most one saved
+    after(worker, clock, 1, stop)  # one request of its own, and at most one saved
     assert len(body_gets(fake)) == 2  # not the thirty unspent
 
 
@@ -1087,12 +1099,11 @@ def test_requests_up_the_pages_above_an_emptied_body_count_against_rpm(conn, fak
     fake.trash(chain[0])  # every page under it in the trash: each one is read
     put_body(fake, chain[-1], [])
     clock.advance(bodies.SWEEP_S + 60)  # every body read again by the sweep of bodies
-    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
     mark = len(fake.requests)
 
     for _ in range(12):  # twelve rounds of a second: twelve requests at 60 a minute
-        worker.drain(1, threading.Event())
-        clock.advance(1)
+        after(worker, clock, 1)
 
     assert len(page_gets(fake, mark)) >= 6  # the emptied body was read, its pages above too
     assert len(body_gets(fake, mark)) + len(page_gets(fake, mark)) <= 12 + 1
@@ -1104,9 +1115,9 @@ def test_a_round_that_fails_part_way_carries_nothing(
     clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "text")])
-    worker = worker_for(conn, fake, clock, settings_for(rpm=2))
+    worker = worker_for(conn, fake, clock, settings_for(rpm=2), empty=True)
     stop = threading.Event()
-    worker.drain(15, stop)  # half a request, carried
+    after(worker, clock, 15, stop)  # half a request, carried
     real = worker._next
 
     def failing(keeping: list[str]):
@@ -1115,9 +1126,9 @@ def test_a_round_that_fails_part_way_carries_nothing(
 
     monkeypatch.setattr(worker, "_next", failing)
     with pytest.raises(sqlite3.OperationalError):
-        worker.drain(15, stop)  # the half carried and a half of its own, then a failure
+        after(worker, clock, 15, stop)  # the half carried and a half of its own, then a failure
 
-    worker.drain(15, stop)  # half a request again: what was carried went with the failure
+    after(worker, clock, 15, stop)  # half a request again: what was carried went with the failure
     assert body_gets(fake) == []
 
 
@@ -1128,16 +1139,16 @@ def test_a_body_left_under_way_is_not_read_on_once_its_queuing_changed(
     clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", f"1.{i}") for i in range(250)])
-    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
     stop = threading.Event()
-    worker.drain(1, stop)  # the first of three requests
+    after(worker, clock, 1, stop)  # the first of three requests
     if meanwhile == "edited":
         with db.transaction(conn):
             body_queue.edited(conn, page_id(1), db.stamp(clock.now + timedelta(seconds=1)))
     else:
         write.mark_gone(conn, LOANS, [page_id(1)], db.stamp(clock.now))
 
-    worker.drain(10, stop)
+    after(worker, clock, 10, stop)
 
     gets = body_gets(fake)
     if meanwhile == "edited":  # read anew from its first page of children
@@ -1231,8 +1242,8 @@ def test_a_read_that_fails_after_its_page_was_queued_anew_writes_nothing_of_it(
     clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "old")])
-    worker = worker_for(conn, fake, clock, settings_for(rpm=4))  # one request a round
-    worker.drain(15, threading.Event())
+    worker = worker_for(conn, fake, clock, settings_for(rpm=4), empty=True)  # one a round
+    after(worker, clock, 15)
     assert stored(conn, 1)["error"] is None
     with db.transaction(conn):
         body_queue.edited(conn, page_id(1), db.stamp(clock.now))
@@ -1247,7 +1258,7 @@ def test_a_read_that_fails_after_its_page_was_queued_anew_writes_nothing_of_it(
         return real(self, block_id, cursor)
 
     monkeypatch.setattr(Reader, "page", page)
-    worker.drain(15, threading.Event())
+    after(worker, clock, 15)
 
     assert stored(conn, 1)["error"] is None
     entry = queued(conn)[page_id(1)]
@@ -1263,7 +1274,8 @@ def test_a_body_longer_than_the_pause_lets_each_tick_through_and_is_read_whole(
     put_body(fake, page_id(1), [block("toggle", f"t{i}", children=[block("paragraph", f"c{i}")])
                                 for i in range(39)])
     clock = FakeClock(T0, stop_after=1)
-    runner = runner_for(conn, fake, clock, settings_for())
+    # 15 requests a bucket, 5 s of them at 3 a second: less than the pause.
+    runner = runner_for(conn, fake, clock, settings_for(rpm=60))
     real = Reader.page
 
     def page(self: Reader, block_id: str, cursor: str | None):
@@ -1293,6 +1305,183 @@ def test_a_body_longer_than_the_pause_lets_each_tick_through_and_is_read_whole(
     assert len(body_gets(fake)) == 40 + 40  # the sync's read once, and the live one
     gaps = [(b - a).total_seconds() for a, b in itertools.pairwise(ticks)]
     assert len(ticks) >= 3 and max(gaps) <= 15 + 1  # late by one request at most
+
+
+# -- the bucket of requests: bodies get time after every tick ------------------------
+
+
+def ticks_take(monkeypatch: pytest.MonkeyPatch, clock: FakeClock, seconds: float) -> None:
+    """Each tick of properties takes `seconds` of the clock."""
+    real_tick = Runner.tick
+
+    def tick(self: Runner):
+        clock.advance(seconds)
+        return real_tick(self)
+
+    monkeypatch.setattr(Runner, "tick", tick)
+
+
+def run_rounds(runner: Runner, clock: FakeClock, rounds: int) -> list[float]:
+    """`rounds` ticks of the loop, each with the pause after it; the sleeps."""
+    stop = threading.Event()
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock.advance(seconds)
+        if len(sleeps) >= rounds:
+            stop.set()
+
+    runner._sleep = sleep
+    runner.run(stop)
+    return sleeps
+
+
+def test_an_edited_body_is_read_when_each_tick_takes_longer_than_the_interval(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tick of 20 s at an interval of 15 leaves no pause before the next: the
+    bodies still get a stretch of their own after each tick."""
+    fake.put_page(DS_A, loan(1))
+    put_body(fake, page_id(1), [block("paragraph", "first")])
+    clock = FakeClock(T0, stop_after=1)
+    runner = runner_for(conn, fake, clock, settings_for(rpm=60))
+    run_once(runner, clock)
+    assert "first" in stored(conn, 1)["markdown"]
+
+    ticks_take(monkeypatch, clock, 20)
+    fake.put_page(DS_A, loan(1, edited="2026-10-17T06:59:00.000Z"))
+    put_body(fake, page_id(1), [block("paragraph", "second")])
+    run_rounds(runner, clock, 3)
+
+    assert "second" in stored(conn, 1)["markdown"]
+    assert queued(conn) == {}
+
+
+def test_bodies_spend_no_more_than_rpm_over_a_long_run_of_slow_ticks(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(1, 81):  # one request a body
+        fake.put_page(DS_A, loan(n))
+        put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
+    clock = FakeClock(T0, stop_after=1)
+    run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
+    settings = settings_for(rpm=12)  # 3 requests an interval of 15 s: the cap
+    runner = runner_for(conn, fake, clock, settings)
+    ticks_take(monkeypatch, clock, 20)
+    began = clock.now
+    mark = len(fake.requests)
+
+    run_rounds(runner, clock, 20)
+
+    spent = len(body_gets(fake, mark))
+    window = (clock.now - began).total_seconds()
+    cap = 12 * 15 / 60
+    assert spent <= 12 * window / 60 + cap
+    assert spent >= 20 * 2  # every round read some, though none had a pause
+
+
+def test_a_debt_is_paid_before_any_body_is_read(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", "owed")])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
+    worker._carried = -3.0  # three requests spent past a round's budget
+    stop = threading.Event()
+
+    after(worker, clock, 2, stop)  # two requests earned: one still owed
+    assert body_gets(fake) == []
+    after(worker, clock, 2, stop)  # the debt paid, one request to spend
+    assert len(body_gets(fake)) == 1 and stored(conn, 1) is not None
+
+
+def test_no_body_is_asked_for_while_notion_asks_to_wait_after_a_429(conn, fake) -> None:
+    for n in range(1, 41):  # more bodies than a round reads
+        fake.put_page(DS_A, loan(n))
+        put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
+    clock = FakeClock(T0, stop_after=1)
+    runner = runner_for(conn, fake, clock, settings_for(rpm=60))
+    run_once(runner, clock)
+    assert queued(conn)
+    clock.advance(15)
+    fake.fail(r"/query$", 429, times=1, retry_after="30")
+    mark = len(fake.requests)
+    stop = threading.Event()
+    seen: list[tuple[float, int]] = []
+
+    def sleep(seconds: float) -> None:
+        seen.append((seconds, len(body_gets(fake, mark))))
+        clock.advance(seconds)
+        if len(seen) >= 2:
+            stop.set()
+
+    runner._sleep = sleep
+    runner.run(stop)
+
+    assert seen[0] == (30, 0)  # the wait Notion asked for, and no body asked meanwhile
+    assert len(body_gets(fake, mark)) > 0  # read after it
+
+
+def test_a_stop_ends_the_stretch_of_bodies_under_way(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(1, 21):
+        fake.put_page(DS_A, loan(n))
+        put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
+    clock = FakeClock(T0, stop_after=1)
+    run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
+    runner = runner_for(conn, fake, clock, settings_for(rpm=60))
+    stop = threading.Event()
+    real = Reader.page
+    sent: list[str] = []
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        sent.append(block_id)
+        if len(sent) == 3:
+            stop.set()  # SIGTERM while the third body is read
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    runner._sleep = lambda seconds: None
+    runner.run(stop)
+
+    assert len(sent) == 3
+    assert len(queued(conn)) == 20 - 3
+
+
+def test_properties_wait_for_bodies_no_longer_than_the_cap_at_rps(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At 600 a minute and an interval of 15 s the bucket holds 150 requests, at
+    3 a second 50 s of them: the tick after waits that long, and a request more."""
+    for n in range(1, 201):
+        fake.put_page(DS_A, loan(n))
+        put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
+    clock = FakeClock(T0, stop_after=1)
+    run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
+    settings = settings_for(rpm=600)
+    runner = runner_for(conn, fake, clock, settings)
+    real = Reader.page
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        clock.advance(1)  # a request to Notion takes a second
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    ticks: list[datetime] = []
+    real_tick = Runner.tick
+
+    def tick(self: Runner):
+        ticks.append(clock.now)
+        return real_tick(self)
+
+    monkeypatch.setattr(Runner, "tick", tick)
+    run_rounds(runner, clock, 4)
+
+    gaps = [(b - a).total_seconds() for a, b in itertools.pairwise(ticks)]
+    cap_s = 600 * 15 / 60 / settings.sync.rps
+    assert max(gaps) > 15  # the bodies had more than the pause
+    assert max(gaps) <= cap_s + 1
 
 
 # -- a body goes with its page ---------------------------------------------------------
@@ -1589,7 +1778,7 @@ def test_the_sweep_reads_the_longest_unread_first_and_after_any_edit(conn, fake)
     kept(conn, fake, clock, 1, 2, 3)
     read_at(conn, 1, clock.now - 2 * WEEK)
     read_at(conn, 2, clock.now - 3 * WEEK)
-    worker = worker_for(conn, fake, clock, settings_for(rpm=4))  # one request a round
+    worker = worker_for(conn, fake, clock, settings_for(rpm=4), empty=True)  # one a round
     with db.transaction(conn):
         body_queue.edited(conn, page_id(3), db.stamp(clock.now))
     for n in (1, 2, 3):
@@ -1597,7 +1786,7 @@ def test_the_sweep_reads_the_longest_unread_first_and_after_any_edit(conn, fake)
     order = []
     for _ in range(3):
         before = {n: stored(conn, n)["markdown"] for n in (1, 2, 3)}
-        worker.drain(15, threading.Event())
+        after(worker, clock, 15)
         order += [n for n in (1, 2, 3) if stored(conn, n)["markdown"] != before[n]]
 
     assert order == [3, 2, 1]
@@ -1730,13 +1919,13 @@ def test_the_requests_spent_on_bodies_are_counted_in_the_hours_row_of_each_colle
     put_body(fake, page_id(1), [block("paragraph", f"1.{i}") for i in range(250)])
     put_body(fake, page_id(2), [block("bulleted_list_item", "a",
                                       children=[block("paragraph", "b")])])
-    worker = worker_for(conn, fake, clock, settings_for(LOANS, NOTICES, rpm=60))
+    worker = worker_for(conn, fake, clock, settings_for(LOANS, NOTICES, rpm=60), empty=True)
     stop = threading.Event()
     mark = len(fake.requests)
 
-    worker.drain(2, stop)  # two requests: body 1 is left under way
+    after(worker, clock, 2, stop)  # two requests: body 1 is left under way
     assert body_runs(conn)["loans"][1:3] == (2, 0)
-    worker.drain(10, stop)  # the rest of body 1, then bodies 2 and 3
+    after(worker, clock, 10, stop)  # the rest of body 1, then bodies 2 and 3
 
     assert len(body_gets(fake, mark)) == 6
     hour = write.hour_of(db.stamp(clock()))
@@ -1797,12 +1986,13 @@ def test_a_body_found_too_large_at_the_start_of_a_round_is_counted_read(
     put_body(fake, page_id(1), [block("bulleted_list_item", f"{i}",
                                       children=[block("paragraph", f"{i}.0")])
                                 for i in range(100)])
-    worker = worker_for(conn, fake, clock, settings_for(rpm=60))
+    # 100 requests a bucket: 400 a minute over an interval of 15 s.
+    worker = worker_for(conn, fake, clock, settings_for(rpm=400), empty=True)
     stop = threading.Event()
 
-    worker.drain(100, stop)  # the round's budget is spent: under way
+    after(worker, clock, 15, stop)  # the round's budget is spent: under way
     assert body_runs(conn)["loans"][1:3] == (100, 0)
-    worker.drain(10, stop)  # no request left to the read: too large at once
+    after(worker, clock, 10, stop)  # no request left to the read: too large at once
 
     assert json.loads(stored(conn, 1)["too_large"])["gets"] == 100
     assert body_runs(conn)["loans"][1:3] == (100, 1)

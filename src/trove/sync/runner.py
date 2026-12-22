@@ -612,11 +612,23 @@ class Runner:
                 pause = max(self.backoff.interval() - took, asked)
             else:
                 self.backoff.on_clean(ended.timestamp())
+                asked = 0.0
                 pause = max(0.0, self.backoff.interval() - took)
             if stop.is_set():
                 break
-            # The pause before the next tick is the bodies' time.
-            sleep(self._bodies.drain(pause, stop))
+            if asked > 0 and self._bodies.enabled:
+                # No body is asked for while Notion asks to wait.
+                sleep(asked)
+                if stop.is_set():
+                    break
+                pause -= asked
+            # The bodies' stretch: the pause before the next tick, and at least
+            # the time their bucket takes, so a tick longer than the interval
+            # leaves them some (`bodies.Worker.due`). Time they leave unspent
+            # past the pause is not slept: the next tick comes at once.
+            stretch = max(pause, self._bodies.due())
+            left = self._bodies.drain(stretch, stop)
+            sleep(max(0.0, left - (stretch - pause)))
         with write.transaction(self._conn):
             write.record_process_stop(self._conn, db.stamp(self._clock()))
 

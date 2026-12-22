@@ -1,9 +1,13 @@
 """Bodies of pages kept in the database: the queue worked between ticks.
 
 When [bodies] is on, the sync reads the body of each queued page
-(`body_queue`) in the pause after a tick of properties: properties come first,
-a body is read only in the time left before the next tick, and no more than
-`[bodies] rpm` requests a minute go to it. The body is read and rendered as
+(`body_queue`) in a stretch after each tick of properties, and no more than
+`[bodies] rpm` requests a minute go to it. The requests are a bucket filled at
+rpm, never fuller than one `incremental_interval_s` of them (`_bucket`); the
+stretch is the pause before the next tick, and at least the time the bucket
+takes at `[sync] rps` (`due`): a tick longer than the interval leaves no pause,
+and the bodies still get their share. So properties wait for bodies at most
+that long and one request more. The body is read and rendered as
 `read_body` reads and renders it — the children of the page level by level by
 `body_read.Reader`, `body.render` — so a stored body and a live one of the same
 tree are the same bytes. The page itself is not asked for: the sync knows it
@@ -128,10 +132,11 @@ class Worker:
         self._clock = clock
         # The body being read when a pause ended, read on in the next.
         self._reading: _Reading | None = None
-        # The requests a round left unspent, at most one, carried to the next:
-        # pauses too short for one request add up to one (`drain`). Below
-        # zero, what a round spent over its budget, owed by the next.
+        # The requests in the bucket when it was last filled (`_bucket`), and
+        # when; never filled yet, it is full. Below zero, what a round spent
+        # over its budget, owed by the rounds after.
         self._carried = 0.0
+        self._filled: datetime | None = None
         # A write journaled `pending` before this is one an earlier process left:
         # no write of this one is under way under it (`_written`).
         self._born = db.utc_now()
@@ -153,25 +158,52 @@ class Worker:
             body_queue.count(self._conn, keeping, now)
             return queued
 
+    @property
+    def enabled(self) -> bool:
+        """Whether bodies are kept at all ([bodies] on)."""
+        return self._settings.bodies.enabled
+
+    def _cap(self) -> float:
+        """The most requests the bucket holds: those of one interval at rpm, and
+        never less than one, so any rpm reads in the end."""
+        return max(1.0, self._settings.bodies.rpm * self._settings.host.incremental_interval_s
+                   / 60)
+
+    def _bucket(self, now: datetime) -> float:
+        """The requests the bodies may send at `now`: those left or owed when the
+        bucket was last filled and rpm of them a minute since, no more than
+        `_cap`; full before it was ever filled."""
+        if self._filled is None:
+            return self._cap()
+        earned = self._settings.bodies.rpm * max(0.0, (now - self._filled).total_seconds()) / 60
+        return min(self._carried + earned, self._cap())
+
+    def due(self) -> float:
+        """The seconds the requests in the bucket take at `[sync] rps`: the least
+        stretch the bodies get after a tick. None owed or with bodies off, 0."""
+        if not self.enabled:
+            return 0.0
+        return max(0.0, self._bucket(self._clock())) / self._settings.sync.rps
+
     def drain(self, seconds: float, stop: threading.Event) -> float:
-        """Read queued bodies for at most `seconds` and `rpm × seconds / 60`
-        requests, with up to one request the rounds before left unspent; the
-        seconds of the pause left. A pause too short for one request is
-        carried to the next, so any rpm reads in the end: what is carried
-        is no more than one request, so a round with nothing to read saves
-        no burst for later. What a round spent over its budget (the pages
-        above a body read empty are read past it, `_in_trash`) is carried as
-        a debt, and the rounds after read nothing until it is paid. A body
-        still being read when either runs out is left between two requests
-        and read on from there in the next round, before any other, unless its
-        queuing changed meanwhile: the properties wait for no body longer than
-        one request, and a body longer than a round is still read whole."""
+        """Read queued bodies for at most `seconds` and the requests in the
+        bucket (`_bucket`); the seconds of the stretch left. What a round leaves
+        unspent stays in the bucket, but a round with nothing to read (or no
+        answer from Notion) keeps no more than one request: an idle queue saves
+        no burst for later. What a round spent over its budget (the pages above
+        a body read empty are read past it, `_in_trash`) is carried as a debt,
+        and the rounds after read nothing until it is paid. A body still being
+        read when either runs out is left between two requests and read on from
+        there in the next round, before any other, unless its queuing changed
+        meanwhile: a body longer than a round is still read whole."""
         began = self._clock()
         deadline = began + timedelta(seconds=seconds)
-        if not self._settings.bodies.enabled:
+        if not self.enabled:
             return seconds
-        budget = self._carried + self._settings.bodies.rpm * seconds / 60
-        self._carried = 0.0  # spent, unless the round ends with some left or owed
+        budget = self._bucket(began)
+        # Spent, unless the round ends with some left or owed.
+        self._carried, self._filled = 0.0, began
+        idle = False
         keeping = self._keeping()
         with db.transaction(self._conn):
             body_queue.sweep(self._conn, keeping,
@@ -183,6 +215,7 @@ class Worker:
             if self._reading is None:
                 found = self._next(keeping)
                 if found is None:
+                    idle = True
                     break
                 reader = Reader(self._client, body_read.TREE_GETS_MAX, resumable=True)
                 self._reading = _Reading(*found, reader, db.stamp(self._clock()))
@@ -199,8 +232,9 @@ class Worker:
                 break  # the round ended under way: the body is read on next round
             self._reading = None
             if not outcome:
+                idle = True  # Notion could not be reached: nothing read meanwhile
                 break
-        self._carried = min(budget, 1.0)
+        self._carried = min(budget, 1.0) if idle else budget
         hour = write.hour_of(db.stamp(began))
         with db.transaction(self._conn):
             body_queue.count(self._conn, keeping, db.stamp(self._clock()))

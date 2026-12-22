@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves the row of its refused call without a target.
 - An answer of Notion that is JSON but no object is read again on a read, and
   leaves a write with an unknown outcome, as an answer that is not JSON does.
+- With `[bodies]` on, page bodies are read even when a pass of properties takes
+  longer than `incremental_interval_s`. Before, such passes left the bodies no
+  time and no body was read again, an edited one included. The bodies now get a
+  stretch after every pass, from a bucket of up to one interval of `rpm`
+  requests; a pass may start late by that bucket at `[sync] rps`, and one
+  request. After a 429 no body is asked for until the wait Notion asked for is
+  over.
 
 ## [0.3.0] - 2026-12-22
 
