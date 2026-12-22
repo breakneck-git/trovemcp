@@ -32,8 +32,8 @@ never gives would hold all the others. One on another page, not failed before,
 with no body read to its end since is an outage begun after the passes
 (`Worker._down`): it ends the round and leaves that page's queuing as it was, and
 each round after asks for one page not asked yet, until a body is read or none is
-left to ask for. A read that failed so begins anew at its next try, which
-may be hours later: under a page put in the trash meanwhile Notion gives the rest
+left to ask for. A read that failed so begins anew at its next try,
+`UNSERVED_CAP_S` later at most: under a page put in the trash meanwhile Notion gives the rest
 of it empty, and the two parts would make no body the page ever had. The same where
 no pass went through is Notion's own, and like a connection that fails, a 429 or a
 stop ends the round and leaves the queue as it was. A page that does not answer in
@@ -90,6 +90,9 @@ log = logging.getLogger("trove.sync.bodies")
 # up to the cap.
 RETRY_BASE_S = 60
 RETRY_CAP_S = 6 * 3600
+# The cap where Notion did not serve the read (`NotionUnavailable.reached`): it may be
+# an outage of bodies alone, which the passes do not tell, and that ends.
+UNSERVED_CAP_S = 30 * 60
 # A body is read again this long after it was last read (`sweep`): an edit of a
 # block below the top level may move no `last_edited_time` of the page.
 SWEEP_S = 7 * 24 * 3600
@@ -361,7 +364,7 @@ class Worker:
                         log.warning("body of %s not read, nor that of a page before it: "
                                     "Notion is taken for down: %s", page_id, exc.message)
                         return False
-                self._failed(page_id, queued_at, attempts, exc.message)
+                self._failed(page_id, queued_at, attempts, exc.message, UNSERVED_CAP_S)
                 return True
             if not exc.answered:
                 # The connection failed, a 429, a stop, or a request Notion did not
@@ -521,8 +524,9 @@ class Worker:
         log.error("body of %s not read", page_id, exc_info=exc)
         self._failed(page_id, queued_at, attempts, passes.describe(exc))
 
-    def _failed(self, page_id: str, queued_at: str, attempts: int, error: str) -> None:
-        wait = min(RETRY_CAP_S, RETRY_BASE_S * 2 ** attempts)
+    def _failed(self, page_id: str, queued_at: str, attempts: int, error: str,
+                cap_s: int = RETRY_CAP_S) -> None:
+        wait = min(cap_s, RETRY_BASE_S * 2 ** attempts)
         not_before = db.stamp(self._clock() + timedelta(seconds=wait))
         log.warning("body of %s not read (try %d, next after %s): %s",
                     page_id, attempts + 1, not_before, error)

@@ -375,31 +375,30 @@ whole, answers say `coverage: window` at once, with a null `window_start` until 
 pass ends: the older pages are still there.
 
 With `[bodies]` on, the bodies of the pages that came back are read little by little,
-between the passes and the last edited first. A body takes a request for each 100 of
-its blocks, and as much again for every block that has others in it: at the default
-`rpm` of 60 that is up to about 60 short flat bodies a minute, and fewer the more
-nested blocks they have. The bodies get a stretch after every pass, however long
-the pass took: up to one `incremental_interval_s` worth of `rpm` requests, sent at
-`[sync] rps`. So a pass can start late by that long and one request more: with
-`rpm` 60, an interval of 60 s and `rps` 3, by 20 s. Later still when a body read
-empty has its page and the pages above it checked for the trash (up to 16
-requests). A 429 on a body request slows the sync as one on a pass does: the
-interval grows, once for a pass and the bodies read after it, and the next pass
-begins no sooner than Notion asked (a wait of up to 300 s is kept). So a 429 late
-in a pause makes it longer, by one such wait at most. When Notion answers 429,
+between the passes and the last edited first. A body takes a request for each 100 of its
+blocks, and as much again for every block that has others in it: at the default `rpm` of
+60 that is up to about 60 short flat bodies a minute, and fewer the more nested blocks
+they have. The bodies get a stretch after every pass, however long the pass took: up to
+one `incremental_interval_s` worth of `rpm` requests, sent at `[sync] rps`. So a pass
+can start late by that long and one request more: with `rpm` 60, an interval of 60 s and
+`rps` 3, by 20 s. Later still when a body read empty has its page and the pages above it
+checked for the trash (up to 16 requests). A 429 on a body request slows the sync as one
+on a pass does: the interval grows, once for a pass and the bodies read after it, and
+the next pass begins no sooner than Notion asked (a wait of up to 300 s is kept). So a
+429 late in a pause makes it longer, by one such wait at most. When Notion answers 429,
 no body is read until the wait it asked for is over. In a pause longer than the
-interval, as the one after a 429, the bodies get a new stretch every interval, and
-go on at up to `rpm`. A body Notion refuses is
-tried again after 60 s, then after twice as long each time, up to 6 hours, and the
-others are read meanwhile. So is one it answers with a 5xx, with no JSON or not in
-time (10 s, three times), while the passes go through; where no pass of the last tick
-went through, or on a second page in a row, that is taken for Notion being down, and
-the bodies wait for the next stretch. A page that does not answer in time may hold
-the next pass by about half a minute, one page a pass at most. When the passes
-themselves take longer than the interval, the bodies go slower than `rpm`: about one stretch of them is read a pass. For the full
-`rpm`, set `incremental_interval_s` no shorter than a pass and its stretch together;
-the stretch grows with the interval, so at `rpm` 60 and `rps` 3 that is one and a
-half times the pass.
+interval, as the one after a 429, the bodies get a new stretch every interval, and go on
+at up to `rpm`. A body Notion refuses is tried again after 60 s, then after twice as
+long each time, up to 6 hours, and the others are read meanwhile. So is one it answers
+with a 5xx, with no JSON or not in time (10 s, three times), while the passes go
+through, but after 30 minutes at most, for that may pass; where no pass of the last tick
+went through, or on a second page in a row, that is taken for Notion being down, and the
+bodies wait for the next stretch. A page that does not answer in time may hold the next
+pass by about half a minute, one page a pass at most. When the passes themselves take
+longer than the interval, the bodies go slower than `rpm`: about one stretch of them is
+read a pass. For the full `rpm`, set `incremental_interval_s` no shorter than a pass and
+its stretch together; the stretch grows with the interval, so at `rpm` 60 and `rps` 3
+that is one and a half times the pass.
 
 ### Large databases, and many pages
 

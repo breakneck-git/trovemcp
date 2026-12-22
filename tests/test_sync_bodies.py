@@ -1322,6 +1322,51 @@ def test_pages_that_answer_in_no_time_hold_the_next_tick_by_one_of_them_at_most(
     assert [n for n in range(9, 13) if stored(conn, n) is None] == []
 
 
+@pytest.mark.parametrize(("how", "cap"), [
+    ("5xx", 30 * 60), ("not json", 30 * 60), ("no answer in time", 30 * 60),
+    ("refused", 6 * 3600)])
+def test_the_wait_of_a_body_not_served_grows_to_half_an_hour_of_a_refused_one_to_six(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, how: str, cap: int
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 1)
+    worker = worker_for(conn, fake, clock)
+    if how == "no answer in time":
+        def late(*_args, **_kwargs):
+            raise TimeoutError("timed out")
+        monkeypatch.setattr(worker._client._opener, "open", late)
+    else:
+        status, raw = {"5xx": (503, None), "not json": (200, b"<html>"),
+                       "refused": (403, None)}[how]
+        fake.fail(r"/children", status, times=10**6, raw=raw)
+    waits = []
+    for _ in range(12):
+        after(worker, clock, 15)
+        until = datetime.fromisoformat(queued(conn)[page_id(1)]["not_before"])
+        waits.append((until - clock.now).total_seconds())
+        clock.advance(waits[-1])
+
+    assert waits == [min(cap, 60 * 2**n) for n in range(12)]
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_after_hours_of_an_outage_of_blocks_alone_the_bodies_are_read_in_half_an_hour(
+    conn, fake, count: int
+) -> None:
+    """The passes go through all the while, so each page of the queue fails."""
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, count)
+    runner = runner_for(conn, fake, clock, settings_for())
+    fake.fail(r"/v1/blocks/", 503, times=10**7)
+    run_rounds(runner, clock, 4 * 60 * 3)
+    assert _failed_pages(conn) == [page_id(n) for n in range(1, count + 1)]
+    fake.clear_failures()
+
+    run_rounds(runner, clock, 4 * 32)
+
+    assert queued(conn) == {}
+
+
 def test_an_answer_that_does_not_come_in_time_is_told_from_no_connection(fake) -> None:
     release = threading.Event()
     fake.hold(r"/children", release)
