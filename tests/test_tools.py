@@ -198,14 +198,14 @@ def _without_date_rules(sync_db: SyncDb) -> Tools:
     return Tools(Catalog(replace(base, sources=sources), now=lambda: NOW_DT), Scenarios())
 
 
-def test_aggregate_refuses_a_date_field_the_config_does_not_declare(sync_db: SyncDb) -> None:
-    tools = _without_date_rules(sync_db)
+def test_aggregate_groups_a_date_field_the_config_does_not_declare(sync_db: SyncDb) -> None:
+    answer = _without_date_rules(sync_db).aggregate("loans", "Due")
 
-    with pytest.raises(BadCondition, match="Due.*is not declared a date in trove.toml"):
-        tools.aggregate("loans", "Due")
+    assert answer["groups"] == [{"key": "2026-10-20", "value": 1}]
+    assert answer["without_value"] == 1
 
 
-def test_a_grouped_briefing_section_names_an_undeclared_date_field_as_broken(sync_db: SyncDb) -> None:
+def test_a_grouped_briefing_section_groups_an_undeclared_date_field(sync_db: SyncDb) -> None:
     section = {"title": "by target", "collection": "loans", "group_by": "Due"}
     base = settings_for(sync_db.path)
     sources = tuple(replace(source, date_fields={}) for source in base.sources)
@@ -213,8 +213,7 @@ def test_a_grouped_briefing_section_names_an_undeclared_date_field_as_broken(syn
 
     answer = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-11-01")
 
-    # The section says why it is broken; the briefing itself still answers.
-    assert "is not declared a date in trove.toml" in answer["sections"][0]["broken"]
+    assert answer["sections"][0]["groups"] == [{"key": "2026-10-20", "value": 1}]
 
 
 def test_query_refuses_a_plain_value_on_a_date_field_instead_of_answering_zero(

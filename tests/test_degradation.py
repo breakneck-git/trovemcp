@@ -105,7 +105,7 @@ def test_deleted_column_dropped_and_role_off(cat: Catalog, sync: SyncDb) -> None
 
     loans = answer.collection("loans")
     assert dict(loans.relations) == {}
-    assert dict(loans.date_fields) == {"created_time": ""}
+    assert dict(loans.date_fields) == {"created_time": "", "last_edited_time": ""}
     assert answer.degraded("loans") == [NO_DATE, NO_RELATION]
     assert loans.status_field == "Status"  # untouched
 
@@ -387,7 +387,8 @@ def test_role_without_field_at_start(sync: SyncDb) -> None:
     assert len(answer.load("loans").items) == 2
     loans = answer.collection("loans")
     assert loans.status_field is None
-    assert dict(loans.date_fields) == {"Due": "start"}
+    assert dict(loans.date_fields) == {
+        "Due": "start", "created_time": "", "last_edited_time": ""}
     assert answer.degraded("loans") == [NO_STATUS, NO_DATE]
     assert answer.collection("members").archived_fields == ("Left",)
     assert answer.degraded("members") == [NO_ARCHIVE]

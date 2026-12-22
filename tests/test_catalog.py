@@ -152,7 +152,8 @@ def test_collection_roles_by_name(cat: Catalog) -> None:
     assert loans.status_field == "Status"
     assert loans.closed_status == ("Done",)
     assert dict(loans.relations) == {"Member": "members"}
-    assert dict(loans.date_fields) == {"Due": "start", "created_time": ""}
+    assert dict(loans.date_fields) == {
+        "Due": "start", "created_time": "", "last_edited_time": ""}
     assert loans.archived_fields == ()
     assert cat.answer().collection("members").archived_fields == ("Left",)
     assert cat.answer().coverage("checkins") == "window"

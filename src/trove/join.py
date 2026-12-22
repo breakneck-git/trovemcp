@@ -17,7 +17,7 @@ schema stays as the sync wrote it.
   field of that name beats a path.
 
 A path works in `where` and in `group_by`; a date at the end of one can be cut by a
-`bucket` there, and is not selectable in `where`.
+`bucket` there, and no range of dates is selectable in `where`.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
 from trove.query import (
     condition_fields,
+    range_on,
     run_query,
     undetermined_fields,
     with_linked_ids,
@@ -184,12 +185,22 @@ def narrow(
     paths = {text: path for text in fields if (path := answer.path(name, text)) is not None}
     names = [each for each in fields if each in spec.relations]
     for path in paths.values():
-        if path.last in answer.collection(path.collection).date_fields:
+        dates = answer.collection(path.collection).date_fields
+        if dates.get(path.last):
             raise BadCondition(
                 path.text,
                 f"{path.last} at the end of the path is a date; a date reached through "
                 "a path is grouped with group_by and a bucket, and cannot be selected "
                 "in where",
+            )
+        # A date that is its own text is compared as the text it is, not as a date.
+        operator = range_on(where, path.text)
+        if operator and path.last in dates:
+            raise BadCondition(
+                path.text,
+                f"{path.last} at the end of the path is a date, and {operator} does not "
+                "select by a date reached through a path; group it with group_by and a "
+                'bucket, or take a part of its text, such as {"contains": "2026-10"}',
             )
     # Other spellings of an id the condition names, by field; `id` itself is
     # spelled as stored already.
@@ -389,7 +400,7 @@ class _Index:
         if path.last in spec.relations:
             titles = self.titles_of(spec.relations[path.last], _ids(page.get(path.last)))
             return titles, titles
-        if path.last in spec.date_fields:
+        if spec.date_fields.get(path.last):
             stored = date_of(page, path.last, spec)
             return ([] if stored is None else [stored]), []
         raw = page.get(path.last)

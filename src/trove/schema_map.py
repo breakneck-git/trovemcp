@@ -121,7 +121,10 @@ BODY = "body"
 _ARCHIVE = frozenset({"checkbox", "formula"})
 _ROLLUP = frozenset({"rollup"})
 _STATUS = frozenset({"status", "select"})
-_DATES = frozenset({"date", "created_time", "last_edited_time"})
+# Where a date lies in the value of each type that is one: under a key of an object,
+# or, for "", the value is its text (`domain.date_of`).
+_DATE_KEYS = {"date": "start", "created_time": "", "last_edited_time": ""}
+_DATES = frozenset(_DATE_KEYS)
 _RELATIONS = frozenset({"relation", "rollup"})
 
 _GONE = "field deleted"
@@ -144,6 +147,11 @@ def window_line(sm: SchemaMap, pid: str, *, gone: bool) -> str:
 
 def resolve(source: Source, sm: SchemaMap) -> tuple[Collection, list[str]]:
     """The collection's roles turned from property ids into names.
+
+    A date trove.toml does not declare is read from the schema, field by field, by the
+    type of the property (`_DATE_KEYS`): a declared one stands as declared, and a formula
+    or a rollup is no date, since the schema does not say what it gives. The page's own
+    times are dates too.
 
     A role on an id the schema lacks, or on one of a type the role cannot read,
     is switched off, and its line goes in the list: the answer says what it
@@ -175,6 +183,12 @@ def resolve(source: Source, sm: SchemaMap) -> tuple[Collection, list[str]]:
         n: kind for p, kind in source.date_fields.items()
         if (n := named(p, "dates", _DATES, "the field is not read as a date")) is not None
     }
+    read = {
+        name: _DATE_KEYS[kind] for pid, name in sm.names().items()
+        if (kind := sm.type_of(pid)) in _DATE_KEYS
+    }
+    # The page's own keys last: a property of the same name is shadowed by them.
+    read.update((key, _DATE_KEYS[key]) for key in PAGE_KEYS & _DATES)
     relations = {
         n: target for p, target in source.relations.items()
         if (n := named(p, "relations", _RELATIONS, "the relation is not followed")) is not None
@@ -191,7 +205,7 @@ def resolve(source: Source, sm: SchemaMap) -> tuple[Collection, list[str]]:
         closed_status=source.closed_status,
         archived_rollup=rollup,
         archived_fields=archived,
-        date_fields=dates,
+        date_fields={**read, **dates},
         relations=relations,
     )
     # Several fields of one role can give the same line: say it once.

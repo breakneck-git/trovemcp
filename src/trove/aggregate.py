@@ -191,7 +191,7 @@ def _check_bucket(fields: list[str], bucket: Any, collection: Collection | None)
         raise BadCondition(
             fields[0],
             f"bucket {bucket} needs a date field and {names} {'is' if len(fields) == 1 else 'are'} "
-            "not a date (the ones trove.toml declares in date_fields)",
+            "not a date (a date property, or a time a page was created or last edited)",
         )
     if len(dates) > 1:
         raise BadCondition(
@@ -253,15 +253,13 @@ def _group_value(
 def _check_groupable(group_by: str, key: Any, in_list: bool) -> None:
     """BadCondition for a value that cannot be a group, rather than a TypeError.
 
-    Only a date object held directly by the field is cured by declaring the field
-    in date_fields; the same object inside a list (a rollup of dates) is not, since
-    the declared rule reads a date out of a field, not out of a list.
+    A date object is here from a field that is no date by the schema: a formula or a
+    rollup, or a column turned into another type whose page is not read again yet.
     """
     if isinstance(key, dict) and "start" in key and not in_list:
         raise BadCondition(
             group_by,
-            "the field holds a date but is not declared a date in trove.toml "
-            "([sources.date_fields]); it cannot be grouped by",
+            "the field holds a date but is not a date property; it cannot be grouped by",
         )
     if isinstance(key, (dict, list)):
         raise BadCondition(group_by, "the field's value is composite; it cannot be grouped by")

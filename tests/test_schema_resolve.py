@@ -6,10 +6,12 @@ Pure: a schema and a source, no database. Every id and name here is invented.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
 
+from trove.flatten import PAGE_KEYS
 from trove.schema_map import SchemaMap, resolve
 from trove.settings import Source
 
@@ -51,7 +53,12 @@ def source(role: str, value: Any) -> Source:
 
 
 def kept(collection: Any, role: str) -> Any:
-    return getattr(collection, role)
+    """What the role holds of the schema's properties: the page's own times are dates
+    whatever they are."""
+    value = getattr(collection, role)
+    if isinstance(value, Mapping):
+        return {name: how for name, how in value.items() if name not in PAGE_KEYS}
+    return value
 
 
 @pytest.mark.parametrize(("role", "value", "kind"), ROLES)

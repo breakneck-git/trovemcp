@@ -117,10 +117,10 @@ def test_a_list_of_lists_is_refused_rather_than_failing_on_a_hash() -> None:
         aggregate([{"id": "a", "Labels": [["x"]]}], group_by="Labels")
 
 
-def test_a_date_object_is_refused_with_advice_to_declare_it() -> None:
+def test_a_date_object_of_a_field_that_is_no_date_is_refused() -> None:
     items = [{"id": "a", "Due": {"start": "2026-10-20", "end": None, "time_zone": None}}]
 
-    with pytest.raises(BadCondition, match="date_fields"):
+    with pytest.raises(BadCondition, match="not a date property"):
         aggregate(items, group_by="Due")
 
 

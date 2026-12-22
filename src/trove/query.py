@@ -35,8 +35,8 @@ from trove.write_values import (
 )
 
 __all__ = [
-    "ANY_OF", "BODY_TEXT_MAX", "QueryResult", "body_texts", "condition_fields", "run_query",
-    "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids",
+    "ANY_OF", "BODY_TEXT_MAX", "QueryResult", "body_texts", "condition_fields", "range_on",
+    "run_query", "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
@@ -78,7 +78,7 @@ def run_query(
     # Every condition is looked at before any row: `all()` stops at the first one
     # that fails, so a bad one behind it — or no rows at all — would pass unseen.
     _validate(where or {}, collection, calendar)
-    _refuse_lone_on_list(items, where or {}, collection)
+    _refuse_on_rows(items, where or {}, collection)
     folded_where = _folding(where or {})
     matched = [item for item in items if _matches(item, folded_where, collection, calendar)]
     if sort:
@@ -276,6 +276,23 @@ def _collect_fields(where: Any, found: list[str]) -> None:
             found.append(key)
 
 
+def range_on(where: Any, field: str) -> str | None:
+    """The first date operator the condition compares `field` with, `any_of`
+    alternatives included; None when there is none."""
+    if not isinstance(where, dict):
+        return None
+    test = where.get(field)
+    if isinstance(test, dict):
+        for operator in test:
+            if operator in _DATE_OPERATORS:
+                return operator
+    alternatives = where.get(ANY_OF)
+    for alternative in alternatives if isinstance(alternatives, list) else ():
+        if found := range_on(alternative, field):
+            return found
+    return None
+
+
 def _validate(
     where: dict[str, Any], collection: Collection | None, calendar: Calendar | None
 ) -> None:
@@ -343,35 +360,60 @@ def _validate_any_of(
         _validate(alternative, collection, calendar)
 
 
-def _refuse_lone_on_list(
+def _refuse_on_rows(
     items: list[dict[str, Any]], where: dict[str, Any], collection: Collection | None
 ) -> None:
-    """Refuse a lone value (bare or `eq`) on a field that holds a list in any row.
+    """Refuse a test that no value of the kind the field holds can pass: the answer
+    would be an empty one that looks like "no such items".
 
-    A list is never equal to a lone value, so the answer would be an empty one that
-    looks like "no such items". Like the date check this looks at every condition,
-    `any_of` alternatives included, before any row is matched; it needs the rows,
-    since only they say that a field holds a list.
+    Like the date check this looks at every condition, `any_of` alternatives included,
+    before any row is matched; it needs the rows, since only they say what a field holds.
     """
     for field, test in where.items():
         if field == ANY_OF:
             for alternative in test:
-                _refuse_lone_on_list(items, alternative, collection)
+                _refuse_on_rows(items, alternative, collection)
             continue
-        lone = test.get("eq", _NO_EQ) if isinstance(test, dict) else test
-        if isinstance(lone, (list, dict)) or lone is _NO_EQ or _named(field, collection):
-            continue
-        if _lists_in(items, field):
-            hint = (
-                '{"exists": false}' if lone in (None, "")
-                else f'{{"contains": {json.dumps(lone)}}}'
-            )
-            raise BadCondition(
-                field,
-                f"{field} holds a list, which no lone value equals, so this would match "
-                f"nothing. Use {hint} to ask whether it "
-                f"{'is empty' if lone in (None, '') else 'includes it'}",
-            )
+        _refuse_lone_on_list(items, field, test, collection)
+        _refuse_range_on_composite(items, field, test, collection)
+
+
+def _refuse_lone_on_list(
+    items: list[dict[str, Any]], field: str, test: Any, collection: Collection | None
+) -> None:
+    """Refuse a lone value (bare or `eq`) on a field that holds a list in any row: a
+    list is never equal to one."""
+    lone = test.get("eq", _NO_EQ) if isinstance(test, dict) else test
+    if isinstance(lone, (list, dict)) or lone is _NO_EQ or _named(field, collection):
+        return
+    if _lists_in(items, field):
+        hint = (
+            '{"exists": false}' if lone in (None, "")
+            else f'{{"contains": {json.dumps(lone)}}}'
+        )
+        raise BadCondition(
+            field,
+            f"{field} holds a list, which no lone value equals, so this would match "
+            f"nothing. Use {hint} to ask whether it "
+            f"{'is empty' if lone in (None, '') else 'includes it'}",
+        )
+
+
+def _refuse_range_on_composite(
+    items: list[dict[str, Any]], field: str, test: Any, collection: Collection | None
+) -> None:
+    """Refuse a date operator on a field that is no date and holds an object or a list
+    in any row, such as a date a formula or a rollup gives: `date_of` reads none there."""
+    operator = range_on({field: test}, field)
+    if operator is None or collection is None or field in collection.date_fields:
+        return
+    if any(isinstance(item.get(field), (dict, list)) for item in items):
+        raise BadCondition(
+            field,
+            f"{field} is not a date property and holds an object or a list, so {operator} "
+            "would match nothing. A date that a formula or a rollup gives is not compared: "
+            "compare the date property it is made from",
+        )
 
 
 _NO_EQ = object()
