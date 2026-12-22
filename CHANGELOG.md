@@ -111,7 +111,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page Notion refuses does, 60 s and twice as long after each try up to 6 h, with its
   error in the log and in the database, and the next body is read. That holds while
   the passes go through: the same while no pass of the last tick did, or on a second
-  page in a row, is taken for Notion being down, and ends the round as before with no page counted as failed,
+  page in a row, is taken for Notion being down, and ends the round as before with no
+  page counted as failed,
   so that the bodies are read as soon as Notion is back. A long body whose page
   failed so is read from its start at the next try; one cut by an outage, a failed
   connection or a 429 still goes on from the request that met it.
@@ -120,8 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A host clock set back while bodies are read no longer stops the whole sync for as
   long as the clock went back.
 - A sync that its database ends (damaged, no space left) says `down` to the monitor
-  with the reason before it exits, and started again it says no `up` until a full
-  pass has gone through. Before, over a damaged database, each start said `up` after
+  with the reason before it exits, and started again it says no `up` until it has
+  tried a full pass of every collection. Before, over a damaged database, each start said `up` after
   a first pass that did not meet the damage, and then ended without a word. The same
   silence follows a `kill -9` or a power cut. `sync_meta` in `status` has a new key
   for it, `heartbeat.withheld_since`.

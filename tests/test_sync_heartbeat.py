@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import logging
 import socket
+import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -36,8 +38,10 @@ from test_sync_runner import (  # noqa: F401 - fixtures
 )
 
 from trove import db
+from trove.notion import NotionUnavailable
 from trove.settings import SyncSettings
-from trove.sync import export, heartbeat, passes, write
+from trove.sync import export, heartbeat, passes, runner, write
+from trove.sync.runner import Runner
 
 SECRET = "your_token_here"
 OK = b"HTTP/1.1 200 OK\r\n\r\n"
@@ -593,24 +597,66 @@ def test_after_a_crash_up_is_said_only_once_a_full_pass_went_through(
     assert said(monitor) == ["up"]
 
 
-def test_after_a_crash_a_full_pass_that_failed_says_down_and_still_no_up(
-    conn, fake, monitor
+def _heard_over_four_full_ticks(conn, fake, monitor, clock) -> list[list[str]]:
+    """What a process started now says after each tick, four full ones among them."""
+    r = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
+    r.start()
+    heard, full = [], 0
+    while full < 4:
+        monitor.requests.clear()
+        full += r.tick() == "full"
+        heard.append([s.split()[0] for s in said(monitor)])
+        clock.advance(SyncSettings().full_interval_s / 3)
+    return heard
+
+
+@pytest.mark.parametrize("always", ["full pass", "writeback", "source refused", "nothing"])
+def test_what_always_fails_is_said_after_a_crash_as_it_is_without_one(
+    conn, fake, monitor, monkeypatch: pytest.MonkeyPatch, always: str
 ) -> None:
+    """From the first full tick on: a failure that leaves the ticks between two full
+    ones their `up` does not silence it for good after a crash."""
+    clock = FakeClock(T0)
+    crashed(conn, fake, monitor, clock)
+    if always == "full pass":
+        def fails(*_args, **_kwargs):
+            raise NotionUnavailable("HTTP 503", reached=True)
+        monkeypatch.setattr(passes, "full_pass", fails)
+    elif always == "writeback":
+        monkeypatch.setattr(Runner, "_writeback", lambda self: [("writeback", "a bug")])
+    elif always == "source refused":
+        fake.fail(rf"/data_sources/{DS_A}", 404, times=10**6)
+    after_crash = _heard_over_four_full_ticks(conn, fake, monitor, clock)
+    write.record_process_stop(conn, db.stamp(clock.now))
+    after_stop = _heard_over_four_full_ticks(conn, fake, monitor, clock)
+
+    assert after_crash[1:] == after_stop[1:]
+    if always == "source refused":
+        assert after_crash[0] == after_stop[0] == ["down"]
+    else:
+        assert (after_crash[0], after_stop[0]) == ([], ["up"])
+        assert ["up"] in after_crash
+
+
+def test_the_first_start_on_a_new_database_is_after_no_crash(conn, fake, monitor) -> None:
+    clock = FakeClock(T0)
+    r = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
+    r.start()
+
+    assert not write.up_withheld(conn)
+    assert r.tick() == "full"
+    assert said(monitor) == ["up"]
+
+
+def test_a_failure_while_up_is_withheld_says_down_at_once(conn, fake, monitor) -> None:
     clock = FakeClock(T0)
     crashed(conn, fake, monitor, clock)
     r = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
     r.start()
-    r.tick()
     fake.fail(rf"/v1/data_sources/{DS_A}/query", 503, times=3)
-    assert r.tick() == "full"
-    assert [s.split()[0] for s in said(monitor)] == ["down"]
-    clock.advance(SyncSettings().heartbeat_interval_s)
-    assert r.tick() == "incremental"  # with no failure
-    assert [s.split()[0] for s in said(monitor)] == ["down"]
-    clock.advance(SyncSettings().full_interval_s)
 
-    assert r.tick() == "full"
-    assert [s.split()[0] for s in said(monitor)] == ["down", "up"]
+    assert r.tick() == "incremental"
+    assert [s.split()[0] for s in said(monitor)] == ["down"]
 
 
 def test_a_stop_before_the_full_pass_owed_after_a_crash_leaves_it_owed(
@@ -698,3 +744,38 @@ def test_a_sync_its_damaged_database_ends_says_down_and_no_up_when_started_again
         assert len(said(monitor)) == start
         assert all(s.startswith("down database: ") and why in s for s in said(monitor))
         assert SECRET not in ended.stderr
+
+
+def test_a_failed_database_is_told_without_it_and_in_one_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A monitor that takes the GET and never answers holds the exit no longer."""
+    monkeypatch.setattr(heartbeat, "TIMEOUT_S", 0.5)
+    _patient_socket(monkeypatch)
+    raw = RawMonitor(OK, held=True)
+    env = process_env(tmp_path, "http://127.0.0.1:9/v1", TROVE_HEARTBEAT_URL=raw.url)
+    for key, value in env.items():
+        if key.startswith("TROVE_"):
+            monkeypatch.setenv(key, value)
+    failed: list[float] = []
+
+    def no_more(*_args, **_kwargs):
+        raise AssertionError("the database is opened again")
+
+    def fails(*_args, **_kwargs):
+        monkeypatch.setattr(sqlite3, "connect", no_more)
+        failed.append(time.monotonic())
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(sys, "argv", ["trove-sync"])
+    monkeypatch.setattr(runner, "_stop_on_signals", lambda stop: None)
+    monkeypatch.setattr(runner, "_sync", fails)
+    try:
+        with pytest.raises(sqlite3.DatabaseError, match="malformed"):
+            runner.main()
+        took = time.monotonic() - failed[0]
+        assert raw.arrived.wait(5) and raw.connections == 1
+    finally:
+        raw.release.set()
+        raw.close()
+    assert 0.5 <= took < 1.5

@@ -350,7 +350,9 @@ class Runner:
             if self._exporter is not None and not self._stop.is_set():
                 self._exporter.export()
         if whole and not self._stop.is_set():
-            if kind == "full" and not failures and write.up_withheld(self._conn):
+            # Whatever failed in it: what Notion refuses for good would withhold it for
+            # good, and a database that fails ends the process before this.
+            if kind == "full" and write.up_withheld(self._conn):
                 with write.transaction(self._conn):
                     write.release_up(self._conn, db.stamp(now))
             self._beat(failures)
@@ -413,7 +415,7 @@ class Runner:
         when the clock went back past it, which says nothing of when it was.
 
         After a process that ended on no one's asking (its database failed, say) `up`
-        is not said before a full tick with no failure: the passes of a start read the
+        is not said before a full tick has gone to its end: the passes of a start read the
         edits alone, and may go through in a damaged database at every start of a
         process that then ends again. Neither up nor down is known: nothing is sent."""
         if not self._heartbeat_url:

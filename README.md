@@ -491,9 +491,17 @@ ends, a tick sends nothing and logs `previous heartbeat still pending`.
 When the database fails (damaged, no space left, no right to write it), the sync
 says `down` with `database: <the error>` and exits 1, for its supervisor to start
 again. A sync started after one that ended other than by SIGTERM or SIGINT (a crash,
-a `kill -9`, a power cut) sends no `up` until a full pass has gone through with no
-failure: its first pass reads only the edits, and may miss the damage. So after a
-power cut the monitor hears nothing for as long as one interval and a full pass take.
+a `kill -9`, a power cut) sends no `up` until it has tried a full pass of every
+collection: its first pass reads only the edits, and may miss the damage. A pass that
+fails then says `down` at once, as ever. So after a power cut the monitor hears nothing
+for as long as the first pass, one interval and a full pass take. A full pass makes a
+request for each 100 pages, more where values are long, and no more than `rps` a
+second: at 3 a second, 30,000 pages are two minutes at the least, and longer where
+Notion answers slowly. The log says how long yours takes (`full pass done`). Give the
+monitor a window well over that, or it calls down a sync that is well.
+A sync that its database ends says `down` once at each start: with the database
+damaged there is nowhere to keep that it was said, so how often is up to the pause the
+supervisor makes between starts.
 
 ## A damaged database
 
