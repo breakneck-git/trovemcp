@@ -1125,7 +1125,11 @@ Blocks nested deep, or more than 100 in one block, are written under the new blo
 holds them by requests of their own. Such a block is found by its place, and must be
 there as it was sent, its type and its text: where another stands there, a sub-page put
 before it say, the write stops; two new blocks side by side that are the same are not
-told apart. After any such wait each new block still to be written under must also be in
+told apart. Text goes in whole or not at all: lists and quotes nested deeper than 100
+levels, and a link of `file:`, `javascript:`, `vbscript:` or `data:` (an image's `data:`
+aside), are refused before any request, by their line. A body that holds one of these reads as
+`lossless: false`, and `replace_body` does not take it.
+After any such wait each new block still to be written under must also be in
 the body of the page, and the write stops at one that is not; with no such wait since the
 block was made this is not looked at, and a block moved to another page meanwhile gets
 the rest there.

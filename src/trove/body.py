@@ -21,7 +21,9 @@ children attached under its own key `children`, and answers three things:
   an equation, a caption of code, marks inside code, a heading of more than
   one line, an emphasis delimiter that does not flank where it stands, even with
   the letter beside it written as a character reference (`a**(b)**` does not,
-  `&#x61;**(b)**` does; a close against an open of the same sign does not).
+  `&#x61;**(b)**` does; a close against an open of the same sign does not), a
+  link `parse` does not write (`_LINK`), a list item or a quote deeper than
+  `DEPTH_MAX`.
   `replace_body` refuses such a body: its markdown cannot put it back;
 - `version` — `body_version`: sha256 of the normalized tree. It moves with any
   edit of the content of any block. It holds the type, the text by runs of the
@@ -68,6 +70,11 @@ EMPTY_PARAGRAPH = "<empty-block/>"
 _MEDIA = frozenset({"image", "file", "pdf", "video", "audio", "bookmark", "embed"})
 # Code without a language (Notion's "plain text") is a fence with no info string.
 PLAIN_CODE = "plain text"
+# The deepest a list item or a quote is written, one under another. Each level
+# takes a request of its own to be read back, and a body of more than 130 is not
+# read live; the reader of markdown and the writer of its blocks go down a level
+# by a call, and stay well within what Python allows.
+DEPTH_MAX = 100
 
 _SPACE = " \t"
 # Signs CommonMark reads anywhere in text; a backslash makes each a sign (all
@@ -293,6 +300,8 @@ class _Out:
     def __init__(self, with_ids: bool = False) -> None:
         self.lossless = True
         self.with_ids = with_ids
+        # How many list items and quotes the block being written stands in.
+        self.depth = 0
         # In a cell of a GFM table, where a `|` anywhere ends the cell.
         self.in_cell = False
 
@@ -332,7 +341,11 @@ class _Out:
             # A run of `#` at the end after a space would close the heading.
             title = _HEADING_CLOSE.sub(r"\1\\\2", " ".join(text))
             return [("#" * HEADINGS[kind] + " " + title).rstrip()]
+        self.depth += 1
+        if self.depth > DEPTH_MAX:
+            self.lossless = False
         children = self.blocks(block.get("children") or [])
+        self.depth -= 1
         if kind == "quote":
             inner = text + ([""] + children if children else [])
             if children and not any(text):
@@ -799,13 +812,20 @@ LANGUAGES = frozenset({
 })
 # What CommonMark reads beside the subset and the converter cannot write.
 _TASK = re.compile(r"^\[([ xX])\](?:[ \t]+|$)")
+# The tokens of the blocks that hold blocks.
+_HOLDERS = frozenset({"list_item_open", "list_item_close", "blockquote_open", "blockquote_close"})
 _INLINE_MARKS = {"strong": "bold", "em": "italic", "s": "strikethrough"}
 _DEFINITION = re.compile(r"^ {0,3}\[((?:[^\]\\]|\\.)+)\]:")
 # A link Notion takes: a whole URL, its scheme first, or a page of Notion's own
 # from its root, `/<32 hex>`, and a block of it, `/<32 hex>#<32 hex>`, kept as
 # they are. Notion answers 400 to a uuid with hyphens, a query, any other
-# path, `//host`: refused here first.
-_LINK = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|/[0-9a-f]{32}(?:#[0-9a-f]{32})?\Z)")
+# path, `//host`: refused here first. So is a link that opens a file or runs a
+# script where it is clicked, `data:` too but for an image.
+# ASSUMPTION: whether Notion takes one of these is not known; until it is seen
+# to, such a link is refused, not sent.
+_LINK = re.compile(
+    r"^(?!(?i:file|javascript|vbscript|data(?!:image/(?:gif|png|jpeg|webp);)):)"
+    r"(?:[A-Za-z][A-Za-z0-9+.-]*:|/[0-9a-f]{32}(?:#[0-9a-f]{32})?\Z)")
 
 
 def parse(markdown: str) -> list[dict[str, Any]]:
@@ -905,12 +925,27 @@ def _reader() -> Any:
     reader = MarkdownIt("commonmark").enable(["strikethrough", "table"])
     # A link is written to Notion as it was written, not percent-encoded.
     reader.normalizeLink = lambda url: url  # type: ignore[method-assign]
+    # Every link is read as one: the reader's own check would leave one of a
+    # scheme it does not like as text, with no word. `_LINK` refuses it.
+    reader.validateLink = lambda url: True  # type: ignore[method-assign]
+    # Past this the reader drops what stands deeper, with no word: it is one level
+    # more than `_tokens` lets through, a list and its item being two.
+    reader.options["maxNesting"] = 2 * DEPTH_MAX + 1
     return reader
 
 
 def _tokens(markdown: str, where: _Where) -> list[Any]:
     env: dict[str, Any] = {}
     tokens = _reader().parse(markdown, env)
+    depth = 0
+    for tok in tokens:
+        if tok.type in _HOLDERS:
+            depth += tok.nesting
+            if depth > DEPTH_MAX:
+                raise Refused("invalid_value", f"{where.name} line {tok.map[0] + 1}: lists and "
+                              f"quotes nested deeper than {DEPTH_MAX} levels: a write of a body "
+                              "takes no deeper; raise what stands there, or put it on a page of "
+                              "its own")
     if env.get("references"):
         raise _definition(markdown, env["references"], where)
     return tokens
@@ -1046,8 +1081,9 @@ class _Parser:
                     raise self.refused(tok, "a link title: Notion keeps no title of a link")
                 href = str(child.attrGet("href"))
                 if not _LINK.match(href):
-                    raise self.refused(tok, f"a link to {href!r}: Notion takes a whole URL, "
-                                   "such as https://example.com/page, or /<page id>")
+                    raise self.refused(tok, f"a link to {href!r}: a link is a whole URL, "
+                                   "such as https://example.com/page, or /<page id>; one of "
+                                   "file:, javascript:, vbscript: or data: is not written")
                 linked = False
             elif kind == "link_close":
                 # Notion keeps a link on its text only: one with none would be lost.

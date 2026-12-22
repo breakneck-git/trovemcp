@@ -54,6 +54,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A write of a body no longer loses text with an `ok`. `append_body`, `replace_body`,
+  `create_page`, `update_block` and the `revert` of a body write are all concerned:
+  - Lists nested ten levels deep or more, and quotes twenty deep or more, are written
+    whole, down to 100 levels; deeper is refused by its line before any request. Before,
+    the text of the level at that bound was left out, and all that stood under it.
+    `replace_body` with the text `read_body` had just given erased it from the page;
+    the journal keeps what it erased, `before` in `writes`.
+  - A link of `file:`, `javascript:`, `vbscript:` or `data:` (an image's `data:` aside)
+    is refused. Before, it was written as the text `[label](file:///a)`. A body that
+    holds such a link, or nests deeper than 100 levels, now reads as `lossless: false`; the copies
+    the sync keeps say so once they are read again.
 - A name on a relation into a database Trove does not sync is refused. Before, it
   matched nothing, or everything when negated. By page id the relation is compared
   as before, and now by a lone id and `null` too.

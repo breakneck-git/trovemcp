@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from trove import answers
+from trove.body import DEPTH_MAX
 from trove.profiles import TRASH_LEVEL
 from trove.tool_marks import LIVE_READ, WRITES
 from trove.write_protocol import (
@@ -220,8 +221,10 @@ def register(tool: Register, tools: Tools) -> None:
         description=(
             "Add markdown to the body of one page through the sync daemon, as the "
             "profile this server runs under allows (level write). 'markdown' is "
-            "the subset create_page takes for 'body'; anything else is refused by "
-            "its line. 'expected_body_version' is the body_version read_body gave: "
+            "the subset create_page takes for 'body', lists and quotes nested up to "
+            f"{DEPTH_MAX} levels; anything else is refused by its line, a link of "
+            "file:, javascript:, vbscript: or data: too. "
+            "'expected_body_version' is the body_version read_body gave: "
             "a body changed since is not written (version_conflict). 'position' is "
             "\"end\" (the default), \"start\" or {\"after_block\": \"<id>\"} with "
             "the id of a block of the body's top level, as a placeholder of "

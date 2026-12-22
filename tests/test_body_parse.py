@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from test_body import block, other, text
 
-from trove.body import next_request, parse, render, size
+from trove.body import DEPTH_MAX, next_request, parse, render, size
 from trove.write_base import (
     Refused,
 )
@@ -201,8 +201,9 @@ def test_random_text_rendered_lossless_always_comes_back() -> None:
     for _ in range(3000):
         runs = [
             text("".join(rng.choice(alphabet) for _ in range(rng.randint(1, 5))),
-                 href=rng.choice([None, None, "https://example.com/p",
-                                  "https://example.com/a b(c)", "/" + PAGE_HEX, "/abc", "relative/p"]),
+                 href=rng.choice([*[None] * 8, "https://example.com/p",
+                                  "https://example.com/a b(c)", "/" + PAGE_HEX, "/abc", "relative/p", "file:///a",
+                                  "JavaScript:a(1)", "data:text/html,x"]),
                  **rng.choice(marks))
             for _ in range(rng.randint(1, 4))
         ]
@@ -253,6 +254,60 @@ def test_random_trees_rendered_lossless_always_come_back() -> None:
     assert lossless > 2000
 
 
+def test_random_deep_trees_rendered_lossless_always_come_back() -> None:
+    """Lists and quotes one in another at random, from ten levels to past the
+    deepest a write takes, with blocks beside and under them at every level."""
+    rng = random.Random(20261223)
+    nesting = ("bulleted_list_item", "numbered_list_item", "to_do", "quote")
+
+    def one(kind: str, children: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        words = "".join(rng.choice("ab #-*1.>`") for _ in range(rng.randint(0, 5)))
+        fields: dict[str, Any] = {"checked": rng.random() < 0.5} if kind == "to_do" else {}
+        return block(kind, *([words] if words else []), children=children, **fields)
+
+    def beside() -> list[dict[str, Any]]:
+        if rng.random() < 0.8:
+            return []
+        kind = rng.choice(["paragraph", *nesting, "code", "divider"])
+        if kind == "divider":
+            return [other("divider")]
+        if kind == "code":
+            return [block("code", rng.choice(["x", "    y\n", "```\n- z", "> q\n\n"]),
+                          caption=[], language="python")]
+        return [one(kind)]
+
+    lossless = {"written": 0, "past": 0}
+    for n in range(600):
+        depth = rng.randint(10, 40) if n % 10 else rng.randint(DEPTH_MAX - 2, DEPTH_MAX + 3)
+        inner: list[dict[str, Any]] = beside()
+        for _ in range(depth):
+            inner = [*beside(), one(rng.choice(nesting), inner or None), *beside()]
+        kept, same = _back(inner)
+        assert same or not kept, render(inner).markdown
+        lossless["past" if depth > DEPTH_MAX else "written"] += kept
+    assert lossless["written"] > 100 and lossless["past"] == 0, lossless
+
+
+def test_the_deepest_text_written_comes_back_and_a_level_more_is_refused() -> None:
+    for kind in ("bulleted_list_item", "numbered_list_item", "to_do", "quote"):
+        inner = block(kind, "end", children=[block("paragraph", "under")])
+        for _ in range(DEPTH_MAX - 1):
+            inner = block(kind, "x", children=[inner])
+        assert _back([inner]) == (True, True), kind
+        with pytest.raises(Refused, match="line .*nested deeper than 100 levels"):
+            parse(render([block(kind, "x", children=[inner])]).markdown)
+
+
+@pytest.mark.parametrize("markdown", ["[" * 3000, "![" * 3000, "[" * 3000 + "a](https://e.x)",
+                                      "[" * 150 + "a" + "](https://e.x)" * 150])
+def test_brackets_in_brackets_are_text_and_none_is_lost(markdown: str) -> None:
+    (para,) = parse(markdown)
+    runs = para["paragraph"]["rich_text"]
+    read = "".join(r["text"]["content"] for r in runs)
+    linked = [r for r in runs if r["text"].get("link")]
+    assert len(read) + len("](https://e.x)" + "[") * len(linked) == len(markdown)
+
+
 def test_an_item_with_no_text_keeps_its_children() -> None:
     blocks = [block("bulleted_list_item", children=[
         block("heading_3", "h", is_toggleable=False)])]
@@ -280,6 +335,9 @@ BLOCK_HEX = "00000000000040008000000000000032"
 @pytest.mark.parametrize(("href", "taken"), [
     (f"/{PAGE_HEX}", True), (f"/{PAGE_HEX}#{BLOCK_HEX}", True), (f"/{PAGE_UUID}", False),
     ("//evil.example/x", False), ("#frag", False), (f"/{PAGE_HEX}#{BLOCK_HEX}x", False),
+    ("file:///srv/plan", False), ("FILE:///srv/plan", False), ("javascript:alert(1)", False),
+    ("vbscript:x", False), ("data:text/html,x", False), ("data:image/png;base64,AA", True),
+    ("mailto:ada@example.com", True), ("files:x", True), ("obsidian://open?vault=a", True),
     ("/abc", False), ("/", False), ("//e.x", False), ("/../x", False),
     (f"/{PAGE_HEX}#x", False), (f"/{PAGE_HEX}?v=1", False), ("relative/page", False),
 ])

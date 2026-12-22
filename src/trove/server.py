@@ -42,6 +42,7 @@ from mcp_types.version import is_version_at_least
 from pydantic import ValidationError
 
 from trove import answers, body_held, write_tools
+from trove.body import DEPTH_MAX
 from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody, NotKept
 from trove.cli import answer_flags
 from trove.config import Scenarios, find_config
@@ -1163,7 +1164,8 @@ def build_server(tools: Tools) -> MCPServer:
                 "'body_version' to pass to a write of the body, and 'lossless': false "
                 "when the markdown does not carry all of the body (a block rendered "
                 "only to be read, a placeholder, a "
-                "colour, underline, a mention). "
+                "colour, underline, a mention, a link of file:, javascript:, "
+                f"vbscript: or data:, lists and quotes nested deeper than {DEPTH_MAX} levels). "
                 f"A body comes in pieces of at most max_chars characters (at most "
                 f"{PIECE_CHARS_MAX}, the default), cut at the end of a line, each "
                 "line counted with its line break; a line longer than that alone "

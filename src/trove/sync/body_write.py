@@ -489,7 +489,8 @@ def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
                       "quote, code, and a row of a table by its cells")
     if not body.own(target)[1]:
         raise Refused("invalid_value", f"block {block_id} holds what markdown does not carry "
-                      "(a colour, underline, a mention, an equation, a caption of code): "
+                      "(a colour, underline, a mention, an equation, a caption of code, a "
+                      "link of file:, javascript:, vbscript: or data:): "
                       "update_block would take it away; edit it in Notion")
     if kind == "table_row":
         width = ((parent or {}).get("table") or {}).get("table_width") \
@@ -806,8 +807,9 @@ def carries_all(before: body.Body, erased_by: tuple[str, str]) -> None:
         op, instead = erased_by
         raise Refused("invalid_value", "the body holds what markdown does not carry (a "
                       "placeholder, a sub-page, a database, a colour, underline, a "
-                      f"mention): {op} would take it away; use {instead} or edit it "
-                      "in Notion")
+                      "mention, a link of file:, javascript:, vbscript: or data:, lists and "
+                      f"quotes nested deeper than {body.DEPTH_MAX} levels): {op} would take "
+                      f"it away; use {instead} or edit it in Notion")
 
 
 _READ_AGAIN = "read it again with read_body and write against its body_version"
