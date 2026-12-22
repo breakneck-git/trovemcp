@@ -25,12 +25,20 @@ transaction. A body past `body_read.TREE_*` is a row with no text and
 `too_large`, the bounds it was read under in it: a start under others reads
 it anew. A read that fails writes no part of the body: the old one stays,
 the queue keeps the page with its error and a time before which it is not
-tried again. A read that gets no answer at all (network, 429, a stop) ends the
-round and leaves the queue as it was. A body is read request by request, and a
-pause that ends under way leaves it for the next. A read that met a write of
-the page through the daemon — queued anew while it was read, or a write still
-under way when it ends — is no copy: Notion may have answered part of it before
-the write and part after; the old copy stays and the page is read again.
+tried again. A 5xx left after the client's tries is such a failure, and the round
+goes on with the next page: a page Notion never gives would hold all the others.
+One on another page, not failed before, with no body read to its end since is
+Notion's own (`Worker._down`): it ends the round and leaves that page's queuing as
+it was, and each round after asks for one page not asked yet, until a body is read
+or none is left to ask for. A read cut by a 5xx begins anew at its next try, which
+may be hours later: under a page put in the trash meanwhile Notion gives the rest
+of it empty, and the two parts would make no body the page ever had. A read that
+gets no answer at all (network, 429, a stop) ends the round and leaves the queue
+as it was. A body is read request by request, and a pause that ends under way
+leaves it for the next. A read that met a write of the page through the daemon —
+queued anew while it was read, or a write still under way when it ends — is no
+copy: Notion may have answered part of it before the write and part after; the old
+copy stays and the page is read again.
 
 Notion gives the body of a page under one in the trash empty, and serves the page
 itself in the trash too, its parent as it was. A body read empty is checked
@@ -110,6 +118,23 @@ def _moment(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
+class _Stretch:
+    """The seconds left of a stretch by the host's clock. It is read before every
+    request, and time between two readings that goes back counts as none: the clock
+    set back leaves no more than was left."""
+
+    def __init__(self, seconds: float, clock: Callable[[], datetime], began: datetime) -> None:
+        self._left = seconds
+        self._clock = clock
+        self._read = began
+
+    def left(self) -> float:
+        now = self._clock()
+        self._left -= max(0.0, (now - self._read).total_seconds())
+        self._read = now
+        return max(0.0, self._left)
+
+
 class _Reading:
     """One body under way: its queue row, its collection, its reader and where
     the read is."""
@@ -139,6 +164,11 @@ class Worker:
         self._clock = clock
         # The body being read when a pause ended, read on in the next.
         self._reading: _Reading | None = None
+        # The pages that met a 5xx since a body was last read to its end, or refused:
+        # the first of them failed, another says that Notion is down (`_read`). None
+        # is asked for again before that, or before each queued page was. In memory
+        # alone: after a restart the next 5xx is again its page's.
+        self._down: set[str] = set()
         # The requests in the bucket when it was last filled (`_bucket`), and
         # when. A new process starts with it empty: restarts in a row send no
         # more than rpm. Below zero, what a round spent over its budget, owed by
@@ -201,9 +231,10 @@ class Worker:
         and the rounds after read nothing until it is paid. A body still being
         read when either runs out is left between two requests and read on from
         there in the next round, before any other, unless its queuing changed
-        meanwhile: a body longer than a round is still read whole."""
+        meanwhile: a body longer than a round is still read whole. The client's
+        repeats of a request are paid from the budget too: they are sent as it is."""
         began = self._clock()
-        deadline = began + timedelta(seconds=seconds)
+        stretch = _Stretch(seconds, self._clock, began)
         if not self.enabled:
             return seconds
         budget = self._bucket(began)
@@ -215,24 +246,25 @@ class Worker:
             body_queue.sweep(self._conn, keeping,
                              db.stamp(began - timedelta(seconds=SWEEP_S)), db.stamp(began))
         spent_by: dict[str, write.RunCounters] = {}
-        while budget >= 1 and not stop.is_set() and self._clock() < deadline:
+        while budget >= 1 and not stop.is_set() and stretch.left() > 0:
             if self._reading is not None and not self._still_queued(self._reading):
                 self._reading = None  # gone, or queued anew: read anew if at all
             if self._reading is None:
                 found = self._next(keeping)
                 if found is None:
+                    self._down.clear()  # each was asked: from the first again
                     idle = True
                     break
                 reader = Reader(self._client, body_read.TREE_GETS_MAX, resumable=True)
                 self._reading = _Reading(*found, reader, db.stamp(self._clock()))
             reading = self._reading
-            spent = reading.reader.gets
+            spent, repeats = reading.reader.gets, self._client.pauses()
             met_429 = self._client.stats().http_429
             # The wait a 429 asks for is the runner's (`Runner._pause`): waited
             # out in here, it would hold the next tick once for each retry.
             with self._client.raising_429():
-                outcome = self._read(reading, deadline, spent + budget, stop)
-            budget -= reading.reader.gets - spent
+                outcome = self._read(reading, stretch, spent + budget, stop)
+            budget -= reading.reader.gets - spent + self._client.pauses() - repeats
             counters = spent_by.setdefault(reading.collection, write.RunCounters())
             counters.requests += reading.reader.gets - spent
             counters.http_429 += self._client.stats().http_429 - met_429
@@ -251,7 +283,7 @@ class Worker:
             # round that read none writes no row.
             for collection, counters in spent_by.items():
                 write.add_to_hour(self._conn, "bodies", collection, hour, counters)
-        return max(0.0, (deadline - self._clock()).total_seconds())
+        return stretch.left()
 
     def _still_queued(self, reading: _Reading) -> bool:
         """Whether the page is queued as it was when its read began."""
@@ -277,17 +309,18 @@ class Worker:
             "LEFT JOIN bodies b ON b.page_id = q.page_id "
             "WHERE p.gone_at IS NULL AND (q.not_before IS NULL OR q.not_before <= ?) "
             f"AND p.data_source_id IN ({', '.join('?' * len(keeping))}) "
+            "AND q.page_id NOT IN (SELECT value FROM json_each(?)) "
             # A body written through the daemon first; then the edited, freshest
             # first; then the ones only checked (`sweep`, `render`), the
             # longest unread first.
             "ORDER BY q.reason = 'refresh' DESC, q.reason IN ('sweep', 'render'), "
             "CASE WHEN q.reason IN ('sweep', 'render') THEN b.synced_at END, "
             "p.last_edited_time DESC, q.page_id LIMIT 1",
-            (db.stamp(self._clock()), *keeping),
+            (db.stamp(self._clock()), *keeping, json.dumps(sorted(self._down))),
         ).fetchone()
         return None if row is None else ((row[0], row[1], row[2], row[3]), row[4])
 
-    def _read(self, reading: _Reading, deadline: datetime, gets: float,
+    def _read(self, reading: _Reading, stretch: _Stretch, gets: float,
               stop: threading.Event) -> bool | None:
         """Read on one body until it is read, the pause ends, its reader has
         sent `gets` requests or a stop is asked for, and write what came of it;
@@ -295,7 +328,7 @@ class Worker:
         page_id, queued_at, _edited_at, attempts = reading.item
         reader = reading.reader
         try:
-            tree = self._walk(reading, deadline, gets, stop)
+            tree = self._walk(reading, stretch, gets, stop)
             if tree is None:
                 return None
             rendered = body.render(tree)
@@ -312,6 +345,16 @@ class Worker:
                                         "gets_max": reader.gets_max})
                 self._store(reading, (None, None, None), too_large)
         except Failed as exc:
+            if exc.server_error:
+                if attempts == 0:  # one that failed before says nothing of Notion
+                    others = self._down - {page_id}
+                    self._down.add(page_id)
+                    if others:
+                        log.warning("body of %s not read, nor that of a page before it: "
+                                    "Notion is taken for down: %s", page_id, exc.message)
+                        return False
+                self._failed(page_id, queued_at, attempts, exc.message)
+                return True
             if not exc.answered:
                 # No answer came at all (network, 429, a stop): the body is not
                 # to blame, and the next one would meet the same. The round ends
@@ -331,6 +374,7 @@ class Worker:
             else:
                 self._store(reading, (rendered.markdown, rendered.version,
                                       int(rendered.lossless)), None)
+        self._down.clear()
         return True
 
     def _emptied(self, reading: _Reading, markdown: str) -> bool:
@@ -355,7 +399,7 @@ class Worker:
         """`body_read.in_trash` of the page, read by the body's reader."""
         return body_read.in_trash(self._client, reading.reader, reading.item[0])
 
-    def _walk(self, reading: _Reading, deadline: datetime, gets: float,
+    def _walk(self, reading: _Reading, stretch: _Stretch, gets: float,
               stop: threading.Event) -> list[dict] | None:
         """The body's tree, read on request by request; None when the pause
         ends, the reader has sent `gets` requests or a stop is asked for first.
@@ -365,7 +409,7 @@ class Worker:
         try:
             reading.cut = False
             failed = next(reading.steps)
-            while failed is None and (not stop.is_set() and self._clock() < deadline
+            while failed is None and (not stop.is_set() and stretch.left() > 0
                                       and reading.reader.gets + 1 <= gets):
                 failed = next(reading.steps)
             if failed is not None:

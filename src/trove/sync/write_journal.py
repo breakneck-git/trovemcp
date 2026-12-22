@@ -75,17 +75,19 @@ class Failed(Exception):
     """The call ends as `failed`: Notion refused or could not be reached.
     `status` is the HTTP status of a refusal, None for any other failure.
     `answered`: Notion's answer came — a refusal, or a listing it left
-    incomplete — rather than none at all (network, 429, a stop).
+    incomplete — rather than none at all (network, 5xx, 429, a stop).
+    `server_error`: a 5xx to every try, told from the rest of those not answered.
     `reason`: what its row says, the code."""
 
     def __init__(self, code: str, message: str, status: int | None = None,
-                 *, answered: bool | None = None) -> None:
+                 *, answered: bool | None = None, server_error: bool = False) -> None:
         super().__init__(message)
         self.code = code
         self.reason = code
         self.message = message
         self.status = status
         self.answered = status is not None if answered is None else answered
+        self.server_error = server_error
 
 
 class LookBroke(Failed):
@@ -649,7 +651,7 @@ def failure(
         return Failed("sync_down", "the daemon is stopping")
     if isinstance(exc, NotionIncomplete):
         return Failed("notion_error", str(exc), answered=True)
-    return Failed("notion_error", str(exc))
+    return Failed("notion_error", str(exc), server_error=exc.status is not None)
 
 
 @contextmanager

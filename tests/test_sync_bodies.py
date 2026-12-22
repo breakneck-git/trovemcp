@@ -13,6 +13,7 @@ import itertools
 import json
 import sqlite3
 import threading
+import urllib.error
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -918,9 +919,25 @@ def test_a_body_emptied_under_a_page_not_in_the_trash_is_kept_empty(conn, fake) 
     assert page_id(CHILD) not in queued(conn)
 
 
-@pytest.mark.parametrize("status", [429, 503])
+def _no_network(monkeypatch: pytest.MonkeyPatch, client: NotionClient) -> list[str]:
+    """Every request of `client` for blocks fails before it reaches Notion; their
+    paths, one for each try."""
+    real, tried = client._opener.open, []
+
+    def refuse(request, *args, **kwargs):
+        path = request.full_url.split("/v1", 1)[1]
+        if "/children" not in path:
+            return real(request, *args, **kwargs)
+        tried.append("/v1" + path.split("?")[0])
+        raise urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+
+    monkeypatch.setattr(client._opener, "open", refuse)
+    return tried
+
+
+@pytest.mark.parametrize("lost", ["429", "network"])
 def test_a_read_that_gets_no_answer_ends_the_round_and_leaves_the_queue_as_it_was(
-    conn, fake, status: int
+    conn, fake, monkeypatch: pytest.MonkeyPatch, lost: str
 ) -> None:
     for n in (1, 2):
         fake.put_page(DS_A, loan(n))
@@ -929,8 +946,12 @@ def test_a_read_that_gets_no_answer_ends_the_round_and_leaves_the_queue_as_it_wa
     run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
     runner = runner_for(conn, fake, clock, settings_for())
     before = queued(conn)
-    fake.fail(r"/v1/blocks/.*/children", status, times=1000, retry_after="0")
     mark = len(fake.requests)
+    tried: list[str] = []
+    if lost == "network":
+        tried = _no_network(monkeypatch, runner._client)
+    else:
+        fake.fail(r"/v1/blocks/.*/children", 429, times=1000, retry_after="0")
 
     run_once(runner, clock)
 
@@ -938,10 +959,224 @@ def test_a_read_that_gets_no_answer_ends_the_round_and_leaves_the_queue_as_it_wa
     assert stored(conn, 1) is None and stored(conn, 2) is None
     # The round ended at the first body, after the client's own tries of its one
     # request: the second was not asked for, nor the first again.
-    gets = body_gets(fake, mark)
+    gets = tried or body_gets(fake, mark)
     tries = inspect.signature(NotionClient).parameters["max_retries"].default
     assert set(gets) == {f"/v1/blocks/{page_id(1)}/children"}
     assert 1 <= len(gets) <= tries
+
+
+# -- a 5xx left after the client's tries -----------------------------------------------
+
+
+def _queue_of(conn, fake, clock: FakeClock, count: int, *bad: int,
+              deep: bool = False) -> None:
+    """Pages 1 to `count`, the first the last edited, so read in that order: a line
+    each, but those of `bad` answer a 503 for good; `deep`: to the request for the
+    blocks in their toggle, after their first was answered."""
+    for n in range(1, count + 1):
+        fake.put_page(DS_A, loan(n, f"2026-10-16T10:{59 - n:02d}:00.000Z"))
+        toggle = block("toggle", "more", children=[block("paragraph", "in it")])
+        put_body(fake, page_id(n), [toggle if deep and n in bad
+                                    else block("paragraph", f"line {n}")])
+        if n in bad:
+            broken = toggle["id"] if deep else page_id(n)
+            fake.fail(rf"/v1/blocks/{broken}/children", 503, times=10**6)
+    run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
+
+
+def _failed_pages(conn: sqlite3.Connection) -> list[str]:
+    return sorted(page for page, row in queued(conn).items() if row["attempts"])
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_a_body_that_always_meets_a_5xx_waits_as_a_refused_one_and_the_rest_are_read(
+    conn, fake, deep: bool
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 5, 1, deep=deep)
+    worker = worker_for(conn, fake, clock)
+
+    worker.drain(15, threading.Event())
+
+    assert [n for n in range(2, 6) if stored(conn, n) is None] == []
+    row = queued(conn)[page_id(1)]
+    assert row["attempts"] == 1 and "HTTP 503" in row["last_error"]
+    assert row["not_before"] == db.stamp(clock.now + timedelta(seconds=60))
+    after(worker, clock, 60)
+    row = queued(conn)[page_id(1)]
+    assert row["attempts"] == 2
+    assert row["not_before"] == db.stamp(clock.now + timedelta(seconds=120))
+
+
+def test_a_5xx_on_the_trash_check_of_an_empty_body_waits_and_the_copy_before_stays(
+    conn, fake
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 2)
+    worker = worker_for(conn, fake, clock)
+    worker.drain(15, threading.Event())
+    assert stored(conn, 1)["markdown"] == "line 1\n"
+    put_body(fake, page_id(1), [])
+    fake.fail(rf"/v1/pages/{page_id(1)}$", 503, times=10**6)
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(1), db.stamp(clock.now))
+        body_queue.refresh(conn, page_id(1), db.stamp(clock.now))
+
+    after(worker, clock, 15)
+
+    kept = stored(conn, 1)
+    assert kept["markdown"] == "line 1\n" and "HTTP 503" in kept["error"]
+    assert queued(conn)[page_id(1)]["attempts"] == 1
+
+
+def test_many_bodies_that_always_meet_a_5xx_all_come_to_wait_and_the_rest_are_read(
+    conn, fake
+) -> None:
+    """The tries again of those that failed keep none of the others waiting."""
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 50, *range(1, 11))
+    worker = worker_for(conn, fake, clock)
+
+    for _ in range(60):
+        after(worker, clock, 15)
+
+    assert [n for n in range(11, 51) if stored(conn, n) is None] == []
+    assert _failed_pages(conn) == [page_id(n) for n in range(1, 11)]
+
+
+def test_a_body_read_between_two_that_meet_a_5xx_keeps_the_round_going(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 6, 1, 3, 5)
+    worker = worker_for(conn, fake, clock)
+
+    worker.drain(15, threading.Event())
+
+    assert [n for n in (2, 4, 6) if stored(conn, n) is None] == []
+    assert _failed_pages(conn) == [page_id(n) for n in (1, 3, 5)]
+
+
+def test_two_bodies_that_always_meet_a_5xx_with_no_other_queued_both_say_so(
+    conn, fake
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 2, 1, 2)
+    worker = worker_for(conn, fake, clock)
+
+    for _ in range(4):
+        after(worker, clock, 15)
+
+    assert _failed_pages(conn) == [page_id(1), page_id(2)]
+
+
+def test_a_5xx_on_every_page_ends_each_round_and_fails_one_page_of_the_queue(
+    conn, fake
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 30)
+    worker = worker_for(conn, fake, clock)
+    fake.fail(r"/v1/blocks/.*/children", 503, times=10**6)
+    asked = []
+    for _ in range(20):  # five minutes
+        mark = len(fake.requests)
+        after(worker, clock, 15)
+        asked.append(len(set(body_gets(fake, mark))))
+
+    assert asked == [2] + [1] * 19  # the second page in a row ends the round
+    assert _failed_pages(conn) == [page_id(1)]
+    assert len(queued(conn)) == 30
+
+    fake._failures.clear()  # Notion is back
+    for _ in range(4):
+        after(worker, clock, 15)
+    assert queued(conn) == {}
+
+
+def test_a_restart_after_a_5xx_leaves_the_failed_body_waiting(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 3, 1, 2)
+    worker_for(conn, fake, clock).drain(15, threading.Event())
+    assert _failed_pages(conn) == [page_id(1)]
+
+    worker_for(conn, fake, clock).drain(15, threading.Event())  # a new process
+
+    assert _failed_pages(conn) == [page_id(1), page_id(2)]
+    assert stored(conn, 3) is not None
+
+
+def test_a_body_cut_by_a_5xx_is_read_anew_from_its_first_request(conn, fake) -> None:
+    """Hours may pass before its next try: what was read before is no part of it."""
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", f"one {i}") for i in range(250)])
+    worker = worker_for(conn, fake, clock)
+    fake.fail(r"/v1/blocks/.*/children", 503, times=3, after=2)
+    worker.drain(15, threading.Event())
+    assert stored(conn, 1) is None
+    put_body(fake, page_id(1), [block("paragraph", f"two {i}") for i in range(250)])
+    mark = len(fake.requests)
+
+    after(worker, clock, 60)
+
+    assert len(body_gets(fake, mark)) == 3
+    kept, now = stored(conn, 1), live(conn, fake, 1)
+    assert (kept["markdown"], kept["body_version"]) == (now["markdown"], now["body_version"])
+
+
+def test_the_clients_repeats_of_a_body_request_count_against_rpm(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 40, *range(1, 41, 2))  # every other one fails
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
+    mark = len(fake.requests)
+
+    for _ in range(4):
+        after(worker, clock, 15)
+
+    assert len(body_gets(fake, mark)) <= 60 + 2  # a minute, and the last one's repeats
+
+
+# -- the host's clock set back in a stretch --------------------------------------------
+
+
+@pytest.mark.parametrize("back", [3600, 5])
+def test_a_clock_set_back_while_bodies_are_read_makes_the_pause_no_longer(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, back: int
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 4)
+    runner = runner_for(conn, fake, clock, settings_for())
+    real = Reader.page
+    asked = []
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        asked.append(block_id)
+        clock.advance(-back if len(asked) == 2 else 2)
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+
+    # Three requests of 2 s each; the one in which the clock went back counts as none.
+    assert run_rounds(runner, clock, 1) == [15 - 6]
+    assert len(asked) == 4
+
+
+def test_a_clock_set_back_leaves_a_stretch_no_longer_than_asked(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 30)
+    worker = worker_for(conn, fake, clock)
+    real = Reader.page
+    asked = []
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        asked.append(block_id)
+        clock.advance(-3600 if len(asked) == 1 else 5)
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+
+    assert worker.drain(15, threading.Event()) == 0
+    assert len(asked) == 1 + 3
 
 
 # -- the queue and the worker, one rule at a time ------------------------------------
@@ -1050,14 +1285,14 @@ def test_a_body_longer_than_its_rounds_budget_is_read_on_in_the_next(conn, fake)
 
 def _cut_by_no_answer(conn, fake, clock: FakeClock) -> bodies.Worker:
     """Page 1, a body of three requests, read two of them in a round, and the
-    third left unanswered in the next: every try of the client met a 503."""
+    third left unanswered in the next: it met a 429."""
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", f"one {i}") for i in range(250)])
     worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
     stop = threading.Event()
     after(worker, clock, 2, stop)
     assert len(body_gets(fake)) == 2 and stored(conn, 1) is None
-    fake.fail(r"/v1/blocks/.*/children", 503, times=3, retry_after="0")
+    fake.fail(r"/v1/blocks/.*/children", 429, times=1, retry_after="0")
     after(worker, clock, 1, stop)
     assert stored(conn, 1) is None
     return worker
@@ -1083,7 +1318,7 @@ def test_requests_with_no_answer_do_not_make_a_body_read_on_too_large(
     monkeypatch.setattr(body_read, "TREE_GETS_MAX", 4)  # the body's three and one
     clock = FakeClock(T0, stop_after=1)
     worker = _cut_by_no_answer(conn, fake, clock)
-    fake.fail(r"/v1/blocks/.*/children", 503, times=3, retry_after="0")
+    fake.fail(r"/v1/blocks/.*/children", 429, times=1, retry_after="0")
     after(worker, clock, 1)  # a second round with no answer
     assert stored(conn, 1) is None
 
@@ -1104,7 +1339,7 @@ def test_a_body_too_large_after_requests_with_no_answer_records_the_ones_answere
     worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
     stop = threading.Event()
     after(worker, clock, 2, stop)  # two answered
-    fake.fail(r"/v1/blocks/.*/children", 503, times=3, retry_after="0")
+    fake.fail(r"/v1/blocks/.*/children", 429, times=1, retry_after="0")
     after(worker, clock, 1, stop)  # the third with no answer
     assert stored(conn, 1) is None
 

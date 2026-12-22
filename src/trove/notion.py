@@ -70,13 +70,15 @@ class NotionHTTPError(TroveError):
 
 
 class NotionUnavailable(TroveError):
-    """The network failed or Notion answered 5xx on every attempt."""
+    """The network failed or Notion answered 5xx on every attempt. `status`: the
+    5xx of the last one, None where it was no 5xx."""
 
     PREFIX = "Notion is unavailable: "
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, status: int | None = None) -> None:
         super().__init__(f"{self.PREFIX}{reason}")
         self.reason = reason
+        self.status = status
 
 
 class WriteUncertain(TroveError):
@@ -875,7 +877,7 @@ class NotionClient:
                 ):
                     if limited:
                         raise RateLimited(retry.pause_s) from None
-                    raise NotionUnavailable(retry.reason) from None
+                    raise NotionUnavailable(retry.reason, retry.status) from None
                 self._sleep(retry.pause_s)
                 self._mine.pauses = self.pauses() + 1
                 if write:
