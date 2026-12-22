@@ -155,7 +155,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A space between two runs of bold, slanted or struck text, a code span among
   them (``**a `b` c**``), lost its mark in the markdown of a body, and a write of
   that markdown back wrote it plain, while `body_version` and `lossless: true` did
-  not tell. Only a space at the edge of the whole stretch of the mark leaves it.
+  not tell. Only a space at the edge of the whole stretch of the mark leaves it,
+  and one at the edge of a link: a link holds none there, nor do the marks of its
+  text.
   The `body_version` of a body with such a space moves once; the sync renders its
   stored bodies again.
 - A body read empty by the sync for a page it had no copy of yet (a page new to
