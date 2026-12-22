@@ -26,9 +26,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from db_fixtures import SyncDb, page_id
 from support import aged
+from test_body import block, text
 from test_body_search import Bodies, empty_fake, kept_settings, tools_for  # noqa: F401 - fixtures
 
-from trove import db
+from trove import body_search, db
 from trove.errors import BadCondition, CollectionUnavailable
 from trove.settings import Settings
 from trove.sync import bodies
@@ -105,6 +106,48 @@ def test_one_text_in_the_bodies_of_two_collections_is_two_hits_with_fragments(
         "SELECT version FROM pages WHERE id = ?", (DRILL,)).fetchone()[0]
     assert drill["version"] == version
     assert answer["freshness"]["stale"] is False
+
+
+@pytest.mark.parametrize("words", ["snake_case", "a[0]", "R&D", r"C:\temp", "call Alice today",
+                                   "see the manual now", "example.com/a_b"])
+def test_a_fragment_is_the_text_as_it_is_read(two: Bodies, sync_db, words: str) -> None:
+    two.fake.put_children(DRILL, [
+        block("heading_2", r"snake_case a[0] R&D C:\temp"),
+        block("bulleted_list_item", "call ", text("Alice", bold=True), " today"),
+        block("quote", "see ", text("the manual", href="https://example.com/a_b"), " now")])
+    two.read(two_kept(sync_db))
+
+    (hit,) = tools_for(sync_db, two_kept(sync_db)).search(words)["items"]
+
+    whole = ("snake_case a[0] R&D C:\\temp\ncall Alice today\nsee the manual now\n"
+             "https://example.com/a_b")
+    assert words in hit["fragment"]
+    assert hit["fragment"].strip("…") in whole
+
+
+def test_a_fragment_is_cut_by_the_characters_read_not_by_those_of_the_markdown(
+    two: Bodies, sync_db
+) -> None:
+    two.put(DRILL, "_" * 200 + " hinge " + "*" * 200)
+    two.read(two_kept(sync_db))
+
+    (hit,) = tools_for(sync_db, two_kept(sync_db)).search("hinge")["items"]
+
+    assert hit["fragment"] == "…" + "_" * 79 + " hinge " + "*" * 79 + "…"
+
+
+@pytest.mark.parametrize("markdown", ["nothing here", ""], ids=["another text", "no text"])
+def test_a_hit_by_the_title_alone_has_no_fragment(
+    two: Bodies, sync_db, markdown: str
+) -> None:
+    two.put(DRILL, "a body")
+    two.read(two_kept(sync_db))
+    sync_db.conn.execute("UPDATE bodies SET markdown = ? WHERE page_id = ?", (markdown, DRILL))
+    body_search.put(sync_db.conn, DRILL, markdown)
+
+    (hit,) = tools_for(sync_db, two_kept(sync_db)).search("drill")["items"]
+
+    assert (hit["id"], hit["fragment"]) == (DRILL, None)
 
 
 def test_the_collections_asked_for_and_the_limit_narrow_the_hits(two: Bodies, sync_db) -> None:

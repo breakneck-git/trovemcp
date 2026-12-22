@@ -19,7 +19,9 @@ from test_body import block, other, text
 from test_server_write import _config, _session, _text
 from test_write_create import age
 
+from trove.body import render
 from trove.notion import LOOKS_MAX
+from trove.server import fragment
 from trove.sync import body_read
 
 
@@ -1016,6 +1018,25 @@ def test_an_anchor_is_matched_by_the_plain_text_of_a_block_too(
     answer = _comment(daemon, "x", anchor="the nested line")
 
     assert answer["ok"] is True and answer["block_id"] == inner["id"], answer
+
+
+@pytest.mark.parametrize("one", [
+    block("paragraph", "the snake_case ", text("line", bold=True)),
+    block("bulleted_list_item", "the ", text("line", href="https://example.com/a_b"), " of it"),
+    block("to_do", "the line", checked=True),
+    block("callout", "the ", text("line", href="https://example.com/a_b")),
+    block("code", "the line = 1\nend", language="python"),
+], ids=["marks", "a link", "a task", "a callout with a link", "code"])
+def test_a_fragment_search_gives_of_a_block_whole_is_an_anchor(
+    daemon: Daemon, fake: FakeNotion, one: dict
+) -> None:
+    _body(fake, P1, [one, block("paragraph", "another")])
+    shown = fragment(render([one]).markdown, "line")
+    assert shown is not None and "…" not in shown
+
+    answer = _comment(daemon, "x", anchor=shown)
+
+    assert answer["ok"] is True and answer["block_id"] == one["id"], answer
 
 
 @pytest.mark.parametrize(("anchor", "found"), [("nowhere", 0), ("an ", 2)])

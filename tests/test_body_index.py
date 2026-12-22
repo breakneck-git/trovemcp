@@ -193,12 +193,17 @@ def test_a_page_nested_past_any_stack_does_not_stop_the_sync(numbered: Host) -> 
     assert all("deepest word" in hit["fragment"] for hit in hits)
 
 
-def test_a_hit_whose_words_are_not_in_the_text_at_hand_has_no_fragment(numbered: Host) -> None:
+@pytest.mark.parametrize("at_hand", ["other", "> " * 1500 + "mark\\_13"],
+                         ids=["another text", "too deep to be read"])
+def test_a_hit_whose_words_are_not_in_the_text_at_hand_has_no_fragment(
+    numbered: Host, at_hand: str
+) -> None:
     """The index and the server may read a very deep body apart: the depth at which its
     text is given up is that of the stack each stands on."""
     numbered.start()
     numbered.drain()
-    numbered.conn.execute("UPDATE bodies SET markdown = 'other' WHERE page_id = ?", (PAGES[2],))
+    numbered.conn.execute("UPDATE bodies SET markdown = ? WHERE page_id = ?",
+                          (at_hand, PAGES[2]))
 
     (hit,) = tools_for(numbered.db).search("mark_13")["items"]
 
@@ -260,6 +265,21 @@ def test_until_the_build_ends_the_index_before_it_answers_and_says_so(
 
     assert "degraded" not in tools_for(numbered.db).search("mark")
     assert numbered.ask("mark_11")["degraded"] == []
+
+
+def test_until_the_build_ends_a_fragment_is_of_the_text_as_read_all_the_same(
+    numbered: Host, small: None
+) -> None:
+    """The index before finds by the markdown; what is shown is never markdown."""
+    numbered.start()
+    numbered.drain(0)
+    tools = tools_for(numbered.db)
+
+    by_sign, by_word = tools.search("mark\\_11"), tools.search("mark")
+
+    assert [(hit["id"], hit["fragment"]) for hit in by_sign["items"]] == [(PAGES[0], None)]
+    assert by_sign["degraded"] == [REBUILT]
+    assert {hit["fragment"] for hit in by_word["items"]} == {f"mark_{n}" for n in range(11, 18)}
 
 
 # -- batches -----------------------------------------------------------------------

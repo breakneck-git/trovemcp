@@ -569,21 +569,23 @@ def _texts(block: dict) -> tuple[str, ...]:
     """What the caller can see of the block's own text: each of its runs (`rich_text`,
     a `caption`, the `cells` of a table row) as markdown and as plain text, and,
     where read_body carries the block as itself, its lines there with their marker
-    (`## `, `- `, `1. `, `- [ ] `, `> `); none when it has no text."""
+    (`## `, `- `, `1. `, `- [ ] `, `> `); and each of these as `search` shows it, the
+    addresses of its links after it (`body.visible`). None when it has no text."""
     kind = block.get("type") or ""
     payload = block.get(kind) or {}
-    out: list[str] = []
+    out: list[str] = []  # as markdown
+    plain: list[str] = []
     for rich in (payload.get("rich_text"), payload.get("caption"), *(payload.get("cells") or ())):
         if not isinstance(rich, list) or not rich:
             continue
         out.append(body.render([{"type": "paragraph", "paragraph": {"rich_text": rich}}])
                    .markdown.rstrip("\n"))
-        out.append("".join(r.get("plain_text") or (r.get("text") or {}).get("content") or ""
-                           for r in rich))
+        plain.append("".join(r.get("plain_text") or (r.get("text") or {}).get("content") or ""
+                             for r in rich))
     if out and body.carried(block):
         own = {**block, "children": [], "has_children": False}
         out.append(body.render([own]).markdown.rstrip("\n"))
-    return tuple(out)
+    return (*out, *plain, *map(body.visible, out))
 
 
 def _too_many(reader: body_read.Reader) -> Refused:

@@ -42,7 +42,7 @@ from mcp_types.version import is_version_at_least
 from pydantic import ValidationError
 
 from trove import answers, body_held, write_tools
-from trove.body import DEPTH_MAX
+from trove.body import DEPTH_MAX, visible
 from trove.catalog import BODY_REBUILT, BODY_STATE, Answer, Catalog, KeptBody, NotKept
 from trove.cli import answer_flags
 from trove.config import Scenarios, find_config
@@ -437,16 +437,19 @@ FRAGMENT_SIDE = 80
 
 
 def fragment(markdown: str | None, text: str) -> str | None:
-    """The body around the first place it holds `text`, case aside, as the
-    index finds it: up to `FRAGMENT_SIDE` characters on each side, `…` where
-    it is cut. None when there is no body text, or only the title holds it."""
+    """The body as it is read (`body.visible`, what the index is made of) around the
+    first place it holds `text`, case aside: up to `FRAGMENT_SIDE` characters on each
+    side, `…` where it is cut. None when there is no body text, or it does not hold
+    `text`: only the title does, or an index not yet built again found it by the
+    markdown."""
     if not markdown:
         return None
+    seen = visible(markdown)
     # casefold may lengthen a character (ß → ss): find the match in the
     # casefolded text, then where it starts and ends in the body.
     ends: list[int] = []
     folded = ""
-    for char in markdown:
+    for char in seen:
         folded += char.casefold()
         ends.append(len(folded))
     at = folded.find(text.casefold())
@@ -454,9 +457,9 @@ def fragment(markdown: str | None, text: str) -> str | None:
         return None
     start = bisect_right(ends, at)
     stop = bisect_left(ends, at + len(text.casefold())) + 1
-    left, right = max(0, start - FRAGMENT_SIDE), min(len(markdown), stop + FRAGMENT_SIDE)
-    return (("…" if left else "") + markdown[left:right].strip()
-            + ("…" if right < len(markdown) else ""))
+    left, right = max(0, start - FRAGMENT_SIDE), min(len(seen), stop + FRAGMENT_SIDE)
+    return (("…" if left else "") + seen[left:right].strip()
+            + ("…" if right < len(seen) else ""))
 
 
 def _kept(kept: KeptBody) -> dict[str, Any]:
@@ -901,7 +904,9 @@ def build_server(tools: Tools) -> MCPServer:
             "Where the sync keeps page bodies ([bodies] in trove.toml), "
             "{\"body\": {\"contains\": \"text\"}} keeps the pages whose title or body "
             f"holds the text (a part of it, ignoring case, 3 to {BODY_TEXT_MAX} characters; "
-            "no other operator); 'body' in where is always the body, never a property of "
+            "no other operator), the body as it is read, without the signs of markdown: "
+            "give the words as they are seen, not with the backslashes or marks of "
+            "read_body; 'body' in where is always the body, never a property of "
             "that name, which stays in the items and is named in 'degraded'. A page whose body the sync has not read yet matches no such "
             "condition, not even by its title, and is counted in 'degraded' "
             "(body_unread); contains on the title field finds it by title. Where bodies are "
@@ -958,13 +963,16 @@ def build_server(tools: Tools) -> MCPServer:
             "once: every collection whose page bodies the sync keeps ([bodies] in "
             "trove.toml), pages outside databases among them, or only those named in "
             "'collections'. The text is found as a part, ignoring case, 3 to "
-            f"{BODY_TEXT_MAX} characters: the same as "
+            f"{BODY_TEXT_MAX} characters, in the body as it is read, without the signs of "
+            "markdown (give the words as they are seen, not with the backslashes or "
+            "marks of read_body): the same as "
             "{\"body\": {\"contains\": text}} in query's where, "
             "with no other condition; deleted pages are not found. Each item is "
             "the page's 'id', its 'collection', its 'title', 'version', and a "
-            "'fragment' of the body up to 80 characters on each side of the first "
-            "place it holds the text ('…' where the body goes on; null when only "
-            "the title holds it). A copy of a synced block is found by what it held "
+            "'fragment' of the body, as it is read too, up to 80 characters on each side "
+            "of the first place it holds the text ('…' where the body goes on; null when "
+            "only the title holds it, or when 'degraded' says the body index is being "
+            "rebuilt and the text was found by its markdown). A copy of a synced block is found by what it held "
             "when the body was last read, which may be behind its original until the "
             "weekly sweep, as in read_body. 'count' is how many pages matched, 'returned' how "
             f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}). A page whose body "

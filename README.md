@@ -738,7 +738,7 @@ tools; the rest appear only when you allow them.
 |---|---|---|
 | `describe` | what collections exist, their fields and types, what is truncated, what could not be read; per collection the Notion `data_source_id`, `schema_hash` and `properties` (type, the `options` of a select, multi-select or status, a relation's `target`) for writing; `api_limits`, what the Notion API cannot do at any level (a write that asks for it is refused `api_unsupported`) | always |
 | `query` | items from one collection, filtered, sorted, sliced; the page's own `icon` and `parent` when `fields` names them | always |
-| `search` | pages found by a text in their title or body across collections at once, each with a fragment; refused where bodies are not kept (`[bodies]`) | always |
+| `search` | pages found by a text in their title or body across collections at once, each with a fragment of the text as it is read, without the signs of markdown; refused where bodies are not kept (`[bodies]`) | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes | always |
 | `briefing` | the standing sections your config declares | with `[[briefing.sections]]` |
 | `project_dossier` | everything pointing at one project | with `[dossier] projects_collection` |
@@ -1262,14 +1262,16 @@ the API is down is half the point.
   aside), found by a full-text index of the text as it is read, without the
   signs of markdown: `snake_case`, or a phrase with a bold word in it, is found
   as you see it in Notion, and a text copied from `read_body` with its
-  backslashes is not. The sync builds the index from the bodies it keeps, with
-  no request to Notion, between its passes, and by itself again when a new
-  version reads the text in another way: about 15 seconds for 5,000 pages of
-  4,000 characters, while no body is read. Meanwhile the index before answers,
-  if there is one, and the answer says so in `degraded`. The database takes
-  more room for that time, and the file does not shrink after it. The index needs
-  a SQLite with FTS5's trigram tokenizer and `contentless_delete` (3.43 or
-  later); without them a sync with `[bodies]` on stops at its start.
+  backslashes is not. The `fragment` of `search` is of that same text. The sync
+  builds the index from the bodies it keeps, with no request to Notion, between
+  its passes, and by itself again when a new version reads the text in another
+  way: about 15 seconds for 5,000 pages of 4,000 characters, while no body is
+  read. Meanwhile the index before answers, if there is one, and the answer says
+  so in `degraded`; a page it finds by the markdown alone has `fragment: null`.
+  The database takes more room for that time, and the file does not shrink after
+  it. The index needs a SQLite with FTS5's trigram tokenizer and
+  `contentless_delete` (3.43 or later); without them a sync with `[bodies]` on
+  stops at its start.
 - **No write without a profile, or a writeback you switched on.** The server
   opens the database read-only and never writes Notion itself; only
   `trove-sync` writes: by the profile file, and the completion dates of

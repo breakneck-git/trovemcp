@@ -49,14 +49,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `[bodies]` on, `search` and a condition on `body` in `query` look into the text
   of a page as it is read, not into its markdown (see Fixed). The addresses of links and
   the language of code are found as before; a text copied from `read_body` with the
-  backslashes or signs of markdown in it is not. After the update the sync builds the
-  index of bodies again by itself, between its passes and with no request to Notion:
-  about 15 seconds for 5,000 pages of 4,000 characters, while no body is read. Until it
-  is done the index before answers, and `degraded` of `query`, and of `search`, which
-  has the key only then, says `body index is being rebuilt`. The database file grows by
-  about the size of the index for it, and keeps that room for what comes later. The
-  schema of the database stays 13, so 0.3.1 opens it still; after a return from 0.3.1
-  the index is built again. `sync_meta` in `status` has a new key, `body_index`.
+  backslashes or signs of markdown in it is not. The `fragment` of `search` is cut from
+  the same text: it has no signs of markdown any more, and the address of a link stands
+  on a line of its own after the text of its block. Such a fragment of one block, where
+  it is not cut, is an `anchor` for `add_comment` and `comments`, as before. After the
+  update the sync builds the index of bodies again by itself, between its passes and
+  with no request to Notion: about 15 seconds for 5,000 pages of 4,000 characters, while
+  no body is read. Until it is done the index before answers, and `degraded` of `query`,
+  and of `search`, which has the key only then, says `body index is being rebuilt`. The
+  database file grows by about the size of the index for it, and keeps that room for
+  what comes later. The schema of the database stays 13, so 0.3.1 opens it still; after
+  a return from 0.3.1 the index is built again. `sync_meta` in `status` has a new key,
+  `body_index`.
 - The `mcp` package is taken from 2.1.0 up to, but not including, 3, and
   `markdown-it-py` from 4.3. With `mcp` 2.0.0 or 2.0.1 already installed the server
   did not start (`ImportError: cannot import name 'UnexpectedToolError'`), and with
@@ -83,8 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     where the text is: `before` of the write.
 - `search` and a condition on `body` find a text with a sign that markdown escapes
   (`snake_case`, `a[0]`, `R&D`), and a phrase with a bold word, a link or code inside
-  it. Before, the index held the markdown, with its backslashes and marks, and they
-  matched nothing.
+  it, and `search` shows it in its `fragment`. Before, the index held the markdown,
+  with its backslashes and marks, and they matched nothing.
 - A name on a relation into a database Trove does not sync is refused. Before, it
   matched nothing, or everything when negated. By page id the relation is compared
   as before, and now by a lone id and `null` too.
