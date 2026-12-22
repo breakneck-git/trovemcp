@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import itertools
 import json
+import socket
 import sqlite3
 import threading
 import urllib.error
@@ -25,7 +26,7 @@ from support import NOTION_VERSION, FakeClock, aged, client_for
 from test_body import block
 
 from trove import body, body_held, body_search, db
-from trove.notion import NotionClient
+from trove.notion import NotionClient, NotionUnavailable
 from trove.settings import BodySettings, Settings, Source, SyncSettings
 from trove.sync import bodies, body_queue, body_read, write
 from trove.sync.body_read import Reader
@@ -1220,6 +1221,123 @@ def test_a_page_that_always_meets_a_5xx_holds_no_other_while_passes_go_through(
 
     assert [n for n in range(2, 6) if stored(conn, n) is None] == []
     assert _failed_pages(conn) == [page_id(1)]
+
+
+# -- a page Notion gives no answer of JSON for, or none in time -----------------------
+
+
+def _page_fails(monkeypatch: pytest.MonkeyPatch, runner: Runner, clock: FakeClock,
+                error: Exception, *pages: int) -> None:
+    """Each try of a body request of `pages` takes the client's 10 s, then `error`."""
+    real = runner._client._opener.open
+
+    def fail(request, *args, **kwargs):
+        if any(f"/blocks/{page_id(n)}/" in request.full_url for n in pages):
+            clock.advance(10)
+            raise error
+        return real(request, *args, **kwargs)
+
+    monkeypatch.setattr(runner._client._opener, "open", fail)
+
+
+@pytest.mark.parametrize("how", ["not json", "no answer in time"])
+def test_a_page_with_no_usable_answer_holds_no_other_while_passes_go_through(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 5)
+    runner = runner_for(conn, fake, clock, settings_for())
+    if how == "not json":
+        fake.fail(rf"/v1/blocks/{page_id(1)}/", 200, times=10**6, raw=b"<html>")
+    else:
+        _page_fails(monkeypatch, runner, clock, TimeoutError("timed out"), 1)
+
+    run_rounds(runner, clock, 3)
+
+    assert [n for n in range(2, 6) if stored(conn, n) is None] == []
+    assert _failed_pages(conn) == [page_id(1)]
+    assert "Notion is unavailable" in queued(conn)[page_id(1)]["last_error"]
+
+
+@pytest.mark.parametrize("error", [
+    urllib.error.URLError(ConnectionRefusedError(61, "Connection refused")),
+    urllib.error.URLError(socket.gaierror(8, "nodename nor servname provided")),
+    urllib.error.URLError(TimeoutError("timed out")),  # no connection in time
+    ConnectionResetError(54, "Connection reset by peer"),
+], ids=["refused", "dns", "connect timeout", "reset"])
+def test_a_connection_that_fails_is_no_pages_fault(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 3)
+    runner = runner_for(conn, fake, clock, settings_for())
+    before = queued(conn)
+    _page_fails(monkeypatch, runner, clock, error, 1, 2, 3)
+
+    run_rounds(runner, clock, 5)
+
+    assert len(before) == 3 and queued(conn) == before
+
+
+@pytest.mark.parametrize("how", ["not json", "no answer in time"])
+def test_an_outage_with_no_usable_answer_leaves_the_queue_as_it_was(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 2)
+    runner = runner_for(conn, fake, clock, settings_for())
+    before = queued(conn)
+    if how == "not json":
+        fake.fail(r"/v1/", 200, times=10**7, raw=b"<html>")
+    else:
+        fake.fail(r"/query$|/search$", 503, times=10**7)
+        _page_fails(monkeypatch, runner, clock, TimeoutError("timed out"), 1, 2)
+
+    run_rounds(runner, clock, 240)
+
+    assert queued(conn) == before
+
+
+def test_pages_that_answer_in_no_time_hold_the_next_tick_by_one_of_them_at_most(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three tries of 10 s a page: a round begins none once its stretch is over."""
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 12)
+    runner = runner_for(conn, fake, clock, settings_for(rpm=60))
+    _page_fails(monkeypatch, runner, clock, TimeoutError("timed out"), *range(1, 9))
+    real_tick = Runner.tick
+    began: list[datetime] = []
+
+    def tick(self: Runner):
+        began.append(clock.now)
+        return real_tick(self)
+
+    monkeypatch.setattr(Runner, "tick", tick)
+
+    run_rounds(runner, clock, 60)
+
+    apart = [(b - a).total_seconds() for a, b in itertools.pairwise(began)]
+    assert max(apart) <= 15 + 30
+    assert [n for n in range(9, 13) if stored(conn, n) is None] == []
+
+
+def test_an_answer_that_does_not_come_in_time_is_told_from_no_connection(fake) -> None:
+    release = threading.Event()
+    fake.hold(r"/children", release)
+    client = NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url,
+                          sleep=lambda s: None, timeout_s=0.1)
+    try:
+        with pytest.raises(NotionUnavailable) as late:
+            client.block_children(page_id(1))
+    finally:
+        release.set()
+    assert late.value.reached
+    nowhere = NotionClient("t", version=NOTION_VERSION, base_url="http://127.0.0.1:9/v1",
+                           sleep=lambda s: None)
+    with pytest.raises(NotionUnavailable) as refused:
+        nowhere.block_children(page_id(1))
+    assert not refused.value.reached
 
 
 # -- the host's clock set back in a stretch --------------------------------------------

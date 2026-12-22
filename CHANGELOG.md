@@ -70,15 +70,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aggregate` counts an item once in a group. Before, an item whose rollup held one
   value several times was in that group as many times: the count and the sum were too
   high, and the average and the median were off.
-- With `[bodies]` on, a page whose body Notion always answers with a 5xx no longer
-  keeps every other body from being read. It waits as a page Notion refuses does,
-  60 s and twice as long after each try up to 6 h, with its error in the log and in
-  the database, and the next body is read. That holds while the passes go through:
-  a 5xx while no pass of the last tick did, or on a second page in a row, is taken
-  for Notion being down, and ends the round as before with no page counted as failed,
+- With `[bodies]` on, a page whose body Notion always answers with a 5xx, with no
+  JSON or not in time no longer keeps every other body from being read. It waits as a
+  page Notion refuses does, 60 s and twice as long after each try up to 6 h, with its
+  error in the log and in the database, and the next body is read. That holds while
+  the passes go through: the same while no pass of the last tick did, or on a second
+  page in a row, is taken for Notion being down, and ends the round as before with no page counted as failed,
   so that the bodies are read as soon as Notion is back. A long body whose page
-  failed so is read from its start at the next try; one cut by an outage, the network
-  or a 429 still goes on from the request that met it.
+  failed so is read from its start at the next try; one cut by an outage, a failed
+  connection or a 429 still goes on from the request that met it.
 - The times a request for a body is sent again after a 5xx or a network error count
   against `[bodies] rpm`: up to three were sent for each one counted.
 - A host clock set back while bodies are read no longer stops the whole sync for as

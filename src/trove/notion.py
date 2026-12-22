@@ -70,15 +70,16 @@ class NotionHTTPError(TroveError):
 
 
 class NotionUnavailable(TroveError):
-    """The network failed or Notion answered 5xx on every attempt. `status`: the
-    5xx of the last one, None where it was no 5xx."""
+    """No attempt got an answer that can be used. `reached`: the last one got as far
+    as Notion, which answered a 5xx or no JSON, or nothing in time; False where the
+    connection failed (refused, no DNS, broken off), whatever was asked for."""
 
     PREFIX = "Notion is unavailable: "
 
-    def __init__(self, reason: str, status: int | None = None) -> None:
+    def __init__(self, reason: str, reached: bool = False) -> None:
         super().__init__(f"{self.PREFIX}{reason}")
         self.reason = reason
-        self.status = status
+        self.reached = reached
 
 
 class WriteUncertain(TroveError):
@@ -234,13 +235,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class _Retry(Exception):
-    """One attempt failed in a way worth another attempt."""
+    """One attempt failed in a way worth another attempt. `reached`: as
+    `NotionUnavailable` has it."""
 
-    def __init__(self, reason: str, pause_s: float, status: int | None = None) -> None:
+    def __init__(self, reason: str, pause_s: float, *, limited: bool = False,
+                 reached: bool = True) -> None:
         super().__init__(reason)
         self.reason = reason
         self.pause_s = pause_s
-        self.status = status
+        self.limited = limited
+        self.reached = reached
 
 
 def _backoff(attempt: int) -> float:
@@ -871,13 +875,12 @@ class NotionClient:
             try:
                 return self._send(method, path, body, attempt, write)
             except _Retry as retry:
-                limited = retry.status == 429
                 if attempt + 1 == attempts or (
-                    limited and getattr(self._mine, "raising_429", False)
+                    retry.limited and getattr(self._mine, "raising_429", False)
                 ):
-                    if limited:
+                    if retry.limited:
                         raise RateLimited(retry.pause_s) from None
-                    raise NotionUnavailable(retry.reason, retry.status) from None
+                    raise NotionUnavailable(retry.reason, retry.reached) from None
                 self._sleep(retry.pause_s)
                 self._mine.pauses = self.pauses() + 1
                 if write:
@@ -982,15 +985,18 @@ class NotionClient:
                         self._429_pauses.pop()
                     self._429_pauses.append((seq, pause))
                     del self._429_pauses[:-_429_PAUSES_KEPT]
-                raise _Retry("rate limited", pause, 429) from None
+                raise _Retry("rate limited", pause, limited=True) from None
             if status >= 500:
-                raise _Retry(f"HTTP {status}", _backoff(attempt), status) from None
+                raise _Retry(f"HTTP {status}", _backoff(attempt)) from None
             raise NotionHTTPError(status, code, message) from None
         except (urllib.error.URLError, HTTPException, OSError) as err:
             reason = f"network error ({_network_cause(err)})"
             if write:
                 raise WriteUncertain(reason) from None
-            raise _Retry(reason, _backoff(attempt)) from None
+            # A connection not made in time comes as a URLError; a bare timeout is of
+            # an answer waited for.
+            raise _Retry(reason, _backoff(attempt),
+                         reached=isinstance(err, TimeoutError)) from None
         except ValueError:
             raise _no_json(write, attempt) from None
 

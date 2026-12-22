@@ -364,12 +364,14 @@ begins no sooner than Notion asked (a wait of up to 300 s is kept). So a 429 lat
 in a pause makes it longer, by one such wait at most. When Notion answers 429,
 no body is read until the wait it asked for is over. In a pause longer than the
 interval, as the one after a 429, the bodies get a new stretch every interval, and
-go on at up to `rpm`. A body Notion refuses, or answers with a 5xx while the
-passes go through, is tried again after 60 s, then after twice as long each time, up
-to 6 hours, and the others are read meanwhile. A 5xx while no pass of the last tick
-went through, or on a second page in a row, is taken for Notion being down, and the
-bodies wait for the next stretch. When the passes themselves take longer than the interval, the
-bodies go slower than `rpm`: about one stretch of them is read a pass. For the full
+go on at up to `rpm`. A body Notion refuses is
+tried again after 60 s, then after twice as long each time, up to 6 hours, and the
+others are read meanwhile. So is one it answers with a 5xx, with no JSON or not in
+time (10 s, three times), while the passes go through; where no pass of the last tick
+went through, or on a second page in a row, that is taken for Notion being down, and
+the bodies wait for the next stretch. A page that does not answer in time may hold
+the next pass by about half a minute, one page a pass at most. When the passes
+themselves take longer than the interval, the bodies go slower than `rpm`: about one stretch of them is read a pass. For the full
 `rpm`, set `incremental_interval_s` no shorter than a pass and its stretch together;
 the stretch grows with the interval, so at `rpm` 60 and `rps` 3 that is one and a
 half times the pass.
