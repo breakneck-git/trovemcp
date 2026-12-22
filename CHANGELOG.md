@@ -41,7 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Schema 13: `trove-sync` keeps each page's icon and parent as it lists the
   page. Rows written before hold neither until the sync reads them again: a
   full pass of a collection, the next sweep of the pages outside databases, or
-  any pass that lists the page; no request is added for them. A new signed link
+  any pass that lists the page. No body is read again for them; a page with a
+  field the listing gives cut (a long relation) is written whole once more, which
+  may read that field again, once a page. A new signed link
   of the same icon writes nothing. The server reads databases of schema 13 and
   later only: start `trove-sync` of this version once before its server. The
   server of schema 12 reads a database at 13; an older `trove-sync` does not

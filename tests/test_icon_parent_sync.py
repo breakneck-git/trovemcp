@@ -101,6 +101,19 @@ def test_a_row_with_either_unread_is_not_unchanged_until_written_again(plain: Sy
         assert write.unchanged(plain.conn, source, listed, listed["version"], 25)
 
 
+def test_an_answer_without_the_keys_leaves_them_as_stored(plain: SyncDb) -> None:
+    keys = {"icon": EMOJI, "parent": {"type": "page_id", "page_id": UNDER}}
+    pid = plain.put("loans", 11, Name="Drill", page_keys=keys)
+    rev = plain.data_rev("loans")
+
+    plain.put("loans", 11, Name="Drill")
+
+    row = stored(plain.conn, pid)
+    assert json.loads(row["icon_json"]) == EMOJI
+    assert json.loads(row["parent_json"]) == {"type": "page_id", "id": UNDER}
+    assert plain.data_rev("loans") == rev
+
+
 def test_another_icon_moves_the_data_rev_and_the_same_one_does_not(plain: SyncDb) -> None:
     plain.put("loans", 11, Name="Drill", page_keys={"icon": EMOJI})
     first = plain.data_rev("loans")
