@@ -1146,7 +1146,7 @@ def build_server(tools: Tools) -> MCPServer:
                 "trash before the sync holds the body, its copy answers, an empty one "
                 "too, with 'body_stale': true and a 'warning'; 'with_ids' is then "
                 "refused with body_not_kept, and so is a read of one it has no text "
-                "of. To know that, 'with_ids' reads "
+                "of. To know whether the sync holds the body, 'with_ids' reads "
                 "Trove's database first: while that database is busy, or of a schema "
                 "this server does not read, it is refused as every call is."
             ),
