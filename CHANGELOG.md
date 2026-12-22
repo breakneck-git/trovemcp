@@ -171,6 +171,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   empty, and it is refused `body_not_kept`, naming the page to restore. A page
   found gone when read by id is taken for the trash, and the advice says that one
   deleted for good has no body left to read.
+- `read_body` of a page whose copy the sync keeps, after the page or one above it
+  went to the trash and before the sync's next round of bodies, was refused
+  `body_not_kept` ("the sync keeps no copy of this body"). Now the copy answers
+  with `body_stale: true` and a warning, an empty copy too, as once the sync holds
+  the body; with `with_ids`, or with a copy that has no text, it is still refused.
 - A look for the comment a lost or broken `add_comment` made, or the page a lost
   `create_page` made, took one that another write of the same kind may have made,
   where that one's daemon broke once its POST landed and before it learnt the id:

@@ -233,10 +233,16 @@ def read_body_asked(conn: sqlite3.Connection, client: NotionClient, page_id: str
     if not blocks:
         found = in_trash(client, reader, page_id)
         if found is not None:
-            raise Refused("body_not_kept", f"{body_held.trashed(found)}; the sync keeps "
-                          f"no copy of this body: restore {found} from the trash to "
-                          "read it; a page deleted for good has no body left to read")
+            raise trash_refused(found)
     return _answer(blocks, with_ids)
+
+
+def trash_refused(found: str) -> Refused:
+    """The refusal of a body read empty under `found` in the trash: the daemon's
+    one `body_not_kept`, which the server answers with its copy where it keeps
+    one with text. It says nothing of that copy: the daemon does not know it."""
+    return Refused("body_not_kept", f"{body_held.trashed(found)}; restore {found} from "
+                   "the trash to read it; a page deleted for good has no body left to read")
 
 
 def _answer(blocks: list[dict], with_ids: bool) -> dict[str, Any]:

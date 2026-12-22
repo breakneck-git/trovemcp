@@ -283,7 +283,9 @@ class Tools:
         is read as the page id it names, from the copy and live alike. A body
         the sync holds is never read live: its copy answers, and where there is
         none to give — no text, or `with_ids`, whose ids no copy holds — it is
-        refused."""
+        refused. A copy with text answers as stale too where the live read
+        finds the page or one above it in the trash before the sync holds the
+        body; with none, the daemon's refusal stands."""
         page_id = canonical_or_same(page_id)
         answer = self._catalog.answer()
         if not self.access.reads_live:
@@ -307,7 +309,11 @@ class Tools:
         try:
             live = self.access.send("read_body", {"page_id": page_id})
         except Refused as exc:
-            if exc.code not in ("sync_down", "body_too_large"):
+            # The daemon's `body_not_kept` is said of one thing alone: the body
+            # read empty while the page or one above it is in the trash
+            # (`body_read.trash_refused`). The copy answers as once the sync
+            # holds it, an empty one too.
+            if exc.code not in ("sync_down", "body_too_large", "body_not_kept"):
                 raise
             if kept is None or kept.markdown is None:
                 if exc.code != "body_too_large":

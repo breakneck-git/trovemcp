@@ -36,7 +36,7 @@ from trove import body_held, db
 from trove.body import render
 from trove.notion import NotionClient
 from trove.settings import BodySettings
-from trove.sync import bodies
+from trove.sync import bodies, body_read
 
 LIVE = {"ok": True, "markdown": "live text\n", "body_version": "v-live", "lossless": True}
 EDITED = "2026-10-17T10:00:00.000Z"
@@ -391,6 +391,80 @@ def test_a_page_gone_from_the_sync_under_the_trash_is_the_daemons_body_not_kept(
 
     assert text.startswith("body_not_kept: ") and MEMBER in text, text
     assert setup.requests() == [{"op": "read_body", "page_id": LOAN}]
+
+
+# Between the trash of the page or one above it and the next round of bodies: the
+# copy is not held yet, and read anew (queued `edited`), and the daemon refuses
+# the empty body Notion gives there.
+_REFUSED = body_read.trash_refused(MEMBER)
+_TRASHED = {"ok": False, "code": _REFUSED.code, "error": str(_REFUSED)}
+
+
+def _queued_anew(setup: Setup, markdown: str = "Kept text") -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    if not markdown:
+        # Kept empty as the sync keeps an empty body read out of the trash.
+        setup.sync.conn.execute(
+            "UPDATE bodies SET markdown = '', body_version = ? WHERE page_id = ?",
+            (render([]).version, LOAN))
+    setup.sync.conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at) VALUES (?, 'edited', ?) "
+        "ON CONFLICT(page_id) DO UPDATE SET reason = 'edited'", (LOAN, NOW))
+    setup.daemon_up(_TRASHED)
+
+
+@pytest.mark.parametrize(("kept", "markdown"), [
+    ("Kept text", "Kept text\n"),
+    ("", ""),  # an empty copy is no whole body either: it says it may be behind
+])
+def test_a_body_refused_live_under_the_trash_answers_its_copy_as_stale(
+    setup: Setup, kept: str, markdown: str
+) -> None:
+    """As once the sync holds it (`kept.held`): the copy, marked behind."""
+    _queued_anew(setup, kept)
+
+    answer = _payload(setup.read(LOAN))
+
+    assert (answer["source"], answer["markdown"]) == ("db", markdown), answer
+    assert answer["body_stale"] is True, answer
+    warning = answer["warning"]
+    assert "in the trash" in warning and f"restore {MEMBER}" in warning, answer
+    assert "keeps no copy" not in warning, answer  # it answers the copy it keeps
+    assert setup.requests() == [{"op": "read_body", "page_id": LOAN}]
+
+
+def test_the_daemon_refuses_a_body_not_kept_for_the_trash_alone() -> None:
+    """The server answers the copy for the daemon's `body_not_kept` (`_whole_body`):
+    the daemon says it of a body read empty under the trash, in one place."""
+    sync = Path(__file__).resolve().parents[1] / "src" / "trove" / "sync"
+    found = [(path.name, line) for path in sorted(sync.glob("*.py"))
+             for line in path.read_text(encoding="utf-8").splitlines()
+             if '"body_not_kept"' in line]
+    assert [name for name, _ in found] == ["body_read.py"], found
+    assert "body_held.trashed(found)" in found[0][1], found
+
+
+def test_a_body_refused_live_under_the_trash_is_refused_with_ids(setup: Setup) -> None:
+    """The copy holds no ids."""
+    _queued_anew(setup)
+
+    text = _refusal(setup.read(LOAN, {"with_ids": True}))
+
+    assert text.startswith("body_not_kept: ") and MEMBER in text, text
+
+
+def test_a_body_refused_live_under_the_trash_with_no_text_kept_is_refused(
+    setup: Setup,
+) -> None:
+    """A copy kept too large holds no text to answer."""
+    _queued_anew(setup)
+    setup.sync.conn.execute(
+        "UPDATE bodies SET markdown = NULL, body_version = NULL, lossless = NULL, "
+        "too_large = ? WHERE page_id = ?", (json.dumps({"blocks": 20001, "gets": 201}), LOAN))
+
+    text = _refusal(setup.read(LOAN))
+
+    assert text.startswith("body_not_kept: ") and MEMBER in text, text
 
 
 def test_with_bodies_off_on_this_host_the_copy_is_not_read(setup: Setup) -> None:
