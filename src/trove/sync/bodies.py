@@ -26,7 +26,7 @@ itself in the trash too, its parent as it was. A body read empty is checked
 unless an empty copy of the page as it is stands before it (`Worker._emptied`):
 the page and the pages above it are read by id, and where some are in the trash
 the read is not kept, the copy before (if any) stays, and the page waits as a
-failed read does, its error `body_queue.held` naming the topmost of them, until that
+failed read does, its error `body_held.held` naming the topmost of them, until that
 page is written back live (`body_queue.release`).
 
 The requests a round sends for the bodies of a collection, and how many of its
@@ -50,7 +50,7 @@ import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from trove import body, body_search, db, sources
+from trove import body, body_held, body_search, db, sources
 from trove.notion import NotionClient
 from trove.settings import EDIT_TIME_STEP_S, Settings
 from trove.sync import body_queue, body_read, pages, passes, write
@@ -284,7 +284,7 @@ class Worker:
             self._unexpected(page_id, queued_at, attempts, exc)
         else:
             if trashed is not None:
-                self._failed(page_id, queued_at, attempts, body_queue.held(trashed))
+                self._failed(page_id, queued_at, attempts, body_held.held(trashed))
             else:
                 self._store(reading, (rendered.markdown, rendered.version,
                                       int(rendered.lossless)), None)

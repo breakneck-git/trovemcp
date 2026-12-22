@@ -23,7 +23,7 @@ from fake_notion import FakeNotion
 from support import NOTION_VERSION, FakeClock, client_for
 from test_body import block
 
-from trove import body, body_search, db
+from trove import body, body_held, body_search, db
 from trove.notion import NotionClient
 from trove.settings import BodySettings, Settings, Source, SyncSettings
 from trove.sync import bodies, body_queue, body_read, write
@@ -425,7 +425,7 @@ def test_an_empty_body_under_a_page_in_the_trash_keeps_the_body_before(conn, fak
     worker_for(conn, fake, clock).drain(60, threading.Event())
 
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
-    held = body_queue.held(page_id(TOP))
+    held = body_held.held(page_id(TOP))
     assert "trash" in held and stored(conn, CHILD)["error"] == held
     # Still queued: read_body answers the copy as stale.
     assert queued(conn)[page_id(CHILD)]["last_error"] == held
@@ -448,7 +448,7 @@ def test_a_body_kept_too_large_read_empty_under_a_page_in_the_trash_is_held(
     clock.advance(bodies.SWEEP_S + 60)  # read again by the sweep of bodies
     worker_for(conn, fake, clock).drain(60, threading.Event())
 
-    assert queued(conn)[page_id(CHILD)]["last_error"] == body_queue.held(page_id(TOP))
+    assert queued(conn)[page_id(CHILD)]["last_error"] == body_held.held(page_id(TOP))
     assert (stored(conn, CHILD)["markdown"], stored(conn, CHILD)["too_large"]) == (None,
                                                                                 too_large)
 
@@ -465,7 +465,7 @@ def test_a_new_page_under_a_page_in_the_trash_has_no_empty_copy_then_its_body(
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
 
     assert stored(conn, CHILD) is None
-    assert queued(conn)[page_id(CHILD)]["last_error"] == body_queue.held(page_id(TOP))
+    assert queued(conn)[page_id(CHILD)]["last_error"] == body_held.held(page_id(TOP))
 
     restore_top(fake, clock)
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
@@ -496,7 +496,7 @@ def test_text_added_to_an_empty_page_then_its_parent_trashed_holds_the_empty_cop
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
 
     assert body_gets(fake, mark)  # read again: the edit queued it
-    assert queued(conn)[page_id(CHILD)]["last_error"] == body_queue.held(page_id(TOP))
+    assert queued(conn)[page_id(CHILD)]["last_error"] == body_held.held(page_id(TOP))
     assert stored(conn, CHILD)["page_edited_at"] == OLD_EDIT  # the copy before, as it was
 
     restore_top(fake, clock)
@@ -536,7 +536,7 @@ def test_a_body_held_under_the_words_of_an_earlier_version_is_read_once_the_page
     run_once(runner_for(conn, fake, clock, settings_for()), clock)
     with db.transaction(conn):
         conn.execute("UPDATE body_queue SET last_error = ?, not_before = ? WHERE page_id = ?",
-                     (f"{body_queue.trashed(page_id(TOP))}, and the body before is kept",
+                     (f"{body_held.trashed(page_id(TOP))}, and the body before is kept",
                       db.stamp(clock.now + timedelta(days=1)), page_id(CHILD)))
 
     restore_top(fake, clock)
@@ -721,7 +721,7 @@ def test_the_pages_above_are_read_only_up_to_the_first_one_out_of_the_trash(conn
     up, read = _emptied_under_trash(conn, fake, pages=6, trashed=2)
 
     assert read == up[:3]  # two in the trash and the one above them
-    assert _held_error(conn, up[0]) == body_queue.held(up[1])
+    assert _held_error(conn, up[0]) == body_held.held(up[1])
 
 
 def test_a_body_read_empty_out_of_the_trash_reads_only_its_own_page(conn, fake) -> None:
@@ -741,7 +741,7 @@ def test_a_trash_longer_than_the_pages_read_holds_the_body_under_the_last_read(
                                     trashed=body_read.ABOVE_MAX + 2)
 
     assert read == up[:body_read.ABOVE_MAX]
-    assert _held_error(conn, up[0]) == body_queue.held(up[body_read.ABOVE_MAX - 1])
+    assert _held_error(conn, up[0]) == body_held.held(up[body_read.ABOVE_MAX - 1])
 
 
 def test_a_body_read_empty_of_a_page_notion_refuses_keeps_the_body_before(
@@ -757,7 +757,7 @@ def test_a_body_read_empty_of_a_page_notion_refuses_keeps_the_body_before(
     worker_for(conn, fake, clock).drain(60, threading.Event())
 
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
-    assert stored(conn, CHILD)["error"] == body_queue.held(page_id(CHILD))
+    assert stored(conn, CHILD)["error"] == body_held.held(page_id(CHILD))
 
 
 def test_a_body_read_empty_of_a_page_notion_refuses_with_a_403_is_not_held_gone(
@@ -776,7 +776,7 @@ def test_a_body_read_empty_of_a_page_notion_refuses_with_a_403_is_not_held_gone(
     worker_for(conn, fake, clock).drain(60, threading.Event())
 
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
-    assert stored(conn, CHILD)["error"] != body_queue.held(page_id(CHILD))
+    assert stored(conn, CHILD)["error"] != body_held.held(page_id(CHILD))
     assert "403" in stored(conn, CHILD)["error"]
 
 
@@ -1413,7 +1413,7 @@ def test_an_empty_copy_read_in_the_minute_of_its_edit_is_held_once_text_comes_un
     fake.date = lambda: NOTION_NOON + timedelta(seconds=63)
     worker.drain(15, threading.Event())
 
-    assert queued(conn)[page_id(CHILD)]["last_error"] == body_queue.held(page_id(TOP))
+    assert queued(conn)[page_id(CHILD)]["last_error"] == body_held.held(page_id(TOP))
     assert stored(conn, CHILD)["synced_at"] == "2026-10-17T12:00:48.000Z"  # the copy before
 
 
@@ -1434,7 +1434,7 @@ def test_an_empty_copy_queued_after_a_body_write_is_held_under_the_trash(conn, f
         body_queue.refresh(conn, page_id(CHILD), db.stamp(clock.now))
     worker_for(conn, fake, clock).drain(60, threading.Event())
 
-    assert queued(conn)[page_id(CHILD)]["last_error"] == body_queue.held(page_id(TOP))
+    assert queued(conn)[page_id(CHILD)]["last_error"] == body_held.held(page_id(TOP))
 
 
 def test_a_body_read_in_the_minute_of_its_edit_is_read_again_after_that_minute(

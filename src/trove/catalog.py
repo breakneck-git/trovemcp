@@ -47,7 +47,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
-from trove import body, body_search, db
+from trove import body, body_held, body_search, db
 from trove.config import Collection
 from trove.domain import DATE_FORMS, Calendar, resolve_bound
 from trove.errors import (
@@ -80,7 +80,6 @@ from trove.schema_map import (
 )
 from trove.settings import Settings, Source, canonical_id, zone_of
 from trove.sources import is_pages, merge
-from trove.sync import body_queue
 from trove.version import schema_hash, stored_version
 from trove.write_values import page_id_of
 
@@ -159,7 +158,7 @@ class KeptBody:
     # Read at the page's last edit as the file knows it, and not queued to be
     # read anew: what a live read of the same tree would answer.
     current: bool
-    # The error of a queuing that holds the body (`body_queue.held`): a page
+    # The error of a queuing that holds the body (`body_held.held`): a page
     # above is in the trash, and Notion gives the body empty. None otherwise.
     held: str | None = None
 
@@ -748,7 +747,7 @@ class Answer:
         if key is None:
             raise NotKept(f"{page_id!r} is not a page id")
         with self._catalog._lock, self._catalog._reading() as conn:
-            rows = conn.execute(_KEPT, (*_BEHIND, body_queue.HELD, key)).fetchall()
+            rows = conn.execute(_KEPT, (*_BEHIND, body_held.HELD, key)).fetchall()
         source_id = rows[0][0] if rows else None
         source = next((s for s in self._known.values() if s.data_source_id == source_id), None)
         if source is None:

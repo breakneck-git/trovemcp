@@ -23,9 +23,9 @@ from collections.abc import Container, Generator, Mapping
 from functools import partial
 from typing import Any
 
-from trove import body, notion
+from trove import body, body_held, notion
 from trove.notion import GONE, Answer, NotionClient, NotionIncomplete, next_cursor
-from trove.sync import body_queue, pages
+from trove.sync import pages
 from trove.sync.write_journal import Failed, failure, read
 from trove.write_base import (
     Refused,
@@ -231,7 +231,7 @@ def read_body_asked(conn: sqlite3.Connection, client: NotionClient, page_id: str
     if not blocks:
         found = in_trash(client, reader, page_id)
         if found is not None:
-            raise Refused("body_not_kept", f"{body_queue.trashed(found)}; the sync keeps "
+            raise Refused("body_not_kept", f"{body_held.trashed(found)}; the sync keeps "
                           f"no copy of this body: restore {found} to read it")
     return _answer(blocks, with_ids)
 

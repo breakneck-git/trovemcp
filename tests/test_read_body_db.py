@@ -32,11 +32,11 @@ from support import (
 from test_body import block
 from test_server_write import Stub, _env, _payload, _refusal
 
-from trove import db
+from trove import body_held, db
 from trove.body import render
 from trove.notion import NotionClient
 from trove.settings import BodySettings
-from trove.sync import bodies, body_queue
+from trove.sync import bodies
 
 LIVE = {"ok": True, "markdown": "live text\n", "body_version": "v-live", "lossless": True}
 EDITED = "2026-10-17T10:00:00.000Z"
@@ -289,11 +289,11 @@ def test_a_body_held_while_a_page_above_is_in_the_trash_answers_its_copy_as_stal
     setup: Setup, reason: str
 ) -> None:
     """Notion gives such a body empty, and the sync keeps the one before
-    (`body_queue.held`): read live, it would be the empty one."""
+    (`body_held.held`): read live, it would be the empty one."""
     setup.keep((LOAN, [block("paragraph", "Kept text")]))
     setup.sync.conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at, last_error) VALUES (?, ?, ?, ?)",
-        (LOAN, reason, NOW, body_queue.held(LOAN)))
+        (LOAN, reason, NOW, body_held.held(LOAN)))
     setup.daemon_up()
 
     answer = _payload(setup.read(LOAN))
@@ -306,7 +306,7 @@ def test_a_body_held_while_a_page_above_is_in_the_trash_answers_its_copy_as_stal
 def _hold(setup: Setup, page: str) -> None:
     setup.sync.conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at, last_error) VALUES (?, ?, ?, ?)",
-        (page, "edited", NOW, body_queue.held(page)))
+        (page, "edited", NOW, body_held.held(page)))
 
 
 def test_a_held_body_is_refused_with_ids_rather_than_read_empty(setup: Setup) -> None:
@@ -385,7 +385,7 @@ def test_a_page_gone_from_the_sync_under_the_trash_is_the_daemons_body_not_kept(
     # an empty body under a page in the trash is refused there, not answered.
     setup.keep((LOAN, [block("paragraph", "Kept text")]))
     setup.sync.gone("loans", [LOAN])
-    setup.daemon_up({"ok": False, "code": "body_not_kept", "error": body_queue.trashed(MEMBER)})
+    setup.daemon_up({"ok": False, "code": "body_not_kept", "error": body_held.trashed(MEMBER)})
 
     text = _refusal(setup.read(LOAN))
 

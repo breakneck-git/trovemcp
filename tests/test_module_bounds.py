@@ -89,3 +89,18 @@ def test_query_gives_out_what_the_package_takes_from_it() -> None:
         if path.name != "query.py" or path.parent != SYNC.parent:
             taken |= _taken(path.read_text(encoding="utf-8"))
     assert sorted(query.__all__) == sorted(taken)
+
+
+_CATALOG_PROBE = """
+import importlib, sys
+importlib.import_module("trove.catalog")
+print("\\n".join(sorted(m for m in sys.modules if m == "trove.sync" or m.startswith("trove.sync."))))
+"""
+
+
+def test_the_catalog_loads_nothing_of_the_sync() -> None:
+    """The server's side reads the database the sync writes, and depends on no
+    module of the sync: what both need lives outside `trove.sync`."""
+    run = subprocess.run([sys.executable, "-c", _CATALOG_PROBE],
+                         capture_output=True, text=True, check=True)
+    assert run.stdout.split() == []
