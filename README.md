@@ -1132,14 +1132,14 @@ the body of the page, and the write stops at one that is not; with no such wait 
 block was made this is not looked at, and a block moved to another page meanwhile gets
 the rest there.
 
-Text goes in whole or not at all. A link of `file:`, `javascript:`, `vbscript:` or `data:`
+No text is left out of a write with an `ok`. A link of `file:`, `javascript:`, `vbscript:` or `data:`
 (an image's `data:` aside) is refused before any request, by its line, in a comment too,
-and so are lists and quotes nested deeper than 100 levels. A body that holds one of these
-reads as `lossless: false`, and `replace_body` does not take it. One call is over sooner:
-each level takes requests of its own, and about 45 levels go to a page with no body;
-more is `body_too_large`, nothing written. `replace_body` does take away a body nested
-deeper than that, up to 100 levels, and its `revert` cannot write it back in one call: the
-text stays in `before` of the write (`writes`).
+and so is a block nested deeper than 39 levels: Notion holds no more. A block of the top
+level is 1, and one of any type counts, a paragraph or code under a list item too. A body
+that holds one of these reads as `lossless: false`, and `replace_body` does not take it.
+A level takes requests of its own: 39 fit one call to an empty page, and may not where
+the body has many blocks with children (20, say): that is `body_too_large`, nothing
+written, by a `revert` too.
 
 The `revert` of an `append_body` or a `replace_body` goes in parts where one call does
 not hold it. That of an append sends its blocks to the trash; the `revert` of that

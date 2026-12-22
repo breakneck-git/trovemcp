@@ -22,8 +22,7 @@ children attached under its own key `children`, and answers three things:
   one line, an emphasis delimiter that does not flank where it stands, even with
   the letter beside it written as a character reference (`a**(b)**` does not,
   `&#x61;**(b)**` does; a close against an open of the same sign does not), a
-  link `parse` does not write (`_LINK`), a list item or a quote deeper than
-  `DEPTH_MAX`.
+  link `parse` does not write (`_LINK`), a block deeper than `DEPTH_MAX`.
   `replace_body` refuses such a body: its markdown cannot put it back;
 - `version` — `body_version`: sha256 of the normalized tree. It moves with any
   edit of the content of any block. It holds the type, the text by runs of the
@@ -70,11 +69,14 @@ EMPTY_PARAGRAPH = "<empty-block/>"
 _MEDIA = frozenset({"image", "file", "pdf", "video", "audio", "bookmark", "embed"})
 # Code without a language (Notion's "plain text") is a fence with no info string.
 PLAIN_CODE = "plain text"
-# The deepest a list item or a quote is written, one under another. Each level
-# takes a request of its own to be read back, and a body of more than 130 is not
-# read live; the reader of markdown and the writer of its blocks go down a level
-# by a call, and stay well within what Python allows.
-DEPTH_MAX = 100
+# The levels of blocks Notion holds, one of the top level being 1, a block of
+# any type counted: a request that makes the 40th is a 400 ("Nested block depth
+# exceeded.", seen live at API 2026-03-11), when what stands above is written.
+DEPTH_MAX = 39
+# How many lists and quotes one in another `parse` reads before it says that they
+# are too deep: more than `DEPTH_MAX`, or the reader would drop what stands
+# deeper with no word, and few enough for Python, which goes down by calls.
+READER_DEPTH = 100
 
 _SPACE = " \t"
 # Signs CommonMark reads anywhere in text; a backslash makes each a sign (all
@@ -300,13 +302,16 @@ class _Out:
     def __init__(self, with_ids: bool = False) -> None:
         self.lossless = True
         self.with_ids = with_ids
-        # How many list items and quotes the block being written stands in.
+        # The level of the blocks being written, the top one being 1.
         self.depth = 0
         # In a cell of a GFM table, where a `|` anywhere ends the cell.
         self.in_cell = False
 
     def blocks(self, blocks: Sequence[Mapping[str, Any]]) -> list[str]:
         lines: list[str] = []
+        self.depth += 1
+        if blocks and self.depth > DEPTH_MAX:
+            self.lossless = False
         for block in blocks:
             part = self.block(block)
             if self.with_ids:
@@ -314,6 +319,7 @@ class _Out:
             if lines and part:
                 lines.append("")
             lines += part
+        self.depth -= 1
         return lines
 
     def block(self, block: Mapping[str, Any]) -> list[str]:
@@ -341,11 +347,7 @@ class _Out:
             # A run of `#` at the end after a space would close the heading.
             title = _HEADING_CLOSE.sub(r"\1\\\2", " ".join(text))
             return [("#" * HEADINGS[kind] + " " + title).rstrip()]
-        self.depth += 1
-        if self.depth > DEPTH_MAX:
-            self.lossless = False
         children = self.blocks(block.get("children") or [])
-        self.depth -= 1
         if kind == "quote":
             inner = text + ([""] + children if children else [])
             if children and not any(text):
@@ -812,8 +814,6 @@ LANGUAGES = frozenset({
 })
 # What CommonMark reads beside the subset and the converter cannot write.
 _TASK = re.compile(r"^\[([ xX])\](?:[ \t]+|$)")
-# The tokens of the blocks that hold blocks.
-_HOLDERS = frozenset({"list_item_open", "list_item_close", "blockquote_open", "blockquote_close"})
 _INLINE_MARKS = {"strong": "bold", "em": "italic", "s": "strikethrough"}
 _DEFINITION = re.compile(r"^ {0,3}\[((?:[^\]\\]|\\.)+)\]:")
 # A link Notion takes: a whole URL, its scheme first, or a page of Notion's own
@@ -928,24 +928,15 @@ def _reader() -> Any:
     # Every link is read as one: the reader's own check would leave one of a
     # scheme it does not like as text, with no word. `_LINK` refuses it.
     reader.validateLink = lambda url: True  # type: ignore[method-assign]
-    # Past this the reader drops what stands deeper, with no word: it is one level
-    # more than `_tokens` lets through, a list and its item being two.
-    reader.options["maxNesting"] = 2 * DEPTH_MAX + 1
+    # Past this the reader drops what stands deeper, with no word; a list and its
+    # item are two of its levels. `_Parser.block` refuses well before.
+    reader.options["maxNesting"] = 2 * READER_DEPTH + 1
     return reader
 
 
 def _tokens(markdown: str, where: _Where) -> list[Any]:
     env: dict[str, Any] = {}
     tokens = _reader().parse(markdown, env)
-    depth = 0
-    for tok in tokens:
-        if tok.type in _HOLDERS:
-            depth += tok.nesting
-            if depth > DEPTH_MAX:
-                raise Refused("invalid_value", f"{where.name} line {tok.map[0] + 1}: lists and "
-                              f"quotes nested deeper than {DEPTH_MAX} levels: a write of a body "
-                              "takes no deeper; raise what stands there, or put it on a page of "
-                              "its own")
     if env.get("references"):
         raise _definition(markdown, env["references"], where)
     return tokens
@@ -974,6 +965,8 @@ class _Parser:
     def __init__(self, tokens: Sequence[Any], where: _Where) -> None:
         self.t = tokens
         self.where = where
+        # The level of the blocks being read, the top one being 1.
+        self.depth = 0
 
     def refused(self, tok: Any, what: str) -> Refused:
         line = f"{self.where.name} line {tok.map[0] + 1}: " if tok.map else f"{self.where.name}: "
@@ -981,9 +974,11 @@ class _Parser:
 
     def blocks(self, i: int, stop: int) -> tuple[list[dict[str, Any]], int]:
         out: list[dict[str, Any]] = []
+        self.depth += 1
         while i < stop:
             block, i = self.block(i)
             out += block
+        self.depth -= 1
         return out, i
 
     def close(self, i: int) -> int:
@@ -998,6 +993,10 @@ class _Parser:
     def block(self, i: int) -> tuple[list[dict[str, Any]], int]:
         tok = self.t[i]
         kind = tok.type
+        if self.depth > DEPTH_MAX:
+            raise Refused("invalid_value", f"{self.where.name} line {tok.map[0] + 1}: blocks "
+                          f"nested deeper than {DEPTH_MAX} levels, more than Notion holds; raise "
+                          "what stands there, or put it on a page of its own")
         if kind == "paragraph_open":
             return [_block("paragraph", self.inline(self.t[i + 1]))], i + 3
         if kind == "heading_open":

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from test_body import block, other, text
 
-from trove.body import DEPTH_MAX, next_request, parse, render, size
+from trove.body import DEPTH_MAX, READER_DEPTH, next_request, parse, render, size
 from trove.write_base import (
     Refused,
 )
@@ -254,6 +254,10 @@ def test_random_trees_rendered_lossless_always_come_back() -> None:
     assert lossless > 2000
 
 
+def _levels(blocks: list[dict[str, Any]]) -> int:
+    return max((1 + _levels(b.get("children") or []) for b in blocks), default=0)
+
+
 def test_random_deep_trees_rendered_lossless_always_come_back() -> None:
     """Lists and quotes one in another at random, from ten levels to past the
     deepest a write takes, with blocks beside and under them at every level."""
@@ -278,24 +282,42 @@ def test_random_deep_trees_rendered_lossless_always_come_back() -> None:
 
     lossless = {"written": 0, "past": 0}
     for n in range(600):
-        depth = rng.randint(10, 40) if n % 10 else rng.randint(DEPTH_MAX - 2, DEPTH_MAX + 3)
+        depth = rng.randint(10, 30) if n % 4 else rng.randint(DEPTH_MAX - 2, DEPTH_MAX + 3)
         inner: list[dict[str, Any]] = beside()
         for _ in range(depth):
             inner = [*beside(), one(rng.choice(nesting), inner or None), *beside()]
         kept, same = _back(inner)
         assert same or not kept, render(inner).markdown
-        lossless["past" if depth > DEPTH_MAX else "written"] += kept
+        lossless["past" if _levels(inner) > DEPTH_MAX else "written"] += kept
     assert lossless["written"] > 100 and lossless["past"] == 0, lossless
 
 
 def test_the_deepest_text_written_comes_back_and_a_level_more_is_refused() -> None:
     for kind in ("bulleted_list_item", "numbered_list_item", "to_do", "quote"):
-        inner = block(kind, "end", children=[block("paragraph", "under")])
+        inner = block(kind, "end")
         for _ in range(DEPTH_MAX - 1):
             inner = block(kind, "x", children=[inner])
         assert _back([inner]) == (True, True), kind
-        with pytest.raises(Refused, match="line .*nested deeper than 100 levels"):
+        with pytest.raises(Refused, match="line .*nested deeper than 39 levels"):
             parse(render([block(kind, "x", children=[inner])]).markdown)
+
+
+@pytest.mark.parametrize("sign", ["- ", "> "])
+@pytest.mark.parametrize("depth", [READER_DEPTH - 1, READER_DEPTH, READER_DEPTH + 1, 150])
+def test_text_past_the_bound_of_the_reader_is_refused_and_not_cut(sign: str, depth: int) -> None:
+    """The reader drops what stands past its own bound: the refusal comes first."""
+    with pytest.raises(Refused, match=f"body line 3: .*deeper than {DEPTH_MAX} levels"):
+        parse("above\n\n" + sign * depth + "deep")
+
+
+def test_text_far_past_what_is_written_is_read_whole() -> None:
+    """The bound of a write takes nothing from what is read: the markdown of a
+    deeper body holds all its text."""
+    inner = block("bulleted_list_item", "end")
+    for _ in range(3 * DEPTH_MAX):
+        inner = block("bulleted_list_item", "x", children=[inner])
+    read = render([inner])
+    assert read.markdown.endswith("- end\n") and read.lossless is False
 
 
 def test_blocks_side_by_side_are_no_depth() -> None:

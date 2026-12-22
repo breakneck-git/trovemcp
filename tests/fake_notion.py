@@ -884,6 +884,7 @@ class FakeNotion:
             raise _Rejected(404, "object_not_found", "no such data source")
         children = body.get("children") or []
         self._check_template(body.get("template"), children)
+        _within_levels(children, 0)
         stored = self._new_blocks(children, depth=0)
         self._created += 1
         page_id = f"00000000-0000-4000-9000-{self._created:012d}"
@@ -1077,6 +1078,15 @@ class FakeNotion:
                         "has_children": bool(self._children[block_id]), "in_trash": False})
         return out
 
+    def _level(self, block_id: str) -> int:
+        """How deep a block stands in its page: one of the top level is 1, a page 0."""
+        above = {b["id"]: parent for parent, blocks in self._children.items() for b in blocks}
+        level = 0
+        while block_id not in self._pages and block_id in above:
+            level += 1
+            block_id = above[block_id]
+        return level
+
     def _append_children(self, parent_id: str, body: Any) -> dict:
         """Append block children: `children` ≤ 100 put at `position` — start,
         end (by default) or after a child of the parent. The answer lists the new
@@ -1102,6 +1112,7 @@ class FakeNotion:
             at = ids.index(anchor) + 1
         else:
             raise _invalid(f"position {position!r} is not understood here")
+        _within_levels(body.get("children"), self._level(parent_id))
         made = self._new_blocks(body.get("children"), depth=0)
         siblings[at:at] = made
         for block in (b for blocks in self._children.values() for b in blocks):
@@ -1805,6 +1816,23 @@ def _listed(results: list[dict], query: dict[str, list[str]]) -> dict:
 
 def _invalid(message: str) -> _Rejected:
     return _Rejected(400, "validation_error", message)
+
+
+# The levels of blocks a page holds, one of the top level being 1: the 40th is a
+# 400, whatever its type (seen live, API 2026-03-11).
+BLOCK_LEVELS_LIMIT = 39
+
+
+def _within_levels(blocks: Any, under: int) -> None:
+    """Rejected when `blocks`, put under a block of the level `under`, or what is
+    nested in them stand deeper than a page holds."""
+    if not isinstance(blocks, list) or not blocks:
+        return
+    if under >= BLOCK_LEVELS_LIMIT:
+        raise _invalid("Nested block depth exceeded.")
+    for block in blocks:
+        kind = block.get("type") if isinstance(block, dict) else None
+        _within_levels(((block.get(kind) if kind else None) or {}).get("children"), under + 1)
 
 
 # The top-level body parameters Notion documents for POST /v1/pages and PATCH

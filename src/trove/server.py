@@ -1165,7 +1165,7 @@ def build_server(tools: Tools) -> MCPServer:
                 "when the markdown does not carry all of the body (a block rendered "
                 "only to be read, a placeholder, a "
                 "colour, underline, a mention, a link of file:, javascript:, "
-                f"vbscript: or data:, lists and quotes nested deeper than {DEPTH_MAX} levels). "
+                f"vbscript: or data:, blocks nested deeper than {DEPTH_MAX} levels). "
                 f"A body comes in pieces of at most max_chars characters (at most "
                 f"{PIECE_CHARS_MAX}, the default), cut at the end of a line, each "
                 "line counted with its line break; a line longer than that alone "

@@ -19,8 +19,8 @@ from test_write_create import create
 from trove.body import RENDER_REV
 
 UNSAFE = ("file:///srv/plan", "javascript:alert(1)", "data:text/html,x", "VBScript:x")
-# The deepest text a write takes (`body.DEPTH_MAX`), as the refusal names it.
-DEEPEST = 100
+# The levels of blocks a page of Notion holds, as the refusal names them.
+DEEPEST = 39
 
 
 def items(depth: int) -> str:
@@ -49,16 +49,16 @@ def quote_blocks(depth: int) -> list[dict]:
 
 
 DEEP = [pytest.param(items, item_blocks, 12, id="list-12"),
-        pytest.param(items, item_blocks, 40, id="list-40"),
+        pytest.param(items, item_blocks, DEEPEST, id="list-39"),
         pytest.param(quotes, quote_blocks, 20, id="quote-20"),
-        pytest.param(quotes, quote_blocks, 40, id="quote-40")]
+        pytest.param(quotes, quote_blocks, DEEPEST, id="quote-39")]
 
 
 # -- depth ----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("markdown", "blocks", "depth"), DEEP)
-def test_append_body_writes_text_at_any_depth(
+def test_append_body_writes_text_as_deep_as_notion_holds(
     daemon: Daemon, fake: FakeNotion, markdown, blocks, depth: int
 ) -> None:
     answer = _append(daemon, markdown(depth))
@@ -70,7 +70,7 @@ def test_append_body_writes_text_at_any_depth(
 
 @pytest.mark.parametrize(("markdown", "blocks", "depth"), [*DEEP[::2], pytest.param(
     items, item_blocks, 25, id="list-25")])
-def test_replace_body_and_its_revert_keep_text_at_any_depth(
+def test_replace_body_and_its_revert_keep_nested_text(
     daemon: Daemon, fake: FakeNotion, markdown, blocks, depth: int
 ) -> None:
     _put(fake, P1, blocks(depth))
@@ -90,6 +90,13 @@ def test_replace_body_and_its_revert_keep_text_at_any_depth(
 @pytest.mark.parametrize("markdown", [
     pytest.param(items(DEEPEST + 1), id="list"),
     pytest.param(quotes(DEEPEST + 1), id="quote"),
+    # Any block is a level, not a list item or a quote alone.
+    *(pytest.param(items(DEEPEST) + "\n" + "".join(
+        "  " * DEEPEST + line + "\n" for line in under.split("\n")), id=under.split("\n")[0])
+      for under in ("under", "```python\nx = 1\n```", "---", "### low", "- [ ] do",
+                    "<empty-block/>")),
+    pytest.param(quotes(DEEPEST) + (">" + " >" * (DEEPEST - 1)) + "\n" + "> " * DEEPEST
+                 + "under\n", id="paragraph-in-a-quote"),
     pytest.param(items(800), id="list-800"),
     pytest.param("> " * 1200 + "deep", id="quote-1200"),
     pytest.param("above\n\n" + "- " * 3000 + "deep", id="list-of-a-line-3000"),
@@ -112,6 +119,34 @@ def test_text_deeper_than_a_write_takes_is_refused_before_any_request(
         assert f"nested deeper than {DEEPEST} levels" in answer["error"], answer
         assert "body line " in answer["error"], answer
     assert daemon.sent() == []
+
+
+def test_a_replace_by_the_deepest_text_brings_it_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, item_blocks(DEEPEST))
+    gone = _replace(daemon, "short")
+    assert gone["ok"] is True, gone
+
+    back = daemon.revert(gone["write_id"])
+
+    assert back["ok"] is True, back
+    assert daemon.read_ok()["markdown"] == items(DEEPEST)
+
+
+def test_the_deepest_block_is_updated_where_it_stands(daemon: Daemon, fake: FakeNotion) -> None:
+    """The markdown is one block with no level under it: the depth of its place
+    is not its own."""
+    tree = item_blocks(DEEPEST)
+    _put(fake, P1, tree)
+    last = tree[0]
+    while last.get("children"):
+        last = last["children"][0]
+
+    answer = _update(daemon, last["id"], "- new")
+
+    assert answer["ok"] is True, answer
+    assert daemon.read_ok()["markdown"] == items(DEEPEST).replace(f"D{DEEPEST}", "new")
 
 
 def test_a_body_deeper_than_a_write_takes_is_not_lossless(
