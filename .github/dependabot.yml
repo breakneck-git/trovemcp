@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # Workflows pin each action to a full commit SHA with the version in a
+  # trailing comment (`@<sha> # vX.Y.Z`). Dependabot updates both the SHA and
+  # the comment, so keep that form when adding a step.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns:
+          - "*"
