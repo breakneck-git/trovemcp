@@ -32,8 +32,9 @@ class Collection:
     archived_fields: tuple[str, ...] = ("archived",)
     date_fields: Mapping[str, str] = field(default_factory=dict)
     relations: Mapping[str, str] = field(default_factory=dict)
-    # Names that hold the values a path reached (join.py), as a list. Not in the
-    # schema: a description made for one query, never read from trove.toml.
+    # Names that hold the values a path reached (join.py), as a list, or the ids of a
+    # relation not followed. Not in the schema: a description made for one query,
+    # never read from trove.toml.
     joined: tuple[str, ...] = ()
 
 

@@ -42,7 +42,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
@@ -87,7 +87,7 @@ from trove.schema_map import (
     resolve,
     window_line,
 )
-from trove.settings import Settings, Source, canonical_id, zone_of
+from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import is_pages, merge
 from trove.version import schema_hash, stored_version
 from trove.write_base import CALLER_MAX, cut
@@ -265,6 +265,8 @@ class _Cached:
     properties: dict[str, Any]
     # What it was read as: a collection name may pass to another data source.
     source: Source
+    # The collections its relations were looked for in (`_targets`).
+    targets: dict[str, str]
 
 
 class Catalog:
@@ -300,11 +302,13 @@ class Catalog:
             # One selection: the states and the set of collections agree.
             with _snapshot(conn):
                 rows = conn.execute(_STATES).fetchall()
-                stored = conn.execute("SELECT id, collection FROM data_sources").fetchall()
+                stored = conn.execute(
+                    "SELECT id, collection, schema_json IS NOT NULL FROM data_sources"
+                ).fetchall()
         known = merge(self._settings, [(r[0], r[1]) for r in stored])
-        return Answer(
-            self, {row["collection"]: dict(row) for row in rows}, {s.name: s for s in known}
-        )
+        states = {row["collection"]: dict(row) for row in rows}
+        return Answer(self, states, {s.name: s for s in known},
+                      _targets(known, states, {bare(r[0]) for r in stored if r[2]}))
 
     def check_condition(
         self, name: str, where: dict[str, Any], fields: Iterable[str] = ()
@@ -370,7 +374,7 @@ class Catalog:
             return DatabaseBusy(self._path, code)
         return DatabaseUnreadable(self._path, str(exc))
 
-    def _reload(self, name: str, wanted: Source) -> _Cached:
+    def _reload(self, name: str, wanted: Source, targets: dict[str, str]) -> _Cached:
         with self._reading() as conn, _snapshot(conn):
             state = conn.execute(_STATES + " WHERE collection = ?", (name,)).fetchall()
             source = conn.execute(
@@ -396,7 +400,7 @@ class Catalog:
             schema = SchemaMap.from_json(source[0]["schema_json"], source[0]["schema_prev_json"])
         except ValueError as exc:
             raise CollectionUnavailable(name, f"its schema cannot be read: {exc}") from None
-        spec, degraded = resolve(wanted, schema)
+        spec, degraded = resolve(wanted, schema, targets)
         properties = json.loads(source[0]["schema_json"]).get("properties") or {}
         row = dict(state[0])
         return _Cached(
@@ -409,6 +413,7 @@ class Catalog:
             source_id=source[0]["id"],
             properties=properties,
             source=wanted,
+            targets=targets,
         )
 
 
@@ -416,11 +421,13 @@ class Answer:
     """The view of one answer, built on one selection of `sync_state`."""
 
     def __init__(
-        self, catalog: Catalog, states: dict[str, dict[str, Any]], known: dict[str, Source]
+        self, catalog: Catalog, states: dict[str, dict[str, Any]], known: dict[str, Source],
+        targets: dict[str, str],
     ) -> None:
         self._catalog = catalog
         self._states = states
         self._known = known
+        self._targets = targets
 
     @property
     def names(self) -> list[str]:
@@ -625,6 +632,12 @@ class Answer:
         schema = self._current(name).schema
         pid = schema.id_of(field_name)
         return field_name == "id" or (pid is not None and schema.type_of(pid) == "relation")
+
+    def unfollowed(self, name: str, field_name: str) -> bool:
+        """Whether the field is a relation whose pages have no names here: trove.toml
+        gives it no collection, and its database is none the sync holds (`_targets`)."""
+        return (field_name not in PAGE_KEYS and self.holds_page_ids(name, field_name)
+                and field_name not in self.collection(name).relations)
 
     def field_problem(self, name: str, field_name: str) -> str | None:
         """Why the collection cannot answer for this field, or None when it can: a
@@ -845,11 +858,32 @@ class Answer:
             cached = cache.get(name)
             wanted = self._source(name)
             if cached is None or cached.data_rev != state["data_rev"] or cached.source != wanted:
-                cached = self._catalog._reload(name, wanted)
+                cached = self._catalog._reload(name, wanted, self._targets)
                 cache[name] = cached
                 # The reread is newer than the selection: this answer reports its stamps.
                 self._states[name] = cached.state
+            elif cached.targets != self._targets:
+                # A collection came or went: only where the relations lead is read
+                # again, not the pages. It adds no line to `degraded` (`resolve`).
+                spec, _ = resolve(wanted, cached.schema, self._targets)
+                cached = replace(cached, spec=spec, targets=self._targets)
+                cache[name] = cached
         return cached
+
+
+def _targets(
+    known: Iterable[Source], states: dict[str, dict[str, Any]], read: set[str]
+) -> dict[str, str]:
+    """The collections a relation read from the schema is followed into: bare data source
+    id -> name. One that is not registered, whose schema the sync has not read (`read`
+    has the bare ids of those it has) or that is gone is left out: following it would
+    refuse a condition by id too, which needs nothing of the target."""
+    return {
+        key: source.name for source in known
+        if (key := bare(source.data_source_id)) in read
+        and (state := states.get(source.name)) is not None
+        and state["attempt_http"] not in GONE
+    }
 
 
 @contextmanager

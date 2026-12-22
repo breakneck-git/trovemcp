@@ -8,7 +8,7 @@ to reason about.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Self
@@ -35,8 +35,8 @@ from trove.write_values import (
 )
 
 __all__ = [
-    "ANY_OF", "BODY_TEXT_MAX", "QueryResult", "body_texts", "condition_fields", "range_on",
-    "run_query", "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids",
+    "ANY_OF", "BODY_TEXT_MAX", "QueryResult", "body_texts", "condition_fields", "names_no_id",
+    "range_on", "run_query", "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
@@ -279,18 +279,35 @@ def _collect_fields(where: Any, found: list[str]) -> None:
 def range_on(where: Any, field: str) -> str | None:
     """The first date operator the condition compares `field` with, `any_of`
     alternatives included; None when there is none."""
+    return next((operator for test in _tests_of(where, field) if isinstance(test, dict)
+                 for operator in test if operator in _DATE_OPERATORS), None)
+
+
+def names_no_id(where: Any, field: str) -> bool:
+    """Whether the condition compares `field` with anything but page ids and null,
+    `any_of` alternatives included: a name, where the field holds ids. An `in` or `not_in`
+    without a list is left for `run_query` to refuse."""
+    for test in _tests_of(where, field):
+        operands = [test] if not isinstance(test, dict) else [
+            operand for operator, operand in test.items()
+            if operator in ("eq", "not", "contains")
+            or (operator in ("in", "not_in") and isinstance(operand, list))
+        ]
+        if any(leaf is not None and not (isinstance(leaf, str) and canonical_id(leaf))
+               for leaf in _leaves(operands)):
+            return True
+    return False
+
+
+def _tests_of(where: Any, field: str) -> Iterator[Any]:
+    """Every test the condition makes of `field`, `any_of` alternatives included."""
     if not isinstance(where, dict):
-        return None
-    test = where.get(field)
-    if isinstance(test, dict):
-        for operator in test:
-            if operator in _DATE_OPERATORS:
-                return operator
+        return
+    if field in where:
+        yield where[field]
     alternatives = where.get(ANY_OF)
     for alternative in alternatives if isinstance(alternatives, list) else ():
-        if found := range_on(alternative, field):
-            return found
-    return None
+        yield from _tests_of(alternative, field)
 
 
 def _validate(
@@ -535,8 +552,8 @@ def _may_be_title(operand: Any) -> bool:
 
 
 def _named(field: str, collection: Collection | None) -> bool:
-    """A field whose list is read by what is in it: a relation (its ids and the titles
-    of its pages, join.py) or the values of a path. A lone value on one means "is one
+    """A field whose list is read by what is in it: a relation (its ids and, followed, the
+    titles of its pages, join.py) or the values of a path. A lone value on one means "is one
     of them", where on any other list it is refused (`_refuse_lone_on_list`)."""
     return collection is not None and (field in collection.relations or field in collection.joined)
 

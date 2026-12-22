@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from trove.config import Collection
 from trove.flatten import PAGE_KEYS
-from trove.settings import Source
+from trove.settings import Source, bare
 
 
 def property_name(key: str, prop: Mapping[str, Any]) -> str:
@@ -30,11 +31,21 @@ def with_name(key: str, prop: Mapping[str, Any]) -> dict[str, Any]:
     return {**prop, "name": property_name(key, prop)}
 
 
+def relation_target(prop: Mapping[str, Any]) -> str | None:
+    """The data source a relation of the schema points at, by id as the API spells it;
+    None for a property that is no relation, or one the API does not say it of."""
+    body = prop.get("relation") if prop.get("type") == "relation" else None
+    target = body.get("data_source_id") if isinstance(body, Mapping) else None
+    return target if isinstance(target, str) else None
+
+
 @dataclass(frozen=True)
 class _Property:
     pid: str
     name: str
     kind: str
+    # `relation_target` of a relation.
+    target: str | None = None
 
 
 class SchemaMap:
@@ -73,6 +84,11 @@ class SchemaMap:
         prop = self._by_id.get(pid)
         return prop.kind if prop else None
 
+    def target_of(self, pid: str) -> str | None:
+        """The data source the relation points at (`relation_target`)."""
+        prop = self._by_id.get(pid)
+        return prop.target if prop else None
+
     def renamed(self, old_name: str) -> str | None:
         """The current name of the property that was once called `old_name` (same
         id); None if it is gone or was not renamed, or there is no such hint."""
@@ -108,7 +124,8 @@ def _properties(text: str) -> list[_Property]:
         pid, kind = prop.get("id"), prop.get("type")
         if not isinstance(pid, str) or not isinstance(kind, str):
             raise ValueError(f"schema property {name!r} has no id or no type")  # noqa: TRY004
-        out.append(_Property(pid=pid, name=property_name(name, prop), kind=kind))
+        out.append(_Property(pid=pid, name=property_name(name, prop), kind=kind,
+                             target=relation_target(prop)))
     return out
 
 
@@ -145,13 +162,16 @@ def window_line(sm: SchemaMap, pid: str, *, gone: bool) -> str:
     return f"{WINDOW_LINE} field {name} deleted"
 
 
-def resolve(source: Source, sm: SchemaMap) -> tuple[Collection, list[str]]:
+def resolve(
+    source: Source, sm: SchemaMap, targets: Mapping[str, str] = MappingProxyType({})
+) -> tuple[Collection, list[str]]:
     """The collection's roles turned from property ids into names.
 
-    A date trove.toml does not declare is read from the schema, field by field, by the
-    type of the property (`_DATE_KEYS`): a declared one stands as declared, and a formula
-    or a rollup is no date, since the schema does not say what it gives. The page's own
-    times are dates too.
+    A date or a relation trove.toml does not declare is read from the schema, field by
+    field: a date by the type of the property (`_DATE_KEYS`), a relation by the data
+    source it points at, when `targets` has it (bare id -> collection). A declared one
+    stands as declared, and a formula or a rollup is neither, since the schema does not
+    say what it gives. The page's own times are dates too. What is read adds no line.
 
     A role on an id the schema lacks, or on one of a type the role cannot read,
     is switched off, and its line goes in the list: the answer says what it
@@ -193,6 +213,11 @@ def resolve(source: Source, sm: SchemaMap) -> tuple[Collection, list[str]]:
         n: target for p, target in source.relations.items()
         if (n := named(p, "relations", _RELATIONS, "the relation is not followed")) is not None
     }
+    # After the declared ones: where one field stands for all, it is the first declared.
+    for pid, name in sm.names().items():
+        target = targets.get(bare(sm.target_of(pid) or ""))
+        if target is not None and name not in PAGE_KEYS:
+            relations.setdefault(name, target)
     if source.window_field is not None:
         kind = sm.type_of(source.window_field)
         if kind != "date":

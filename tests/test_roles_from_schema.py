@@ -6,17 +6,29 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import NOW, NOW_DT, SyncDb, page_id, schema, settings_for
+from db_fixtures import (
+    NOW,
+    NOW_DT,
+    SyncDb,
+    ds_id,
+    page_id,
+    schema,
+    settings_for,
+    settings_toml,
+    with_loan_checkins,
+)
 
 from trove.answers import query
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.errors import BadCondition
+from trove.schema_map import SchemaMap, resolve
 from trove.server import Tools
-from trove.settings import Settings
+from trove.settings import Settings, bare, load_settings
 from trove.sync import write
 
 A_DAY = {"start": "2026-10-09", "end": None, "time_zone": None}
@@ -38,6 +50,12 @@ def without_dates(settings: Settings) -> Settings:
     """The settings with every date left for the schema to say."""
     return replace(settings, sources=tuple(
         replace(source, date_fields={}) for source in settings.sources))
+
+
+def undeclared(settings: Settings) -> Settings:
+    """The settings with every date and relation left for the schema to say."""
+    return replace(settings, sources=tuple(
+        replace(source, date_fields={}, relations={}) for source in settings.sources))
 
 
 def tools_of(settings: Settings, scenarios: Scenarios | None = None) -> Tools:
@@ -229,12 +247,233 @@ def test_grouping_by_a_computed_date_says_it_is_no_date_property(dated: SyncDb) 
 
 def test_the_items_of_the_export_do_not_depend_on_the_roles(dated: SyncDb) -> None:
     declared = settings_for(dated.path)
-    undeclared = replace(declared, sources=tuple(
-        replace(source, date_fields={}, relations={}) for source in declared.sources))
 
     for name in ("loans", "members", "notices", "checkins", "pages"):
         said, read = (
             json.dumps(query(Catalog(settings, now=lambda: NOW_DT), name, limit=None,
                              answer_chars=None)["items"])
-            for settings in (declared, undeclared))
+            for settings in (declared, undeclared(declared)))
         assert read == said
+
+
+# --- relations -----------------------------------------------------------------------
+
+UNKNOWN = page_id(999)
+RELATION_QUESTIONS: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = [
+    ("query", ("loans", {"Member": "Greta"}), {}),
+    ("query", ("loans", {"Member": {"contains": "gre"}}), {}),
+    ("query", ("loans", {"Member": {"in": ["Greta"]}}), {}),
+    ("query", ("loans", {"Member": {"not": "Greta"}}), {}),
+    ("query", ("loans", {"Member": {"not_in": ["Greta"]}}), {}),
+    ("query", ("loans", {"Member": {"contains": page_id(1)}}), {}),
+    ("query", ("loans", {"Member": [page_id(1)]}), {}),
+    ("query", ("loans", {"Member": None}), {}),
+    ("query", ("loans", {"Member.Name": "Greta"}), {}),
+    ("query", ("loans", {"Member.Loans.Due": {"before": "today"}}), {}),
+    ("query", ("checkins", {"Loan.Name": "Drill"}), {}),
+    ("query", ("checkins", {"Loan.Member": "Greta"}), {}),
+    ("query", ("checkins",), {}),
+    ("query", ("members",), {}),
+    ("aggregate", ("loans", "Member"), {}),
+    ("aggregate", ("loans", ["Member", "Due"]), {"bucket": "month"}),
+    ("aggregate", ("checkins", "Loan.Member"), {}),
+    ("project_dossier", ("Greta",), {}),
+    ("briefing", ("2026-10-18",), {}),
+    ("describe", (), {}),
+    ("status", (), {}),
+]
+SCENARIOS = Scenarios(projects_collection="members", briefing_sections=(
+    {"title": "late", "collection": "loans", "where": {"Due": {"before": "$today"}},
+     "sort": "Due"},
+    {"title": "by member", "collection": "loans", "group_by": "Member"},
+))
+
+
+@pytest.fixture
+def lent(dated: SyncDb) -> SyncDb:
+    """A loan more, whose member is no page the database holds."""
+    dated.put("loans", 16, Name="Stray", Status="Open", Member=[UNKNOWN], Fee=1)
+    return dated
+
+
+@pytest.mark.parametrize(("tool", "args", "kwargs"), RELATION_QUESTIONS, ids=str)
+def test_a_relation_the_schema_says_answers_as_a_declared_one(
+    lent: SyncDb, tool: str, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> None:
+    declared = settings_for(lent.path)
+
+    said = outcome(lambda: getattr(tools_of(declared, SCENARIOS), tool)(*args, **kwargs))
+    read = outcome(
+        lambda: getattr(tools_of(undeclared(declared), SCENARIOS), tool)(*args, **kwargs))
+
+    assert read == said
+
+
+def test_the_shortest_config_reads_dates_and_relations(lent: SyncDb, tmp_path: Path) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text(settings_toml(lent.path, []))
+    tools = tools_of(load_settings(config), SCENARIOS)
+
+    assert names(tools.query("loans", {"Due": {"before": "today"}})) == ["Overdue"]
+    assert tools.query("loans", {"Member": "Greta"})["count"] == 4
+    assert tools.query("loans", {"Member.Name": "Greta"})["count"] == 4
+    by_member = tools.aggregate("loans", "Member")
+    assert by_member["groups"] == [{"key": "Greta", "value": 4}]
+    assert by_member["unresolved"] == 1
+    late, grouped = tools.briefing("2026-10-18")["sections"]
+    assert names(late) == ["Overdue"]
+    assert grouped["groups"] == [{"key": "Greta", "value": 4}]
+    related = tools.project_dossier("Greta")["related"]
+    assert {name: entry["count"] for name, entry in related.items()} == {
+        "loans": 4, "notices": 1}
+
+
+def test_a_relation_into_a_window_says_what_is_outside_it(dated: SyncDb) -> None:
+    old = page_id(998)
+    declared = with_loan_checkins(dated, old)
+
+    answer = tools_of(undeclared(declared)).query("loans", {"Name": "Varnish it"})
+
+    assert answer["outside_window"] == {
+        "Checkins": {"count": 1, "ids": [old], "truncated": False}}
+
+
+def test_a_dossier_names_the_declared_relation_first(sync_db: SyncDb) -> None:
+    write.store_schema(sync_db.conn, sync_db.sources["notices"], schema("notices"), NOW)
+    raw = schema("notices")
+    # Before Member in the schema, and not in trove.toml.
+    raw["properties"] = {"Author": {**raw["properties"]["Member"], "id": "p202", "name": "Author"},
+                         **raw["properties"]}
+    write.store_schema(sync_db.conn, sync_db.sources["notices"], raw, NOW)
+
+    entry = tools_of(settings_for(sync_db.path), SCENARIOS).project_dossier("Greta")[
+        "related"]["notices"]
+
+    assert (entry["field"], entry["fields"]) == ("Member", ["Member", "Author"])
+
+
+def test_a_declared_target_stands_over_the_one_of_the_schema() -> None:
+    sm = SchemaMap.from_json(json.dumps(schema("loans")), None)
+    source = settings_for(Path("unused.db")).sources[0]
+    targets = {bare(ds_id(2)): "members"}
+
+    spec, lines = resolve(replace(source, relations={"p003": "branches"}), sm, targets)
+    assert (dict(spec.relations), lines) == ({"Member": "branches"}, [])
+    spec, lines = resolve(replace(source, relations={}), sm, targets)
+    assert (dict(spec.relations), lines) == ({"Member": "members"}, [])
+
+
+# A relation whose target cannot be followed.
+
+
+def _excluded(sync: SyncDb, settings: Settings) -> Settings:
+    return replace(settings, sync=replace(settings.sync, exclude=(ds_id(2),)))
+
+
+def _gone(sync: SyncDb, settings: Settings) -> Settings:
+    sync.fail("members", NOW, "Notion answered 404", http=404)
+    return settings
+
+
+def _unread(sync: SyncDb, settings: Settings) -> Settings:
+    sync.conn.execute("UPDATE data_sources SET schema_json = NULL WHERE collection = 'members'")
+    return settings
+
+
+def _unregistered(sync: SyncDb, settings: Settings) -> Settings:
+    sync.conn.execute("DELETE FROM sync_state WHERE collection = 'members'")
+    return settings
+
+
+def _unnamed(sync: SyncDb, settings: Settings) -> Settings:
+    raw = schema("loans")
+    raw["properties"]["Member"]["relation"] = {"type": "single_property", "single_property": {}}
+    write.store_schema(sync.conn, sync.sources["loans"], raw, NOW)
+    return settings
+
+
+@pytest.fixture(params=[_excluded, _gone, _unread, _unregistered, _unnamed],
+                ids=lambda how: how.__name__.strip("_"))
+def unfollowed(request: pytest.FixtureRequest, lent: SyncDb) -> Tools:
+    settings = undeclared(settings_for(lent.path))
+    return tools_of(request.param(lent, settings))
+
+
+def test_an_unfollowed_relation_is_compared_by_id(unfollowed: Tools) -> None:
+    greta = page_id(1)
+    for where, count in (
+        ({"Member": {"contains": greta}}, 4),
+        ({"Member": {"contains": greta.replace("-", "")}}, 4),
+        ({"Member": {"in": [greta, UNKNOWN]}}, 5),
+        ({"Member": {"not": greta}}, 1),
+        ({"Member": {"not_in": [UNKNOWN]}}, 4),
+        ({"Member": [greta]}, 4),
+        ({"Member": None}, 0),
+        ({"Member": {"exists": True}}, 5),
+        ({"any_of": [{"Member": {"contains": UNKNOWN}}, {"Name": "Drill"}]}, 2),
+    ):
+        assert unfollowed.query("loans", where)["count"] == count, where
+    assert unfollowed.query("checkins", {"Loan.Member": greta})["count"] == 1
+    assert unfollowed.query("checkins", {"Loan.Member": {"exists": True}})["count"] == 1
+
+
+@pytest.mark.parametrize("test", [
+    "Greta", {"eq": "Greta"}, {"in": [page_id(1), "Greta"]}, {"not": "Greta"},
+    {"not_in": ["Greta"]}, {"contains": "Gre"}, ["Greta"], {"in": [["Greta"]]},
+    "", 5, {"not": 5},
+], ids=str)
+def test_an_unfollowed_relation_compared_by_name_is_refused(unfollowed: Tools, test: Any) -> None:
+    said = "Member points at a database Trove does not sync: compare it by page id"
+
+    for where in ({"Member": test}, {"any_of": [{"Name": "Drill"}, {"Member": test}]}):
+        with pytest.raises(BadCondition, match=said):
+            unfollowed.query("loans", where)
+        with pytest.raises(BadCondition, match=said):
+            unfollowed.aggregate("loans", "Name", where=where)
+    with pytest.raises(BadCondition, match=said):
+        unfollowed.query("checkins", {"Loan.Member": test})
+
+
+def test_an_unfollowed_relation_ends_a_path_and_groups_by_id(unfollowed: Tools) -> None:
+    with pytest.raises(BadCondition, match="Member.Name.*Member in loans points at a database "
+                                           "Trove does not sync"):
+        unfollowed.query("loans", {"Member.Name": "Greta"})
+
+    assert unfollowed.aggregate("loans", "Member")["groups"] == [
+        {"key": page_id(1), "value": 4}, {"key": UNKNOWN, "value": 1}]
+
+
+# The set of collections moves under one server.
+
+
+def test_a_database_that_comes_or_goes_changes_the_next_answer_without_reading_pages(
+    tmp_path: Path,
+) -> None:
+    sync = SyncDb(tmp_path / "trove.db")
+    sync.register(["loans"])
+    sync.put("loans", 11, Name="Drill", Member=[page_id(1)])
+    sync.succeed("loans", NOW)
+    cat = Catalog(replace(settings_for(sync.path), sources=()), now=lambda: NOW_DT)
+    tools = Tools(cat, Scenarios())
+    by_name, by_id = {"Member": "Greta"}, {"Member": {"contains": page_id(1)}}
+
+    before = cat.answer()
+    held = before.load("loans")
+    with pytest.raises(BadCondition, match="does not sync"):
+        tools.query("loans", by_name)
+
+    sync.register(["members"])
+    sync.put("members", 1, Name="Greta")
+    sync.succeed("members", NOW)
+    assert names(tools.query("loans", by_name)) == ["Drill"]
+    # An answer begun before keeps the collections it began with.
+    assert dict(before.collection("loans").relations) == {}
+    assert dict(cat.answer().collection("loans").relations) == {"Member": "members"}
+
+    sync.fail("members", NOW, "Notion answered 404", http=404)
+    with pytest.raises(BadCondition, match="does not sync"):
+        tools.query("loans", by_name)
+    assert names(tools.query("loans", by_id)) == ["Drill"]
+
+    assert cat.answer().load("loans") is held
+    sync.close()

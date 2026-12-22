@@ -193,6 +193,21 @@ READER_FIELDS: dict[str, dict[str, tuple[str, str]]] = {
 }
 
 
+# relation property id -> the collection it points at, those of `with_loan_checkins` and
+# `with_member_branches` too.
+_TARGETS = {
+    "p003": "members", "p009": "loans", "p011": "members", "p016": "loans",
+    "p018": "checkins", "p019": "branches", "p108": "branches", "p110": "members",
+}
+
+
+def _schema_body(pid: str, kind: str) -> dict[str, Any]:
+    if kind != "relation" or pid not in _TARGETS:
+        return {}
+    return {"data_source_id": _DS[_TARGETS[pid]], "type": "single_property",
+            "single_property": {}}
+
+
 def schema(collection: str, extra: dict[str, tuple[str, str]] | None = None) -> dict:
     """The data source object as the API sends it, as `store_schema` keeps it."""
     props = {**SCHEMAS[collection], **(extra or {})}
@@ -200,7 +215,7 @@ def schema(collection: str, extra: dict[str, tuple[str, str]] | None = None) -> 
         "object": "data_source",
         "id": _DS[collection],
         "properties": {
-            name: {"id": pid, "name": name, "type": kind, kind: {}}
+            name: {"id": pid, "name": name, "type": kind, kind: _schema_body(pid, kind)}
             for name, (pid, kind) in props.items()
         },
     }

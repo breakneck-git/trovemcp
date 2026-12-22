@@ -15,6 +15,7 @@ from db_fixtures import (
     NOW,
     NOW_DT,
     SyncDb,
+    ds_id,
     page_id,
     schema,
     settings_for,
@@ -570,8 +571,9 @@ def test_a_relation_the_sync_does_not_follow_reads_an_id_the_same_way(
     linked: Tools, sync_db: SyncDb
 ) -> None:
     settings = settings_for(sync_db.path)
-    srcs = tuple(replace(s, relations={}) if s.name == "loans" else s for s in settings.sources)
-    cat = Catalog(replace(settings, sources=srcs), now=lambda: NOW_DT)
+    srcs = tuple(replace(s, relations={}) for s in settings.sources if s.name != "members")
+    sync = replace(settings.sync, exclude=(ds_id(2),))
+    cat = Catalog(replace(settings, sources=srcs, sync=sync), now=lambda: NOW_DT)
     tools = Tools(cat, Scenarios())
 
     plain = MEMBER.replace("-", "")

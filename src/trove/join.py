@@ -8,6 +8,7 @@ schema stays as the sync wrote it.
   page as well as with its id, with every operator `query` has; `contains` takes a
   part of the title, or the whole id. A path that ends in a relation is compared in
   the same way.
+  A relation into a database Trove does not hold has ids alone: a name is refused.
 - `Manuscript.Author` on a review is the author of the reviewed manuscript,
   `Manuscript.Author.Imprint` that author's imprint: field names joined by dots, every
   name but the last a relation. A path reaches a set of values (a manuscript has
@@ -38,6 +39,7 @@ from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
 from trove.query import (
     condition_fields,
+    names_no_id,
     range_on,
     run_query,
     undetermined_fields,
@@ -102,6 +104,9 @@ class Grouped:
     notes: Notes = field(default_factory=Notes)
 
 
+_NOT_SYNCED = "points at a database Trove does not sync"
+
+
 def annotate(block: dict[str, Any], *notes: Notes) -> None:
     """Put the notes into a collection block (`describe.about`) beside what it says of the
     queried collection's own fields."""
@@ -140,6 +145,10 @@ def parse_path(answer: Answer, name: str, text: str) -> Path | None:
         if problem:
             raise BadCondition(text, f"{part} in {here}: {problem}")
         target = answer.collection(here).relations.get(part)
+        if target is None and answer.unfollowed(here, part):
+            raise BadCondition(
+                text, f"{part} in {here} {_NOT_SYNCED}, so the path cannot go on through it"
+            )
         if target is None:
             raise BadCondition(
                 text, f"{part} is not a relation of {here}, so the path cannot go on through it"
@@ -208,16 +217,16 @@ def narrow(
     for each in fields:
         path = paths.get(each)
         holder, last = (path.collection, path.last) if path else (name, each)
+        if answer.unfollowed(holder, last) and names_no_id(where, each):
+            raise BadCondition(each, f"{last} {_NOT_SYNCED}: compare it by page id")
         if each != "id" and answer.holds_page_ids(holder, last):
             titled = path is not None and last in answer.collection(holder).relations
             where, spelled[each] = with_linked_ids(where, each, lists_as_written=titled)
-    if not paths and not names and not any(spelled.values()):
+    # Relations not followed have no titles to read: they are compared by id alone.
+    unfollowed = [each for each in fields if each not in paths and answer.unfollowed(name, each)]
+    if not paths and not names and not unfollowed:
         return Narrowed(run_query(items, where=where, collection=spec, calendar=calendar).items)
 
-    # Relations not followed have no titles to read; they are copied only to
-    # stand a spelling beside the id.
-    unfollowed = [each for each, others in spelled.items()
-                  if others and each not in names and each not in paths]
     index = _Index(answer)
     # What a path reads depends on the ids of its first relation alone: items that
     # link the same way share one reading (`_Index.reach`), and nothing changes it.
@@ -234,14 +243,14 @@ def narrow(
             )
         for each in unfollowed:
             ids = _ids(item.get(each))
-            copy[each] = _as_relation(ids, [], item.get(each), spelled[each])
+            copy[each] = _as_relation(ids, [], item.get(each), spelled.get(each))
         for text, path in paths.items():
             key = (text, _first(path, item))
             if key not in reads:
                 reads[key] = _as_condition_reads(index.reach(path, item), spelled.get(text))
             copy[text] = reads[key]
         copies.append(copy)
-    view = replace(spec, joined=(*spec.joined, *paths))
+    view = replace(spec, joined=(*spec.joined, *paths, *unfollowed))
     matched = run_query(copies, where=where, collection=view, calendar=calendar).items
     kept = {c["id"] for c in matched}
     notes = replace(index.notes(), undetermined=_undetermined(matched, where, view, calendar))

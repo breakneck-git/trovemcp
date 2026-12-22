@@ -12,6 +12,7 @@ from trove.db import PAGES
 from trove.domain import outside_entry
 from trove.errors import CollectionUnavailable
 from trove.flatten import CAP
+from trove.schema_map import relation_target
 from trove.settings import bare
 from trove.write_base import OPTION_KINDS
 
@@ -219,8 +220,7 @@ def _properties(
                 entry["options"] = [
                     o["name"] for o in options if isinstance(o, dict) and "name" in o
                 ] if isinstance(options, list) else []
-            elif kind == "relation" and isinstance(body.get("data_source_id"), str):
-                target = body["data_source_id"]
+            elif (target := relation_target(prop)) is not None:
                 entry["target"] = by_source.get(bare(target), target)
         out[prop_name] = entry
     return out
