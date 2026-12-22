@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
+from support import aged
 from test_append_body import priced
 from test_body import block, other
 from test_read_body import _put
@@ -631,7 +632,7 @@ def _worker(daemon: Daemon) -> bodies.Worker:
     """The sync's reader of bodies beside the daemon's writes, as `trove-sync` has
     it: the same connection and client, the host's clock."""
     settings = replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=6000))
-    worker = bodies.Worker(daemon.conn, daemon.client, settings, lambda: datetime.now(UTC))
+    worker = aged(bodies.Worker(daemon.conn, daemon.client, settings, lambda: datetime.now(UTC)))
     worker.start()
     return worker
 
@@ -757,8 +758,8 @@ def test_a_template_applied_has_the_body_read_only_once_notion_had_time_to_fill_
     _kept(daemon)
     ahead = [0.0]
     settings = replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=6000))
-    worker = bodies.Worker(daemon.conn, daemon.client, settings,
-                           lambda: datetime.now(UTC) + timedelta(seconds=ahead[0]))
+    worker = aged(bodies.Worker(daemon.conn, daemon.client, settings,
+                                lambda: datetime.now(UTC) + timedelta(seconds=ahead[0])))
     worker.start()
 
     answer = daemon.call(op="apply_template", profile="editor", page_id=P1, template="default")

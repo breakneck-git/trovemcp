@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
-from support import NOTION_VERSION, FakeClock, client_for
+from support import NOTION_VERSION, FakeClock, aged, client_for
 from test_body import block
 
 from trove import body, body_held, body_search, db
@@ -83,7 +83,10 @@ def put_body(fake: FakeNotion, parent: str, blocks: list[dict]) -> None:
 
 
 def runner_for(conn, fake, clock: FakeClock, settings: Settings) -> Runner:
+    """A started runner, an interval after its process began: the bucket of its
+    bodies holds what that interval earned."""
     runner = Runner(conn, client_for(fake), settings, clock=clock, sleep=clock.sleep)
+    clock.advance(settings.host.incremental_interval_s)
     runner.start()
     return runner
 
@@ -863,13 +866,12 @@ def synced(conn, fake, clock: FakeClock, *pages: int, **settings) -> None:
 
 def worker_for(conn, fake, clock, settings: Settings | None = None, *,
                empty: bool = False) -> bodies.Worker:
-    """A started worker; its bucket of requests full, as a new process has it,
-    or with `empty` spent now: a round reads what the clock earns from here."""
+    """A started worker; its bucket of requests full, as in a process an
+    interval old, or with `empty` as a new process has it: a round reads what
+    the clock earns from here."""
     worker = bodies.Worker(conn, client_for(fake), settings or settings_for(), clock)
     worker.start()
-    if empty:
-        worker._carried, worker._filled = 0.0, clock.now
-    return worker
+    return worker if empty else aged(worker)
 
 
 def after(worker: bodies.Worker, clock: FakeClock, seconds: float,
@@ -1381,6 +1383,33 @@ def test_bodies_spend_no_more_than_rpm_over_a_long_run_of_slow_ticks(
     assert spent >= 20 * 2  # every round read some, though none had a pause
 
 
+def test_a_new_worker_reads_no_body_before_time_has_passed(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", "later")])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
+
+    worker.drain(60, threading.Event())
+
+    assert body_gets(fake) == [] and stored(conn, 1) is None
+
+
+def test_restarts_in_a_row_spend_no_more_than_rpm(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, *range(1, 101))
+    for n in range(1, 101):  # one request a body, more than the restarts may read
+        put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
+    mark = len(fake.requests)
+    began = clock.now
+
+    for _ in range(5):  # a process lives 10 s, and the next starts at once
+        worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
+        after(worker, clock, 10)
+
+    window = (clock.now - began).total_seconds()
+    assert len(body_gets(fake, mark)) <= 60 * window / 60 + 60 * 15 / 60
+
+
 def test_a_debt_is_paid_before_any_body_is_read(conn, fake) -> None:
     clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
@@ -1420,6 +1449,89 @@ def test_no_body_is_asked_for_while_notion_asks_to_wait_after_a_429(conn, fake) 
 
     assert seen[0] == (30, 0)  # the wait Notion asked for, and no body asked meanwhile
     assert len(body_gets(fake, mark)) > 0  # read after it
+    # The pause of the backoff in all, the wait Notion asked for part of it.
+    assert seen[1][0] == runner.backoff.interval() - 30
+
+
+def test_a_stop_in_the_wait_notion_asked_for_reads_no_body(conn, fake) -> None:
+    for n in range(1, 41):
+        fake.put_page(DS_A, loan(n))
+        put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
+    clock = FakeClock(T0, stop_after=1)
+    runner = runner_for(conn, fake, clock, settings_for(rpm=60))
+    run_once(runner, clock)
+    clock.advance(15)
+    fake.fail(r"/query$", 429, times=1, retry_after="30")
+    mark = len(fake.requests)
+    stop = threading.Event()
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        stop.set()  # SIGTERM in the wait
+
+    runner._sleep = sleep
+    runner.run(stop)
+
+    assert sleeps == [30] and body_gets(fake, mark) == []
+
+
+def test_a_tick_after_an_idle_stretch_comes_at_once(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing to read: the time the bucket would take is not slept."""
+    clock = FakeClock(T0, stop_after=1)
+    runner = runner_for(conn, fake, clock, settings_for(rpm=600))  # 50 s of bucket
+    ticks_take(monkeypatch, clock, 20)
+
+    assert run_rounds(runner, clock, 3) == [0, 0, 0]
+
+
+def test_a_stretch_cut_by_time_keeps_its_unspent_requests(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, *range(1, 41))
+    for n in range(1, 41):
+        put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
+    real = Reader.page
+    slow = [True]
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        if slow[0]:
+            clock.advance(2)  # Notion answers in two seconds
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    after(worker, clock, 10)  # ten requests earned, five sent in the ten seconds
+    assert len(body_gets(fake)) == 5
+    slow[0] = False
+
+    after(worker, clock, 1)  # the five left, and eleven seconds since: the cap
+
+    assert len(body_gets(fake)) == 5 + 15
+
+
+def test_a_round_that_cannot_reach_notion_keeps_no_more_than_one_request(conn, fake) -> None:
+    """A body read empty asks for its page, whether it is in the trash: Notion
+    answers that with nothing, and the round ends with its budget unspent."""
+    clock = FakeClock(T0, stop_after=1)
+    fake.put_page(DS_A, loan(1, edited="2026-10-16T11:00:00.000Z"))  # the freshest
+    for n in range(2, 22):
+        fake.put_page(DS_A, loan(n))
+        put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
+    run_once(runner_for(conn, fake, clock, settings_for(enabled=False)), clock)
+    worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
+    tries = inspect.signature(NotionClient).parameters["max_retries"].default
+    fake.fail(rf"/v1/pages/{page_id(1)}$", 503, times=tries, retry_after="0")
+    after(worker, clock, 10)  # body 1 read empty, its page unanswered
+    assert stored(conn, 1) is None
+    mark = len(fake.requests)
+
+    after(worker, clock, 1)  # one request kept, one earned
+
+    assert len(body_gets(fake, mark)) + len(page_gets(fake, mark)) <= 2
 
 
 def test_a_stop_ends_the_stretch_of_bodies_under_way(
@@ -1442,7 +1554,7 @@ def test_a_stop_ends_the_stretch_of_bodies_under_way(
         return real(self, block_id, cursor)
 
     monkeypatch.setattr(Reader, "page", page)
-    runner._sleep = lambda seconds: None
+    runner._sleep = clock.advance
     runner.run(stop)
 
     assert len(sent) == 3
@@ -1676,7 +1788,7 @@ def test_a_slow_answer_takes_its_round_trip_off_the_time_of_the_read(conn, fake)
                         clock=lambda: float(next(ticks)))
     worker = bodies.Worker(conn, slow, settings_for(), clock)
 
-    worker.drain(15, threading.Event())
+    after(worker, clock, 15)
 
     assert stored(conn, 1)["synced_at"] == "2026-10-17T12:00:53.000Z"
 
@@ -1953,8 +2065,8 @@ def test_a_round_across_the_hour_counts_in_the_hour_it_began(conn, fake) -> None
     clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1, 2)
     stepping = FakeClock(T0, step=10, stop_after=1)
-    stepping.now = T0 - timedelta(seconds=15)  # 06:59:45, ten seconds a reading
     worker = worker_for(conn, fake, stepping)
+    stepping.now = T0 - timedelta(seconds=15)  # 06:59:45, ten seconds a reading
 
     worker.drain(60, threading.Event())
 

@@ -7,7 +7,11 @@ rpm, never fuller than one `incremental_interval_s` of them (`_bucket`); the
 stretch is the pause before the next tick, and at least the time the bucket
 takes at `[sync] rps` (`due`): a tick longer than the interval leaves no pause,
 and the bodies still get their share. So properties wait for bodies at most
-that long and one request more. The body is read and rendered as
+that long and one request more, but for two things: a body read empty has its
+page and the pages above read whether they are in the trash, up to
+`body_read.ABOVE_MAX` requests past the stretch, and a request that meets a 429
+waits there what Notion asks for. A new process starts with the bucket empty.
+The body is read and rendered as
 `read_body` reads and renders it — the children of the page level by level by
 `body_read.Reader`, `body.render` — so a stored body and a live one of the same
 tree are the same bytes. The page itself is not asked for: the sync knows it
@@ -133,10 +137,11 @@ class Worker:
         # The body being read when a pause ended, read on in the next.
         self._reading: _Reading | None = None
         # The requests in the bucket when it was last filled (`_bucket`), and
-        # when; never filled yet, it is full. Below zero, what a round spent
-        # over its budget, owed by the rounds after.
+        # when. A new process starts with it empty: restarts in a row send no
+        # more than rpm. Below zero, what a round spent over its budget, owed by
+        # the rounds after.
         self._carried = 0.0
-        self._filled: datetime | None = None
+        self._filled = clock()
         # A write journaled `pending` before this is one an earlier process left:
         # no write of this one is under way under it (`_written`).
         self._born = db.utc_now()
@@ -172,9 +177,7 @@ class Worker:
     def _bucket(self, now: datetime) -> float:
         """The requests the bodies may send at `now`: those left or owed when the
         bucket was last filled and rpm of them a minute since, no more than
-        `_cap`; full before it was ever filled."""
-        if self._filled is None:
-            return self._cap()
+        `_cap`."""
         earned = self._settings.bodies.rpm * max(0.0, (now - self._filled).total_seconds()) / 60
         return min(self._carried + earned, self._cap())
 

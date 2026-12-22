@@ -355,8 +355,10 @@ its blocks, and as much again for every block that has others in it: at the defa
 `rpm` of 60 that is up to about 60 short flat bodies a minute, and fewer the more
 nested blocks they have. The bodies get a stretch after every pass, however long
 the pass took: up to one `incremental_interval_s` worth of `rpm` requests, sent at
-`[sync] rps`. So a pass can start late by that long and one request more, at most:
-with `rpm` 60, an interval of 60 s and `rps` 3, by 20 s. When Notion answers 429,
+`[sync] rps`. So a pass can start late by that long and one request more: with
+`rpm` 60, an interval of 60 s and `rps` 3, by 20 s. Later still when a body read
+empty has its page and the pages above it checked for the trash (up to 16
+requests), or when Notion asks a body request to wait. When Notion answers 429,
 no body is read until the wait it asked for is over.
 
 ### Large databases, and many pages

@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from db_fixtures import SyncDb, page_id
+from support import aged
 from test_body_search import Bodies, empty_fake, kept_settings, tools_for  # noqa: F401 - fixtures
 
 from trove import db
@@ -207,7 +208,8 @@ def test_status_shows_when_the_sweep_last_queued_bodies(two: Bodies, sync_db) ->
     two.read(settings)
 
     later = datetime(2026, 10, 18, 8, 1, tzinfo=UTC) + timedelta(seconds=bodies.SWEEP_S + 60)
-    worker = bodies.Worker(sync_db.conn, two.worker(settings)._client, settings, lambda: later)
+    worker = aged(bodies.Worker(sync_db.conn, two.worker(settings)._client, settings,
+                                lambda: later))
     worker.drain(60, threading.Event())
 
     pending, first_done, swept = body_state(sync_db, settings, "loans")

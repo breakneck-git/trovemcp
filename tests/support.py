@@ -1,5 +1,5 @@
 """What test modules share beside the daemon: the API version, a client of the fake
-Notion, an empty fake and a clock a test moves."""
+Notion, an empty fake, a clock a test moves and a reader of bodies already under way."""
 
 from __future__ import annotations
 
@@ -12,8 +12,16 @@ from fake_notion import FakeNotion
 
 from trove.notion import NotionClient
 from trove.settings import SyncSettings
+from trove.sync import bodies
 
 NOTION_VERSION = SyncSettings().notion_version
+
+
+def aged(worker: bodies.Worker) -> bodies.Worker:
+    """`worker` as in a process an interval old: its bucket of body requests full,
+    where a new process starts it empty."""
+    worker._carried = worker._cap()
+    return worker
 
 
 def client_for(

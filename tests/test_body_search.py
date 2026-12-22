@@ -27,6 +27,7 @@ from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from support import (
     NOTION_VERSION,
+    aged,
     empty_fake,  # noqa: F401 - fixture
 )
 from test_body import block
@@ -71,8 +72,9 @@ class Bodies:
     def worker(self, settings: Settings | None = None) -> bodies.Worker:
         client = NotionClient("synthetic-token-0000", version=NOTION_VERSION,
                               base_url=self.fake.base_url, sleep=lambda s: None)
-        return bodies.Worker(self.sync_db.conn, client, settings or kept_settings(self.sync_db),
-                             lambda: datetime(2026, 10, 18, 8, 1, tzinfo=UTC))
+        return aged(bodies.Worker(self.sync_db.conn, client,
+                                  settings or kept_settings(self.sync_db),
+                                  lambda: datetime(2026, 10, 18, 8, 1, tzinfo=UTC)))
 
     def read(self, settings: Settings | None = None) -> None:
         """A start of the sync and one round of its queue."""

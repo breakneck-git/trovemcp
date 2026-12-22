@@ -29,8 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time and no body was read again, an edited one included. The bodies now get a
   stretch after every pass, from a bucket of up to one interval of `rpm`
   requests; a pass may start late by that bucket at `[sync] rps`, and one
-  request. After a 429 no body is asked for until the wait Notion asked for is
-  over.
+  request, or more when an empty body has the pages above it checked for the
+  trash or Notion asks a body request to wait. A new `trove-sync` starts with
+  the bucket empty. After a 429 no body is asked for until the wait Notion asked
+  for is over.
 
 ## [0.3.0] - 2026-12-22
 
