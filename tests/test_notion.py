@@ -269,6 +269,39 @@ def test_past_raising_429_a_read_is_sent_three_times_again(
     assert (len(fake.requests) - mark, time_.sleeps[-2:]) == (3, [7, 7])
 
 
+def test_raising_429_in_one_thread_leaves_the_requests_of_another_as_they_were(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    """The sync reads bodies under it while the daemon answers calls on the same client."""
+    fake.put_page(DS, make_page(1))
+    fake.fail(r"/v1/pages/", 429, times=2, retry_after="7")
+    client = timed_client(fake, time_)
+    read: list[str] = []
+
+    with client.raising_429():
+        other = threading.Thread(target=lambda: read.append(client.get_page(page_id(1))["id"]))
+        other.start()
+        other.join()
+
+    assert read == [page_id(1)]
+    assert (len(fake.requests), time_.sleeps) == (3, [7, 7])
+
+
+def test_raising_429_holds_past_the_end_of_one_inside_it(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    client = timed_client(fake, time_)
+    fake.fail(r"/query$", 429, times=1, retry_after="7")
+
+    with client.raising_429():
+        with client.raising_429():
+            pass
+        with pytest.raises(RateLimited):
+            client.query_data_source(DS, filter=None)
+
+    assert (len(fake.requests), time_.sleeps) == (1, [])
+
+
 def test_under_raising_429_a_5xx_is_retried_as_ever(fake: FakeNotion, time_: FakeTime) -> None:
     fake.fail(r"/query$", 500, times=10)
     client = timed_client(fake, time_)
