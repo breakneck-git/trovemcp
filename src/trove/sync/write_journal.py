@@ -33,6 +33,7 @@ from trove.sync import write
 from trove.version import canonical_json
 from trove.write_base import (
     Refused,
+    cut,
 )
 
 log = logging.getLogger("trove.sync.write")
@@ -818,8 +819,7 @@ def notion_error(exc: NotionHTTPError) -> str:
     have taken, tens of kilobytes of them."""
     text = f"HTTP {exc.status}" + (f" {exc.code}" if exc.code else "")
     words = exc.message or ""
-    if len(words) > _WORDS_MAX:
-        words = f"{words[:_WORDS_MAX]}… (cut: {len(words)} characters in all)"
+    words = cut(words, _WORDS_MAX)
     return text + (f": {words}" if words else "")
 
 

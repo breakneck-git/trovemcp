@@ -213,8 +213,10 @@ from trove.version import (
     stored_version,
 )
 from trove.write_base import (
+    CALLER_MAX,
     OPTION_KINDS,
     Refused,
+    cut,
     option_key,
 )
 from trove.write_protocol import COMMON_KEYS, READ_KEYS, WRITE_VALUE_CHARS_MAX
@@ -324,10 +326,6 @@ _check_tables()
 # inside the client's wait for an answer (`write_protocol.ANSWER_TIMEOUT_S`), so a
 # write kept waiting is told so and is never an answer lost.
 WRITE_WAIT_S = 60.0
-# The most of the caller a request names that its row keeps: one longer, or one
-# that is no text, is kept as text cut to it, `CUT` at its end; the call goes on.
-CALLER_MAX = 200
-CUT = "… (cut)"
 
 
 @dataclass(frozen=True)
@@ -351,9 +349,9 @@ class Call:
     def of(cls, op: str, request: dict, peer_uid: int | None) -> Call:
         profile = request.get("profile")
         caller = request.get("caller") or "interactive"
-        caller = caller if isinstance(caller, str) else str(caller)
-        if len(caller) > CALLER_MAX:
-            caller = caller[:CALLER_MAX - len(CUT)] + CUT
+        # One that is no text is kept as its text; past `CALLER_MAX` it is kept cut,
+        # and the call goes on.
+        caller = cut(caller if isinstance(caller, str) else str(caller), CALLER_MAX)
         page_id = request.get("page_id")
         return cls(
             op=op,
@@ -364,6 +362,13 @@ class Call:
             peer_uid=peer_uid,
             args=request,
         )
+
+    def page(self) -> str:
+        """The page the operation is carried out on: refused as `_page_id` refuses
+        when the request names no page id."""
+        if self.page_id is not None:
+            return self.page_id
+        return _page_id(self.args.get("page_id"))
 
 
 @dataclass(frozen=True)
@@ -553,16 +558,17 @@ class WriteService:
         call = Call.of(op, request, peer_uid)
         with self._client.priority():
             if op in READ_KEYS:
-                return self._level_read(op, call.args)
+                return self._level_read(call)
             return self._call(call)
 
-    def _level_read(self, op: str, request: dict) -> dict:
+    def _level_read(self, call: Call) -> dict:
         """A read of level read: no profile, no journal."""
+        op, request = call.op, call.args
         try:
             only(op, request, READ_KEYS[op])
             if op == "list_templates":
                 return self._list_templates(request.get("collection"), request.get("after"))
-            page_id = _page_id(request.get("page_id"))
+            page_id = call.page()
             if op == "comments":
                 return comments.read_comments(self._conn, self._client, page_id,
                                               request.get("anchor"), request.get("after"))
@@ -694,8 +700,8 @@ class WriteService:
             if op in writes_admin.KEYS:
                 return self._admin.call(journal, profile, op, request)
             if op == "move_page":
-                return self._move_page(journal, profile, request)
-            page_id = _page_id(request.get("page_id"))
+                return self._move_page(journal, profile, call)
+            page_id = call.page()
             source, stored = self._stored(
                 page_id, gone_too=op not in ("update_page", "update_page_destructive",
                                              "append_body", "replace_body",
@@ -705,7 +711,7 @@ class WriteService:
             journal.note(collection=source.name)
             with self._held(profile, LEVEL[op], source, page_id) as (live, admit):
                 if op in ("update_page", "update_page_destructive"):
-                    return self._update_page(journal, profile, request, page_id, source, stored,
+                    return self._update_page(journal, profile, call, page_id, source, stored,
                                              live)
                 if op == "append_body":
                     return body_write.append_body(self._conn, self._client, journal, page_id,
@@ -779,9 +785,10 @@ class WriteService:
     # -- update_page ------------------------------------------------------
 
     def _update_page(
-        self, journal: _Journal, profile: Profile, request: dict, page_id: str,
+        self, journal: _Journal, profile: Profile, call: Call, page_id: str,
         source: Source, stored: sqlite3.Row, page: dict,
     ) -> dict:
+        request, destructive = call.args, call.op == "update_page_destructive"
         expected = request.get("expected_version")
         if not isinstance(expected, str) or not expected:
             raise Refused(
@@ -801,12 +808,11 @@ class WriteService:
             journal, page_id, source, stored, page, expected,
             lambda schema, live, icon_now: self._plan(
                 properties, schema, live, request, icon_now,
-                option_fields=profile.option_fields(source.name)),
+                option_fields=profile.option_fields(source.name), destructive=destructive),
             profile=profile, level=LEVEL["update_page"],
             icon=_KEEP if icon_object is None else icon_object,
             dry_run=bool(request.get("dry_run")),
-            refuse_lost=(None if request.get("op") == "update_page_destructive"
-                         else _refuse_lost),
+            refuse_lost=None if destructive else _refuse_lost,
         )
 
     # -- apply_template ---------------------------------------------------
@@ -1720,8 +1726,8 @@ class WriteService:
 
     # -- move_page -----------------------------------------------------------
 
-    def _move_page(self, journal: _Journal, profile: Profile, request: dict) -> dict:
-        page_id = _page_id(request.get("page_id"))
+    def _move_page(self, journal: _Journal, profile: Profile, call: Call) -> dict:
+        page_id, request = call.page(), call.args
         missing = request.get("missing_properties")
         if missing is not None and missing not in ("add", "omit"):
             raise Refused("invalid_value", 'missing_properties is "add" or "omit"')
@@ -2430,11 +2436,12 @@ class WriteService:
     def _plan(
         self, properties: Mapping[str, Any], schema: dict, live: dict,
         request: Mapping[str, Any], icon_now: Any = None, *,
-        option_fields: Collection[str] = frozenset(),
+        option_fields: Collection[str] = frozenset(), destructive: bool = False,
     ) -> list[Planned]:
         """The values of a write; `icon_now` is the page's icon as read now, which
         an icon in `request` replaces. In `option_fields`, the names of the
-        properties where the profile may make an option (`create_options`)."""
+        properties where the profile may make an option (`create_options`);
+        `destructive`: an update_page_destructive, which may replace what is lost."""
         planned: list[Planned] = []
         seen: dict[str, str] = {}
         # The files Notion hosts that the write replaces: a link cannot put them back.
@@ -2467,7 +2474,6 @@ class WriteService:
             planned.append(one)
         icon = request.get("icon")
         replaced += _icon_lost(_KEEP if icon is None else icon, icon_now)
-        destructive = request.get("op") == "update_page_destructive"
         if not destructive:
             _refuse_lost(replaced)
         if destructive and not replaced:

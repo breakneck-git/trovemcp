@@ -27,9 +27,9 @@ def test_the_long_words_of_a_refusal_are_cut(
     answer = refused_with(daemon, fake, words)
 
     assert answer["code"] == "notion_error", answer
+    mark = f"… (cut: {len(words)} characters in all)"
     assert answer["error"] == (
-        f"notion_error: HTTP 400 validation_error: {words[:500]}… "
-        f"(cut: {len(words)} characters in all)")
+        f"notion_error: HTTP 400 validation_error: {words[:500 - len(mark)]}{mark}")
 
 
 def test_words_of_500_characters_are_whole(

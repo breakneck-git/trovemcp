@@ -21,8 +21,9 @@ from trove import db
 from trove.catalog import Catalog
 from trove.errors import ConfigInvalid
 from trove.settings import Settings, SyncSettings, WriteSettings
-from trove.sync import runner, write_socket, writes
+from trove.sync import runner, write_socket
 from trove.sync.write_socket import WriteServer
+from trove.write_base import CALLER_MAX
 
 
 def _update(daemon: Daemon, profile: str = "editor") -> dict:
@@ -141,11 +142,11 @@ def test_a_caller_that_is_long_or_no_text_is_journaled_cut_and_the_write_goes_on
     assert answer["ok"] is True, answer
     (row,) = daemon.writes()
     assert isinstance(row["caller"], str)
-    assert len(row["caller"]) <= writes.CALLER_MAX
+    assert len(row["caller"]) <= CALLER_MAX
     if isinstance(caller, str):
-        assert row["caller"].startswith("c" * (writes.CALLER_MAX // 2))
-    if len(str(caller)) > writes.CALLER_MAX:
-        assert row["caller"].endswith(writes.CUT)
+        assert row["caller"].startswith("c" * (CALLER_MAX // 2))
+    if len(str(caller)) > CALLER_MAX:
+        assert row["caller"].endswith(f"… (cut: {len(str(caller))} characters in all)")
     else:
         assert row["caller"] == str(caller)
 
@@ -161,7 +162,7 @@ def test_a_dry_run_and_a_refusal_journal_the_caller_cut_too(
 
     assert dry["ok"] is True and refused["code"] == "config_invalid", (dry, refused)
     rows = daemon.writes()
-    assert [len(r["caller"]) for r in rows] == [writes.CALLER_MAX] * 2
+    assert [len(r["caller"]) for r in rows] == [CALLER_MAX] * 2
     assert all(r["peer_uid"] == os.getuid() for r in rows)
 
 
@@ -250,6 +251,19 @@ def test_a_reader_of_schema_10_reads_a_file_of_schema_11(
 
     answer = Catalog(settings, now=lambda: datetime.now(UTC)).answer()
     assert answer.writes(None, None, None, 10) == []
+
+
+def test_writes_finds_a_long_caller_by_the_whole_name(daemon: Daemon, fake: FakeNotion) -> None:
+    long = "c" * 5000
+    daemon.call(caller=long, profile="editor", page_id=P1,
+                expected_version=daemon.version(P1), properties={"Done": True})
+    daemon.call(caller="c" * 4999, profile="ghost", page_id=P1, properties={"Done": True})
+    settings = Settings(sync=SyncSettings(), host=daemon.settings.host,
+                        sources=daemon.settings.sources)
+    answer = Catalog(settings, now=lambda: datetime.now(UTC)).answer()
+
+    (row,) = answer.writes(None, None, long, 10)
+    assert row["id"] == daemon.writes()[0]["id"]
 
 
 def test_writes_shows_the_uid_that_connected(daemon: Daemon, fake: FakeNotion) -> None:

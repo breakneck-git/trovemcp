@@ -63,6 +63,7 @@ from trove.settings import canonical_or_same, load_settings
 from trove.tool_marks import LIVE_READ, READ_ONLY
 from trove.write_access import WRITE_TOOLS, Access, root_paths
 from trove.write_base import (
+    CALLER_MAX,
     Refused,
 )
 from trove.write_protocol import (
@@ -1088,7 +1089,8 @@ def build_server(tools: Tools) -> MCPServer:
             "is the launcher's name, or else the profile's, '@' and the session's "
             f"directory as `status` names it. 'since' is {DATE_FORMS}, as in query's "
             "'where' (read in the sync timezone without an offset); 'page_id' and "
-            "'caller' narrow the rows, 'caller' to the exact name; 'limit' is 1 to "
+            "'caller' narrow the rows, 'caller' to the exact name (one past "
+            f"{CALLER_MAX} characters as the journal keeps it, cut); 'limit' is 1 to "
             f"{WRITES_MAX}. A 'before' or 'after' "
             f"of more than {WRITE_VALUE_CHARS_MAX} characters of JSON is null in the "
             "list, with '<before|after>_cut': true and '<before|after>_chars', its "

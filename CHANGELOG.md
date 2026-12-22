@@ -18,8 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`group_by 'parent': …`), not `condition on 'parent'`: only the text changed,
   the request is refused as before.
 - The write journal keeps at most 200 characters of a call's `caller`; a longer
-  one is kept cut and marked `… (cut)`, and the call goes on. A `page_id` that is
-  no page id leaves the row of its refused call without a target.
+  one is kept cut, marked `… (cut: N characters in all)`, and the call goes on;
+  `writes` finds it by the whole name. Notion's words in a `notion_error` are
+  cut to 500 characters with that mark included. A `page_id` that is no page id
+  leaves the row of its refused call without a target.
+- An answer of Notion that is JSON but no object is read again on a read, and
+  leaves a write with an unknown outcome, as an answer that is not JSON does.
 
 ## [0.3.0] - 2026-12-22
 

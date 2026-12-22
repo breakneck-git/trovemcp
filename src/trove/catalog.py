@@ -90,6 +90,7 @@ from trove.schema_map import (
 from trove.settings import Settings, Source, canonical_id, zone_of
 from trove.sources import is_pages, merge
 from trove.version import schema_hash, stored_version
+from trove.write_base import CALLER_MAX, cut
 from trove.write_values import page_id_of
 
 # What SQLite reports on the first query when the file has no -wal / -shm and
@@ -500,8 +501,9 @@ class Answer:
             clauses.append("target_id = ?")
             args.append(page_id_of(page_id))
         if caller is not None:
+            # Cut as the journal keeps a long one (`write_base.cut`).
             clauses.append("caller = ?")
-            args.append(caller)
+            args.append(cut(caller, CALLER_MAX))
         if row_id is not None:
             clauses.append("id = ?")
             args.append(row_id)

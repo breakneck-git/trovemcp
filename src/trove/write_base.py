@@ -19,6 +19,18 @@ OPTION_KINDS = ("select", "multi_select", "status")
 TEXT_CHUNK = 2000
 TEXT_OBJECTS_MAX = 100
 TEXT_MAX = TEXT_CHUNK * TEXT_OBJECTS_MAX
+# The most of the caller a write names that the journal keeps (`cut`); the
+# `writes` tool cuts the caller it looks for alike.
+CALLER_MAX = 200
+
+
+def cut(text: str, most: int) -> str:
+    """`text`, or one longer than `most` characters cut to `most` in all (a `most`
+    of 50 or more holds the mark): its start and a mark that says how long it was."""
+    if len(text) <= most:
+        return text
+    mark = f"… (cut: {len(text)} characters in all)"
+    return text[:max(most - len(mark), 0)] + mark
 
 
 class Refused(TroveError):
