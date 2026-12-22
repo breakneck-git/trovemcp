@@ -508,10 +508,10 @@ the `sqlite3` command line tool.
    - the server reads only a database at schema 13: start `trove-sync` (step 4)
      before the clients. It then reads every page body again, at the pace of
      `[bodies]`;
-   - a `data_source_id` or an `exclude` entry that is no Notion id, and a key
+   - a `data_source_id` or an `exclude` entry that is no Notion id, a key
      `[briefing]`, `[dossier]` or a `[[briefing.sections]]` entry does not take,
-     are refused: neither `trove-sync` nor `trove` starts with the first, `trove`
-     not with the second;
+     and such an entry without a `title` or a `collection` are refused: neither
+     `trove-sync` nor `trove` starts with the first, `trove` not with the other two;
    - `[sync] writes_keep_days` is a new key. Put it in only once the new version
      is installed (step 3): neither `trove-sync` nor `trove` of 0.2.5 starts with it.
 2. **Stop `trove-sync`** and copy the database, as the account that runs it:

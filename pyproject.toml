@@ -22,9 +22,11 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "markdown-it-py>=4",
-    "mcp>=2.0.0",
-    "mcp-types>=2.0.0",
+    # Below 4.3 a code span of spaces alone does not come back as it was.
+    "markdown-it-py>=4.3",
+    # The server stands on parts of the SDK that are not its public API.
+    "mcp>=2.1.0,<3",
+    "mcp-types>=2.1.0,<3",
     "pydantic>=2.12",
 ]
 
