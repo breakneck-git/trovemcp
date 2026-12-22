@@ -912,9 +912,10 @@ def build_server(tools: Tools) -> MCPServer:
             "A page whose icon or parent the sync has not read yet has no such key, "
             "and the field is named in 'truncated'. In a collection with a property "
             "named icon or parent the property is answered, and 'degraded' says so. "
-            "They are as the sync last read the page: one changed with no edit to the "
-            "page shows after the next full pass (for pages outside databases, the "
-            "daily sweep)."
+            "They are as the sync last read the page: a new icon is an edit to the "
+            "page and comes with the next pass; a page moved may show its new parent "
+            "only after the next full pass (for pages outside databases, the daily "
+            "sweep)."
         ),
         annotations=READ_ONLY,
     )
