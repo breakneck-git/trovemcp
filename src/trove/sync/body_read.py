@@ -305,5 +305,5 @@ def check_page(conn: sqlite3.Connection, client: NotionClient, page_id: str,
         raise
     kind = target.get("type")
     if kind != "child_page":
-        what = "a database" if kind == "child_database" else f"a block of type {kind!r}"
+        what = "a database" if pages.is_database(target) else f"a block of type {kind!r}"
         raise Refused("invalid_value", f"{page_id} is {what}, not a page")

@@ -34,6 +34,12 @@ def flagged_gone(page: dict) -> bool:
     return any(page.get(flag) is True for flag in GONE_FLAGS)
 
 
+def is_database(block: Mapping[str, Any]) -> bool:
+    """Whether what Notion gives for an id read as a block is a database: a page
+    turned into a wiki database is one, its id the same."""
+    return block.get("type") == "child_database"
+
+
 def seen_of(page: dict) -> dict:
     """What tells whether a page is in the trash, or under one: its deletion
     flags and its parent."""

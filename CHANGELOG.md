@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on saying `up`.
 - A host clock set back no longer keeps the heartbeat silent until the clock is
   again where it was.
+- A page turned into a wiki database, its id the same, is no longer given as a live
+  page of `pages`, or of the collection it was a row of: the next sweep of the pages
+  outside databases, or full pass of the collection, marks it gone. Before, Notion's
+  refusal to give a database as a page was taken for a page that cannot be checked,
+  and the row stayed for good. Such a check takes one more request to Notion.
 
 ## [0.3.1] - 2026-12-22
 

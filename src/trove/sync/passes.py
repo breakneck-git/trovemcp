@@ -38,6 +38,7 @@ from trove.notion import (
     RateLimited,
     RequestStats,
     Stopped,
+    refused_for_the_page,
 )
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
 from trove.settings import Settings, Source, bare, zone_of
@@ -47,6 +48,7 @@ from trove.sync.pages import (
     before_window,
     edited_at,
     flagged_gone,
+    is_database,
     refused,
     seen_of,
 )
@@ -765,8 +767,8 @@ def mark_confirmed_gone(
     """Set `gone_at` on the candidates Notion confirms deleted (`_confirmed_gone`),
     counted in `pages_gone`; the live ones of a windowed collection that left its
     window are returned for the caller to cut. `read`, when given, takes what
-    was read of each candidate (`seen_of`), None for a 404 (`GONE`); one refused
-    otherwise, a 403 too, or left unread has no entry.
+    was read of each candidate (`seen_of`), None for a 404 (`GONE`) or a page that is
+    a database now; one refused otherwise, a 403 too, or left unread has no entry.
 
     The marks are dated by the first answer that showed a page gone: a row
     written after it, a page the daemon restored while the check ran, is newer
@@ -778,6 +780,25 @@ def mark_confirmed_gone(
     )
     counters.pages_gone = write.mark_gone(conn, source, gone, now, fetched_at=answered_at)
     return left_window
+
+
+def _now_a_database(client: NotionClient, page_id: str, exc: NotionHTTPError) -> bool:
+    """Whether the page Notion refused with `exc` is a database now, its id the same.
+
+    Notion refuses to give a database as a page with a 400 `validation_error`, which
+    may as well be for another reason: only after one is the id read as a block, one
+    request, and only a block of that id that is a database is a yes. A block refused
+    for itself, a 404 too, is a no; a read that fails for a reason that is not the
+    page's own is raised, as the same failure of the read of the page."""
+    if exc.status != 400 or exc.code != "validation_error":
+        return False
+    try:
+        block = client.get_block(page_id)
+    except NotionHTTPError as of_block:
+        if refused_for_the_page(of_block):
+            return False
+        raise
+    return block.get("id") == page_id and is_database(block)
 
 
 def _confirmed_gone(
@@ -798,7 +819,9 @@ def _confirmed_gone(
 
     A listing has no guaranteed order and may skip a page, so being absent from
     it proves nothing. Gone: 404, a trash or archive flag, or a parent that
-    is not this collection; a parent of unknown shape is not. A 403 is not:
+    is not this collection; a parent of unknown shape is not. Gone too: a page that
+    is a database now, turned into a wiki one with its id kept, which Notion refuses
+    to give as a page (`_now_a_database`). A 403 is not:
     Notion gives it when the token lacks a permission, on the page or on every
     page, or the workspace is past a limit, and a page not shared is a 404.
     A live page of a windowed collection whose date, as read by id, is now
@@ -823,7 +846,11 @@ def _confirmed_gone(
         try:
             page = client.get_page(page_id)
         except NotionHTTPError as exc:
-            if exc.status not in GONE:
+            try:
+                went = exc.status in GONE or _now_a_database(client, page_id, exc)
+            except (NotionHTTPError, NotionUnavailable, RateLimited):
+                break
+            if not went:
                 if not refusals.for_the_page(exc, page_id):
                     break
                 # Refused for the page itself, and on every read: not gone, and no
