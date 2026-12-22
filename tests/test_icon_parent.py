@@ -75,6 +75,9 @@ def test_the_icon_is_answered_in_one_form_without_a_signed_link(
     # ASSUMPTION: whether Notion names the database beside its data source.
     ({"type": "data_source_id", "data_source_id": DS},
      {"type": "data_source_id", "id": DS, "database_id": None}),
+    # A row of a wiki database: Notion names the database, not its data source.
+    ({"type": "database_id", "database_id": DB_ID.replace("-", "").upper()},
+     {"type": "database_id", "id": DB_ID}),
     ({"type": "page_id", "page_id": UNDER.replace("-", "")}, {"type": "page_id", "id": UNDER}),
     ({"type": "block_id", "block_id": UNDER}, {"type": "block_id", "id": UNDER}),
     ({"type": "workspace", "workspace": True}, {"type": "workspace"}),
