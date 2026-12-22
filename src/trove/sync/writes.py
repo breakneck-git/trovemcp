@@ -150,6 +150,7 @@ from trove.settings import (
     Settings,
     Source,
     bare,
+    canonical_id,
     hyphenated,
     is_id,
 )
@@ -323,6 +324,46 @@ _check_tables()
 # inside the client's wait for an answer (`write_protocol.ANSWER_TIMEOUT_S`), so a
 # write kept waiting is told so and is never an answer lost.
 WRITE_WAIT_S = 60.0
+# The most of the caller a request names that its row keeps: one longer, or one
+# that is no text, is kept as text cut to it, `CUT` at its end; the call goes on.
+CALLER_MAX = 200
+CUT = "… (cut)"
+
+
+@dataclass(frozen=True)
+class Call:
+    """A request off the socket, read once (`of`): what its row and its rights are
+    told by. `args` is the request as it came, for `only` and the values."""
+
+    op: str
+    # The profile as its row keeps it: None when none is named, text as it is,
+    # anything else as its text; `profile_name` is the name the rights are asked for.
+    profile: str | None
+    profile_name: str
+    caller: str
+    # The page as the API spells its id; None when the request names none or
+    # names no id (refused where the operation needs one).
+    page_id: str | None
+    peer_uid: int | None
+    args: dict
+
+    @classmethod
+    def of(cls, op: str, request: dict, peer_uid: int | None) -> Call:
+        profile = request.get("profile")
+        caller = request.get("caller") or "interactive"
+        caller = caller if isinstance(caller, str) else str(caller)
+        if len(caller) > CALLER_MAX:
+            caller = caller[:CALLER_MAX - len(CUT)] + CUT
+        page_id = request.get("page_id")
+        return cls(
+            op=op,
+            profile=profile if isinstance(profile, str | None) else str(profile),
+            profile_name=profile if isinstance(profile, str) else "",
+            caller=caller,
+            page_id=canonical_id(page_id) if isinstance(page_id, str) else None,
+            peer_uid=peer_uid,
+            args=request,
+        )
 
 
 @dataclass(frozen=True)
@@ -509,10 +550,11 @@ class WriteService:
             return refusal(
                 "invalid_value", f"no operation {op!r}; this daemon carries out: {', '.join(OPS)}"
             )
+        call = Call.of(op, request, peer_uid)
         with self._client.priority():
             if op in READ_KEYS:
-                return self._level_read(op, request)
-            return self._call(op, request, peer_uid)
+                return self._level_read(op, call.args)
+            return self._call(call)
 
     def _level_read(self, op: str, request: dict) -> dict:
         """A read of level read: no profile, no journal."""
@@ -580,40 +622,34 @@ class WriteService:
                     f"{source.name!r}: list_templates gives them",
                 )
 
-    def _call(self, op: str, request: dict, peer_uid: int | None) -> dict:
+    def _call(self, call: Call) -> dict:
         """One write, in its turn: the profile is read once the turn is taken."""
         # The client waits from here: what goes before the write's first request
         # comes off what the call has for them (`write_protocol.over_budget`).
         arrived = time.monotonic()
         # Before the turn: a large body takes seconds to parse, no other write waits.
-        parse = body_write.parsed_ahead(op, request)
+        parse = body_write.parsed_ahead(call.op, call.args)
         held = self._one_write.acquire(timeout=self._write_wait_s)
         # Who kept it, as the wait ended: a write, or the sync's write-back.
         holder = None if held else self._one_write.holder
         try:
-            return self._journaled(op, request, peer_uid, held=held, arrived=arrived,
-                                   holder=holder, parse=parse)
+            return self._journaled(call, held=held, arrived=arrived, holder=holder,
+                                   parse=parse)
         finally:
             if held:
                 self._one_write.release()
 
-    def _journaled(self, op: str, request: dict, peer_uid: int | None, *, held: bool,
+    def _journaled(self, call: Call, *, held: bool,
                    arrived: float, holder: str | None = None,
                    parse: Callable[[str], list[dict[str, Any]]]) -> dict:
         """One call, from the profile to its row's last state; `busy` without its turn,
         saying who kept it (`WriteTurn.holder`). `parse`: the markdown of a body,
         parsed before the turn (`body_write.parsed_ahead`)."""
-        profile_name = request.get("profile")
-        caller = request.get("caller") or "interactive"
+        op, request, peer_uid = call.op, call.args, call.peer_uid
         loaded = self._profiles.load()
-        page_id = request.get("page_id")
         journal = _Journal(
-            self._conn, op=op,
-            profile=profile_name if isinstance(profile_name, str | None) else str(profile_name),
-            profiles_sha=loaded.sha,
-            caller=caller if isinstance(caller, str) else str(caller), peer_uid=peer_uid,
-            target_kind="page",
-            target_id=page_id if isinstance(page_id, str) else None,  # spelled by `Journal`
+            self._conn, op=op, profile=call.profile, profiles_sha=loaded.sha,
+            caller=call.caller, peer_uid=peer_uid, target_kind="page", target_id=call.page_id,
         )
         sent = self._client.writes_sent()
 
@@ -627,7 +663,7 @@ class WriteService:
             if not held:
                 raise Refused("busy", f"{holder or 'another write'} held the daemon for "
                               f"{self._write_wait_s:g} s; nothing was written: call again")
-            name = profile_name if isinstance(profile_name, str) else ""
+            name = call.profile_name
             # The account is checked first, before the profile file is asked for
             # the name: one that may not write is `forbidden` whatever the file
             # holds. An earlier row taken up by its key, a revert, a dry run all
@@ -659,7 +695,7 @@ class WriteService:
                 return self._admin.call(journal, profile, op, request)
             if op == "move_page":
                 return self._move_page(journal, profile, request)
-            page_id = _page_id(page_id)
+            page_id = _page_id(request.get("page_id"))
             source, stored = self._stored(
                 page_id, gone_too=op not in ("update_page", "update_page_destructive",
                                              "append_body", "replace_body",

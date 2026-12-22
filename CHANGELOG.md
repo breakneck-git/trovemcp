@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aggregate` refused with `group_by` or `value_field` names that argument
   (`group_by 'parent': …`), not `condition on 'parent'`: only the text changed,
   the request is refused as before.
+- The write journal keeps at most 200 characters of a call's `caller`; a longer
+  one is kept cut and marked `… (cut)`, and the call goes on. A `page_id` that is
+  no page id leaves the row of its refused call without a target.
 
 ## [0.3.0] - 2026-12-22
 

@@ -21,7 +21,7 @@ from trove import db
 from trove.catalog import Catalog
 from trove.errors import ConfigInvalid
 from trove.settings import Settings, SyncSettings, WriteSettings
-from trove.sync import runner, write_socket
+from trove.sync import runner, write_socket, writes
 from trove.sync.write_socket import WriteServer
 
 
@@ -125,6 +125,94 @@ def test_the_daemon_with_write_does_not_start_where_the_peer_cannot_be_told(
     assert stopped.value.code == 2
     assert "cannot tell which account connected" in capsys.readouterr().err
     assert not (short_dir / "t.db").exists()
+
+
+# -- what the request says of itself, read once ----------------------------------
+
+
+@pytest.mark.parametrize("caller", ["c" * 5000, ["c" * 5000], {"name": 7}],
+                         ids=["long", "long_list", "dict"])
+def test_a_caller_that_is_long_or_no_text_is_journaled_cut_and_the_write_goes_on(
+    daemon: Daemon, fake: FakeNotion, caller: object
+) -> None:
+    answer = daemon.call(caller=caller, profile="editor", page_id=P1,
+                         expected_version=daemon.version(P1), properties={"Done": True})
+
+    assert answer["ok"] is True, answer
+    (row,) = daemon.writes()
+    assert isinstance(row["caller"], str)
+    assert len(row["caller"]) <= writes.CALLER_MAX
+    if isinstance(caller, str):
+        assert row["caller"].startswith("c" * (writes.CALLER_MAX // 2))
+    if len(str(caller)) > writes.CALLER_MAX:
+        assert row["caller"].endswith(writes.CUT)
+    else:
+        assert row["caller"] == str(caller)
+
+
+def test_a_dry_run_and_a_refusal_journal_the_caller_cut_too(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    long = "c" * 5000
+    dry = daemon.call(caller=long, profile="editor", page_id=P1,
+                      expected_version=daemon.version(P1), properties={"Done": True},
+                      dry_run=True)
+    refused = daemon.call(caller=long, profile="ghost", page_id=P1, properties={"Done": True})
+
+    assert dry["ok"] is True and refused["code"] == "config_invalid", (dry, refused)
+    rows = daemon.writes()
+    assert [len(r["caller"]) for r in rows] == [writes.CALLER_MAX] * 2
+    assert all(r["peer_uid"] == os.getuid() for r in rows)
+
+
+@pytest.mark.parametrize("page_id", ["no-such-page", 12, ["x"]])
+def test_a_page_id_that_is_no_id_is_refused_and_journaled_without_a_target(
+    daemon: Daemon, fake: FakeNotion, page_id: object
+) -> None:
+    answer = daemon.call(profile="editor", page_id=page_id, properties={"Done": True})
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    (row,) = daemon.writes()
+    assert (row["state"], row["reason"], row["target_id"], row["peer_uid"]) == (
+        "refused", "invalid_value", None, os.getuid())
+
+
+def test_a_page_id_spelled_otherwise_is_journaled_as_the_api_spells_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = daemon.call(profile="editor", page_id="{" + P1.replace("-", "").upper() + "}",
+                         expected_version=daemon.version(P1), properties={"Done": True})
+
+    assert answer["ok"] is True, answer
+    (row,) = daemon.writes()
+    assert row["target_id"] == P1
+
+
+def test_a_request_wrong_every_way_is_refused_busy_then_forbidden_then_config_invalid(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    wrong = {"profile": "ghost", "page_id": "no-such-page", "nonsense": 1,
+             "caller": ["c" * 5000]}
+    turn = daemon.service._one_write
+    daemon.service._write_wait_s = 0.05
+    assert turn.acquire(timeout=1, holder="a test")
+    try:
+        busy = daemon.call(**wrong)
+    finally:
+        turn.release()
+    owner = daemon.call(**wrong)
+    unknown_key = daemon.call(**{**wrong, "profile": "editor"})
+    _with_peer(daemon, lambda _sock: 4242)
+    stranger = daemon.call(**wrong)
+
+    assert [a["code"] for a in (busy, owner, unknown_key, stranger)] == [
+        "busy", "config_invalid", "invalid_value", "forbidden"]
+    assert "nonsense" in unknown_key["error"]
+    rows = daemon.writes()
+    assert [(r["state"], r["reason"], r["target_id"]) for r in rows] == [
+        ("refused", code, None)
+        for code in ("busy", "config_invalid", "invalid_value", "forbidden")]
+    assert [r["peer_uid"] for r in rows] == [os.getuid()] * 3 + [4242]
 
 
 # -- the journal's column, schema 11 ---------------------------------------------
