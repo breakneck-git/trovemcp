@@ -214,3 +214,13 @@ def test_the_changelog_has_the_version_of_the_package_and_its_links() -> None:
     assert re.search(heading, changelog, re.MULTILINE)
     assert f"\n[Unreleased]: {repository}/compare/v{version}...HEAD\n" in changelog
     assert f"\n[{version}]: {repository}/releases/tag/v{version}\n" in changelog
+
+
+def test_the_security_policy_supports_the_minor_version_of_the_package_alone() -> None:
+    """Fixes come out in a new version only, so no older one is supported."""
+    policy = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    minor = ".".join(PROJECT["version"].split(".")[:2])
+
+    supported = re.findall(r"^\| (.+?) \| yes \|$", policy, re.MULTILINE)
+
+    assert supported == [f"{minor}.x"]
