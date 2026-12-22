@@ -82,8 +82,10 @@ incremental_interval_s = 30
 # rpm x incremental_interval_s / 60 / rps seconds and one request more, longer when
 # an empty body has the pages above it checked for the trash (up to 16 requests) or
 # Notion asks a body request to wait. An rpm above 60 x [sync] rps reads no faster.
-# When passes take longer than incremental_interval_s, the bodies go slower than rpm,
-# about one interval's worth a pass: raise it to the length of a pass.
+# When passes take longer than incremental_interval_s, the bodies go slower than rpm:
+# about one stretch of them is read a pass. For the full rpm, set it no shorter than
+# a pass and its stretch together; the stretch grows with the interval, so at rpm 60
+# and rps 3 that is one and a half times the pass.
 # A source with bodies = false keeps none.
 # [bodies]
 # enabled = true

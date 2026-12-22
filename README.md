@@ -362,8 +362,10 @@ requests), or when Notion asks a body request to wait. When Notion answers 429,
 no body is read until the wait it asked for is over. In a pause longer than the
 interval, as the one after a 429, the bodies get a new stretch every interval, and
 go on at up to `rpm`. When the passes themselves take longer than the interval, the
-bodies go slower than `rpm`, by about one stretch a pass: raise
-`incremental_interval_s` to the length of a pass.
+bodies go slower than `rpm`: about one stretch of them is read a pass. For the full
+`rpm`, set `incremental_interval_s` no shorter than a pass and its stretch together;
+the stretch grows with the interval, so at `rpm` 60 and `rps` 3 that is one and a
+half times the pass.
 
 ### Large databases, and many pages
 

@@ -1424,14 +1424,29 @@ def test_a_debt_is_paid_before_any_body_is_read(conn, fake) -> None:
     assert len(body_gets(fake)) == 1 and stored(conn, 1) is not None
 
 
-def before_a_429(conn, fake, clock: FakeClock, *, pages: int) -> Runner:
+def body_requests_take(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, seconds: float
+) -> None:
+    """Each body request takes `seconds` of the clock."""
+    real = Reader.page
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        clock.advance(seconds)
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+
+
+def before_a_429(conn, fake, clock: FakeClock, *, pages: int, rps: float = 3) -> Runner:
     """A runner at `rpm` 60 whose next tick meets a 429 that asks for 30 s, its
     bucket of requests full: the backoff makes the pause after it 120 s. Of the
     bodies of `pages`, one request each, a first round has read 15."""
     for n in range(1, pages + 1):
         fake.put_page(DS_A, loan(n))
         put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
-    runner = runner_for(conn, fake, clock, settings_for(rpm=60))
+    settings = settings_for(rpm=60)
+    settings = replace(settings, sync=replace(settings.sync, rps=rps))
+    runner = runner_for(conn, fake, clock, settings)
     run_once(runner, clock)
     clock.advance(15)
     fake.fail(r"/query$", 429, times=1, retry_after="30")
@@ -1482,11 +1497,13 @@ def test_no_body_is_asked_for_while_notion_asks_to_wait_after_a_429(
     assert sum(seconds for seconds, _ in sleeps) == runner.backoff.interval() == 120
 
 
+@pytest.mark.parametrize("request_s", [0, 0.5])
 def test_bodies_are_read_at_rpm_through_the_long_pause_after_a_429(
-    conn, fake, monkeypatch: pytest.MonkeyPatch
+    conn, fake, monkeypatch: pytest.MonkeyPatch, request_s: float
 ) -> None:
     clock = FakeClock(T0, stop_after=1)
     runner = before_a_429(conn, fake, clock, pages=150)
+    body_requests_take(monkeypatch, clock, request_s)
     mark = len(fake.requests)
 
     pause, _sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
@@ -1552,6 +1569,37 @@ def test_a_body_request_told_to_wait_holds_the_next_stretch_as_long(
 
     assert (asked[1] - asked[0]).total_seconds() == 40
     assert pause == 120
+
+
+def test_a_body_request_told_to_wait_past_the_pause_does_not_make_it_longer(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_429(conn, fake, clock, pages=150)
+    body_requests_take(monkeypatch, clock, 0.5)
+    tries = inspect.signature(NotionClient).parameters["max_retries"].default
+    # Four stretches of 15 requests, then a 429 with 29.5 s of the pause left.
+    fake.fail(r"/v1/blocks/.*/children", 429, times=tries, retry_after="40", after=60)
+    mark = len(fake.requests)
+
+    pause, _sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert len(body_gets(fake, mark)) == 60 + tries  # it was met, and nothing asked after
+    assert pause == 120
+
+
+def test_a_long_pause_grows_by_no_bucket_at_each_stretch(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At a request each 4 s a bucket takes 60 s: the second stretch has the 30 s
+    left of the pause, not a bucket's time of its own."""
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_429(conn, fake, clock, pages=60, rps=0.25)
+    body_requests_take(monkeypatch, clock, 4)
+
+    pause, _sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert 120 <= pause <= 120 + 4  # late by the request under way at most
 
 
 def test_a_stop_in_the_wait_notion_asked_for_reads_no_body(conn, fake) -> None:
