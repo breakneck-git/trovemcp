@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/breakneck-git/trovemcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci.yml)
 [![CI (macOS)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci-macos.yml/badge.svg?branch=main)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci-macos.yml)
+[![trovemcp MCP server](https://glama.ai/mcp/servers/breakneck-git/trovemcp/badges/score.svg)](https://glama.ai/mcp/servers/breakneck-git/trovemcp)
 
 An MCP server that answers questions over a **local SQLite database** that a
 sync keeps in step with a Notion workspace, instead of calling the Notion API for
@@ -1102,6 +1103,11 @@ the API is down is half the point.
   `[sources.writeback]` where you configured one.
 - **No network from the server.** If `trove` ever needs a token, something has
   gone wrong with it.
+
+## Listed on Glama
+
+The [Glama page of TroveMCP](https://glama.ai/mcp/servers/breakneck-git/trovemcp)
+lists the tools this server offers and shows its quality score.
 
 ## Development
 
