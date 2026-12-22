@@ -50,8 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as before, and now by a lone id and `null` too.
 - A range of dates (`before`, `after`, `on_or_before`, `on_or_after`) on a field that
   is no date and holds an object or a list is refused: a formula or a rollup that
-  gives a date, a relation, a list such as tags. Before, it matched nothing, in a
-  database with its roles declared too.
+  gives a date, a relation, a list such as tags. Before, no such value matched, in a
+  database with its roles declared too: a formula that gives a date on some pages and
+  a text on others matched by the text alone, and an `any_of` with such a range
+  answered with the items of its other conditions.
 - A range of dates on a path is refused whatever the path ends in: a created or last
   edited time, or a field that is no date, such as a title. Before, it matched
   nothing, in a database with its roles declared too.

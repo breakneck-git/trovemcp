@@ -380,8 +380,8 @@ def _validate_any_of(
 def _refuse_on_rows(
     items: list[dict[str, Any]], where: dict[str, Any], collection: Collection | None
 ) -> None:
-    """Refuse a test that no value of the kind the field holds can pass: the answer
-    would be an empty one that looks like "no such items".
+    """Refuse a test that a value the field holds cannot be put to: the answer would
+    pass that item by, and look like "no such items".
 
     Like the date check this looks at every condition, `any_of` alternatives included,
     before any row is matched; it needs the rows, since only they say what a field holds.
@@ -427,8 +427,8 @@ def _refuse_range_on_composite(
     if any(isinstance(item.get(field), (dict, list)) for item in items):
         raise BadCondition(
             field,
-            f"{field} is not a date property and holds an object or a list, so {operator} "
-            "would match nothing. A date that a formula or a rollup gives is not compared: "
+            f"{field} is not a date property and on some pages holds an object or a list, "
+            f"which {operator} cannot compare. A date that a formula or a rollup gives is not compared: "
             "compare the date property it is made from",
         )
 

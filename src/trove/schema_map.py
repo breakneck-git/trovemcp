@@ -205,9 +205,10 @@ def resolve(
     }
     read = {
         name: _DATE_KEYS[kind] for pid, name in sm.names().items()
-        if (kind := sm.type_of(pid)) in _DATE_KEYS
+        if (kind := sm.type_of(pid)) in _DATE_KEYS and name not in PAGE_KEYS
     }
-    # The page's own keys last: a property of the same name is shadowed by them.
+    # A property named as a key of the page is shadowed by it and gives it no role: of
+    # those keys the page's own times alone are dates.
     read.update((key, _DATE_KEYS[key]) for key in PAGE_KEYS & _DATES)
     relations = {
         n: target for p, target in source.relations.items()

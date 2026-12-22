@@ -168,16 +168,45 @@ def test_a_date_property_shadowed_by_the_page_leaves_the_pages_own_time_a_date(
     assert tools.query("loans", {"created_time": {"on_or_after": "2026-10-01"}})["count"] == 4
 
 
+@pytest.mark.parametrize("kind", ["date", "relation"])
+@pytest.mark.parametrize("key", ["id", "url", "version", "archived"])
+def test_a_property_named_as_a_key_of_the_page_gives_the_key_no_role(
+    dated: SyncDb, kind: str, key: str
+) -> None:
+    raw = schema("loans")
+    raw["properties"][key] = {**raw["properties"]["Due" if kind == "date" else "Member"],
+                              "id": "p203", "name": key}
+    write.store_schema(dated.conn, dated.sources["loans"], raw, NOW)
+    tools = tools_of(undeclared(settings_for(dated.path)))
+    drill = next(item for item in tools.query("loans")["items"] if item["Name"] == "Drill")
+
+    assert "Drill" in names(tools.query("loans", {key: drill[key]}))
+    assert tools.query("checkins", {f"Loan.{key}": {"in": [drill[key]]}})["count"] == 1
+    grouped = tools.aggregate("loans", key)
+    assert drill[key] in [group["key"] for group in grouped["groups"]]
+    assert (grouped["without_value"], grouped["unresolved"]) == (0, 0)
+
+
 # A path that ends in a date.
+
+
+@pytest.mark.parametrize("test", [{"before": "today"}, {"contains": "2026"}, {"exists": True},
+                                  None], ids=str)
+def test_a_path_to_a_date_with_a_start_takes_no_condition(dated: SyncDb, test: Any) -> None:
+    declared = settings_for(dated.path)
+
+    for settings in (declared, without_dates(declared)):
+        with pytest.raises(BadCondition, match="a date reached through a path is grouped"):
+            tools_of(settings).query("checkins", {"Loan.Due": test})
 
 
 def test_a_path_to_the_time_a_page_was_made_refuses_a_range(dated: SyncDb) -> None:
     tools = tools_of(settings_for(dated.path))
 
     for operator in RANGES:
-        with pytest.raises(BadCondition, match=f"Member.created_time.*{operator}"):
+        with pytest.raises(BadCondition, match=f"{operator} does not select by a date reached through a path"):
             tools.query("loans", {"Member.created_time": {operator: "2027-01-01"}})
-    with pytest.raises(BadCondition, match="Member.created_time.*before"):
+    with pytest.raises(BadCondition, match="before does not select by a date reached through"):
         tools.query("loans", {"any_of": [
             {"Name": "Drill"}, {"Member.created_time": {"before": "2027-01-01"}}]})
 
@@ -227,6 +256,19 @@ def test_a_range_on_a_date_no_property_holds_is_refused(
     with pytest.raises(BadCondition, match="Loan.Computed"):
         tools.query("checkins", {"Loan.Computed": {"before": "2026-10-10"}})
     assert names(tools.query("loans", {"Computed": {"exists": True}})) == ["Drill"]
+
+
+def test_a_range_on_a_field_of_mixed_values_says_some_pages_cannot_be_compared(
+    dated: SyncDb,
+) -> None:
+    loans_with(dated, "Computed", "formula", {"type": "date", "date": A_DAY})
+    dated.put("loans", 12, Name="Bench saw", raw={"p201": {
+        "id": "p201", "type": "formula",
+        "formula": {"type": "string", "string": "2026-10-01"}}})
+
+    with pytest.raises(BadCondition, match="on some pages.*before cannot compare") as refused:
+        tools_of(settings_for(dated.path)).query("loans", {"Computed": {"before": "2026-10-05"}})
+    assert "nothing" not in str(refused.value)
 
 
 def test_a_range_on_a_relation_is_refused(dated: SyncDb) -> None:
