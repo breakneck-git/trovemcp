@@ -143,7 +143,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `update_page`, in one spelling or two, was sent twice, and Notion keeps it once:
   a write whose answer was lost was then not found as asked (an update left
   unknown, a create named the field in `not_as_asked`). The id is sent once now,
-  where it first came.
+  where it first came, and counts once toward the 100 pages a relation takes; a
+  value that is not an id is refused before the count.
 - A page the sync kept with an empty body that then got text, with that page or
   one above it put in the trash before the sync read the body again, had the empty
   body Notion gives there kept as its current one and left the queue, until the

@@ -430,15 +430,16 @@ def _ids(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
         isinstance(value, list) and all(isinstance(v, str) and v for v in value),
         prop, "a list of ids",
     )
-    if prop["type"] == "relation" and len(value) > RELATION_MAX:
-        raise Refused(
-            "invalid_value", f"{prop['name']}: a relation takes at most {RELATION_MAX} pages"
-        )
     what = "page" if prop["type"] == "relation" else "user"
     ids = [page_id_of(v, f"{prop['name']} ({prop['type']}) takes {what} ids; "
                          f"{v!r} is not a {what} id") for v in value]
-    # Notion keeps an id given twice once, so it is sent once, where it first came.
+    # Notion keeps an id given twice once, so it is sent once, where it first came,
+    # and counted once against the limit.
     ids = list(dict.fromkeys(ids))
+    if prop["type"] == "relation" and len(ids) > RELATION_MAX:
+        raise Refused(
+            "invalid_value", f"{prop['name']}: a relation takes at most {RELATION_MAX} pages"
+        )
     return [{"id": v} for v in ids], sorted(ids)
 
 

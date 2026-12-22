@@ -59,3 +59,30 @@ def test_a_create_whose_answer_was_lost_is_found_as_asked(
 
     assert answer["ok"] is True and "not_as_asked" not in answer, answer
     assert len(fake.posts()) == 1
+
+
+HUNDRED = [page_id(500 + i) for i in range(100)]
+
+
+def test_a_hundred_pages_one_given_twice_are_written(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Owner": [*HUNDRED, HUNDRED[0]]})
+
+    assert answer["ok"] is True, answer
+    ((_path, body),) = fake.patches()
+    assert body["properties"]["eown"] == {"relation": [{"id": i} for i in HUNDRED]}
+
+
+@pytest.mark.parametrize("extra, said", [
+    (page_id(999), "a relation takes at most 100 pages"),
+    ("not-an-id", "is not a page id"),
+], ids=["a hundred and one pages", "a value not an id among them"])
+def test_past_a_hundred_pages_is_refused(
+        daemon: Daemon, fake: FakeNotion, extra: str, said: str) -> None:  # noqa: F811
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Owner": [*HUNDRED, extra]})
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert said in answer["error"], answer
+    assert fake.patches() == []
