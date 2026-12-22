@@ -34,7 +34,7 @@ from trove.notion import REFUSALS_IN_A_ROW, NotionClient
 from trove.profiles import ProfileStore
 from trove.server import Tools
 from trove.settings import Settings, Source, SyncSettings
-from trove.sync import accounts, heartbeat, outside, passes, writeback
+from trove.sync import accounts, heartbeat, outside, passes, write, writeback
 from trove.sync.pages import GONE_FLAGS
 from trove.sync.runner import Runner
 from trove.sync.writes import WriteService
@@ -440,6 +440,70 @@ def test_a_page_that_breaks_the_writeback_does_not_keep_the_rest_from_it(
             writeback_pass(conn, fake, settings)
 
     assert closed_at(fake, 2) and closed_at(fake, 101)
+
+
+def _breaks_at(monkeypatch: pytest.MonkeyPatch, broken: str, exc: Exception) -> None:
+    """The page `broken` is read, then our code raises `exc`."""
+    real = writeback._fill
+
+    def fill(conn, client, settings, source, page, counters):
+        if page == broken:
+            client.get_page(page)
+            raise exc
+        return real(conn, client, settings, source, page, counters)
+
+    monkeypatch.setattr(writeback, "_fill", fill)
+
+
+def test_a_source_begun_keeps_its_row_when_our_code_breaks_at_a_later_page(
+    conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three dates written, the fourth page breaks the pass, a fifth is not come to;
+    nor is the other source, which has no row. The one done before has its own alone."""
+    done_ds = "00000000-0000-4000-8000-0000000000a1"
+    settings = two_sources(conn, fake, other=HIGH_DS, quota=50, mine=5, theirs=1)
+    settings = replace(settings, sources=(
+        *settings.sources, replace(SOURCE, name="done_db", data_source_id=done_ds)))
+    fake.add_source(done_ds, SCHEMA)
+    fake.put_page(done_ds, page(201, "Done"))
+    off = replace(settings, sources=tuple(
+        replace(s, writeback_field=None) for s in settings.sources))
+    runner(conn, fake, off).tick()
+    _breaks_at(monkeypatch, page_id(4), KeyError("status"))
+    mark = len(fake.requests)
+
+    with pytest.raises(KeyError):
+        writeback_pass(conn, fake, settings)
+
+    assert all(closed_at(fake, n) for n in (1, 2, 3, 201))
+    rows = {r["collection"]: r for r in runs(conn)}
+    assert len(runs(conn)) == 2 and set(rows) == {"done_db", "example_db"}
+    row = rows["example_db"]
+    assert (row["pages_read"], row["pages_upserted"], row["gone_unchecked"]) == (4, 3, 1)
+    assert row["ok"] == 0 and row["error"] == f"stopped at page {page_id(4)}: KeyError: 'status'"
+    assert row["requests"] + rows["done_db"]["requests"] == len(fake.requests) - mark
+
+
+@pytest.mark.parametrize("first", [KeyError("status"), sqlite3.OperationalError("disk I/O error"),
+                                   MemoryError("first")])
+def test_a_row_that_cannot_be_written_does_not_hide_what_broke_the_writeback(
+    conn: sqlite3.Connection, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    first: Exception,
+) -> None:
+    settings = two_sources(conn, fake, other=HIGH_DS, quota=50, mine=2, theirs=1)
+    _breaks_at(monkeypatch, page_id(2), first)
+    tried: list[str] = []
+
+    def no_row(_conn, _kind, collection, *_args):
+        tried.append(collection)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(write, "write_run", no_row)
+
+    with pytest.raises(type(first)) as caught:
+        writeback_pass(conn, fake, settings)
+
+    assert caught.value is first and tried == ["example_db"]
 
 
 def test_a_pass_that_goes_on_midway_leaves_one_row_a_source(

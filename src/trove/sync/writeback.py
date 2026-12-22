@@ -14,11 +14,12 @@ only after the same look. At most `writeback_max_per_pass` pages are
 read a pass; the rest wait for the next, which goes on from the page after the last
 one tried, through every source and round to the first again (`_from_the_last`): the
 place is kept in the database, so a restart does not lose it.
-A refusal of one page (400, 403, 404 and the other 4xx Notion answers about the page itself) passes that page over and
-the rest are written; any other failure ends the writeback of the pass, of every
-source: 401 or 429 would answer every page alike, and so would a 5xx, a broken
-connection or a PATCH Notion did not say landed; 408 and 409 are of the moment. The
-page it ended at has its turn again once the others have had theirs.
+A refusal of one page (400, 403, 404 and the other 4xx Notion answers about the
+page itself) passes that page over and the rest are written; any other failure
+ends the writeback of the pass, of every source: 401 or 429 would answer every
+page alike, and so would a 5xx, a broken connection or a PATCH Notion did not say
+landed; 408 and 409 are of the moment. The page it ended at has its turn again
+once the others have had theirs.
 Refusals alike in a row are told from one that answers every page as the other
 reads one by one tell them (`notion.PageRefusals`): by a live page read by GET.
 That probe says a read is served, not a PATCH: a PATCH every page refuses alike
@@ -35,6 +36,7 @@ Each source written to leaves a `sync_runs` row of kind `writeback`:
 failure, `pages_refused` the pages whose `last_edited_time` is no time: read before
 the PATCH (never written) or read back after it (written, its row as it was); a
 failure is the row's `ok = 0` and `error`, and stops neither the pass nor the export.
+A bug of ours met at a page goes out to the runner, the sources begun with their rows.
 """
 
 from __future__ import annotations
@@ -82,19 +84,36 @@ def run(
             one.record(conn, at)
     left = settings.sync.writeback_max_per_pass
     failed = False
-    for one, page_id in _from_the_last(conn, given):
-        if failed or left <= 0 or (stop is not None and stop.is_set()):
-            one.counters.gone_unchecked += 1
-        else:
-            left -= 1
-            # Before the page is read: one that ends the process is passed too.
-            with write.transaction(conn):
-                db.set_meta(conn, LAST_PAGE, f"{one.source.data_source_id} {page_id}",
-                            db.utc_now())
-            failed = not one.fill(conn, client, settings, page_id)
-        one.waiting -= 1
-        if not one.waiting:
+    try:
+        for one, page_id in _from_the_last(conn, given):
+            one.waiting -= 1
+            if failed or left <= 0 or (stop is not None and stop.is_set()):
+                one.counters.gone_unchecked += 1
+            else:
+                left -= 1
+                # Before the page is read: one that ends the process is passed too.
+                with write.transaction(conn):
+                    db.set_meta(conn, LAST_PAGE, f"{one.source.data_source_id} {page_id}",
+                                db.utc_now())
+                failed = not one.fill(conn, client, settings, page_id)
+            if not one.waiting:
+                one.record(conn, at)
+    except Exception:
+        _record_begun(conn, given, at)
+        raise
+
+
+def _record_begun(conn: sqlite3.Connection, given: list[_Given], at: str) -> None:
+    """The rows of the sources a pass was at when it broke: their dates are written.
+    A row that cannot be written is logged: what broke the pass is what is raised."""
+    for one in given:
+        if one.recorded or not one.counters.pages_read:
+            continue
+        one.counters.gone_unchecked += one.waiting
+        try:
             one.record(conn, at)
+        except Exception:
+            log.exception("writeback of %s: its row not written", one.source.name)
 
 
 class _Given:
@@ -105,6 +124,7 @@ class _Given:
         self.source = source
         self.candidates = candidates
         self.waiting = len(candidates)  # those the pass has not come to
+        self.recorded = False
         self.counters = write.RunCounters()
         self._refusals = PageRefusals(
             passes.live_page_probe(conn, client, source, exclude=candidates))
@@ -129,11 +149,16 @@ class _Given:
             else:
                 self._stopped = f"stopped at page {page_id}: {said}"
             log.warning("writeback of %s: page %s: %s", source.name, page_id, said)
-        counters.pages_read += 1
-        spent = write.RunCounters()
-        spent.charge(before, client.stats())
-        counters.requests += spent.requests
-        counters.http_429 += spent.http_429
+        except Exception as exc:
+            # Not Notion's failure: the runner logs it (`run` lets it out).
+            self._stopped = f"stopped at page {page_id}: {passes.describe(exc)}"
+            raise
+        finally:
+            counters.pages_read += 1
+            spent = write.RunCounters()
+            spent.charge(before, client.stats())
+            counters.requests += spent.requests
+            counters.http_429 += spent.http_429
         return self._stopped is None
 
     def record(self, conn: sqlite3.Connection, at: str) -> None:
@@ -145,6 +170,7 @@ class _Given:
         with write.transaction(conn):
             write.write_run(conn, "writeback", self.source.name, at, db.utc_now(),
                             error is None, error, self.counters)
+        self.recorded = True
 
 
 def _from_the_last(conn: sqlite3.Connection, given: list[_Given]) -> list[tuple[_Given, str]]:
