@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     empty, with every linked page in `unresolved`.
   - A condition by page id on a relation takes longer and more memory, for the pages
     of the related database are read too: with 60,000 pages in each of the two, about
-    2.6 s the first time and 0.6 s after that, where it took 0.13 s, and about 90 MB
+    2.6 s the first time and 0.6 s after that, where it took 0.13 s, and 100 to 130 MB
     more. The first time comes again after each change to the related database.
 - A path that ends in a declared `created_time` or `last_edited_time` takes `contains`,
   `eq` and `in`, as text; before, any condition on it was refused.

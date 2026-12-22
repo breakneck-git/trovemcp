@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import sys
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -1139,16 +1138,24 @@ def visible(markdown: str) -> str:
     reader = _reader()
     # A text that looks like a definition is text here: none is written.
     reader.disable("reference")
-    # Every link is one, whatever its scheme, and a block is read at any depth:
-    # the bounds of a reader that makes a page of HTML would lose text.
+    # Every link is one, whatever its scheme: the bound of a reader that makes a
+    # page of HTML would lose text.
     reader.validateLink = lambda url: True
-    reader.options["maxNesting"] = sys.maxsize
-    tokens = reader.parse(markdown, {})
+    # The reader calls itself for a block inside a block, and at its own bound it
+    # drops the text. Short of the bound what is left is put off, to be read anew.
+    # Brackets in a line past the bound are text to the reader: nothing is lost.
+    reader.block.ruler.before("table", "deeper", _put_off)
     out: list[str] = []
     row: list[tuple[str, list[str]]] | None = None  # the cells of the open row
-    for n, tok in enumerate(tokens):
+    todo = reader.parse(markdown, {})[::-1]
+    last = ["", ""]  # the types of the two tokens before
+    while todo:
+        tok = todo.pop()
+        if tok.type == "deeper":
+            todo += reader.parse(tok.content, {})[::-1]
+            continue
         if tok.type == "inline":
-            if n > 1 and tokens[n - 2].type == "list_item_open" and _TASK.match(tok.content):
+            if last[0] == "list_item_open" and _TASK.match(tok.content):
                 tok = _without_task(tok)
             words, urls = _words(tok)
             if row is None:
@@ -1170,7 +1177,22 @@ def visible(markdown: str) -> str:
             for rest in reader.parseInline(tok.content.strip(), {}):
                 words, urls = _words(rest)
                 out += [words.strip(), *urls]
+        last = [last[1], tok.type]
     return "\n".join(part for part in out if part)
+
+
+def _put_off(state: Any, start: int, end: int, silent: bool) -> bool:
+    """A rule of the reader's blocks: one that stands too deep is a token of the
+    markdown left in it, without the markers of the blocks around."""
+    # A list and its item are two levels, so the bound itself may be stepped over.
+    if state.level < state.md.options["maxNesting"] - 2:
+        return False
+    stop = start + 1
+    while stop < end and (state.isEmpty(stop) or state.sCount[stop] >= state.blkIndent):
+        stop += 1
+    state.push("deeper", "", 0).content = state.getLines(start, stop, state.blkIndent, True)
+    state.line = stop
+    return True
 
 
 def _words(tok: Any) -> tuple[str, list[str]]:
