@@ -1259,7 +1259,15 @@ the API is down is half the point.
   one an hour.
   With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:
   the pages whose title or body holds the text (3 characters or more, case
-  aside), found by a full-text index the sync builds at its start. That needs
+  aside), found by a full-text index of the text as it is read, without the
+  signs of markdown: `snake_case`, or a phrase with a bold word in it, is found
+  as you see it in Notion, and a text copied from `read_body` with its
+  backslashes is not. The sync builds the index from the bodies it keeps, with
+  no request to Notion, between its passes, and by itself again when a new
+  version reads the text in another way: about 15 seconds for 5,000 pages of
+  4,000 characters, while no body is read. Meanwhile the index before answers,
+  if there is one, and the answer says so in `degraded`. The database takes
+  more room for that time, and the file does not shrink after it. The index needs
   a SQLite with FTS5's trigram tokenizer and `contentless_delete` (3.43 or
   later); without them a sync with `[bodies]` on stops at its start.
 - **No write without a profile, or a writeback you switched on.** The server

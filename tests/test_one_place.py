@@ -40,6 +40,13 @@ def test_the_least_text_the_body_index_finds_is_one_constant() -> None:
     assert _spelled(r"^\s*\w*MIN_TEXT\s*=") == ["query.py"]
 
 
+def test_the_text_of_a_body_is_taken_from_its_markdown_in_one_place() -> None:
+    """The index of bodies holds what `body.visible` gives, and takes it at one line."""
+    assert _spelled(r"\bMarkdownIt\(") == ["body.py"]
+    assert _spelled(r"\bbody\.visible\(") == ["body_search.py"]
+    assert _spelled(r"INSERT INTO \{table\}\(rowid, text\)") == ["body_search.py"]
+
+
 def test_an_id_is_made_bare_in_one_place() -> None:
     assert _spelled(r'replace\("-", ""\)') == ["settings.py"]
 

@@ -194,12 +194,13 @@ class Worker:
         """Drop the bodies of pages no longer kept (a collection turned to
         `bodies = false`, or left out) and queue `first` the pages of the
         collections that keep bodies and have none yet; how many. The index of
-        their text is built first if it is not there (`body_search.ensure`)."""
+        their text is begun where none can be gone on with (`body_search.ensure`),
+        and the rounds build it (`drain`)."""
         keeping = self._keeping()
         now = db.stamp(self._clock())
         with db.transaction(self._conn):
-            body_search.ensure(self._conn)
             body_queue.forget_unkept(self._conn, keeping)
+            body_search.ensure(self._conn, now)
             body_queue.render(self._conn, body.RENDER_REV, now)
             body_queue.bounds(self._conn, body_read.TREE_BLOCKS_MAX,
                               body_read.TREE_GETS_MAX, now)
@@ -243,11 +244,18 @@ class Worker:
         read when either runs out is left between two requests and read on from
         there in the next round, before any other, unless its queuing changed
         meanwhile: a body longer than a round is still read whole. The client's
-        repeats of a request are paid from the budget too: they are sent as it is."""
+        repeats of a request are paid from the budget too: they are sent as it is.
+
+        The index of the bodies' text, while it is being built, comes first
+        (`_index`) and may take the whole stretch. It sends no request, and the bucket
+        is read after it: the requests earned meanwhile are there."""
         began = self._clock()
         stretch = _Stretch(seconds, self._clock, began)
         if not self.enabled:
             return seconds
+        if body_search.building(self._conn):
+            self._index(stretch, stop)
+            began = self._clock()
         budget = self._bucket(began)
         # Spent, unless the round ends with some left or owed.
         self._carried, self._filled = 0.0, began
@@ -295,6 +303,16 @@ class Worker:
             for collection, counters in spent_by.items():
                 write.add_to_hour(self._conn, "bodies", collection, hour, counters)
         return stretch.left()
+
+    def _index(self, stretch: _Stretch, stop: threading.Event) -> None:
+        """Build the index of the bodies' text on (`body_search.build`), each batch a
+        transaction of its own, until it is whole, the stretch is over or a stop is
+        asked for. One batch at least: with no pause left between ticks it ends too."""
+        while body_search.building(self._conn) and not stop.is_set():
+            with db.transaction(self._conn):
+                body_search.build(self._conn, db.stamp(self._clock()))
+            if stretch.left() <= 0:
+                return
 
     def _still_queued(self, reading: _Reading) -> bool:
         """Whether the page is queued as it was when its read began."""

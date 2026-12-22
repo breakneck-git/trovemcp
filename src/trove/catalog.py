@@ -112,6 +112,12 @@ NOT_HELD = frozenset(
 BODY_SHADOWS = f"field {BODY}: not filterable — {BODY} in where is the page body"
 
 
+# The `degraded` line of a condition on the body answered by an index that is not
+# current (`body_search.current`): one of markdown, or of another version of the text.
+BODY_REBUILT = ("body index is being rebuilt: text with markup signs may be missed until "
+                "it ends")
+
+
 def shown_only(field_name: str) -> str:
     """Why a key of `SHOWN_KEYS` is refused anywhere but in `fields`."""
     return (f"the page's own {field_name} is answered only in fields: not in where, sort, "
@@ -768,10 +774,11 @@ class Answer:
 
     def body_matches(
         self, name: str, texts: Iterable[str]
-    ) -> tuple[dict[str, frozenset[str]], frozenset[str]]:
+    ) -> tuple[dict[str, frozenset[str]], frozenset[str], bool]:
         """The ids of the collection's pages whose title or body holds each text,
-        and the ids of those whose body is kept with text, the only ones a body
-        can match. BadCondition when this host keeps no bodies of the collection
+        the ids of those whose body is kept with text, the only ones a body
+        can match, and whether the index is current: one that is not may miss
+        some (`BODY_REBUILT`). BadCondition when this host keeps no bodies of the collection
         or the sync has not built their index yet."""
         settings = self._catalog._settings
         if not settings.bodies.enabled:
@@ -782,14 +789,15 @@ class Answer:
         with self._catalog._lock, self._catalog._reading() as conn:
             if not body_search.exists(conn):
                 raise BadCondition(BODY, "the index of page bodies is not built on this "
-                                         "host: the sync builds it when it starts with "
-                                         "[bodies] on")
+                                         "host: the sync builds it once it has started "
+                                         "with [bodies] on")
             # One snapshot: a body the sync reads between the searches and the list
             # of bodies kept would be a page looked into that matches nothing.
             with _snapshot(conn):
                 found = {text: body_search.matching(conn, source_id, text) for text in texts}
                 read = body_search.read(conn, source_id)
-            return found, read
+                current = body_search.current(conn)
+            return found, read, current
 
     def body(self, page_id: str) -> KeptBody | None:
         """The body the sync keeps of the page; None where `kept_body` says why

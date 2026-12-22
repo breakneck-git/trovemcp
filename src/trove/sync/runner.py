@@ -61,7 +61,7 @@ from types import FrameType
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
-from trove import db, sources
+from trove import body_search, db, sources
 from trove.cli import answer_flags
 from trove.config import find_config
 from trove.errors import ConfigInvalid, TroveError
@@ -265,6 +265,7 @@ class Runner:
         with write.transaction(self._conn):
             for key, value in meta.items():
                 db.set_meta(self._conn, key, value, now)
+            body_search.claim(self._conn, now)
             write.record_process_start(self._conn, now)
         discover.register(self._conn, self._settings)
         discover.discover(self._conn, self._client, self._settings, now)

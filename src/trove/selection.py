@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from trove.aggregate import AggregateResult, aggregate, group_fields
-from trove.catalog import Answer
+from trove.catalog import BODY_REBUILT, Answer
 from trove.describe import about
 from trove.domain import Calendar, select_state
 from trove.join import annotate, cut_fields, group_view, narrow
@@ -75,8 +75,9 @@ def queried(
     texts = body_texts(where)
     found: dict[str, frozenset[str]] = {}
     read: frozenset[str] | None = None
+    current = True
     if texts:
-        found, read = answer.body_matches(collection, texts)
+        found, read, current = answer.body_matches(collection, texts)
         where = with_bodies(where, found)
     # A field of a type nobody reads is left out of the fields, and said: the
     # rest are answered. In a condition or a sort it is still refused.
@@ -100,6 +101,8 @@ def queried(
     block = about(answer, collection, pages, conditioned, items, body_asked=read is not None,
                   shown=shown or ())
     annotate(block, narrowed.notes)
+    if not current:
+        block["degraded"] = [*block["degraded"], BODY_REBUILT]
     unread = None
     if read is not None:
         unread = _bodies_unread(answer, collection, items, asked, found, read,

@@ -1,25 +1,42 @@
 """The index of the text of kept page bodies (`body_search`).
 
 One row per page whose body the sync keeps with text: its rowid is the page's
-rowid in `pages`, its text the page's title and body markdown, casefolded. An
-FTS5 table with the trigram tokenizer, case-sensitive over casefolded text, finds
-a casefolded substring of 3 characters or more: the same as `contains` on a
-field (`query._contains`), with no second rule. Contentless: the text is kept
-once, in `bodies`.
+rowid in `pages`, its text the page's title and the body as it is read, without the
+signs of markdown (`body.visible`), casefolded. An FTS5 table with the trigram
+tokenizer, case-sensitive over casefolded text, finds a casefolded substring of 3
+characters or more: the same as `contains` on a field (`query._contains`), with no
+second rule. Contentless: the text is kept once, in `bodies`.
 
-The sync is its one writer. It builds the index at its start, and only with
-[bodies] on (`ensure`): not every SQLite has trigram and `contentless_delete`
-(3.43), and one without them must not stop a sync that keeps no bodies. A body
-written or dropped, or its page's properties written, changes its index row in
-the same transaction (`put`, `drop`, `retitle`), whether bodies are on or not,
-so long as the index is there. No migration makes it, and `db_schema` does not count it: a reader asks
+The sync is its one writer. It begins an index only with [bodies] on (`ensure`): not
+every SQLite has trigram and `contentless_delete` (3.43), and one without them must
+not stop a sync that keeps no bodies. A body written or dropped, or its page's
+properties written, changes its index row in the same transaction (`put`, `drop`,
+`retitle`), whether bodies are on or not, so long as the index is there. No
+migration makes it, and `db_schema` does not count it: a reader asks
 `sqlite_master` (`exists`).
+
+The index is built from `bodies`, with no request to Notion, in batches between the
+ticks of the sync (`build`), in a table of its own (`NEXT`) that takes the place of
+`body_search` once it is whole. So `body_search` is always a whole index, this one or
+the one before, and until the first is built there is none. How it stands is one key
+of `sync_meta` (`KEY`), JSON of three:
+
+- `rev`: the version of the text it is made of, `body.TEXT_REV`;
+- `process`: the `process_started_at` of the sync that keeps it. Where another sync has
+  started since, it is one that did not know the key, 0.3.1 or before, and wrote rows
+  of markdown;
+- `upto`: the rowid of `pages` the build has come to, null once the index is whole.
+  Up to it a change of a body goes to `NEXT` too; what is past it is still to be built.
+
+With no key, or one that does not agree, the index is to be built again (`claim`,
+`ensure`): the one there answers meanwhile, and a reader says so (`current`).
 
 The index stands on the rowids of `pages`, whose key is `id TEXT`, not an
 INTEGER PRIMARY KEY: SQLite keeps those rowids through updates, but a VACUUM
 or a rebuild of `pages` may renumber them and leave the index pointing at
-other pages. Trove runs neither; whatever does must drop `body_search` with
-it, and the next start of the sync with bodies on builds it anew from `bodies`.
+other pages. Trove runs neither; whatever does must drop `body_search` and
+`body_search_next` with it, and the next start of the sync with bodies on builds
+the index anew from `bodies`.
 """
 
 from __future__ import annotations
@@ -27,12 +44,21 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable
+from typing import Any
 
+from trove import body, db
 from trove.errors import TroveError
 from trove.flatten import flatten_value
 
 TABLE = "body_search"
+NEXT = "body_search_next"
+KEY = "body_index"
+# The pages one batch of a build takes: a write of the daemon waits for one at most.
+BATCH = 50
 _TOKENIZE = "trigram case_sensitive 1"
+# The kept bodies that have a row in the index.
+_INDEXED = ("FROM pages p JOIN bodies b ON b.page_id = p.id "
+            "WHERE p.gone_at IS NULL AND b.markdown IS NOT NULL")
 
 
 class BodyIndexUnsupported(TroveError):
@@ -40,21 +66,43 @@ class BodyIndexUnsupported(TroveError):
 
 
 def exists(conn: sqlite3.Connection) -> bool:
-    return conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (TABLE,)
-    ).fetchone() is not None
+    """Whether there is a whole index to search, this one or the one before."""
+    return _there(conn, TABLE)
 
 
-def ensure(conn: sqlite3.Connection) -> None:
-    """Build the index if it is not there, with every kept body of a live page
-    in it; inside the caller's transaction, so a start that fails part way
-    leaves none, and one run again adds none. BodyIndexUnsupported when this
+def current(conn: sqlite3.Connection) -> bool:
+    """Whether the index is whole, of the text this code takes from a body, and kept
+    by the sync that started last. One that is not is still searched, and an answer
+    by it says so: read in one snapshot with the search."""
+    state = _state(conn)
+    return state is not None and _kept(conn, state) and state["upto"] is None
+
+
+def claim(conn: sqlite3.Connection, process: str) -> None:
+    """The index goes over to the process that starts at `process`, whole or part
+    built; one it cannot go on with loses its key and what was built of it, for
+    `ensure` to begin anew. Inside the caller's transaction that writes
+    `process_started_at`, before it does: the one there is still that of the sync
+    before. Whether [bodies] are on or not."""
+    state = _state(conn)
+    if state is not None and _usable(conn, state):
+        _write_state(conn, process, state["upto"], process)
+    else:
+        _forget(conn)
+
+
+def ensure(conn: sqlite3.Connection, now: str) -> None:
+    """Begin to build the index (`build`) unless it is whole or being built; with no
+    body kept to put in it, it is whole at once. Inside the caller's transaction, so
+    a start that fails part way leaves it as it was. BodyIndexUnsupported when this
     SQLite has no FTS5, trigram or `contentless_delete`."""
-    if exists(conn):
+    state = _state(conn)
+    if state is not None and _usable(conn, state):
         return
+    _forget(conn)
     try:
         conn.execute(
-            f"CREATE VIRTUAL TABLE {TABLE} USING fts5(text, content='', "
+            f"CREATE VIRTUAL TABLE {NEXT} USING fts5(text, content='', "
             f"contentless_delete=1, tokenize='{_TOKENIZE}')"
         )
     except sqlite3.OperationalError as exc:
@@ -63,25 +111,46 @@ def ensure(conn: sqlite3.Connection) -> None:
             f"page bodies (FTS5 with trigram and contentless_delete, SQLite 3.43 or later): "
             f"{exc}"
         ) from None
+    _write_state(conn, _process(conn), 0, now)
+    if conn.execute(f"SELECT 1 {_INDEXED} LIMIT 1").fetchone() is None:
+        _finish(conn, now)
+
+
+def building(conn: sqlite3.Connection) -> bool:
+    """Whether an index is being built (`build`)."""
+    state = _state(conn)
+    return state is not None and state["upto"] is not None
+
+
+def build(conn: sqlite3.Connection, now: str) -> None:
+    """One batch more of the index being built or, with none left, that index in the
+    place of the one before. Inside the caller's transaction: a process killed in it
+    goes on from the batch before."""
+    state = _state(conn)
+    if state is None or state["upto"] is None:
+        return
     rows = conn.execute(
-        "SELECT p.rowid, p.props_json, b.markdown FROM bodies b JOIN pages p ON p.id = b.page_id "
-        "WHERE p.gone_at IS NULL AND b.markdown IS NOT NULL"
-    ).fetchall()
+        f"SELECT p.rowid, p.props_json, b.markdown {_INDEXED} AND p.rowid > ? "
+        "ORDER BY p.rowid LIMIT ?", (state["upto"], BATCH)).fetchall()
+    if not rows:
+        _finish(conn, now)
+        return
     for rowid, props_json, markdown in rows:
-        _insert(conn, rowid, props_json, markdown)
+        _insert(conn, [NEXT], rowid, props_json, markdown)
+    _write_state(conn, state["process"], rows[-1][0], now)
 
 
 def put(conn: sqlite3.Connection, page_id: str, markdown: str | None) -> None:
     """The page's index row anew for its body `markdown` (None: no text, no
     row); inside the caller's transaction that writes the body."""
-    if not exists(conn):
-        return
     row = conn.execute("SELECT rowid, props_json FROM pages WHERE id = ?", (page_id,)).fetchone()
     if row is None:
         return
-    conn.execute(f"DELETE FROM {TABLE} WHERE rowid = ?", (row[0],))
-    if markdown is not None:
-        _insert(conn, row[0], row[1], markdown)
+    tables = _tables(conn, row[0])
+    for table in tables:
+        conn.execute(f"DELETE FROM {table} WHERE rowid = ?", (row[0],))
+    if markdown is not None and tables:
+        _insert(conn, tables, row[0], row[1], markdown)
 
 
 def retitle(conn: sqlite3.Connection, page_id: str) -> None:
@@ -89,8 +158,6 @@ def retitle(conn: sqlite3.Connection, page_id: str) -> None:
     body as it is; inside the caller's transaction that writes the page. A
     title changed is found by its new words at once, not once the body is
     read again, which may fail for long or wait out the minute of the edit."""
-    if not exists(conn):
-        return
     row = conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (page_id,)).fetchone()
     if row is not None and row[0] is not None:
         put(conn, page_id, row[0])
@@ -99,11 +166,8 @@ def retitle(conn: sqlite3.Connection, page_id: str) -> None:
 def drop(conn: sqlite3.Connection, page_ids: Iterable[str]) -> None:
     """Take the pages out of the index, inside the caller's transaction that
     drops their bodies; before their rows leave `pages`."""
-    if not exists(conn):
-        return
     for page_id in page_ids:
-        conn.execute(f"DELETE FROM {TABLE} WHERE rowid = (SELECT rowid FROM pages WHERE id = ?)",
-                     (page_id,))
+        put(conn, page_id, None)
 
 
 def phrase(text: str) -> str:
@@ -127,9 +191,67 @@ def read(conn: sqlite3.Connection, data_source_id: str) -> frozenset[str]:
         "WHERE p.data_source_id = ? AND b.markdown IS NOT NULL", (data_source_id,)))
 
 
-def _insert(conn: sqlite3.Connection, rowid: int, props_json: str, markdown: str) -> None:
-    conn.execute(f"INSERT INTO {TABLE}(rowid, text) VALUES (?, ?)",
-                 (rowid, f"{_title(props_json)}\n{markdown}".casefold()))
+def _there(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone() is not None
+
+
+def _tables(conn: sqlite3.Connection, rowid: int) -> list[str]:
+    """The tables a change of the page's row goes to: the index searched, and the one
+    being built where the build has gone past the page."""
+    tables = [TABLE] if exists(conn) else []
+    state = _state(conn)
+    if state is not None and state["upto"] is not None and rowid <= state["upto"]:
+        tables.append(NEXT)
+    return tables
+
+
+def _process(conn: sqlite3.Connection) -> str | None:
+    """The start of the sync that started last."""
+    row = conn.execute("SELECT value FROM sync_meta WHERE key = 'process_started_at'").fetchone()
+    return None if row is None else row[0]
+
+
+def _state(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    row = conn.execute("SELECT value FROM sync_meta WHERE key = ?", (KEY,)).fetchone()
+    return None if row is None else json.loads(row[0])
+
+
+def _write_state(conn: sqlite3.Connection, process: str | None, upto: int | None,
+                 now: str) -> None:
+    db.set_meta(conn, KEY, json.dumps(
+        {"rev": body.TEXT_REV, "process": process, "upto": upto}), now)
+
+
+def _kept(conn: sqlite3.Connection, state: dict[str, Any]) -> bool:
+    """Whether the state is of the text this code takes and of the sync started last."""
+    return state["rev"] == body.TEXT_REV and state["process"] == _process(conn)
+
+
+def _usable(conn: sqlite3.Connection, state: dict[str, Any]) -> bool:
+    """Whether the sync can go on with the index as it stands, whole or part built."""
+    return _kept(conn, state) and _there(conn, TABLE if state["upto"] is None else NEXT)
+
+
+def _forget(conn: sqlite3.Connection) -> None:
+    """Drop what was built of the next index, and the key; the one searched stays."""
+    conn.execute(f"DROP TABLE IF EXISTS {NEXT}")
+    conn.execute("DELETE FROM sync_meta WHERE key = ?", (KEY,))
+
+
+def _finish(conn: sqlite3.Connection, now: str) -> None:
+    """The index built takes the place of the one before."""
+    conn.execute(f"DROP TABLE IF EXISTS {TABLE}")
+    conn.execute(f"ALTER TABLE {NEXT} RENAME TO {TABLE}")
+    _write_state(conn, _process(conn), None, now)
+
+
+def _insert(conn: sqlite3.Connection, tables: Iterable[str], rowid: int, props_json: str,
+            markdown: str) -> None:
+    words = f"{_title(props_json)}\n{body.visible(markdown)}".casefold()
+    for table in tables:
+        conn.execute(f"INSERT INTO {table}(rowid, text) VALUES (?, ?)", (rowid, words))
 
 
 def _title(props_json: str) -> str:

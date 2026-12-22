@@ -73,6 +73,9 @@ META_KEYS = frozenset(
         # The page the writeback of dates tried last: the next pass goes on after it
         # (`sync/writeback.LAST_PAGE`).
         "writeback.last_page",
+        # How the index of the text of page bodies stands (`body_search`): the version
+        # of the text, the process that keeps it, how far it is built.
+        "body_index",
     }
 )
 

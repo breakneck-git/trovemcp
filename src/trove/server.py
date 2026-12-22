@@ -43,7 +43,7 @@ from pydantic import ValidationError
 
 from trove import answers, body_held, write_tools
 from trove.body import DEPTH_MAX
-from trove.catalog import BODY_STATE, Answer, Catalog, KeptBody, NotKept
+from trove.catalog import BODY_REBUILT, BODY_STATE, Answer, Catalog, KeptBody, NotKept
 from trove.cli import answer_flags
 from trove.config import Scenarios, find_config
 from trove.db import now_utc
@@ -170,6 +170,7 @@ class Tools:
         hits: list[dict[str, Any]] = []
         unread: dict[str, int] = {}
         broken: dict[str, CollectionUnavailable] = {}
+        rebuilt = False
         for name in dict.fromkeys(names):
             try:
                 title = answer.collection(name).title_field
@@ -179,6 +180,7 @@ class Tools:
                 broken[name] = exc
                 continue
             touched += found.touched
+            rebuilt = rebuilt or BODY_REBUILT in found.payload["degraded"]
             if found.body_unread:
                 unread[name] = found.body_unread
             hits += [{"id": item["id"], "collection": name, "title": item.get(title),
@@ -193,6 +195,7 @@ class Tools:
             "count": len(hits),
             "returned": len(returned),
             "items": returned,
+            **({"degraded": [BODY_REBUILT]} if rebuilt else {}),
             **({"body_unread": unread} if unread else {}),
             **({"broken": {name: exc.reason for name, exc in broken.items()}} if broken else {}),
         })
