@@ -223,7 +223,9 @@ def read_body_asked(conn: sqlite3.Connection, client: NotionClient, page_id: str
     """`read_body` as a client asks it of the daemon (op `read_body`): a body
     read empty while the page or one above it is in the trash (`in_trash`) is
     no body, for Notion gives it empty there: refused `body_not_kept`, naming
-    the page whose restore brings it back. A write that reads the body to
+    the page whose restore brings it back. A page gone when read by id is taken
+    for the trash (`in_trash`): it may be deleted for good, and the advice says
+    so. A write that reads the body to
     compare its version (`writes`) reads it as `read_body` does: an empty body
     of a page it wrote is the body."""
     reader = Reader(client)
@@ -232,7 +234,8 @@ def read_body_asked(conn: sqlite3.Connection, client: NotionClient, page_id: str
         found = in_trash(client, reader, page_id)
         if found is not None:
             raise Refused("body_not_kept", f"{body_held.trashed(found)}; the sync keeps "
-                          f"no copy of this body: restore {found} to read it")
+                          f"no copy of this body: restore {found} from the trash to "
+                          "read it; a page deleted for good has no body left to read")
     return _answer(blocks, with_ids)
 
 

@@ -423,3 +423,19 @@ def test_a_body_with_text_asks_nothing_of_the_pages_above(
 
     assert answer["markdown"] == "kept text\n", answer
     assert not any(path.startswith("/v1/pages/") for path in _gets(daemon)), _gets(daemon)
+
+
+def test_a_page_deleted_for_good_is_not_told_to_be_restored(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A page whose body is read empty and which is gone when read by id next
+    (deleted for good in between) is taken for the trash: the refusal's advice
+    holds for both, as the sync cannot tell them apart."""
+    _family(fake)
+    _put(fake, CHILD, [])
+    fake.fail(rf"^/v1/pages/{CHILD}$", 404, times=1, code="object_not_found", method="GET")
+
+    answer = _read(daemon, CHILD)
+
+    assert answer["ok"] is False and answer["code"] == "body_not_kept", answer
+    assert "deleted for good" in answer["error"], answer
