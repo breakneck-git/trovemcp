@@ -490,11 +490,17 @@ def _held_as_listed(page: dict, props_json: str, cut: dict) -> bool:
     return any(held.get(pid) == prop for pid, prop in slices.items())
 
 
-def read_times(conn: sqlite3.Connection, source: Source) -> dict[str, str | None]:
-    """The `fetched_at` of each live row of the collection by page (`mark_gone`)."""
+def read_times(
+    conn: sqlite3.Connection, source: Source, ids: Collection[str]
+) -> dict[str, str | None]:
+    """The `fetched_at` of each live row of the collection among `ids`, by page
+    (`mark_gone`)."""
+    # The + keeps SQLite off the index of the collection, which it takes otherwise and
+    # reads every row of: the rows are found by id.
     return {row["id"]: row["fetched_at"] for row in conn.execute(
-        "SELECT id, fetched_at FROM pages WHERE data_source_id = ? AND gone_at IS NULL",
-        (source.data_source_id,))}
+        "SELECT id, fetched_at FROM pages WHERE id IN (SELECT value FROM json_each(?)) "
+        "AND +data_source_id = ? AND gone_at IS NULL",
+        (json.dumps(list(ids)), source.data_source_id))}
 
 
 def mark_gone(

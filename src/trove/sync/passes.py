@@ -773,7 +773,7 @@ def mark_confirmed_gone(
     The marks are dated by the first answer that showed a page gone. A row written
     while the check ran, a page the daemon restored, is not the one the check asked
     about and stays as it is (`write.mark_gone`'s `held`)."""
-    held = write.read_times(conn, source)
+    held = write.read_times(conn, source, candidates)
     gone, left_window, answered_at = _confirmed_gone(
         client, source, candidates, now, limit, counters, window,
         probe=live_page_probe(conn, client, source, exclude=candidates), read=read,

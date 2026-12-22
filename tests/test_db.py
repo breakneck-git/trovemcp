@@ -17,11 +17,13 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import NOW as SYNCED_AT
+from db_fixtures import SyncDb, host_settings, page_id
 
 from trove import db, sources
 from trove.errors import DatabaseNotFound, TroveError
 from trove.settings import Settings
+from trove.sync import write
 
 NOW = "2026-10-17T07:30:00.000Z"
 SOURCE = "00000000-0000-4000-8000-0000000000d1"
@@ -1082,3 +1084,32 @@ def test_the_code_of_schema_12_reads_a_file_at_13_and_this_code_none_before_13(
         m.setattr(db, "SCHEMA_VERSION", 12)
         m.setattr(db, "MIN_READ_SCHEMA", 9)  # that code's own
         assert db.readable(13, int(needs))
+
+
+def test_the_times_of_pages_are_read_for_those_asked_alone(sync_db: SyncDb) -> None:
+    """A collection may hold many pages and few go: the rest are not looked at."""
+    loans = sync_db.sources["loans"]
+    asked = [page_id(11), page_id(12), page_id(1), page_id(999)]
+    sync_db.gone("loans", [page_id(12)])
+
+    def work() -> int:
+        """The steps SQLite takes to read the times."""
+        steps = 0
+
+        def step() -> None:
+            nonlocal steps
+            steps += 1
+
+        sync_db.conn.set_progress_handler(step, 1)
+        try:
+            # Of the live pages of the collection: 12 is gone, 1 a member, 999 nowhere.
+            assert write.read_times(sync_db.conn, loans, asked) == {page_id(11): SYNCED_AT}
+            assert write.read_times(sync_db.conn, loans, []) == {}
+        finally:
+            sync_db.conn.set_progress_handler(None, 0)
+        return steps
+
+    few = work()
+    for n in range(200, 400):
+        sync_db.put("loans", n, Name=f"Loan {n}")
+    assert work() < 2 * few
