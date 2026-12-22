@@ -178,16 +178,31 @@ def test_the_address_of_a_link_is_found(host: Host) -> None:
 
 
 def test_a_page_nested_past_any_stack_does_not_stop_the_sync(numbered: Host) -> None:
-    deep = "> " * 1500 + "deep\\_word"
+    """Its text is not to be had: it is in the index as its markdown."""
+    deep = "> " * 1500 + "deepest word"
     numbered.conn.execute("UPDATE bodies SET markdown = ? WHERE page_id = ?", (deep, PAGES[2]))
 
     numbered.start()
     numbered.drain()
 
-    assert numbered.found("deep_word") == {PAGES[2]}
+    assert numbered.found("deepest word") == {PAGES[2]}
     assert numbered.found("mark_17") == {PAGES[6]}
     numbered.rewrite(PAGES[3], deep)
-    assert numbered.found("deep_word") == {PAGES[2], PAGES[3]}
+    hits = tools_for(numbered.db).search("deepest word")["items"]
+    assert {hit["id"] for hit in hits} == {PAGES[2], PAGES[3]}
+    assert all("deepest word" in hit["fragment"] for hit in hits)
+
+
+def test_a_hit_whose_words_are_not_in_the_text_at_hand_has_no_fragment(numbered: Host) -> None:
+    """The index and the server may read a very deep body apart: the depth at which its
+    text is given up is that of the stack each stands on."""
+    numbered.start()
+    numbered.drain()
+    numbered.conn.execute("UPDATE bodies SET markdown = 'other' WHERE page_id = ?", (PAGES[2],))
+
+    (hit,) = tools_for(numbered.db).search("mark_13")["items"]
+
+    assert (hit["id"], hit["fragment"]) == (PAGES[2], None)
 
 
 # -- an index of 0.3.1 -------------------------------------------------------------
