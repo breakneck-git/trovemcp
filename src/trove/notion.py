@@ -244,6 +244,14 @@ def _backoff(attempt: int) -> float:
     return _BACKOFF_BASE_S * (2**attempt)
 
 
+def _no_json(write: bool, attempt: int) -> Exception:
+    """What an answer that is no JSON object raises (every answer of the API is
+    one): a write is uncertain, a read goes again."""
+    if write:
+        return WriteUncertain("answer is not JSON")
+    return _Retry("answer is not JSON", _backoff(attempt))
+
+
 def _retry_after(raw: str | None, attempt: int) -> float:
     """Seconds Notion asked for, `RETRY_AFTER_MAX_S` at most, or the back-off step if
     it said nothing usable."""
@@ -923,7 +931,10 @@ class NotionClient:
                 payload = response.read()
             self._mine.at = db.utc_now()
             self._mine.answer = Answer(response.headers.get("Date"), self._clock() - sent)
-            return json.loads(payload)
+            answer = json.loads(payload)
+            if not isinstance(answer, dict):
+                raise _no_json(write, attempt)
+            return answer
         except urllib.error.HTTPError as err:
             self._mine.at = db.utc_now()
             status = err.code
@@ -963,9 +974,7 @@ class NotionClient:
                 raise WriteUncertain(reason) from None
             raise _Retry(reason, _backoff(attempt)) from None
         except ValueError:
-            if write:
-                raise WriteUncertain("answer is not JSON") from None
-            raise _Retry("answer is not JSON", _backoff(attempt)) from None
+            raise _no_json(write, attempt) from None
 
 
 def _error_body(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:

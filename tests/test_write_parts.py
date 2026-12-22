@@ -150,6 +150,24 @@ def test_patch_is_not_retried_on_an_answer_that_is_not_json(fake: FakeNotion) ->
     assert len(fake.patches()) == 1
 
 
+@pytest.mark.parametrize("raw", [b"[]", b'"done"'])
+def test_patch_is_not_retried_on_a_json_answer_that_is_no_object(
+    fake: FakeNotion, raw: bytes
+) -> None:
+    fake.fail(f"/v1/pages/{PAGE}$", 200, times=3, method="PATCH", raw=raw, applied=True)
+    with pytest.raises(WriteUncertain):
+        client(fake).patch_page(PAGE, BODY)
+    assert len(fake.patches()) == 1
+
+
+@pytest.mark.parametrize("raw", [b"[]", b'"done"'])
+def test_a_read_answered_with_json_that_is_no_object_is_retried(
+    fake: FakeNotion, raw: bytes
+) -> None:
+    fake.fail(f"/v1/pages/{PAGE}$", 200, times=1, method="GET", raw=raw)
+    assert client(fake).get_page(PAGE)["id"] == PAGE
+
+
 def test_patch_is_retried_on_429(fake: FakeNotion) -> None:
     fake.fail(f"/v1/pages/{PAGE}$", 429, times=1, method="PATCH", retry_after="1",
               code="rate_limited")
