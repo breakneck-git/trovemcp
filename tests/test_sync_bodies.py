@@ -1641,6 +1641,32 @@ def test_no_pass_begins_before_the_wait_a_body_request_was_told_is_over(
     assert (clock.now - told[-1]).total_seconds() == pytest.approx(200)
 
 
+def test_a_host_clock_set_back_in_a_tick_makes_the_pause_after_a_body_429_no_longer(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_body_429(conn, fake, clock, times=1, retry_after="1")
+    real_tick = Runner.tick
+    ended: list[datetime] = []
+
+    def tick(self: Runner):
+        kind = real_tick(self)
+        clock.advance(-100)
+        # The client's clock is monotonic: it is not set back.
+        runner._client._clock = lambda: clock.now.timestamp() + 100
+        ended.append(clock.now)
+        return kind
+
+    monkeypatch.setattr(Runner, "tick", tick)
+    to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert runner._client.stats().http_429 == 1
+    assert runner.backoff.interval() == 120
+    # The interval, and the body request before it: with the clock behind the
+    # tick's start, the time since is not known and counts as none.
+    assert (clock.now - ended[0]).total_seconds() <= 120 + 1
+
+
 @pytest.mark.parametrize(("retry_after", "asked", "longest"), [
     ("300", 1, 300 + 20),  # one wait, the stretch and one request more
     ("40", 3, 1 + 3 * 40),  # after the tick, then 40 and 80 s on

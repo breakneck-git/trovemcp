@@ -81,9 +81,10 @@ incremental_interval_s = 30
 # of rpm requests, sent at [sync] rps: a pass waits for them about
 # rpm x incremental_interval_s / 60 / rps seconds and one request more, longer when
 # an empty body has the pages above it checked for the trash (up to 16 requests).
-# A 429 on a body request slows the sync as one on a pass does: the interval grows
-# once a round, and the next pass waits at least as long as Notion asked, 300 s at
-# most. An rpm above 60 x [sync] rps reads no faster.
+# A 429 on a body request slows the sync as one on a pass does: the interval grows,
+# once for a pass and the bodies read after it, and the next pass begins no sooner
+# than Notion asked (a wait of up to 300 s is kept). So a 429 late in a pause makes
+# it longer, by one such wait at most. An rpm above 60 x [sync] rps reads no faster.
 # When passes take longer than incremental_interval_s, the bodies go slower than rpm:
 # about one stretch of them is read a pass. For the full rpm, set it no shorter than
 # a pass and its stretch together; the stretch grows with the interval, so at rpm 60

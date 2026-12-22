@@ -664,8 +664,8 @@ class Runner:
                 self.backoff.on_429(now.timestamp(), counted=slowed)
                 slowed = True
                 asked = self._client.retry_after_since(mark) or 0.0
-                left = max(left, asked,
-                           self.backoff.interval() - (now - began).total_seconds())
+                since = max(0.0, (now - began).total_seconds())
+                left = max(left, asked, self.backoff.interval() - since)
             if not self._bodies.enabled or left <= interval:
                 sleep(left)
                 return
