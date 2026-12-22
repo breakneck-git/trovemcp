@@ -99,6 +99,10 @@ incremental_interval_s = 30
 # percent-encoded as the API sends it; the name beside each is a comment, since a
 # rename keeps the id. name and data_source_id are required, the rest is optional:
 # without archived_fields, say, a source has no archive.
+# Dates and relations are read from the Notion schema, and a role declared here wins:
+# [sources.date_fields] is needed for a date read by its "end", and [sources.relations]
+# for a rollup that shows another page's relation. The ones below say what the schema
+# says already, to show the form; delete them and nothing changes.
 
 # Requests: a status resolves them, a checkbox shelves them, a relation ties
 # each to a place.

@@ -7,8 +7,8 @@ the sync's passes, the write side, the export and the MCP server — takes it fr
 here, by its own connection, so a data source discovered after a process started
 is known to it without a restart.
 
-A discovered data source has no roles: kept whole, no archive, no status, no
-relations; it is exported as every collection synced is, unless an override says
+A discovered data source has no roles of trove.toml: kept whole, no archive, no status;
+its dates and relations are read from its schema (`schema_map.resolve`). It is exported as every collection synced is, unless an override says
 `export = false` (the export covers what the sync syncs). Its collection name is
 made once, from its title, and kept: the key is its id, so renaming the database in
 Notion does not rename the collection.

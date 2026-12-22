@@ -13,6 +13,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Dates and relations are read from the Notion schema: `[sources.date_fields]` and
+  `[sources.relations]` are needed only for what the schema does not say (a date read
+  by its `end`, a relation through a rollup, another target). A declared role wins,
+  and the other fields of that database are still read from the schema. Before, with
+  no role declared, a range on a date or a relation compared by name answered 0 with
+  no word of why. Answers to questions whose fields are all declared stay as they
+  were. For a field not declared:
+  - `aggregate` by a relation gives the **titles** of the related pages as group keys,
+    not their ids; a page the database lacks is counted in `unresolved`. A relation
+    into a database Trove does not sync is still grouped by id.
+  - `query` selects by a range of dates, `sort` orders a date by its moment, and a
+    lone value on a date is refused with a hint, as on a declared one. A relation is
+    compared by title as well as by id, and a path goes on through it.
+  - `aggregate` groups a date and takes a `bucket`, on a created or last edited time
+    too. Two dates in `group_by` with a `bucket`, such as a declared date and
+    `created_time`, are refused as ambiguous: before, the undeclared one was grouped
+    by its raw time.
+  - `project_dossier` also lists the collections and fields that point at the project
+    by a relation not declared, after the declared ones; `field` stays the first
+    declared.
+  - An answer of a database with a relation into one kept by `window_days` has
+    `outside_window`, and its `freshness` counts that database too.
+- A path that ends in a declared `created_time` or `last_edited_time` takes `contains`,
+  `eq` and `in`, as text; before, any condition on it was refused.
 - The `mcp` package is taken from 2.1.0 up to, but not including, 3, and
   `markdown-it-py` from 4.3. With `mcp` 2.0.0 or 2.0.1 already installed the server
   did not start (`ImportError: cannot import name 'UnexpectedToolError'`), and with
@@ -21,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A condition that a field cannot answer is refused instead of matching nothing, or
+  everything when negated: a name on a relation into a database Trove does not sync
+  (by page id it works, a lone id too), a range of dates on a formula or a rollup
+  that gives a date, or on any field that holds an object or a list, and a range on a
+  path that ends in a created or last edited time.
 - With `[bodies]` on, a 429 on a request for a page's body slows the sync as one
   on a pass does: the interval between passes grows, once for a pass and the
   bodies read after it, and the next pass begins no sooner than Notion asked

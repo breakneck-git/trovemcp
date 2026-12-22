@@ -205,7 +205,7 @@ changes between workspaces**. It holds:
   names a file of the export), how far back to keep it (`window_field` and
   `window_days`, [below](#keeping-only-the-recent-part-of-a-database)), and the
   roles of their fields, addressed by property id so that a rename in Notion
-  changes nothing here.
+  changes nothing here ([below](#the-roles-of-fields)).
   The export folder (`export_dir`) gets a file for every collection synced,
   `pages` too, and that includes the ones found later: a database shared with
   the integration tomorrow is in the folder after the next full pass, whoever
@@ -277,10 +277,10 @@ status_field = "<property id>"
 closed_status = ["Printed", "Withdrawn"]
 
 [sources.relations]
-"<property id>" = "authors"          # a relation into another source
+"<property id>" = "authors"          # optional: a rollup that shows another source's pages
 
 [sources.date_fields]
-"<property id>" = "start"            # the date lives inside an object
+"<property id>" = "end"              # optional: read this date by its end, not its start
 ```
 
 [`examples/demo.toml`](https://github.com/breakneck-git/trovemcp/blob/main/examples/demo.toml) is the same shape over the demo.
@@ -289,6 +289,31 @@ The config is found via `TROVE_CONFIG`, else
 `~/.config/trove/trove.toml`; the working directory is never read. Relative
 paths in it start at its folder. `TROVE_HOST` picks the host where the
 file has several; `TROVE_DB` replaces its `db_path`.
+
+### The roles of fields
+
+With no `[[sources]]` at all, dates and relations work: Trove reads them from the
+schema of each database, field by field.
+
+- A date property is read by its start. A created or last edited time, a property
+  or the page's own `created_time` and `last_edited_time`, is a date too.
+- A relation is followed into the collection it points at, so it is compared, grouped
+  and walked by the title of the page. Where Trove does not sync that database, it is
+  compared and grouped by page id, and a condition by name is refused.
+
+What `trove.toml` declares for a field wins over the schema, and the other fields are
+still read from it. Declare a role only for what the schema does not say:
+
+- `[sources.date_fields]`: `"end"` for a date to be read by its end.
+- `[sources.relations]`: a rollup that shows a relation of another page. It holds
+  page ids, but its schema does not say of which database: undeclared, a `contains`
+  with a name on it matches nothing.
+- `status_field` with `closed_status`, `archived_fields` and `archived_rollup`: what
+  makes a page closed. Without them `state = "active"` keeps every page.
+- `window_field` with `window_days`: how far back to keep the database.
+
+A formula or a rollup that gives a date is no date to Trove: a range on it is
+refused. Compare the date property it is made from.
 
 ### The `[sync]` keys
 
