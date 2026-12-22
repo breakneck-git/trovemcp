@@ -283,7 +283,9 @@ def _upsert_row(
     """Write one page and clear its `gone_at`, inside a transaction; the collections
     whose data it changed go into `touched`. With `keep_body`
     (`Settings.keeps_bodies`), a page new, back, or at a new `last_edited_time` has
-    its body queued.
+    its body queued; one that moved here from a collection that keeps none, which
+    leaves its edit time as it was, is queued for its first. Moved to a collection that
+    keeps no bodies, it takes none along.
 
     A row already made from a later answer (`_read_later`) stays as it is: a pass that
     listed the page before a write through the daemon must not put the old values back.
@@ -349,6 +351,11 @@ def _upsert_row(
     if keep_body and (old is None or old["gone_at"] is not None
                           or old["last_edited_time"] != page["last_edited_time"]):
         body_queue.edited(conn, page["id"], now)
+    elif old is not None and old["data_source_id"] != source.data_source_id:
+        if keep_body:
+            body_queue.first(conn, [source.data_source_id], now, page_id=page["id"])
+        else:
+            body_queue.forget(conn, [page["id"]])
     if old is not None and old["props_json"] != props_json:
         # The title is in the index with the body: kept in step with it.
         body_search.retitle(conn, page["id"])

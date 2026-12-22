@@ -195,6 +195,96 @@ def test_a_collection_left_out_of_bodies_has_none_read(conn, fake) -> None:
     assert f"/v1/blocks/{page_id(2)}/children" not in body_gets(fake)
 
 
+def moved(conn, fake, clock: FakeClock, source: Source, target: Source) -> tuple[Runner, int]:
+    """Page 1 with its body, synced in `source` and then moved in Notion to `target`,
+    its edit time as it was, as a move leaves it; the runner, and the number of
+    requests before the move. A pass lists `target` first: the row moves over, not found
+    gone from `source` before."""
+    fake.put_page(source.data_source_id, loan(1))
+    put_body(fake, page_id(1), [block("paragraph", "kept text")])
+    runner = runner_for(conn, fake, clock, settings_for(target, source))
+    run_rounds(runner, clock, 3)
+    assert (stored(conn, 1) is not None) is source.bodies
+    mark = len(fake.requests)
+    fake.put_page(target.data_source_id, loan(1))
+    return runner, mark
+
+
+def in_collection(conn: sqlite3.Connection) -> str:
+    return conn.execute("SELECT d.collection FROM pages p JOIN data_sources d "
+                        "ON d.id = p.data_source_id").fetchone()[0]
+
+
+def test_a_page_moved_to_a_collection_that_keeps_bodies_is_queued_with_the_move(
+    conn, fake
+) -> None:
+    clock = FakeClock(T0)
+    quiet = replace(NOTICES, bodies=False)
+    runner, _mark = moved(conn, fake, clock, quiet, LOANS)
+
+    clock.advance(3600)
+    runner._stop = threading.Event()  # the one of the rounds before is set
+    assert runner.tick() == "full"  # the move leaves the edit time: no other lists it
+
+    assert in_collection(conn) == "loans"
+    assert {k: v["reason"] for k, v in queued(conn).items()} == {page_id(1): "first"}
+    run_rounds(runner, clock, 1)
+    assert stored(conn, 1)["markdown"] == "kept text\n"
+    assert queued(conn) == {}
+
+
+def test_a_page_moved_between_collections_that_keep_bodies_is_not_read_again(
+    conn, fake
+) -> None:
+    clock = FakeClock(T0)
+    runner, mark = moved(conn, fake, clock, NOTICES, LOANS)
+    clock.advance(3600)
+
+    run_rounds(runner, clock, 3)
+
+    assert in_collection(conn) == "loans"
+    assert stored(conn, 1)["markdown"] == "kept text\n"
+    assert body_gets(fake, mark) == []
+
+
+def test_a_page_moved_to_a_collection_that_keeps_no_bodies_loses_its_own(conn, fake) -> None:
+    """As at the start of a sync whose collection keeps none: no body, no queuing and
+    no row of the index is left, though the process is not started again."""
+    clock = FakeClock(T0)
+    quiet = replace(LOANS, bodies=False)
+    runner, mark = moved(conn, fake, clock, NOTICES, quiet)
+    with conn:
+        body_queue.edited(conn, page_id(1), db.stamp(clock.now))
+    clock.advance(3600)
+
+    run_rounds(runner, clock, 3)
+
+    assert in_collection(conn) == "loans"
+    assert stored(conn, 1) is None and queued(conn) == {}
+    assert conn.execute(f"SELECT count(*) FROM {body_search.TABLE}").fetchone()[0] == 0
+    assert body_gets(fake, mark) == []
+
+
+def test_a_live_page_with_neither_a_body_nor_a_queuing_is_found_by_the_check_of_bodies(
+    conn, fake
+) -> None:
+    """However it came to be so, an older version's move included: the check that queues
+    the bodies read long ago queues the ones missing too, with no start between."""
+    clock = FakeClock(T0)
+    fake.put_page(DS_A, loan(1))
+    fake.put_page(DS_B, loan(2))
+    put_body(fake, page_id(1), [block("paragraph", "kept text")])
+    runner = runner_for(conn, fake, clock, settings_for(LOANS, replace(NOTICES, bodies=False)))
+    run_rounds(runner, clock, 2)
+    with conn:
+        body_queue.forget(conn, [page_id(1)])
+
+    run_rounds(runner, clock, 1)
+
+    assert stored(conn, 1)["markdown"] == "kept text\n"
+    assert stored(conn, 2) is None and queued(conn) == {}
+
+
 def first_done(conn: sqlite3.Connection, collection: str) -> str | None:
     row = conn.execute("SELECT bodies_first_done_at FROM sync_state WHERE collection = ?",
                        (collection,)).fetchone()

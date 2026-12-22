@@ -1,15 +1,16 @@
 """The queue of pages whose body the sync is to read (`body_queue`).
 
-Its one writer is the sync process (the daemon's writes are in it): a page written with a new `last_edited_time` is
-queued in the transaction that writes it (`edited`); the pages a start finds
-with no body are queued `first`; a body written through the daemon is queued `refresh`;
-a body read a week ago is queued `sweep`, one made by an older render
+Its one writer is the sync process (the daemon's writes are in it): a page written with
+a new `last_edited_time` is queued in the transaction that writes it (`edited`); the
+pages with no body that a start or a round finds, or that move in from a collection
+that keeps none, are queued `first`; a body written through the daemon is queued
+`refresh`; a body read a week ago is queued `sweep`, one made by an older render
 `render`, as is one kept too large under other bounds of a read (`bounds`);
-`sync/bodies.py` takes them off once read. A page gone, out
-of the window or of a collection that keeps no bodies takes its body and its
-queuing with it (`forget`, `forget_unkept`). How the queue of each collection
-stands goes to `sync_state` at each start and round of the worker (`count`), so
-`status` says it between two rounds as the last one left it.
+`sync/bodies.py` takes them off once read. A page gone, out of the window or in a
+collection that keeps no bodies, moved there too, takes its body and its queuing with
+it (`forget`, `forget_unkept`). How the queue of each collection stands goes to
+`sync_state` at each start and round of the worker (`count`), so `status` says it
+between two rounds as the last one left it.
 """
 
 from __future__ import annotations
@@ -62,18 +63,24 @@ def release(conn: sqlite3.Connection, page_id: str) -> None:
     )
 
 
-def first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) -> int:
-    """Queue every live page of these data sources that has no body and is not
-    queued yet; how many. Inside the caller's transaction; run again, it adds none."""
+def first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str,
+          page_id: str | None = None) -> int:
+    """Queue every live page of these data sources, or `page_id` alone of them, that has
+    no body and is not queued yet; how many. Inside the caller's transaction; run
+    again, it adds none."""
     ids = list(data_source_ids)
     if not ids:
         return 0
+    # The pages with no body are found by the indexes of ids alone, and only theirs are
+    # the rows read (the `+` keeps the index of data sources out of it): each round asks.
+    alone = "p.id = ? AND " if page_id is not None else ""
     cursor = conn.execute(
         "INSERT OR IGNORE INTO body_queue(page_id, reason, queued_at) "
         "SELECT id, 'first', ? FROM pages "
-        f"WHERE gone_at IS NULL AND data_source_id IN ({', '.join('?' * len(ids))}) "
-        "AND id NOT IN (SELECT page_id FROM bodies)",
-        (now, *ids),
+        f"WHERE id IN (SELECT p.id FROM pages p WHERE {alone}"
+        "NOT EXISTS (SELECT 1 FROM bodies WHERE page_id = p.id)) "
+        f"AND gone_at IS NULL AND +data_source_id IN ({', '.join('?' * len(ids))})",
+        (now, *([page_id] if page_id is not None else []), *ids),
     )
     return cursor.rowcount
 
@@ -104,10 +111,12 @@ def forget_unkept(conn: sqlite3.Connection, data_source_ids: Iterable[str]) -> N
 def sweep(conn: sqlite3.Connection, data_source_ids: Iterable[str], before: str,
           now: str) -> None:
     """Queue `sweep` every kept body of these data sources last read before
-    `before`, not queued yet; inside the caller's transaction. It catches what
-    moves no `last_edited_time` (an edit of a block below the top level) and a
-    lost queuing; run again, it adds none."""
+    `before`, not queued yet, and `first` every live page of them with no body
+    (`first`); inside the caller's transaction. It catches what moves no
+    `last_edited_time` (an edit of a block below the top level) and a lost queuing;
+    run again, it adds none."""
     ids = list(data_source_ids)
+    first(conn, ids, now)
     conn.execute(
         "INSERT OR IGNORE INTO body_queue(page_id, reason, queued_at) "
         "SELECT b.page_id, 'sweep', ? FROM bodies b JOIN pages p ON p.id = b.page_id "
