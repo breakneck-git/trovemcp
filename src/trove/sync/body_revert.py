@@ -86,6 +86,7 @@ from trove.sync.body_write import (
     found_block,
     guarded,
     inside_copy,
+    kept_before,
     or_else,
     pruned,
     read_before,
@@ -316,7 +317,8 @@ def _unreplace_open(
         return _trash_some(conn, client, journal, page_id, live,
                            [b["id"] for b in live[found:]], expected, writer, admit=admit,
                            dry_run=dry_run, arrived=arrived, waited=waited, written=0)
-    blocks, _position, expected = asked_of(request, replace=True, parse=body.parse)
+    with kept_before(began):
+        blocks, _position, expected = asked_of(request, replace=True, parse=body.parse)
     with or_else(by_hand(began)):
         writer.of = sized(blocks, "a revert", "the body before")
     # The markdown of this body is what a revert of this one writes back.

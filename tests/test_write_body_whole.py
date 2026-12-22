@@ -6,8 +6,6 @@ invented.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
@@ -214,5 +212,18 @@ def test_a_revert_to_a_body_with_a_link_not_written_is_refused(
     back = daemon.revert(done["write_id"])
 
     assert back["ok"] is False and UNSAFE[0] in back["error"], back
+    # Where the text is that the revert does not write.
+    assert f"'before' of write {done['write_id']}" in back["error"], back
     assert daemon.sent() == []
-    assert json.loads(before)
+
+
+@pytest.mark.parametrize("url", UNSAFE)
+def test_a_comment_with_a_link_not_written_is_refused(
+    daemon: Daemon, fake: FakeNotion, url: str
+) -> None:
+    answer = daemon.call(op="add_comment", profile="editor", page_id=P1,
+                         text=f"see [plan]({url})")
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert f"a link to {url!r}" in answer["error"], answer
+    assert daemon.sent() == []

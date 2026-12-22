@@ -298,6 +298,24 @@ def test_the_deepest_text_written_comes_back_and_a_level_more_is_refused() -> No
             parse(render([block(kind, "x", children=[inner])]).markdown)
 
 
+def test_blocks_side_by_side_are_no_depth() -> None:
+    """More lists and quotes one after another than a write takes one in another."""
+    for kind in ("bulleted_list_item", "quote"):
+        wide = [block(kind, f"n{n}", children=[block(kind, "under")])
+                for n in range(DEPTH_MAX + 5)]
+        assert _back(wide) == (True, True), kind
+
+
+@pytest.mark.parametrize("above", [0, 1, 7])
+def test_too_deep_a_text_is_refused_by_the_line_that_is_too_deep(above: int) -> None:
+    markdown = "above\n\n" * above + "\n\n".join(
+        "  " * n + "- x" for n in range(DEPTH_MAX + 3))
+    line = 2 * above + 2 * DEPTH_MAX + 1
+
+    with pytest.raises(Refused, match=f"body line {line}: "):
+        parse(markdown)
+
+
 @pytest.mark.parametrize("markdown", ["[" * 3000, "![" * 3000, "[" * 3000 + "a](https://e.x)",
                                       "[" * 150 + "a" + "](https://e.x)" * 150])
 def test_brackets_in_brackets_are_text_and_none_is_lost(markdown: str) -> None:

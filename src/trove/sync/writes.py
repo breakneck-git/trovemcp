@@ -2149,11 +2149,13 @@ class WriteService:
                                            dry_run=dry_run, arrived=arrived)
             if reverse == "update_block":
                 # The block's markdown before, at the version the update left.
-                return body_write.update_block(
-                    self._conn, self._client, journal, page_id, _block_id(progress.get("block_id")),
-                    {"markdown": before_of(row),
-                     "expected_body_version": row["version_after"], "dry_run": dry_run},
-                    arrived=arrived)
+                with body_write.kept_before(write_id):
+                    return body_write.update_block(
+                        self._conn, self._client, journal, page_id,
+                        _block_id(progress.get("block_id")),
+                        {"markdown": before_of(row),
+                         "expected_body_version": row["version_after"], "dry_run": dry_run},
+                        arrived=arrived)
             if reverse == "replace_body":
                 whose = done.removesuffix("_body")
                 # The body to bring back is the one before the write: where the row

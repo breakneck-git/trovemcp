@@ -57,14 +57,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A write of a body no longer loses text with an `ok`. `append_body`, `replace_body`,
   `create_page`, `update_block` and the `revert` of a body write are all concerned:
   - Lists nested ten levels deep or more, and quotes twenty deep or more, are written
-    whole, down to 100 levels; deeper is refused by its line before any request. Before,
-    the text of the level at that bound was left out, and all that stood under it.
-    `replace_body` with the text `read_body` had just given erased it from the page;
-    the journal keeps what it erased, `before` in `writes`.
+    whole, as deep as one call goes: about 45 levels to a page with no body, more is
+    `body_too_large`, nothing written. Deeper than 100 levels is refused by its line
+    before any request. Before, the text of the level at the reader's own bound was left out, and
+    all that stood under it. `replace_body` with the text `read_body` had just given
+    erased it from the page; the journal keeps what it erased, `before` in `writes`.
   - A link of `file:`, `javascript:`, `vbscript:` or `data:` (an image's `data:` aside)
-    is refused. Before, it was written as the text `[label](file:///a)`. A body that
-    holds such a link, or nests deeper than 100 levels, now reads as `lossless: false`; the copies
-    the sync keeps say so once they are read again.
+    is refused, by `add_comment` too. Before, it was written as the text
+    `[label](file:///a)`. A body that holds such a link, or nests deeper than 100
+    levels, now reads as `lossless: false`; the copies the sync keeps say so once they
+    are read again.
+  - `replace_body` takes away a body nested deeper than one call writes, up to 100
+    levels, and its `revert` is then `body_too_large`; one kept with such a link is
+    refused too. The refusal says where the text is: `before` of the write.
 - A name on a relation into a database Trove does not sync is refused. Before, it
   matched nothing, or everything when negated. By page id the relation is compared
   as before, and now by a lone id and `null` too.

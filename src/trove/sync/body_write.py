@@ -621,6 +621,20 @@ def or_else(way: str | Callable[[], str]) -> Iterator[None]:
         raise type(exc)(exc.code, f"{exc.message}: {said}") from None
 
 
+@contextmanager
+def kept_before(write_id: int) -> Iterator[None]:
+    """An `invalid_value` raised inside, a revert that does not write the text
+    before back, says after its reason where that text is: in the row of `write_id`."""
+    try:
+        yield
+    except Refused as exc:
+        if exc.code != "invalid_value":
+            raise
+        raise type(exc)(exc.code, f"{exc.message}; the text before is in 'before' of write "
+                        f"{write_id} (tool writes): put it back by hand, with that "
+                        "changed, or in Notion") from None
+
+
 def guarded(conn: sqlite3.Connection, journal: Journal, page_id: str, writer: Writer,
              call: Callable[[], dict]) -> dict:
     """`call`, the row opened: closed by any way out. A bug of ours once a
