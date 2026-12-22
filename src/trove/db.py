@@ -28,11 +28,11 @@ from trove.errors import DatabaseNotFound
 
 log = logging.getLogger("trove.db")
 
-SCHEMA_VERSION: int = 12
+SCHEMA_VERSION: int = 13
 # The oldest schema this code reads: an older file the sync must migrate first.
 # A migration that only adds, whose addition the reader then reads, raises it
 # to that schema: a bump decides both this and `_ADDITIVE`.
-MIN_READ_SCHEMA: int = 9
+MIN_READ_SCHEMA: int = 13
 
 # The pseudo-collection of pages outside databases: its name, and
 # the id of its `data_sources` row, which no Notion id can be.
@@ -241,6 +241,16 @@ def _canonical_targets(conn: sqlite3.Connection) -> int:
     return len(changes)
 
 
+# The page's own icon and parent as the sync last listed it, in the one form the
+# answer gives (`flatten.page_icon`, `flatten.page_parent`): no signed link. SQL
+# NULL is "not read yet" (a row written before, or from an answer that lacked the
+# key); JSON null in `icon_json` is "no icon". A row the sync lists again fills them.
+_V13 = """
+ALTER TABLE pages ADD COLUMN icon_json TEXT;
+ALTER TABLE pages ADD COLUMN parent_json TEXT;
+"""
+
+
 def _chunks(items: list, size: int) -> Iterator[list]:
     it = iter(items)
     while batch := list(islice(it, size)):
@@ -251,11 +261,12 @@ def _chunks(items: list, size: int) -> Iterator[list]:
 # that reads what is there.
 _MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], object]] = {
     1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9, 10: _V10,
-    11: _V11, 12: _canonical_targets}
+    11: _V11, 12: _canonical_targets, 13: _V13}
 # The migrations a reader of the version before reads the file after as well:
 # they only add what that reader does not ask for, or change no meaning (V12 spells
-# ids as the API does: a reader before compares them without dashes, in lower case).
-_ADDITIVE = frozenset({6, 7, 8, 9, 10, 11, 12})
+# ids as the API does: a reader before compares them without dashes, in lower case;
+# V13 adds columns of `pages` a reader before does not select).
+_ADDITIVE = frozenset({6, 7, 8, 9, 10, 11, 12, 13})
 
 
 def reader_needs(version: int) -> int:

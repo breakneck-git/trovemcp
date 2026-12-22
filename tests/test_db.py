@@ -33,6 +33,7 @@ SPEC_COLUMNS = {
     "pages": [
         "id", "data_source_id", "props_json", "version", "last_edited_time",
         "created_time", "synced_at", "gone_at", "incomplete_json", "fetched_at",
+        "icon_json", "parent_json",
     ],
     "sync_state": [
         "collection", "attempt_at", "attempt_kind", "attempt_error", "success_at",
@@ -90,8 +91,8 @@ def test_migrate_is_idempotent(db_path: Path) -> None:
     db.open_writer(db_path).close()
     conn = db.open_writer(db_path)
     row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
-    assert row[0] == "12"
-    assert db.migrate(conn) == db.SCHEMA_VERSION == 12
+    assert row[0] == "13"
+    assert db.migrate(conn) == db.SCHEMA_VERSION == 13
 
 
 def test_reader_cannot_write(db_path: Path) -> None:
@@ -154,7 +155,7 @@ CREATE TABLE pages(id TEXT PRIMARY KEY,
   data_source_id TEXT NOT NULL REFERENCES data_sources(id),
   props_json TEXT NOT NULL, version TEXT NOT NULL, last_edited_time TEXT NOT NULL,
   created_time TEXT NOT NULL, synced_at TEXT NOT NULL, gone_at TEXT,
-  incomplete_json TEXT, fetched_at TEXT);
+  incomplete_json TEXT, fetched_at TEXT, icon_json TEXT, parent_json TEXT);
 CREATE INDEX pages_by_source ON pages(data_source_id);
 CREATE TABLE sync_state(collection TEXT PRIMARY KEY, attempt_at TEXT,
   attempt_kind TEXT, attempt_error TEXT, success_at TEXT, full_success_at TEXT,
@@ -244,12 +245,12 @@ def test_v5_database_gets_the_row_a_revert_reverts_keeping_its_writes(
 
     conn = db.open_writer(db_path)
 
-    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "12"
+    assert conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()[0] == "13"
     assert [tuple(r) for r in conn.execute("SELECT id, reverted_by, reverts FROM writes")] == [
         (1, 2, None), (2, None, None)]
     # Opened again: nothing more to do, no error.
     conn.close()
-    assert db.migrate(db.open_writer(db_path)) == 12
+    assert db.migrate(db.open_writer(db_path)) == 13
 
 
 def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: Path) -> None:
@@ -258,7 +259,7 @@ def test_v1_database_migrates_to_the_current_version_keeping_its_rows(db_path: P
     v1 = (
         PLAN_DDL.replace(", attempt_http INTEGER", "").replace(", full_error_at TEXT", "")
         .replace(",\n  bodies_pending INTEGER, bodies_first_done_at TEXT, bodies_sweep_at TEXT", "")
-        .replace(", fetched_at TEXT", "")
+        .replace(", fetched_at TEXT, icon_json TEXT, parent_json TEXT", "")
         .replace(", pages_refused INTEGER NOT NULL DEFAULT 0", "")
         .split("CREATE TABLE writes")[0]
     )
@@ -722,10 +723,11 @@ def test_the_writer_says_the_oldest_schema_a_reader_reads_the_file_with(
     # read, V8 a column of sync_state only the sync reads, V9 columns of it a
     # reader of 5 does not ask for, V10 a column of sync_runs read by `SELECT *`,
     # V11 a column of writes read by `SELECT *`, V12 the ids of its targets spelled
-    # as the API spells them.
+    # as the API spells them, V13 columns of pages a reader before does not select.
     conn = db.open_writer(db_path)
     meta = dict(conn.execute("SELECT key, value FROM sync_meta").fetchall())
-    assert (meta["db_schema"], meta["db_read_schema"]) == ("12", "5")
+    assert (meta["db_schema"], meta["db_read_schema"]) == ("13", "5")
+    assert db.reader_needs(13) == 5
     assert db.reader_needs(10) == 5 and db.reader_needs(9) == 5 and db.reader_needs(8) == 5 and db.reader_needs(7) == 5
     assert db.reader_needs(12) == 5 and db.reader_needs(11) == 5
     assert db.reader_needs(6) == 5 and db.reader_needs(5) == 5
@@ -988,7 +990,7 @@ def test_a_v11_file_has_the_targets_of_its_journal_spelled_as_the_api_spells_the
 
     conn = db.open_writer(db_path)
 
-    assert _targets(db_path) == ("12", [
+    assert _targets(db_path) == ("13", [
         (1, VIEW),
         (2, "00000000-0000-4000-a000-000000000002"),
         (3, "00000000-0000-4000-a000-000000000003"),
@@ -1011,7 +1013,7 @@ def test_the_targets_of_the_journal_are_spelled_once(
 
     conn = db.open_writer(db_path)
     before = conn.total_changes
-    assert db.migrate(conn) == 12
+    assert db.migrate(conn) == 13
     assert db._canonical_targets(conn) == 0
     assert conn.total_changes == before
     conn.close()
@@ -1043,11 +1045,19 @@ def test_a_v12_migration_broken_halfway_leaves_the_file_at_11_and_the_next_start
     assert _targets(db_path) == ("11", before[1])
 
     db.open_writer(db_path).close()
-    assert _targets(db_path)[0] == "12"
+    assert _targets(db_path)[0] == "13"
     assert (1, VIEW) in _targets(db_path)[1]
 
 
-def test_the_code_of_schema_11_reads_a_file_at_12(
+def test_the_code_of_schema_11_reads_a_file_at_12(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert 12 in db._ADDITIVE
+    with monkeypatch.context() as m:
+        m.setattr(db, "SCHEMA_VERSION", 11)
+        m.setattr(db, "MIN_READ_SCHEMA", 9)  # that code's own
+        assert db.readable(12, db.reader_needs(12))
+
+
+def test_the_code_of_schema_12_reads_a_file_at_13_and_this_code_none_before_13(
     db_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db.open_writer(db_path).close()
@@ -1055,7 +1065,10 @@ def test_the_code_of_schema_11_reads_a_file_at_12(
     needs = raw.execute("SELECT value FROM sync_meta WHERE key='db_read_schema'").fetchone()[0]
     raw.close()
 
-    assert 12 in db._ADDITIVE and db.MIN_READ_SCHEMA == 9
+    # This code reads the icon and parent of each page: a file before 13 has neither.
+    assert 13 in db._ADDITIVE and db.MIN_READ_SCHEMA == 13
+    assert not db.readable(12, None) and db.readable(13, int(needs))
     with monkeypatch.context() as m:
-        m.setattr(db, "SCHEMA_VERSION", 11)
-        assert db.readable(12, int(needs))
+        m.setattr(db, "SCHEMA_VERSION", 12)
+        m.setattr(db, "MIN_READ_SCHEMA", 9)  # that code's own
+        assert db.readable(13, int(needs))

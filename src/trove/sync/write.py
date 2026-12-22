@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 from trove import body_search, db
-from trove.flatten import capped
+from trove.flatten import capped, page_icon, page_parent
 from trove.notion import STOPPED, RequestStats
 from trove.schema_map import property_name
 from trove.settings import Source
@@ -288,13 +288,18 @@ def _upsert_row(
     incomplete_json = canonical_json(row.incomplete) if row.incomplete is not None else None
     old = conn.execute(
         "SELECT data_source_id, props_json, version, last_edited_time, gone_at, "
-        "incomplete_json, fetched_at FROM pages WHERE id = ?",
+        "incomplete_json, icon_json, parent_json, fetched_at FROM pages WHERE id = ?",
         (page["id"],),
     ).fetchone()
     if (old is not None and old["fetched_at"] is not None and fetched_at < old["fetched_at"]
             and (page["last_edited_time"] <= old["last_edited_time"]
                  or old["gone_at"] is not None)):
         return Upsert(changed=False, revived=False)
+    # A key the answer lacks says nothing of it: what the row holds stays.
+    icon_json, parent_json = (
+        listed if listed is not None or old is None else old[column]
+        for listed, column in zip(_shown_json(page), ("icon_json", "parent_json"), strict=True)
+    )
     new = (
         source.data_source_id,
         props_json,
@@ -302,17 +307,20 @@ def _upsert_row(
         page["last_edited_time"],
         None,
         incomplete_json,
+        icon_json,
+        parent_json,
     )
-    changed = old is None or tuple(old)[:6] != new
+    changed = old is None or tuple(old)[:8] != new
     revived = old is not None and old["gone_at"] is not None
     conn.execute(
         "INSERT INTO pages(id, data_source_id, props_json, version, last_edited_time, "
-        "created_time, synced_at, gone_at, incomplete_json, fetched_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) "
+        "created_time, synced_at, gone_at, incomplete_json, icon_json, parent_json, "
+        "fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?) "
         "ON CONFLICT(id) DO UPDATE SET data_source_id=excluded.data_source_id, "
         "props_json=excluded.props_json, version=excluded.version, "
         "last_edited_time=excluded.last_edited_time, created_time=excluded.created_time, "
         "synced_at=excluded.synced_at, gone_at=NULL, incomplete_json=excluded.incomplete_json, "
+        "icon_json=excluded.icon_json, parent_json=excluded.parent_json, "
         "fetched_at=excluded.fetched_at",
         (
             page["id"],
@@ -323,6 +331,8 @@ def _upsert_row(
             page["created_time"],
             now,
             incomplete_json,
+            icon_json,
+            parent_json,
             fetched_at,
         ),
     )
@@ -413,18 +423,33 @@ def unchanged(
     `last_edited_time`: a repeat of what was read, nothing to complete.
     A page with a field left cut by a failure is not: it is completed again. One
     cut only by the request limit is, unless `limit` is above the one it was cut
-    at: another try would meet the same limit."""
+    at: another try would meet the same limit. Nor is one whose icon or parent
+    the row does not hold as listed (`_shown_json`): not read yet, or changed
+    with no edit to the page; a key the listing lacks could not fill it."""
     row = conn.execute(
-        "SELECT incomplete_json, props_json FROM pages WHERE id = ? AND data_source_id = ? "
+        "SELECT incomplete_json, props_json, icon_json, parent_json FROM pages "
+        "WHERE id = ? AND data_source_id = ? "
         "AND version = ? AND last_edited_time = ? AND gone_at IS NULL",
         (page["id"], source.data_source_id, version, page["last_edited_time"]),
     ).fetchone()
     if row is None:
         return False
+    held = (row["icon_json"], row["parent_json"])
+    if any(listed is not None and listed != kept
+           for listed, kept in zip(_shown_json(page), held, strict=True)):
+        return False
     cut = json.loads(row["incomplete_json"]) if row["incomplete_json"] else {}
     if _held_as_listed(page, row["props_json"], cut):
         return False
     return all(isinstance(c, dict) and c.get("limit", 0) >= limit for c in cut.values())
+
+
+def _shown_json(page: dict) -> tuple[str | None, str | None]:
+    """The page's icon and parent as `icon_json` and `parent_json` keep them
+    (`page_icon`, `page_parent`); None for a key the API answer lacks."""
+    icon = canonical_json(page_icon(page["icon"])) if "icon" in page else None
+    parent = canonical_json(page_parent(page["parent"])) if "parent" in page else None
+    return icon, parent
 
 
 def _held_as_listed(page: dict, props_json: str, cut: dict) -> bool:

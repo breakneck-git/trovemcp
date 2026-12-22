@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from trove.errors import UnknownType
-from trove.settings import bare
+from trove.settings import bare, canonical_or_same
 
 # Types a writer cannot set; they are left out of `page_version`.
 READ_ONLY_TYPES = frozenset(
@@ -73,6 +73,62 @@ def file_url(element: Mapping[str, Any]) -> Any:
     if element.get("type") == "external":
         return (element.get("external") or {}).get("url")
     return element.get("url")
+
+
+# Keys of the page itself that `query` gives only when `fields` names them, from
+# columns of their own (`pages.icon_json`, `pages.parent_json`), in the form
+# `page_icon` and `page_parent` make. A property of the same name is read instead.
+SHOWN_KEYS = ("icon", "parent")
+
+# The kinds of parent that name one other object, by id under the kind's own key.
+_PARENT_IDS = frozenset({"data_source_id", "database_id", "page_id", "block_id"})
+
+
+def page_icon(icon: Any) -> dict[str, Any] | None:
+    """A page's icon as Trove keeps and answers it; None: the page has none.
+
+    An emoji is itself; a link is its url; a file Notion hosts is its type with
+    `url` None (`hosted`: its link is signed, and neither the database nor the
+    answer holds it); a custom emoji its id and name, its link left out alike;
+    a type Notion adds later is its type alone."""
+    if icon is None:
+        return None
+    if not isinstance(icon, Mapping):
+        return {"type": None}
+    kind = icon.get("type")
+    if kind == "emoji":
+        return {"type": "emoji", "emoji": icon.get("emoji")}
+    if kind == "custom_emoji":
+        custom = icon.get("custom_emoji")
+        custom = custom if isinstance(custom, Mapping) else {}
+        return {"type": "custom_emoji", "id": _spelled(custom.get("id")),
+                "name": custom.get("name")}
+    if hosted(icon):
+        return {"type": kind, "url": None} if kind in ("file", "file_upload") else {"type": kind}
+    if kind == "external":
+        return {"type": "external", "url": file_url(icon)}
+    return {"type": kind}
+
+
+def page_parent(parent: Any) -> dict[str, Any]:
+    """A page's parent as Trove keeps and answers it: its type, and the id it
+    names as the API spells ids. A page under a data source also has its
+    `database_id`, None when Notion does not say it."""
+    if not isinstance(parent, Mapping):
+        return {"type": None}
+    kind = parent.get("type")
+    if kind == "workspace":
+        return {"type": "workspace"}
+    if kind not in _PARENT_IDS:
+        return {"type": kind}
+    out = {"type": kind, "id": _spelled(parent.get(kind))}
+    if kind == "data_source_id":
+        out["database_id"] = _spelled(parent.get("database_id"))
+    return out
+
+
+def _spelled(value: Any) -> str | None:
+    return canonical_or_same(value) if isinstance(value, str) else None
 
 
 def _rollup(prop: Mapping[str, Any]) -> Any:

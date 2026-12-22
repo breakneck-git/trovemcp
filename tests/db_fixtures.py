@@ -260,10 +260,12 @@ class SyncDb:
         edited: str = "2026-10-17T10:00:00.000Z",
         now: str = NOW,
         as_id: str | None = None,
+        page_keys: dict[str, Any] | None = None,
         **values: Any,
     ) -> str:
         """Upsert page `n` (or the page `as_id`) with the named values; fields not
-        given are empty."""
+        given are empty. `page_keys` are keys of the page itself as the API gives
+        them (`icon`, `parent`)."""
         props = {}
         for name, (pid, kind) in {**SCHEMAS[collection], **self.extra.get(collection, {})}.items():
             value = values.pop(name, _EMPTY[kind])
@@ -275,6 +277,7 @@ class SyncDb:
             "id": as_id or page_id(n),
             "created_time": "2026-10-01T09:00:00.000Z",
             "last_edited_time": edited,
+            **(page_keys or {}),
         }
         write.upsert_page(
             self.conn, self.sources[collection], page, props, page_version(props),
@@ -282,11 +285,14 @@ class SyncDb:
         )
         return page["id"]
 
-    def put_loose(self, n: int, title: str, now: str = NOW) -> str:
-        """Upsert page `n` outside databases into `pages`: its title alone."""
+    def put_loose(
+        self, n: int, title: str, now: str = NOW, page_keys: dict[str, Any] | None = None
+    ) -> str:
+        """Upsert page `n` outside databases into `pages`: its title alone, and
+        `page_keys` as `put` takes them."""
         props = {"title": {"id": "title", "type": "title", "title": _api_value("title", title)}}
         page = {"id": page_id(n), "created_time": "2026-10-01T09:00:00.000Z",
-                "last_edited_time": "2026-10-17T10:00:00.000Z"}
+                "last_edited_time": "2026-10-17T10:00:00.000Z", **(page_keys or {})}
         source = Source(name=db.PAGES, data_source_id=db.PAGES)
         write.upsert_page(self.conn, source, page, props, page_version(props), None, now)
         return page["id"]
