@@ -810,7 +810,14 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
           writers: accounts.Accounts, peer: Peer | None, heartbeat_url: str | None) -> None:
     """Open the database and run the sync on it, with the socket for writes where
     there is a [write], until `stop`; the database closed at the end, however it ends."""
-    conn = db.open_writer(settings.host.db_path)
+    try:
+        conn = db.open_writer(settings.host.db_path)
+    except OSError as exc:
+        # Before SQLite has a say: no directory, a volume not mounted, no right to it.
+        # The text of an OSError holds the path, which the monitor is not to have.
+        why = exc.strerror or type(exc).__name__
+        heartbeat.send(heartbeat_url, False, f"database: {why}")
+        raise
     runner: Runner | None = None
     server: WriteServer | None = None
     try:

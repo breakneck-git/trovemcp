@@ -779,3 +779,21 @@ def test_a_failed_database_is_told_without_it_and_in_one_timeout(
         raw.release.set()
         raw.close()
     assert 0.5 <= took < 1.5
+
+
+@pytest.mark.parametrize(("path", "why"), [
+    ("missing/t.db", "No such file or directory"), ("closed/t.db", "Permission denied"),
+    ("file/t.db", "Not a directory")])
+def test_a_database_that_cannot_be_made_is_told_without_its_path(
+    tmp_path: Path, fake, monitor, path: str, why: str
+) -> None:
+    (tmp_path / "file").write_text("")
+    (tmp_path / "closed").mkdir(mode=0o500)
+    env = process_env(tmp_path, fake.base_url, TROVE_HEARTBEAT_URL=monitor.url)
+    env["TROVE_DB"] = str(tmp_path / path)
+
+    ended = ran(env)
+
+    assert ended.returncode == 1, ended.stderr
+    assert said(monitor) == [f"down database: {why}"]
+    assert path in ended.stderr  # the log says where

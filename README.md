@@ -487,20 +487,19 @@ again on the next tick; it changes nothing else. A GET the monitor still holds
 open (an answer that comes bit by bit, never 5 s apart) is left to run: until it
 ends, a tick sends nothing and logs `previous heartbeat still pending`.
 
-When the database fails (damaged, no space left, no right to write it), the sync
-says `down` with `database: <the error>` and exits 1, for its supervisor to start
-again. A sync started after one that ended other than by SIGTERM or SIGINT (a crash,
-a `kill -9`, a power cut) sends no `up` until it has tried a full pass of every
+When the database fails (damaged, no space left, no directory for it, no right to write
+it), the sync says `down` with `database: <the error>` and exits 1, for its supervisor
+to start again. A sync started after one that ended other than by SIGTERM or SIGINT (a
+crash, a `kill -9`, a power cut) sends no `up` until it has tried a full pass of every
 collection: its first pass reads only the edits, and may miss the damage. A pass that
 fails then says `down` at once, as ever. So after a power cut the monitor hears nothing
 for as long as the first pass, one interval and a full pass take. A full pass makes a
-request for each 100 pages, more where values are long, and no more than `rps` a
-second: at 3 a second, 30,000 pages are two minutes at the least, and longer where
-Notion answers slowly. The log says how long yours takes (`full pass done`). Give the
-monitor a window well over that, or it calls down a sync that is well.
-A sync that its database ends says `down` once at each start: with the database
-damaged there is nowhere to keep that it was said, so how often is up to the pause the
-supervisor makes between starts.
+request for each 100 pages, more where values are long, and no more than `rps` a second:
+at 3 a second, 30,000 pages are two minutes at the least, and longer where Notion
+answers slowly. The log says how long yours takes (`full pass done`). Give the monitor a
+window well over that, or it calls down a sync that is well. A sync that its database
+ends says `down` once at each start: with the database damaged there is nowhere to keep
+that it was said, so how often is up to the pause the supervisor makes between starts.
 
 ## A damaged database
 
@@ -530,15 +529,22 @@ the account that runs `trove-sync`.
    (umask 077 && mkdir /path/to/damaged && for f in /path/to/trove.db /path/to/trove.db-wal /path/to/trove.db-shm; do [ ! -e "$f" ] || mv "$f" /path/to/damaged/; done)
    ```
 
-3. **Put a new one in its place.** If you have a copy made by `.backup` with
-   the version you run or an older one, put it back; the sync then reads what was
-   edited since:
+3. **Put a new one in its place.** First an empty file with the mode and the group of
+   the one before, or an account that reads the database by its group (a client that
+   runs as another user) no longer can:
 
    ```bash
-   (umask 077 && sqlite3 /path/to/trove.db ".restore '/path/to/your-copy.db'")
+   (umask 077 && cp -p /path/to/damaged/trove.db /path/to/trove.db && : > /path/to/trove.db)
    ```
 
-   With no copy there is nothing to do: the sync makes a new database.
+   If you have a copy made by `.backup` with the version you run or an older one, put
+   it back; the sync then reads what was edited since:
+
+   ```bash
+   sqlite3 /path/to/trove.db ".restore '/path/to/your-copy.db'"
+   ```
+
+   With no copy leave the file empty: the sync makes a new database in it.
 4. **Start `trove-sync`** alone, and wait until its log says `full pass done` for
    each database of yours (the pages outside databases, `pages`, may be read whole
    only the next day). If you use no writes, start the clients: you are done.
@@ -553,8 +559,30 @@ the account that runs `trove-sync`.
    ```
 
    `no such table: writes` means that nothing can be read out of it (its first page
-   is gone, say): the journal is lost. Otherwise copy the rows, those the new
-   database has already left as they are:
+   is gone, say): the journal is lost. Otherwise see how many of the rows
+   have a number (`id`) or an `idempotency_key` that a row of the new database has too:
+
+   ```bash
+   sqlite3 /path/to/trove.db "ATTACH '/path/to/damaged/recovered.db' AS old; SELECT count(*), min(o.id), max(o.id) FROM old.writes o WHERE EXISTS (SELECT 1 FROM writes n WHERE n.id = o.id OR n.idempotency_key = o.idempotency_key);"
+   ```
+
+   If it says `0`, copy them. This copies all or, with `UNIQUE constraint failed`, none:
+
+   ```bash
+   sqlite3 /path/to/trove.db "ATTACH '/path/to/damaged/recovered.db' AS old; INSERT INTO writes SELECT * FROM old.writes; SELECT count(*) FROM writes;"
+   ```
+
+   If it says any other number, that many are in the new database already (they came
+   with your copy, or you have run this step before), or it has taken other writes since.
+   See which: a row this lists is another write under an old number.
+
+   ```bash
+   sqlite3 /path/to/trove.db "ATTACH '/path/to/damaged/recovered.db' AS old; SELECT o.id, o.created_at, o.op, o.target_id FROM old.writes o WHERE EXISTS (SELECT 1 FROM writes n WHERE (n.id = o.id OR n.idempotency_key = o.idempotency_key) AND (n.id, n.created_at, n.op, n.target_id) IS NOT (o.id, o.created_at, o.op, o.target_id));"
+   ```
+
+   **The rows it lists cannot be copied, and must not be reverted by these numbers**: a
+   `revert` of such a number undoes the new write that has it now. Keep the list. The
+   rest are copied by:
 
    ```bash
    sqlite3 /path/to/trove.db "ATTACH '/path/to/damaged/recovered.db' AS old; INSERT OR IGNORE INTO writes SELECT * FROM old.writes; SELECT count(*) FROM writes;"
