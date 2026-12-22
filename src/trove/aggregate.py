@@ -281,14 +281,19 @@ def _loses_a_link(raw: Any, resolve: Callable[[Any], list[str]] | None) -> bool:
 def _keys(value: Any, resolve: Callable[[Any], list[str]] | None) -> list[Any]:
     """Which groups one item belongs to.
 
-    A relation holds several ids, so an item can land in several groups; an
+    A relation holds several ids, so an item can land in several groups, in each
+    once: a rollup gives the same value for each page it reads it from. An
     item with nothing there belongs to the group of items with nothing there.
     """
     if resolve is not None:
         names: list[Any] = resolve(value)
         return names or [None]
     if isinstance(value, list):
-        return list(value) or [None]
+        once: list[Any] = []
+        for one in value:
+            if one not in once:  # not a dict's keys: a composite value is refused after
+                once.append(one)
+        return once or [None]
     return [value if value not in ("", None) else None]
 
 

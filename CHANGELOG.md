@@ -60,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the reason in `broken`. Before, one such database refused every search that did
   not name the others in `collections`. With no collection left to search it is still
   refused.
+- `aggregate` counts an item once in a group. Before, an item whose rollup held one
+  value several times was in that group as many times: the count and the sum were too
+  high, and the average and the median were off.
 
 ## [0.3.1] - 2026-12-22
 

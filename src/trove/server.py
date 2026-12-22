@@ -990,7 +990,7 @@ def build_server(tools: Tools) -> MCPServer:
             "counted in 'without_value'. "
             "Grouping by a relation field keys the groups by the name of what "
             "the relation points at rather than by its id. An item belonging to "
-            "several groups is counted in each, so group totals can exceed "
+            "several groups is counted once in each, so group totals can exceed "
             "item_count. An item whose reference leads to a page the database lacks is "
             "counted in 'unresolved'; one that also has a reference that leads somewhere "
             "stays in its groups and is counted in 'partly_unresolved' (present when "

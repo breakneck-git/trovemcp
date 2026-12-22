@@ -489,3 +489,39 @@ def test_an_item_in_several_groups_of_one_relation_is_not_counted_in_several_gro
 
     assert result.groups == [{"key": "Alpha", "value": 2}, {"key": "Beta", "value": 1}]
     assert result.counted_in_several_groups == 0
+
+
+# A rollup shows a value once for each page it is read from: the same one several times.
+ROLLED: list[dict[str, Any]] = [
+    {"id": "a", "Rates": ["Open", "Open", "Done"], "Fee": 10},
+    {"id": "b", "Rates": ["Open"], "Fee": 1},
+    {"id": "c", "Rates": [], "Fee": 100},
+]
+
+
+@pytest.mark.parametrize(("metric", "opened"), [("count", 2), ("sum", 11), ("avg", 5.5)])
+def test_an_item_is_in_a_group_once_however_often_it_holds_the_value(
+    metric: str, opened: float
+) -> None:
+    value_field = None if metric == "count" else "Fee"
+
+    result = aggregate(ROLLED, group_by="Rates", metric=metric, value_field=value_field)
+
+    values = {g["key"]: g["value"] for g in result.groups}
+    assert values == {"Open": opened, "Done": 1 if metric == "count" else 10}
+    assert (result.item_count, result.without_value) == (3, 1)
+
+
+def test_an_item_is_in_a_pair_of_groups_once_however_often_it_holds_the_value() -> None:
+    items = [{**item, "Stage": ["Early", "Early"]} for item in ROLLED[:2]]
+
+    result = aggregate(items, group_by=["Rates", "Stage"])
+
+    assert {(g["key"]["Rates"], g["key"]["Stage"]): g["value"] for g in result.groups} == {
+        ("Open", "Early"): 2, ("Done", "Early"): 1}
+
+
+def test_a_list_of_nothing_but_empty_values_is_no_value() -> None:
+    result = aggregate([{"id": "a", "Rates": [None, None]}], group_by="Rates")
+
+    assert (result.groups, result.without_value) == ([], 1)
