@@ -437,6 +437,8 @@ def _ids(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     what = "page" if prop["type"] == "relation" else "user"
     ids = [page_id_of(v, f"{prop['name']} ({prop['type']}) takes {what} ids; "
                          f"{v!r} is not a {what} id") for v in value]
+    # Notion keeps an id given twice once, so it is sent once, where it first came.
+    ids = list(dict.fromkeys(ids))
     return [{"id": v} for v in ids], sorted(ids)
 
 

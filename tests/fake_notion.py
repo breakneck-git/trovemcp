@@ -16,6 +16,7 @@ import email.utils
 import json
 import re
 import threading
+import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1759,6 +1760,14 @@ def _offered(value: Any, spec: dict) -> Any:
     return options.get(config.get("default_option")) if kind == "status" else None
 
 
+def _once(value: list) -> list[str]:
+    """The ids of a relation or people list as Notion keeps them: dashed, lower case,
+    each once, in the order it first came (a relation measured live; people taken
+    to be the same)."""
+    ids = [str(uuid.UUID(v["id"])) for v in value]
+    return list(dict.fromkeys(ids))
+
+
 def _empty(spec: dict) -> dict:
     """A property of a new page that no write gave a value: as a page reads it."""
     kind = spec["type"]
@@ -1948,9 +1957,9 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
     if kind == "relation":
         if not isinstance(value, list) or len(value) > 100:
             raise _invalid(f"{name} is expected to be relation, at most 100")
-        return [{"id": v["id"]} for v in value]
+        return [{"id": v} for v in _once(value)]
     if kind == "people":
         if not isinstance(value, list):
             raise _invalid(f"{name} is expected to be people")
-        return [{"object": "user", "id": v["id"]} for v in value]
+        return [{"object": "user", "id": v} for v in _once(value)]
     raise _invalid(f"{name}: writing a {kind} is not supported")
