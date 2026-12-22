@@ -87,7 +87,7 @@ from trove.sync import (
     write_journal,
     writeback,
 )
-from trove.sync.write_socket import WriteServer, kernel_peer
+from trove.sync.write_socket import Peer, WriteServer, kernel_peer
 from trove.sync.writes import WriteService
 
 log = logging.getLogger("trove.sync")
@@ -345,6 +345,9 @@ class Runner:
             if self._exporter is not None and not self._stop.is_set():
                 self._exporter.export()
         if whole and not self._stop.is_set():
+            if kind == "full" and not failures and write.up_withheld(self._conn):
+                with write.transaction(self._conn):
+                    write.release_up(self._conn, db.stamp(now))
             self._beat(failures)
         if kind == "full" and whole and not self._stop.is_set():
             self._trim_journal(db.stamp(now))  # last: nothing of the tick writes after
@@ -402,13 +405,20 @@ class Runner:
 
         The first after a start and a change between up and down go at once; the
         same state again, once `heartbeat_interval_s` has passed since the last, or
-        when the clock went back past it, which says nothing of when it was."""
+        when the clock went back past it, which says nothing of when it was.
+
+        After a process that ended on no one's asking (its database failed, say) `up`
+        is not said before a full tick with no failure: the passes of a start read the
+        edits alone, and may go through in a damaged database at every start of a
+        process that then ends again. Neither up nor down is known: nothing is sent."""
         if not self._heartbeat_url:
             return
         row = self._conn.execute(
             "SELECT value FROM sync_meta WHERE key = ?", (export.ERROR_KEY,)
         ).fetchone()
         up, why = heartbeat.verdict(failures, (row[0] if row else "") or "")
+        if up and write.up_withheld(self._conn):
+            return
         now = self._clock()
         if self._beaten is not None:
             at, was_up = self._beaten
@@ -780,6 +790,19 @@ def main() -> None:
         rps=settings.sync.rps,
         stop=stop,
     )
+    heartbeat_url = heartbeat.url_from(os.environ)
+    try:
+        _sync(settings, client, stop, writers, peer, heartbeat_url)
+    except sqlite3.Error as exc:
+        # It ends the process, and a supervisor starts it again: the monitor is told.
+        heartbeat.send(heartbeat_url, False, f"database: {passes.describe(exc)}")
+        raise
+
+
+def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
+          writers: accounts.Accounts, peer: Peer | None, heartbeat_url: str | None) -> None:
+    """Open the database and run the sync on it, with the socket for writes where
+    there is a [write], until `stop`; the database closed at the end, however it ends."""
     conn = db.open_writer(settings.host.db_path)
     runner: Runner | None = None
     server: WriteServer | None = None
@@ -792,7 +815,7 @@ def main() -> None:
         runner = Runner(
             conn, client, settings,
             exporter=export.exporter_for(conn, settings, clock=db.now_utc),
-            heartbeat_url=heartbeat.url_from(os.environ),
+            heartbeat_url=heartbeat_url,
         )
         runner.start()
         if settings.write is not None:

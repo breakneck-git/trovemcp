@@ -460,6 +460,76 @@ again on the next tick; it changes nothing else. A GET the monitor still holds
 open (an answer that comes bit by bit, never 5 s apart) is left to run: until it
 ends, a tick sends nothing and logs `previous heartbeat still pending`.
 
+When the database fails (damaged, no space left, no right to write it), the sync
+says `down` with `database: <the error>` and exits 1, for its supervisor to start
+again. A sync started after one that ended other than by SIGTERM or SIGINT (a crash,
+a `kill -9`, a power cut) sends no `up` until a full pass has gone through with no
+failure: its first pass reads only the edits, and may miss the damage. So after a
+power cut the monitor hears nothing for as long as one interval and a full pass take.
+
+## A damaged database
+
+The log of `trove-sync` ends with `database disk image is malformed` or `file is
+not a database`, the monitor gets `down` with it, and calls of the server are
+refused with `cannot be read` and the same words. With `TROVE_PROFILE` set the
+server may not start at all: the client says `Connection closed`, and the reason is
+in the server's stderr.
+
+The pages and their bodies are a copy of what is in Notion, and the sync reads them
+anew. The journal of writes is nowhere else: without it `revert` cannot undo an
+earlier write, and a repeat with its `idempotency_key` is not recognised and may make
+a second page or comment. `/path/to/trove.db` is your database; run the commands as
+the account that runs `trove-sync`.
+
+1. **Stop `trove-sync`** and the clients, and look. A whole database answers `ok`,
+   and then it is not the file that is at fault:
+
+   ```bash
+   sqlite3 /path/to/trove.db "PRAGMA integrity_check;"
+   ```
+
+2. **Move it aside**, with the two files that may lie beside it. They belong
+   together, and it is as private as before. Delete nothing yet:
+
+   ```bash
+   (umask 077 && mkdir /path/to/damaged && for f in /path/to/trove.db /path/to/trove.db-wal /path/to/trove.db-shm; do [ ! -e "$f" ] || mv "$f" /path/to/damaged/; done)
+   ```
+
+3. **Put a new one in its place.** If you have a copy made by `.backup` with
+   the version you run or an older one, put it back; the sync then reads what was
+   edited since:
+
+   ```bash
+   (umask 077 && sqlite3 /path/to/trove.db ".restore '/path/to/your-copy.db'")
+   ```
+
+   With no copy there is nothing to do: the sync makes a new database.
+4. **Start `trove-sync`** alone, and wait until its log says `full pass done` for
+   each database of yours (the pages outside databases, `pages`, may be read whole
+   only the next day). If you use no writes, start the clients: you are done.
+5. **Take the journal out of the damaged file**, with `trove-sync` stopped again:
+
+   ```bash
+   (umask 077 && sqlite3 /path/to/damaged/trove.db .recover | sqlite3 /path/to/damaged/recovered.db)
+   ```
+
+   ```bash
+   sqlite3 /path/to/damaged/recovered.db "SELECT count(*), min(created_at), max(created_at) FROM writes;"
+   ```
+
+   `no such table: writes` means that nothing can be read out of it (its first page
+   is gone, say): the journal is lost. Otherwise copy the rows, those the new
+   database has already left as they are:
+
+   ```bash
+   sqlite3 /path/to/trove.db "ATTACH '/path/to/damaged/recovered.db' AS old; INSERT OR IGNORE INTO writes SELECT * FROM old.writes; SELECT count(*) FROM writes;"
+   ```
+
+   Take nothing else from `recovered.db`: what it lost would go unnoticed, and the
+   sync has read the rest from Notion.
+6. **Start `trove-sync`** and the clients. Delete the damaged file once you need it
+   no more: it holds the same private data.
+
 ## Upgrading
 
 A newer `trove-sync` moves the database to its schema when it starts, and

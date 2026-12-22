@@ -57,6 +57,10 @@ META_KEYS = frozenset(
         # The `process_stopped_at` the process found at its start: "" when the
         # one before it ended any other way than on being asked to (or there was none).
         "previous_stopped_at",
+        # The start of the process that came after one that ended any other way than on
+        # being asked to: the heartbeat says no `up` until a full pass goes through
+        # (`Runner._beat`), which makes it "".
+        "heartbeat.withheld_since",
         "integration",
         "timezone",
         # The Trove export: when the last whole set was published, and
@@ -617,10 +621,14 @@ def _current_version(conn: sqlite3.Connection) -> int:
 
 def migrate(conn: sqlite3.Connection) -> int:
     """Apply migrations up to SCHEMA_VERSION; return the resulting version."""
-    version = _check_not_newer(_current_version(conn))
+    found = version = _check_not_newer(_current_version(conn))
     while version < SCHEMA_VERSION:
         version = _migrate_one(conn)
     _stamp_readers(conn)
+    if found == 0:
+        log.warning("the database is new: everything is read from Notion anew. If there was "
+                    "one here before, its journal of writes is gone with it, and what was "
+                    "written before now cannot be reverted")
     return version
 
 

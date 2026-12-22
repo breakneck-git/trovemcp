@@ -95,6 +95,16 @@ def test_migrate_is_idempotent(db_path: Path) -> None:
     assert db.migrate(conn) == db.SCHEMA_VERSION == 13
 
 
+def test_a_new_database_is_said_in_the_log_with_what_went_with_one_before(
+    db_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    db.open_writer(db_path).close()
+    assert "the database is new" in caplog.text and "journal of writes" in caplog.text
+    caplog.clear()
+    db.open_writer(db_path).close()
+    assert "new" not in caplog.text
+
+
 def test_reader_cannot_write(db_path: Path) -> None:
     db.open_writer(db_path).close()
     reader = db.open_reader(db_path)

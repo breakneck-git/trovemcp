@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- README says what to do with a damaged database, and how to save its journal of writes.
+
 ### Changed
 
 - The `mcp` package is taken from 2.1.0 up to, but not including, 3, and
@@ -77,6 +81,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against `[bodies] rpm`: up to three were sent for each one counted.
 - A host clock set back while bodies are read no longer stops the whole sync for as
   long as the clock went back.
+- A sync that its database ends (damaged, no space left) says `down` to the monitor
+  with the reason before it exits, and started again it says no `up` until a full
+  pass has gone through. Before, over a damaged database, each start said `up` after
+  a first pass that did not meet the damage, and then ended without a word. The same
+  silence follows a `kill -9` or a power cut. `sync_meta` in `status` has a new key
+  for it, `heartbeat.withheld_since`.
+- `trove-sync` says in its log when it makes a new database, and that the journal of
+  writes of one that was there before is gone with it.
 
 ## [0.3.1] - 2026-12-22
 

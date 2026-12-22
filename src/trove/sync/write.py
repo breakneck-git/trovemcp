@@ -638,14 +638,33 @@ def stamp_taken(conn: sqlite3.Connection, collection: str, stamp: str) -> bool:
     return bool(row[0])
 
 
+# In `sync_meta`, so that a stop on being asked to, before the full pass, forgets nothing.
+WITHHELD = "heartbeat.withheld_since"
+
+
 def record_process_start(conn: sqlite3.Connection, at: str) -> None:
     """The process started at `at`: it is no longer stopped. Whether the one before
-    it stopped on being asked to is kept (`previous_stopped_at`)."""
+    it stopped on being asked to is kept (`previous_stopped_at`); if it did not, the
+    heartbeat says no `up` before a full pass (`up_withheld`)."""
     row = conn.execute(
         "SELECT value FROM sync_meta WHERE key = 'process_stopped_at'").fetchone()
+    if row is not None and not row[0]:
+        db.set_meta(conn, WITHHELD, at, at)
     db.set_meta(conn, "previous_stopped_at", row[0] if row else "", at)
     db.set_meta(conn, "process_started_at", at, at)
     db.set_meta(conn, "process_stopped_at", "", at)
+
+
+def up_withheld(conn: sqlite3.Connection) -> bool:
+    """Whether a process ended on no one's asking and no full pass went through since:
+    its database may be damaged where a pass of the edits alone does not look."""
+    row = conn.execute("SELECT value FROM sync_meta WHERE key = ?", (WITHHELD,)).fetchone()
+    return row is not None and bool(row[0])
+
+
+def release_up(conn: sqlite3.Connection, at: str) -> None:
+    """A full pass went through: the heartbeat may say `up` again."""
+    db.set_meta(conn, WITHHELD, "", at)
 
 
 def record_process_stop(conn: sqlite3.Connection, at: str) -> None:

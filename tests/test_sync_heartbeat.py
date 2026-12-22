@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import logging
 import socket
+import subprocess
 import threading
 import time
 import urllib.request
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -25,14 +27,17 @@ from test_sync_runner import (  # noqa: F401 - fixtures
     DS_A,
     T0,
     SpyExporter,
+    loan,
     make_runner,
+    process_env,
     runner_fake,
     settings_for,
+    trove_sync,
 )
 
 from trove import db
 from trove.settings import SyncSettings
-from trove.sync import export, heartbeat, passes
+from trove.sync import export, heartbeat, passes, write
 
 SECRET = "your_token_here"
 OK = b"HTTP/1.1 200 OK\r\n\r\n"
@@ -275,6 +280,7 @@ def test_after_a_restart_the_search_made_at_the_start_is_the_one_that_counts(
     assert r.tick() == "full"
     assert said(monitor)[-1].startswith("down")
 
+    write.record_process_stop(conn, db.stamp(clock.now))
     clock.advance(15)
     again = make_runner(conn, fake, clock, settings, heartbeat_url=monitor.url)
     again.start()
@@ -558,3 +564,137 @@ def test_a_heartbeat_that_timed_out_goes_again_once_its_get_has_ended(
     clock.advance(15)
     r.tick()  # 15 s: up again, within the interval, but the first was not delivered
     assert monitor.queries() == [{"status": ["up"]}] * 2
+
+
+# -- the database fails, and the process with it ----------------------------------------
+
+
+def crashed(conn, fake, monitor, clock) -> None:
+    """A process that read everything, said `up`, and ended on no one's asking."""
+    before = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
+    before.start()
+    before.tick()
+    assert said(monitor) == ["up"]
+    monitor.requests.clear()
+    clock.advance(15)
+
+
+def test_after_a_crash_up_is_said_only_once_a_full_pass_went_through(
+    conn, fake, monitor
+) -> None:
+    clock = FakeClock(T0)
+    crashed(conn, fake, monitor, clock)
+    r = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
+    r.start()
+
+    assert r.tick() == "incremental"
+    assert said(monitor) == []  # it read only what was edited since
+    assert r.tick() == "full"
+    assert said(monitor) == ["up"]
+
+
+def test_after_a_crash_a_full_pass_that_failed_says_down_and_still_no_up(
+    conn, fake, monitor
+) -> None:
+    clock = FakeClock(T0)
+    crashed(conn, fake, monitor, clock)
+    r = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
+    r.start()
+    r.tick()
+    fake.fail(rf"/v1/data_sources/{DS_A}/query", 503, times=3)
+    assert r.tick() == "full"
+    assert [s.split()[0] for s in said(monitor)] == ["down"]
+    clock.advance(SyncSettings().heartbeat_interval_s)
+    assert r.tick() == "incremental"  # with no failure
+    assert [s.split()[0] for s in said(monitor)] == ["down"]
+    clock.advance(SyncSettings().full_interval_s)
+
+    assert r.tick() == "full"
+    assert [s.split()[0] for s in said(monitor)] == ["down", "up"]
+
+
+def test_a_stop_before_the_full_pass_owed_after_a_crash_leaves_it_owed(
+    conn, fake, monitor
+) -> None:
+    clock = FakeClock(T0)
+    crashed(conn, fake, monitor, clock)
+    stopped = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
+    stopped.start()
+    stopped.tick()
+    write.record_process_stop(conn, db.stamp(clock.now))
+    clock.advance(15)
+    r = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
+    r.start()
+
+    assert r.tick() == "incremental"
+    assert said(monitor) == []
+    assert r.tick() == "full"
+    assert said(monitor) == ["up"]
+
+
+def test_after_a_stop_on_being_asked_to_the_first_tick_says_up(conn, fake, monitor) -> None:
+    clock = FakeClock(T0)
+    crashed(conn, fake, monitor, clock)
+    write.record_process_stop(conn, db.stamp(clock.now))
+    r = make_runner(conn, fake, clock, heartbeat_url=monitor.url)
+    r.start()
+
+    assert r.tick() == "incremental"
+    assert said(monitor) == ["up"]
+
+
+def ran(env: dict[str, str], *, until=lambda: False) -> subprocess.CompletedProcess:
+    """`trove-sync` until it ends by itself, or is asked to once `until` holds."""
+    proc = subprocess.Popen([trove_sync()], env=env, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 30
+        while proc.poll() is None and time.monotonic() < deadline and not until():
+            time.sleep(0.05)
+        proc.terminate()
+        _out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    return subprocess.CompletedProcess(proc.args, proc.returncode, None, err)
+
+
+def _smash_a_page_of_pages(path: Path) -> None:
+    """Bytes of no meaning over one leaf in the middle of the table `pages`."""
+    raw = bytearray(path.read_bytes())
+    size = int.from_bytes(raw[16:18], "big")
+    leaves = [at for at in range(size, len(raw), size)  # 0x0d: a leaf of a table
+              if raw[at] == 0x0D and b"2026-10-01T09:00:00.000Z" in raw[at:at + size]]
+    assert len(leaves) > 5
+    middle = leaves[len(leaves) // 2]
+    raw[middle:middle + size] = b"\xa5" * size
+    path.write_bytes(raw)
+
+
+def _smash_the_header(path: Path) -> None:
+    path.write_bytes(b"\xa5" * 100 + path.read_bytes()[100:])
+
+
+@pytest.mark.parametrize(("smash", "why"), [
+    (_smash_a_page_of_pages, "malformed"), (_smash_the_header, "not a database")])
+def test_a_sync_its_damaged_database_ends_says_down_and_no_up_when_started_again(
+    tmp_path: Path, fake, monitor, smash, why: str
+) -> None:
+    for n in range(10, 300):
+        fake.put_page(DS_A, loan(n))
+    env = process_env(tmp_path, fake.base_url, TROVE_HEARTBEAT_URL=monitor.url)
+    assert ran(env, until=lambda: said(monitor)).returncode == 0
+    assert said(monitor) == ["up"]
+    smash(tmp_path / "t.db")
+
+    # The process before was asked to stop: a tick that meets no damage may say up.
+    first = ran(env)
+    assert first.returncode == 1, first.stderr
+    assert said(monitor)[-1].startswith("down database: ") and why in said(monitor)[-1]
+    monitor.requests.clear()
+    for start in (1, 2):
+        ended = ran(env)
+        assert ended.returncode == 1, ended.stderr
+        assert len(said(monitor)) == start
+        assert all(s.startswith("down database: ") and why in s for s in said(monitor))
+        assert SECRET not in ended.stderr
