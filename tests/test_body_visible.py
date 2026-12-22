@@ -146,32 +146,28 @@ def test_a_block_nested_deep_is_read(kind: str) -> None:
 DEEP = 1500
 
 
-@pytest.mark.parametrize("marker", ["> ", "- ", "1. ", "> - ", "- > "])
-def test_no_depth_of_blocks_is_too_deep(marker: str) -> None:
-    """Far past the depth at which a reader that calls itself runs out of stack."""
-    assert visible(marker * DEEP + "snake\\_case **Alice** today\n\nafter") \
-        == "snake_case Alice today\nafter"
-
-
-def test_what_follows_a_block_past_the_depth_is_read_in_its_place() -> None:
-    depth = 40
-    lines = ["  " * n + f"- [x] level\\_{n}" for n in range(depth)]
+def test_a_list_past_the_readers_own_bound_loses_no_word_and_keeps_no_sign() -> None:
+    """The reader drops what stands past 20 levels unless told otherwise: ten of a list."""
+    depth = 60
+    lines = ["  " * n + f"- [x] level\\_{n} **bold** end" for n in range(depth)]
     inner = "  " * depth
     lines += ["", inner + "```python", inner + "a\\_b", "", inner + "  c", inner + "```", "",
               "  " * 30 + "- [ ] back", "", "- end"]
     assert visible("\n".join(lines)).splitlines() == [
-        *(f"level_{n}" for n in range(depth)), "python", "a\\_b", "", "  c", "back", "end"]
+        *(f"level_{n} bold end" for n in range(depth)),
+        "python", "a\\_b", "", "  c", "back", "end"]
 
 
 @pytest.mark.parametrize("markdown", [
-    "[" * DEEP + "deep", "[" * DEEP + "deep" + "]" * DEEP,
-    "[" * DEEP + "deep" + "](u)" * DEEP, "![" * DEEP + "deep" + "](u)" * DEEP,
+    *(marker * DEEP + "snake\\_case **Alice** today\n\nafter"
+      for marker in ("> ", "- ", "1. ", "> - ", "- > ")),
+    "[" * DEEP + "deep", "[" * DEEP + "deep" + "](u)" * DEEP, "![" * DEEP + "deep" + "](u)" * DEEP,
     "| a |\n| --- |\n| " + "[" * DEEP + "deep" + "](u)" * DEEP + " |",
     "<!-- x --> " + "[" * DEEP + "deep" + "](u)" * DEEP,
-], ids=["open", "closed", "links", "images", "cell", "after a placeholder"])
-def test_no_depth_of_brackets_in_a_line_is_too_deep(markdown: str) -> None:
-    found = visible(markdown + "\n\nafter")
-    assert "deep" in found and found.endswith("\nafter")
+], ids=["quotes", "list", "numbers", "quoted lists", "listed quotes", "open brackets", "links",
+        "images", "links in a cell", "links after a placeholder"])
+def test_a_body_too_deep_to_be_read_is_given_as_it_is(markdown: str) -> None:
+    assert visible(markdown) == markdown
 
 
 # -- at random ---------------------------------------------------------------------
