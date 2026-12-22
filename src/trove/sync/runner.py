@@ -302,6 +302,11 @@ class Runner:
         failures: list[tuple[str, str]] = []
         if kind == "full":
             discover.discover(self._conn, self._client, self._settings, db.stamp(now))
+        # A failure until the next search goes through, in the ticks that make none too:
+        # with no collection known, nothing else tells of a token that does not work.
+        undiscovered = discover.last_error(self._conn)
+        if undiscovered is not None:
+            failures.append(("discovery of data sources", undiscovered))
         for source in sources.known(self._conn, self._settings):
             if self._stop.is_set():
                 whole = False
@@ -391,11 +396,13 @@ class Runner:
         return stamp
 
     def _beat(self, failures: list[tuple[str, str]]) -> None:
-        """Tell the monitor how the tick went: up when no collection failed and
-        the last export passed the contract gate (`export.last_error` empty).
+        """Tell the monitor how the tick went: up when no collection failed, the
+        last search for data sources went through and the last export passed the
+        contract gate (`export.last_error` empty).
 
         The first after a start and a change between up and down go at once; the
-        same state again, once `heartbeat_interval_s` has passed since the last."""
+        same state again, once `heartbeat_interval_s` has passed since the last, or
+        when the clock went back past it, which says nothing of when it was."""
         if not self._heartbeat_url:
             return
         row = self._conn.execute(
@@ -406,7 +413,7 @@ class Runner:
         if self._beaten is not None:
             at, was_up = self._beaten
             interval = self._settings.sync.heartbeat_interval_s
-            if was_up == up and (now - at).total_seconds() < interval:
+            if was_up == up and 0 <= (now - at).total_seconds() < interval:
                 return
         # One the monitor did not take (a GET still running, an error, no answer in
         # time) is not sent: the next tick tries again.

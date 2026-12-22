@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ended in a 409 or a 5xx, or `writeback_max_per_pass` pages Notion always
   refused, left all those after them without their date for good. `sync_meta` in
   `status` has a new key for the place, `writeback.last_page`.
+- The heartbeat says `down` when the search for data sources failed, until the next
+  one goes through. Before, a first start with a token Notion does not take said
+  `up` over an empty database, and a sync that no longer found new databases went
+  on saying `up`.
+- A host clock set back no longer keeps the heartbeat silent until the clock is
+  again where it was.
 
 ## [0.3.1] - 2026-12-22
 

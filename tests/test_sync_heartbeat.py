@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 import urllib.request
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -211,6 +212,85 @@ def test_down_after_an_export_the_gate_refused(conn, fake, monitor) -> None:
     r.tick()
     last = monitor.queries()[-1]
     assert last["status"] == ["down"] and "contract" in last["msg"][0]
+
+
+# A full tick, which searches for data sources, each 60 s; a heartbeat each tick. The
+# pages outside databases are left out: their own search is not the one that fails.
+SEARCHING = SyncSettings(full_interval_s=60, heartbeat_interval_s=0, exclude=("pages",))
+
+
+def said(monitor) -> list[str]:
+    """What each heartbeat said: up, or down and why."""
+    return [" ".join([*q["status"], *q.get("msg", [])]) for q in monitor.queries()]
+
+
+def test_down_while_the_data_sources_cannot_be_searched_for_and_none_is_known(
+    conn, fake, monitor
+) -> None:
+    """A first start with a token Notion no longer takes: no collection, so none fails."""
+    fake.fail(r".*", 401, times=1000, code="unauthorized")
+    clock = FakeClock(T0)
+    settings = replace(settings_for(sync=SEARCHING), sources=())
+    r = make_runner(conn, fake, clock, settings, heartbeat_url=monitor.url)
+    r.start()
+
+    for _ in range(3):
+        r.tick()
+        clock.advance(15)
+
+    beats = said(monitor)
+    assert len(beats) == 3
+    assert all(b.startswith("down") and "discovery" in b and "401" in b for b in beats), beats
+
+
+def test_down_from_a_failed_search_for_data_sources_to_the_next_that_goes_through(
+    conn, fake, monitor
+) -> None:
+    clock = FakeClock(T0)
+    r = make_runner(conn, fake, clock, settings_for(sync=SEARCHING), heartbeat_url=monitor.url)
+    r.start()
+    assert r.tick() == "full"
+    fake.fail(r"/v1/search$", 400, times=1, code="validation_error")  # once
+
+    kinds = []
+    for _ in range(8):
+        clock.advance(15)
+        kinds.append(r.tick())
+
+    assert kinds == ["incremental"] * 3 + ["full"] + ["incremental"] * 3 + ["full"]
+    assert [b.split()[0] for b in said(monitor)] == ["up"] * 4 + ["down"] * 4 + ["up"]
+
+
+@pytest.mark.parametrize(("fails_again", "says"), [(True, "down"), (False, "up")])
+def test_after_a_restart_the_search_made_at_the_start_is_the_one_that_counts(
+    conn, fake, monitor, fails_again: bool, says: str
+) -> None:
+    clock = FakeClock(T0)
+    settings = settings_for(sync=SEARCHING)
+    r = make_runner(conn, fake, clock, settings, heartbeat_url=monitor.url)
+    r.start()
+    r.tick()
+    fake.fail(r"/v1/search$", 400, times=1 + fails_again, code="validation_error")
+    clock.advance(60)
+    assert r.tick() == "full"
+    assert said(monitor)[-1].startswith("down")
+
+    clock.advance(15)
+    again = make_runner(conn, fake, clock, settings, heartbeat_url=monitor.url)
+    again.start()
+
+    assert again.tick() == "incremental"  # makes no search of its own
+    assert said(monitor)[-1].split()[0] == says
+
+
+def test_a_clock_set_back_does_not_silence_the_heartbeat(conn, fake, monitor) -> None:
+    r, clock = beating(conn, fake, monitor)
+    r.tick()
+    clock.advance(-3600)
+    for _ in range(5):  # 0, 15, ... 60 s after it
+        r.tick()
+        clock.advance(15)
+    assert said(monitor) == ["up"] * 3  # before it, at once after it, and 60 s on
 
 
 def test_the_message_is_cut_to_200_characters(conn, fake, monitor) -> None:

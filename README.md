@@ -443,7 +443,9 @@ default; set it to the monitor's own interval or less). `?status=up` when no
 collection failed (the pages outside databases count as failed every tick while
 no sweep of them has passed yet and the last failed: they are not read until the
 next is due, `full_interval_s` after it, doubled for each failed one in a row, an
-hour at most) and the last export passed the
+hour at most), the last search for data sources went through (one is made at the
+start and at each full pass, so a failed one says `down` until the next that goes
+through) and the last export passed the
 contract gate (`export.last_error` empty), else `?status=down&msg=<the error,
 up to 200 characters>`. This is the push format of Uptime Kuma, for example
 `https://kuma.example/api/push/your_token_here`; any monitor that takes it

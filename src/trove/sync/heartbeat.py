@@ -39,7 +39,8 @@ def url_from(env: Mapping[str, str]) -> str | None:
 
 
 def verdict(failures: list[tuple[str, str]], export_error: str) -> tuple[bool, str]:
-    """`(up, why)`: up only when no collection failed and the last export is clean."""
+    """`(up, why)`: up only when nothing failed, a collection or a step of the sync,
+    and the last export is clean."""
     why = [f"{name}: {error}" for name, error in failures]
     if export_error:
         why.append(f"export: {export_error}")
