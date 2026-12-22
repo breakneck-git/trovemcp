@@ -821,8 +821,8 @@ _DEFINITION = re.compile(r"^ {0,3}\[((?:[^\]\\]|\\.)+)\]:")
 # they are. Notion answers 400 to a uuid with hyphens, a query, any other
 # path, `//host`: refused here first. So is a link that opens a file or runs a
 # script where it is clicked, `data:` too but for an image.
-# ASSUMPTION: whether Notion takes one of these is not known; until it is seen
-# to, such a link is refused, not sent.
+# Notion answers 400 to each of these too ("Invalid URL for link", seen on an
+# append at API 2026-03-11); an image's `data:` was not tried.
 _LINK = re.compile(
     r"^(?!(?i:file|javascript|vbscript|data(?!:image/(?:gif|png|jpeg|webp);)):)"
     r"(?:[A-Za-z][A-Za-z0-9+.-]*:|/[0-9a-f]{32}(?:#[0-9a-f]{32})?\Z)")
