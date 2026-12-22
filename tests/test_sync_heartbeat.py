@@ -283,10 +283,13 @@ def test_after_a_restart_the_search_made_at_the_start_is_the_one_that_counts(
     assert said(monitor)[-1].split()[0] == says
 
 
-def test_a_clock_set_back_does_not_silence_the_heartbeat(conn, fake, monitor) -> None:
+@pytest.mark.parametrize("back", [3600, 30])  # by more than the interval, and by less
+def test_a_clock_set_back_does_not_silence_the_heartbeat(
+    conn, fake, monitor, back: int
+) -> None:
     r, clock = beating(conn, fake, monitor)
     r.tick()
-    clock.advance(-3600)
+    clock.advance(-back)
     for _ in range(5):  # 0, 15, ... 60 s after it
         r.tick()
         clock.advance(15)
