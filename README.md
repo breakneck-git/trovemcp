@@ -68,14 +68,14 @@ Or clone the repository, at the latest release:
 ```bash
 git clone https://github.com/breakneck-git/trovemcp.git
 cd trovemcp
-git checkout v0.2.5
+git checkout v0.3.0
 uv sync
 ```
 
 or let a client start it straight from git, with nothing installed by hand:
 
 ```bash
-uvx --from git+https://github.com/breakneck-git/trovemcp@v0.2.5 trove
+uvx --from git+https://github.com/breakneck-git/trovemcp@v0.3.0 trove
 ```
 
 These commands come with it:
@@ -443,7 +443,7 @@ ends, a tick sends nothing and logs `previous heartbeat still pending`.
 
 A newer `trove-sync` moves the database to its schema when it starts, and
 nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
-(schema 10) to `v0.2.5` (schema 11, as in 0.2.0); `/path/to/trove.db` is your
+(schema 10) to `v0.3.0` (schema 13); `/path/to/trove.db` is your
 database, the `db_path` of your host (`TROVE_DB`, if you set it). The copy takes
 the `sqlite3` command line tool.
 
@@ -485,6 +485,15 @@ the `sqlite3` command line tool.
      `window_field` in a source that was kept whole. The changelog has the table.
      Put `window_days` into a source only once the new version is installed (step 3):
      the older one does not start with it.
+
+   In 0.3.0:
+   - the server reads only a database at schema 13: start `trove-sync` (step 4)
+     before the clients. It then reads every page body again, at the pace of
+     `[bodies]`;
+   - a `data_source_id` or an `exclude` entry that is no Notion id, and a key
+     `[briefing]`, `[dossier]` or a `[[briefing.sections]]` entry does not take,
+     are refused: neither `trove-sync` nor `trove` starts with the first, `trove`
+     not with the second.
 2. **Stop `trove-sync`** and copy the database, as the account that runs it:
 
    ```bash
@@ -503,12 +512,12 @@ the `sqlite3` command line tool.
 
    ```bash
    git fetch --tags
-   git checkout v0.2.5
+   git checkout v0.3.0
    uv sync
    ```
 
    Where a client or a service starts it with `uvx` straight from git, put the
-   tag in its command: `git+https://github.com/breakneck-git/trovemcp@v0.2.5`.
+   tag in its command: `git+https://github.com/breakneck-git/trovemcp@v0.3.0`.
 4. **Start `trove-sync`**, and restart the clients so that they start the new
    server.
 

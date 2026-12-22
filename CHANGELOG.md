@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+To update, start `trove-sync` 0.3.0 once before the server of 0.3.0: the server
+reads only a database at schema 13, which that sync moves it to when it starts
+(the server of 0.2.5 reads it too). That sync then reads every page body again
+from Notion, at the pace of `[bodies]`, for their markdown changed; until then
+`read_body` answers the copy it holds, not as current. Check `trove.toml` first:
+a `data_source_id` or an `exclude` entry that is no Notion id, and a key
+`[briefing]` or `[dossier]` does not take, are now refused.
+
 ### Added
 
 - `query` gives a page's own `icon` and `parent` when `fields` names them, and
@@ -113,13 +123,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wait of a failed read, where the page was held as in the trash. Such a data source is still left out of
   the schedule's wait for a mark, as one gone, and tried each tick. Clients that took
   `CollectionUnavailable` for a 403 now get the rows with the warning.
-- A `[[sources]]` `data_source_id`, or a `[sync] exclude` entry other than `pages`,
+- **Breaking:** a `[[sources]]` `data_source_id`, or a `[sync] exclude` entry other than `pages`,
   that is not a Notion id (32 hex digits, with dashes or without) is refused when the
   config is read, naming it: `data_source_id = "pages"` made a second, pseudo
   collection of the pages outside databases, and a typo in `exclude` left the data
   source synced in silence. An empty `[hosts]` says it has no host, where it listed
   none as `available: `. Check a config with such a value before updating.
-- A key `[briefing]`, `[dossier]` or a `[[briefing.sections]]` entry does not take is
+- **Breaking:** a key `[briefing]`, `[dossier]` or a `[[briefing.sections]]` entry does not take is
   refused when the MCP server starts, with the table and the key named (`[dossier]
   has no key 'projects_colection'`), as in the sync's own tables: a typo once turned
   the dossier, or a part of a section, off in silence. The sync daemon does not read
@@ -144,18 +154,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `since` of `writes` takes the day words of `where`: `today`, `today-7d`,
   `start_of_week`, `start_of_month`, `start_of_quarter`. A date is its first
   moment in the sync timezone, as before.
-
-### Security
-
-- A profile file its group or all may write is refused as a broken one is, and so
-  is one whose path, walked from the root down one link at a time as ssh does (a
-  symbolic link on the way walked on from its target, its own directory looked at
-  too; more than 40 links is a loop), holds a directory its group or all may write: without the sticky bit at all, and with it where what
-  lies in it belongs to none of root, the account `trove-sync` runs as and the
-  directory's owner (as ssh's StrictModes). Every write is then `config_invalid`,
-  the refusal naming the link of the path and how to mend it (`chmod g-w,o-w` or
-  `chown`). Whoever could write the file, or put another in its place, gave
-  themself any profile.
 
 ### Fixed
 
@@ -483,6 +481,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it again": reading the page again gave the same version, and a client went round.
   So does one after a write whose answer was lost; where a field is seen changed
   there, it is named, as in any other `version_conflict`.
+
+### Security
+
+- A profile file its group or all may write is refused as a broken one is, and so
+  is one whose path, walked from the root down one link at a time as ssh does (a
+  symbolic link on the way walked on from its target, its own directory looked at
+  too; more than 40 links is a loop), holds a directory its group or all may write: without the sticky bit at all, and with it where what
+  lies in it belongs to none of root, the account `trove-sync` runs as and the
+  directory's owner (as ssh's StrictModes). Every write is then `config_invalid`,
+  the refusal naming the link of the path and how to mend it (`chmod g-w,o-w` or
+  `chown`). Whoever could write the file, or put another in its place, gave
+  themself any profile.
 
 ## [0.2.5] - 2026-12-19
 
@@ -1590,7 +1600,8 @@ Changes since the first public commit:
   in `status` as a failed `writeback` run and makes the heartbeat down, as a
   failed pass does; the export and the next tick still go.
 
-[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.3.0
 [0.2.5]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.5
 [0.2.4]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.4
 [0.2.3]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.3
