@@ -21,24 +21,26 @@ tree are the same bytes. The page itself is not asked for: the sync knows it
 is a page.
 
 A read writes its row of `bodies` and takes the page off the queue in one
-transaction. A body past `body_read.TREE_*` is a row with no text and
-`too_large`, the bounds it was read under in it: a start under others reads
-it anew. A read that fails writes no part of the body: the old one stays,
-the queue keeps the page with its error and a time before which it is not
-tried again. A 5xx left after the client's tries is such a failure, and the round
-goes on with the next page: a page Notion never gives would hold all the others.
-One on another page, not failed before, with no body read to its end since is
-Notion's own (`Worker._down`): it ends the round and leaves that page's queuing as
-it was, and each round after asks for one page not asked yet, until a body is read
-or none is left to ask for. A read cut by a 5xx begins anew at its next try, which
+transaction. A body past `body_read.TREE_*` is a row with no text and `too_large`,
+the bounds it was read under in it: a start under others reads it anew. A read
+that fails writes no part of the body: the old one stays, the queue keeps the page
+with its error and a time before which it is not tried again. A 5xx left after the
+client's tries is such a failure where a pass of the last tick went through
+(`Worker.notion_answers`), and the round goes on with the next page: a page Notion
+never gives would hold all the others. One on another page, not failed before,
+with no body read to its end since is an outage begun after the passes
+(`Worker._down`): it ends the round and leaves that page's queuing as it was, and
+each round after asks for one page not asked yet, until a body is read or none is
+left to ask for. A read that failed on a 5xx begins anew at its next try, which
 may be hours later: under a page put in the trash meanwhile Notion gives the rest
-of it empty, and the two parts would make no body the page ever had. A read that
-gets no answer at all (network, 429, a stop) ends the round and leaves the queue
-as it was. A body is read request by request, and a pause that ends under way
-leaves it for the next. A read that met a write of the page through the daemon —
-queued anew while it was read, or a write still under way when it ends — is no
-copy: Notion may have answered part of it before the write and part after; the old
-copy stays and the page is read again.
+of it empty, and the two parts would make no body the page ever had. A 5xx where
+no pass went through is Notion's own, and like a read that gets no answer at all
+(network, 429, a stop) ends the round and leaves the queue as it was. A body is
+read request by request, and a pause that ends under way leaves it for the next. A
+read that met a write of the page through the daemon — queued anew while it was
+read, or a write still under way when it ends — is no copy: Notion may have
+answered part of it before the write and part after; the old copy stays and the
+page is read again.
 
 Notion gives the body of a page under one in the trash empty, and serves the page
 itself in the trash too, its parent as it was. A body read empty is checked
@@ -169,6 +171,9 @@ class Worker:
         # is asked for again before that, or before each queued page was. In memory
         # alone: after a restart the next 5xx is again its page's.
         self._down: set[str] = set()
+        # Whether Notion answers, as the passes of the last tick found it: the runner
+        # says so after each (`Runner.tick`). Unless it does, no 5xx is a page's own.
+        self.notion_answers = False
         # The requests in the bucket when it was last filled (`_bucket`), and
         # when. A new process starts with it empty: restarts in a row send no
         # more than rpm. Below zero, what a round spent over its budget, owed by
@@ -345,7 +350,7 @@ class Worker:
                                         "gets_max": reader.gets_max})
                 self._store(reading, (None, None, None), too_large)
         except Failed as exc:
-            if exc.server_error:
+            if exc.server_error and self.notion_answers:
                 if attempts == 0:  # one that failed before says nothing of Notion
                     others = self._down - {page_id}
                     self._down.add(page_id)
@@ -356,7 +361,8 @@ class Worker:
                 self._failed(page_id, queued_at, attempts, exc.message)
                 return True
             if not exc.answered:
-                # No answer came at all (network, 429, a stop): the body is not
+                # No answer came at all (network, 429, a stop), or a 5xx while no
+                # pass of the last tick went through either: the body is not
                 # to blame, and the next one would meet the same. The round ends
                 # and the queue stays as it was; a request of the tree is sent
                 # again in the next round, what was read before it kept

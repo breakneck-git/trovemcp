@@ -300,6 +300,7 @@ class Runner:
         in_backoff = self.backoff.active
         whole = True
         failures: list[tuple[str, str]] = []
+        passed = False
         if kind == "full":
             discover.discover(self._conn, self._client, self._settings, db.stamp(now))
         # A failure until the next search goes through, in the ticks that make none too:
@@ -334,9 +335,13 @@ class Runner:
                 self._failed(source.name, self._kind_of(source.name, at, kind), exc)
                 failures.append((source.name, passes.describe(exc)))
             else:
+                passed = True
                 self._passed(source.name)
                 self._journal_full(source.name, at, started)
         self._ticks += 1
+        # A pass that went through had its answers of Notion: one is enough, for a
+        # source may always fail on its own. A tick of none says that it is down.
+        self._bodies.notion_answers = passed
         if kind == "full" and whole:
             self._last_full = now
             if not self._stop.is_set():

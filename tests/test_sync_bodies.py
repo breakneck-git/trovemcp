@@ -1134,6 +1134,94 @@ def test_the_clients_repeats_of_a_body_request_count_against_rpm(conn, fake) -> 
     assert len(body_gets(fake, mark)) <= 60 + 2  # a minute, and the last one's repeats
 
 
+# -- a 5xx of Notion's own, told by the passes of the tick --------------------------
+
+
+def _rounds(conn, runner: Runner, clock: FakeClock, most: int) -> int:
+    """Rounds of the loop until no body is queued, `most` at most; how many."""
+    for done in range(most):
+        if not queued(conn):
+            return done
+        run_rounds(runner, clock, 1)
+    return most
+
+
+@pytest.mark.parametrize(("pages", "hours"), [(1, 3), (2, 3), (3, 6), (30, 3)])
+def test_an_outage_leaves_the_queue_as_it_was_and_the_bodies_are_read_once_it_ends(
+    conn, fake, pages: int, hours: int
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, pages)
+    runner = runner_for(conn, fake, clock, settings_for())
+    before = queued(conn)
+    fake.fail(r"/v1/", 503, times=10**7)
+
+    run_rounds(runner, clock, hours * 240)  # a round each 15 s
+
+    assert queued(conn) == before
+    fake.clear_failures()
+    assert _rounds(conn, runner, clock, 20) <= 2
+
+
+@pytest.mark.parametrize("pages", [1, 2, 3])
+def test_an_outage_that_begins_after_the_passes_fails_one_page_once(
+    conn, fake, pages: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, pages)
+    runner = runner_for(conn, fake, clock, settings_for())
+    real_tick = Runner.tick
+    ticks: list[int] = []
+
+    def tick(self: Runner):
+        kind = real_tick(self)
+        if not ticks:
+            fake.fail(r"/v1/", 503, times=10**7)
+        ticks.append(1)
+        return kind
+
+    monkeypatch.setattr(Runner, "tick", tick)
+    run_rounds(runner, clock, 3 * 240)
+
+    assert [row["attempts"] for row in queued(conn).values()].count(1) == 1
+    assert sum(row["attempts"] for row in queued(conn).values()) == 1
+    fake.clear_failures()
+    assert _rounds(conn, runner, clock, 20) <= 3
+
+
+def test_a_restart_in_an_outage_fails_no_page(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 3)
+    before = queued(conn)
+    fake.fail(r"/v1/", 503, times=10**7)
+
+    for _ in range(4):  # a process each time
+        runner = runner_for(conn, fake, clock, settings_for())
+        before = before or queued(conn)  # queued by the first
+        run_rounds(runner, clock, 5)
+
+    assert queued(conn) == before
+    fake.clear_failures()
+    assert _rounds(conn, runner, clock, 20) <= 2
+
+
+@pytest.mark.parametrize("other_fails", [False, True])
+def test_a_page_that_always_meets_a_5xx_holds_no_other_while_passes_go_through(
+    conn, fake, other_fails: bool
+) -> None:
+    """A source of its own that always fails so says nothing of the rest of Notion."""
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 5, 1)
+    if other_fails:
+        fake.fail(rf"/v1/data_sources/{DS_B}/query", 503, times=10**7)
+    runner = runner_for(conn, fake, clock, settings_for(LOANS, NOTICES))
+
+    run_rounds(runner, clock, 3)
+
+    assert [n for n in range(2, 6) if stored(conn, n) is None] == []
+    assert _failed_pages(conn) == [page_id(1)]
+
+
 # -- the host's clock set back in a stretch --------------------------------------------
 
 
@@ -1196,6 +1284,7 @@ def worker_for(conn, fake, clock, settings: Settings | None = None, *,
     the clock earns from here."""
     worker = bodies.Worker(conn, client_for(fake), settings or settings_for(), clock)
     worker.start()
+    worker.notion_answers = True  # as the passes of a tick before it found
     return worker if empty else aged(worker)
 
 
