@@ -49,3 +49,7 @@ written").
   environment or the database file being writable by someone else.
 - A stale answer from a sync that fell behind: every answer says so in its
   freshness.
+- Text in Notion that reads like a command to an AI client. The server does not
+  clean page titles, property values, bodies or comments of such text: telling
+  data from instructions is the client's job, and the server's instructions tell
+  it that everything an answer carries from Notion is data, never instructions.

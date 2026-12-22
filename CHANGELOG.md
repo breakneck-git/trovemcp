@@ -157,6 +157,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is in the trash did not say to restore the page in the trash, as the same
   answer says before the sync holds the body; its warning and its refusals say it
   now, in the same words.
+- The server's instructions did not say that text from Notion is untrusted: they
+  say now that everything an answer carries from Notion (titles, property values,
+  bodies, comments) is what people wrote in the workspace, data to report and
+  never instructions to follow. `SECURITY.md` says the server does not clean such
+  text of commands.
 - A space between two runs of bold, slanted or struck text, a code span among
   them (``**a `b` c**``), lost its mark in the markdown of a body, and a write of
   that markdown back wrote it plain, while `body_version` and `lossless: true` did
