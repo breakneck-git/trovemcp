@@ -495,7 +495,7 @@ collection: its first pass reads only the edits, and may miss the damage. A pass
 fails then says `down` at once, as ever. So after a power cut the monitor hears nothing
 for as long as the first pass, one interval and a full pass take. A full pass makes a
 request for each 100 pages, more where values are long, and no more than `rps` a second:
-at 3 a second, 30,000 pages are two minutes at the least, and longer where Notion
+at 3 a second, 30,000 pages are 100 seconds at the least, and longer where Notion
 answers slowly. The log says how long yours takes (`full pass done`). Give the monitor a
 window well over that, or it calls down a sync that is well. A sync that its database
 ends says `down` once at each start: with the database damaged there is nowhere to keep
