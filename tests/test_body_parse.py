@@ -124,6 +124,23 @@ def test_spaces_inside_a_bold_stretch_around_code_stay_bold(runs: tuple) -> None
 
 
 @pytest.mark.parametrize("runs", [
+    (text("a", bold=True), text(" ", bold=True, code=True)),
+    (text(" ", bold=True, code=True), text("b", bold=True)),
+    (text("  ", bold=True, code=True),),
+])
+def test_a_bold_code_span_of_spaces_keeps_the_bold(runs: tuple) -> None:
+    """A code span holds its spaces as text: one of spaces only, at the edge of
+    the bold or alone in it, is not a space at the edge and keeps the mark."""
+    blocks = [block("paragraph", *runs)]
+
+    (back,) = parse(render(blocks).markdown)
+
+    assert _back(blocks) == (True, True), render(blocks).markdown
+    assert _marks(back["paragraph"]["rich_text"]) == [
+        (c, True, r["annotations"]["code"]) for r in runs for c in r["text"]["content"]]
+
+
+@pytest.mark.parametrize("runs", [
     (text("a ", bold=True), "b"),
     ("a", text(" b", italic=True)),
     (text("a ", bold=True), text("b", italic=True)),
