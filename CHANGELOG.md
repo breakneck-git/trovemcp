@@ -45,11 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A condition that a field cannot answer is refused instead of matching nothing, or
-  everything when negated: a name on a relation into a database Trove does not sync
-  (by page id it works, a lone id too), a range of dates on a formula or a rollup
-  that gives a date, or on any field that holds an object or a list, and a range on a
-  path that ends in a created or last edited time.
+- A name on a relation into a database Trove does not sync is refused. Before, it
+  matched nothing, or everything when negated. By page id the relation is compared
+  as before, and now by a lone id and `null` too.
+- A range of dates (`before`, `after`, `on_or_before`, `on_or_after`) on a field that
+  is no date and holds an object or a list is refused: a formula or a rollup that
+  gives a date, a relation, a list such as tags. Before, it matched nothing, in a
+  database with its roles declared too.
+- A range of dates on a path is refused whatever the path ends in: a created or last
+  edited time, or a field that is no date, such as a title. Before, it matched
+  nothing, in a database with its roles declared too.
 - With `[bodies]` on, a 429 on a request for a page's body slows the sync as one
   on a pass does: the interval between passes grows, once for a pass and the
   bodies read after it, and the next pass begins no sooner than Notion asked
