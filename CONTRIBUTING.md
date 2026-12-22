@@ -77,7 +77,8 @@ Then for each release:
    and run `uv lock`.
 2. In `README.md` change every `v<old version>` to the new one (the commands that
    install a release and the "Upgrading" section; check that what that section
-   says of the schema still holds).
+   says of the schema still holds). For a new minor version, name it in the table
+   of `SECURITY.md` as the one supported, and the one before as not.
 3. In `CHANGELOG.md` put what is under `[Unreleased]` under
    `[<version>] - <date>`, and at the bottom point `[Unreleased]` at
    `compare/v<version>...HEAD` and add the link of `[<version>]`.
