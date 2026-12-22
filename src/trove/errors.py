@@ -65,6 +65,18 @@ class BadSort(BadCondition):
     _LEAD = "sort by {!r}"
 
 
+class BadGroupBy(BadCondition):
+    """A field asked to group by that cannot be."""
+
+    _LEAD = "group_by {!r}"
+
+
+class BadValueField(BadCondition):
+    """A value_field that cannot be."""
+
+    _LEAD = "value_field {!r}"
+
+
 class BadShown(BadCondition):
     """A name in `fields`, those asked back, that cannot be."""
 

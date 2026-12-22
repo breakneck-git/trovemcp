@@ -43,3 +43,24 @@ def test_a_page_icon_of_a_keycap_is_taken(
     answer = call(daemon, "1️⃣")
 
     assert answer["ok"] is True, answer
+
+
+# A built-in Notion icon (developers.notion.com/reference/emoji-and-icon): a name
+# and a color, no file, so nothing hosted is lost by writing over it.
+NATIVE = {"type": "icon", "icon": {"name": "gear", "color": "green"}}
+
+
+def test_a_built_in_icon_is_replaced_by_update_page_and_put_back_by_a_revert(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.page(P1).update(icon=dict(NATIVE))
+
+    answer = update_page(daemon, "🌱")
+
+    assert answer["ok"] is True, answer
+    assert fake.page(P1)["icon"] == {"type": "emoji", "emoji": "🌱"}
+
+    back = daemon.revert(answer["write_id"], "editor")
+
+    assert back["ok"] is True, back
+    assert fake.page(P1)["icon"] == NATIVE

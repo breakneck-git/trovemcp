@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `query` gives a page's built-in Notion icon as `{"type": "icon", "name": …,
+  "color": …}`, not `{"type": "icon"}` alone. Such an icon is no file Notion
+  hosts: `update_page` now writes over it, and a `revert` puts it back, where
+  before it was refused as a file it would lose.
+- `aggregate` refused with `group_by` or `value_field` names that argument
+  (`group_by 'parent': …`), not `condition on 'parent'`; the refusal is the same.
+
 ## [0.3.0] - 2026-12-22
 
 To update, start `trove-sync` 0.3.0 once before the server of 0.3.0: the server

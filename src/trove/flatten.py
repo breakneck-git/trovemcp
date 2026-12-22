@@ -44,8 +44,9 @@ class PageMeta:
     version: str
 
 
-# Icons that are no file object: they carry no file and stay as they are.
-_NOT_FILES = frozenset({"emoji", "custom_emoji"})
+# Icons that are no file object: they carry no file and stay as they are. `icon` is
+# one of Notion's built-in icons, a name and a color.
+_NOT_FILES = frozenset({"emoji", "custom_emoji", "icon"})
 
 
 def hosted(element: Any) -> bool:
@@ -55,7 +56,8 @@ def hosted(element: Any) -> bool:
 
     A file object is a link only as `external`, or with a `url` and no type (a
     bookmark, an embed); every other type is Notion's own — `file`,
-    `file_upload`, or one Notion adds later. An emoji is no file object.
+    `file_upload`, or one Notion adds later. An emoji, a custom emoji and a
+    built-in icon are no file object.
     """
     if not isinstance(element, Mapping):
         return False
@@ -103,6 +105,10 @@ def page_icon(icon: Any) -> dict[str, Any] | None:
         custom = custom if isinstance(custom, Mapping) else {}
         return {"type": "custom_emoji", "id": _spelled(custom.get("id")),
                 "name": custom.get("name")}
+    if kind == "icon":
+        native = icon.get("icon")
+        native = native if isinstance(native, Mapping) else {}
+        return {"type": "icon", "name": native.get("name"), "color": native.get("color")}
     if hosted(icon):
         return {"type": kind, "url": None} if kind in ("file", "file_upload") else {"type": kind}
     if kind == "external":

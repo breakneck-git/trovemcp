@@ -52,8 +52,10 @@ from trove.config import Collection
 from trove.domain import DATE_FORMS, Calendar, resolve_bound
 from trove.errors import (
     BadCondition,
+    BadGroupBy,
     BadShown,
     BadSort,
+    BadValueField,
     CollectionUnavailable,
     DatabaseBusy,
     DatabaseNotFound,
@@ -651,9 +653,10 @@ class Answer:
         """BadCondition for a field the schema does not have: renamed (with the new
         name) or gone, with the fields there are. `where` is the conditions; `fields`
         are the other names a caller asked for (value_field), checked
-        for existence alone, `shown` those of `fields`, checked alike and refused
-        as BadShown, `grouped` those of group_by, and `sort` the field to
-        sort by, checked alike and refused as BadSort. A path is a field name
+        for existence alone and refused as BadValueField, `shown` those of
+        `fields`, checked alike and refused as BadShown, `grouped` those of
+        group_by, refused as BadGroupBy, and `sort` the field to sort by, checked
+        alike and refused as BadSort. Each is a BadCondition that names its argument. A path is a field name
         in `where` and in `grouped`; anywhere else it is refused. The server asks
         before `run_query`.
 
@@ -668,8 +671,8 @@ class Answer:
         window = source.window_field
         # (name, is a condition, may be a path, what refuses it)
         asked = [(field_name, True, True, BadCondition) for field_name in condition_fields(where)]
-        asked += [(field_name, False, True, BadCondition) for field_name in grouped]
-        asked += [(field_name, False, False, BadCondition) for field_name in fields]
+        asked += [(field_name, False, True, BadGroupBy) for field_name in grouped]
+        asked += [(field_name, False, False, BadValueField) for field_name in fields]
         asked += [(field_name, False, False, BadShown) for field_name in shown]
         if sort:
             asked.append((sort, False, False, BadSort))

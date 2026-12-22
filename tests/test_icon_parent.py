@@ -55,6 +55,8 @@ def by_id(answer: dict[str, Any]) -> dict[str, dict[str, Any]]:
     ({"type": "custom_emoji", "custom_emoji": {
         "id": UNDER.replace("-", ""), "name": "gear", "url": SIGNED}},
      {"type": "custom_emoji", "id": UNDER, "name": "gear"}),
+    ({"type": "icon", "icon": {"name": "gear", "color": "green"}},
+     {"type": "icon", "name": "gear", "color": "green"}),
     ({"type": "sticker", "sticker": {"url": SIGNED}}, {"type": "sticker"}),
 ])
 def test_the_icon_is_answered_in_one_form_without_a_signed_link(
@@ -174,3 +176,23 @@ def test_icon_and_parent_are_refused_anywhere_but_fields(plain: SyncDb, field: s
             Tools(cat, Scenarios()).aggregate("loans", group_by=field)
     finally:
         cat.close()
+
+
+@pytest.mark.parametrize("field", ["icon", "parent"])
+def test_aggregate_names_the_argument_that_asked_for_icon_or_parent(
+    plain: SyncDb, field: str
+) -> None:
+    """Neither group_by nor value_field is a condition: the refusal says which
+    argument it was, and stays a BadCondition."""
+    plain.put("loans", 11, Name="Drill", page_keys={"icon": EMOJI})
+    cat = Catalog(settings_for(plain.path), now=lambda: NOW_DT)
+    try:
+        tools = Tools(cat, Scenarios())
+        with pytest.raises(BadCondition, match=rf"^group_by '{field}': .*only in fields"):
+            tools.aggregate("loans", group_by=field)
+        with pytest.raises(BadCondition, match=rf"^value_field '{field}': .*only in fields"):
+            tools.aggregate("loans", group_by="Name", metric="sum", value_field=field)
+    finally:
+        cat.close()
+    with pytest.raises(BadSort, match=rf"^sort by '{field}': .*only in fields"):
+        ask(plain, sort=field)
