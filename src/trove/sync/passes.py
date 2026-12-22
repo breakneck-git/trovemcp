@@ -277,7 +277,7 @@ def full_pass(
     (`FullCounters.window_unusable`).
     """
     write.ensure_source(conn, source, None)
-    write.record_attempt(conn, source.name, "full", now, None)
+    write.begin_attempt(conn, source.name, "full", now)
     counters = FullCounters()
     before = client.stats()
     error: str | None
@@ -319,7 +319,7 @@ def full_pass(
         counters.window_unusable = exc.reason
     except BaseException as exc:
         # BaseException too: an interrupted pass must not be left looking clean,
-        # since the attempt row was reset to "no error" when the pass began.
+        # since the attempt row holds the outcome of the attempt before it.
         finish_pass(conn, client, source, now, counters, before, describe(exc))
         raise
     else:
@@ -398,7 +398,7 @@ def incremental_pass(
     own: its counters go to the hour's `incremental_idle` row.
     """
     since = read_since(conn, source, settings.sync.overlap_s, started_at)
-    write.record_attempt(conn, source.name, "incremental", started_at, None)
+    write.begin_attempt(conn, source.name, "incremental", started_at)
     counters = RunCounters()
     reverse = _Reverse()
     lag_from = datetime.fromisoformat(started_at) if baseline_ok else None

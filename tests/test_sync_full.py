@@ -1067,6 +1067,68 @@ def test_a_stopped_full_pass_keeps_the_error_of_the_one_that_failed(
     assert status_of(tmp_path)["sync_state"]["loans"]["full_error"] is None
 
 
+@pytest.mark.parametrize("one_pass", [passes.full_pass, passes.incremental_pass],
+                         ids=["full", "incremental"])
+def test_a_failed_attempt_is_told_until_a_later_one_passes(
+    fake, conn, tmp_path: Path, one_pass
+) -> None:
+    """Notion is out of reach for several attempts: the answers do not say in between
+    that all is well. What is read while an attempt runs is also what a process killed
+    in it leaves."""
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    fake.fail(r"/query$", 500, times=3)  # every attempt of the client
+    with pytest.raises(NotionUnavailable):
+        one_pass(conn, client, SETTINGS, SOURCE, T1)
+    failed = state(conn)["attempt_error"]
+    assert failed
+
+    during: list[dict] = []
+    fake.slow("POST", lambda: during.append(status_of(tmp_path)))
+    fake.fail(r"/query$", 502, times=3)
+    with pytest.raises(NotionUnavailable):
+        one_pass(conn, client, SETTINGS, SOURCE, T2)
+
+    assert len(during) == 3
+    for status in during:
+        assert status["sync_state"]["loans"]["attempt_at"] == T2
+        assert status["freshness"]["attempt_error"] == f"loans: {failed}"
+        assert status["freshness"]["stale"] is True
+        assert "the last sync attempt failed" in status["freshness"]["warning"]
+    later = state(conn)["attempt_error"]
+    assert later and later != failed  # the outcome of the new attempt, not the old error
+
+    one_pass(conn, client, SETTINGS, SOURCE, T3)
+
+    assert during[-1]["freshness"]["attempt_error"] == f"loans: {later}"
+    fresh = status_of(tmp_path)["freshness"]
+    assert (fresh["attempt_error"], fresh["stale"]) == (None, False)
+    assert "failed" not in (fresh["warning"] or "")
+
+
+@pytest.mark.parametrize("one_pass", [passes.full_pass, passes.incremental_pass],
+                         ids=["full", "incremental"])
+def test_an_attempt_with_no_end_is_no_success(fake, conn, tmp_path: Path, one_pass) -> None:
+    """What the database holds while an attempt runs is what a process killed in it
+    leaves: the marks of success are those of the pass before, and the data ages."""
+    fill(fake, 3)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    passes.incremental_pass(conn, client, SETTINGS, SOURCE, T0)
+    during: list[dict] = []
+    fake.slow("POST", lambda: during.append(status_of(tmp_path)))
+
+    one_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    (status,) = during
+    loans = status["sync_state"]["loans"]
+    assert (loans["attempt_at"], loans["success_at"], loans["full_success_at"]) == (T1, T0, T0)
+    fresh = status["freshness"]  # asked at T3, 45 minutes after T0
+    assert fresh["success_at"] == T0 and fresh["stale"] is True
+    assert fresh["warning"]
+
+
 def status_of(tmp_path: Path) -> dict:
     """What the MCP tool `status` answers over the test's database."""
     settings = replace(SETTINGS, host=replace(SETTINGS.host, db_path=tmp_path / "trove.db"))

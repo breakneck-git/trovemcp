@@ -1002,6 +1002,43 @@ def test_a_cut_search_short_of_the_mark_goes_on_as_a_sweep(
                         "AND kind = 'full'", (db.PAGES,)).fetchone()[0] == sweeps + 1
 
 
+@pytest.mark.parametrize("kind", ["incremental", "sweep", "became a sweep"])
+def test_a_failed_attempt_on_the_pages_is_told_until_a_later_one_passes(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, kind: str
+) -> None:
+    put_pages(fake, 50, until=T0 - timedelta(days=1))
+    sweep(conn, fake, path, T0)
+    fake.fail(r"/search$", 500, times=3)  # every attempt of the client
+    with pytest.raises(TroveError):
+        sweep(conn, fake, path, T0 + timedelta(minutes=1))
+    failed = state(conn)["attempt_error"]
+    assert failed
+
+    at = T0 + (timedelta(days=2) if kind == "sweep" else timedelta(minutes=2))
+    if kind == "became a sweep":
+        for n in range(100, 300):
+            fake.put_loose_page(loose(n, at - timedelta(seconds=n - 100)))
+        fake.cut_search(150)
+    during: list[tuple[str, str, str | None]] = []
+
+    def look() -> None:
+        reader = sqlite3.connect(path)
+        try:
+            during.append(reader.execute(
+                "SELECT attempt_at, attempt_kind, attempt_error FROM sync_state "
+                "WHERE collection = ?", (db.PAGES,)).fetchone())
+        finally:
+            reader.close()
+
+    fake.slow("POST", look)
+    sweep(conn, fake, path, at)
+
+    kinds = {"incremental": ["incremental"], "sweep": ["full"],
+             "became a sweep": ["incremental", "full"]}[kind]
+    assert list(dict.fromkeys(during)) == [(db.stamp(at), one, failed) for one in kinds]
+    assert (state(conn)["attempt_kind"], state(conn)["attempt_error"]) == (kinds[-1], None)
+
+
 def test_a_cut_search_is_read_on_to_a_mark_past_its_first_page(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path
 ) -> None:

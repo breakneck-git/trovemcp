@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outside databases, or full pass of the collection, marks it gone. Before, Notion's
   refusal to give a database as a page was taken for a page that cannot be checked,
   and the row stayed for good. Such a check takes one more request to Notion.
+- While Notion is out of reach, every answer says that the last sync attempt failed.
+  Before, each new attempt cleared the error when it began, and an answer given while
+  it ran said `stale: false` with no warning. The error now stays until an attempt
+  ends: one that passes clears it.
 
 ## [0.3.1] - 2026-12-22
 

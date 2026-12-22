@@ -148,11 +148,11 @@ def test_refusal_holds_while_the_next_pass_runs(sync, fake, cat, run) -> None:
 
     run(sync, watching, T2)
 
-    # At the first request of the pass the attempt's error is cleared, the status
-    # is not: still a refusal, and its text says why.
+    # At the first request of the pass the outcome of the attempt before it stands,
+    # its error and its status: still a refusal, and its text says why.
     error, http, reason = watching.seen[0]
-    assert (error, http) == (None, 404)
-    assert reason == "the data source is gone: Notion answered 404"
+    assert (error, http) == ("Notion answered 404 (object_not_found)", 404)
+    assert reason == "the data source is gone: Notion answered 404 (object_not_found)"
     # The data source answered: the collection is served again (a full pass over
     # the empty fake has marked its rows gone, so there may be none).
     cat.answer().load("members")

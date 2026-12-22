@@ -616,9 +616,21 @@ def record_process_stop(conn: sqlite3.Connection, at: str) -> None:
     db.set_meta(conn, "process_stopped_at", at, at)
 
 
+def begin_attempt(conn: sqlite3.Connection, collection: str, kind: str, at: str) -> None:
+    """An attempt begins at `at`. `attempt_error` stays that of the last attempt that
+    ended, until this one ends (`record_attempt`): while Notion is out of reach, a
+    reader between two failures is told of the first. A process killed in the attempt
+    leaves it as it is, and the marks of success with it."""
+    conn.execute(
+        "UPDATE sync_state SET attempt_at = ?, attempt_kind = ? WHERE collection = ?",
+        (at, kind, collection),
+    )
+
+
 def record_attempt(
     conn: sqlite3.Connection, collection: str, kind: str, at: str, error: str | None
 ) -> None:
+    """The attempt begun at `at` ended: with `error`, or well (None)."""
     conn.execute(
         "UPDATE sync_state SET attempt_at = ?, attempt_kind = ?, attempt_error = ? "
         "WHERE collection = ?",

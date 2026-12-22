@@ -127,7 +127,7 @@ def outside_pass(
             # this tick's failure too: the pages are not read, the heartbeat is not up.
             raise NoSweepYet(conn, source) from None
     write.ensure_source(conn, source, None)
-    write.record_attempt(conn, source.name, "full" if sweep else "incremental", now, None)
+    write.begin_attempt(conn, source.name, "full" if sweep else "incremental", now)
     counters = RunCounters()
     before = client.stats()
 
@@ -153,7 +153,7 @@ def outside_pass(
                 # Short of the mark: the edits between are unread. A sweep from here on,
                 # and the attempt is one.
                 sweep = True
-                write.record_attempt(conn, source.name, "full", now, None)
+                write.begin_attempt(conn, source.name, "full", now)
             second = _read(conn, client, settings, source, now, counters, met,
                            until=first.last, oldest_first=True)
             gap = _gap(first, second)
