@@ -9,8 +9,10 @@ the host was down is caught up first, and the full pass follows.
 
 A 429 slows the host: the pause is what Notion asked for, then the interval
 doubles from the floor up to the cap and comes back after `recover_s` without
-a 429. The passes swallow some 429s, so the runner asks the client whether one
-came, rather than waiting for an exception.
+a 429. One met by a body request, read between ticks, does the same; a tick and
+the pause after it double the interval once, however many they met. The passes
+swallow some 429s, so the runner asks the client whether one came, rather than
+waiting for an exception.
 
 A collection that fails does not stop the tick: its pass has already recorded
 the error. That holds for an error that is no TroveError too (an answer of a
@@ -117,8 +119,11 @@ class Backoff:
     def interval(self) -> float:
         return self._current
 
-    def on_429(self, now: float) -> None:
-        self._current = min(self._cap_s, max(self._floor_s, 2 * self._current))
+    def on_429(self, now: float, *, counted: bool = False) -> None:
+        """A 429 at `now`; `counted` says that the interval has grown for its round
+        already, and only the recovery counts anew."""
+        if not counted:
+            self._current = min(self._cap_s, max(self._floor_s, 2 * self._current))
         self._last_429 = now
 
     def on_clean(self, now: float) -> None:
@@ -606,7 +611,8 @@ class Runner:
             self.tick()
             ended = self._clock()
             took = max(0.0, (ended - began).total_seconds())
-            if self._client.saw_429_since(mark):
+            slowed = self._client.saw_429_since(mark)
+            if slowed:
                 self.backoff.on_429(ended.timestamp())
                 asked = self._client.retry_after_since(mark) or 0.0
                 pause = max(self.backoff.interval() - took, asked)
@@ -622,14 +628,16 @@ class Runner:
                 if stop.is_set():
                     break
                 pause -= asked
-            self._pause(pause, sleep, stop)
+            self._pause(pause, sleep, stop, began=began, slowed=slowed)
         with write.transaction(self._conn):
             write.record_process_stop(self._conn, db.stamp(self._clock()))
 
     def _pause(
-        self, pause: float, sleep: Callable[[float], object], stop: threading.Event
+        self, pause: float, sleep: Callable[[float], object], stop: threading.Event,
+        *, began: datetime, slowed: bool,
     ) -> None:
-        """The `pause` seconds before the next tick, the bodies read in them.
+        """The `pause` seconds before the next tick, the bodies read in them. The
+        last tick began at `began`; `slowed`: it met a 429.
 
         The bodies' stretch is the pause, and at least the time their bucket
         takes, so a tick longer than the interval leaves them some
@@ -638,18 +646,30 @@ class Runner:
 
         The bucket holds one interval of requests, so a pause longer than that,
         as after a 429, is cut into stretches that begin an interval apart: each
-        finds the bucket full again, and the bodies go on at rpm. A stretch
-        begins no sooner than a 429 met by a request of the one before allows."""
+        finds the bucket full again, and the bodies go on at rpm.
+
+        A 429 met in a stretch ends it and slows the sync as one of the tick does:
+        the interval grows, once for the tick and its pause together, and the pause
+        lasts to the end of it, counted from `began`. Neither the next stretch nor
+        the next tick begins before the wait Notion asked for is over, so a 429 late
+        in a pause makes it longer by up to that wait (`RETRY_AFTER_MAX_S`)."""
         interval = self._settings.host.incremental_interval_s
         stretch = max(pause, self._bodies.due())
         while True:
-            mark, began = self._client.seq, self._clock()
+            mark, stretched = self._client.seq, self._clock()
             left = max(0.0, self._bodies.drain(stretch, stop) - (stretch - pause))
+            asked = 0.0
+            if self._bodies.enabled and self._client.saw_429_since(mark):
+                now = self._clock()
+                self.backoff.on_429(now.timestamp(), counted=slowed)
+                slowed = True
+                asked = self._client.retry_after_since(mark) or 0.0
+                left = max(left, asked,
+                           self.backoff.interval() - (now - began).total_seconds())
             if not self._bodies.enabled or left <= interval:
                 sleep(left)
                 return
-            to_fill = interval - (self._clock() - began).total_seconds()
-            asked = self._client.retry_after_since(mark) or 0.0
+            to_fill = interval - (self._clock() - stretched).total_seconds()
             nap = min(left, max(0.0, to_fill, asked))
             sleep(nap)
             pause = stretch = left - nap

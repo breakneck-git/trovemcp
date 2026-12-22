@@ -1551,12 +1551,11 @@ def test_a_stop_between_two_stretches_of_a_long_pause_ends_it(conn, fake) -> Non
 def test_a_body_request_told_to_wait_holds_the_next_stretch_as_long(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A 429 on every try of a body request asks for more than the interval: the
+    """A 429 on a body request asks for more than the interval: the
     next body request of the same pause comes no sooner."""
     clock = FakeClock(T0, stop_after=1)
     runner = before_a_429(conn, fake, clock, pages=150)
-    tries = inspect.signature(NotionClient).parameters["max_retries"].default
-    fake.fail(r"/v1/blocks/.*/children", 429, times=tries, retry_after="40")
+    fake.fail(r"/v1/blocks/.*/children", 429, times=1, retry_after="40")
     real = Reader.page
     asked: list[datetime] = []
 
@@ -1571,21 +1570,156 @@ def test_a_body_request_told_to_wait_holds_the_next_stretch_as_long(
     assert pause == 120
 
 
-def test_a_body_request_told_to_wait_past_the_pause_does_not_make_it_longer(
+def test_a_body_request_told_to_wait_past_the_pause_makes_it_as_much_longer(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = FakeClock(T0, stop_after=1)
     runner = before_a_429(conn, fake, clock, pages=150)
     body_requests_take(monkeypatch, clock, 0.5)
-    tries = inspect.signature(NotionClient).parameters["max_retries"].default
     # Four stretches of 15 requests, then a 429 with 29.5 s of the pause left.
-    fake.fail(r"/v1/blocks/.*/children", 429, times=tries, retry_after="40", after=60)
+    fake.fail(r"/v1/blocks/.*/children", 429, times=1, retry_after="40", after=60)
     mark = len(fake.requests)
 
     pause, _sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
 
-    assert len(body_gets(fake, mark)) == 60 + tries  # it was met, and nothing asked after
-    assert pause == 120
+    assert len(body_gets(fake, mark)) == 60 + 1  # it was met, and nothing asked after
+    assert pause == 120 - 29.5 + 40
+
+
+def before_a_body_429(conn, fake, clock: FakeClock, *, times: int, retry_after: str,
+                      let: int = 0, blocks: int = 1) -> Runner:
+    """A runner at `rpm` 60 whose next tick, clean, queues one body of `blocks`; its
+    requests past the first `let` are answered 429 with `retry_after`, `times` of
+    them. Its client waits on `clock`, as the daemon's waits for real."""
+    fake.put_page(DS_A, loan(1))
+    put_body(fake, page_id(1), [block("paragraph", f"line {i}") for i in range(blocks)])
+    client = NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url,
+                          sleep=clock.advance, clock=lambda: clock.now.timestamp())
+    runner = Runner(conn, client, settings_for(rpm=60), clock=clock, sleep=clock.sleep)
+    clock.advance(15)
+    runner.start()
+    run_once(runner, clock)
+    assert queued(conn) == {} and not runner.backoff.active
+    clock.advance(15)
+    fake.put_page(DS_A, loan(1, db.stamp(clock.now - timedelta(seconds=90))))
+    fake.fail(r"/v1/blocks/.*/children", 429, times=times, retry_after=retry_after, after=let)
+    return runner
+
+
+def test_a_429_met_by_a_body_request_slows_the_sync_as_one_met_by_a_pass(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_body_429(conn, fake, clock, times=1, retry_after="1")
+
+    pause, _sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert runner._client.stats().http_429 == 1
+    assert (runner.backoff.active, runner.backoff.interval()) == (True, 120)
+    assert pause == pytest.approx(120)
+
+
+def test_no_pass_begins_before_the_wait_a_body_request_was_told_is_over(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_body_429(conn, fake, clock, times=1, retry_after="200")
+    real = NotionClient._send
+    told: list[datetime] = []
+
+    def send(self: NotionClient, *args):
+        try:
+            return real(self, *args)
+        finally:
+            if "/children" in args[1]:
+                told.append(clock.now)
+
+    monkeypatch.setattr(NotionClient, "_send", send)
+    to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert runner._client.stats().http_429 == 1
+    assert (clock.now - told[-1]).total_seconds() == pytest.approx(200)
+
+
+@pytest.mark.parametrize(("retry_after", "asked", "longest"), [
+    ("300", 1, 300 + 20),  # one wait, the stretch and one request more
+    ("40", 3, 1 + 3 * 40),  # after the tick, then 40 and 80 s on
+])
+def test_a_429_on_every_body_request_holds_the_next_pass_for_one_wait(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, retry_after: str, asked: int, longest: float
+) -> None:
+    """One body request a stretch, never sent again in place."""
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_body_429(conn, fake, clock, times=100, retry_after=retry_after)
+    mark = len(fake.requests)
+
+    pause, _sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert len(body_gets(fake, mark)) == runner._client.stats().http_429 == asked
+    assert pause <= longest + 1e-3
+
+
+def test_a_429_late_in_a_long_pause_makes_it_longer_by_one_wait_at_most(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backoff grown to its cap: a pause of 480 s, every body request in it told
+    to wait 300 s. The second is told so with 180 s of the pause left."""
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_body_429(conn, fake, clock, times=100, retry_after="300")
+    for _ in range(3):
+        runner.backoff.on_429(clock.now.timestamp())
+    assert runner.backoff.interval() == 480
+
+    pause, _sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert runner._client.stats().http_429 == 2
+    assert 600 <= pause <= 480 + 300
+
+
+def test_a_429_of_a_pass_and_one_of_the_bodies_after_it_are_one_step_of_the_backoff(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The interval grows once; the clean minutes count from the later of the two."""
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_429(conn, fake, clock, pages=150)
+    ticked = clock.now
+    # The pass is told to wait 30 s, a stretch of 15 requests follows; the first
+    # request of the next stretch, 45 s after the tick, is told to wait too.
+    fake.fail(r"/v1/blocks/.*/children", 429, times=1, retry_after="1", after=15)
+
+    pause, _sleeps = to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    assert runner._client.stats().http_429 == 2
+    assert pause == runner.backoff.interval() == 120
+    runner.backoff.on_clean(ticked.timestamp() + 45 + 599)
+    assert runner.backoff.active
+    runner.backoff.on_clean(ticked.timestamp() + 45 + 600)
+    assert not runner.backoff.active
+
+
+def test_a_body_that_met_a_429_is_read_on_from_that_request_with_no_failure_counted(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_body_429(conn, fake, clock, times=1, retry_after="40", let=1, blocks=250)
+    mark = len(fake.requests)
+    waiting: list[tuple[int, str | None]] = []
+
+    def drain(self: bodies.Worker, seconds: float, stop: threading.Event) -> float:
+        left = real_drain(self, seconds, stop)
+        waiting.extend((q["attempts"], q["last_error"]) for q in queued(conn).values())
+        return left
+
+    real_drain = bodies.Worker.drain
+    monkeypatch.setattr(bodies.Worker, "drain", drain)
+    to_the_next_tick(monkeypatch, runner, clock, fake)
+
+    asked = [path for _method, path, *_ in fake.requests[mark:] if "/children" in path]
+    assert len(asked) == 4 and asked[1] == asked[2]  # three pages, the second asked twice
+    assert len(set(asked)) == 3
+    assert waiting == [(0, None)]  # queued as it was after the 429, then read
+    kept, now = stored(conn, 1), live(conn, fake, 1)
+    assert (kept["markdown"], kept["body_version"]) == (now["markdown"], now["body_version"])
 
 
 def test_a_long_pause_grows_by_no_bucket_at_each_stretch(
@@ -2230,8 +2364,10 @@ def test_a_429_met_by_a_round_is_counted_in_its_row(conn, fake) -> None:
     worker = worker_for(conn, fake, clock)
 
     worker.drain(15, threading.Event())
+    assert stored(conn, 1) is None  # the 429 ended the round
+    worker.drain(15, threading.Event())
 
-    assert stored(conn, 1) is not None  # the client's own retry got through
+    assert stored(conn, 1) is not None
     row = conn.execute("SELECT http_429 FROM sync_runs WHERE kind = 'bodies'").fetchone()
     assert row["http_429"] == 1
 
@@ -2272,7 +2408,8 @@ def test_the_429s_of_a_round_are_counted_in_the_row_of_the_body_that_met_them(
         fake.fail(rf"/v1/blocks/{page_id(n)}/children", 429, times=1, retry_after="0")
     worker = worker_for(conn, fake, clock, settings_for(LOANS, NOTICES))
 
-    worker.drain(15, threading.Event())
+    for _ in range(3):  # each 429 ends its round
+        worker.drain(15, threading.Event())
 
     assert all(stored(conn, n) is not None for n in (1, 2, 3))
     rows = conn.execute("SELECT collection, http_429 FROM sync_runs WHERE kind = 'bodies'")

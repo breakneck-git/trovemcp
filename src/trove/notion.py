@@ -5,7 +5,8 @@ write side. A read is retried on 5xx, a network error and an answer that is
 not JSON; a write never is, for it may have landed: it raises
 WriteUncertain and the caller reads the page to see. After a 429 a read is
 retried, and a write only where the caller declared what to look at before it
-goes again (`before_repeat`).
+goes again (`before_repeat`); under `raising_429()` neither is, and the caller
+waits as long as Notion asked.
 A request asked for under `priority()` takes the next free slot before any
 request without it. The token goes into one header and nowhere else — not into
 an exception, a repr or a log line.
@@ -91,7 +92,7 @@ class WriteUncertain(TroveError):
 
 class RateLimited(TroveError):
     """Notion answered 429 on every attempt: the only one, for a write with no look
-    declared (`NotionClient.before_repeat`)."""
+    declared (`NotionClient.before_repeat`) and under `NotionClient.raising_429`."""
 
     PREFIX = "Notion is rate limiting; "
 
@@ -674,6 +675,18 @@ class NotionClient:
             self._mine.priority = before
 
     @contextmanager
+    def raising_429(self) -> Iterator[None]:
+        """A request this thread sends inside is not sent again after a 429 or 529:
+        RateLimited at the first, for a caller that waits itself
+        (`retry_after_since`). A 5xx and a network error are retried as ever."""
+        before = getattr(self._mine, "raising_429", False)
+        self._mine.raising_429 = True
+        try:
+            yield
+        finally:
+            self._mine.raising_429 = before
+
+    @contextmanager
     def before_repeat(self, look: Callable[[], object], *, also: bool = False,
                       since: int | None = None) -> Iterator[None]:
         """`look` is called before each time a write this thread sends inside is sent
@@ -856,8 +869,11 @@ class NotionClient:
             try:
                 return self._send(method, path, body, attempt, write)
             except _Retry as retry:
-                if attempt + 1 == attempts:
-                    if retry.status == 429:
+                limited = retry.status == 429
+                if attempt + 1 == attempts or (
+                    limited and getattr(self._mine, "raising_429", False)
+                ):
+                    if limited:
                         raise RateLimited(retry.pause_s) from None
                     raise NotionUnavailable(retry.reason) from None
                 self._sleep(retry.pause_s)

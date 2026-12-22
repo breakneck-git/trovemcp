@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- With `[bodies]` on, a 429 on a request for a page's body slows the sync as one
+  on a pass does: the interval between passes grows, once for a pass and the
+  bodies read after it, and the next pass waits at least as long as Notion asked,
+  300 s at most. Before, the interval stayed as it was, the request was sent up to
+  three times in place, which held the next pass for two such waits, and the pass
+  then began without waiting out the last. The body is read on later from the
+  request that met the 429.
+
 ## [0.3.1] - 2026-12-22
 
 The database stays at schema 13, as in 0.3.0.

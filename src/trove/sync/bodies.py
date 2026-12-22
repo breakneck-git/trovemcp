@@ -9,10 +9,11 @@ takes at `[sync] rps` (`due`): a tick longer than the interval leaves no pause,
 and the bodies still get their share. A pause longer than the interval, as after
 a 429, is several stretches an interval apart, the bucket filled anew for each
 (`Runner._pause`). So properties wait for bodies at most
-that long and one request more, but for two things: a body read empty has its
-page and the pages above read whether they are in the trash, up to
-`body_read.ABOVE_MAX` requests past the stretch, and a request that meets a 429
-waits there what Notion asks for. A new process starts with the bucket empty.
+that long and one request more, but for a body read empty: its page and the pages
+above are read whether they are in the trash, up to `body_read.ABOVE_MAX`
+requests past the stretch. A request that meets a 429 ends the round, and slows
+the sync as one of a tick does (`Runner._pause`).
+A new process starts with the bucket empty.
 The body is read and rendered as
 `read_body` reads and renders it — the children of the page level by level by
 `body_read.Reader`, `body.render` — so a stored body and a live one of the same
@@ -227,7 +228,10 @@ class Worker:
             reading = self._reading
             spent = reading.reader.gets
             met_429 = self._client.stats().http_429
-            outcome = self._read(reading, deadline, spent + budget, stop)
+            # The wait a 429 asks for is the runner's (`Runner._pause`): waited
+            # out in here, it would hold the next tick once for each retry.
+            with self._client.raising_429():
+                outcome = self._read(reading, deadline, spent + budget, stop)
             budget -= reading.reader.gets - spent
             counters = spent_by.setdefault(reading.collection, write.RunCounters())
             counters.requests += reading.reader.gets - spent

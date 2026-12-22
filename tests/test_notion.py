@@ -240,6 +240,45 @@ def test_429_after_all_retries_is_rate_limited(
     assert client.stats().http_429 == 3
 
 
+@pytest.mark.parametrize("status", [429, 529])
+def test_under_raising_429_a_read_is_not_sent_again_after_one(
+    fake: FakeNotion, time_: FakeTime, status: int
+) -> None:
+    fake.fail(r"/query$", status, times=1, retry_after="7")
+    client = timed_client(fake, time_)
+
+    with client.raising_429(), pytest.raises(RateLimited) as caught:
+        client.query_data_source(DS, filter=None)
+
+    assert caught.value.retry_after_s == client.retry_after_since(0) == 7
+    assert (len(fake.requests), time_.sleeps) == (1, [])
+
+
+def test_past_raising_429_a_read_is_sent_three_times_again(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    client = timed_client(fake, time_)
+    with client.raising_429():
+        client.query_data_source(DS, filter=None)
+    mark = len(fake.requests)
+    fake.fail(r"/query$", 429, times=10, retry_after="7")
+
+    with pytest.raises(RateLimited):
+        client.query_data_source(DS, filter=None)
+
+    assert (len(fake.requests) - mark, time_.sleeps[-2:]) == (3, [7, 7])
+
+
+def test_under_raising_429_a_5xx_is_retried_as_ever(fake: FakeNotion, time_: FakeTime) -> None:
+    fake.fail(r"/query$", 500, times=10)
+    client = timed_client(fake, time_)
+
+    with client.raising_429(), pytest.raises(NotionUnavailable):
+        client.query_data_source(DS, filter=None)
+
+    assert (len(fake.requests), time_.sleeps) == (3, [0.5, 1.0])
+
+
 def test_5xx_retried_then_unavailable(fake: FakeNotion, time_: FakeTime) -> None:
     fake.fail(r"/query$", 500, times=10)
     with pytest.raises(NotionUnavailable):
@@ -460,6 +499,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "stats",
         "saw_429_since",
         "retry_after_since",
+        "raising_429",
         "iter_query_at",
         "received_at",
         "last_answer",
