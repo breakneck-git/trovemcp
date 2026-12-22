@@ -573,7 +573,8 @@ class _Stub:
     """A client whose requests answer as a test says: no pause, no look of its own."""
 
     def __init__(self, deletes: list[Exception], blocks: list[dict | Exception]) -> None:
-        self.deletes, self.blocks, self.sent = deletes, blocks, []
+        self.deletes, self.blocks = deletes, blocks
+        self.sent: list[str] = []
 
     def delete_block(self, block_id: str) -> dict:
         self.sent.append(block_id)
