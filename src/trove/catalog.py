@@ -50,7 +50,7 @@ from typing import Any
 
 from trove import body, body_held, body_search, db
 from trove.config import Collection
-from trove.domain import DATE_FORMS, Calendar, resolve_bound
+from trove.domain import DATE_FORMS, Calendar, instant_of, resolve_bound
 from trove.errors import (
     BadCondition,
     BadGroupBy,
@@ -81,6 +81,7 @@ from trove.notion import GONE, STOPPED
 from trove.query import condition_fields, range_on, refuse_mistyped
 from trove.schema_map import (
     BODY,
+    DATES_BY_VALUE,
     MAYBE_DATES,
     WINDOW_FIELD,
     WINDOW_FIELD_GONE,
@@ -730,7 +731,8 @@ class Answer:
         field it is still shown, by the type of its own value.
 
         A range of dates on a field of a type that is never a date is refused
-        whatever the pages hold: it would select none, and look like no such items. So
+        whatever the pages hold: it would select none, and look like no such items. On
+        a text it is refused when pages of the collection hold one and none is a date. So
         is a value of another type on a number or a checkbox, at the end of a path too.
         """
         cached = self._current(name)
@@ -768,8 +770,8 @@ class Answer:
                 if is_condition:
                     refuse_mistyped(where, field_name, kind, False)
                 operator = range_on(where, field_name) if is_condition else None
-                if operator is not None and kind not in MAYBE_DATES:
-                    raise BadCondition(field_name, _no_date(field_name, kind, operator))
+                if operator is not None:
+                    _refuse_no_date(cached, field_name, kind, operator)
                 continue
             if field_name in self.page_keys_shown(name):
                 if refusal is BadShown:
@@ -992,12 +994,32 @@ def _gone(status: int, error: str | None) -> str:
     return f"{reason}; the last sync attempt failed: {error}"
 
 
-def _no_date(field: str, kind: str | None, operator: str) -> str:
-    """Why a range of dates on the field is refused; `kind` is its type in Notion, or
-    the field itself, where it is a key of the page."""
-    what = "is no date" if kind == field else f"is of type {kind}, not a date"
-    return (f"{field} {what}, so {operator} does not select by it; a range takes a date "
-            "property, or a time a page was created or last edited")
+def _refuse_no_date(cached: _Cached, field: str, kind: str | None, operator: str) -> None:
+    """BadCondition for a range of dates on a field that holds none: one of a type that is
+    never a date, or one that may be a text (`DATES_BY_VALUE`) with values in the
+    collection, none of them a date. `kind` is the type of the field in Notion, or the
+    field itself, where it is a key of the page. An object or a list is left for
+    `run_query` to refuse, which says what to compare instead."""
+    hint = ""
+    if kind in DATES_BY_VALUE:
+        held = [value for item in cached.loaded.items
+                if (value := item.get(field)) not in (None, "")]
+        texts = [value for value in held if isinstance(value, str)]
+        if (not held or any(isinstance(value, (dict, list)) for value in held)
+                or any(instant_of(text, None) is not None for text in texts)):
+            return
+        what = f"is of type {kind} and holds a date on no page"
+        if texts:
+            hint = '. To look for a month in the text use {"contains": "2026-10"}'
+    elif kind in MAYBE_DATES:
+        return
+    else:
+        what = "is no date" if kind == field else f"is of type {kind}, not a date"
+        if kind == "rollup":
+            hint = ". For a date a rollup gives compare the date property it is made from"
+    dates = ", ".join(sorted(cached.spec.date_fields))
+    raise BadCondition(field, f"{field} {what}, so {operator} does not select by it; "
+                              f"the dates here are: {dates}{hint}")
 
 
 def _missing(schema: SchemaMap, field_name: str) -> str:

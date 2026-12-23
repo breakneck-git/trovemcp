@@ -456,6 +456,11 @@ still read from it. Declare a role only for what the schema does not say:
 A formula or a rollup that gives a date is no date to Trove: a range on it is
 refused. Compare the date property it is made from.
 
+A title, a text, a select or a formula that gives a text is compared as a date where it
+is one, such as a title `2026-10-21`; where no page holds one, a range is refused, and
+`{"contains": "2026-10"}` looks for a month in the text. A range on a status, a number or
+another type that is never a date is always refused.
+
 **Where the ids are.** The sync keeps the id of every property in the database. Let
 `trove-sync` run once, then list them, each with its collection, name and type:
 
@@ -886,8 +891,12 @@ the `sqlite3` command line tool.
    - a section of `briefing` lists at most 100000 characters of items: one that is longer
      says `cut: "chars"` and `next_offset`, and `query` gives the rest;
    - a condition on a number takes a number, not `true` or `"5"`, and one on a checkbox
-     takes `true` or `false`, not `1`; `contains` on either is refused. Check the `where`
-     of your briefing sections: one that does not fit answers `broken`;
+     takes `true` or `false`, not `1`; `contains` on either is refused;
+   - a range of dates on a field that is no date, such as a status, a number or a rollup,
+     or a title or a text where no page holds a date, is refused: compare a date property,
+     or look for a month in a text with `{"contains": "2026-10"}`;
+   - a value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused:
+     neither `trove-sync` nor `trove` starts with it in `trove.toml`;
    - a second `trove-sync` on a database is refused, with or without `[write]`: if you
      run two on one, keep one (see *One sync on a database*). It makes the lock file
      beside the database, so its account needs the right to make files there;
@@ -896,6 +905,9 @@ the `sqlite3` command line tool.
    - `trove-export-check` ends with 1 on a file with no list of `items` where
      `[export.contract]` names keys of its items, and its lines begin with the name of
      the file, not of the collection.
+
+   Check the `where` of your `[briefing]` sections against these: one that does not fit
+   answers `broken`.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:

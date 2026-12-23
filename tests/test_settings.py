@@ -616,6 +616,16 @@ def test_a_date_read_by_what_no_date_has_is_a_config_error_that_says_what_there_
     assert repr(kind) in message and '"start", "end"' in message
 
 
+@pytest.mark.parametrize("kind", ["start", "end", ""])
+def test_each_way_a_date_is_read_is_taken_as_written(tmp_path: Path, kind: str) -> None:
+    said = SOURCES.replace('p_deadline = "start"', f'p_deadline = "{kind}"')
+
+    path = write(tmp_path, HOSTS, said)
+    loans = settings.load_settings(path, host="example-replica").source("loans")
+
+    assert loans.date_fields["p_deadline"] == kind
+
+
 def test_date_fields_given_as_a_list_is_a_config_error(tmp_path: Path) -> None:
     bad = SOURCES.replace("[sources.date_fields]\np_deadline = \"start\"\np_created = \"\"\n", "")
     bad = bad.replace('closed_status = ["Done", "Cancelled"]', 'closed_status = ["Done", "Cancelled"]\ndate_fields = ["p_deadline"]')

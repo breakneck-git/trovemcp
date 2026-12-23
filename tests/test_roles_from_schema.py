@@ -236,9 +236,12 @@ def test_a_path_to_an_undeclared_date_is_grouped_by_a_bucket(dated: SyncDb) -> N
 
 
 @pytest.mark.parametrize(("kind", "value"), [
-    ("rich_text", None), ("select", None), ("status", None), ("number", 5), ("number", None),
+    ("status", None), ("status", {"name": "2026-10-01"}), ("number", 5), ("number", None),
     ("checkbox", True), ("url", None), ("email", None), ("phone_number", None),
     ("multi_select", []), ("people", []),
+    ("rollup", {"type": "number", "number": None, "function": "sum"}),
+    ("rollup", {"type": "number", "number": 5, "function": "sum"}),
+    ("rollup", {"type": "array", "array": [], "function": "show_original"}),
 ], ids=str)
 def test_a_range_on_a_type_that_is_never_a_date_is_refused_whatever_the_pages_hold(
     dated: SyncDb, kind: str, value: Any
@@ -272,12 +275,102 @@ def test_a_section_with_a_range_on_no_date_is_broken_and_says_why(dated: SyncDb)
     assert "Name" in section["broken"] and "before" in section["broken"], section
 
 
-def test_a_range_on_a_formula_that_gives_a_date_as_text_selects_by_it(dated: SyncDb) -> None:
-    """The schema does not say what a formula gives."""
-    loans_with(dated, "Computed", "formula", {"type": "string", "string": "2026-10-01"})
+def of_text(kind: str, text: str) -> Any:
+    """The value of a property of type `kind` that holds `text`."""
+    if kind == "select":
+        return {"name": text} if text else None
+    if kind == "formula":
+        return {"type": "string", "string": text or None}
+    return [{"plain_text": text}] if text else []
+
+
+BY_VALUE = ("rich_text", "select", "formula")
+
+
+def test_a_range_on_titles_that_are_dates_selects_by_them(dated: SyncDb) -> None:
+    """A title such as `2026-10-01` names a day; one that is no date is in no range."""
+    dated.put("loans", 11, Name="2026-10-01", Status="Open")
+    dated.put("loans", 12, Name="2026-10-21", Status="Open")
     tools = tools_of(settings_for(dated.path))
 
-    assert names(tools.query("loans", {"Computed": {"before": "2026-10-05"}})) == ["Drill"]
+    assert names(tools.query("loans", {"Name": {"before": "2026-10-10"}})) == ["2026-10-01"]
+    assert names(tools.query("loans", {"Name": {"on_or_after": "2026-10-10"}})) == ["2026-10-21"]
+
+
+@pytest.mark.parametrize("kind", BY_VALUE)
+def test_a_range_on_a_text_selects_by_the_dates_it_holds(dated: SyncDb, kind: str) -> None:
+    loans_with(dated, "Entered", kind, of_text(kind, "soon"))
+    dated.put("loans", 12, Name="Bench saw", Status="Open",
+              raw={"p201": {"id": "p201", "type": kind, kind: of_text(kind, "2026-10-01")}})
+    tools = tools_of(settings_for(dated.path))
+
+    assert names(tools.query("loans", {"Entered": {"before": "2026-10-05"}})) == ["Bench saw"]
+    assert tools.query("loans", {"Entered": {"after": "2026-10-05"}})["count"] == 0
+
+
+@pytest.mark.parametrize("kind", BY_VALUE)
+def test_a_range_on_a_text_no_page_has_a_value_in_finds_none(dated: SyncDb, kind: str) -> None:
+    loans_with(dated, "Entered", kind, of_text(kind, ""))
+    tools = tools_of(settings_for(dated.path))
+
+    assert tools.query("loans", {"Entered": {"before": "2026-10-05"}})["count"] == 0
+
+
+@pytest.mark.parametrize("kind", BY_VALUE)
+def test_a_range_on_a_text_that_holds_no_date_is_refused_and_says_what_works(
+    dated: SyncDb, kind: str
+) -> None:
+    """The refusal names the dates of the collection and a condition that finds a month."""
+    loans_with(dated, "Entered", kind, of_text(kind, "since 2026-10-01"))
+    tools = tools_of(settings_for(dated.path))
+
+    for operator in RANGES:
+        with pytest.raises(BadCondition, match=f"Entered.*{operator}") as refused:
+            tools.query("loans", {"Entered": {operator: "2026-10-05"}})
+        assert "Due" in str(refused.value) and '{"contains": "2026-10"}' in str(refused.value)
+    assert names(tools.query("loans", {"Entered": {"contains": "2026-10"}})) == ["Drill"]
+
+
+def test_a_text_is_judged_by_every_page_not_by_those_the_state_selects(dated: SyncDb) -> None:
+    """The same range is not refused for one state and answered for another."""
+    loans_with(dated, "Entered", "rich_text", of_text("rich_text", "2026-10-01"))
+    dated.put("loans", 12, Name="Bench saw", Status="Done",
+              raw={"p201": {"id": "p201", "type": "rich_text",
+                            "rich_text": of_text("rich_text", "soon")}})
+    tools = tools_of(settings_for(dated.path))
+
+    late = {"Entered": {"before": "2026-10-05"}}
+    assert tools.query("loans", late, state="active")["count"] == 1
+    assert tools.query("loans", late, state="closed")["count"] == 0
+
+
+def test_a_range_on_a_formula_that_gives_a_number_is_refused(dated: SyncDb) -> None:
+    loans_with(dated, "Computed", "formula", {"type": "number", "number": 5})
+
+    with pytest.raises(BadCondition, match="Computed.*before") as refused:
+        tools_of(settings_for(dated.path)).query("loans", {"Computed": {"before": "2026-10-05"}})
+    assert "contains" not in str(refused.value)
+
+
+@pytest.mark.parametrize("kind", ["rich_text", "number", "checkbox"])
+def test_a_property_named_as_a_time_of_the_page_does_not_say_what_the_time_is(
+    dated: SyncDb, kind: str
+) -> None:
+    value = {"rich_text": of_text("rich_text", "soon"), "number": 5, "checkbox": True}[kind]
+    loans_with(dated, "created_time", kind, value)
+    tools = tools_of(settings_for(dated.path))
+
+    assert tools.query("loans", {"created_time": {"after": "2026-01-01"}})["count"] == 4
+
+
+@pytest.mark.parametrize("key", ["url", "version"])
+def test_a_date_property_named_as_a_key_of_the_page_does_not_make_the_key_a_date(
+    dated: SyncDb, key: str
+) -> None:
+    loans_with(dated, key, "date", A_DAY)
+
+    with pytest.raises(BadCondition, match=f"{key} is no date.*before"):
+        tools_of(settings_for(dated.path)).query("loans", {key: {"before": "2026-10-10"}})
 
 
 # A range on a field that is no date and holds an object or a list.
@@ -296,7 +389,9 @@ def test_a_range_on_a_date_no_property_holds_is_refused(
     tools = tools_of(settings_for(dated.path))
 
     for operator in RANGES:
-        with pytest.raises(BadCondition, match=f"Computed.*{operator}"):
+        with pytest.raises(
+            BadCondition, match=f"Computed.*{operator}.*compare the date property it is made from"
+        ):
             tools.query("loans", {"Computed": {operator: "2026-10-10"}})
     with pytest.raises(BadCondition, match="Computed"):
         tools.aggregate("loans", "Fee", where={"any_of": [
