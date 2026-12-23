@@ -218,9 +218,14 @@ def _present(value: Mapping[str, Any], keys: Iterable[str]) -> dict[str, Any]:
     return {k: value[k] for k in keys if value.get(k) is not None}
 
 
+# What Notion takes of a person mentioned in a text: the name and the type it gives in
+# a read are refused in a write (`should be not present`).
+_PERSON_SENT = ("object", "id")
+
+
 def _rich_item(item: Mapping[str, Any]) -> dict[str, Any]:
     """A rich text object as a page holds it, without what only a read carries
-    (`plain_text`, `href`)."""
+    (`plain_text`, `href`, more of a mentioned person than `_PERSON_SENT`)."""
     kind = item.get("type")
     out: dict[str, Any] = {"type": kind}
     if isinstance(kind, str):
@@ -228,6 +233,8 @@ def _rich_item(item: Mapping[str, Any]) -> dict[str, Any]:
     if kind == "text":
         text = item.get("text") or {}
         out["text"] = {"content": text.get("content", ""), "link": text.get("link")}
+    if kind == "mention" and isinstance(user := (item.get("mention") or {}).get("user"), Mapping):
+        out["mention"] = {**item["mention"], "user": _present(user, _PERSON_SENT)}
     if item.get("annotations"):
         out["annotations"] = item["annotations"]
     return out

@@ -200,12 +200,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, what else Notion put in the same object was kept too: the avatar and, for an
   integration with the right to read email addresses, the address. `verified_by` of a
   verification, in the answers and the export, and `before` and `after` of `writes` no
-  longer have `avatar_url`, `person` and `bot`. Properties of the type email, the versions
-  of pages and `revert` are as before. `trove-sync` takes the rest out of the rows already
+  longer have `avatar_url`, `person` and `bot`. Properties of the type email and the
+  versions of pages are as before. `trove-sync` takes the rest out of the rows already
   written when it first starts, which may take a minute on a large database (41 s
   measured for 100,000 pages and 20,000 writes, a person in each). It stays in
   the free pages of the file until `VACUUM`, and in copies of the database made
   before: README says how to run it.
+- A `revert` that puts back a text, or the title or the description of a database, with a
+  mention of a person or a bot goes through: the request names them by `object` and `id`,
+  all Notion takes, also from a row written before. Before, it sent the name and the type
+  too, and Notion refused it as `validation_error`.
 
 ## [0.3.2] - 2026-12-23
 

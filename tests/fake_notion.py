@@ -1039,10 +1039,7 @@ class FakeNotion:
             props[name] = prop
         source["properties"] = props
         if "title" in body:
-            source["title"] = [
-                {**part, "plain_text": (part.get("text") or {}).get("content", "")}
-                for part in body["title"]
-            ]
+            source["title"] = _title_text(body["title"], "title")
         if "icon" in body:
             source["icon"] = body["icon"]
         if "in_trash" in body:
@@ -1360,10 +1357,7 @@ class FakeNotion:
                                "`null`.")
         for key in ("title", "description"):
             if key in body:
-                database[key] = [
-                    {**part, "plain_text": (part.get("text") or {}).get("content", "")}
-                    for part in body[key]
-                ]
+                database[key] = _title_text(body[key], key)
         for key in ("icon", "cover", "is_inline", "is_locked", "in_trash", "parent"):
             if key in body:
                 database[key] = body[key]
@@ -1385,8 +1379,7 @@ class FakeNotion:
         parent = body["parent"]
         if parent.get("type") != "page_id" or parent.get("page_id") not in self._pages:
             raise _Rejected(404, "object_not_found", "no such page")
-        title = [{**part, "plain_text": (part.get("text") or {}).get("content", "")}
-                 for part in body.get("title") or []]
+        title = _title_text(body.get("title") or [], "title")
         properties: dict[str, dict] = {}
         for n, (name, config) in enumerate(
             ((body.get("initial_data_source") or {}).get("properties") or {}).items()
@@ -1888,6 +1881,27 @@ def _block_count(blocks: Any) -> int:
     return total
 
 
+def _only_named(item: Any, where: str) -> None:
+    """Rejected when the person a rich text item mentions has more than `object` and
+    `id`: Notion gives a name and a type in a read and takes neither in a write, in
+    these words (seen live, API 2026-03-11)."""
+    mention = item.get("mention") if isinstance(item, dict) else None
+    user = mention.get("user") if isinstance(mention, dict) else None
+    for key, value in user.items() if isinstance(user, dict) else ():
+        if key not in ("object", "id"):
+            raise _invalid(f"body.{where}.mention.user.{key} should be not present, "
+                           f"instead was `{json.dumps(value)}`.")
+
+
+def _title_text(value: Any, name: str) -> list[dict]:
+    """The title or the description of a database or a data source as sent in a write,
+    as a read gives it back."""
+    for n, part in enumerate(value):
+        _only_named(part, f"{name}[{n}]")
+    return [{**part, "plain_text": (part.get("text") or {}).get("content", "")}
+            for part in value]
+
+
 def _rich_text(value: Any, name: str) -> list[dict]:
     """A rich text array as sent in a write, as a page object carries it back:
     text objects with their annotations, each "\r\n" as "\n" and no lone "\r", and
@@ -1897,9 +1911,10 @@ def _rich_text(value: Any, name: str) -> list[dict]:
     if len(value) > 100:
         raise _invalid(f"{name}.length should be <= 100")
     out = []
-    for item in value:
+    for n, item in enumerate(value):
         if not isinstance(item, dict):
             raise _invalid(f"{name}: a rich text item should be an object")
+        _only_named(item, f"{name}[{n}]")
         annotations = {**_DEFAULT_ANNOTATIONS, **(item.get("annotations") or {})}
         if item.get("type") == "mention" and isinstance(item.get("mention"), dict):
             out.append({"type": "mention", "mention": item["mention"],

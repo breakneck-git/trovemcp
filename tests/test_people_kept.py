@@ -35,6 +35,7 @@ AVATAR = "https://example.test/avatar-ada.png"
 PERSON = {"object": "user", "id": PERSON_ID, "name": "Ada Corran", "avatar_url": AVATAR,
           "type": "person", "person": {"email": MAIL}}
 KEPT = {"object": "user", "id": PERSON_ID, "name": "Ada Corran", "type": "person"}
+SENT = {"object": "user", "id": PERSON_ID}  # all Notion takes of a person in a text
 BOT = {"object": "user", "id": BOT_ID, "name": "Example bot", "avatar_url": None,
        "type": "bot", "bot": {"owner": {"type": "user", "user": PERSON},
                               "workspace_name": "Example"}}
@@ -181,9 +182,81 @@ def test_a_revert_puts_back_a_mention_though_notion_gives_the_address_again(
 
     assert back["ok"] is True, back
     sent = fake.patches()[-1][1]["properties"]["enot"]["rich_text"]
-    assert sent[1]["mention"] == {"type": "user", "user": KEPT}
+    assert sent[1]["mention"] == {"type": "user", "user": SENT}
     holds_no_mail(back)
     holds_no_mail(dump(daemon.conn))
+
+
+@pytest.mark.parametrize("held", [KEPT, PERSON, BOT], ids=["kept", "older row", "bot"])
+def test_a_revert_names_a_person_by_id_alone_and_its_dry_run_shows_that(
+    daemon: Daemon, fake: FakeNotion, held: dict
+) -> None:
+    """Whatever the row holds of the person (a row of an older version has it whole),
+    the request has what Notion takes, and the row stays as it was."""
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       properties={"Notes": "plain"}, allow_flatten=True)
+    assert done["ok"] is True, done
+    row = daemon.writes()[-1]
+    before = json.loads(row["before_json"])
+    texts = _mentioning(before)
+    assert texts, before
+    for item in texts:
+        item["mention"]["user"] = held
+    with write.transaction(daemon.conn):
+        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                            (canonical_json(before), row["id"]))
+
+    shown = daemon.revert(done["write_id"], dry_run=True)
+    back = daemon.revert(done["write_id"])
+
+    assert shown["ok"] is True, shown
+    assert back["ok"] is True, back
+    body = fake.patches()[-1][1]
+    assert body["properties"]["enot"]["rich_text"][1]["mention"]["user"] == {
+        "object": "user", "id": held["id"]}
+    assert shown["notion_request"]["body"] == body
+    kept = daemon.conn.execute("SELECT before_json FROM writes WHERE id = ?",
+                               (row["id"],)).fetchone()[0]
+    assert kept == canonical_json(before)
+
+
+def _mentioning(value: Any) -> list[dict]:
+    """The rich text items in a JSON `value` that mention a person."""
+    if isinstance(value, list):
+        return [found for v in value for found in _mentioning(v)]
+    if not isinstance(value, dict):
+        return []
+    if value.get("type") == "mention":
+        return [value]
+    return [found for v in value.values() for found in _mentioning(v)]
+
+
+def test_a_revert_of_a_title_and_a_description_names_a_person_by_id_alone(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    (daemon.root / "profiles.toml").write_text(
+        '[profiles.owner]\nwrite = ["*"]\ndelete = ["*"]\nadmin = ["*"]\n')
+    fake.database(database_of(DS_MAIN)).update(
+        title=[*text("Example "), mention()], description=[mention()])
+    for request, keys in (
+        ({"op": "update_database", "title": "Plain", "description": "Plain"},
+         {"title", "description"}),
+        ({"op": "update_schema", "expected_schema_hash": _schema_hash(daemon),
+          "changes": [{"op": "set_title", "title": "Renamed"}]}, {"title"}),
+    ):
+        done = daemon.call(profile="owner", collection="example_db", **request)
+        assert done["ok"] is True, done
+        undo = {"op": "revert", "profile": "owner", "write_id": done["write_id"]}
+
+        shown = daemon.call(**undo, dry_run=True)
+        back = daemon.call(**undo)
+
+        assert back["ok"] is True, back
+        body = fake.patches()[-1][1]
+        assert set(body) == keys
+        for key in keys:
+            assert [i["mention"]["user"] for i in _mentioning(body[key])] == [SENT]
+        assert shown["notion_request"]["body"] == body
 
 
 def test_a_lost_answer_is_told_apart_by_the_text_without_the_address(
