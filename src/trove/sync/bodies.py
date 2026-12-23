@@ -493,13 +493,7 @@ class Worker:
                     (db.stamp(self._clock() + timedelta(seconds=RETRY_BASE_S)), page_id,
                      queued_at))
                 return
-            self._conn.execute(
-                "INSERT OR REPLACE INTO bodies(page_id, markdown, body_version, lossless, "
-                "render_rev, page_edited_at, synced_at, too_large, error) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
-                (page_id, *text, body.RENDER_REV, edited_at, db.stamp(synced), too_large),
-            )
-            body_search.put(self._conn, page_id, text[0])
+            self._keep(page_id, text, edited_at, db.stamp(synced), too_large)
             if synced < due:
                 # Not before the minute is over by Notion's clock, counted on
                 # the host's from now.
@@ -514,6 +508,30 @@ class Worker:
             else:
                 self._conn.execute("DELETE FROM body_queue WHERE page_id = ? AND queued_at = ?",
                                    (page_id, queued_at))
+
+    def _keep(self, page_id: str, text: tuple, edited_at: str, synced_at: str,
+              too_large: str | None) -> None:
+        """The page's row of `bodies` and of the index of their text, inside the caller's
+        transaction. Most reads find the text that is kept (an edit of a property, the
+        weekly check): then only what is said of the read is written, for the text and its
+        index are many times that."""
+        markdown, version, lossless = text
+        kept = self._conn.execute(
+            "SELECT markdown FROM bodies WHERE page_id = ?", (page_id,)).fetchone()
+        if (kept is not None and kept[0] == markdown
+                and body_search.holds(self._conn, page_id, markdown is not None)):
+            self._conn.execute(
+                "UPDATE bodies SET body_version = ?, lossless = ?, render_rev = ?, "
+                "page_edited_at = ?, synced_at = ?, too_large = ?, error = NULL "
+                "WHERE page_id = ?",
+                (version, lossless, body.RENDER_REV, edited_at, synced_at, too_large, page_id))
+            return
+        self._conn.execute(
+            "INSERT OR REPLACE INTO bodies(page_id, markdown, body_version, lossless, "
+            "render_rev, page_edited_at, synced_at, too_large, error) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+            (page_id, *text, body.RENDER_REV, edited_at, synced_at, too_large))
+        body_search.put(self._conn, page_id, markdown)
 
     def _written(self, page_id: str) -> bool:
         """Whether a write of the page through the daemon is under way: journaled

@@ -162,6 +162,18 @@ def put(conn: sqlite3.Connection, page_id: str, markdown: str | None) -> None:
         _insert(conn, tables, row[0], row[1], markdown)
 
 
+def holds(conn: sqlite3.Connection, page_id: str, text: bool) -> bool:
+    """Whether the index has a row for the page where its body has text (`text`), and none
+    where it has not: in the one being built too, where the build has gone past the page.
+    The row itself cannot be read back: with the body and the title as they were (`put`,
+    `retitle`), it is the one `put` would write."""
+    row = conn.execute("SELECT rowid FROM pages WHERE id = ?", (page_id,)).fetchone()
+    return row is not None and all(
+        (conn.execute(f"SELECT 1 FROM {table} WHERE rowid = ?", (row[0],)).fetchone()
+         is not None) is text
+        for table in _tables(conn, row[0]))
+
+
 def retitle(conn: sqlite3.Connection, page_id: str, before: str, now: str) -> None:
     """The page's index row anew where its title (`title`) is another in its properties
     `now`, as written, than in those `before`, its kept body as it is; inside the

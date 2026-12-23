@@ -227,6 +227,80 @@ def test_a_body_read_anew_is_found_by_its_new_text_only(kept: Bodies, sync_db) -
     assert ids(tools.query("loans", where={"body": {"contains": "old w"}})) == set()
 
 
+def _read_again(kept: Bodies, page: str) -> None:
+    """The page queued as an edit queues it, and its body read."""
+    with db.transaction(kept.sync_db.conn):
+        body_queue.edited(kept.sync_db.conn, page, "2026-10-18T07:30:00.000Z")
+    kept.read()
+
+
+def _index_data(sync_db: SyncDb) -> list[tuple]:
+    """What the tables behind the index hold."""
+    return [tuple(row) for row in sync_db.conn.execute(
+        f"SELECT id, block FROM {body_search.TABLE}_data ORDER BY id")]
+
+
+def test_a_body_read_again_with_the_same_text_writes_neither_it_nor_its_index(
+    kept: Bodies, sync_db
+) -> None:
+    """The text and its index are many pages of the database, what is said of the read is
+    a row of `bodies`: told by the size of the journal file."""
+    kept.put(DRILL, *(f"{n} " + "word " * 300 for n in range(150)))
+    kept.read()
+    before = sync_db.conn.execute("SELECT * FROM bodies WHERE page_id = ?", (DRILL,)).fetchone()
+    assert len(before["markdown"]) > 200_000
+    index = _index_data(sync_db)
+    edited = "2026-10-18T07:00:00.000Z"
+    sync_db.put("loans", 11, Name="Drill", Fee=9, edited=edited)
+    kept.fake.date = lambda: datetime(2026, 10, 18, 8, 0, 30, tzinfo=UTC)
+    sync_db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    _read_again(kept, DRILL)
+
+    journal = sync_db.path.with_name(sync_db.path.name + "-wal").stat().st_size
+    assert journal < 100_000  # less than half the text alone
+    assert _index_data(sync_db) == index
+    after = sync_db.conn.execute("SELECT * FROM bodies WHERE page_id = ?", (DRILL,)).fetchone()
+    assert (after["markdown"], after["body_version"]) == (
+        before["markdown"], before["body_version"])
+    assert (after["page_edited_at"], after["synced_at"]) == (edited, "2026-10-18T08:00:28.000Z")
+    assert before["synced_at"] != after["synced_at"]
+    assert sync_db.conn.execute("SELECT count(*) FROM body_queue WHERE page_id = ?",
+                                (DRILL,)).fetchone()[0] == 0
+    assert _found(sync_db, "149 word") == {DRILL}
+
+
+def test_a_body_read_again_with_the_same_text_is_put_in_an_index_without_it(
+    kept: Bodies, sync_db
+) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+    with db.transaction(sync_db.conn):
+        body_search.drop(sync_db.conn, [SAW])
+    assert _found(sync_db, "blade") == set()
+
+    _read_again(kept, SAW)
+
+    assert _found(sync_db, "blade") == _found(sync_db, "bench") == {SAW}
+
+
+def test_a_body_read_again_with_the_same_text_after_a_rename_is_found_by_the_new_title(
+    kept: Bodies, sync_db
+) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+    sync_db.put("loans", 12, Name="Mitre saw", edited="2026-10-18T07:00:00.000Z")
+    sync_db.conn.execute("UPDATE bodies SET error = 'a read that failed'")
+
+    _read_again(kept, SAW)
+
+    assert _found(sync_db, "mitre") == _found(sync_db, "blade") == {SAW}
+    assert _found(sync_db, "bench") == set()
+    assert _index_rows(sync_db, "blade") == 1
+    assert sync_db.conn.execute("SELECT error FROM bodies WHERE page_id = ?",
+                                (SAW,)).fetchone()[0] is None
+
+
 def test_a_title_changed_is_found_by_its_new_words_before_the_body_is_read_again(
     kept: Bodies, sync_db
 ) -> None:
