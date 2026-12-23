@@ -333,7 +333,37 @@ def test_a_broken_file_is_published_but_the_check_fails(
     }
     assert _check(config, out) == 1
     printed = capsys.readouterr().out
-    assert "notices" in printed and "broken" in printed and "Could not find database" in printed
+    assert "notices.json: broken: " in printed and "Could not find database" in printed
+
+
+@pytest.mark.parametrize("items, said", [
+    ({}, "`items` missing"),
+    ({"items": None}, "`items` is null, not list"),
+    ({"items": {"id": "a"}}, "`items` is dict, not list"),
+])
+@pytest.mark.parametrize("wrapper", ["", '[export.contract.log.wrapper]\nitems = ["list"]\n'])
+def test_the_check_wants_the_items_whose_keys_the_contract_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], wrapper: str, items: dict[str, Any],
+    said: str,
+) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text(wrapper + '[export.contract.log.item]\nid = ["str"]\n', "utf-8")
+    (tmp_path / "log.json").write_text(json.dumps({"export_generated_at": LATER, **items}), "utf-8")
+
+    assert _check(config, tmp_path) == 1
+    assert capsys.readouterr().out == f"log.json: {said}\n"  # once, the wrapper's or not
+
+
+def test_the_check_takes_the_empty_list_of_an_empty_collection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text('[export.contract.log.item]\nid = ["str"]\n', "utf-8")
+    (tmp_path / "log.json").write_text(
+        json.dumps({"export_generated_at": LATER, "items": []}), "utf-8")
+
+    assert _check(config, tmp_path) == 0
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize("name", ["members", "pages"])  # the first and the last

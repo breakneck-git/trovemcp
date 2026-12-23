@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Breaking:** `trove-export-check` ends with 1 on a file with no `items`, or with
+  `items` that is no list, where `[export.contract]` names keys of its items: a check that
+  passed before may fail now. Before, it passed unless `wrapper` named `items` too. An
+  empty list passes, as before. Every line about a file begins with its name
+  (`loans.json: …`), where it was the collection's.
 - A config with no `[hosts.<name>]` is refused with the word to add one. Before, with
   no `TROVE_HOST` either, it said to set `TROVE_HOST` to one of an empty list.
 - A database `trove-sync` cannot open is told in one line, not in a traceback, and one

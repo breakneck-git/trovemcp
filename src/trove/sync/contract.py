@@ -56,30 +56,36 @@ def _dig(answer: Mapping[str, Any], dotted: str) -> Any:
 
 
 def _breach(
-    collection: str, where: str, key: str, value: Any, types: tuple[str, ...]
+    called: str, where: str, key: str, value: Any, types: tuple[str, ...]
 ) -> str | None:
     if value is _MISSING:
-        return f"{collection}: {where}`{key}` missing"
+        return f"{called}: {where}`{key}` missing"
     if _type(value) not in types:
-        return (f"{collection}: {where}`{key}` is {_type(value)}, "
+        return (f"{called}: {where}`{key}` is {_type(value)}, "
                 f"not {' or '.join(types)}")
     return None
 
 
-def check(contract: Contract, collection: str, answer: Mapping[str, Any]) -> list[str]:
-    """What in `answer`, the content of `<collection>.json`, breaks `contract`.
+def check(
+    contract: Contract, collection: str, answer: Mapping[str, Any], called: str | None = None
+) -> list[str]:
+    """What in `answer`, the content of `<collection>.json`, breaks `contract`, each
+    line begun with `called`, else the collection.
 
     A key of the items is reported once, with how many items break it and the id of
     the first. A collection the contract does not name has no problems; one that
-    cannot be read (`broken`) has the reason for one. No items is no problem."""
+    cannot be read (`broken`) has the reason for one. An empty list of items is no
+    problem; no list, where the contract names keys of the items, is one."""
+    called = called or collection
     shape = contract.get(collection)
     if shape is None:
         return []
     if "broken" in answer:
-        return [f"{collection}: broken: {answer['broken']}"]
+        return [f"{called}: broken: {answer['broken']}"]
+    wrapper = {**({"items": ("list",)} if shape.item else {}), **shape.wrapper}
     problems = [
-        p for key, spec in shape.wrapper.items()
-        if (p := _breach(collection, "", key, _dig(answer, key), spec)) is not None
+        p for key, spec in wrapper.items()
+        if (p := _breach(called, "", key, _dig(answer, key), spec)) is not None
     ]
     items = answer.get("items")
     if not isinstance(items, list):
@@ -87,7 +93,7 @@ def check(contract: Contract, collection: str, answer: Mapping[str, Any]) -> lis
     for key, spec in shape.item.items():
         bad = [
             (item, p) for item in items
-            if (p := _breach(collection, "item ", key,
+            if (p := _breach(called, "item ", key,
                              item.get(key, _MISSING) if isinstance(item, Mapping) else _MISSING,
                              spec)) is not None
         ]
@@ -116,7 +122,7 @@ def check_dir(contract: Contract, folder: Path) -> list[str]:
             problems.append(f"{path.name}: not an object")
             continue
         stamps[path.name] = answer.get("export_generated_at")
-        problems += check(contract, collection, answer)
+        problems += check(contract, collection, answer, path.name)
     if len(set(stamps.values())) > 1:
         seen = ", ".join(f"{name} {stamp}" for name, stamp in sorted(stamps.items()))
         problems.append(f"export_generated_at differs: {seen}")
