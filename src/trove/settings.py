@@ -309,7 +309,8 @@ _REMOVED = {
                                  'where, such as {"Status": {"not_in": ["Resolved"]}}',
     ("sources", "closed_status"): "they are the values of that not_in",
     ("sources", "archived_fields"): "for each a condition, such as "
-                                    '{"Shelved": {"not": true}}',
+                                    '{"Shelved": {"not": true}}, or for a formula the one '
+                                    "of README, Live items and finished ones",
     ("sources", "archived_rollup"): 'a condition, such as {"Place closed": {"not": true}}',
     ("hosts", "export_dir"): "no files are written any more: let a script of yours ask "
                              "query for the collections it reads",

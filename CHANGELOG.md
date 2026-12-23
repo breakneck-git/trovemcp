@@ -45,9 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are removed. Delete them from `trove.toml` before you upgrade: with them the same two
   commands end with 2, and the line names every table of a removed tool the file has.
   Instead, ask each section yourself and keep the set in a prompt or a skill: a section
-  with a `group_by` is one call of `aggregate`, any other one of `query`, with the same
-  arguments but `title`:
+  with a `group_by` is one call of `aggregate`, any other one of `query`:
   `query("example_db", where={"Due": {"before": "today"}}, sort="Due")`.
+  The arguments are the keys of the section, but for `title`, for `state`, in place of
+  which `where` takes a condition (below), and beside a `group_by` for `fields`, `sort` and
+  `limit` too, which the briefing did not read there and `aggregate` does not take.
   Where `"$today"` stood, or your own `today_token`, write `"today"` in a condition on a
   date, and the date itself, such as `"2026-10-21"`, in one on a text, where `"today"` is
   a word like any other. A section took any `limit`: `query` takes 0 to 1,000.
@@ -72,7 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the program first, then delete the folder: the files of 0.3.2 and older may hold email
   addresses of people too. Instead, let a script of yours that is an MCP client ask
   `query("example_db", limit=1000)` and go on with `offset` until it has `count` items: an
-  answer stops at 1000 items or 100,000 characters. A collection that cannot be read is
+  answer stops at 1000 items or 100,000 characters. The sync may change the collection
+  between two parts: README, *Tools*, says how to tell. A collection that cannot be read is
   refused there, where the export wrote a file with `broken`. The schema of the database
   stays 13: 0.3.2 opens it as before. An old `export.last_at` and `export.last_error` go
   from `status` once the new `trove-sync` has started.
@@ -110,11 +113,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the line names every source that has one. A call with `state` is refused, `invalid_value:
   query takes no state`, `"any"` too. Instead of `state="active"`, by the names of the
   fields the keys gave the ids of:
-  `where={"Status": {"not_in": ["Resolved"]}, "Shelved": false, "Place closed": {"not": true}}`
+  `where={"Status": {"not_in": ["Resolved"]}, "Shelved": {"not": true}, "Place closed": {"not": true}}`
   for a status, a checkbox and a rollup of a checkbox, and instead of `state="closed"`:
   `where={"any_of": [{"Status": {"in": ["Resolved"]}}, {"Shelved": true}, {"Place closed": {"contains": true}}]}`.
   They give the same items, those with no status and with an empty rollup among the live.
-  README, *Live items and finished ones*, has more.
+  A formula in `archived_fields` that gives a text, a date or a number takes other
+  conditions: README, *Live items and finished ones*, has them, and more.
 - **Breaking:** a rollup that shows a relation of another page is followed with nothing in
   `[sources.relations]`, when Trove syncs both databases, the one between and the one the
   pages are in: a condition on it takes a title, a path goes on through it, `aggregate` by

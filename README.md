@@ -562,11 +562,16 @@ Trove sends no signal of its own. Whether the sync works is told in three places
 the answer reads failed, or its data is older than `[sync] stale_after_minutes`, and
 `warning` says why. `full_error` is why the last full pass failed: edits may come in all
 the same, so `stale` can be false beside it, but what was deleted is not noticed.
+A sync that works makes `stale` true too, and `warning` says so: after the properties of a
+database change (`schema changed at`), and for a database new to the sync (`no successful
+sync pass yet`), until a full pass has read all its pages. That pass is under way or the
+next to begin, so this lasts about as long as your full passes take.
 
 **In `status`**, for a check that runs by itself: a script of yours that is an MCP client
-calls it every few minutes and raises the alarm when `freshness.stale` is true, when
-`freshness.full_error` is set, when `problems` names something new, or when the call is
-refused or not answered. The `freshness` of `status` is that of the databases. The pages
+calls it every few minutes and raises the alarm when `freshness.stale` stays true for some
+minutes longer than your full passes take, when `freshness.full_error` is set, when
+`problems` names something new, or when the call is refused or not answered. The
+`freshness` of `status` is that of the databases. The pages
 outside databases have theirs in `sync_state`, under `pages`: `attempt_error` and
 `full_error`. While no sweep of them has passed yet they are not read at all, and after
 one that failed the next is due in `full_interval_s`, doubled for each failed one in a
@@ -807,6 +812,13 @@ the `sqlite3` command line tool.
      where `trove.toml` does not declare the date.
 
    In the next version:
+   - before you delete anything from `trove.toml`, as several of the points below ask,
+     keep a copy of it for the way back:
+
+     ```bash
+     cp -p /path/to/trove.toml /path/to/trove-before-upgrade.toml
+     ```
+
    - a rollup that shows a relation of another page is read by title with nothing in
      `[sources.relations]`, where Trove syncs both databases: a condition on it takes a
      title, and `aggregate` gives titles. Where the collection of the pages is not known, a
@@ -819,12 +831,16 @@ the `sqlite3` command line tool.
      the refusal names all it found. For the first, [ask what points at a
      page](#what-points-at-a-page). For the second, keep the sections as calls in the
      prompt or the skill that asked for the briefing: a section with a `group_by` is one
-     call of `aggregate`, any other one of `query`, with the same arguments but `title`.
-     In place of `"$today"`, or of your own text where the file set `[briefing]
-     today_token`, write `"today"` in a condition on a date, and the date itself, such
-     as `"2026-10-21"`, in one on a text, where `"today"` is a word like any other. A
-     section took any `limit`, and gave every item without one: `query` takes 0 to
-     1,000, 50 without it, and pages on with `offset`;
+     call of `aggregate`, any other one of `query`. The arguments are the keys of the
+     section, but for `title` and `state`, and beside a `group_by` for `fields`, `sort` and
+     `limit` too: the briefing did not read them there, and `aggregate` does not take them.
+     In place of `state = "active"` or `"closed"` put [a condition of your
+     own](#live-items-and-finished-ones) into `where`; `"any"` just goes. In place of
+     `"$today"`, or of your own text where the file set `[briefing] today_token`, write
+     `"today"` in a condition on a date, and the date itself, such as `"2026-10-21"`, in
+     one on a text, where `"today"` is a word like any other. A section took any
+     `limit`, and gave every item without one: `query` takes 0 to 1,000, 50 without it,
+     and pages on with `offset`;
    - Trove writes no files any more, and the command `trove-export-check` is gone: delete
      `export_dir` from every `[hosts.<name>]`, `export` from every `[[sources]]` entry, the
      one of `pages` too, and the table `[export]` before you start the new version, for
@@ -833,7 +849,8 @@ the `sqlite3` command line tool.
      word of it**, so move the program first, then delete the folder. Let a script of
      yours that is an MCP client ask `query` for each collection the program reads: an answer
      has at most 1000 items and stops at 100,000 characters, so go on with `offset` until
-     it has `count` of them;
+     it has `count` of them. A file was of one moment, the parts need not be:
+     [Tools](#tools) says how to tell;
    - the sync sends no heartbeat any more: delete `heartbeat_interval_s` from `[sync]`
      before you start the new version, for neither `trove-sync` nor `trove` starts with
      it. `TROVE_HEARTBEAT_URL` does nothing, and the log says so at each start. **A
@@ -943,22 +960,41 @@ the `sqlite3` command line tool.
 
 1. Stop `trove-sync` and the clients that run the server. The version you go back to may
    know no lock (0.3.2 and older): see that the newer one has ended before you start it.
-2. Make `trove.toml` one the older version reads, or it does not start. Before 0.2.0,
-   take `[write.accounts]` out, if you added it. Before 0.2.3, take `window_days` out
-   of every source that has it, put `coverage = "window"` there beside its
-   `window_field`, and the number into `[sync] window_days`. That is one number for all
-   such sources, 7 without it: where theirs differ, take the largest, so that none
-   loses pages it kept. Before 0.2.4, put in what may be left out since:
-   `archived_fields` in every source but `pages` (`[]` if it has none), `integration` in
-   every host (any label), and `TROVE_HOST` in the environment of the sync and of the
-   server, with one host too; and in `[sync] timezone` write an offset such as `"+02:00"`
-   in place of a zone name. Before 0.3.0, take `writes_keep_days` out of `[sync]`. For
-   0.3.2 or older, put `db_path`, `incremental_interval_s` and `token_env`, if you have
-   it, out of `[sync]` into a `[hosts.<name>]`, the first two of which it must have, and
-   `role = "primary"` beside them; with several hosts, `role = "replica"` into every
-   other. Give every `[[sources]]` entry a `name` of `a-z`, `0-9` and `_` alone too, in
-   the relations that point at it and in the profile file as well.
-3. Put the copy back, as the account that runs `trove-sync`:
+2. Make `trove.toml` one the older version reads, or it does not start. To the version
+   you came from, put back the copy you made before you upgraded, and into it what you
+   have changed since:
+
+   ```bash
+   cp -p /path/to/trove-before-upgrade.toml /path/to/trove.toml
+   ```
+
+   With it 0.3.2 has again what the next version took out: `state`, the sections of
+   `briefing`, `project_dossier`, the export and the completion dates, and the heartbeat
+   once `TROVE_HEARTBEAT_URL` is set again. Set `TROVE_HOST` again too, if you unset it.
+
+   With no copy, change the file by hand. 0.3.2 then starts, but without all of these
+   until you write their keys anew: it offers neither tool, and `state="active"` gives
+   the finished items too. Before 0.2.0, take `[write.accounts]` out, if you added it.
+   Before 0.2.3, take `window_days` out of every source that has it, put `coverage =
+   "window"` there beside its `window_field`, and the number into `[sync] window_days`.
+   That is one number for all such sources, 7 without it: where theirs differ, take the
+   largest, so that none loses pages it kept. Before 0.2.4, put in what may be left out
+   since: `archived_fields` in every source but `pages` (`[]` if it has none),
+   `integration` in every host (any label), and `TROVE_HOST` in the environment of the
+   sync and of the server, with one host too; and in `[sync] timezone` write an offset
+   such as `"+02:00"` in place of a zone name. Before 0.3.0, take `writes_keep_days` out
+   of `[sync]`. For 0.3.2 or older, put `db_path`, `incremental_interval_s` and
+   `token_env`, if you have it, out of `[sync]` into a `[hosts.<name>]`, the first two
+   of which it must have, and `role = "primary"` beside them; with several hosts, `role
+   = "replica"` into every other. Give every `[[sources]]` entry a `name` of `a-z`,
+   `0-9` and `_` alone too, in the relations that point at it and in the profile file as
+   well.
+3. **To 0.3.2, leave the database as it is and go on to step 4.** Its schema is 13 there
+   too: 0.3.2 opens it, and the journal keeps every write, with its `revert`. A copy put
+   back would only lose the writes made after it.
+
+   To a version older than 0.3.2, put the copy of the database back, as the account that
+   runs `trove-sync`:
 
    ```bash
    sqlite3 /path/to/trove.db ".restore '/path/to/trove-before-upgrade.db'"
@@ -972,15 +1008,16 @@ the `sqlite3` command line tool.
    and a file copied over it would be read together with it.
 4. Install the version you came from (`git checkout v0.1.0`, `uv sync`; or its
    version or tag in every `uvx` command; PyPI has 0.2.2 and later) and start
-   `trove-sync`. It reads from Notion what was edited since the copy.
+   `trove-sync`. It reads from Notion what was edited since the copy, or since the
+   newer one stopped.
 
 0.1.0 does not check which account connected: back on it, whoever can open the
 write socket writes again, with any profile of the file.
 
-The journal (`writes`) goes back with the database: what was written through
-Trove after the copy stays in Notion, but its rows are gone, so `revert` cannot
-undo it, and a repeat with its `idempotency_key` is not recognised and may make
-a second page or comment.
+Where the copy of the database is put back, the journal (`writes`) goes back with it:
+what was written through Trove after the copy stays in Notion, but its rows are gone, so
+`revert` cannot undo it, and a repeat with its `idempotency_key` is not recognised and
+may make a second page or comment.
 
 ## Tools
 
@@ -1055,6 +1092,14 @@ on (`next_offset` for `query`, `next_before_id` to pass as `before_id` for
 `before_cut`/`after_cut` and its length in `before_chars`/`after_chars`;
 `writes(id=...)` answers that row with both whole.
 
+A collection read in parts by `offset` may change between two of them: then an item is
+missed or comes twice. To know that the parts are of one set, ask `status` before the first
+and after the last, and compare `data_rev` in `sync_state` of the collection: every change
+of its items moves it. The same number, and nothing changed; another, and read again from
+`offset` 0. Where the condition goes through a relation, by a title or a path, compare the
+number of the collection it leads to as well. The number does not tell of a body read
+anew, which a condition on `body` may find or lose.
+
 ### What points at a page
 
 Everything that points at one page, the requests and the log of a place for example, is
@@ -1079,7 +1124,7 @@ condition says it. In a database where a status, a checkbox and a rollup of a ch
 the related pages each finish an item, these are the live ones, then the finished:
 
 ```json
-{"Status": {"not_in": ["Resolved", "Dropped"]}, "Shelved": false, "Place closed": {"not": true}}
+{"Status": {"not_in": ["Resolved", "Dropped"]}, "Shelved": {"not": true}, "Place closed": {"not": true}}
 ```
 
 ```json
@@ -1087,12 +1132,22 @@ the related pages each finish an item, these are the live ones, then the finishe
 ```
 
 An item with no status, or whose rollup is empty, is live: `not_in` and `not` keep an item
-with no value. An item is in neither answer while its status is still of the type the
-property had before: `degraded` counts such values until the sync has read the pages again.
+with no value. `false` would not: a page not read since the checkbox was added has no value
+there. An item is in neither answer while its status is still of the type the property had
+before: `degraded` counts such values until the sync has read the pages again.
 In place of the rollup a path does, with no property made for it:
 `{"Place.Closed": {"not": true}}`. The two differ where the related page is not in the
 database: the rollup still has its checkbox, and the path keeps the item and names it in
 `undetermined`.
+
+A formula finishes an item by what it gives, the live ones first again: a checkbox by
+`{"not": true}` and `true`, as above; a text or a date, where any at all finishes the item,
+by `{"exists": false}` and `{"exists": true}`; a number, where any but 0 does, by
+`{"in": [null, 0]}` and `{"not_in": [null, 0]}`.
+
+To put such a condition beside one you have, where both test one field give it both tests:
+`{"Status": {"in": ["Open", "Resolved"], "not_in": ["Resolved"]}}`. Where both have an
+`any_of`, put the whole of yours into each alternative of the other.
 
 ## Writing, by profile
 
