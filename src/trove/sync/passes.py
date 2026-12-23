@@ -316,7 +316,7 @@ def full_pass(
             # Leaving the window is not a deletion. The rows older than it
             # are cut before `live` is taken, so every row left in it is either
             # in the window or without a date: only those meet the listing.
-            counters.pages_pruned = write.prune_window(conn, source, *window)
+            counters.pages_pruned = write.prune_window(conn, source, *window, now)
         live = {
             row[0]
             for row in conn.execute(
@@ -327,7 +327,7 @@ def full_pass(
         left_window = mark_confirmed_gone(
             conn, client, source, live - seen, now, settings.sync.gone_check_max, counters, window
         )
-        counters.pages_pruned += write.prune_ids(conn, source, left_window)
+        counters.pages_pruned += write.prune_ids(conn, source, left_window, now)
     except _WindowUnusable as exc:
         # Not a failure to reach Notion: the attempt stays clean, the full pass
         # did not run.
@@ -769,8 +769,7 @@ def _stored(
     return json.loads(found["props_json"]), json.loads(cut) if cut else None
 
 
-# Parents that are never a data source: the page left every collection.
-ELSEWHERE = ("page_id", "workspace", "block_id")
+ELSEWHERE = write.ELSEWHERE
 
 
 def left_source(page: dict, source: Source, database_id: str | None = None) -> bool | None:

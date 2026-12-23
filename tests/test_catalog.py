@@ -355,7 +355,8 @@ def test_window_start_moves_without_data_rev(cat: Catalog, sync: SyncDb) -> None
     assert cat.answer().window_start("checkins") is None
     start = datetime(2026, 10, 11, 0, 0, tzinfo=timezone(timedelta(hours=2)))
     pruned = write.prune_window(
-        sync.conn, sync.sources["checkins"], "p015", start, timezone(timedelta(hours=2))
+        sync.conn, sync.sources["checkins"], "p015", start, timezone(timedelta(hours=2)),
+        db.utc_now(),
     )
     assert pruned == 0
     assert sync.data_rev("checkins") == rev

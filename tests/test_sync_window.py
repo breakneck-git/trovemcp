@@ -260,7 +260,7 @@ def test_unreadable_start_is_kept(fake, conn) -> None:
     conn.execute("UPDATE pages SET props_json=?", (json.dumps(props),))
 
     assert write.prune_window(
-        conn, ENTRIES, START, datetime(2026, 11, 1, tzinfo=PLUS2), PLUS2
+        conn, ENTRIES, START, datetime(2026, 11, 1, tzinfo=PLUS2), PLUS2, NOW
     ) == 0
     assert stored_ids(conn) == {page_id(1)}
 

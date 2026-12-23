@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one is a row of a wiki database, or a page under such a row. Before, it waited for the
   next full pass of the wiki, as Notion does not name the data source of these pages. A page
   found gone from the wiki is not brought back by it.
+- A page under a row of a wiki database kept for its last days alone (`window_days`), once it
+  leaves the window, is one of the `pages` at the next sweep of them: 60 seconds later, but
+  no sooner than `full_interval_s` after the last sweep. Before, it was in neither for up to
+  a day.
 - A rollup of relations none of which holds a page has no value to `null`, `{"in": [null]}`,
   `{"not": null}` and `{"not_in": [null]}`, as it had to `{"exists": false}`: they give the
   same pages.

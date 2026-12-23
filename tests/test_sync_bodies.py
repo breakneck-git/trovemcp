@@ -2616,7 +2616,7 @@ def test_a_page_that_left_the_window_takes_its_body_and_its_queuing_with_it(conn
     with db.transaction(conn):
         body_queue.edited(conn, page_id(1), db.stamp(clock.now))
 
-    write.prune_ids(conn, LOANS, [page_id(1)])
+    write.prune_ids(conn, LOANS, [page_id(1)], db.stamp(clock.now))
 
     assert stored(conn, 1) is None and page_id(1) not in queued(conn)
     assert stored(conn, 2) is not None

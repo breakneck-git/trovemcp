@@ -270,7 +270,7 @@ def test_a_windowed_answer_carries_the_boundary_not_just_the_word(
 ) -> None:
     plus2 = timezone(timedelta(hours=2))
     write.prune_window(sync_db.conn, sync_db.sources["checkins"], "p015",
-                       datetime(2026, 10, 11, tzinfo=plus2), plus2)
+                       datetime(2026, 10, 11, tzinfo=plus2), plus2, db.utc_now())
 
     _, result = _call(server_config, "query", {"collection": "checkins"})
 

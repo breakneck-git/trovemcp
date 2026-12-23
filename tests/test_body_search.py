@@ -543,7 +543,7 @@ def test_a_page_gone_or_out_of_the_window_is_found_no_more(kept: Bodies, sync_db
     kept.read()
 
     sync_db.gone("loans", [DRILL])
-    write.prune_ids(sync_db.conn, sync_db.sources["loans"], [SAW])
+    write.prune_ids(sync_db.conn, sync_db.sources["loans"], [SAW], db.utc_now())
 
     answer = tools_for(sync_db).query("loans", where={"body": {"contains": "common"}})
     assert ids(answer) == {LADDER}

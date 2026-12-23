@@ -13,12 +13,13 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from daemon import (
+    DS_MAIN,
     DS_OTHER,
     DS_PEOPLE,
     NOW,
@@ -28,6 +29,8 @@ from daemon import (
     T11,
     T12,
     Daemon,
+    _p,
+    main_page,
     page_id,
     person_page,
     text,
@@ -405,3 +408,171 @@ def test_a_row_of_the_wiki_is_written_by_the_right_to_the_wiki(daemon: Daemon) -
     assert call(daemon, "update_page", "wiki_only", O21)["ok"] is True
     refused = call(daemon, "trash_page", "pages_only", O21)
     assert refused["ok"] is False and refused["code"] == "forbidden", refused
+
+
+# -- out of the wiki's window --------------------------------------------------------
+
+
+def at(minutes: float) -> str:
+    """The stamp of a pass so many minutes from now: by the clock of the machine, as the
+    answers of Notion are stamped."""
+    return db.stamp(datetime.now(UTC) + timedelta(minutes=minutes))
+
+
+def _dated(pid: str, name: str, days_ago: int | None) -> dict:
+    day = None if days_ago is None else {
+        "start": (datetime.now(UTC) - timedelta(days=days_ago)).date().isoformat(),
+        "end": None, "time_zone": None}
+    entry = _wiki_page(pid, name)
+    entry["properties"]["When"] = {"id": "owhn", "type": "date", "date": day}
+    return entry
+
+
+def windowed(d: Daemon, days: int) -> Settings:
+    """The settings, with the wiki kept `days` days back."""
+    return replace(d.settings, sources=tuple(
+        replace(s, window_field="owhn", window_days=days) if s.name == "other_db" else s
+        for s in d.settings.sources))
+
+
+def full_at(d: Daemon, settings: Settings, minutes: float) -> write.RunCounters:
+    source = sources.named(d.conn, settings, "other_db")
+    assert source is not None
+    return passes.full_pass(d.conn, d.client, settings, source, at(minutes))
+
+
+def pages_at(d: Daemon, settings: Settings, minutes: float) -> str:
+    """A pass of the pages outside databases; whether it read the whole list ("full")
+    or the edits alone."""
+    source = sources.named(d.conn, settings, db.PAGES)
+    assert source is not None
+    stamp = at(minutes)
+    outside.outside_pass(d.conn, d.client, settings, source, stamp)
+    whole = d.conn.execute("SELECT 1 FROM sync_runs WHERE collection = 'pages' "
+                           "AND kind = 'full' AND started_at = ?", (stamp,)).fetchone()
+    return "edits" if whole is None else "full"
+
+
+def shown(d: Daemon, settings: Settings, collection: str) -> set[str]:
+    tools = Tools(Catalog(settings, now=lambda: datetime.now(UTC)))
+    return {item["id"] for item in tools.query(collection)["items"]}
+
+
+@pytest.fixture
+def wiki_of_a_week(daemon: Daemon, fake: FakeNotion) -> Daemon:
+    """The wiki kept a week back: its row O22 of five days ago, and the page under O21 of
+    five days ago too. The pages are swept, so the next pass of them reads the edits."""
+    fake.set_schema(DS_OTHER, {"Name": _p("onam", "Name", "title"),
+                               "When": _p("owhn", "When", "date")})
+    fake.put_loose_page(_dated(O22, "Another", 5), dict(fake.page(O22)["parent"]))
+    fake.put_loose_page(_dated(CHILD, "Child", 5), UNDER_O21)
+    full_at(daemon, windowed(daemon, 7), 0)
+    pages_at(daemon, windowed(daemon, 7), 0.1)
+    assert held(daemon) == (DS_OTHER, True)
+    assert pages_at(daemon, windowed(daemon, 7), 18) == "edits"
+    return daemon
+
+
+def _narrowed(d: Daemon, fake: FakeNotion) -> tuple[Settings, write.RunCounters]:
+    """The page as old as it was, the window shorter: a row leaves it as well."""
+    narrow = windowed(d, 3)
+    return narrow, full_at(d, narrow, 20)
+
+
+def _dated_back(d: Daemon, fake: FakeNotion) -> tuple[Settings, write.RunCounters]:
+    """The page dated before the window since, and read as the other side of a relation
+    changed on a row of another database."""
+    fake.put_loose_page(_dated(CHILD, "Child", 30), UNDER_O21)
+    fake.put_page(DS_MAIN, main_page(2, link=[CHILD], edited=at(19)))
+    settings = windowed(d, 7)
+    linked = replace(settings, sources=tuple(
+        replace(s, relations={"eown": "other_db"}) if s.name == "example_db" else s
+        for s in settings.sources))
+    source = sources.named(d.conn, linked, "example_db")
+    assert source is not None
+    return settings, passes.incremental_pass(d.conn, d.client, linked, source, at(20))
+
+
+@pytest.mark.parametrize("out", [_narrowed, _dated_back])
+def test_a_page_out_of_the_window_of_the_wiki_goes_to_the_pages(
+    wiki_of_a_week: Daemon, fake: FakeNotion, out: Any
+) -> None:
+    """Not a day later, with the next daily sweep: no edit of it is left to read."""
+    d = wiki_of_a_week
+
+    settings, counters = out(d, fake)
+
+    assert counters.pages_pruned == (2 if out is _narrowed else 1)
+    assert CHILD not in shown(d, settings, "other_db") | shown(d, settings, db.PAGES)
+    assert pages_at(d, settings, 20.5) == "edits"
+    assert pages_at(d, settings, 21) == "full"
+    assert CHILD in shown(d, settings, db.PAGES)
+    full_at(d, settings, 36)
+    assert CHILD in shown(d, settings, db.PAGES)
+    assert CHILD not in shown(d, settings, "other_db")
+    assert pages_at(d, settings, 40) == "edits"
+
+
+def test_a_row_out_of_the_window_asks_for_no_sweep(
+    wiki_of_a_week: Daemon, fake: FakeNotion
+) -> None:
+    d, narrow = wiki_of_a_week, windowed(wiki_of_a_week, 3)
+    fake.put_loose_page(_dated(CHILD, "Child", None), UNDER_O21)
+
+    assert full_at(d, narrow, 20).pages_pruned == 1
+
+    assert O22 not in shown(d, narrow, "other_db")
+    assert pages_at(d, narrow, 22) == "edits"
+
+
+def test_a_page_gone_before_it_is_out_of_the_window_asks_for_no_sweep(
+    wiki_of_a_week: Daemon, fake: FakeNotion
+) -> None:
+    d, narrow = wiki_of_a_week, windowed(wiki_of_a_week, 3)
+    fake.put_loose_page(_dated(O22, "Another", None), dict(fake.page(O22)["parent"]))
+    fake.trash(CHILD)
+    full_at(d, windowed(d, 7), 20)
+    assert held(d) == (DS_OTHER, False)
+    assert pages_at(d, narrow, 22) == "full"  # for the page that went
+
+    assert full_at(d, narrow, 40).pages_pruned == 1
+
+    assert pages_at(d, narrow, 42) == "edits"
+
+
+def test_one_whose_parent_is_not_known_asks_for_no_sweep(
+    wiki_of_a_week: Daemon, fake: FakeNotion
+) -> None:
+    """A row as an old version left it: most are rows of a database."""
+    d = wiki_of_a_week
+    fake.put_loose_page(_dated(CHILD, "Child", None), UNDER_O21)
+    d.conn.execute("UPDATE pages SET parent_json = NULL WHERE id = ?", (O22,))
+    d.conn.commit()
+    narrow = windowed(d, 3)
+
+    assert full_at(d, narrow, 20).pages_pruned == 1
+
+    assert pages_at(d, narrow, 22) == "edits"
+
+
+def test_a_page_the_listing_of_the_wiki_leaves_out_comes_back_to_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A listing may skip a page, and its parent is no row's: it is taken for one that
+    left the wiki. Told by its parent held, one whose row left the wiki would stay in
+    it for good; so it goes by way of the pages, and comes back."""
+    settings = daemon.settings
+    pages_at(daemon, settings, 0)
+    fake.hide(CHILD)
+    full_at(daemon, settings, 20)
+    fake.show(CHILD)
+    assert CHILD not in shown(daemon, settings, "other_db")
+
+    assert pages_at(daemon, settings, 22) == "full"
+    assert CHILD in shown(daemon, settings, db.PAGES)
+    full_at(daemon, settings, 35)
+    assert CHILD in shown(daemon, settings, "other_db")
+    assert pages_at(daemon, settings, 38) == "full"
+    assert CHILD in shown(daemon, settings, "other_db")
+    assert CHILD not in shown(daemon, settings, db.PAGES)
+    assert pages_at(daemon, settings, 54) == "edits"

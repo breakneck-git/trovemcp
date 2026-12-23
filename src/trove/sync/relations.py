@@ -287,7 +287,7 @@ def reread_reverse(
             moved = page["last_edited_time"] != stored[b]["last_edited_time"]
             window = (windows or {}).get(source.name)
             if window is not None and before_window(page, *window):
-                counters.pages_pruned += prune_ids(conn, source, [b])
+                counters.pages_pruned += prune_ids(conn, source, [b], now)
             else:
                 props, incomplete = to_store(client, page, settings.sync.relation_page_limit)
                 upsert_page(conn, source, page, props, listed_version(page), incomplete, now,

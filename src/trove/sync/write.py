@@ -406,10 +406,11 @@ def _upsert_row(
 
 # Notes that the next pass of the pages outside databases must read the whole list
 # (sweep), once its wait after the last is over (`outside._note_due`): a page was marked
-# gone and written live again, or a row of a collection was marked gone — the pages
+# gone and written live again; or a row of a collection was marked gone — the pages
 # under a row are in `pages`, and those that went with it (a row in the trash) are met
 # only by a sweep (`outside.outside_pass`), not by the incremental pass: their edit
-# times are as they were. A table of the writer's connection alone (TEMP), no part of
+# times are as they were; or a page under a row of a wiki database left the window of its
+# collection, and is one of the pages from then on. A table of the writer's connection alone (TEMP), no part of
 # the file. A note is due `SEARCH_LAG_S` after the change: search lists the pages that
 # came back or went with it only some seconds later, and a sweep before would not meet
 # them. Each note is numbered: a sweep takes off only those due when it began to read
@@ -423,6 +424,11 @@ _SWEEP = ("CREATE TEMP TABLE IF NOT EXISTS sweep_needed("
 # times that. ASSUMPTION: Notion promises no bound on the lag of its index; a page
 # search lists later still is met by the daily sweep.
 SEARCH_LAG_S = 60
+
+
+# Parents that are never a data source: a page under one is met in the pages outside
+# databases, unless it is under a row of a wiki database.
+ELSEWHERE = ("page_id", "workspace", "block_id")
 
 
 def note_sweep(conn: sqlite3.Connection, at: str) -> None:
@@ -602,9 +608,11 @@ def start_of(props: dict, field_id: str, tz: tzinfo) -> datetime | None:
 
 
 def prune_window(
-    conn: sqlite3.Connection, source: Source, field_id: str, start: datetime, tz: tzinfo
+    conn: sqlite3.Connection, source: Source, field_id: str, start: datetime, tz: tzinfo,
+    at: str,
 ) -> int:
-    """Delete the collection's rows whose `field_id` starts before `start`; how many went.
+    """Delete the collection's rows whose `field_id` starts before `start`, in the pass
+    begun at `at`; how many went.
 
     Leaving the window is not a deletion: the rows go without `gone_at`.
     A row whose date is empty or unreadable has no age and stays. The
@@ -623,7 +631,7 @@ def prune_window(
             "UPDATE sync_state SET window_start = ? WHERE collection = ?",
             (db.stamp(start), source.name),
         )
-        return _delete(conn, source, old)
+        return _delete(conn, source, old, at)
 
 
 def clear_window(conn: sqlite3.Connection, collection: str) -> None:
@@ -631,24 +639,35 @@ def clear_window(conn: sqlite3.Connection, collection: str) -> None:
     conn.execute("UPDATE sync_state SET window_start = NULL WHERE collection = ?", (collection,))
 
 
-def prune_ids(conn: sqlite3.Connection, source: Source, ids: Collection[str]) -> int:
-    """Delete the collection's rows among `ids` that left its window; how many went.
+def prune_ids(
+    conn: sqlite3.Connection, source: Source, ids: Collection[str], at: str
+) -> int:
+    """Delete the collection's rows among `ids` that left its window, in the pass begun
+    at `at`; how many went.
 
     For a page Notion still serves, read by id, whose date is now before the
     window: like `prune_window`, no `gone_at`.
     """
     with transaction(conn):
-        return _delete(conn, source, ids)
+        return _delete(conn, source, ids, at)
 
 
-def _delete(conn: sqlite3.Connection, source: Source, ids: Collection[str]) -> int:
+def _delete(conn: sqlite3.Connection, source: Source, ids: Collection[str], at: str) -> int:
     """Delete the collection's rows among `ids`, their bodies with them; inside
     a transaction. The bodies go first: their index rows are found by the
-    pages' own."""
-    deleted = [page_id for page_id in dict.fromkeys(ids) if conn.execute(
-        "SELECT 1 FROM pages WHERE id = ? AND data_source_id = ?",
+    pages' own.
+
+    With a live page under a row of a wiki database among them, the next pass of the
+    pages outside databases sweeps (`note_sweep`, from `at`): it is one of them now, and
+    no edit of it tells that."""
+    rows = [row for page_id in dict.fromkeys(ids) if (row := conn.execute(
+        "SELECT id, gone_at, parent_json FROM pages WHERE id = ? AND data_source_id = ?",
         (page_id, source.data_source_id),
-    ).fetchone() is not None]
+    ).fetchone()) is not None]
+    if any(row["gone_at"] is None and row["parent_json"] is not None
+           and json.loads(row["parent_json"]).get("type") in ELSEWHERE for row in rows):
+        note_sweep(conn, at)
+    deleted = [row["id"] for row in rows]
     body_queue.forget(conn, deleted)
     for page_id in deleted:
         conn.execute("DELETE FROM pages WHERE id = ?", (page_id,))

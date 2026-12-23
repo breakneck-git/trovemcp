@@ -2815,8 +2815,8 @@ def test_a_row_out_of_the_window_has_no_sweep(
     put_pages(fake, 3)
     sweep(conn, fake, path, T0)
     rows = a_row(conn, path, T0)
-    assert write.prune_window(conn, rows, "when", T0, UTC) == 1
-    assert write.prune_ids(conn, a_row(conn, path, T0), [page(1)["id"]]) == 1
+    assert write.prune_window(conn, rows, "when", T0, UTC, db.stamp(T0)) == 1
+    assert write.prune_ids(conn, a_row(conn, path, T0), [page(1)["id"]], db.stamp(T0)) == 1
 
     sweep(conn, fake, path, windows(1))
     assert last_run(conn)["kind"].startswith("incremental")
