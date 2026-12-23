@@ -32,7 +32,7 @@ from fake_notion import FakeNotion
 from test_server_write import CALLER, Session, _config, _payload, _session
 
 from trove import db, sources
-from trove.sync import outside, passes, writes
+from trove.sync import outside, page_values, passes, writes
 from trove.sync.write_journal import LANDED_THEN_FAILED
 
 FOLDER = page_id(500)  # a page outside databases, under the workspace
@@ -152,7 +152,7 @@ def test_a_write_that_landed_and_then_broke_in_the_daemon_is_a_failed_row_that_s
     def broken(*args: object, **kwargs: object) -> None:
         raise RuntimeError("the answer could not be made")
 
-    monkeypatch.setattr(writes, "_shown", broken)
+    monkeypatch.setattr(page_values, "shown", broken)
     may_have_landed(daemon.service.handle(request, os.getuid()))
 
     row = daemon.writes()[-1]

@@ -24,7 +24,7 @@ from test_read_body import _put
 
 from trove import body_search, db
 from trove.settings import BodySettings
-from trove.sync import bodies, body_queue, body_read, body_write, writes
+from trove.sync import bodies, body_queue, body_read, body_write, page_values
 
 OLD = "old\n\n- item\n\n  - under\n"
 
@@ -735,7 +735,7 @@ def test_a_write_that_breaks_on_a_bug_ends_failed_and_holds_no_body_back(
         raise TypeError("a bug of ours")
 
     # The check of the page's long lists, before the PATCH is sent.
-    monkeypatch.setattr(writes, "_check_cut", broken)
+    monkeypatch.setattr(page_values, "check_cut", broken)
     answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                          properties={"Amount": 42})
 
