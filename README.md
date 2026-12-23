@@ -15,16 +15,15 @@ the only part that talks to Notion, and the only part that writes the database.
 
 ## Why
 
-The official Notion MCP returns at most 25 items per request. That is fine for
-"find me this page" and useless for anything that needs the whole picture —
-everything overdue, a count by week, "which imprints sign authors but have nothing
-in the works". Those questions are about *all* of the corpus at once, and a paged API
-answers them with a slice while looking like it answered them completely.
+Some questions are about everything at once: what is overdue, a count by week,
+"which imprints sign authors but have nothing in the works". One page does not answer
+them, and neither does a part of the pages: the answer has to be computed over all of
+them.
 
-TroveMCP reads the synced database, computes the answer over the entire corpus,
-and returns **the answer** rather than the pages. A few thousand pages are a
-couple of megabytes; the arithmetic is instant, and it works while the API is
-unreachable.
+TroveMCP does that on a copy of your Notion databases that it keeps on your machine. A
+query or a count runs over its whole copy of a database, not over a page of results, and
+returns **the answer**, with how fresh the copy is. Queries, counts and searches never
+call the Notion API, and go on working while it is unreachable.
 
 ```
 > which imprints sign authors but have nothing in the works?
@@ -1059,7 +1058,7 @@ tools; the rest appear only when you allow them.
 | `list_views`, `create_view`, `update_view`, `delete_view` | the views of a collection | profile: `admin` |
 | `move_page` | moves a page into another collection or under another page. Into a collection the properties it has that the collection lacks are added to that collection's schema unless `missing_properties` is `"omit"`; `dry_run` lists them (`adds_to_schema`, with the options of a select) | profile: `admin` where it is and where it goes |
 
-Every answer carries an envelope: when the sync last succeeded, how old that
+Answers from the copy carry an envelope: when the sync last succeeded, how old that
 makes the data, and a warning once it has fallen behind. The block of each collection
 has `degraded`, a list of what in it cannot be relied on: what a change of its schema took,
 and how many pages missing from Notion the sync could not confirm as deleted.
