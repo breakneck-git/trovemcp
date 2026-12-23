@@ -239,7 +239,8 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
     """
     where = str(path)
     raw = read_toml(path)
-    _refuse_unknown_tables(raw, where)
+    _refuse_removed(raw, where)
+    reject_unknown(raw, _TOP_LEVEL, "the file", where)
     _refuse_old_window_keys(raw, where)
     sources = _sources(raw.get("sources"), where)
     sync = _sync(raw.get("sync", {}), where)
@@ -264,7 +265,8 @@ def load_export_contract(path: Path) -> Mapping[str, Shape]:
     """The [export.contract] of a trove.toml alone, for a check that runs with no
     host chosen (`trove-export-check`)."""
     raw = read_toml(path)
-    _refuse_unknown_tables(raw, str(path))
+    _refuse_removed(raw, str(path))
+    reject_unknown(raw, _TOP_LEVEL, "the file", str(path))
     return _export(raw.get("export", {}), str(path))
 
 
@@ -330,12 +332,15 @@ def _types(raw: Any, label: str, where: str) -> Mapping[str, tuple[str, ...]]:
 
 # Tables trove.toml may hold at the top level.
 _TOP_LEVEL = {"sync", "hosts", "sources", "write", "export", "bodies"}
-# Tables an earlier version took and this one does not: what each was for, and what to
-# do instead. The one list of them, for every command that reads the file.
+# What an earlier version took and this one does not: the table it stood in ("" for the
+# file itself, "hosts" for each [hosts.*], "sources" for each [[sources]] entry), its
+# key there, and what to do instead. The one list of them, for every command that reads
+# the file.
 _REMOVED = {
-    "briefing": "the tool briefing is removed: ask query or aggregate what each section asked",
-    "dossier": "the tool project_dossier is removed: README, What points at a page, says "
-               "what to ask instead",
+    ("", "briefing"): "the tool briefing is removed: ask query or aggregate what each "
+                      "section asked",
+    ("", "dossier"): "the tool project_dossier is removed: README, What points at a page, "
+                     "says what to ask instead",
 }
 # sun_path is 104 bytes on macOS, 108 on Linux, the closing NUL included.
 _SOCKET_PATH_MAX = 103
@@ -721,13 +726,52 @@ def _is_count(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
-def _refuse_unknown_tables(raw: dict[str, Any], where: str) -> None:
-    """Refuse a table trove.toml does not take. Those an earlier version took are named
-    all at once, each with what to do instead: the file is edited one time."""
-    held = [f"[{table}] ({instead})" for table, instead in _REMOVED.items() if table in raw]
+def _refuse_removed(raw: dict[str, Any], where: str) -> None:
+    """Refuse the keys of `_REMOVED`, all the file has at once, each with every place it
+    stands in and what to do instead: the file is edited one time. So every host is
+    looked at, not the chosen one alone.
+
+    Read from the raw tables, before any is checked."""
+    held = []
+    for (table, key), instead in _REMOVED.items():
+        places = [
+            _place(table, label, key, entry[key])
+            for label, entry in _entries(raw, table) if key in entry
+        ]
+        if places:
+            held.append(f"{', '.join(places)} ({instead})")
     if held:
-        raise ConfigInvalid(where, f"delete what this version no longer takes: {', '.join(held)}")
-    reject_unknown(raw, _TOP_LEVEL, "the file", where)
+        raise ConfigInvalid(where, f"delete what this version no longer takes: {'; '.join(held)}")
+
+
+def _entries(raw: dict[str, Any], table: str) -> list[tuple[str, dict[str, Any]]]:
+    """The tables `table` of `_REMOVED` stands for, each with its label. One of another
+    shape is passed over: the check of its own table refuses it."""
+    if not table:
+        return [("", raw)]
+    value = raw.get(table)
+    labelled: list[tuple[str, Any]]
+    if table == "sources":
+        labelled = [
+            (f"source {entry['name']!r}" if isinstance(entry, dict) and entry.get("name")
+             else f"[[sources]] #{index}", entry)
+            for index, entry in enumerate(value if isinstance(value, list) else [], start=1)
+        ]
+    elif table == "hosts":
+        labelled = [
+            (f"[hosts.{name}]", entry)
+            for name, entry in (value.items() if isinstance(value, dict) else ())
+        ]
+    else:
+        labelled = [(f"[{table}]", value)]
+    return [(label, entry) for label, entry in labelled if isinstance(entry, dict)]
+
+
+def _place(table: str, label: str, key: str, value: Any) -> str:
+    """Where a removed key stands, as the file writes it."""
+    if not table:
+        return f"[{key}]"
+    return f"{label} [{table}.{key}]" if isinstance(value, dict) else f"{label} {key}"
 
 
 def _refuse_old_window_keys(raw: dict[str, Any], where: str) -> None:

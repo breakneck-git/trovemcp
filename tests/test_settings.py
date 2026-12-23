@@ -1146,3 +1146,84 @@ def test_an_id_in_any_spelling_comes_back_as_the_api_spells_it(spelled: str) -> 
 @pytest.mark.parametrize("text", ["", "Example Page", "{Example}", "urn:uuid:example"])
 def test_text_that_is_no_id_comes_back_as_it_is(text: str) -> None:
     assert settings.canonical_or_same(text) == text
+
+
+# --- keys an earlier version took ---
+
+# A removed key of each place trove.toml has one in, and what to do instead. Invented:
+# what is refused does not depend on which keys this version happens to list.
+OLD_KEYS = {
+    ("", "gauge"): "ask query",
+    ("sync", "old_pace"): "nothing to set",
+    ("hosts", "old_label"): "name the host",
+    ("sources", "old_flag"): "write a script",
+    ("sources", "old_table"): "use an automation",
+}
+
+
+def refused(path: Path) -> str:
+    with pytest.raises(ConfigInvalid) as caught:
+        settings.load_settings(path, "example-host")
+    return str(caught.value)
+
+
+def test_removed_keys_of_every_level_are_refused_at_once_each_with_its_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "_REMOVED", OLD_KEYS)
+    path = write(
+        tmp_path,
+        "[gauge]\nlimit = 1\n[sync]\nold_pace = 5\nrps = 1.0",
+        HOSTS.replace('role = "replica"', 'role = "replica"\nold_label = "a"')
+             .replace('role = "primary"', 'role = "primary"\nold_label = "b"'),
+        SOURCES.replace('name = "loans"', 'name = "loans"\nold_flag = true'),
+        '[sources.old_table]\nfield = "p_x"',
+        '[[sources]]\nname = "pages"\nold_flag = false',
+    )
+
+    said = refused(path)
+
+    # Every place of one key stands before the one word of what to do instead.
+    assert said.endswith(
+        "delete what this version no longer takes: "
+        "[gauge] (ask query); "
+        "[sync] old_pace (nothing to set); "
+        "[hosts.example-replica] old_label, [hosts.example-host] old_label (name the host); "
+        "source 'loans' old_flag, source 'pages' old_flag (write a script); "
+        "source 'members' [sources.old_table] (use an automation)"
+    ), said
+
+
+def test_a_source_without_a_name_is_told_of_a_removed_key_by_its_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "_REMOVED", OLD_KEYS)
+
+    said = refused(write(tmp_path, HOSTS, SOURCES, "[[sources]]\nold_flag = true"))
+
+    assert "[[sources]] #3 old_flag (write a script)" in said
+
+
+def test_an_export_check_refuses_a_removed_key_of_a_source_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "_REMOVED", OLD_KEYS)
+    path = write(tmp_path, HOSTS, "[[sources]]\nname = 'loans'\nold_flag = true")
+
+    with pytest.raises(ConfigInvalid, match="source 'loans' old_flag"):
+        settings.load_export_contract(path)
+
+
+@pytest.mark.parametrize(("text", "says"), [
+    ("sync = 3", "[sync] must be a table"),
+    ("hosts = [1]", "[hosts] must be a table"),
+    ("[hosts]\nexample-host = 3", "[hosts.example-host] must be a table"),
+    ("sources = 3", "sources must be written as [[sources]]"),
+    ("sources = [3]", "[[sources]] #1 must be a table"),
+])
+def test_a_table_of_the_wrong_shape_is_refused_as_such_and_not_searched(
+    text: str, says: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "_REMOVED", OLD_KEYS)
+
+    assert says in refused(write(tmp_path, text))
