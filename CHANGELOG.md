@@ -56,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is: `{"in": [null, "Open"]}` finds the empty ones too, and `{"not_in": [null]}` leaves
   them out. Before, an empty title or text, an empty list, a relation with no page and a
   path that reaches nothing were not found by the first and were kept by the second.
+- **Breaking:** an empty test of a field, such as `{"Name": {}}`, is refused, as an empty
+  alternative of `any_of` is. Before, it matched every item. An empty `where` is every
+  item as before.
 - A value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused
   when `trove.toml` is read, by the sync and the server alike, and the refusal names the
   field and the values there are. Before, no page had a date by it: a range answered 0

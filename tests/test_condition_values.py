@@ -15,6 +15,7 @@ from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
 
 from trove.catalog import Catalog
 from trove.config import Scenarios
+from trove.errors import BadCondition
 from trove.server import Tools
 
 
@@ -66,3 +67,23 @@ def test_null_among_alternatives_is_a_path_that_reaches_nothing(tools: Tools) ->
     assert found(tools, {"Member.Status": {"in": [None]}}) == found(tools, {"Member.Status": None})
     assert found(tools, {"Member.Status": {"not_in": [None]}}) == [12]
     assert found(tools, {"Member.Status": {"in": [None, "Active"]}}) == [11, 12, 13]
+
+
+# --- a test that says nothing -----------------------------------------------------
+
+
+@pytest.mark.parametrize("where", [
+    {"Name": {}}, {"Member": {}}, {"Member.Status": {}}, {"id": {}}, {"Name": "Drill", "Fee": {}},
+    {"any_of": [{"Name": "Drill"}, {"Fee": {}}]},
+], ids=str)
+def test_an_empty_test_of_a_field_is_refused_with_what_to_write(
+    tools: Tools, where: dict[str, Any]
+) -> None:
+    with pytest.raises(BadCondition, match='would match every item.*{"exists": true}'):
+        tools.query("loans", where)
+    with pytest.raises(BadCondition, match='would match every item.*{"exists": true}'):
+        tools.aggregate("loans", "Status", where=where)
+
+
+def test_a_condition_on_no_field_is_every_item(tools: Tools) -> None:
+    assert found(tools, {}) == [11, 12, 13]

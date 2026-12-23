@@ -325,6 +325,12 @@ def _validate(
             if on_date and test is not None:
                 _refuse_on_date(field, "equality")
             continue
+        if not test:
+            raise BadCondition(
+                field,
+                'an empty test would match every item; use {"exists": true} to ask whether '
+                "there is a value, or leave the field out",
+            )
         for operator, operand in test.items():
             if operator in _DATE_OPERATORS:
                 if collection is None:

@@ -854,6 +854,7 @@ def build_server(tools: Tools) -> MCPServer:
             "null (or {\"eq\": null}) finds the items with no value, as "
             "{\"exists\": false} does, an empty text too; {\"not\": null} the rest; among the "
             "values of in and not_in it means the same: {\"in\": [null, \"Open\"]}. "
+            "An empty object for a field is refused. "
             "A date bound may be a day word counted from today in the sync "
             "timezone: today, today+7d, today-30d, start_of_week (Monday), "
             "start_of_month, start_of_quarter; any other text that is not a "
