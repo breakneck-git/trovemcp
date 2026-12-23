@@ -16,6 +16,7 @@ import pytest
 from daemon import DS_MAIN, NOW, P1, P2, PROFILES, Daemon
 from db_fixtures import spellings
 from fake_notion import FakeNotion
+from test_sync_pages import turned_into_a_wiki
 
 from trove import db, sources
 from trove.settings import SyncSettings
@@ -206,6 +207,101 @@ def test_a_parent_the_integration_cannot_read_ends_the_chain(
     assert answer["code"] == "forbidden", answer
     assert f"block {BLOCK}" in answer["error"]
     assert fake.patches() == []
+
+
+def _wiki(fake: FakeNotion, pid: str, parent: dict) -> None:
+    """The page is a wiki database now, its id the same, where it stood."""
+    turned_into_a_wiki(fake, pid, "00000000-0000-4000-8000-0000000000e7")
+    fake.database(pid)["parent"] = parent
+
+
+def test_a_page_scope_covers_a_page_under_a_page_turned_into_a_wiki_database(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The chain goes on through it as through any database: ROOT > _id(100), a
+    database now > _id(101)."""
+    _wiki(fake, _id(100), {"type": "page_id", "page_id": ROOT})
+
+    answer = retitle(daemon, _id(101), "root")
+
+    assert answer["ok"] is True, answer
+
+
+def test_a_page_scope_does_not_cover_a_page_under_a_wiki_database_beside_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _wiki(fake, _id(100), WORKSPACE)
+
+    answer = retitle(daemon, _id(101), "root")
+
+    assert answer["code"] == "forbidden", answer
+    assert f"it is not under page:{ROOT}" in answer["error"]
+    assert fake.patches() == []
+
+
+def test_a_parent_refused_that_is_no_database_fails_the_write(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail(f"^/v1/pages/{_id(100)}$", 400, times=1, method="GET", code="validation_error")
+
+    answer = retitle(daemon, _id(101), "root")
+
+    assert answer["code"] == "notion_error", answer
+    assert "validation_error" in answer["error"]
+    assert fake.patches() == []
+
+
+@pytest.mark.parametrize("status", [403, 404, 429, 500])
+def test_a_parent_whose_kind_cannot_be_read_fails_the_write_as_its_refusal_did(
+    daemon: Daemon, fake: FakeNotion, status: int
+) -> None:
+    _wiki(fake, _id(100), {"type": "page_id", "page_id": ROOT})
+    fake.fail(f"^/v1/blocks/{_id(100)}$", status, times=10, method="GET", retry_after="0")
+
+    answer = retitle(daemon, _id(101), "root")
+
+    assert answer["code"] == "notion_error", answer
+    assert "HTTP 400 validation_error" in answer["error"]
+    assert fake.patches() == []
+
+
+@pytest.mark.parametrize("op", ["update_page", "trash_page", "create_page", "move_page",
+                                "create_database"])
+def test_a_write_for_a_page_turned_into_a_wiki_database_is_refused(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    """The page itself, or the one a new or moved page goes under: the area of the
+    profile is of pages, and nothing is sent."""
+    _wiki(fake, _id(100), {"type": "page_id", "page_id": ROOT})
+    daemon.profiles_path.write_text(
+        daemon.profiles_path.read_text() + f'\n[profiles.root_admin]\nadmin = ["page:{ROOT}"]\n')
+    under = {"page_id": _id(100)}
+    asked: dict[str, dict] = {
+        "update_page": {"page_id": _id(100), "expected_version": daemon.version(_id(100)),
+                        "properties": {"title": "New"}},
+        "trash_page": {"page_id": _id(100)},
+        "create_page": {"parent": under, "properties": {"title": "New"}},
+        "move_page": {"page_id": CHILD, "parent": under},
+        "create_database": {"parent": under, "title": "New",
+                            "properties": {"Name": {"title": {}}}},
+    }
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op=op, profile="root_admin", **asked[op])
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert f"{_id(100)} is a database, not a page" in answer["error"]
+    assert {m for m, _p in daemon.since_mark()} == {"GET"}
+
+
+def test_a_chain_of_pages_is_read_a_request_a_link(daemon: Daemon, fake: FakeNotion) -> None:
+    daemon.mark = len(fake.requests)
+
+    assert retitle(daemon, _id(101), "root")["ok"] is True
+
+    sent = daemon.since_mark()
+    assert sent[:2] == [("GET", f"/v1/pages/{_id(101)}"), ("GET", f"/v1/pages/{_id(100)}")]
+    assert not any(p.startswith("/v1/blocks/") for _m, p in sent), sent
 
 
 def test_a_parent_rate_limited_is_no_refusal_of_the_area(

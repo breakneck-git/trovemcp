@@ -258,8 +258,8 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
     its parent as it was, under a page or a row of a database alike: so the
     pages above a page in the trash are read on, up to one that is not in it,
     and a page read out of it has none above it in it (None, nothing more
-    read). None too up to a parent that is no page (a data source, a block, the
-    workspace) or one gone (404, `GONE`: not shared, say), which says nothing
+    read). None too up to a parent that is no page (a data source, a database, a
+    block, the workspace) or one gone (404, `GONE`: not shared, say), which says nothing
     of the trash beyond the pages found in it below. The page itself gone is
     taken for gone, as the trash. A read that fails otherwise, a 403 too, is
     `Failed`, as the read of the body."""

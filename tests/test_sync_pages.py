@@ -1772,6 +1772,90 @@ def test_a_page_under_a_page_turned_into_a_wiki_database_keeps_its_edits(
             f"/v1/pages/{turned['id']}", f"/v1/blocks/{turned['id']}"]
 
 
+def refused_partial(fake: FakeNotion, count: int) -> list[str]:
+    """Pages search lists in part, each refused for itself when it is read by id."""
+    made = [loose(50 + n, T0 + timedelta(hours=1, minutes=-n)) for n in range(count)]
+    for one in made:
+        fake.put_loose_page(one)
+        fake.partial_page(one["id"])
+        fake.fail(rf"^/v1/pages/{one['id']}$", 400, times=100, code="invalid_request")
+    return [one["id"] for one in made]
+
+
+def test_a_page_turned_into_a_database_shows_that_notion_serves_pages(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """Refusals alike in a row have a page known to be there read: that it is a
+    database now is an answer about it, and the pages are read on."""
+    turned = loose(1, T0)
+    fake.put_loose_page(turned)
+    sweep(conn, fake, path, T0)
+    turned_into_a_wiki(fake, turned["id"], DS_C)
+    refused = refused_partial(fake, REFUSALS_IN_A_ROW + 1)
+    mark = len(fake.requests)
+
+    sweep(conn, fake, path, T0 + timedelta(days=1, seconds=1000))
+
+    assert asked(fake, "pages", set(refused), mark) == refused
+    assert state(conn)["full_error"] is None
+    assert in_pages(conn) == []
+
+
+def test_a_known_page_notion_serves_is_read_once_and_not_as_a_block(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    known = loose(1, T0)
+    fake.put_loose_page(known)
+    sweep(conn, fake, path, T0)
+    refused_partial(fake, REFUSALS_IN_A_ROW)
+    mark = len(fake.requests)
+
+    sweep(conn, fake, path, T0 + timedelta(days=1, seconds=1000))
+
+    assert reads_of(fake, known["id"], mark) == [f"/v1/pages/{known['id']}"]
+    assert [p for _m, p, _b, _h in fake.requests[mark:] if p.startswith("/v1/blocks/")] == []
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 500])
+def test_a_known_page_refused_that_is_not_shown_to_be_a_database_stops_the_reads(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int
+) -> None:
+    turned = loose(1, T0)
+    fake.put_loose_page(turned)
+    sweep(conn, fake, path, T0)
+    turned_into_a_wiki(fake, turned["id"], DS_C)
+    fake.fail(r"^/v1/blocks/", status, times=100)
+    refused = refused_partial(fake, REFUSALS_IN_A_ROW + 1)
+    mark = len(fake.requests)
+
+    with pytest.raises(NotionHTTPError):
+        sweep(conn, fake, path, T0 + timedelta(days=1, seconds=1000))
+
+    assert asked(fake, "pages", set(refused), mark) == refused[:REFUSALS_IN_A_ROW]
+
+
+def test_a_page_search_lists_in_part_that_is_a_database_now_leaves_at_the_sweep(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """Passed over where search lists it, with no read of it as a block there: it is met
+    by none of the reads, so the sweep's check by id takes it."""
+    turned, other = loose(1, T0), loose(2, T0)
+    fake.put_loose_page(turned)
+    fake.put_loose_page(other)
+    sweep(conn, fake, path, T0)
+    turned_into_a_wiki(fake, turned["id"], DS_C)
+    fake.put_loose_page(turned)  # search has not seen the change yet
+    fake.partial_page(turned["id"])
+    block = {"id": turned["id"], "type": "child_database"}
+    fake.fail(rf"^/v1/blocks/{turned['id']}$", 200, times=100, raw=json.dumps(block).encode())
+    mark = len(fake.requests)
+
+    sweep(conn, fake, path, T0 + timedelta(days=1, seconds=1000))
+
+    assert in_pages(conn) == [other["id"]]
+    assert reads_of(fake, turned["id"], mark).count(f"/v1/blocks/{turned['id']}") == 1
+
+
 def test_a_page_the_sweep_found_to_be_a_database_is_not_read_again_for_the_pages_under_it(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path
 ) -> None:

@@ -556,7 +556,10 @@ def _read(
                 if not refusals.for_the_page(exc, found["id"]):
                     raise
                 # Refused for the page itself, and on every read: the pages after
-                # it are read all the same. It is passed over, and said.
+                # it are read all the same. It is passed over, and said. Not asked
+                # whether it is a database now (`passes.no_page_now`), a request that
+                # changes nothing here: not met, it is a candidate of the sweep's
+                # check by id, which asks.
                 log.warning("%s: %s: page %s is not read: %s",
                             source.name, now, found["id"], exc)
                 continue

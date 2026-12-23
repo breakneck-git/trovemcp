@@ -117,6 +117,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was a row of: the next sweep of the pages outside databases, or full pass of the
   collection, marks it gone. Before, it stayed live in its old place for good. Rows of a
   wiki database the sync reads stay as they were. No request to Notion is added. (#143)
+- A write under a page turned into a wiki database, its id the same, by a profile with
+  `page:<id>` of a page above both goes through. Before, it failed with `notion_error`. A
+  write for such a page itself, or of a new page under it, is refused `invalid_value`:
+  it is a database, not a page. Either takes one more request, after Notion refused to
+  give the database as a page.
+- Pages outside databases that Notion refuses one after another no longer stop the sync
+  of the rest when the page read to tell whether Notion answers at all has been turned
+  into a wiki database.
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.

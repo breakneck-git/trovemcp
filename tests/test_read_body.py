@@ -387,6 +387,23 @@ def test_an_empty_body_under_a_page_in_the_trash_is_body_not_kept(
     assert "markdown" not in answer and "body_version" not in answer
 
 
+def test_the_pages_above_a_row_of_a_wiki_database_end_at_the_row(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion names the parent of such a row by the database, never as a page: no page
+    above a body read empty is a page turned into a database, and none is asked for."""
+    _family(fake)
+    _put(fake, CHILD, [])
+    fake.set_parent(CHILD, {"type": "database_id", "database_id": TOP})
+    fake.trash(CHILD)
+    daemon.mark = len(fake.requests)
+
+    answer = _read(daemon, CHILD)
+
+    assert answer["ok"] is False and answer["code"] == "body_not_kept", answer
+    assert not any(TOP in path for path in _gets(daemon)), _gets(daemon)
+
+
 def test_an_empty_body_out_of_the_trash_is_the_empty_body(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

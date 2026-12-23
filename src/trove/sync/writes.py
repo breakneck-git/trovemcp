@@ -168,7 +168,14 @@ from trove.sync import (
 )
 from trove.sync.accounts import Accounts
 from trove.sync.body_revert import NOT_KNOWN, Reverts, moved_blocks
-from trove.sync.pages import before_window, by_id, flagged_gone, props_as_read
+from trove.sync.pages import (
+    before_window,
+    by_id,
+    database_now,
+    flagged_gone,
+    is_database,
+    props_as_read,
+)
 from trove.sync.write_journal import (
     LIST_DELAY,
     LOOK_BACK,
@@ -1010,7 +1017,7 @@ class WriteService:
         except _Failed as exc:
             return Refused("unknown_collection", f"page {page_id} is not in Trove, and it could "
                            f"not be read to tell why ({exc.message})")
-        if page is None or flagged_gone(page):
+        if page is None or is_database(page) or flagged_gone(page):
             return unknown
         pages = sources.named(self._conn, self._settings, db.PAGES)
         if made is not None and pages is not None and passes.left_source(page, pages) is False:
@@ -1253,7 +1260,10 @@ class WriteService:
 
         def read(kind: str, oid: str) -> dict | None:
             if (kind, oid) not in cache:
-                cache[kind, oid] = self._read_link(kind, oid)
+                seen = self._read_link(kind, oid)
+                if (kind, oid) == ("page", page_id) and seen is not None and is_database(seen):
+                    raise _a_database(page_id)  # the area is of pages: only the links above
+                cache[kind, oid] = seen
             return cache[kind, oid]
 
         why = write_area.refusal(profile, level, page_id, read, every=every)
@@ -1312,7 +1322,7 @@ class WriteService:
         read, if it was. `under`: the Notion parent it must be under, in place of
         where Trove holds it: a move names the parent the page leaves, and pages
         outside databases are one collection to Trove."""
-        page = self._get(page_id) if seen is None else seen
+        page = self._target(page_id) if seen is None else seen
         try:
             self._allow_live(profile, level, page_id, page)
         except Refused as exc:
@@ -1347,12 +1357,35 @@ class WriteService:
 
     def _read_link(self, kind: str, oid: str) -> dict | None:
         """One link of a chain of parents; None when the integration cannot read it
-        (404, 403: not shared with it). A page as `_as_row` tells it."""
-        get = {"page": self._client.get_page, "block": self._client.get_block,
+        (404, 403: not shared with it). A page as `_as_row` tells it; the block of one
+        that is a wiki database now, which has the database's parent."""
+        get = {"page": self._page_or_database, "block": self._client.get_block,
                "data_source": self._client.get_data_source,
                "database": self._client.get_database}[kind]
         seen: dict | None = _read(get, oid, unreadable_none=True)
         return self._as_row(seen) if kind == "page" and seen is not None else seen
+
+    def _page_or_database(self, page_id: str) -> dict:
+        """The page; the block of one that is a wiki database now (`database_now`). Where
+        the block does not say so, or cannot be read, the refusal of the page stands."""
+        try:
+            return self._client.get_page(page_id)
+        except NotionHTTPError as exc:
+            try:
+                block = database_now(self._client.get_block, page_id, exc)
+            except (NotionHTTPError, NotionUnavailable, RateLimited):
+                block = None
+            if block is None:
+                raise
+            return block
+
+    def _target(self, page_id: str) -> dict:
+        """The page a write is for, as `_get` reads it; refused where it is a wiki
+        database now."""
+        page: dict = _read(self._page_or_database, page_id)
+        if is_database(page):
+            raise _a_database(page_id)
+        return self._as_row(page)
 
     def _create_again(
         self, journal: _Journal, profile: Profile, earlier: sqlite3.Row, create: _Create,
@@ -2937,6 +2970,10 @@ def _options_missing(prop: dict, there: dict) -> list[str]:
     chosen = value if isinstance(value, list) else [value]
     offered = {o.get("name") for o in ((there.get(kind) or {}).get("options") or [])}
     return [c["name"] for c in chosen if isinstance(c, dict) and c.get("name") not in offered]
+
+
+def _a_database(page_id: str) -> Refused:
+    return Refused("invalid_value", f"{page_id} is a database, not a page")
 
 
 def _parent_of(page: dict) -> dict:

@@ -46,9 +46,9 @@ from trove.sync import body_queue, relations, write
 from trove.sync.pages import (
     EditTimeRefused,
     before_window,
+    database_now,
     edited_at,
     flagged_gone,
-    is_database,
     refused,
     seen_of,
 )
@@ -783,8 +783,8 @@ def mark_confirmed_gone(
     """Set `gone_at` on the candidates Notion confirms deleted (`_confirmed_gone`),
     counted in `pages_gone`; the live ones of a windowed collection that left its
     window are returned for the caller to cut. `read`, when given, takes what
-    was read of each candidate (`seen_of`), None for a 404 (`GONE`) or a page that is
-    a database now; one refused otherwise, a 403 too, or left unread has no entry.
+    was read of each candidate (`seen_of`), None for one that is no page now
+    (`no_page_now`); one refused otherwise, a 403 too, or left unread has no entry.
 
     The marks are dated by the first answer that showed a page gone. A row written
     while the check ran, a page the daemon restored, is not the one the check asked
@@ -802,24 +802,19 @@ def mark_confirmed_gone(
 
 def no_page_now(client: NotionClient, page_id: str, exc: NotionHTTPError) -> bool:
     """Whether the read by id Notion refused with `exc` tells that the page is one no
-    more: a 404 (`GONE`), or a database now, turned into a wiki one with its id kept.
+    more: a 404 (`GONE`), or a database now (`database_now`).
 
-    Notion refuses to give a database as a page with a 400 `validation_error`, which
-    may as well be for another reason: only after such a refusal is the id read as a
-    block, one request, and only a block of that id that is a database is a yes. A
-    block refused for itself, a 404 too, is a no; a read that fails for a reason that
-    is not the page's own is raised, as the same failure of the read of the page."""
+    A block refused for itself, a 404 too, is a no; a read that fails for a
+    reason that is not the page's own is raised, as the same failure of the read of the
+    page."""
     if exc.status in GONE:
         return True
-    if exc.status != 400 or exc.code != "validation_error":
-        return False
     try:
-        block = client.get_block(page_id)
+        return database_now(client.get_block, page_id, exc) is not None
     except NotionHTTPError as of_block:
         if refused_for_the_page(of_block):
             return False
         raise
-    return block.get("id") == page_id and is_database(block)
 
 
 def _confirmed_gone(
@@ -909,9 +904,9 @@ def live_page_probe(
 ) -> Callable[[set[str]], bool]:
     """The probe of a `PageRefusals`: read by id the live page of `source` the sync
     wrote last, other than those refused and `exclude`; whether Notion serves
-    requests. A 404 for it is an answer about that page: served; a 403 is none
-    (`GONE`). False when there is none to read, or its read fails for any other
-    reason."""
+    requests. That it is no page now (`no_page_now`: a 404, or a database, which takes
+    a read of it as a block) is an answer about that page: served; a 403 is none.
+    False when there is none to read, or its read fails for any other reason."""
     skip = set(exclude)
 
     def probe(refused: set[str]) -> bool:
@@ -925,9 +920,10 @@ def live_page_probe(
         if known is None:
             return False
         try:
-            client.get_page(known)
-        except NotionHTTPError as exc:
-            return exc.status in GONE
+            try:
+                client.get_page(known)
+            except NotionHTTPError as exc:
+                return no_page_now(client, known, exc)
         except TroveError:
             return False
         return True

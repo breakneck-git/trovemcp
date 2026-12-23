@@ -6,11 +6,12 @@ against a window, when it was last edited.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, tzinfo
 from typing import Any
 
 from trove.flatten import strip_volatile
+from trove.notion import NotionHTTPError
 from trove.sync.write import RunCounters, start_of
 
 log = logging.getLogger("trove.sync")
@@ -38,6 +39,22 @@ def is_database(block: Mapping[str, Any]) -> bool:
     """Whether what Notion gives for an id read as a block is a database: a page
     turned into a wiki database is one, its id the same."""
     return block.get("type") == "child_database"
+
+
+def database_now(read_block: Callable[[str], dict], page_id: str,
+                 exc: NotionHTTPError) -> dict | None:
+    """The block of a page that is a database now, turned into a wiki one with its id
+    kept, where Notion refused the read of the page by id with `exc`; None when that
+    does not tell so.
+
+    Notion refuses to give a database as a page with a 400 `validation_error`, which
+    may as well be for another reason: only after such a refusal is the id read as a
+    block, one request by `read_block`, whose failure is its own, and only a block of
+    that id that is a database is one. Its `parent` is the database's."""
+    if exc.status != 400 or exc.code != "validation_error":
+        return None
+    block = read_block(page_id)
+    return block if block.get("id") == page_id and is_database(block) else None
 
 
 def seen_of(page: dict) -> dict:
