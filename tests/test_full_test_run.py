@@ -5,6 +5,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -85,11 +86,19 @@ def test_second_run_waits_for_the_first(tmp_path):
     wait_for(first_in)
     second = run_wrapper(lock, py(stamp.format(second_in)))
     assert second.stdout
-    second_text = ""
-    for line in second.stdout:  # its lint steps come first
-        second_text += line
-        if "waiting" in line:
-            seen.touch()
+    second_text, began = "", False
+    stuck = threading.Timer(60, second.kill)  # one that never gets the lock ends too
+    stuck.start()
+    try:
+        for line in second.stdout:  # its lint steps come first
+            second_text += line
+            if "waiting" in line:
+                # Time for a run that does not wait to begin: a slow machine can only miss it.
+                time.sleep(0.5)
+                began = second_in.exists() and not first_out.exists()
+                seen.touch()
+    finally:
+        stuck.cancel()
     seen.touch()  # it ended and never waited: the first is not left to its own limit
     second.wait(timeout=30)
     first.communicate(timeout=30)
@@ -97,6 +106,7 @@ def test_second_run_waits_for_the_first(tmp_path):
     assert first.returncode == second.returncode == 0
     assert float(second_in.read_text()) >= float(first_out.read_text())
     assert "waiting" in second_text and f"cwd {WRAPPER.parent.parent}" in second_text
+    assert not began
 
 
 def test_lock_outlives_a_killed_wrapper(tmp_path):
