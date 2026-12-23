@@ -563,9 +563,9 @@ it in the same pass.
 
 Trove sends no signal of its own. Whether the sync works is told in three places.
 
-**In every answer**, in `freshness`. `stale` is true when the last pass of a collection
-the answer reads failed, or its data is older than `[sync] stale_after_minutes`, and
-`warning` says why; a database confirmed gone is not counted
+**In every answer from the copy**, in `freshness`. `stale` is true when the last pass of
+a collection the answer reads failed, or its data is older than `[sync]
+stale_after_minutes`, and `warning` says why; a database confirmed gone is not counted
 ([how](#four-things-it-refuses-to-fake)). `full_error` is why the last full pass failed:
 edits may come in all the same, so `stale` can be false beside it, but what was deleted
 is not noticed.
@@ -1733,10 +1733,12 @@ again, is answered again within `full_interval_s`. One that Trove brings back
 database named in `[[sources]]` is one you asked for: it is never taken for gone so, and
 keeps the answers stale until it is back or out of `trove.toml`.
 
-**A stale database is not fresh data.** A sync can lag or fail. Every answer
-states by how much and warns past a threshold you set (`[sync]
+**A stale database is not fresh data.** A sync can lag or fail. Every answer from
+the copy states by how much and warns past a threshold you set (`[sync]
 stale_after_minutes`, 20 by default). It never refuses to answer: working while
-the API is down is half the point.
+the API is down is half the point. An answer read from Notion at the call
+(`comments`, `list_templates`, `list_views`, and `read_body` with `source` `live`)
+has no `freshness`: there is no copy in it to be behind.
 
 ## What it does not do
 

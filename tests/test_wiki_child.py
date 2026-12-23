@@ -562,6 +562,23 @@ def test_a_page_out_of_the_window_of_the_wiki_goes_to_the_pages(
     assert pages_at(d, settings, 40) == "edits"
 
 
+@pytest.mark.parametrize("parent", [{"type": "block_id", "block_id": page_id(603)}, WORKSPACE])
+def test_a_page_held_under_any_parent_but_a_database_goes_to_the_pages(
+    wiki_of_a_week: Daemon, fake: FakeNotion, parent: dict
+) -> None:
+    """The parent as the row holds it: the fake gives no page in a query of the wiki but
+    under its rows."""
+    d, narrow = wiki_of_a_week, windowed(wiki_of_a_week, 3)
+    fake.put_loose_page(_dated(O22, "Another", None), dict(fake.page(O22)["parent"]))
+    d.conn.execute("UPDATE pages SET parent_json = ? WHERE id = ?", (json.dumps(parent), CHILD))
+    d.conn.commit()
+
+    assert full_at(d, narrow, 20).pages_pruned == 1
+
+    assert pages_at(d, narrow, 22) == "full"
+    assert CHILD in shown(d, narrow, db.PAGES)
+
+
 def test_a_row_out_of_the_window_asks_for_no_sweep(
     wiki_of_a_week: Daemon, fake: FakeNotion
 ) -> None:

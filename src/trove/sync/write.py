@@ -410,14 +410,15 @@ def _upsert_row(
 # under a row are in `pages`, and those that went with it (a row in the trash) are met
 # only by a sweep (`outside.outside_pass`), not by the incremental pass: their edit
 # times are as they were; or a page under a row of a wiki database left the window of its
-# collection, and is one of the pages from then on. A table of the writer's connection alone (TEMP), no part of
-# the file. A note is due `SEARCH_LAG_S` after the change: search lists the pages that
-# came back or went with it only some seconds later, and a sweep before would not meet
-# them. Each note is numbered: a sweep takes off only those due when it began to read
-# the whole list and made before it, not one a write made while it read (the writer's
-# lock is held for a transaction, not a pass), and only once it has read the list; one
-# that failed on its way leaves them. A process that stops between the note and the
-# pass loses it (a restart of the daemon): the daily sweep is left, a day at most.
+# collection, and is one of the pages from then on. A table of the writer's connection
+# alone (TEMP), no part of the file. A note is due `SEARCH_LAG_S` after the change: search
+# lists the pages that came back or went with it only some seconds later, and a sweep
+# before would not meet them. Each note is numbered: a sweep takes off only those due
+# when it began to read the whole list and made before it, not one a write made while it
+# read (the writer's lock is held for a transaction, not a pass), and only once it has
+# read the list; one that failed on its way leaves them. A process that stops between
+# the note and the pass loses it (a restart of the daemon): the daily sweep is left, a
+# day at most.
 _SWEEP = ("CREATE TEMP TABLE IF NOT EXISTS sweep_needed("
           "n INTEGER PRIMARY KEY AUTOINCREMENT, due_at TEXT NOT NULL)")
 # How long after a change search lists the pages under it: 17-20 s measured, three

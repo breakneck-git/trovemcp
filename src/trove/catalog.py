@@ -2,8 +2,8 @@
 
 The file is opened read-only. A collection is reread only when its
 `sync_state.data_rev` moved — not on `PRAGMA data_version`, which every commit
-of `synced_at` or `success_at` moves too. Freshness comes from `sync_state` on
-every answer.
+of `synced_at` or `success_at` moves too. Freshness is read from `sync_state` anew
+for each answer made here.
 
 Consistency with a live writer (WAL: one read transaction is one snapshot):
 

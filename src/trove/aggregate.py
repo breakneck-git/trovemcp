@@ -1,8 +1,7 @@
 """Grouping a whole collection into an answer.
 
-This is the part a paged API cannot do: the shape of a corpus is a property of
-all of it at once, and it collapses into a handful of rows that an agent can
-actually read.
+The shape of a corpus is a property of all of it at once, not of a page of results,
+and it collapses into a handful of rows that an agent can actually read.
 """
 
 from __future__ import annotations

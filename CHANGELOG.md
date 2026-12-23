@@ -59,12 +59,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the last full pass failed for.
 - A database Trove brings back from the trash while a full pass is under way is read by the
   next pass. Before, the full pass, told of the trash ahead of that, could end by taking it
-  for one still there, and `query` refused it until the next full pass.
+  for one still in the trash, and `query` refused it until the next full pass.
 - After a time on an older version, a database that had been in the trash and is back is not
   taken for one still gone, with the date of then, at the first 404 Notion answers for it.
 - After a silence of the sync a little shorter than `stale_after_minutes`, answers no longer
   say that no attempt to sync is made while its first pass waits for Notion. A wait of more
   than half of `stale_after_minutes` may still be told so.
+- README and what the server tells a client on connecting say that `freshness` is in every
+  answer from the database. They said it of every answer; one read from Notion at the call,
+  as of `comments`, has none.
 
 ## [0.4.0] - 2026-12-24
 

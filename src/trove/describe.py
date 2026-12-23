@@ -1,5 +1,5 @@
-"""The shape of the sync database, and the block every answer carries about the
-collection it read (the answer envelope)."""
+"""The shape of the sync database, and the block that an answer made of the pages of a
+collection carries about it."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ def about(
 ) -> dict[str, Any]:
     """What a caller needs in order to judge an answer from this collection.
 
-    It travels with every answer rather than living only in `describe`: a count
+    It travels with each such answer rather than living only in `describe`: a count
     taken through a field the sync could not read whole is wrong in a way that
     looks right, and an agent that never called `describe` has no way to suspect
     it. `items` are the pages the answer is made of; `conditioned`, `candidates`

@@ -1,4 +1,4 @@
-"""The MCP surface: tools over stdio, every answer wrapped in an envelope.
+"""The MCP surface: tools over stdio, every answer from the database in an envelope.
 
 Nothing here reaches the network and nothing here writes. The server reads the
 sync database through one `Catalog`; each tool call takes one `Answer`,
@@ -775,7 +775,7 @@ def build_server(tools: Tools) -> MCPServer:
             "It holds page properties, and page bodies where the sync keeps them: "
             "use the id and url in a result to read a page body through `read_body` "
             "where it is offered, "
-            "or through a Notion client. Every answer "
+            "or through a Notion client. Every answer from that database "
             "carries `freshness` — when the sync last read the data without error, "
             "how old that is, and a warning when it has fallen behind — and each "
             "collection block says what a schema change took from it and what the sync "
