@@ -1268,6 +1268,10 @@ before calling again, as a retry without `idempotency_key` may do it twice. Wher
 Notion's answer was lost the daemon reads what the write changes, and gives this code
 too if that holds neither what was there before nor what was sent: someone edited it
 meanwhile, so read it before writing it again.
+The server waits up to 180 s for the daemon's answer to a call, and an edit of a large body
+can take most of that while other calls write too. A client that itself waits less for a
+tool loses the answer of such an edit, though the edit goes on: look at `writes` then,
+before calling again.
 `sync_down` is a call that was never sent: the daemon cannot be reached, or is stopping. A
 read whose answer is lost, or that failed in the daemon, is `sync_down` too: nothing was
 read.
@@ -1289,7 +1293,9 @@ write that stands in both lines. A write that changes a body and more stands in 
 database sent to the trash or brought back. A `revert` stands where the write it makes
 would. A write kept waiting a minute, in both lines together, is refused `busy`, with
 nothing written: call again. The refusal names the last operation it waited for, though
-others may have gone before that one, or says that the sync was writing a page back.
+others may have gone before that one, or says that the sync was writing a page back. An
+edit of a body whose read went so slowly, among the requests of others, that the answer
+would come too late is refused `busy` too, before anything is written.
 
 A write whose answer was lost may land late, after the last time the daemon looked for
 it: the answer then says it failed (it "did not land when last read"), has no known

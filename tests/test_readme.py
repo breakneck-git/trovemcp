@@ -27,6 +27,7 @@ from trove.scenarios import load_scenarios
 from trove.server import Tools, build_server
 from trove.settings import SyncSettings, load_settings
 from trove.write_access import Access
+from trove.write_protocol import ANSWER_TIMEOUT_S
 
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
@@ -166,6 +167,11 @@ def test_the_example_config_loads_with_every_comment_sign_taken_off_and_shows_ev
         | scenario_keys._BRIEFING_KEYS | scenario_keys._DOSSIER_KEYS | scenario_keys._section_keys()
     ) - {"name"}
     assert taken - _keys(tomllib.loads(text)) == set()
+
+
+def test_readme_says_how_long_the_server_waits_for_the_daemon() -> None:
+    text = " ".join(README.read_text(encoding="utf-8").split())
+    assert f"waits up to {ANSWER_TIMEOUT_S:g} s for the daemon's answer" in text
 
 
 def test_readme_says_what_stands_for_today_in_a_briefing() -> None:

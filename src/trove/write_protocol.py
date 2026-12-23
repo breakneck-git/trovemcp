@@ -12,9 +12,10 @@ import json
 from collections.abc import Mapping
 from typing import Any, Literal
 
-# How long a write may take the daemon: a PATCH waits its turn behind the
-# throttle and the retries of a 429.
-ANSWER_TIMEOUT_S = 120.0
+# How long the server waits for the daemon's answer to a call: longer than the call's
+# own requests may take (`CALL_SECONDS_MAX`), for those of other calls go between them.
+# A version before waited 120 s.
+ANSWER_TIMEOUT_S = 180.0
 # What one request to Notion takes the daemon, measured on a live workspace with
 # the sync running beside it (one request at a time goes through the client, and
 # each waits for its answer); the worst of the usual run is taken:
@@ -28,9 +29,12 @@ PATCH_COST_S = 2.5
 DELETE_COST_S = 0.85
 # What is left of the wait for all else in a call.
 ANSWER_MARGIN_S = 20.0
-# What the requests to Notion of one call of a client may take: as much as the
-# wait for the daemon's answer holds.
-CALL_SECONDS_MAX = ANSWER_TIMEOUT_S - ANSWER_MARGIN_S
+# What the requests to Notion of one call of a client may take, each at its price: no
+# more than a server of a version before waits for, the margin off.
+CALL_SECONDS_MAX = 100.0
+# The most times its price a request is reckoned to take beside others (`past_answer`):
+# another call with no pause between its requests takes every second turn.
+SLOWED_MAX = 2.0
 # The requests to Notion of one live read for a client (`sync/body_read.py`).
 CALL_GETS_MAX = round(CALL_SECONDS_MAX / GET_COST_S)
 
@@ -55,6 +59,16 @@ def over_budget(seconds: float, waited: float) -> Literal["body_too_large", "bus
     if seconds + waited > CALL_SECONDS_MAX:
         return "busy"
     return None
+
+
+def past_answer(spent: float, left: float, slowed: float) -> bool:
+    """Whether a call that has spent `spent` seconds, with requests of `left` seconds at
+    their prices still to send, would end past the wait for its answer, the margin off.
+    `slowed`: how many times its price what it has read took, taken as no less than 1,
+    and no more than `SLOWED_MAX`: the pause of one 429 in a short read says nothing of
+    the requests after it."""
+    slowed = min(max(slowed, 1.0), SLOWED_MAX)
+    return spent + left * slowed > ANSWER_TIMEOUT_S - ANSWER_MARGIN_S
 
 
 # An answer is one line; the daemon's are far shorter than this.

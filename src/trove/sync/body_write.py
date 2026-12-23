@@ -208,7 +208,7 @@ def _update_open(
     # The block's markdown before is what its revert writes back: lossless (`_updatable`).
     journal.update(before_json=canonical_json(body.own(target)[0]),
                    after_json=canonical_json({"block_id": target["id"]}))
-    within_one_call(live, live, 1, 0, "update_block", waited)
+    within_one_call(live, live, 1, 0, "update_block", waited, arrived=arrived)
     if dry_run:
         return warned(journal.dry_run(notion_request={
             "method": "PATCH", "path": f"/v1/blocks/{target['id']}", "body": sent}), changed)
@@ -713,16 +713,18 @@ def _after_open(
         live = read_before(conn, client, journal, page_id, expected,
                            erased_by=("replace_body", "append_body") if replace else None)
     return after_read(conn, client, journal, page_id, request, blocks, position, expected,
-                       writer, live, replace=replace, admit=admit, waited=waited)
+                       writer, live, replace=replace, admit=admit, arrived=arrived, waited=waited)
 
 
 def after_read(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, blocks: list[dict[str, Any]], position: Any, expected: str,
     writer: Writer, live: list[dict[str, Any]], *, replace: bool,
-    admit: Callable[[str], None] | None, waited: float, way: str | None = None,
+    admit: Callable[[str], None] | None, arrived: float, waited: float,
+    way: str | None = None,
 ) -> dict:
     """The write of `blocks` to the body `live`, read at `expected` (`read_before`).
+    `arrived`: when the call came; `waited`: how long after it that read began.
     `way`: what a refusal `body_too_large` says is next; None, that of an append
     (`_less`)."""
     above = 0.0
@@ -736,7 +738,7 @@ def after_read(
         patches, finds = appends(blocks)
         within_one_call(live, blocks if replace else [*live, *blocks], patches,
                          len(live) if replace else 0, "replace" if replace else "append",
-                         waited, more=finds, above=above)
+                         waited, more=finds, above=above, arrived=arrived)
     anchor = _anchor(position, live)
     writer.there = {bare(b["id"]) for b in live}
     if replace:
@@ -758,17 +760,24 @@ def after_read(
 
 def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
                      patches: int, trashed: int, op: str, waited: float, *,
-                     more: int = 0, above: float = 0.0, known: Container[str] = ()) -> None:
+                     more: int = 0, above: float = 0.0, known: Container[str] = (),
+                     arrived: float | None = None) -> None:
     """Refused before anything is written when the write that makes the body
     `live` the body `after` does not fit in one call (`write_protocol.over_budget`),
     each request at its price: the read before, `patches` appends, a DELETE for
     each of `trashed` blocks, and the read after (None: none), `more` requests
     besides those of `after`, none for what is under its blocks `known`
     (`body_read.reads`). `waited`: the seconds the call spent before its
-    first request; `above`: those `admit` took (`admit_trash`)."""
+    first request; `above`: those `admit` took (`admit_trash`). `arrived`: when the call
+    came, of a write that cannot be left off half way; it is `busy` too where the read
+    before went so slowly that the rest would end past the wait for the answer
+    (`write_protocol.past_answer`). None, of one that stops by the clock
+    (`Writer.until`)."""
     gets, seconds = _priced(live, after, patches, trashed, more, known)
     code = write_protocol.over_budget(seconds, waited + above)
     if code is None:
+        if arrived is not None:
+            _answered_in_time(live, seconds, op, time.monotonic() - arrived, waited + above)
         return
     whole = write_protocol.CALL_SECONDS_MAX
     if code == "busy":
@@ -787,6 +796,20 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     raise Refused("body_too_large", f"this {op} takes {gets + patches + trashed} "
                   f"requests to Notion, about {seconds:.0f} s: reading the body, "
                   f"{doing}; one call has {whole:.0f} s; nothing was written")
+
+
+def _answered_in_time(live: list[dict[str, Any]], seconds: float, op: str, spent: float,
+                      waited: float) -> None:
+    """Refused `busy` when a write of `seconds` in all, `spent` seconds after its call
+    came, `waited` of them not on the read of its body `live`, would end past the wait
+    for the answer at the pace of that read."""
+    price = write_protocol.call_seconds(body_read.reads(live)[0])
+    took = spent - waited
+    if write_protocol.past_answer(spent, seconds - price, took / price):
+        raise Refused("busy", f"this {op} would end after its answer is no longer waited for: "
+                      f"its read of the body took {took:.0f} s where {price:.0f} s is usual, "
+                      "for other calls or the sync send requests to Notion too; nothing was "
+                      "written: call again")
 
 
 def fits_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,

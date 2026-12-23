@@ -327,8 +327,8 @@ def _unreplace_open(
         with or_else(by_hand(began)):
             writer.of = sized(row, "a revert", "the blocks it puts back")
         return after_read(conn, client, journal, page_id, request, row, position, expected,
-                           writer, live, replace=False, admit=None, waited=waited,
-                           way=by_hand(began))
+                           writer, live, replace=False, admit=None, arrived=arrived,
+                           waited=waited, way=by_hand(began))
     found = len(live) if stood is None or stood[0] is None else stood[0]
     if stood is not None and body.render(live[:found]).version == stood[1]:
         return _trash_some(conn, client, journal, page_id, live,
@@ -443,7 +443,7 @@ def _copy_then_trash(
     known = {b["id"]: b["children"] for b in live if "children" in b}
     with or_else(by_hand(began)):
         within_one_call(live, after, patches, 0, "revert", waited, more=finds, above=above,
-                         known=known)
+                         known=known, arrived=arrived)
     ours = [b["id"] for b in live]
     taken = _trashes_in_one_call(live, ours, waited, above, after=after, patches=patches,
                                  more=finds, known=known)
