@@ -163,11 +163,40 @@ def test_a_page_moved_out_of_the_wiki_goes_to_the_pages(
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert "wait for the sync" in answer["error"]
 
-    wiki_pass(daemon)
-    assert held(daemon) == (DS_OTHER, False)
     pages_pass(daemon)
     assert held(daemon) == (db.PAGES, True)
+    wiki_pass(daemon)
+    assert held(daemon) == (db.PAGES, True)
     assert call(daemon, "trash_page", "pages_only")["ok"] is True
+
+
+def test_a_row_of_any_database_moved_under_a_page_goes_to_the_pages_at_once(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Not once a full pass of its database misses it: that one asks of a few such rows a
+    pass, and of none while Notion refuses it the database."""
+    fake.set_parent(P2, {"type": "page_id", "page_id": FOLDER})
+
+    pages_pass(daemon)
+
+    assert held(daemon, P2) == (db.PAGES, True)
+    tools = Tools(Catalog(daemon.settings, now=lambda: datetime.fromisoformat(NOW)))
+    assert P2 not in {item["id"] for item in tools.query("example_db")["items"]}
+    assert P2 in {item["id"] for item in tools.query(db.PAGES)["items"]}
+
+
+def test_a_page_moved_under_another_row_is_back_in_the_wiki_with_its_next_pass(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.set_parent(CHILD, {"type": "page_id", "page_id": O22})
+
+    pages_pass(daemon)
+    assert held(daemon) == (db.PAGES, True)
+    for _ in range(2):
+        wiki_pass(daemon)
+        assert held(daemon) == (DS_OTHER, True)
+        pages_pass(daemon)
+        assert held(daemon) == (DS_OTHER, True)
 
 
 def test_the_page_of_a_wiki_left_out_of_the_sync_is_one_of_the_pages(daemon: Daemon) -> None:

@@ -3,10 +3,10 @@
 Search lists every page shared with the integration, those of data sources too,
 last edited first; a page whose parent is a page, a block or the workspace
 goes into `pages`, its one property the title. Not one a collection the sync reads
-holds live: a query of a wiki database gives the pages under its rows too, with the
-properties of the wiki, and there they stay until a full pass of it finds them gone.
-A pass reads down to the mark of the last one, less `overlap_s`: one search as a rule. Search gives no complete
-inventory, so being absent from it proves nothing: once a day a sweep reads
+holds live under the same parent: a query of a wiki database gives the pages under its
+rows too, with the properties of the wiki, and there they stay (`_of_a_wiki`).
+A pass reads down to the mark of the last one, less `overlap_s`: one search as a rule.
+Search gives no complete inventory, so being absent from it proves nothing: once a day a sweep reads
 the whole list (one the network or Notion broke on its way is tried again after
 `full_interval_s`, doubled for each such failure in a row, a day at most; any that
 failed while none has passed yet, an hour at most) and asks Notion by id about each live page it did not meet
@@ -57,7 +57,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -84,6 +84,7 @@ from trove.sync.pages import (
     parent_page,
     refused,
     seen_of,
+    under_held,
 )
 from trove.sync.write import RunCounters
 
@@ -612,8 +613,8 @@ def _read(
         met.read_at[page["id"]] = fetched_at
         if not listed:
             met.by_id.add(page["id"])
-        if flagged_gone(page) or _live_in(conn, page["id"]) in synced:
-            continue  # its collection holds it: a page under a row of a wiki database
+        if flagged_gone(page) or _of_a_wiki(conn, page, synced):
+            continue
         parent = parent_page(page)
         if parent is not None and parent not in met.outside and _marked_gone(conn, parent):
             met.held[page["id"]] = (page, fetched_at, refusal)  # `_write_held` decides
@@ -648,12 +649,15 @@ def _take(
     answer.rows.append(write.Row(page, props, version, incomplete, fetched_at))
 
 
-def _live_in(conn: sqlite3.Connection, page_id: str) -> str | None:
-    """The data source the database holds the page live in; None for none."""
+def _of_a_wiki(conn: sqlite3.Connection, page: dict, synced: Container[str]) -> bool:
+    """Whether a collection of `synced` data sources holds the page, whose parent is no
+    data source, live where Notion has it now: a page under a row of a wiki database. One
+    moved since, a row of any database put under a page, is one of the pages."""
     row = conn.execute(
-        "SELECT data_source_id FROM pages WHERE id = ? AND gone_at IS NULL", (page_id,)
+        "SELECT data_source_id, parent_json FROM pages WHERE id = ? AND gone_at IS NULL",
+        (page["id"],),
     ).fetchone()
-    return None if row is None else row[0]
+    return row is not None and row[0] in synced and under_held(page, row[1])
 
 
 def _marked_gone(conn: sqlite3.Connection, page_id: str) -> bool:

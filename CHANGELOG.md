@@ -31,9 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pages`, without the properties of the wiki and with its body read again. A profile with
   `pages` or `page:<id>` over it writes it now; before, such a write was refused
   `version_conflict`, to wait for a sync that changed nothing. The right to the wiki's
-  collection is still one to its rows alone, and the refusal says so. A page moved out of a
-  database in Notion is in `pages` once a full pass of the database has found it gone.
-  (#149)
+  collection is still one to its rows alone, and the refusal says so. (#149)
 - README says what each scope of a profile covers, `page:<id>` too.
 - A relation changed on one page is seen at once on the page at its other side when that
   one is a row of a wiki database, or a page under such a row. Before, it waited for the
