@@ -21,7 +21,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
-from fake_notion import FakeNotion
+from fake_notion import FakeNotion, database_of
 from support import NOTION_VERSION, FakeClock, client_for
 from test_sync_discover import (  # noqa: F401 - fixtures
     DS_A,
@@ -1522,6 +1522,25 @@ def test_a_page_moved_into_a_database_leaves_pages_at_the_sweep(
     clock.advance(86400 + 1000)
     runner.tick()
     assert in_pages(conn) == []
+
+
+def test_a_page_moved_into_a_wiki_database_leaves_pages_at_the_sweep(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """Notion names the parent of a row of a wiki database by the database, and the
+    sync need not read that one: the page is outside databases no more. The page
+    under it stays."""
+    moved, child = loose(1, T0), loose(2, T0)
+    fake.put_loose_page(moved)
+    fake.put_loose_page(child, under(moved["id"]))
+    sweep(conn, fake, path, T0)
+    assert in_pages(conn) == sorted([moved["id"], child["id"]])
+    fake.set_parent(moved["id"], {"type": "database_id", "database_id": database_of(DS_NEW)})
+
+    sweep(conn, fake, path, T0 + timedelta(days=1, seconds=1000))
+
+    assert in_pages(conn) == [child["id"]]
+    assert last_run(conn)["pages_gone"] == 1
 
 
 def turned_into_a_wiki(fake: FakeNotion, page_id: str, ds_id: str) -> None:

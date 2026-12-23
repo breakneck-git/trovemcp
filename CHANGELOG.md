@@ -112,6 +112,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the body as it is in Notion now. Before, where the sync keeps the body and had not seen
   the edit yet, it went on answering with its old copy, and the write made at that version
   was refused again, until the next pass; `with_ids` was the way around. (#142)
+- A page moved into a wiki database the sync does not read (`exclude`, or not shared with
+  the integration) is no longer given as a live page of `pages`, or of the collection it
+  was a row of: the next sweep of the pages outside databases, or full pass of the
+  collection, marks it gone. Before, it stayed live in its old place for good. Rows of a
+  wiki database the sync reads stay as they were. No request to Notion is added.
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.

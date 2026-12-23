@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from db_fixtures import host_settings
-from fake_notion import FakeNotion
+from fake_notion import FakeNotion, database_of
 from interrupting import Interrupting
 from support import NOTION_VERSION, client_for
 
@@ -240,6 +240,8 @@ def test_gone_confirmed_by_each_flag(fake, conn, flag) -> None:
         {"type": "page_id", "page_id": "00000000-0000-4000-8000-0000000000aa"},
         {"type": "workspace", "workspace": True},
         {"type": "block_id", "block_id": "00000000-0000-4000-8000-0000000000bb"},
+        # A wiki database: Notion names it, not its data source.
+        {"type": "database_id", "database_id": database_of(OTHER_DS)},
     ],
 )
 def test_moved_to_other_parent_is_gone(fake, conn, parent) -> None:
@@ -303,7 +305,8 @@ def test_moved_into_synced_collection_revives(fake, conn) -> None:
     [
         {},
         {"data_source_id": OTHER_DS},
-        {"type": "database_id", "database_id": OTHER_DS},
+        {"type": "database_id"},
+        {"type": "database_id", "database_id": 7},
         {"type": "agent_id", "agent_id": "a-1"},
         {"type": "data_source_id"},
     ],
@@ -319,6 +322,36 @@ def test_unknown_parent_shape_is_refuted(fake, conn, parent) -> None:
     assert page_gets(fake) == [page_id(2)]
     assert page_row(conn, 2)["gone_at"] is None
     assert counters.gone_refuted == 1 and counters.pages_gone == 0
+
+
+@pytest.mark.parametrize("spelled", [str, str.upper, lambda i: i.replace("-", "")])
+def test_a_row_of_a_synced_wiki_database_stays(fake, conn, spelled) -> None:
+    """Notion names the parent of a row of a wiki database by the database: the one
+    the data source of the collection is in is its own, whatever the id's spelling."""
+    fill(fake, 2)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    own = {"type": "database_id", "database_id": spelled(database_of(DS))}
+    fake.set_parent(page_id(2), own)  # the listing skips it, too
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_gets(fake) == [page_id(2)]
+    assert page_row(conn, 2)["gone_at"] is None
+    assert counters.gone_refuted == 1 and counters.pages_gone == 0
+
+
+def test_a_database_parent_tells_nothing_where_the_schema_names_no_database(fake, conn) -> None:
+    fill(fake, 2)
+    del fake.source(DS)["parent"]
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    fake.set_parent(page_id(2), {"type": "database_id", "database_id": database_of(OTHER_DS)})
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_row(conn, 2)["gone_at"] is None
+    assert counters.gone_refuted == 1
 
 
 def test_listing_skip_is_refuted(fake, conn) -> None:

@@ -9,8 +9,8 @@ the whole list (one the network or Notion broke on its way is tried again after
 `full_interval_s`, doubled for each such failure in a row, a day at most; any that
 failed while none has passed yet, an hour at most) and asks Notion by id about each live page it did not meet
 (`passes.mark_confirmed_gone`): gone on 404, a trash flag, a parent that is a
-data source now, or a page that is a database now, turned into a wiki one with its id
-kept (`passes.no_page_now`).
+data source or a database now, or a page that is a database now, turned into a wiki one
+with its id kept (`passes.no_page_now`).
 
 A page under a page in the trash goes with it: Notion carries in_trash down to the
 pages under a page in the trash, a grandchild too, and to those under a row of a

@@ -733,15 +733,19 @@ def _stored(
 ELSEWHERE = ("page_id", "workspace", "block_id")
 
 
-def left_source(page: dict, source: Source) -> bool | None:
+def left_source(page: dict, source: Source, database_id: str | None = None) -> bool | None:
     """Whether the page now lives outside `source`; None if `parent` is unreadable.
-    A page outside databases left `pages` when a data source took it in."""
+    A page outside databases left `pages` when a data source took it in, or a
+    database: Notion names the parent of a row of a wiki database by the database.
+    A row of a collection left it for a database other than `database_id`, the one
+    its data source is in (`_database_of`); of a row in that one, or where it is not
+    given, such a parent does not tell."""
     parent = page.get("parent")
     if not isinstance(parent, dict):
         return None
     kind = parent.get("type")
     if sources.is_pages(source):
-        if kind == "data_source_id":
+        if kind in ("data_source_id", "database_id"):
             return True
         return False if kind in ELSEWHERE else None
     if kind in ELSEWHERE:
@@ -750,7 +754,19 @@ def left_source(page: dict, source: Source) -> bool | None:
         ds_id = parent.get("data_source_id")
         if isinstance(ds_id, str) and ds_id:
             return bare(ds_id) != bare(source.data_source_id)
+    if kind == "database_id" and database_id is not None:
+        db_id = parent.get("database_id")
+        if isinstance(db_id, str) and db_id and bare(db_id) != bare(database_id):
+            return True
     return None
+
+
+def _database_of(conn: sqlite3.Connection, source: Source) -> str | None:
+    """The database the data source of `source` is in, by its schema as last read;
+    None where that does not say it."""
+    parent = write.stored_schema(conn, source).get("parent")
+    found = parent.get("database_id") if isinstance(parent, dict) else None
+    return found if isinstance(found, str) and found else None
 
 
 def mark_confirmed_gone(
@@ -776,6 +792,7 @@ def mark_confirmed_gone(
     held = write.read_times(conn, source, candidates)
     gone, left_window, answered_at = _confirmed_gone(
         client, source, candidates, now, limit, counters, window,
+        database_id=_database_of(conn, source),
         probe=live_page_probe(conn, client, source, exclude=candidates), read=read,
     )
     counters.pages_gone = write.mark_gone(
@@ -814,6 +831,7 @@ def _confirmed_gone(
     counters: RunCounters,
     window: _Window | None = None,
     *,
+    database_id: str | None = None,
     probe: Callable[[set[str]], bool] | None = None,
     read: dict[str, dict | None] | None = None,
 ) -> tuple[list[str], list[str], str | None]:
@@ -823,7 +841,8 @@ def _confirmed_gone(
 
     A listing has no guaranteed order and may skip a page, so being absent from
     it proves nothing. Gone: 404, a trash or archive flag, or a parent that
-    is not this collection; a parent of unknown shape is not. Gone too: a page that
+    is not this collection (`left_source`; `database_id` is the database the
+    collection is in); a parent of unknown shape is not. Gone too: a page that
     is a database now, turned into a wiki one with its id kept, which Notion refuses
     to give as a page (`no_page_now`). A 403 is not:
     Notion gives it when the token lacks a permission, on the page or on every
@@ -875,7 +894,7 @@ def _confirmed_gone(
         counters.gone_unchecked -= 1
         if read is not None:
             read[page_id] = seen_of(page)
-        if flagged_gone(page) or left_source(page, source):
+        if flagged_gone(page) or left_source(page, source, database_id):
             gone.append(page_id)
             answered_at = answered_at or client.received_at()
         elif window is not None and before_window(page, *window):
