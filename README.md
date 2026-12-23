@@ -905,8 +905,9 @@ the `sqlite3` command line tool.
      [ask what points at a page](#what-points-at-a-page). For the second, keep the
      sections as calls in the prompt or the skill that asked for the briefing: a section
      with a `group_by` is one call of `aggregate`, any other one of `query`, with the same
-     arguments but `title`, and `"today"` in place of `"$today"`; `query` gives 50 items
-     unless `limit` says more;
+     arguments but `title`. In place of `"$today"` write `"today"` in a condition on a
+     date, and the date itself, such as `"2026-10-21"`, in one on a text, where `"today"`
+     is a word like any other. `query` gives 50 items unless `limit` says more;
    - null among the values of `in` and `not_in` finds or leaves out the items with no
      value: a condition that has it may select other items than before. On `id` it is
      refused, as before: every page has one;

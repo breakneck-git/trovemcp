@@ -44,8 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commands end with 2, and the line names every table of a removed tool the file has.
   Instead, ask each section yourself and keep the set in a prompt or a skill: a section
   with a `group_by` is one call of `aggregate`, any other one of `query`, with the same
-  arguments but `title`, and `"today"` where `"$today"` stood:
+  arguments but `title`:
   `query("example_db", where={"Due": {"before": "today"}}, state="active", sort="Due")`.
+  Where `"$today"` stood, write `"today"` in a condition on a date, and the date itself,
+  such as `"2026-10-21"`, in one on a text, where `"today"` is a word like any other.
 - **Breaking:** `state` `"active"` or `"closed"` is refused, by `query` and
   `aggregate`, for a database where `trove.toml` declares nothing that closes a
   page: no `archived_fields`, no `archived_rollup` and no `status_field` with
