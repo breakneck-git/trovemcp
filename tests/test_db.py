@@ -21,7 +21,7 @@ from db_fixtures import NOW as SYNCED_AT
 from db_fixtures import SyncDb, host_settings, page_id
 
 from trove import db, sources
-from trove.errors import DatabaseNotFound, TroveError
+from trove.errors import DatabaseNotFound, DatabaseUnfit, TroveError
 from trove.settings import Settings
 from trove.sync import write
 
@@ -235,7 +235,7 @@ def test_writer_refuses_a_database_newer_than_the_code(db_path: Path) -> None:
     )
     raw.commit()
     raw.close()
-    with pytest.raises(RuntimeError, match="newer"):
+    with pytest.raises(DatabaseUnfit, match="newer"):
         db.open_writer(db_path)
 
 
@@ -459,7 +459,7 @@ def test_writer_closes_its_connection_when_migrate_fails(
     raw.close()
     opened = _spy_connections(monkeypatch)
 
-    with pytest.raises(RuntimeError, match="newer"):
+    with pytest.raises(DatabaseUnfit, match="newer"):
         db.open_writer(db_path)
 
     assert len(opened) == 1
@@ -471,7 +471,7 @@ def test_writer_refuses_a_file_that_stays_out_of_wal(monkeypatch: pytest.MonkeyP
     # without shared memory answers `delete`: the writer must not go on.
     opened = _spy_connections(monkeypatch)
 
-    with pytest.raises(RuntimeError, match="WAL.*memory"):
+    with pytest.raises(DatabaseUnfit, match="WAL.*memory"):
         db.open_writer(Path(":memory:"))
 
     assert len(opened) == 1
@@ -809,7 +809,7 @@ def test_a_writer_overtaken_by_a_newer_one_leaves_its_word_for_readers_alone(
 
     monkeypatch.setattr(db, "locked", locked)
 
-    with pytest.raises(RuntimeError, match="newer than this code"):
+    with pytest.raises(DatabaseUnfit, match="newer than this code"):
         db.open_writer(db_path)
 
     raw = sqlite3.connect(db_path)
@@ -855,7 +855,7 @@ def test_an_existing_database_readable_by_others_is_closed_to_them(tmp_path: Pat
 def test_an_in_memory_database_leaves_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
 
-    with pytest.raises(RuntimeError, match="WAL"):
+    with pytest.raises(DatabaseUnfit, match="WAL"):
         db.open_writer(Path(":memory:"))
 
     assert list(tmp_path.iterdir()) == []

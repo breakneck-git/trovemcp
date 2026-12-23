@@ -164,7 +164,8 @@ left for a few hours it is stale, and the answers will say so.
    Installed from PyPI, the last word of that command is replaced:
    `uvx --from trovemcp trove-sync` instead of `uv run trove-sync`. It keeps
    running and keeps the database in step; run it under your service
-   manager (launchd, systemd) to keep it going.
+   manager (launchd, systemd) to keep it going. One `trove-sync` works on a
+   database at a time (see *One sync on a database*).
 5. **Add the server** as in the demo, with your `TROVE_CONFIG` and without `TROVE_DB`.
    From PyPI the `command` is `uvx` and the `args` are `["trovemcp"]`. The server
    needs no token.
@@ -487,10 +488,11 @@ again on the next tick; it changes nothing else. A GET the monitor still holds
 open (an answer that comes bit by bit, never 5 s apart) is left to run: until it
 ends, a tick sends nothing and logs `previous heartbeat still pending`.
 
-When the database fails (damaged, no space left, no directory for it, no right to write
-it), the sync says `down` with `database: <the error>` and exits 1, for its supervisor
-to start again. A sync started after one that ended other than by SIGTERM or SIGINT (a
-crash, a `kill -9`, a power cut) sends no `up` until it has tried a full pass of every
+When the database fails (damaged, no space left) or cannot be opened (no directory for
+it, no right to write it, a newer schema), the sync says `down` with
+`database: <the error>` and exits, for its supervisor to start again. A sync started
+after one that ended other than by SIGTERM or SIGINT (a crash, a `kill -9`, a power cut)
+sends no `up` until it has tried a full pass of every
 collection: its first pass reads only the edits, and may miss the damage. A pass that
 fails then says `down` at once, as ever. So after a power cut the monitor hears nothing
 for as long as the first pass, one interval and a full pass take. A full pass makes a
@@ -500,6 +502,35 @@ answers slowly. The log says how long yours takes (`full pass done`). Give the m
 window well over that, or it calls down a sync that is well. A sync that its database
 ends says `down` once at each start: with the database damaged there is nowhere to keep
 that it was said, so how often is up to the pause the supervisor makes between starts.
+
+### One sync on a database
+
+A second `trove-sync` on a database another one works on is refused before it touches
+it, by whatever path or symbolic link it was given:
+
+```text
+trove-sync: another trove-sync (pid 4242) is at work on /path/to/trove.db; stop it first
+```
+
+The first goes on, and the monitor is not told. The lock is on a file beside the
+database, `trove.db-sync.lock`, and ends with the process that took it, a `kill -9`
+included: the file stays, holds nobody up, and is not to be deleted while a sync runs.
+Clients and the server never meet it. Two things it does not stop:
+
+- a `trove-sync` of 0.3.1 or older, which knows no lock: stop it before you start
+  another;
+- the `sqlite3` command line tool: stop the sync before you change the database by hand.
+
+`trove-sync` ends with one of these codes:
+
+| code | why | what it says |
+|---|---|---|
+| 0 | asked to stop (SIGTERM, SIGINT) | |
+| 1 | it failed: SQLite did (damage, a full disk, an error of reading or writing), or an error nobody foresaw | a traceback |
+| 2 | the config or the database did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a newer schema, a file system with no locks, another `trove-sync` at work | one line |
+
+Let the service manager start it again after 1 and 2 alike: a volume that was not
+mounted yet is a 2 as well.
 
 ## A damaged database
 
@@ -663,7 +694,9 @@ the `sqlite3` command line tool.
      sync; a lone value on a date, and two dates in `group_by` with a `bucket`,
      where `trove.toml` does not declare the date. A `[briefing]` section asks the
      same questions: check yours.
-2. **Stop `trove-sync`** and copy the database, as the account that runs it:
+2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.1 and
+   older know no lock, so the old one and the new one would both work on the database.
+   Copy the database, as the account that runs it:
 
    ```bash
    (umask 077 && sqlite3 /path/to/trove.db ".backup '/path/to/trove-before-upgrade.db'")
@@ -706,7 +739,8 @@ the `sqlite3` command line tool.
 
 ### Going back
 
-1. Stop `trove-sync` and the clients that run the server.
+1. Stop `trove-sync` and the clients that run the server. The version you go back to may
+   know no lock (0.3.1 and older): see that the newer one has ended before you start it.
 2. Make `trove.toml` one the older version reads, or it does not start. Before 0.2.0,
    take `[write.accounts]` out, if you added it. Before 0.2.3, take `window_days` out
    of every source that has it, put `coverage = "window"` there beside its

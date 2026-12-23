@@ -24,7 +24,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Self
 
-from trove.errors import DatabaseNotFound
+from trove.errors import DatabaseNotFound, DatabaseUnfit
 
 log = logging.getLogger("trove.db")
 
@@ -497,6 +497,10 @@ def open_writer(path: Path) -> WriterConnection:
         _enable_wal(conn)
         conn.execute("PRAGMA foreign_keys=ON")
         migrate(conn)
+        # A file with no right to write it opens all the same when it was left in WAL
+        # mode, and is refused at the first page written: let that be here. The number
+        # is not used, and 0 is what it is.
+        conn.execute("PRAGMA user_version = 0")
     except BaseException:
         conn.close()
         raise
@@ -522,7 +526,7 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
                 raise
             time.sleep(0.01)
     if str(mode).lower() != "wal":
-        raise RuntimeError(f"the database did not switch to WAL: journal_mode is {mode}")
+        raise DatabaseUnfit(f"the database did not switch to WAL: journal_mode is {mode}")
 
 
 # Byte 18 of the file header: the journal mode the file was last left in.
@@ -688,7 +692,7 @@ def _statements(script: str) -> list[str]:
 
 def _check_not_newer(version: int) -> int:
     if version > SCHEMA_VERSION:
-        raise RuntimeError(
+        raise DatabaseUnfit(
             f"database schema {version} is newer than this code ({SCHEMA_VERSION})"
         )
     return version

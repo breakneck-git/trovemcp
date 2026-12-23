@@ -83,6 +83,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   did not start (`ImportError: cannot import name 'UnexpectedToolError'`), and with
   `markdown-it-py` before 4.3 a code span of spaces alone was written back with
   more of them, though `read_body` had said `lossless`.
+- One `trove-sync` at a time works on a database: a second one is refused in one line
+  that names the first by its pid, and ends with 2. Before, without `[write]` both worked,
+  with twice the requests, and once one was stopped the server said that the sync was
+  stopped. The lock is on a new file beside the database, `<database>-sync.lock`, and
+  ends with its process, however that ends. 0.3.1 and older do not know it: **stop the
+  old `trove-sync` before you start this one**, and this one before you go back.
+- `trove-sync` ends with 2, not 1, when its database cannot be opened: no directory for
+  it, no right to it, a newer schema, no WAL. It is still 1 when SQLite fails (damage, a
+  full disk). A service manager told to start it again after 1 alone needs 2 as well.
 
 ### Fixed
 
@@ -203,6 +212,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes of one that was there before is gone with it.
 - A config with no `[hosts.<name>]` is refused with the word to add one. Before, with
   no `TROVE_HOST` either, it said to set `TROVE_HOST` to one of an empty list.
+- A database `trove-sync` cannot open is told in one line, not in a traceback, and one
+  of a newer schema is told to the monitor too (`down`).
 
 ## [0.3.1] - 2026-12-22
 

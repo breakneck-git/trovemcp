@@ -1,0 +1,305 @@
+"""One `trove-sync` at a time on a database, and one line when it cannot be opened.
+
+Every case starts the process itself. A second sync on the same file is refused
+before it touches it, and the first and its monitor do not notice. The lock goes with
+its process, however that ends, and readers never meet it.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_server_stdio import _call, _payload
+from test_sync_heartbeat import monitor, ran, said  # noqa: F401 - fixture
+from test_sync_runner import (  # noqa: F401 - fixture
+    CONFIG,
+    process_env,
+    runner_fake,
+    trove_sync,
+    wait_for_runs,
+)
+
+from trove import db
+
+# One pass at the start and then nothing: what changes afterwards, another changed.
+STILL = CONFIG.replace("incremental_interval_s = 1", "incremental_interval_s = 3600")
+NOW = "2026-10-17T07:00:00.000Z"
+
+not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root is held by no mode of a file")
+
+
+@contextmanager
+def syncing(env: dict[str, str], path: Path) -> Iterator[subprocess.Popen]:
+    """A `trove-sync` at work on `path`, its first full pass made; killed at the end."""
+    proc = subprocess.Popen([trove_sync()], env=env, stderr=subprocess.DEVNULL)
+    try:
+        assert wait_for_runs(path, {"full"}) >= {"full"}
+        yield proc
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def lock_of(path: Path) -> Path:
+    return path.with_name(path.name + "-sync.lock")
+
+
+def pid_in(path: Path) -> str:
+    """The pid the lock beside `path` names, once it names one."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if lock_of(path).is_file() and (text := lock_of(path).read_text().strip()):
+            return text
+        time.sleep(0.05)
+    raise AssertionError("the lock names nobody")
+
+
+def meta(path: Path) -> list[tuple[str, str, str]]:
+    reader = db.open_reader(path)
+    try:
+        return [tuple(row) for row in reader.execute(
+            "SELECT key, value, updated_at FROM sync_meta ORDER BY key")]
+    finally:
+        reader.close()
+
+
+def settled(path: Path) -> list[tuple[str, str, str]]:
+    """`meta` once it has stood still for half a second."""
+    deadline = time.monotonic() + 30
+    seen = meta(path)
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        before, seen = seen, meta(path)
+        if seen == before:
+            return seen
+    raise AssertionError("sync_meta goes on changing")
+
+
+def status(env: dict[str, str]) -> dict[str, Any]:
+    """The answer of the server's `status`, but for the ages in it."""
+    answer = _payload(_call(Path(env["TROVE_CONFIG"]), "status", TROVE_DB=env["TROVE_DB"])[1])
+    return {"sync_meta": answer["sync_meta"],
+            "stopped_at": answer["freshness"]["stopped_at"],
+            "warning": answer["freshness"]["warning"]}
+
+
+def refused(env: dict[str, str]) -> str:
+    """What `trove-sync` says as it ends with 2: one line, whatever it is."""
+    ended = ran(env)
+    assert ended.returncode == 2, ended.stderr
+    assert ended.stderr.startswith("trove-sync: "), ended.stderr
+    assert ended.stderr.count("\n") == 1, ended.stderr
+    return ended.stderr
+
+
+@pytest.mark.parametrize("by", ["path", "link"])
+def test_a_second_sync_is_refused_and_leaves_no_trace(
+    tmp_path: Path, fake, monitor, by: str  # noqa: F811
+) -> None:
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL, TROVE_HEARTBEAT_URL=monitor.url)
+    second = dict(env)
+    if by == "link":
+        (tmp_path / "other").mkdir()
+        link = tmp_path / "other" / "link.db"
+        link.symlink_to(path)
+        second["TROVE_DB"] = str(link)
+    with syncing(env, path) as first:
+        before = settled(path), status(env)
+        monitor.requests.clear()
+
+        why = refused(second)
+
+        assert f"another trove-sync (pid {first.pid}) is at work on {second['TROVE_DB']}" in why
+        assert first.poll() is None
+        assert said(monitor) == []
+        assert (settled(path), status(env)) == before
+
+
+def test_a_second_sync_is_refused_though_the_lock_names_nobody(tmp_path: Path, fake) -> None:
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    with syncing(env, path):
+        for text in (b"", b"\xff no number"):
+            lock_of(path).write_bytes(text)
+            assert f"another trove-sync is at work on {path}" in refused(env)
+
+
+def test_a_killed_sync_leaves_the_database_free(tmp_path: Path, fake) -> None:
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    with syncing(env, path) as first:
+        first.send_signal(signal.SIGKILL)
+        first.wait(timeout=30)
+        assert pid_in(path) == str(first.pid)  # nobody tidied up
+
+        following = ran(env, until=lambda: pid_in(path) != str(first.pid))
+
+    assert following.returncode == 0, following.stderr
+
+
+def test_a_sync_asked_to_stop_is_followed_at_once(tmp_path: Path, fake) -> None:
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    with syncing(env, path) as first:
+        first.terminate()
+        assert first.wait(timeout=30) == 0
+        assert lock_of(path).read_bytes() == b""  # it names nobody who is gone
+
+        following = ran(env, until=lambda: bool(pid_in(path)))
+
+    assert following.returncode == 0, following.stderr
+
+
+def test_the_lock_is_its_owners_alone_and_a_reader_does_not_meet_it(tmp_path: Path, fake) -> None:
+    """A lock can be taken on a file merely readable: a group that reads this one
+    could hold it against the sync."""
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    with syncing(env, path):
+        assert lock_of(path).stat().st_mode & 0o777 == 0o600
+        assert status(env)["sync_meta"]
+
+
+def test_a_database_with_no_lock_beside_it_is_taken(tmp_path: Path, fake) -> None:
+    """As 0.3.1 and those before it left theirs."""
+    path = tmp_path / "t.db"
+    db.open_writer(path).close()
+    assert not lock_of(path).exists()
+
+    with syncing(process_env(tmp_path, fake.base_url, STILL), path) as first:
+        assert first.poll() is None
+        assert pid_in(path) == str(first.pid)
+
+
+def _made(root: Path) -> Path:
+    (root / "d").mkdir()
+    path = root / "d" / "t.db"
+    db.open_writer(path).close()
+    return path
+
+
+def no_directory(root: Path) -> tuple[Path, str]:
+    return root / "missing" / "t.db", "No such file or directory"
+
+
+def a_file_for_a_directory(root: Path) -> tuple[Path, str]:
+    (root / "file").write_text("")
+    return root / "file" / "t.db", "Not a directory"
+
+
+def no_right_to_the_file(root: Path) -> tuple[Path, str]:
+    path = _made(root)
+    path.chmod(0)
+    return path, "unable to open database file"
+
+
+def no_right_to_write_the_file(root: Path) -> tuple[Path, str]:
+    """Left as a kill leaves it, in WAL mode: SQLite opens it all the same."""
+    path = _made(root)
+    assert db._header_mode(path) == db._WAL
+    path.chmod(0o440)
+    return path, "attempt to write a readonly database"
+
+
+def no_right_to_write_a_file_closed_well(root: Path) -> tuple[Path, str]:
+    path = _made(root)
+    db.close_writer(db.open_writer(path), path)
+    path.chmod(0o440)
+    return path, "attempt to write a readonly database"
+
+
+def a_closed_directory(root: Path) -> tuple[Path, str]:
+    path = _made(root)
+    path.parent.chmod(0o500)
+    return path, "Permission denied"
+
+
+def a_closed_directory_with_the_lock_in_it(root: Path) -> tuple[Path, str]:
+    path = _made(root)
+    lock_of(path).touch(0o600)
+    path.parent.chmod(0o500)
+    return path, "database"  # in which words, is SQLite's affair
+
+
+def a_lock_with_no_right_to_it(root: Path) -> tuple[Path, str]:
+    """As one that root made leaves the account of the service."""
+    path = _made(root)
+    lock_of(path).touch(0)
+    return path, "Permission denied"
+
+
+def a_newer_schema(root: Path) -> tuple[Path, str]:
+    path = _made(root)
+    raw = sqlite3.connect(path)
+    db.set_meta(raw, "db_schema", str(db.SCHEMA_VERSION + 1), NOW)
+    raw.commit()
+    raw.close()
+    return path, (f"database schema {db.SCHEMA_VERSION + 1} is newer than this code "
+                  f"({db.SCHEMA_VERSION})")
+
+
+@pytest.mark.parametrize("broken", [
+    no_directory, a_file_for_a_directory, a_newer_schema,
+    *(pytest.param(case, marks=not_root) for case in (
+        no_right_to_the_file, no_right_to_write_the_file,
+        no_right_to_write_a_file_closed_well, a_closed_directory,
+        a_closed_directory_with_the_lock_in_it, a_lock_with_no_right_to_it)),
+])
+def test_a_database_that_cannot_be_opened_is_one_line_and_a_down(
+    tmp_path: Path, fake, monitor, broken  # noqa: F811
+) -> None:
+    env = process_env(tmp_path, fake.base_url, TROVE_HEARTBEAT_URL=monitor.url)
+    path, why = broken(tmp_path)
+    env["TROVE_DB"] = str(path)
+    try:
+        line = refused(env)
+    finally:
+        if path.parent.is_dir():
+            path.parent.chmod(0o700)
+
+    assert str(path) in line and why in line
+    if why == "Permission denied":
+        assert str(lock_of(path)) in line  # the file to put right
+    (told,) = said(monitor)
+    assert told.startswith("down database: ") and why in told
+    assert str(tmp_path) not in told
+    assert fake.requests == []
+
+
+_NO_LOCKS = """
+import errno, fcntl, os
+
+def flock(fd, how):
+    raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+
+fcntl.flock = flock
+from trove.sync import runner
+runner.main()
+"""
+
+
+def test_a_file_system_with_no_locks_is_refused(
+    tmp_path: Path, fake, monitor  # noqa: F811
+) -> None:
+    env = process_env(tmp_path, fake.base_url, TROVE_HEARTBEAT_URL=monitor.url)
+    path = tmp_path / "t.db"
+
+    ended = subprocess.run([sys.executable, "-c", _NO_LOCKS], env=env,
+                           capture_output=True, text=True, timeout=30, check=False)
+
+    assert ended.returncode == 2, ended.stderr
+    assert ended.stderr.count("\n") == 1 and str(lock_of(path)) in ended.stderr
+    (told,) = said(monitor)
+    assert told.startswith("down database: ") and "not supported" in told
+    assert not path.exists()

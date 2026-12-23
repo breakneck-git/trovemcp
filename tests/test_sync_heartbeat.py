@@ -797,6 +797,6 @@ def test_a_database_that_cannot_be_made_is_told_without_its_path(
 
     ended = ran(env)
 
-    assert ended.returncode == 1, ended.stderr
+    assert ended.returncode == 2, ended.stderr
     assert said(monitor) == [f"down database: {why}"]
     assert path in ended.stderr  # the log says where

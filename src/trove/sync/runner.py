@@ -1,8 +1,9 @@
 """The sync process of one host: `trove-sync`.
 
-One loop, one writer connection open for the whole life of the process. Each
-tick is one pass over every collection, full or incremental, and the next tick
-never starts before the current one ends. A full pass comes every
+One process at a time on a database (`db_lock.py`), one loop, one writer
+connection open for the whole life of the process. Each tick is one pass over
+every collection, full or incremental, and the next tick never starts before the
+current one ends. A full pass comes every
 `full_interval_s`, when a collection has no mark yet, or when a schema changed
 at start; after a start with marks the first tick is incremental, so the time
 the host was down is caught up first, and the full pass follows.
@@ -64,7 +65,13 @@ from urllib.parse import urlsplit
 from trove import body_search, db, sources
 from trove.cli import answer_flags
 from trove.config import find_config
-from trove.errors import ConfigInvalid, TroveError
+from trove.errors import (
+    ConfigInvalid,
+    DatabaseNotOpened,
+    DatabaseTaken,
+    DatabaseUnfit,
+    TroveError,
+)
 from trove.notion import (
     API_URL,
     LOOPBACK,
@@ -78,6 +85,7 @@ from trove.settings import Settings, Source, load_settings, token
 from trove.sync import (
     accounts,
     bodies,
+    db_lock,
     discover,
     export,
     heartbeat,
@@ -764,6 +772,10 @@ def main() -> None:
     the pass under way ends as failed, its attempt with the error, and the
     writer is closed well inside launchd's ExitTimeOut.
 
+    It ends with 2, and one line of why, when its config or its database does not
+    let it begin, another `trove-sync` on the database included; with 1 and a
+    traceback when SQLite fails (damage, a full disk), at the start too.
+
     TROVE_NOTION_URL is for tests only: it points the process at a fake Notion
     on loopback instead of the API.
     """
@@ -800,10 +812,41 @@ def main() -> None:
     )
     heartbeat_url = heartbeat.url_from(os.environ)
     try:
-        _sync(settings, client, stop, writers, peer, heartbeat_url)
+        with db_lock.held(settings.host.db_path):
+            _sync(settings, client, stop, writers, peer, heartbeat_url)
+    except DatabaseTaken as exc:
+        # The monitor is not told: the sync it watches is at work.
+        print(f"trove-sync: {exc}", file=sys.stderr)
+        sys.exit(2)
+    except DatabaseNotOpened as exc:
+        print(f"trove-sync: {exc}", file=sys.stderr)
+        heartbeat.send(heartbeat_url, False, f"database: {exc.why}")
+        sys.exit(2)
     except sqlite3.Error as exc:
         # It ends the process, and a supervisor starts it again: the monitor is told.
         heartbeat.send(heartbeat_url, False, f"database: {passes.describe(exc)}")
+        raise
+
+
+# What SQLite answers when it is not let at the file; any other error of its own is a
+# failure of the database, not of the way to it.
+_NOT_LET_IN = (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM)
+
+
+def _open(path: Path) -> db.WriterConnection:
+    """The writer of the database at `path`; DatabaseNotOpened when it is not to be
+    had: no right to the file or its directory, a newer schema, no WAL."""
+    try:
+        return db.open_writer(path)
+    except DatabaseUnfit as exc:
+        raise DatabaseNotOpened(path, str(exc)) from exc
+    except OSError as exc:
+        # Its text holds the path, which the monitor is not to have.
+        raise DatabaseNotOpened(path, exc.strerror or type(exc).__name__) from exc
+    except sqlite3.Error as exc:
+        # The low byte is the primary code, the rest says which kind of it.
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF in _NOT_LET_IN:
+            raise DatabaseNotOpened(path, str(exc)) from exc
         raise
 
 
@@ -811,14 +854,7 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
           writers: accounts.Accounts, peer: Peer | None, heartbeat_url: str | None) -> None:
     """Open the database and run the sync on it, with the socket for writes where
     there is a [write], until `stop`; the database closed at the end, however it ends."""
-    try:
-        conn = db.open_writer(settings.host.db_path)
-    except OSError as exc:
-        # Before SQLite has a say: no directory, a volume not mounted, no right to it.
-        # The text of an OSError holds the path, which the monitor is not to have.
-        why = exc.strerror or type(exc).__name__
-        heartbeat.send(heartbeat_url, False, f"database: {why}")
-        raise
+    conn = _open(settings.host.db_path)
     runner: Runner | None = None
     server: WriteServer | None = None
     try:

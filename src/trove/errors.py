@@ -150,6 +150,30 @@ class DatabaseNotHeld(DatabaseNotFound):
         self.code = code
 
 
+class DatabaseUnfit(TroveError):
+    """The writer was given a file it does not go on with, though SQLite opens it."""
+
+
+class DatabaseNotOpened(TroveError):
+    """The sync cannot begin on its database. `why` is without the path, for the
+    monitor; `detail`, where given, is said in its place to who reads the log."""
+
+    def __init__(self, path: Path | str, why: str, detail: str | None = None) -> None:
+        super().__init__(f"the database {path} cannot be opened: {detail or why}")
+        self.path = str(path)
+        self.why = why
+
+
+class DatabaseTaken(TroveError):
+    """Another `trove-sync` is at work on the database."""
+
+    def __init__(self, path: Path | str, pid: int | None) -> None:
+        who = "another trove-sync" if pid is None else f"another trove-sync (pid {pid})"
+        super().__init__(f"{who} is at work on {path}; stop it first")
+        self.path = str(path)
+        self.pid = pid
+
+
 class DatabaseSchema(TroveError):
     """The file's `db_schema` is not one this server reads."""
 
