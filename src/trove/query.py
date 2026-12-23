@@ -36,7 +36,7 @@ from trove.write_values import (
 
 __all__ = [
     "ANY_OF", "BODY_TEXT_MAX", "QueryResult", "body_texts", "condition_fields", "names_no_id",
-    "range_on", "run_query", "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids",
+    "range_on", "refuse_mistyped", "run_query", "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
@@ -281,6 +281,42 @@ def range_on(where: Any, field: str) -> str | None:
     alternatives included; None when there is none."""
     return next((operator for test in _tests_of(where, field) if isinstance(test, dict)
                  for operator in test if operator in _DATE_OPERATORS), None)
+
+
+# What a field of each of these types is compared with, null aside: Python takes True for
+# 1, and a value of any other type equals none, which looks like no such items.
+_TAKES: dict[str, tuple[Callable[[Any], bool], str]] = {
+    "number": (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool), "a number"),
+    "checkbox": (lambda v: isinstance(v, bool), "true or false"),
+}
+
+
+def refuse_mistyped(where: Any, field: str, kind: str | None, reached: bool) -> None:
+    """BadCondition when the condition compares `field`, of the type `kind` in Notion,
+    with a value of another type, or asks a part of a number or a checkbox. `reached`
+    is for the end of a path: a set of values, which a list is compared with and
+    `contains` asks for one of. An `in` or `not_in` without a list, and an operator
+    unknown, are left for `run_query` to refuse."""
+    if kind not in _TAKES:
+        return
+    fits, takes = _TAKES[kind]
+    for test in _tests_of(where, field):
+        for operator, operand in (test if isinstance(test, dict) else {"eq": test}).items():
+            if operator == "contains" and not reached:
+                raise BadCondition(
+                    field,
+                    f"{field} is of type {kind}, and contains looks for a part of a text; "
+                    f"compare it with {takes}",
+                )
+            if operator in ("in", "not_in"):
+                values = operand if isinstance(operand, (list, tuple, set)) else ()
+            else:
+                values = [operand] if operator in ("eq", "not", "contains") else ()
+            for value in _leaves(list(values)) if reached else values:
+                if value is not None and not fits(value):
+                    raise BadCondition(
+                        field, f"{field} is of type {kind} and takes {takes}, not {repr(value)[:60]}"
+                    )
 
 
 def names_no_id(where: Any, field: str) -> bool:

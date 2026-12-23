@@ -885,6 +885,9 @@ the `sqlite3` command line tool.
      `fields`: that section answers `broken` until you delete them from `trove.toml`;
    - a section of `briefing` lists at most 100000 characters of items: one that is longer
      says `cut: "chars"` and `next_offset`, and `query` gives the rest;
+   - a condition on a number takes a number, not `true` or `"5"`, and one on a checkbox
+     takes `true` or `false`, not `1`; `contains` on either is refused. Check the `where`
+     of your briefing sections: one that does not fit answers `broken`;
    - a second `trove-sync` on a database is refused, with or without `[write]`: if you
      run two on one, keep one (see *One sync on a database*). It makes the lock file
      beside the database, so its account needs the right to make files there;

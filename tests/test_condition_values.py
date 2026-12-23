@@ -87,3 +87,71 @@ def test_an_empty_test_of_a_field_is_refused_with_what_to_write(
 
 def test_a_condition_on_no_field_is_every_item(tools: Tools) -> None:
     assert found(tools, {}) == [11, 12, 13]
+
+
+# --- a value of another type than the field's -------------------------------------
+
+
+def _where_each(field: str, test: Any) -> list[dict[str, Any]]:
+    """The test alone, and as an alternative behind one that every item satisfies."""
+    return [{field: test}, {"any_of": [{"archived": False}, {field: test}]}]
+
+
+@pytest.mark.parametrize("test", [
+    True, {"eq": False}, {"not": True}, {"in": [1, True]}, {"not_in": [False]}, "1", {"in": ["1"]}, [True],
+], ids=str)
+@pytest.mark.parametrize("field", ["Fee", "Loans.Fee"])
+def test_a_number_is_compared_with_a_number_alone(tools: Tools, field: str, test: Any) -> None:
+    collection = "members" if "." in field else "loans"
+    for where in _where_each(field, test):
+        with pytest.raises(BadCondition, match=f"{field}.*of type number.*takes a number"):
+            tools.query(collection, where)
+
+
+@pytest.mark.parametrize("test", [
+    1, {"eq": 0}, {"not": 1}, {"in": [True, 1]}, {"not_in": [0]}, "true", [1],
+], ids=str)
+@pytest.mark.parametrize("field", ["Paid", "archived", "Member.Left"])
+def test_a_checkbox_is_compared_with_true_or_false_alone(
+    tools: Tools, field: str, test: Any
+) -> None:
+    for where in _where_each(field, test):
+        with pytest.raises(BadCondition, match=f"{field}.*takes true or false"):
+            tools.query("loans", where)
+
+
+@pytest.mark.parametrize("field, operand", [
+    ("Fee", "1"), ("Fee", 1), ("Fee", ""), ("Paid", "true"), ("Paid", True), ("archived", False),
+])
+def test_contains_on_a_number_or_a_checkbox_is_refused(
+    tools: Tools, field: str, operand: Any
+) -> None:
+    for where in _where_each(field, {"contains": operand}):
+        with pytest.raises(BadCondition, match=f"{field}.*contains looks for a part of a text"):
+            tools.query("loans", where)
+
+
+@pytest.mark.parametrize("where, kept", [
+    ({"Fee": 1}, [12]), ({"Fee": 1.0}, [12]), ({"Fee": 0}, [13]), ({"Fee": {"in": [0, 1]}}, [12, 13]),
+    ({"Fee": None}, [11]), ({"Fee": {"not": None}}, [12, 13]), ({"Fee": {"not": 1}}, [11, 13]),
+    ({"Fee": {"exists": True}}, [12, 13]),
+    ({"Paid": True}, [12]), ({"Paid": {"not": True}}, [11, 13]), ({"Paid": {"in": [False]}}, [11, 13]),
+    ({"archived": False}, [11, 12, 13]), ({"Member.Left": True}, [12]), ({"Member.Left": False}, [13]),
+    # A path reaches a set of values: contains asks whether the value is one of them.
+    ({"Member.Left": {"contains": True}}, [12]), ({"Member.Left": [True]}, [12]),
+], ids=str)
+def test_a_value_of_the_fields_type_is_compared_as_before(
+    tools: Tools, where: dict[str, Any], kept: list[int]
+) -> None:
+    assert found(tools, where) == kept
+
+
+def test_a_list_on_a_field_that_holds_one_value_is_refused(tools: Tools) -> None:
+    for where in ({"Fee": [1]}, {"Fee": {"in": [[1]]}}, {"Paid": [True]}):
+        with pytest.raises(BadCondition, match="takes (a number|true or false)"):
+            tools.query("loans", where)
+
+
+def test_contains_through_a_path_takes_a_value_of_the_end_fields_type(tools: Tools) -> None:
+    with pytest.raises(BadCondition, match="Member.Left.*takes true or false"):
+        tools.query("loans", {"Member.Left": {"contains": 1}})

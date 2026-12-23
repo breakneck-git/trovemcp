@@ -67,6 +67,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   JSON, as `query` does, and then says `cut: "chars"` and `next_offset`; `count` is of all
   that matched. Before, a section without a `limit` gave every item, however long. There
   is still no default `limit`.
+- **Breaking:** a number is compared with a number alone and a checkbox with `true` or
+  `false` alone, null aside, at the end of a path too; `contains` on either is refused.
+  Before, `{"Fee": true}` found the items with 1 there and `{"Paid": 1}` the ticked ones,
+  while `{"Fee": "1"}` and `{"Fee": {"contains": "1"}}` answered 0 with no word of why. At
+  the end of a path `contains` with a value of the right type works as before. What a
+  formula or a rollup gives is compared as before.
 - A value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused
   when `trove.toml` is read, by the sync and the server alike, and the refusal names the
   field and the values there are. Before, no page had a date by it: a range answered 0

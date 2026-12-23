@@ -78,7 +78,7 @@ from trove.flatten import (
 from trove.join import Path as JoinPath
 from trove.join import parse_path
 from trove.notion import GONE, STOPPED
-from trove.query import condition_fields, range_on
+from trove.query import condition_fields, range_on, refuse_mistyped
 from trove.schema_map import (
     BODY,
     MAYBE_DATES,
@@ -697,6 +697,14 @@ class Answer:
         """The path a field name stands for (join.py), None for a field."""
         return parse_path(self, name, text)
 
+    def _kind(self, name: str, field_name: str) -> str | None:
+        """The type of a field in Notion; a key of the page, which shadows the property
+        of its name, is its own, but for `archived`, a checkbox like any other."""
+        if field_name in PAGE_KEYS:
+            return "checkbox" if field_name == "archived" else field_name
+        schema = self._current(name).schema
+        return schema.type_of(schema.id_of(field_name) or "")
+
     def check_condition(
         self,
         name: str,
@@ -722,7 +730,8 @@ class Answer:
         field it is still shown, by the type of its own value.
 
         A range of dates on a field of a type that is never a date is refused
-        whatever the pages hold: it would select none, and look like no such items.
+        whatever the pages hold: it would select none, and look like no such items. So
+        is a value of another type on a number or a checkbox, at the end of a path too.
         """
         cached = self._current(name)
         schema = cached.schema
@@ -736,7 +745,9 @@ class Answer:
         if sort:
             asked.append((sort, False, False, BadSort))
         for field_name, is_condition, path_ok, refusal in asked:
-            if self.path(name, field_name) is not None:
+            if (path := self.path(name, field_name)) is not None:
+                if is_condition:
+                    refuse_mistyped(where, field_name, self._kind(path.collection, path.last), True)
                 if not path_ok:
                     raise refusal(
                         field_name,
@@ -753,8 +764,9 @@ class Answer:
                     field_name, f"{window_line(schema, pid, gone=False)}; no condition is taken on it"
                 )
             if field_name in PAGE_KEYS or pid is not None:
-                # A key of the page shadows the property of its name.
-                kind = field_name if field_name in PAGE_KEYS else schema.type_of(pid or "")
+                kind = self._kind(name, field_name)
+                if is_condition:
+                    refuse_mistyped(where, field_name, kind, False)
                 operator = range_on(where, field_name) if is_condition else None
                 if operator is not None and kind not in MAYBE_DATES:
                     raise BadCondition(field_name, _no_date(field_name, kind, operator))
