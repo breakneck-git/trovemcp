@@ -759,11 +759,16 @@ def _in(field: str, value: Any, operand: Any) -> bool:
 
     For a list field one element among the alternatives is enough: a list is never
     equal to a lone value, so comparing the list itself alone would answer nothing,
-    silently. An alternative that is a list is compared with the value whole.
+    silently. An alternative that is a list is compared with the value whole. Null
+    among them is no value, as it is alone.
     """
     _require_list(field, "in", operand)
+    if None in operand and _whole(value, None):
+        return True
     if isinstance(value, list):
-        return _whole_among(value, operand) or any(leaf in operand for leaf in _leaves(value))
+        return _whole_among(value, operand) or any(
+            leaf is not None and leaf in operand for leaf in _leaves(value)
+        )
     return value in operand
 
 

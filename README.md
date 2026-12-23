@@ -877,6 +877,8 @@ the `sqlite3` command line tool.
      same questions: check yours.
 
    In the next version:
+   - null among the values of `in` and `not_in` finds or leaves out the items with no
+     value, on every field: a condition that has it may select other items than before;
    - a second `trove-sync` on a database is refused, with or without `[write]`: if you
      run two on one, keep one (see *One sync on a database*). It makes the lock file
      beside the database, so its account needs the right to make files there;

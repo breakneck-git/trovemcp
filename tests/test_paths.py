@@ -204,7 +204,7 @@ def gaps(tmp_path) -> Iterator[Tools]:
         ("loans", "Tags", [["power", "heavy"]], ()),
         ("loans", "Tags", [[]], (12, 13, 14)),
         ("loans", "Tags", [["heavy", "power"], "Nothing"], (11,)),
-        ("loans", "Tags", [None], ()),
+        ("loans", "Tags", [None], (12, 13, 14)),
         # A path that ends in a relation.
         ("checkins", "Loan.Member", [[page_id(1)]], (41,)),
         ("checkins", "Loan.Member", [["Greta"]], (41,)),
@@ -213,7 +213,7 @@ def gaps(tmp_path) -> Iterator[Tools]:
         # A path that does not.
         ("checkins", "Loan.Tags", [["heavy", "power"]], (41,)),
         ("checkins", "Loan.Tags", [[]], (42, 43, 45)),
-        ("checkins", "Loan.Tags", [None], ()),
+        ("checkins", "Loan.Tags", [None], (42, 43, 45)),
     ],
 )
 def test_not_in_keeps_exactly_the_rows_in_does_not(

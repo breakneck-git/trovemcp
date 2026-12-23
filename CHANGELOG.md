@@ -52,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text changed. 0.3.1 did so for a field that cannot be named there at all.
 - Not said in 0.3.0: since that version `status` gives `full_error_at` in `sync_state`
   of each collection, when its last failed full pass began, beside `full_error`.
+- **Breaking:** null among the values of `in` and `not_in` is no value, as null alone
+  is: `{"in": [null, "Open"]}` finds the empty ones too, and `{"not_in": [null]}` leaves
+  them out. Before, an empty title or text, an empty list, a relation with no page and a
+  path that reaches nothing were not found by the first and were kept by the second.
 - A value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused
   when `trove.toml` is read, by the sync and the server alike, and the refusal names the
   field and the values there are. Before, no page had a date by it: a range answered 0
