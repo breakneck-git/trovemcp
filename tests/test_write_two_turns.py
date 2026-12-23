@@ -453,6 +453,44 @@ def test_a_call_that_breaks_before_its_row_leaves_both_turns_free(
     assert _free(daemon)
 
 
+def test_a_revert_whose_row_cannot_be_read_is_journaled_as_any_write_that_breaks(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which turns it takes is told by that row, before the call has one of its own: the
+    failure is met again within the call, and answered and journaled there."""
+    with daemon.conn:
+        write_id = daemon.conn.execute(
+            "INSERT INTO writes(created_at, op, state, target_kind, target_id) "
+            "VALUES ('2026-10-01T00:00:00.000Z', 'update_page', 'done', 'page', ?)",
+            (P1,)).lastrowid
+    assert write_id is not None
+
+    def broken(row: object) -> str:
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(daemon.service, "_done_op", broken)
+
+    answer = daemon.revert(write_id, profile="wide")
+
+    assert answer["code"] == "internal_error", answer
+    assert "nothing was written" in answer["error"]
+    row = daemon.conn.execute("SELECT op, state FROM writes ORDER BY id DESC LIMIT 1").fetchone()
+    assert tuple(row) == ("revert", "failed")
+    assert _free(daemon)
+
+
+@pytest.mark.parametrize("parent", [None, 7])
+def test_a_page_made_under_no_parent_is_refused_with_a_code(
+    daemon: Daemon, parent: object
+) -> None:
+    answer = daemon.call(op="create_page", profile="wide", parent=parent, properties={})
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    row = daemon.conn.execute("SELECT op, state FROM writes ORDER BY id DESC LIMIT 1").fetchone()
+    assert tuple(row) == ("create_page", "refused")
+    assert _free(daemon)
+
+
 def test_a_write_that_breaks_unsent_is_told_so_though_another_write_was_sent_meanwhile(
     daemon: Daemon, fake: FakeNotion, calls: Calls, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -704,8 +704,9 @@ class Reverts:
         (`body_write.by_hand`) from the row that holds the body before, `began`.
 
         A revert left `pending`, or closed `unknown` as its daemon stopped
-        (`close_stopped`), was under way when its daemon stopped (a write
-        holds the daemon alone: none of this process is under way now). One
+        (`close_stopped`), was under way when its daemon stopped (writes of
+        bodies go one at a time, and this revert is one: no other of this process
+        is under way now). One
         whose row still says that no request of it went (`UNSENT`) moved
         nothing: it is closed `failed` with no read of the body, and passed
         over; the revert goes on from the one before it, and a body changed

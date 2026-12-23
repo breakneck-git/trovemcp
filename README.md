@@ -1135,7 +1135,7 @@ meanwhile, so read it before writing it again.
 answer is lost is `sync_down` too: nothing was read.
 
 Writes through Trove wait for each other in two lines, one write of each at a time, and
-reads wait for neither:
+reads wait for neither, but for `list_views`, which stands in the second:
 
 - writes of a body: `append_body`, `replace_body`, `update_block`, `delete_blocks`;
 - writes of the rest: properties, comments, a page made in a collection, schemas, views,
@@ -1435,7 +1435,8 @@ Notion keeps the text in another form — the write has landed, but its answer h
 `body_version` null and a `warning` (null and no `warning` where that body could
 not be read), and its `revert` is refused
 `version_conflict`, so that it does not erase the edit: read the body before
-writing again. A write of a body that stopped part-way is looked at so too: where the
+writing again. A page in the body renamed meanwhile, by an `update_page` through Trove
+too, is such an edit: its title is part of the body. A write of a body that stopped part-way is looked at so too: where the
 body is not the one the part that landed left, its `revert` is refused, and says what
 to do by hand. The `revert` of a `replace_body`, an `update_block` or a
 `delete_blocks` is such a write itself; an edit made inside a block that the last

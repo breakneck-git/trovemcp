@@ -689,12 +689,20 @@ class WriteService:
         return (bodies, others) if op is None or op in _BODY_AND_MORE else (others,)
 
     def _reverse_asked(self, write_id: Any) -> str | None:
-        """The operation a revert of `write_id` carries out; None where none is told."""
+        """The operation a revert of `write_id` carries out; None where none is told, or
+        its row cannot be read: the call has no row of its own yet to journal that in, so
+        `_revert`, which reads the same row in its turns, meets the failure and tells it."""
         if isinstance(write_id, bool) or not isinstance(write_id, int) \
                 or not 0 < write_id <= _ROW_ID_MAX:
             return None
-        row = self._conn.execute("SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
-        return None if row is None else REVERSE.get(self._done_op(row))
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
+            return None if row is None else REVERSE.get(self._done_op(row))
+        except Exception:
+            log.warning("which turns the revert of write %d takes is not known: it takes both",
+                        write_id, exc_info=True)
+            return None
 
     def _journaled(self, call: Call, *, kept_by: str | None, arrived: float,
                    parse: Callable[[str], body_blocks.Parsed]) -> dict:
