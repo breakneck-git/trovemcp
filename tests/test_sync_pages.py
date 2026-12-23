@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 import json
 import logging
 import sqlite3
@@ -51,7 +52,7 @@ from trove.notion import (
 )
 from trove.server import Tools
 from trove.settings import Settings, Source, SyncSettings, load_settings
-from trove.sync import heartbeat, outside, write
+from trove.sync import heartbeat, outside, passes, write
 from trove.sync.runner import Runner
 
 DS_NEW = "00000000-0000-4000-8000-0000000000d4"
@@ -2489,6 +2490,49 @@ def test_a_page_back_while_a_sweep_reads_has_the_next_pass_sweep_too(
     sweep(conn, fake, path, windows(3))
     assert last_run(conn)["kind"].startswith("incremental")
 
+
+
+@pytest.mark.parametrize("how", ["moved", "restored"])
+def test_pages_the_daemon_takes_out_of_the_trash_during_a_sweep_stay(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, how: str
+) -> None:
+    """The sweep has read the page above in the trash; before it marks anything the daemon
+    moves the child out from under it, or restores the page above. What the sweep read is
+    older than those rows: neither the child nor the page under it is marked gone, and
+    the next pass sweeps, for the pages it passed over may be gone all the same."""
+    top, child, grandchild, _other = family(fake)
+    sweep(conn, fake, path, T0)
+    fake.trash(top["id"])
+    settings = settings_for(db_path=path)
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+    client, daemon = client_for(fake), client_for(fake)
+    read = client.get_page
+
+    def get_page(page_id: str) -> dict:
+        answer = read(page_id)
+        if page_id == top["id"]:
+            if how == "moved":
+                fake.set_parent(child["id"], {"type": "workspace", "workspace": True})
+            else:
+                fake.restore(top["id"])
+            live = daemon.get_page(child["id"] if how == "moved" else top["id"])
+            assert passes.write_through(conn, daemon, settings, pages, {}, live,
+                                        daemon.received_at(), None) is not None
+        return answer
+
+    ticks = itertools.count()
+    clock = lambda: db.stamp(windows(100) + timedelta(milliseconds=next(ticks)))
+    with (mock.patch.object(client, "get_page", get_page),
+          mock.patch.object(db, "utc_now", clock)):
+        outside.outside_pass(conn, client, settings, pages, db.stamp(windows(100)))
+
+    assert last_run(conn)["kind"] == "full"
+    assert {child["id"], grandchild["id"]} <= set(in_pages(conn))
+    assert (top["id"] in in_pages(conn)) == (how == "restored")
+    sweep(conn, fake, path, windows(101))
+    assert last_run(conn)["kind"] == "full"
+    assert {child["id"], grandchild["id"]} <= set(in_pages(conn))
 
 
 # -- a row of a collection gone has the next pass sweep ------------------------------

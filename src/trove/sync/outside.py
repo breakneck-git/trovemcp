@@ -168,6 +168,7 @@ def outside_pass(
             }
             candidates = live - met.outside - met.held.keys()
             sent = client.stats().requests
+            asked_at = client.received_at() or now  # before the first of the reads
             read: dict[str, dict | None] = {}
             passes.mark_confirmed_gone(
                 conn, client, source, candidates, now, max(trash.left, 0),
@@ -175,6 +176,7 @@ def outside_pass(
             )
             met.seen.update(read)
             met.by_id.update(read)
+            met.read_at.update(dict.fromkeys(read, asked_at))
             trash.left -= client.stats().requests - sent  # one budget for both
             trash.forget()  # the reads by id may have found a page above in the trash
         # `trash` reads by id what it has not seen, and adds it: a copy is walked.
@@ -182,7 +184,7 @@ def outside_pass(
         # it counted refuted is marked gone here.
         under = {i for i, seen in list(met.seen.items())
                  if seen is not None and not flagged_gone(seen) and trash.under(i)}
-        counters.pages_gone += write.mark_gone(conn, source, under, now)
+        counters.pages_gone += _mark_under(conn, source, met, under, now)
     except BaseException as exc:
         finish(passes.describe(exc))
         raise
@@ -191,6 +193,41 @@ def outside_pass(
     else:
         finish(passes.describe(NotionIncomplete(gap)), newest_read=True)
     return counters
+
+
+def _mark_under(
+    conn: sqlite3.Connection, source: Source, met: _Met, under: set[str], now: str
+) -> int:
+    """Mark gone the pages of `under`, those the pass read under a page in the trash; how
+    many were. One the daemon has written since, or that stands under a page it has (a
+    page taken out from under the trash, one above it restored), stays as it is: what the
+    pass read is older than the row. It may be gone all the same, so the next pass sweeps."""
+    with db.locked(conn):  # no write of the daemon between the check and the marks
+        written = {i: at for i in under if (at := _written_since(conn, met, i)) is not None}
+        count = write.mark_gone(conn, source, under - written.keys(), now)
+        if written:
+            with write.transaction(conn):
+                write.note_sweep(conn, max(written.values()))
+    return count
+
+
+def _written_since(conn: sqlite3.Connection, met: _Met, page_id: str) -> str | None:
+    """When the answer came that a live row of the page, or of one above it up to the one
+    in the trash, was made from, if later than the pass read that page."""
+    above: str | None = page_id
+    passed: set[str] = set()
+    while above is not None and above not in passed:
+        passed.add(above)
+        seen = met.seen.get(above)
+        if seen is None:
+            return None
+        row = conn.execute(
+            "SELECT fetched_at FROM pages WHERE id = ? AND gone_at IS NULL", (above,)
+        ).fetchone()
+        if row is not None and write.read_later(row[0], met.read_at[above]):
+            return row[0]
+        above = None if flagged_gone(seen) else parent_page(seen)
+    return None
 
 
 class NoSweepYet(TroveError):
@@ -317,6 +354,8 @@ class _Met:
     # What the pass read of each page outside databases, listed or by id: its
     # deletion flags and parent; None for one that is no page now (`passes.no_page_now`).
     seen: dict[str, dict | None] = field(default_factory=dict)
+    # When the answer each of `seen` was read from came, or a time before it.
+    read_at: dict[str, str] = field(default_factory=dict)
     # Those of `seen` read by id, not as search listed them.
     by_id: set[str] = field(default_factory=set)
     # The live ones met under a page marked gone, held to the end of the reads:
@@ -342,7 +381,7 @@ class _Trash:
     def __init__(self, conn: sqlite3.Connection, client: NotionClient, source: Source,
                  met: _Met, left: int) -> None:
         self._conn, self._client = conn, client
-        self._seen, self._by_id = met.seen, met.by_id
+        self._seen, self._by_id, self._read_at = met.seen, met.by_id, met.read_at
         self.left = left
         self._stopped = False
         self._refusals = PageRefusals(passes.live_page_probe(conn, client, source))
@@ -367,11 +406,13 @@ class _Trash:
         if page_id not in self._seen:
             if not _marked_gone(self._conn, page_id):
                 return False
+            asked_at = self._client.received_at() or ""
             found = self._read(page_id)
             if found is False:
                 self._known[page_id] = None
                 return None
             self._seen[page_id] = found
+            self._read_at[page_id] = asked_at
             self._by_id.add(page_id)
         seen = self._seen[page_id]
         known = False if seen is None else (flagged_gone(seen) or self.under(page_id))
@@ -549,6 +590,7 @@ def _read(
         if (page.get("parent") or {}).get("type") not in passes.ELSEWHERE:
             continue  # a page of a data source is its collection's
         met.seen[page["id"]] = seen_of(page)
+        met.read_at[page["id"]] = fetched_at
         if not listed:
             met.by_id.add(page["id"])
         if flagged_gone(page):

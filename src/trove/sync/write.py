@@ -262,7 +262,7 @@ def upsert_pages(
     return results
 
 
-def _read_later(held: str | None, fetched_at: str) -> bool:
+def read_later(held: str | None, fetched_at: str) -> bool:
     """Whether a row whose answer came at `held` was made from a later answer than the
     one that came at `fetched_at`. Asked inside the transaction that writes.
 
@@ -287,7 +287,7 @@ def _upsert_row(
     leaves its edit time as it was, is queued for its first. Moved to a collection that
     keeps no bodies, it takes none along.
 
-    A row already made from a later answer (`_read_later`) stays as it is: a pass that
+    A row already made from a later answer (`read_later`) stays as it is: a pass that
     listed the page before a write through the daemon must not put the old values back.
     An equal time writes: the same answer again. A later `last_edited_time` writes
     whatever the times: Notion's clock, not this host's, says the answer is newer,
@@ -307,7 +307,7 @@ def _upsert_row(
     ).fetchone()
     if old is not None:
         gone = old["gone_at"] is not None
-        later = _read_later(old["fetched_at"], fetched_at)
+        later = read_later(old["fetched_at"], fetched_at)
         if later and (gone or page["last_edited_time"] <= old["last_edited_time"]):
             return Upsert(changed=False, revived=False)
         if (not gone and old["fetched_at"] is not None and fetched_at < old["fetched_at"]
@@ -516,7 +516,7 @@ def mark_gone(
     dropped; how many were set.
 
     With `fetched_at` — when the answer that showed the page gone came — the row
-    takes that time too, by the rule of `upsert_page` (`_read_later`): an older
+    takes that time too, by the rule of `upsert_page` (`read_later`): an older
     answer, of a pass that read the page live before, cannot bring it back; a
     row made from a later answer stays as it is.
 
@@ -541,7 +541,7 @@ def mark_gone(
             if held is not None:
                 if row["fetched_at"] != held[page_id]:
                     continue
-            elif fetched_at is not None and _read_later(row["fetched_at"], fetched_at):
+            elif fetched_at is not None and read_later(row["fetched_at"], fetched_at):
                 continue
             conn.execute(
                 "UPDATE pages SET gone_at = ?, fetched_at = COALESCE(?, fetched_at) "

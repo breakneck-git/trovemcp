@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.
+- A page outside databases taken out of the trash through the daemon while the daily sweep
+  read the pages (moved from under a page in the trash, or the page above it restored) is no
+  longer marked gone until the next sweep.
 - The files of one export are of one state of the database. Before, a page the daemon
   moved to another database while the export ran could be in no file of it, or in two.
 - **Breaking:** `trove-export-check` ends with 1 on a file with no `items`, or with
