@@ -29,7 +29,7 @@ from db_fixtures import (
 
 from trove.answers import query
 from trove.catalog import Catalog
-from trove.errors import BadCondition, UnknownCollection
+from trove.errors import BadCondition, CollectionUnavailable, UnknownCollection
 from trove.schema_map import SchemaMap, resolve, rollup_targets
 from trove.server import Tools
 from trove.settings import Settings, bare, load_settings
@@ -659,6 +659,16 @@ def test_a_relation_into_no_synced_database_says_so(
     lent: SyncDb, how: Callable[..., Settings]
 ) -> None:
     tools = tools_of(how(lent, undeclared(settings_for(lent.path)), "members"))
+    with pytest.raises(BadCondition, match="Member points at a database Trove does not sync"):
+        tools.query("loans", {"Member": "Greta"})
+
+
+def test_a_relation_out_of_the_sync_is_not_blamed_on_another_collection(lent: SyncDb) -> None:
+    settings = _excluded(lent, undeclared(settings_for(lent.path)), "members")
+    tools = tools_of(_gone(lent, settings, "branches"))
+    with pytest.raises(CollectionUnavailable, match="data source is gone"):
+        tools.query("branches")
+
     with pytest.raises(BadCondition, match="Member points at a database Trove does not sync"):
         tools.query("loans", {"Member": "Greta"})
 
