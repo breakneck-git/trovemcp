@@ -94,10 +94,7 @@ class IdleEnds:
             (end.collection, end.started_at)).fetchone()
         if ended is not None:
             return
-        write.record_attempt(self._conn, end.collection, "incremental", end.started_at, None)
-        write.record_success(self._conn, end.collection, end.started_at)
-        write.add_to_hour(self._conn, "incremental_idle", end.collection,
-                          write.hour_of(end.started_at), end.counters)
+        write.record_idle(self._conn, end.collection, end.started_at, end.counters)
 
     def _failing(self, collection: str) -> bool:
         """Whether the last attempt recorded of the collection ended with an error."""

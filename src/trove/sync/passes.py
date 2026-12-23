@@ -601,17 +601,16 @@ def finish_incremental(
         attempt.ends.add(source.name, started_at, counters)
         return
     with attempt.ends.recorded():
+        if error is None and counters.pages_upserted == 0:
+            write.record_idle(conn, source.name, started_at, counters)
+            return
         write.record_attempt(conn, source.name, "incremental", started_at, error)
         if error is None:
             write.record_success(conn, source.name, started_at)
-        if error is None and counters.pages_upserted == 0:
-            write.add_to_hour(conn, "incremental_idle", source.name,
-                              write.hour_of(started_at), counters)
-        else:
-            write.write_run(
-                conn, "incremental", source.name, started_at, db.utc_now(),
-                error is None, error, counters,
-            )
+        write.write_run(
+            conn, "incremental", source.name, started_at, db.utc_now(),
+            error is None, error, counters,
+        )
 
 
 def _incremental_ended(conn: sqlite3.Connection, source: Source, started_at: str,

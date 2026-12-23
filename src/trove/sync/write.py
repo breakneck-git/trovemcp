@@ -845,6 +845,14 @@ def record_success(conn: sqlite3.Connection, collection: str, at: str) -> None:
     conn.execute("UPDATE sync_state SET success_at = ? WHERE collection = ?", (at, collection))
 
 
+def record_idle(conn: sqlite3.Connection, collection: str, at: str, c: RunCounters) -> None:
+    """The incremental pass begun at `at` ended well and wrote no row: its marks, and its
+    counters in the hour's row; inside the caller's transaction."""
+    record_attempt(conn, collection, "incremental", at, None)
+    record_success(conn, collection, at)
+    add_to_hour(conn, "incremental_idle", collection, hour_of(at), c)
+
+
 _COUNTERS = [f.name for f in fields(RunCounters)]
 # Summed into the hour's idle row; seen_lag_max_s is a maximum, not a sum.
 _SUMMED = [name for name in _COUNTERS if name != "seen_lag_max_s"]
