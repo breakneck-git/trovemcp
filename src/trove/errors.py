@@ -150,6 +150,17 @@ class DatabaseNotHeld(DatabaseNotFound):
         self.code = code
 
 
+class DatabaseNotReadable(TroveError):
+    """The system does not let this account at the file."""
+
+    def __init__(self, path: Path | str) -> None:
+        super().__init__(
+            f"sync database {path} cannot be opened: this account has no right to read it, "
+            "or to search a directory above it; put the rights right, then ask again"
+        )
+        self.path = str(path)
+
+
 class DatabaseUnfit(TroveError):
     """The writer was given a file it does not go on with, though SQLite opens it."""
 

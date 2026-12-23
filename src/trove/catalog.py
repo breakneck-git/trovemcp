@@ -23,7 +23,8 @@ Consistency with a live writer (WAL: one read transaction is one snapshot):
   The one connection and the cache are used under one lock: a selection, and a
   check of the cache with its reread, each hold it whole.
 
-Refusals: no file is `DatabaseNotFound` when the Catalog is made. A file the
+Refusals: no file is `DatabaseNotFound` when the Catalog is made. A file this account
+has no right to read is `DatabaseNotReadable`, raised per call. A file the
 sync does not hold open in a directory the reader cannot write fails on
 the first query, not on connect; that is `DatabaseNotHeld`, raised per call —
 the connection is dropped and the next call tries again. A file of a
@@ -41,7 +42,7 @@ import json
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from pathlib import Path
@@ -58,8 +59,8 @@ from trove.errors import (
     BadValueField,
     CollectionUnavailable,
     DatabaseBusy,
-    DatabaseNotFound,
     DatabaseNotHeld,
+    DatabaseNotReadable,
     DatabaseSchema,
     DatabaseUnreadable,
     TroveError,
@@ -288,8 +289,9 @@ class Catalog:
         self._settings = settings
         self._path = Path(settings.host.db_path)
         self._now = now
-        if not self._path.is_file():
-            raise DatabaseNotFound(self._path)
+        # No right to the file is refused per answer: it may be given meanwhile.
+        with suppress(DatabaseNotReadable):
+            db.check_there(self._path)
         self._conn: sqlite3.Connection | None = None
         self._cache: dict[str, _Cached] = {}
         # Guards _conn and _cache; reentrant, as a refusal inside a read closes.

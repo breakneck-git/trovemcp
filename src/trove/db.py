@@ -24,7 +24,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Self
 
-from trove.errors import DatabaseNotFound, DatabaseUnfit
+from trove.errors import DatabaseNotFound, DatabaseNotReadable, DatabaseUnfit
 
 log = logging.getLogger("trove.db")
 
@@ -602,11 +602,26 @@ def _header_mode(path: Path) -> int | None:
     return header[18] if len(header) == 19 else None
 
 
-def open_reader(path: Path) -> sqlite3.Connection:
-    """Open an existing database read-only; a missing file is an error."""
-    path = Path(path)
-    if not path.is_file():
+def check_there(path: Path) -> None:
+    """DatabaseNotFound for no file at `path`; DatabaseNotReadable for one this account
+    has no right to read, or to look for."""
+    try:
+        found = stat.S_ISREG(os.stat(path).st_mode)
+    except PermissionError:
+        raise DatabaseNotReadable(path) from None
+    except OSError:
+        found = False
+    if not found:
         raise DatabaseNotFound(path)
+    if not os.access(path, os.R_OK):
+        raise DatabaseNotReadable(path)
+
+
+def open_reader(path: Path) -> sqlite3.Connection:
+    """Open an existing database read-only; one that is not there, or not to be read
+    by this account, is an error (`check_there`)."""
+    path = Path(path)
+    check_there(path)
     # as_uri() escapes '#', '?' and '%', which would otherwise end or alter the path.
     uri = path.resolve().as_uri() + "?mode=ro"
     # The MCP server reads from worker threads; the caller serialises the use.

@@ -35,6 +35,7 @@ from trove.errors import (
     ConfigInvalid,
     DatabaseBusy,
     DatabaseNotHeld,
+    DatabaseNotReadable,
     DatabaseSchema,
     TroveError,
 )
@@ -73,9 +74,9 @@ LEVEL_TOOLS: Mapping[str, tuple[str, ...]] = {
 }
 WRITE_TOOLS = frozenset(name for names in LEVEL_TOOLS.values() for name in names)
 # A database the server starts on and answers each call with: its schema is not
-# one read here, the sync does not hold the file, or it is busy. No file, and a
-# file that cannot be read, stop a server with a profile at start.
-_NOT_READ_NOW = (DatabaseSchema, DatabaseNotHeld, DatabaseBusy)
+# one read here, the sync does not hold the file, this account has no right to it, or
+# it is busy. No file, and a damaged one, stop a server with a profile at start.
+_NOT_READ_NOW = (DatabaseSchema, DatabaseNotHeld, DatabaseNotReadable, DatabaseBusy)
 
 
 

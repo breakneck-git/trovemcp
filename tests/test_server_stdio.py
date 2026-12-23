@@ -613,11 +613,37 @@ def _busy(sync_db: SyncDb) -> Iterator[None]:
         holder.close()
 
 
+@contextmanager
+def _no_right(path: Path) -> Iterator[None]:
+    if os.geteuid() == 0:
+        pytest.skip("root is held by no mode of a file")
+    mode = path.stat().st_mode & 0o777
+    path.chmod(0)
+    try:
+        yield
+    finally:
+        path.chmod(mode)
+
+
+@contextmanager
+def _no_right_to_the_file(sync_db: SyncDb) -> Iterator[None]:
+    with _no_right(sync_db.path):
+        yield
+
+
+@contextmanager
+def _no_right_to_the_directory(sync_db: SyncDb) -> Iterator[None]:
+    with _no_right(sync_db.path.parent):
+        yield
+
+
 @pytest.mark.parametrize("profile", [{}, {"TROVE_PROFILE": "editor"}], ids=["none", "named"])
 @pytest.mark.parametrize(
     ("state", "said"),
-    [(_not_held, "does not hold it open"), (_busy, "is busy (SQLITE_")],
-    ids=["not_held", "busy"],
+    [(_not_held, "does not hold it open"), (_busy, "is busy (SQLITE_"),
+     (_no_right_to_the_file, "this account has no right to read it"),
+     (_no_right_to_the_directory, "this account has no right to read it")],
+    ids=["not_held", "busy", "no_right_to_file", "no_right_to_directory"],
 )
 def test_a_database_not_read_now_is_every_calls_refusal_with_or_without_a_profile(
     sync_db: SyncDb,
