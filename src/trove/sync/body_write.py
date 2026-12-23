@@ -675,7 +675,7 @@ def guarded(conn: sqlite3.Connection, journal: Journal, page_id: str, writer: Wr
     try:
         return call()
     except (Failed, Refused):
-        raise  # `writes._call` ends the row by its code
+        raise  # `WriteService._journaled` ends the row by its code
     except Exception as exc:
         if not (writer.sent and journal.pending()):
             _failed_row(journal, writer, exc)
