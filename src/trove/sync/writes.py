@@ -1654,7 +1654,7 @@ class WriteService:
         me = self._client.get_self()
         bot = me.get("id")
         if not isinstance(bot, str) or not bot:
-            raise NotionIncomplete(f"/v1/users/me answered no id: {me!r}")
+            raise NotionIncomplete("/v1/users/me answered no id")
         self._bot_id = bot
         return bot
 

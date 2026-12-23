@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 from trove import body_search, db
-from trove.flatten import capped, page_icon, page_parent
+from trove.flatten import capped, page_icon, page_parent, strip_people
 from trove.notion import STOPPED, RequestStats
 from trove.schema_map import property_name
 from trove.settings import Source
@@ -134,7 +134,7 @@ def change_schema(
         made = change(json.loads(old) if old is not None else None)
         if made is None:
             return False
-        schema = made
+        schema = strip_people(made)  # a title or a description may mention one
         if old is not None and json.loads(old).get("properties") == schema.get("properties"):
             if json.loads(old) != schema:
                 conn.execute(

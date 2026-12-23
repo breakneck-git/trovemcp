@@ -96,6 +96,7 @@ from trove.sync import (
     heartbeat,
     outside,
     passes,
+    people,
     write,
     write_journal,
     writeback,
@@ -283,6 +284,7 @@ class Runner:
                 db.set_meta(self._conn, key, value, now)
             body_queue.ensure(self._conn)
             body_search.claim(self._conn, now)
+            people.claim(self._conn, now)
             write.record_process_start(self._conn, now)
         discover.register(self._conn, self._settings)
         discover.discover(self._conn, self._client, self._settings, now)
@@ -877,6 +879,9 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
         if scrubbed:
             log.info("journal: signed links of files Notion hosts taken out of %d rows",
                      scrubbed)
+        scrubbed = people.scrub(conn)
+        if scrubbed:
+            log.info("what is not kept of a person taken out of %d rows", scrubbed)
         runner = Runner(
             conn, client, settings,
             exporter=export.exporter_for(conn, settings, clock=db.now_utc),

@@ -70,6 +70,9 @@ META_KEYS = frozenset(
         # The last row of the journal `writes` the scrub of signed links went
         # through (`write_journal.scrub_signed_links`).
         "journal.scrubbed_through",
+        # The `process_started_at` of the last process that keeps no more of a person
+        # than `flatten.PERSON_KEYS` (`sync/people.py`).
+        "people.kept_by",
         # The page the writeback of dates tried last: the next pass goes on after it
         # (`sync/writeback.LAST_PAGE`).
         "writeback.last_page",

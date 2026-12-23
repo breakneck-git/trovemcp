@@ -1653,6 +1653,7 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
         "host": "example-host",
         "role": "replica",
         "process_started_at": db.stamp(T0),
+        "people.kept_by": db.stamp(T0),
         "process_stopped_at": "",
         "previous_stopped_at": "",
         "integration": "Trove test",

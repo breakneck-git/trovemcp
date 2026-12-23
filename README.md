@@ -193,7 +193,10 @@ stale. Generate it again to have it fresh.
    manage integrations → New integration*, internal. To only read, it needs
    *Read content*, and *Read user information without email addresses*:
    without it Notion gives a mention of a person as `@Anonymous`, and the
-   bodies Trove keeps say so. Copy its secret. Give each installation an
+   bodies Trove keeps say so. With the right to the addresses too it works the
+   same: of a person Trove keeps the id, the name and whether it is a person or a
+   bot, never the email address or the avatar (see *What is kept of a person*).
+   Copy its secret. Give each installation an
    integration of its own: to Notion two programs on one token are one and the
    same.
 2. **Share your databases with it.** On each database (or a page above them):
@@ -1293,6 +1296,17 @@ the database, up to twice that:
    ```
 
 3. Start `trove-sync` again.
+
+**What is kept of a person.** Where Notion gives a person or a bot (a people
+property, who made or last edited a page, a mention in a text, who verified a page,
+a rollup of these), the database, the journal of writes, the answers and the export
+have `object`, `id`, `name` and `type`, and nothing else Notion puts there: no email
+address, no avatar. A property of the type email is your data and is kept as it is,
+and so is an address written in a text or in the name of a person. Rows
+an older version wrote are cleaned when `trove-sync` starts, after a downgrade and an
+upgrade again too. What was taken out may still be read in the free pages of the
+database file until `VACUUM` (above), and in the copies of the database made before:
+delete those you do not need.
 
 **Who may write is decided by the account that connected.** The daemon asks
 the kernel for the uid of the account on the other end of each connection,

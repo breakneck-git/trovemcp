@@ -240,8 +240,27 @@ def flatten_page(
 
 
 
+# What Trove keeps of a person. Notion puts more into the same object, an avatar and,
+# with the right to read it, an email address, and may add keys later: what is not
+# named here is not kept.
+PERSON_KEYS = ("object", "id", "name", "type")
+
+
+def strip_people(value: Any) -> Any:
+    """Copy of a JSON `value` with every person in it (`"object": "user"`, a bot too),
+    at any depth, left with `PERSON_KEYS`."""
+    if isinstance(value, list):
+        return [strip_people(v) for v in value]
+    if not isinstance(value, Mapping):
+        return value
+    if value.get("object") == "user":
+        return {k: value[k] for k in PERSON_KEYS if k in value}
+    return {k: strip_people(v) for k, v in value.items()}
+
+
 def strip_volatile(properties: Mapping[str, Mapping[str, Any] | None]) -> dict[str, Any]:
-    """Copy of `properties` without what changes between reads of the same page.
+    """Copy of `properties` without what changes between reads of the same page, and
+    with no more of a person than Trove keeps (`strip_people`).
 
     A `file` element carries a signed link that lives an hour: `file.url` and
     `file.expiry_time` are dropped; `name`, `type` and an `external` url stay.
@@ -254,7 +273,7 @@ def strip_volatile(properties: Mapping[str, Mapping[str, Any] | None]) -> dict[s
         if not isinstance(prop, Mapping):
             out[pid] = prop
             continue
-        prop = dict(prop)
+        prop = strip_people(prop)
         if prop.get("type") == "files" and isinstance(prop.get("files"), list):
             prop["files"] = [strip_file(f) for f in prop["files"]]
         out[pid] = prop
@@ -279,10 +298,11 @@ def strip_file(element: Any) -> Any:
 def strip_record(value: Any) -> Any:
     """`before_json` or `after_json` of a row of the journal of writes as a write
     keeps it: the properties by `strip_volatile`, an icon and a cover by
-    `strip_file`; the rest as it is."""
+    `strip_file`, a person anywhere by `strip_people`. Not under `asked`: that is what
+    the caller sent, its values by the names of the properties, not Notion's objects."""
     if not isinstance(value, Mapping):
         return value
-    out = dict(value)
+    out = {k: v if k == "asked" else strip_people(v) for k, v in value.items()}
     if isinstance(out.get("properties"), Mapping):
         out["properties"] = strip_volatile(out["properties"])
     for key in ("icon", "cover"):

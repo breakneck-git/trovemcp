@@ -196,6 +196,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   body of the page into the index of the search again. Before, every changed property did,
   and a pass over many edited pages took several times longer than without bodies. A new
   title is still found at once. (#146)
+- **Breaking:** of a person Trove keeps and answers `object`, `id`, `name` and `type` alone.
+  Before, what else Notion put in the same object was kept too: the avatar and, for an
+  integration with the right to read email addresses, the address. `verified_by` of a
+  verification, in the answers and the export, and `before` and `after` of `writes` no
+  longer have `avatar_url`, `person` and `bot`. Properties of the type email, the versions
+  of pages and `revert` are as before. `trove-sync` takes the rest out of the rows already
+  written when it first starts, which may take a minute on a large database (41 s
+  measured for 100,000 pages and 20,000 writes, a person in each). It stays in
+  the free pages of the file until `VACUUM`, and in copies of the database made
+  before: README says how to run it.
 
 ## [0.3.2] - 2026-12-23
 

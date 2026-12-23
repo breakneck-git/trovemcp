@@ -604,8 +604,13 @@ class Journal:
 
 
 def _spelled(fields: dict[str, Any]) -> dict[str, Any]:
-    """The fields of a row with its `target_id` as the API spells an id, however
-    the request spelled it: `writes` compares it as it is stored."""
+    """The fields of a row as the journal keeps them: `before_json` and `after_json`
+    with no more of a person than `strip_record` leaves, whichever write made them, and
+    `target_id` as the API spells an id, however the request spelled it: `writes`
+    compares it as it is stored."""
+    fields = {key: canonical_json(strip_record(json.loads(value)))
+              if key in ("before_json", "after_json") and value and '"user"' in value
+              else value for key, value in fields.items()}
     target = fields.get("target_id")
     if not isinstance(target, str):
         return fields
