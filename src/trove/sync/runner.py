@@ -879,13 +879,16 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
     try:
         conn = _open(settings.host.db_path)
         # Rows an older daemon wrote, before anything else writes the journal.
-        scrubbed = write_journal.scrub_signed_links(conn)
+        scrubbed = write_journal.scrub_signed_links(conn, stop)
         if scrubbed:
             log.info("journal: signed links of files Notion hosts taken out of %d rows",
                      scrubbed)
-        scrubbed = people.scrub(conn)
+        scrubbed = people.scrub(conn, stop)
         if scrubbed:
             log.info("what is not kept of a person taken out of %d rows", scrubbed)
+        if stop.is_set():
+            # Rows may be left: no start is recorded (`people.claim`), the next goes on.
+            return
         runner = Runner(
             conn, client, settings,
             exporter=export.exporter_for(conn, settings, clock=db.now_utc),

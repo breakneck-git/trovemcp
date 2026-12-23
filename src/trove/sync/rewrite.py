@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -21,13 +22,14 @@ BATCH = 500
 
 def rewrite(conn: sqlite3.Connection, table: str, columns: Sequence[str], where: str,
             keep: Callable[[Any], Any], then: Callable[[list[int], int], None],
-            after: int = 0) -> int:
+            after: int = 0, stop: threading.Event | None = None) -> int:
     """Leave the JSON `columns` of the rows of `table` past the rowid `after`, those that
     `where` picks, as `keep` makes them; how many rows changed. `then` is called in the
     transaction of each batch with the rowids it changed and the last it went through.
-    After a stop, the batches before it stand."""
+    `stop` set ends it between two batches, and the caller asks it whether all the rows
+    were gone through. After a stop of any kind, the batches before it stand."""
     changed = 0
-    while True:
+    while stop is None or not stop.is_set():
         with write.transaction(conn):
             through = conn.execute(
                 f"SELECT MAX(rowid) FROM (SELECT rowid FROM {table} WHERE rowid > ? "
@@ -47,6 +49,7 @@ def rewrite(conn: sqlite3.Connection, table: str, columns: Sequence[str], where:
             then([row[-1] for row in updates], through)
         changed += len(updates)
         after = through
+    return changed
 
 
 def _kept(text: str, keep: Callable[[Any], Any]) -> str:

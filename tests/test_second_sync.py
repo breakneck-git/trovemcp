@@ -7,6 +7,7 @@ its process, however that ends, and readers never meet it.
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import socket
@@ -23,7 +24,7 @@ from typing import Any
 import pytest
 from daemon import ask
 from db_fixtures import write_toml
-from test_people_kept import MAIL, dump, older_rows
+from test_people_kept import MAIL, PERSON, SIGNED, dump, older_rows
 from test_server_stdio import _call, _payload
 from test_sync_heartbeat import monitor, ran, said  # noqa: F401 - fixture
 from test_sync_runner import (  # noqa: F401 - fixture
@@ -38,7 +39,15 @@ from trove import db
 from trove.errors import SocketNotTaken
 from trove.notion import NotionClient
 from trove.settings import load_settings
-from trove.sync import accounts, db_lock, people, runner, write_socket, writes
+from trove.sync import (
+    accounts,
+    db_lock,
+    people,
+    runner,
+    write_journal,
+    write_socket,
+    writes,
+)
 from trove.sync.write_socket import WriteServer
 
 # One pass at the start and then nothing: what changes afterwards, another changed.
@@ -441,6 +450,80 @@ def test_the_place_of_the_socket_is_given_back_however_the_start_ends(
 
     db_lock.give_back(db_lock.take(taken))
     assert not taken.exists()
+
+
+_SLOWLY = """
+import time
+from trove.sync import people, rewrite, runner, write_journal
+
+rewrite.BATCH = 1
+
+def slowly(strip):
+    def slow(value):
+        time.sleep(0.05)
+        return strip(value)
+    return slow
+
+if {links}:
+    write_journal.strip_record = slowly(write_journal.strip_record)
+else:
+    people._HELD = tuple((t, c, slowly(strip)) for t, c, strip in people._HELD)
+runner.main()
+"""
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["signed links", "people"])
+def test_a_sync_asked_to_stop_as_it_cleans_old_rows_ends_between_two_batches(
+    tmp_path: Path, short_dir: Path, fake, links: bool
+) -> None:
+    """The rows cleaned by then stay so, nothing says that all are, and the next start
+    goes on to the last."""
+    path, taken = tmp_path / "t.db", short_dir / "w.sock"
+    conn = db.open_writer(path)
+    db.set_meta(conn, "process_started_at", NOW, NOW)
+    held = json.dumps({"icon": SIGNED} if links else {"created_by": PERSON})
+    old = SIGNED["file"]["url"] if links else MAIL
+    with db.transaction(conn):
+        conn.executemany(
+            "INSERT INTO writes(created_at, op, state, before_json) "
+            "VALUES (?, 'update_page', 'done', ?)", [(NOW, held)] * 200)
+        if not links:  # the pass over the links takes the people of its rows out too
+            db.set_meta(conn, write_journal.SCRUBBED_THROUGH, "200", NOW)
+    db.close_writer(conn, path)
+
+    def left() -> int:
+        raw = sqlite3.connect(path)
+        try:
+            return raw.execute("SELECT count(*) FROM writes WHERE instr(before_json, ?)",
+                               (old,)).fetchone()[0]
+        finally:
+            raw.close()
+
+    env = process_env(tmp_path, fake.base_url, _writing(tmp_path, taken))
+    proc = subprocess.Popen([sys.executable, "-c", _SLOWLY.format(links=links)], env=env,
+                            stderr=subprocess.PIPE, text=True)
+    try:
+        until = time.monotonic() + 30
+        while left() == 200 and time.monotonic() < until:
+            time.sleep(0.02)
+        proc.send_signal(signal.SIGTERM)
+        _out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+    assert proc.returncode == 0 and "Traceback" not in err, err
+    assert 0 < left() < 200
+    marks = {key: value for key, value, _at in meta(path)}
+    assert people.KEY not in marks and marks["process_started_at"] == NOW
+    assert fake.requests == []
+    db_lock.give_back(db_lock.take(taken))
+    assert not taken.exists()
+
+    with syncing(env, path):
+        assert left() == 0
+        assert people.KEY in {key for key, _value, _at in meta(path)}
 
 
 @pytest.mark.parametrize("left", ["a file", "no directory"])

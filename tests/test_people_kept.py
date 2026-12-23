@@ -492,8 +492,8 @@ def test_a_start_stopped_part_way_is_made_whole_by_the_next(
     assert kept == {t: rows for t, rows in dump(whole).items() if t != "sync_state"}
 
 
-SIGNED = {"type": "file", "file": {"url": "https://files.example.test/a?sig=1",
-                                   "expiry_time": "2026-12-01T01:00:00.000Z"}}
+SIGNED: dict[str, Any] = {"type": "file", "file": {
+    "url": "https://files.example.test/a?sig=1", "expiry_time": "2026-12-01T01:00:00.000Z"}}
 
 
 @pytest.mark.parametrize(("table", "scrub"), [

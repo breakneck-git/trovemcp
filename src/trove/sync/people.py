@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from collections.abc import Callable
 from functools import partial
 from typing import Any
@@ -37,19 +38,20 @@ def claim(conn: sqlite3.Connection, process: str) -> None:
     db.set_meta(conn, KEY, process, process)
 
 
-def scrub(conn: sqlite3.Connection) -> int:
+def scrub(conn: sqlite3.Connection, stop: threading.Event | None = None) -> int:
     """Take what Trove does not keep of a person out of the rows; how many changed.
     The versions of the pages stay as they are: they go by the ids of people. A
     collection with a row changed has its `data_rev` moved, for a server that holds it
-    in memory. Run again, or after a stop between two batches, it ends the same. The
-    daemon runs it before it writes anything else."""
+    in memory. Run again, or after a stop between two batches, it ends the same: with
+    `stop` set, not all may be done, and `claim` is not to follow. The daemon runs it
+    before it writes anything else."""
     marks = dict(conn.execute("SELECT key, value FROM sync_meta WHERE key IN (?, ?)",
                               (KEY, "process_started_at")).fetchall())
     if KEY in marks and marks[KEY] == marks.get("process_started_at"):
         return 0
     return sum(rewrite(conn, table, columns,
                        " OR ".join(f"instr({c}, '\"user\"')" for c in columns), strip,
-                       partial(_read_anew, conn, table))
+                       partial(_read_anew, conn, table), stop=stop)
                for table, columns, strip in _HELD)
 
 

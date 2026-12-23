@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import sqlite3
+import threading
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -356,13 +357,14 @@ def past_keep(row: sqlite3.Row) -> bool:
 SCRUBBED_THROUGH = "journal.scrubbed_through"
 
 
-def scrub_signed_links(conn: sqlite3.Connection) -> int:
+def scrub_signed_links(conn: sqlite3.Connection,
+                       stop: threading.Event | None = None) -> int:
     """Take the signed links of files Notion hosts out of the rows an older
     daemon wrote, as `strip_record` keeps them now; return how many rows changed.
     Only the rows written since the last scrub are read: it marks the last row
     it went through (`SCRUBBED_THROUGH`), so a row an older daemon writes after
     a downgrade is scrubbed at the next start. The mark moves with each batch, in
-    its transaction: run again, or after a stop half way, it ends the same, and a
+    its transaction: run again, or after a `stop` half way, it ends the same, and a
     row already scrubbed is not read again. The daemon runs it before it writes
     anything else."""
     mark = conn.execute("SELECT value FROM sync_meta WHERE key = ?",
@@ -374,7 +376,7 @@ def scrub_signed_links(conn: sqlite3.Connection) -> int:
     columns = ("before_json", "after_json")
     linked = " OR ".join(f"{c} LIKE '%expiry_time%' OR {c} LIKE '%\"url\"%'" for c in columns)
     return rewrite(conn, "writes", columns, linked, strip_record, marked,
-                   after=int(mark[0]) if mark else 0)
+                   after=int(mark[0]) if mark else 0, stop=stop)
 
 
 def close_stopped(conn: sqlite3.Connection) -> int:
