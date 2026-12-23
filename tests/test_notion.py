@@ -250,7 +250,7 @@ def test_under_raising_429_a_read_is_not_sent_again_after_one(
     with client.raising_429(), pytest.raises(RateLimited) as caught:
         client.query_data_source(DS, filter=None)
 
-    assert caught.value.retry_after_s == client.retry_after_since(0) == 7
+    assert caught.value.retry_after_s == client.wait_left_since(0) == 7
     assert (len(fake.requests), time_.sleeps) == (1, [])
 
 
@@ -428,45 +428,63 @@ def test_seq_and_saw_429_since(fake: FakeNotion, time_: FakeTime) -> None:
     assert client.saw_429_since(client.seq) is False
 
 
-def test_retry_after_since(fake: FakeNotion, time_: FakeTime) -> None:
-    client = timed_client(fake, time_)
-    fake.fail(r"/query$", 429, times=1, retry_after="9")
-    client.query_data_source(DS, filter=None)
-    mark = client.seq
-    assert client.retry_after_since(mark) is None  # the 429 came before the mark
-
-    fake.fail(r"/query$", 429, times=1, retry_after="2")
-    client.query_data_source(DS, filter=None)
-    fake.fail(r"/query$", 429, times=1, retry_after="5")
-    client.query_data_source(DS, filter=None)
-    fake.fail(r"/query$", 429, times=1, retry_after="3")
-    client.query_data_source(DS, filter=None)
-
-    assert client.retry_after_since(mark) == 5
-    assert client.retry_after_since(0) == 9
-    assert client.retry_after_since(client.seq) is None
+def _limited(client: NotionClient, fake: FakeNotion, status: int = 429,
+             retry_after: str | None = None) -> None:
+    """A request answered `status` and not sent again: nobody waited yet."""
+    fake.fail(r"/query$", status, times=1, retry_after=retry_after)
+    with client.raising_429(), pytest.raises(RateLimited):
+        client.query_data_source(DS, filter=None)
 
 
-def test_retry_after_since_counts_529_and_the_back_off_step(
+def test_wait_left_since_is_what_is_left_of_the_longest_pause(
     fake: FakeNotion, time_: FakeTime
 ) -> None:
     client = timed_client(fake, time_)
-    fake.fail(r"/query$", 529, times=1, retry_after="4")
+    _limited(client, fake, retry_after="90")
+    mark = client.seq
+    assert client.wait_left_since(mark) == 0  # the 429 came before the mark
+    for said in ("20", "50", "30"):
+        _limited(client, fake, retry_after=said)
+
+    # Each request waits a moment for the rate: the pauses end that much later.
+    assert client.wait_left_since(mark) == pytest.approx(50, abs=1)
+    assert client.wait_left_since(0) == pytest.approx(90, abs=1.5)
+    time_.now += 40
+    assert client.wait_left_since(mark) == pytest.approx(10, abs=1)
+    time_.now += 40
+    assert client.wait_left_since(mark) == 0
+
+
+def test_a_pause_waited_out_before_the_repeat_is_not_left(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    client = timed_client(fake, time_)
+    fake.fail(r"/query$", 429, times=1, retry_after="9")
+
     client.query_data_source(DS, filter=None)
-    assert client.retry_after_since(0) == 4
+
+    assert time_.sleeps == [9]
+    assert client.saw_429_since(0) is True and client.wait_left_since(0) == 0
+
+
+def test_wait_left_since_counts_529_and_the_back_off_step(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    client = timed_client(fake, time_)
+    _limited(client, fake, 529, "4")
+    assert client.wait_left_since(0) == 4
 
     mark = client.seq
-    fake.fail(r"/query$", 429, times=1)  # no header: the first back-off step
-    client.query_data_source(DS, filter=None)
-    assert client.retry_after_since(mark) == 0.5
+    _limited(client, fake)  # no header: the first back-off step
+    assert client.wait_left_since(mark) == pytest.approx(0.5)
 
 
-def test_retry_after_since_ignores_a_blocked_429(fake: FakeNotion, time_: FakeTime) -> None:
+def test_wait_left_since_ignores_a_blocked_429(fake: FakeNotion, time_: FakeTime) -> None:
     client = timed_client(fake, time_)
     fake.fail(r"/query$", 429, times=1, retry_after="60", code="public_api_request_blocked")
     with pytest.raises(NotionHTTPError):
         client.query_data_source(DS, filter=None)
-    assert client.retry_after_since(0) is None
+    assert client.wait_left_since(0) == 0
 
 
 def test_error_text_has_no_token(fake: FakeNotion, time_: FakeTime) -> None:
@@ -531,7 +549,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "iter_search_pages",
         "stats",
         "saw_429_since",
-        "retry_after_since",
+        "wait_left_since",
         "raising_429",
         "iter_query_at",
         "received_at",
@@ -1109,18 +1127,17 @@ def test_a_blocked_429_is_not_retried(fake: FakeNotion, time_: FakeTime) -> None
     assert client.saw_429_since(0) is False
 
 
-def test_retry_after_since_keeps_a_bounded_list(fake: FakeNotion, time_: FakeTime) -> None:
-    # Ever shorter pauses: none matches or exceeds the one before, so without
+def test_wait_left_since_keeps_a_bounded_list(fake: FakeNotion, time_: FakeTime) -> None:
+    # Ever shorter pauses: none ends as late as the one before, so without
     # a bound each 429 would stay for the life of the process.
     client = timed_client(fake, time_)
     for n in range(200):
-        fake.fail(r"/query$", 429, times=1, retry_after=str(250 - n))  # under RETRY_AFTER_MAX_S
-        client.query_data_source(DS, filter=None)
-    mark = client.seq  # the last 429 is request mark - 1, its retry mark
+        _limited(client, fake, retry_after=str(250 - n))  # under RETRY_AFTER_MAX_S
+    mark = client.seq  # the last 429
 
-    assert len(client._429_pauses) <= 64
-    assert client.retry_after_since(mark - 2) == 51  # the latest 429 is kept
-    assert client.retry_after_since(mark) is None
+    assert len(client._429_until) <= 64
+    assert client.wait_left_since(mark - 1) == 51  # the latest 429 is kept
+    assert client.wait_left_since(mark) == 0
 
 
 def test_stop_cuts_a_retry_after_pause_short(fake: FakeNotion) -> None:
@@ -1151,7 +1168,6 @@ def test_a_retry_after_past_the_ceiling_waits_the_ceiling_and_says_so(
         client.query_data_source(DS, filter=None)
 
     assert time_.sleeps == [RETRY_AFTER_MAX_S] == [300]
-    assert client.retry_after_since(0) == RETRY_AFTER_MAX_S
     assert [r.getMessage() for r in caplog.records] == [
         "Notion asked to wait 1e+09 s; waiting 300 s"]
 

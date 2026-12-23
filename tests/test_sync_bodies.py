@@ -87,7 +87,7 @@ def put_body(fake: FakeNotion, parent: str, blocks: list[dict]) -> None:
 def runner_for(conn, fake, clock: FakeClock, settings: Settings) -> Runner:
     """A started runner, an interval after its process began: the bucket of its
     bodies holds what that interval earned."""
-    runner = Runner(conn, client_for(fake), settings, clock=clock, sleep=clock.sleep)
+    runner = Runner(conn, client_for(fake, clock=clock.seconds), settings, clock=clock, sleep=clock.sleep)
     clock.advance(settings.host.incremental_interval_s)
     runner.start()
     return runner
@@ -2198,7 +2198,7 @@ def before_a_body_429(conn, fake, clock: FakeClock, *, times: int, retry_after: 
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [block("paragraph", f"line {i}") for i in range(blocks)])
     client = NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url,
-                          sleep=clock.advance, clock=lambda: clock.now.timestamp())
+                          sleep=clock.advance, clock=clock.seconds)
     runner = Runner(conn, client, settings_for(rpm=60), clock=clock, sleep=clock.sleep)
     clock.advance(15)
     runner.start()
@@ -2208,6 +2208,44 @@ def before_a_body_429(conn, fake, clock: FakeClock, *, times: int, retry_after: 
     fake.put_page(DS_A, loan(1, db.stamp(clock.now - timedelta(seconds=90))))
     fake.fail(r"/v1/blocks/.*/children", 429, times=times, retry_after=retry_after, after=let)
     return runner
+
+
+@pytest.mark.parametrize(("waited", "times"), [
+    (290, 1),  # the client waited it all before the repeat
+    (100, 1),  # a part of it
+    (290, 3),  # the last attempt of three, which nobody repeats
+])
+def test_the_bodies_wait_for_what_is_left_of_a_wait_and_no_longer(
+    conn, fake, waited: int, times: int
+) -> None:
+    """However much of it the client waited in the pass, the first body is asked for as
+    the wait of the last 429 ends."""
+    clock = FakeClock(T0, stop_after=1)
+    runner = before_a_body_429(conn, fake, clock, times=0, retry_after="0")
+    fake.fail(r"/query$", 429, times=times, retry_after="290")
+    runner._client._sleep = lambda s: clock.advance(min(s, waited))
+    met: list[datetime] = []
+    read: list[datetime] = []
+    real = NotionClient._send
+
+    def send(self: NotionClient, *args):
+        if "/children" in args[1]:
+            read.append(clock.now)
+            clock.stop.set()
+        try:
+            return real(self, *args)
+        except Exception:
+            met.append(clock.now)
+            raise
+
+    clock.stop, clock.stop_after = threading.Event(), None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(NotionClient, "_send", send)
+        runner.run(clock.stop)
+
+    assert len(met) == times and len(read) == 1
+    # The requests of the pass after the wait are kept apart by the rate.
+    assert (read[0] - met[-1]).total_seconds() == pytest.approx(290, abs=3)
 
 
 def test_a_429_met_by_a_body_request_slows_the_sync_as_one_met_by_a_pass(

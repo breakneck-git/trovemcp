@@ -100,7 +100,8 @@ def make_runner(
     heartbeat_url: str | None = None,
 ) -> Runner:
     client = NotionClient(
-        TOKEN, version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None
+        TOKEN, version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None,
+        clock=clock.seconds,
     )
     return Runner(
         conn, client, settings or settings_for(), clock=clock, sleep=clock.sleep,
@@ -437,7 +438,8 @@ def test_pause_after_a_429_is_less_the_tick_and_at_least_retry_after(conn, fake)
     fake.fail(r"/query$", 429, times=1, retry_after="300")
     clock.stop_after = 2
     r.run(clock.stop)
-    assert clock.sleeps[1] == 300  # 240 − 15 is less than Notion asked for
+    # 240 − 15 is less than what is left of the 300, two readings of the clock later.
+    assert clock.sleeps[1] == 300 - 10
 
 
 def test_swallowed_429_still_pauses_by_retry_after(conn, fake) -> None:
@@ -459,6 +461,47 @@ def test_swallowed_429_still_pauses_by_retry_after(conn, fake) -> None:
     assert swallowed["ok"] == 1 and swallowed["gone_unchecked"] == 1
     assert clock.sleeps[0] >= 300
     assert r.backoff.active is True
+
+
+def _waiting_runner(conn, fake, clock: FakeClock) -> Runner:
+    """A runner whose client waits on the runner's own clock, as in the process."""
+    client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
+                          sleep=clock.advance, clock=clock.seconds)
+    r = Runner(conn, client, settings_for(LOANS), clock=clock, sleep=clock.sleep)
+    r.start()
+    assert r.tick() == "full"
+    return r
+
+
+def test_a_wait_the_client_took_in_the_pass_is_not_taken_again_after_it(conn, fake) -> None:
+    clock = FakeClock(T0)
+    r = _waiting_runner(conn, fake, clock)
+    fake.fail(r"/query$", 429, times=1, retry_after="290")
+    clock.stop_after = 1
+
+    r.run(clock.stop)
+
+    assert r.backoff.active is True
+    # The pass took 290 s of the wait and a moment more: longer than the interval of
+    # 120 s after a 429, so the next begins at once.
+    assert clock.sleeps == [0]
+
+
+def test_the_wait_of_the_last_attempt_is_taken_after_the_pass(conn, fake) -> None:
+    fake.put_page(DS_A, loan(3))
+    clock = FakeClock(T0)
+    r = _waiting_runner(conn, fake, clock)
+    # Read by id, page 3 is a 429 on each of the three attempts: the client waits after
+    # the first two, and gives up at the third.
+    fake.hide(page_id(3))
+    fake.fail(rf"/pages/{page_id(3)}$", 429, times=3, retry_after="290")
+    clock.advance(900)
+    clock.stop_after = 1
+
+    r.run(clock.stop)
+
+    (slept,) = clock.sleeps
+    assert slept == pytest.approx(290, abs=2)  # less what the pass did after it
 
 
 # -- baseline_ok -----------------------------------------------------------

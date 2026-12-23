@@ -57,7 +57,7 @@ HANGING_MAX = 8
 _STOP_LOOK_S = 0.1
 
 _BACKOFF_BASE_S = 0.5
-# The most 429 pauses kept for `retry_after_since`; past it the oldest goes.
+# The most 429 pauses kept for `wait_left_since`; past it the oldest goes.
 _429_PAUSES_KEPT = 64
 API_URL = "https://api.notion.com/v1"
 # How many times at most a look is taken before one write, anew each time the client
@@ -598,10 +598,10 @@ class NotionClient:
         self._requests = 0
         self._http_429 = 0
         self._last_429_seq = 0
-        # (seq, pause) of the 429s that no later-numbered 429 matches or
-        # exceeds in pause: the largest pause after any mark is among them.
+        # (seq, when its pause ends on `clock`) of the 429s that no later-numbered 429
+        # outlasts: the last end after any mark is among them.
         # Only the latest _429_PAUSES_KEPT stay.
-        self._429_pauses: list[tuple[int, float]] = []
+        self._429_until: list[tuple[int, float]] = []
         self.seq = 0
         # What is of one thread: the number of the last request it sent (`seq` may
         # already count one another thread sent since), how many of its requests
@@ -868,7 +868,7 @@ class NotionClient:
     def raising_429(self) -> Iterator[None]:
         """A request this thread sends inside is not sent again after a 429 or 529:
         RateLimited at the first, for a caller that waits itself
-        (`retry_after_since`). A 5xx and a network error are retried as ever."""
+        (`wait_left_since`). A 5xx and a network error are retried as ever."""
         before = getattr(self._mine, "raising_429", False)
         self._mine.raising_429 = True
         try:
@@ -1032,15 +1032,17 @@ class NotionClient:
         """Whether a 429 came back on any request numbered after `mark`."""
         return self._last_429_seq > mark
 
-    def retry_after_since(self, mark: int) -> float | None:
-        """The longest pause a 429 or 529 numbered after `mark` asked for, in
-        seconds (the back-off step where it named none); None if there was none.
+    def wait_left_since(self, mark: int) -> float:
+        """How many seconds are left of the pauses the 429s and 529s numbered after
+        `mark` asked for (the back-off step where one named none); 0 if there was none,
+        or this client has waited them out before its repeats.
 
-        Of the 429s since a mark more than _429_PAUSES_KEPT ever shorter
-        pauses back, the oldest are forgotten: the answer is the longest kept."""
+        Of the 429s since a mark more than _429_PAUSES_KEPT back, each pause ending
+        before the one that came earlier, the oldest are forgotten: the answer is of
+        those kept."""
         with self._lock:
-            after = [pause for seq, pause in self._429_pauses if seq > mark]
-        return max(after) if after else None
+            until = max((end for seq, end in self._429_until if seq > mark), default=None)
+        return 0.0 if until is None else max(0.0, until - self._clock())
 
     # -- transport ----------------------------------------------------------
 
@@ -1171,18 +1173,19 @@ class NotionClient:
             raise WriteUncertain(f"HTTP {status}", status)
         if status in (429, 529):  # 529 service_overload is rate limiting too
             pause = _retry_after(reply.headers.get("Retry-After"), attempt)
+            until = self._clock() + pause
             with self._lock:
                 self._http_429 += 1
                 self._last_429_seq = seq
                 # Answers of parallel requests may come back out of order.
                 while (
-                    self._429_pauses
-                    and self._429_pauses[-1][0] < seq
-                    and self._429_pauses[-1][1] <= pause
+                    self._429_until
+                    and self._429_until[-1][0] < seq
+                    and self._429_until[-1][1] <= until
                 ):
-                    self._429_pauses.pop()
-                self._429_pauses.append((seq, pause))
-                del self._429_pauses[:-_429_PAUSES_KEPT]
+                    self._429_until.pop()
+                self._429_until.append((seq, until))
+                del self._429_until[:-_429_PAUSES_KEPT]
             raise _Retry("rate limited", pause, limited=True)
         if status >= 500:
             raise _Retry(f"HTTP {status}", _backoff(attempt))

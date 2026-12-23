@@ -8,7 +8,8 @@ current one ends. A full pass comes every
 tried to read it whole, or when a schema changed at start; after a start with marks the first tick is incremental, so the time
 the host was down is caught up first, and the full pass follows.
 
-A 429 slows the host: the pause is what Notion asked for, then the interval
+A 429 slows the host: the pause is at least what is left of the wait Notion asked
+for, part or all of which the client may have waited in the pass, and the interval
 doubles from the floor up to the cap and comes back after `recover_s` without
 a 429. One met by a body request, read between ticks, does the same; a tick and
 the pause after it double the interval once, however many they met. The passes
@@ -653,7 +654,7 @@ class Runner:
             slowed = self._client.saw_429_since(mark)
             if slowed:
                 self.backoff.on_429(ended.timestamp())
-                asked = self._client.retry_after_since(mark) or 0.0
+                asked = self._client.wait_left_since(mark)
                 pause = max(self.backoff.interval() - took, asked)
             else:
                 self.backoff.on_clean(ended.timestamp())
@@ -702,7 +703,7 @@ class Runner:
                 now = self._clock()
                 self.backoff.on_429(now.timestamp(), counted=slowed)
                 slowed = True
-                asked = self._client.retry_after_since(mark) or 0.0
+                asked = self._client.wait_left_since(mark)
                 since = max(0.0, (now - began).total_seconds())
                 left = max(left, asked, self.backoff.interval() - since)
             if not self._bodies.enabled or left <= interval:

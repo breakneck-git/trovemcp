@@ -4,6 +4,7 @@ Notion, an empty fake, a clock a test moves and a reader of bodies already under
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 
@@ -25,10 +26,12 @@ def aged(worker: bodies.Worker) -> bodies.Worker:
 
 
 def client_for(
-    fake: FakeNotion, *, token: str = "t", sleep: Callable[[float], object] = lambda s: None
+    fake: FakeNotion, *, token: str = "t", sleep: Callable[[float], object] = lambda s: None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> NotionClient:
     """A client of the fake that does not wait."""
-    return NotionClient(token, version=NOTION_VERSION, base_url=fake.base_url, sleep=sleep)
+    return NotionClient(token, version=NOTION_VERSION, base_url=fake.base_url, sleep=sleep,
+                        clock=clock)
 
 
 @pytest.fixture(name="fake")
@@ -50,6 +53,10 @@ class FakeClock:
         self.sleeps: list[float] = []
         self.stop = threading.Event()
         self.stop_after = stop_after
+
+    def seconds(self) -> float:
+        """The clock of a client on this time; reading it moves nothing."""
+        return self.now.timestamp()
 
     def __call__(self) -> datetime:
         moment = self.now
