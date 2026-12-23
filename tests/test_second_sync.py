@@ -14,7 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -401,3 +401,77 @@ def test_a_socket_a_dead_sync_left_is_taken(short_dir: Path) -> None:
     WriteServer(path, type("S", (), {"handle": None})()).close()
 
     assert not path.exists()
+
+
+def _at_the_unlink(monkeypatch: pytest.MonkeyPatch, path: Path, other: Callable[[], None]
+                   ) -> None:
+    """`other` right before the socket at `path` is removed, the first time it is."""
+    real, left = Path.unlink, [other]
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == path and left:
+            left.pop()()
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+@pytest.mark.parametrize("moment", ["a start", "a stop"])
+def test_one_sync_alone_takes_the_socket_another_takes_or_leaves_right_now(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """Of two syncs started at once on a socket a dead one left, the second to remove it
+    removed the live one of the first; so did one that stopped as another started."""
+    path = short_dir / "w.sock"
+    service = type("S", (), {"handle": None, "open": lambda self: None})
+    refusals: list[str] = []
+
+    def another() -> None:
+        try:
+            WriteServer(path, service())
+        except SocketNotTaken as exc:
+            refusals.append(exc.why)
+
+    if moment == "a start":
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as dead:
+            dead.bind(str(path))
+        _at_the_unlink(monkeypatch, path, another)
+        server = WriteServer(path, service())
+        assert path.is_socket()
+        server.close()
+    else:
+        server = WriteServer(path, service())
+        _at_the_unlink(monkeypatch, path, another)
+        server.close()
+
+    assert refusals == ["another process takes writes on it; give each sync a socket of its own"]
+    assert not path.exists()
+    WriteServer(path, service()).close()  # given back
+
+
+def test_a_sync_that_closed_its_socket_leaves_the_one_the_next_made(short_dir: Path) -> None:
+    path = short_dir / "w.sock"
+    service = type("S", (), {"handle": None})()
+    first = WriteServer(path, service)
+    first.close()
+    second = WriteServer(path, service)
+
+    first.close()
+
+    assert path.is_socket()
+    with pytest.raises(SocketNotTaken):
+        WriteServer(path, service)
+    second.close()
+
+
+@not_root
+def test_a_lock_of_the_socket_with_no_right_to_it_is_named(short_dir: Path) -> None:
+    path = short_dir / "w.sock"
+    lock = lock_of(path)
+    lock.touch(mode=0)
+
+    with pytest.raises(SocketNotTaken, match="Permission denied") as refused_:
+        WriteServer(path, object())
+
+    assert str(lock.name) in str(refused_.value)
+    assert refused_.value.why == "Permission denied"  # the monitor is told no path

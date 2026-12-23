@@ -187,10 +187,10 @@ class DatabaseTaken(TroveError):
 
 class SocketNotTaken(TroveError):
     """The sync cannot take writes on its socket. `why` is without the path, for the
-    monitor."""
+    monitor; `detail`, where given, is said in its place to who reads the log."""
 
-    def __init__(self, path: Path | str, why: str) -> None:
-        super().__init__(f"the write socket {path} cannot be taken: {why}")
+    def __init__(self, path: Path | str, why: str, detail: str | None = None) -> None:
+        super().__init__(f"the write socket {path} cannot be taken: {detail or why}")
         self.path = str(path)
         self.why = why
 

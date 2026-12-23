@@ -672,7 +672,8 @@ ends says `down` once at each start: with the database damaged there is nowhere 
 that it was said, so how often is up to the pause the supervisor makes between starts.
 
 A sync whose write socket is taken by another, or cannot be made, says `down` with
-`write socket: <why>` and exits too.
+`write socket: <why>` and exits too. While it runs it holds a lock on a file beside the
+socket, `<socket>-sync.lock`, as it does on its database (below).
 
 ### One sync on a database
 

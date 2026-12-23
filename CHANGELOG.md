@@ -72,7 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `[write] socket` that another `trove-sync` takes writes on, or that cannot be made, is
   told in one line that names it, with exit code 2 and a `down` to the monitor, not in a
   traceback with 1. A live socket this account may not connect to is no longer deleted as
-  one a dead process left.
+  one a dead process left, nor is that of a `trove-sync` started or stopped at the same
+  moment: each holds a lock on a new file beside its socket, `<socket>-sync.lock`.
 - A call the daemon fails on is always answered with a code. A write on a full disk is
   `internal_error`, with `database or disk is full` and that nothing was written, where no
   request of it went to Notion, and `outcome_unknown` where one did. Before, the

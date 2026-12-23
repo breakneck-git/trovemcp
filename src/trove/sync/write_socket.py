@@ -30,12 +30,14 @@ from pathlib import Path
 from typing import Any
 
 from trove.errors import ConfigInvalid, SocketNotTaken
+from trove.sync import db_lock
 from trove.write_protocol import MAX_REQUEST, json_line
 
 log = logging.getLogger("trove.sync.write")
 
 # How long a connection may take to send its line.
 READ_TIMEOUT_S = 10.0
+_TAKEN = "another process takes writes on it; give each sync a socket of its own"
 # The name of the thread a call is carried out in.
 CALL_THREAD = "trove-sync-call"
 
@@ -159,21 +161,34 @@ class WriteServer:
         # who connected gets no socket.
         peer = peer if peer is not None else kernel_peer(self._path)
         self._service = service
+        # Held until the socket is removed: a sync that starts meanwhile would find it
+        # refusing connections, before it listens or after, and take it for a dead one's.
+        lock = _lock(self._path)
+        try:
+            self._server = self._bound(peer)
+        except BaseException:
+            db_lock.give_back(lock)
+            raise
+        self._lock: int | None = lock
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.2},
+            name="trove-sync-write", daemon=True,
+        )
+
+    def _bound(self, peer: Peer) -> _Server:
+        """The server, listening at the path; SocketNotTaken where it cannot."""
         _clear_stale(self._path)
         # Bound under a umask that leaves others out: no moment when anyone may
         # connect before the chmod. The umask is the process's, so it is put back.
         old = os.umask(0o117)
         try:
-            self._server = _Server(str(self._path), service.handle, peer)
+            server = _Server(str(self._path), self._service.handle, peer)
         except OSError as exc:
             raise SocketNotTaken(self._path, exc.strerror or str(exc)) from exc
         finally:
             os.umask(old)
         os.chmod(self._path, 0o660)
-        self._thread = threading.Thread(
-            target=self._server.serve_forever, kwargs={"poll_interval": 0.2},
-            name="trove-sync-write", daemon=True,
-        )
+        return server
 
     def start(self) -> None:
         """`service.open()`, then calls taken: the socket is this process's from the
@@ -184,15 +199,30 @@ class WriteServer:
         log.info("taking writes on %s", self._path)
 
     def close(self) -> None:
-        """Stop taking calls, finish those under way, remove the socket."""
+        """Stop taking calls, finish those under way, remove the socket. Once closed, what
+        is at the path may be another's: closing again does nothing."""
+        lock, self._lock = self._lock, None
+        if lock is None:
+            return
         if self._thread.is_alive():
             self._server.shutdown()
             self._thread.join()
         self._server.server_close()
         try:
-            self._path.unlink()
-        except FileNotFoundError:
-            pass
+            self._path.unlink(missing_ok=True)
+        finally:
+            db_lock.give_back(lock)
+
+
+def _lock(path: Path) -> int:
+    try:
+        return db_lock.take(path)
+    except db_lock.Taken:
+        raise SocketNotTaken(path, _TAKEN) from None
+    except OSError as exc:
+        why = exc.strerror or type(exc).__name__
+        raise SocketNotTaken(
+            path, why, f"its lock file {db_lock.lock_path(path)}: {why}") from exc
 
 
 def _clear_stale(path: Path) -> None:
@@ -215,5 +245,5 @@ def _clear_stale(path: Path) -> None:
             # It may be alive: one this account may not connect to, say.
             raise SocketNotTaken(path, exc.strerror or str(exc)) from exc
         else:
-            raise SocketNotTaken(path, "another process takes writes on it; "
-                                 "give each sync a socket of its own")
+            # A sync of a version that takes no lock, or another program.
+            raise SocketNotTaken(path, _TAKEN)
