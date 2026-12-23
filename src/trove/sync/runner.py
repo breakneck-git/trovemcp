@@ -829,7 +829,8 @@ def main() -> None:
 
 
 # What SQLite answers when it is not let at the file; any other error of its own is a
-# failure of the database, not of the way to it.
+# failure of the database, not of the way to it. No test has PERM: SQLite gives it when
+# the system answers EPERM to a lock on the file, which no mode of a file brings about.
 _NOT_LET_IN = (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM)
 
 

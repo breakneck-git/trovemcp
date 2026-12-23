@@ -172,7 +172,7 @@ def test_the_lock_is_its_owners_alone_and_a_reader_does_not_meet_it(tmp_path: Pa
 
 
 def test_a_database_with_no_lock_beside_it_is_taken(tmp_path: Path, fake) -> None:
-    """As 0.3.1 and those before it left theirs."""
+    """As 0.3.2 and those before it left theirs."""
     path = tmp_path / "t.db"
     db.open_writer(path).close()
     assert not lock_of(path).exists()

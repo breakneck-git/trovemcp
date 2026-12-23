@@ -517,7 +517,7 @@ database, `trove.db-sync.lock`, and ends with the process that took it, a `kill 
 included: the file stays, holds nobody up, and is not to be deleted while a sync runs.
 Clients and the server never meet it. Two things it does not stop:
 
-- a `trove-sync` of 0.3.1 or older, which knows no lock: stop it before you start
+- a `trove-sync` of 0.3.2 or older, which knows no lock: stop it before you start
   another;
 - the `sqlite3` command line tool: stop the sync before you change the database by hand.
 
@@ -526,8 +526,8 @@ Clients and the server never meet it. Two things it does not stop:
 | code | why | what it says |
 |---|---|---|
 | 0 | asked to stop (SIGTERM, SIGINT) | |
-| 1 | it failed: SQLite did (damage, a full disk, an error of reading or writing), or an error nobody foresaw | a traceback |
-| 2 | the config or the database did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a newer schema, a file system with no locks, another `trove-sync` at work | one line |
+| 1 | it failed: SQLite did (damage, no space left to write the database, an error of reading or writing), or an error nobody foresaw | a traceback |
+| 2 | the config or the database did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, a file system with no locks, another `trove-sync` at work | one line |
 
 Let the service manager start it again after 1 and 2 alike: a volume that was not
 mounted yet is a 2 as well.
@@ -694,7 +694,14 @@ the `sqlite3` command line tool.
      sync; a lone value on a date, and two dates in `group_by` with a `bucket`,
      where `trove.toml` does not declare the date. A `[briefing]` section asks the
      same questions: check yours.
-2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.1 and
+
+   In the next version:
+   - a second `trove-sync` on a database is refused, with or without `[write]`: if you
+     run two on one, keep one (see *One sync on a database*). It makes the lock file
+     beside the database, so its account needs the right to make files there;
+   - `trove-sync` ends with 2, not 1, when its database cannot be opened: a service
+     manager told to start it again after 1 alone has to be told 2 as well.
+2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:
 
@@ -740,7 +747,7 @@ the `sqlite3` command line tool.
 ### Going back
 
 1. Stop `trove-sync` and the clients that run the server. The version you go back to may
-   know no lock (0.3.1 and older): see that the newer one has ended before you start it.
+   know no lock (0.3.2 and older): see that the newer one has ended before you start it.
 2. Make `trove.toml` one the older version reads, or it does not start. Before 0.2.0,
    take `[write.accounts]` out, if you added it. Before 0.2.3, take `window_days` out
    of every source that has it, put `coverage = "window"` there beside its
