@@ -108,6 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bring back is no longer kept. One that has written it back already goes on and trashes
   what is left. Before, it brought back the part of the body the last
   call had found, and answered `ok`.
+- `read_body` after a write or a `revert` refused `version_conflict` for the body gives
+  the body as it is in Notion now. Before, where the sync keeps the body and had not seen
+  the edit yet, it went on answering with its old copy, and the write made at that version
+  was refused again, until the next pass; `with_ids` was the way around. (#142)
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.

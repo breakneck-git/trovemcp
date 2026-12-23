@@ -1204,7 +1204,9 @@ A write whose answer was lost may land late, after the last time the daemon look
 it: the answer then says it failed (it "did not land when last read"), has no known
 outcome or left a block, though it lands a moment later. The next call that names the version read before it is refused
 `version_conflict` and asks to read the page or its body again: nothing is written twice,
-and the new read shows whether the first write is there.
+and the new read shows whether the first write is there. A copy of the body the sync
+keeps is not that new read: refused for a changed body, `read_body` reads it live until
+the sync has read it anew.
 
 A block sent to the trash takes the pages and databases in it along, so
 `delete_blocks` needs more than `write` there: `delete` too where a block is

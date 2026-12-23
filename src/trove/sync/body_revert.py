@@ -573,7 +573,10 @@ def unappended_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     revert of an append whose outcome is not known can have left (`_either`);
     else None. A read Notion fails is `Failed`, raised."""
     now = body.render(body_read.tree(conn, client, page_id)).version
-    return now if now in versions else None
+    if now not in versions:
+        body_write.copy_behind(conn, page_id, now)
+        return None
+    return now
 
 
 def undeleted_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
@@ -587,15 +590,15 @@ def undeleted_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     brings a block out of the trash there). Else None. A read Notion fails is
     `Failed`, raised."""
     live = body_read.tree(conn, client, page_id)
-    if body.render(pruned(live, set(map(bare, trashed)))).version != version:
-        return None
+    now = body.render(live).version
     order = as_they_stood(trashed, siblings)
     back = [block_id for block_id in order if found_block(live, block_id, None) is not None]
-    if back != order[:len(back)]:
+    if (body.render(pruned(live, set(map(bare, trashed)))).version != version
+            or back != order[:len(back)]
+            or not at_the_end(live, page_id, by_parent(back, siblings))):
+        body_write.copy_behind(conn, page_id, now)
         return None
-    if not at_the_end(live, page_id, by_parent(back, siblings)):
-        return None
-    return order[len(back):], body.render(live).version
+    return order[len(back):], now
 
 
 def still_there(conn: sqlite3.Connection, client: NotionClient, page_id: str,

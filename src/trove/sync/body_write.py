@@ -835,7 +835,7 @@ def read_before(
     live = body_read.tree(conn, client, page_id)
     before = body.render(live)
     journal.update(before_json=canonical_json(before.markdown), version_before=before.version)
-    _at_version(before, expected)
+    _at_version(conn, page_id, before, expected)
     if erased_by is not None:
         op, instead = erased_by
         carries_all(before, op, f"use {instead} or edit it in Notion")
@@ -871,11 +871,13 @@ class OutOfTime(Failed):
         super().__init__("busy", "the seconds of the call are over")
 
 
-def _at_version(now: body.Body, expected: str, *, told: bool = False) -> None:
-    """BodyChanged unless the body `now` is the body read at `expected`: the one
-    check of the version, before the first request and before a repeat. `told`:
+def _at_version(conn: sqlite3.Connection, page_id: str, now: body.Body, expected: str, *,
+                told: bool = False) -> None:
+    """BodyChanged unless the body `now` of the page is the body read at `expected`: the
+    one check of the version, before the first request and before a repeat. `told`:
     the write says itself what of it landed (`Writer.told`)."""
     if now.version != expected:
+        copy_behind(conn, page_id, now.version)
         raise BodyChanged(f"the body has changed since it was read: {_READ_AGAIN}"
                           + ("" if told else "; nothing was written"))
 
@@ -903,7 +905,7 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
                 body_read.reads(live or [])[0], deletes=1))
         now = body_read.tree(conn, client, page_id)
         if writer is None or not writer.landed:
-            _at_version(body.render(now), expected,
+            _at_version(conn, page_id, body.render(now), expected,
                         told=writer is not None and writer.updated is None and writer.sent)
         for block_id in writer.ahead() if writer is not None else []:
             found = _version_of(now, block_id)
@@ -1073,6 +1075,19 @@ def queue_refresh(conn: sqlite3.Connection, page_id: str, *, after_s: float = 0)
     not_before = db.stamp(now + timedelta(seconds=after_s)) if after_s else None
     with db.transaction(conn):
         body_queue.refresh(conn, page_id, db.stamp(now), not_before)
+
+
+def copy_behind(conn: sqlite3.Connection, page_id: str, version: str) -> None:
+    """The body, read live at `version`, is not the one a write was to meet: a copy the
+    sync keeps at another version is queued to be read anew (`body_queue.behind`), so the
+    `read_body` the refusal asks for does not answer from it. A database busy or locked is
+    logged, not raised: the refusal stands."""
+    try:
+        with db.transaction(conn):
+            body_queue.behind(conn, page_id, version, db.utc_now())
+    except sqlite3.OperationalError:
+        log.exception("page %s, its body changed: it could not be queued to be read anew",
+                      page_id)
 
 
 # The key of the markdown each write whose markdown is parsed before its turn takes.

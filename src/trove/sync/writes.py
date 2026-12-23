@@ -1733,7 +1733,10 @@ class WriteService:
             # Not `version_after`, which answers `unknown` for any failure: a body
             # that cannot be read fails as that, not as an edit.
             now = body_read.read_body(self._conn, self._client, page_id)["body_version"]
-            return bool(now != since[1])
+            if now == since[1]:
+                return False
+            body_write.copy_behind(self._conn, page_id, now)
+            return True
 
         edited = body_since is not None and body_edited(body_since)
         if body_since is not None and not (moved or edited):

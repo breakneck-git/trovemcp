@@ -572,14 +572,13 @@ def test_a_body_the_sync_does_not_keep_is_not_queued(
     assert _queued(daemon) == {}
 
 
-def test_a_dry_run_or_a_conflict_queues_nothing(
+def test_a_dry_run_queues_nothing(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _old(fake)
     _kept(daemon)
 
     assert _replace(daemon, "new\n", dry_run=True)["dry_run"] is True
-    assert _replace(daemon, "new\n", expected_body_version="stale")["ok"] is False
 
     assert _queued(daemon) == {}
 

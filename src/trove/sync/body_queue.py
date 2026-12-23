@@ -3,8 +3,9 @@
 Its one writer is the sync process (the daemon's writes are in it): a page written with
 a new `last_edited_time` is queued in the transaction that writes it (`edited`); the
 pages with no body that a start or the end of a full pass finds, or that move in from a
-collection that keeps none, are queued `first`; a body written through the daemon is
-queued `refresh`; a body read a week ago is queued `sweep`, one made by an older render
+collection that keeps none, are queued `first`; a body written through the daemon, or
+found by a write it refused at another version than the copy's (`behind`), is queued
+`refresh`; a body read a week ago is queued `sweep`, one made by an older render
 `render`, as is one kept too large under other bounds of a read (`bounds`);
 `sync/bodies.py` takes them off once read. A page gone, out of the window or in a
 collection that keeps no bodies, moved there too, takes its body and its queuing with it
@@ -50,6 +51,28 @@ def refresh(conn: sqlite3.Connection, page_id: str, now: str,
         "queued_at = excluded.queued_at, not_before = excluded.not_before, attempts = 0, "
         "last_error = NULL",
         (page_id, now, not_before, page_id, page_id),
+    )
+
+
+# A queuing of these only checks a copy that may well be the body as it is: `read_body`
+# answers from it (`catalog._BEHIND` are the others).
+_CHECKED = ("first", "sweep", "render")
+
+
+def behind(conn: sqlite3.Connection, page_id: str, version: str, now: str) -> None:
+    """Queue the page to be read first when the copy kept of its body is not at
+    `version`, the one Notion was just read at: `read_body` then answers live until the
+    copy is read anew. Inside the caller's transaction. A copy at that version, or none,
+    queues nothing. A page already queued as behind keeps its queuing: its wait (a
+    template Notion still fills, a read that failed) and a read of it under way."""
+    conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at) "
+        "SELECT page_id, 'refresh', ? FROM bodies "
+        "WHERE page_id = ? AND body_version IS NOT ? "
+        "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "
+        "queued_at = excluded.queued_at, not_before = NULL, attempts = 0, last_error = NULL "
+        f"WHERE body_queue.reason IN ({', '.join('?' * len(_CHECKED))})",
+        (now, page_id, version, *_CHECKED),
     )
 
 
