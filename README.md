@@ -991,12 +991,12 @@ the `sqlite3` command line tool.
    = "replica"` into every other. Give every `[[sources]]` entry a `name` of `a-z`,
    `0-9` and `_` alone too, in the relations that point at it and in the profile file as
    well.
-3. **To 0.3.2, leave the database as it is and go on to step 4.** Its schema is 13 there
-   too: 0.3.2 opens it, and the journal keeps every write, with its `revert`. A copy put
-   back would only lose the writes made after it. The names `trove-sync` gave stay in it,
-   `日本` too, and the profile file may go on naming them.
+3. **To 0.3.0, 0.3.1 or 0.3.2, leave the database as it is and go on to step 4.** Its
+   schema is 13 there too: they open it, and the journal keeps every write, with its
+   `revert`. A copy put back would only lose the writes made after it. The names
+   `trove-sync` gave stay in it, `日本` too, and the profile file may go on naming them.
 
-   To a version older than 0.3.2, put the copy of the database back, as the account that
+   To a version older than 0.3.0, put the copy of the database back, as the account that
    runs `trove-sync`:
 
    ```bash
@@ -1106,7 +1106,8 @@ and after the last, and compare `data_rev` in `sync_state` of the collection: ev
 of its items moves it. The same number, and nothing changed; another, and read again from
 `offset` 0. Where the condition goes through a relation, by a title or a path, compare the
 number of the collection it leads to as well. The number does not tell of a body read
-anew, which a condition on `body` may find or lose.
+anew, which a condition on `body` may find or lose, nor of midnight, past which a day word
+such as `"today"` is another day: read again from `offset` 0 then too.
 
 ### What points at a page
 
