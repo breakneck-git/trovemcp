@@ -73,14 +73,16 @@ from trove.errors import (
 )
 from trove.notion import (
     API_URL,
+    GONE,
     LOOPBACK,
     REFUSED,
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
+    SourceInTrash,
 )
 from trove.profiles import ProfileStore
-from trove.settings import Settings, Source, load_settings, token
+from trove.settings import Settings, Source, bare, load_settings, token
 from trove.sync import (
     accounts,
     bodies,
@@ -292,7 +294,8 @@ class Runner:
 
     def tick(self) -> Kind:
         """One pass over every collection; which kind it was. A full one begins by
-        discovering the data sources.
+        discovering the data sources; an incremental one leaves out those confirmed
+        gone (`_confirm_gone`), which a full one asks for again.
 
         A stop asked for between two collections ends the tick there.
         """
@@ -301,12 +304,19 @@ class Runner:
         in_backoff = self.backoff.active
         whole = True
         passed = False
+        found: frozenset[str] | None = None
+        skipped: set[str] = set()
         if kind == "full":
-            discover.discover(self._conn, self._client, self._settings, db.stamp(now))
+            found = discover.discover(self._conn, self._client, self._settings, db.stamp(now))
+        else:
+            skipped = db.gone(self._conn)
         for source in sources.known(self._conn, self._settings):
             if self._stop.is_set():
                 whole = False
                 break
+            if source.name in skipped:
+                continue
+            missing = self._answered_gone(source.name)
             started = self._clock()
             at = self._pass_stamp(source.name, started)
             try:
@@ -319,6 +329,7 @@ class Runner:
             except TroveError as exc:
                 # The pass has recorded it in sync_state and sync_runs.
                 self._failed(source.name, self._kind_of(source.name, at, kind), exc)
+                self._confirm_gone(source, exc, at, missing, found)
             except (sqlite3.Error, MemoryError):
                 # Everyone's, not the collection's: it ends the process.
                 raise
@@ -340,6 +351,31 @@ class Runner:
         if kind == "full" and whole and not self._stop.is_set():
             self._trim_journal(db.stamp(now))  # last: nothing of the tick writes after
         return kind
+
+    def _answered_gone(self, collection: str) -> bool:
+        """Whether Notion's last answer of the data source itself is a 404 (`GONE`)."""
+        row = self._conn.execute(
+            "SELECT attempt_http FROM sync_state WHERE collection = ?", (collection,)).fetchone()
+        return row is not None and row[0] in GONE
+
+    def _confirm_gone(self, source: Source, exc: TroveError, at: str, missing: bool,
+                      found: frozenset[str] | None) -> None:
+        """Record that a data source is gone (`db.GONE_AT`) where the pass of it stamped
+        `at`, failed with `exc`, proves it: Notion says that it is in the trash; or it
+        answered 404 before the pass (`missing`) and in it, and the search of this tick
+        ended without it (`found`, None when none did). The answer in the pass is told by
+        `exc`: the 404 kept in `sync_state` outlives a 429, a 5xx and a lost connection.
+
+        Never one named in [[sources]]: it is there by the user's word, and stays told
+        of as failing; nor the pages, which are no data source."""
+        key = bare(source.data_source_id)
+        if sources.is_pages(source) or key in {
+                bare(s.data_source_id) for s in self._settings.sources}:
+            return
+        refused = isinstance(exc, NotionHTTPError) and exc.status in GONE
+        absent = found is not None and key not in found
+        if isinstance(exc, SourceInTrash) or (missing and refused and absent):
+            write.confirm_gone(self._conn, source, at)
 
     def _trim_journal(self, now: str) -> None:
         """[sync] writes_keep_days: once a full tick, however many collections it read."""

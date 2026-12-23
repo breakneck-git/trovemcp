@@ -286,6 +286,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   body of the page into the index of the search again. Before, every changed property did,
   and a pass over many edited pages took several times longer than without bodies. A new
   title is still found at once. (#146)
+- A database put in the trash, or no longer shared with the integration, no longer leaves
+  `describe`, `status` and `writes` stale for good, nor is it asked for by every pass.
+  Once a full pass has confirmed that it is gone, which takes up to `full_interval_s` for
+  the trash and twice that for the other, their `freshness` is that of the rest. A `query`
+  of it is refused as before, and for the trash says so: `the data source is gone: it is in
+  the trash in Notion`. `problems` in `status` names it, and `sync_state` has `gone_at`,
+  when that was confirmed. One restored or shared again is read again within
+  `full_interval_s`, or at the next start of `trove-sync`. A database named in
+  `[[sources]]` is told of as before. The schema of the database stays at 13, and 0.3.2
+  opens it as before. (#148)
 - **Breaking:** of a person Trove keeps and answers `object`, `id`, `name` and `type` alone.
   Before, what else Notion put in the same object was kept too: the avatar and, for an
   integration with the right to read email addresses, the address. `verified_by` of a

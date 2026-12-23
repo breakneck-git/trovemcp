@@ -305,6 +305,15 @@ class FakeNotion:
         """The database as stored, for a test to look at."""
         return self._databases[db_id]
 
+    def source_in_trash(self, ds_id: str) -> bool:
+        """Whether the data source, or the database that holds it, is in the trash. Its
+        GET then answers 200 with `in_trash` true, a query of its rows 404, and search
+        leaves it out (measured on a database put in the trash: at once, after 30, 60 and
+        90 s, and live again within 30 s of being restored)."""
+        source = self._sources[ds_id]
+        database = self._databases.get((source.get("parent") or {}).get("database_id", ""))
+        return bool(source["in_trash"] or (database is not None and database["in_trash"]))
+
     def source(self, ds_id: str) -> dict:
         """The data source as stored, for a test to look at."""
         return self._sources[ds_id]
@@ -686,11 +695,12 @@ class FakeNotion:
         if method == "GET" and len(parts) == 2 and parts[0] == "data_sources":
             if parts[1] not in self._sources:
                 raise _Rejected(404, "object_not_found", "no such data source")
+            source = {**self._sources[parts[1]], "in_trash": self.source_in_trash(parts[1])}
             stale = self._stale.get(parts[1])
             if stale is not None and stale[1] > 0:
                 self._stale[parts[1]] = (stale[0], stale[1] - 1)
-                return 200, {**self._sources[parts[1]], "properties": stale[0]}
-            return 200, self._sources[parts[1]]
+                source["properties"] = stale[0]
+            return 200, source
         if method == "PATCH" and len(parts) == 2 and parts[0] == "data_sources":
             with self._lock:
                 return 200, self._patch_data_source(parts[1], body)
@@ -1528,7 +1538,7 @@ class FakeNotion:
         return answer
 
     def _query(self, ds_id: str, body: dict) -> dict:
-        if ds_id not in self._sources:
+        if ds_id not in self._sources or self.source_in_trash(ds_id):
             raise _Rejected(404, "object_not_found", "no such data source")
         rows = [
             page
@@ -1563,7 +1573,8 @@ class FakeNotion:
         value = body.get("filter", {}).get("value")
         if value == "data_source":
             rows = sorted(
-                (s for s in self._sources.values() if s["id"] not in self._unsearchable),
+                (s for s in self._sources.values()
+                 if s["id"] not in self._unsearchable and not self.source_in_trash(s["id"])),
                 key=lambda s: s["id"],
             )
             if self._partial_search:

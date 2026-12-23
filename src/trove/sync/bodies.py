@@ -262,6 +262,7 @@ class Worker:
         self._carried, self._filled = 0.0, began
         idle = False
         keeping = self._keeping()
+        there = self._there(keeping)
         with db.transaction(self._conn):
             body_queue.sweep(self._conn, keeping,
                              db.stamp(began - timedelta(seconds=SWEEP_S)), db.stamp(began))
@@ -270,7 +271,7 @@ class Worker:
             if self._reading is not None and not self._still_queued(self._reading):
                 self._reading = None  # gone, or queued anew: read anew if at all
             if self._reading is None:
-                found = self._next(keeping)
+                found = self._next(there)
                 if found is None:
                     self._down.clear()  # each was asked: from the first again
                     idle = True
@@ -326,6 +327,13 @@ class Worker:
         """The data sources whose bodies are kept."""
         return [s.data_source_id for s in sources.known(self._conn, self._settings)
                 if self._settings.keeps_bodies(s)]
+
+    def _there(self, keeping: list[str]) -> list[str]:
+        """Those of `keeping` not confirmed gone (`db.gone`): the bodies of one that is
+        stay kept and queued, and are not asked for until it is back."""
+        gone = db.gone(self._conn)
+        return [s.data_source_id for s in sources.known(self._conn, self._settings)
+                if s.data_source_id in keeping and s.name not in gone]
 
     def _next(self, keeping: list[str]) -> tuple[tuple[str, str, str, int], str] | None:
         """The page to read next: (id, `queued_at`, `last_edited_time`, attempts)

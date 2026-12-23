@@ -6,10 +6,12 @@ name made from its title (`sources.collection_name`). A partial result, without
 a title, costs one read of that data source. A data source the search does
 not return stays: search "can't provide a complete inventory", and one
 Notion no longer gives is marked by its own pass: a 404 gone, a 403 refused
-for now, its rows served as stale.
+for now, its rows served as stale. What the search gave is only the second word on
+one that answers 404 (`Runner._confirm_gone`).
 
 `register` puts the [[sources]] overrides in `data_sources` at the start, taking
-an override's name from a discovered collection that had it.
+an override's name from a discovered collection that had it. An override is never
+confirmed gone: one that was before it was named is forgotten here.
 
 Each step is a transaction of its own and asks only for what is not there yet,
 so one cut off midway is finished by the next.
@@ -53,6 +55,7 @@ def register(conn: sqlite3.Connection, settings: Settings) -> None:
         if holder is not None:
             _free(conn, settings, *holder)
         write.ensure_source(conn, source, None)
+        write.forget_gone(conn, source.data_source_id)
 
 
 def _taken(conn: sqlite3.Connection, settings: Settings) -> set[str]:
@@ -83,8 +86,9 @@ def _free(conn: sqlite3.Connection, settings: Settings, ds_id: str, name: str) -
 
 def discover(
     conn: sqlite3.Connection, client: NotionClient, settings: Settings, now: str
-) -> list[str]:
-    """Search for data sources and register the new ones; their collection names.
+) -> frozenset[str] | None:
+    """Search for data sources and register the new ones; the bare ids of all the
+    search gave, None when it did not go through to its end.
 
     A failure is recorded as a failed `discover` run and logged, not raised: the
     collections already known are synced all the same."""
@@ -92,7 +96,7 @@ def discover(
     overridden = {bare(s.data_source_id) for s in settings.sources}
     counters = write.RunCounters()
     before = client.stats()
-    added: list[str] = []
+    given: set[str] = set()
     error: str | None = None
     try:
         for found in client.search_data_sources():
@@ -100,12 +104,12 @@ def discover(
             if not isinstance(ds_id, str) or not ds_id:
                 continue
             key = bare(ds_id)
+            given.add(key)
             stored = _stored(conn)
             if key in excluded or key in overridden or key in stored:
                 continue
             title = title_text(found if "title" in found else client.get_data_source(ds_id))
             name = adopt(conn, settings, ds_id, title)
-            added.append(name)
             log.info("discovered data source %s as collection %r", ds_id, name)
     except TroveError as exc:
         error = f"{type(exc).__name__}: {exc}"
@@ -117,4 +121,4 @@ def discover(
     counters.charge(before, client.stats())
     with write.transaction(conn):
         write.write_run(conn, "discover", None, now, db.utc_now(), error is None, error, counters)
-    return added
+    return frozenset(given) if error is None else None

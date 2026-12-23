@@ -80,7 +80,7 @@ from trove.flatten import (
 )
 from trove.join import Path as JoinPath
 from trove.join import parse_path
-from trove.notion import GONE, STOPPED
+from trove.notion import GONE, IN_TRASH, STOPPED
 from trove.query import condition_fields, range_on, refuse_mistyped
 from trove.schema_map import (
     BODY,
@@ -156,7 +156,7 @@ _GONE_UNCHECKED = ("COALESCE((SELECT r.gone_unchecked FROM sync_runs r WHERE r.k
                    "AND r.started_at = sync_state.full_success_at "
                    "ORDER BY r.id DESC LIMIT 1), 0)")
 _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
-           f"{db.BEHIND_SCHEMA} AS behind_schema, "
+           f"{db.BEHIND_SCHEMA} AS behind_schema, {db.GONE_AT} AS gone_at, "
            f"{_GONE_UNCHECKED} AS gone_unchecked FROM sync_state")
 _RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
 # The last search for databases that ended; one cut short by a stop says nothing of
@@ -1066,9 +1066,12 @@ def _cause(status: int, error: str | None) -> tuple[str, str | None]:
     """The refusal `status` of a data source as its cause, and the last attempt's
     error left to tell. The status stands while a pass runs or a later attempt ends
     otherwise; the error is quoted in its place only when it is that same answer,
-    with Notion's code, and left to tell after it when it is another."""
+    with Notion's code or as what it says of the trash (`IN_TRASH`), and left to tell
+    after it when it is another."""
     cause = f"Notion answered {status}"
     error = error or None
+    if status in GONE and error == IN_TRASH:
+        return error, None
     if error is not None and (error == cause or error.startswith(f"{cause} (")):
         return error, None
     return cause, error

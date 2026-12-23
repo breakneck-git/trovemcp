@@ -42,6 +42,10 @@ PAGES = "pages"
 # day, not every full pass, for a sweep reads every page shared with the integration.
 SWEEP_S = 86400
 
+# The key of `sync_meta` that holds the data sources confirmed gone, a JSON object: id
+# as `data_sources` has it -> when it was confirmed (`GONE_AT`).
+GONE_KEY = "sources.gone"
+
 # The only keys sync_meta accepts. A secret has no key to be stored under.
 META_KEYS = frozenset(
     {
@@ -66,6 +70,7 @@ META_KEYS = frozenset(
         # How the index of the text of page bodies stands (`body_search`): the version
         # of the text, the process that keeps it, how far it is built.
         "body_index",
+        GONE_KEY,
     }
 )
 
@@ -310,6 +315,23 @@ def pushes_full(conn: sqlite3.Connection) -> set[str]:
     """The collections behind their schema that ask for a full pass (`PUSHES_FULL`)."""
     return {row[0] for row in conn.execute(
         f"SELECT collection FROM sync_state WHERE {PUSHES_FULL}")}
+
+
+# When the data source of a collection was confirmed gone, in the trash or out of the
+# integration's reach (`sync/runner.py` `Runner._confirm_gone`), while Notion's last
+# answer of it is still a 404; NULL for any other. An expression over a row of
+# `sync_state`, for the reader and the sync alike: a confirmed one is left out of the
+# freshness of the whole, and asked for by a full pass alone.
+GONE_AT = ("(SELECT g.value FROM data_sources d, "
+           f"json_each((SELECT value FROM sync_meta WHERE key = '{GONE_KEY}')) g "
+           "WHERE d.collection = sync_state.collection AND g.key = d.id "
+           "AND sync_state.attempt_http = 404)")
+
+
+def gone(conn: sqlite3.Connection) -> set[str]:
+    """The collections whose data source is confirmed gone (`GONE_AT`)."""
+    return {row[0] for row in conn.execute(
+        f"SELECT collection FROM sync_state WHERE {GONE_AT} IS NOT NULL")}
 
 
 def now_utc() -> datetime:

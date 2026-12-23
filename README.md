@@ -560,8 +560,10 @@ Trove sends no signal of its own. Whether the sync works is told in three places
 
 **In every answer**, in `freshness`. `stale` is true when the last pass of a collection
 the answer reads failed, or its data is older than `[sync] stale_after_minutes`, and
-`warning` says why. `full_error` is why the last full pass failed: edits may come in all
-the same, so `stale` can be false beside it, but what was deleted is not noticed.
+`warning` says why; a database confirmed gone is not counted
+([how](#four-things-it-refuses-to-fake)). `full_error` is why the last full pass failed:
+edits may come in all the same, so `stale` can be false beside it, but what was deleted
+is not noticed.
 A sync that works makes `stale` true too, and `warning` says so: after the properties of a
 database change (`schema changed at`), and for a database new to the sync (`no successful
 sync pass yet`), until a full pass has read all its pages. That pass is under way or the
@@ -1683,6 +1685,19 @@ unavailable", not `0`. A 403 (the token lacks a permission, or the workspace is 
 a limit) says nothing of the data source being gone: its rows are served as stale,
 with a warning that names the refusal and when the rows were read. The second one is worse than an error, because every
 other number in the response stays correct.
+
+A database that is gone does not hold back the rest. One the sync found by itself, put
+in the trash or no longer shared with the integration, is refused by its name as above,
+and once the sync has confirmed that it is gone it no longer makes the `freshness` of
+`describe`, `status` and `writes` stale. `problems` in `status` goes on naming it, and
+`gone_at` in its `sync_state` is when that was confirmed: for one in the trash by the
+next full pass (`[sync] full_interval_s`, 15 minutes by default), and for one not shared
+any more by a full pass that meets a 404 for the second time, with a search that did not
+find it, 30 minutes at the most. Until then the answers are stale. Its pages and bodies
+stay in the database, and it is asked for once a full pass and at a start of
+`trove-sync`, so one taken out of the trash, or shared again, is answered again within
+`full_interval_s`. A database named in `[[sources]]` is one you asked for: it is never
+taken for gone so, and keeps the answers stale until it is back or out of `trove.toml`.
 
 **A stale database is not fresh data.** A sync can lag or fail. Every answer
 states by how much and warns past a threshold you set (`[sync]

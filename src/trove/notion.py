@@ -88,6 +88,18 @@ class NotionHTTPError(TroveError):
         self.message = message
 
 
+class SourceInTrash(NotionHTTPError):
+    """A data source in the trash, or one whose database is: its GET answers 200 with
+    `in_trash` true, while a query of its rows is a 404. Taken for the refusal the
+    query meets, with a text that says why (`IN_TRASH`)."""
+
+    def __init__(self) -> None:
+        super().__init__(404, "object_not_found")
+
+    def __str__(self) -> str:
+        return IN_TRASH
+
+
 # How the reason of a NotionUnavailable begins for a write no byte of which went.
 NOT_SENT = "not sent: "
 
@@ -163,6 +175,9 @@ class ResultLimit(NotionIncomplete):
 # The error a pass records when the sync is asked to stop under way: a stop,
 # not a failure (`catalog` tells them apart by it).
 STOPPED = "the sync was asked to stop"
+# The error of a pass over a data source in the trash (`SourceInTrash`), which
+# `catalog` quotes as why it is gone.
+IN_TRASH = "it is in the trash in Notion"
 
 # What Notion answers for an object removed, or not shared with the integration
 # (`object_not_found`): the page, its body or the data source is gone.

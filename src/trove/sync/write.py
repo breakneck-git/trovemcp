@@ -695,6 +695,29 @@ def record_source_http(conn: sqlite3.Connection, collection: str, status: int | 
     )
 
 
+def confirm_gone(conn: sqlite3.Connection, source: Source, at: str) -> None:
+    """Record that the data source was confirmed gone at `at` (`db.GONE_AT`); one
+    recorded already keeps the time it has."""
+    with transaction(conn):
+        held = _confirmed(conn)
+        if source.data_source_id not in held:
+            db.set_meta(conn, db.GONE_KEY, json.dumps({**held, source.data_source_id: at}), at)
+
+
+def forget_gone(conn: sqlite3.Connection, ds_id: str) -> None:
+    """Take back that the data source `ds_id` was confirmed gone, if it was."""
+    with transaction(conn):
+        held = _confirmed(conn)
+        if held.pop(ds_id, None) is not None:
+            db.set_meta(conn, db.GONE_KEY, json.dumps(held), db.utc_now())
+
+
+def _confirmed(conn: sqlite3.Connection) -> dict[str, str]:
+    """data source id -> when it was confirmed gone, as recorded."""
+    row = conn.execute("SELECT value FROM sync_meta WHERE key = ?", (db.GONE_KEY,)).fetchone()
+    return {} if row is None else json.loads(row[0])
+
+
 def record_full(conn: sqlite3.Connection, collection: str, at: str, error: str | None) -> None:
     """A full pass ended: success moves `full_success_at`, an error only sets
     `full_error` and `full_error_at` (when the failed pass began). A stop

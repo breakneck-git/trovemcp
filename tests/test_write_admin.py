@@ -875,6 +875,21 @@ def test_the_options_a_change_removed_are_named_though_its_answer_gave_none(
     assert "'Beta'" in answer["error"] and "'Alpha'" not in answer["error"], answer
 
 
+def test_a_change_of_a_schema_whose_database_goes_to_the_trash_meanwhile_is_answered(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The schema read again after the change is of a data source in the trash: the sync
+    does not take it, and the change is answered by what Notion said to it."""
+    fake.slow("PATCH", lambda: fake.database(DB_MAIN).update(in_trash=True))
+    before = stored_hash(daemon)
+
+    answer = schema_call(daemon, [RENAME])
+
+    assert answer["ok"] is True and answer["db_fresh"] is False, answer
+    assert "Notes" not in answer["schema"]
+    assert stored_hash(daemon) == before
+
+
 def test_a_schema_not_read_back_is_reverted_by_the_answer_of_its_write(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

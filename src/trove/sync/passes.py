@@ -37,6 +37,7 @@ from trove.notion import (
     PageRefusals,
     RateLimited,
     RequestStats,
+    SourceInTrash,
     Stopped,
     refused_for_the_page,
 )
@@ -88,9 +89,14 @@ def refresh_schema(
     conn: sqlite3.Connection, client: NotionClient, source: Source, now: str
 ) -> bool:
     """Read the data source's schema and keep it, its title too; whether its
-    properties changed. A failed read keeps the title stored before."""
+    properties changed. A failed read keeps the title stored before.
+
+    One that says the data source is in the trash is a refusal (`SourceInTrash`): its
+    rows are a 404, so an answer taken for a success would clear the mark they set."""
     try:
         schema = client.get_data_source(source.data_source_id)
+        if schema.get("in_trash") is True:
+            raise SourceInTrash()
     except NotionHTTPError as exc:
         _mark_source(conn, source, exc)
         raise
@@ -134,10 +140,15 @@ def _query(
     """`client.iter_query_at`, keeping the data source's mark by the query's answers.
 
     The mark is cleared once, by the first answer that came back; an empty
-    listing clears it when it ends.
+    listing clears it when it ends. A data source confirmed gone is no longer then.
     """
     pages = client.iter_query_at(source.data_source_id, filter=flt)
     answered = False
+
+    def clear() -> None:
+        _mark_source(conn, source, None)
+        write.forget_gone(conn, source.data_source_id)
+
     while True:
         try:
             item = next(pages)
@@ -147,11 +158,11 @@ def _query(
             _mark_source(conn, source, exc)
             raise
         if not answered:
-            _mark_source(conn, source, None)
+            clear()
             answered = True
         yield item
     if not answered:
-        _mark_source(conn, source, None)
+        clear()
 
 
 class Answer:

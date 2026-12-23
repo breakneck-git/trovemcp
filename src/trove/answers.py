@@ -70,17 +70,21 @@ def registered(answer: Answer) -> list[str]:
     that says so (`NothingRegistered`).
 
     `pages` is not among them while any other is: its own block says how it
-    stands, and a lag of its search must not mark every answer stale."""
-    held = []
+    stands, and a lag of its search must not mark every answer stale. Nor is a
+    collection confirmed gone (`db.GONE_AT`) while any other is, `pages` included: no
+    pass will make it fresh again, and `problems` names it."""
+    held, there = [], []
     for name in answer.names:
         try:
-            answer.state(name)
+            state = answer.state(name)
         except CollectionUnavailable:
             continue
         held.append(name)
+        if state["gone_at"] is None:
+            there.append(name)
     if answer.names and not held:
         raise NothingRegistered(answer.names, answer.search_failure())
-    return [name for name in held if name != PAGES] or held
+    return [name for name in there if name != PAGES] or there or held
 
 
 def touched(answer: Answer, block: dict[str, Any]) -> list[str]:
