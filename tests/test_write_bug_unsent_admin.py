@@ -16,6 +16,7 @@ import pytest
 import test_write_admin_repeat as admin
 import test_write_move_repeat as moves
 from daemon import Daemon
+from failing_database import FailingDatabase, assert_honest_at_every_step
 from fake_notion import FakeNotion
 from test_write_bug_unsent import _breaks, assert_nothing_written  # noqa: F401 - fixtures
 from test_write_outside import CHILD, outside_daemon  # noqa: F401 - fixtures
@@ -69,3 +70,12 @@ def test_a_bug_once_a_request_was_sent_is_an_outcome_unknown(
     assert answer.get("code") == "outcome_unknown", answer
     assert len(daemon.sent()) == 1
     assert daemon.writes()[-1]["state"] in ("failed", "unknown")
+
+
+@pytest.mark.parametrize("what", EVERY)
+def test_a_database_that_fails_at_any_step_leaves_an_honest_answer(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, what: str,
+) -> None:
+    send = _ready(daemon, fake, what)
+
+    assert_honest_at_every_step(daemon, FailingDatabase(monkeypatch), send, lambda: _held(fake))

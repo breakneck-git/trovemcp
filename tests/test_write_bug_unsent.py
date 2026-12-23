@@ -18,6 +18,7 @@ from typing import Any
 import daemon as write_daemon
 import pytest
 from daemon import NOW, P2, Daemon
+from failing_database import FailingDatabase, assert_honest_at_every_step
 from fake_notion import FakeNotion
 from test_write_broken_look import _logged
 from test_write_create import create
@@ -165,3 +166,12 @@ def test_a_bug_once_a_request_was_sent_is_an_outcome_unknown(
     assert answer.get("code") == "outcome_unknown", answer
     assert len(daemon.sent()) == 1
     assert daemon.writes()[-1]["state"] in ("failed", "unknown")
+
+
+@pytest.mark.parametrize("what", EVERY)
+def test_a_database_that_fails_at_any_step_leaves_an_honest_answer(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, what: str,
+) -> None:
+    case, send = _sent_case(daemon, fake, what)
+
+    assert_honest_at_every_step(daemon, FailingDatabase(monkeypatch), send, lambda: _holds(fake, case.page_id))
