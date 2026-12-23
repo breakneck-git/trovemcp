@@ -646,7 +646,8 @@ def test_a_key_of_a_host_that_does_nothing_is_taken_with_a_warning(
     assert settings.load_settings(path, "example-host") == without
 
     said, rest = told(caplog)
-    assert said.startswith(f"{path}: delete what does nothing any more: "
+    assert said.startswith(f"{path}: what does nothing any more, to delete once you will "
+                           "not go back to 0.3.2 or older: "
                            f"[hosts.example-replica] {key}, [hosts.example-host] {key} (")
     assert rest == of_hosts
 

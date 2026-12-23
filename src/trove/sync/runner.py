@@ -99,6 +99,10 @@ from trove.sync.writes import WriteService
 log = logging.getLogger("trove.sync")
 
 Kind = Literal["full", "incremental"]
+# What 0.3.2 and older kept in `sync_meta` and nothing here reads: taken out at the start,
+# or `status` would go on showing it. Gone back to, they write their own anew.
+_LEFT_BY_OLDER = ("role", "integration", "writeback.last_page", "export.last_at",
+                  "export.last_error", "heartbeat.withheld_since")
 
 
 class Backoff:
@@ -257,8 +261,8 @@ class Runner:
         with write.transaction(self._conn):
             for key, value in meta.items():
                 db.set_meta(self._conn, key, value, now)
-            # Of an older version's start: it writes them anew when it is gone back to.
-            self._conn.execute("DELETE FROM sync_meta WHERE key IN ('integration', 'role')")
+            self._conn.executemany("DELETE FROM sync_meta WHERE key = ?",
+                                   [(key,) for key in _LEFT_BY_OLDER])
             body_queue.ensure(self._conn)
             body_search.claim(self._conn, now)
             people.claim(self._conn, now)

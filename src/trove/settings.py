@@ -232,7 +232,8 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
     # Once the file is known to be good: a refusal is one line.
     unused = _held(raw, _UNUSED)
     if unused:
-        log.warning("%s: delete what does nothing any more: %s", where, "; ".join(unused))
+        log.warning("%s: what does nothing any more, to delete once you will not go back to "
+                    "0.3.2 or older: %s", where, "; ".join(unused))
     if "hosts" in raw:
         log.warning("%s: %s", where, _hosts_leave(raw["hosts"], loaded.host.name))
     if not raw.get("hosts") and os.environ.get("TROVE_HOST"):

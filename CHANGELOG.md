@@ -60,8 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that collection: such a write is in the journal and has a `revert`, which the dates of
   the sync never had. Or make an automation of the database in Notion. Trove now writes
   to Notion only what a call asks for and a profile allows. The schema of the database
-  stays 13: 0.3.2 opens it as before, and an old `writeback.last_page` in `status` means
-  nothing.
+  stays 13: 0.3.2 opens it as before. An old `writeback.last_page` goes from `status`
+  once the new `trove-sync` has started.
 - **Breaking:** Trove writes no files any more: the export is removed, and with it
   `export_dir` of a `[hosts.<name>]`, `export` of a `[[sources]]` entry (the one of
   `pages` too), the table `[export]` with its `[export.contract]`, and the command
@@ -74,8 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `query("example_db", limit=1000)` and go on with `offset` until it has `count` items: an
   answer stops at 1000 items or 100,000 characters. A collection that cannot be read is
   refused there, where the export wrote a file with `broken`. The schema of the database
-  stays 13: 0.3.2 opens it as before, and an old `export.last_at` or `export.last_error`
-  in `status` means nothing.
+  stays 13: 0.3.2 opens it as before. An old `export.last_at` and `export.last_error` go
+  from `status` once the new `trove-sync` has started.
 - **Breaking:** the sync sends no heartbeat any more, and `[sync] heartbeat_interval_s` is
   removed. Delete it from `trove.toml` before you upgrade: with it the same two commands
   end with 2, and the line names it. `TROVE_HEARTBEAT_URL` does nothing; while it is set,
@@ -86,8 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   *Watching the sync*, has it in full. A search for new databases that failed, which the
   heartbeat told and `freshness` does not, is a line of `problems` in `status` until one
   goes through. The exit codes and what is said with them stay.
-  The schema of the database stays 13: 0.3.2 opens it as before, and an old
-  `heartbeat.withheld_since` in `status` means nothing.
+  The schema of the database stays 13: 0.3.2 opens it as before. An old
+  `heartbeat.withheld_since` goes from `status` once the new `trove-sync` has started.
 - `db_path`, `incremental_interval_s` (30 without it) and `token_env` are keys of `[sync]`,
   and a `trove.toml` with `[sync] db_path` alone is a whole one. `[hosts.<name>]` is read as
   before, `TROVE_HOST` with it, and may leave out what `[sync]` or a default says; a key
@@ -100,8 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `role` and `integration` of a `[hosts.<name>]` do nothing any more, and a config without
   them is right: only the completion dates asked for the first, and the second was a label
   nothing read. The log names them in one line at each start. 0.3.2 does not start without
-  `role`: delete it once you will not go back. `sync_meta` in `status` has neither once
-  the new `trove-sync` has started.
+  `role`: delete the two once you will not go back. `sync_meta` in `status` has neither
+  once the new `trove-sync` has started.
 - **Breaking:** the argument `state` of `query` and `aggregate` is removed, with the keys of
   `[[sources]]` that said what it meant: `status_field`, `closed_status`,
   `archived_fields` and `archived_rollup`. Which items are finished is a rule of the

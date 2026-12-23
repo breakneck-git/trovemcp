@@ -1512,16 +1512,16 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
         assert TOKEN not in value
 
 
-def test_what_0_3_2_left_of_what_is_removed_is_in_no_ones_way(
+def test_what_0_3_2_left_of_what_is_removed_is_taken_out_at_the_start(
     conn, fake, tmp_path: Path
 ) -> None:
-    """The marks stay as they were, for a way back to 0.3.2, and `status` shows them; but
-    what 0.3.2 wrote of its [hosts.<name>], which it writes at each start, is taken out."""
-    gone = {"role": "primary", "integration": "Trove test"}
-    left = {"writeback.last_page": f"{DS_A} a page",
+    """`status` shows none of its marks, which mean nothing here: gone back to, 0.3.2 does
+    without them and makes its own anew. The runs of the journal stay."""
+    gone = {"role": "primary", "integration": "Trove test",
+            "writeback.last_page": f"{DS_A} a page",
             "export.last_at": db.stamp(T0), "export.last_error": "contract: loans: no done",
             "heartbeat.withheld_since": db.stamp(T0)}
-    for key, value in (gone | left).items():
+    for key, value in gone.items():
         conn.execute("INSERT INTO sync_meta(key, value, updated_at) VALUES (?, ?, ?)",
                      (key, value, db.stamp(T0)))
     conn.execute("INSERT INTO sync_runs(kind, collection, started_at, finished_at, ok) "
@@ -1538,8 +1538,8 @@ def test_what_0_3_2_left_of_what_is_removed_is_in_no_ones_way(
         status = Tools(catalog).status()
     finally:
         catalog.close()
-    assert status["sync_meta"].items() >= left.items()
     assert not gone.keys() & status["sync_meta"].keys()
+    assert status["sync_meta"].keys() <= db.META_KEYS
     assert {"writeback", "full"} <= {run["kind"] for run in status["sync_runs"]}
 
 
@@ -1681,7 +1681,8 @@ def test_a_config_of_0_3_2_starts_with_one_piece_of_advice_a_line(tmp_path: Path
     told = [line.split("trove.settings: ")[1] for line in err.splitlines()
             if "WARNING trove.settings: " in line]
     assert told == [
-        (f"{config}: delete what does nothing any more: [hosts.laptop] role (every host works "
+        (f"{config}: what does nothing any more, to delete once you will not go back to 0.3.2 "
+         "or older: [hosts.laptop] role (every host works "
          "alike; 0.3.2 and older ask for it); [hosts.laptop] integration (it was a label that "
          "nothing read)"),
         (f"{config}: [hosts.laptop] works as before, and 1.0 will refuse it. Once you will not "
