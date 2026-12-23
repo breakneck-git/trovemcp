@@ -187,6 +187,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier request of the call did go and its answer was lost, the answer says so, and that
   the write could not be sent again. Where part of the call landed before it, it is
   `partial_write`, which says that the next request was not sent.
+- With `[bodies]` on, writing a page no longer takes longer the more bodies are still to
+  be read. Before, each page looked through the whole queue of bodies, and the first sync
+  of a large workspace, whose queue holds every page, took many times longer than without
+  bodies. The next start of `trove-sync` adds an index to the database; its schema stays
+  at 13, and 0.3.2 opens it as before
+  ([#145](https://github.com/breakneck-git/trovemcp/issues/145)).
 
 ## [0.3.2] - 2026-12-23
 

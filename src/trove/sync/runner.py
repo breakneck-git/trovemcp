@@ -89,6 +89,7 @@ from trove.settings import Settings, Source, load_settings, token
 from trove.sync import (
     accounts,
     bodies,
+    body_queue,
     db_lock,
     discover,
     export,
@@ -280,6 +281,7 @@ class Runner:
         with write.transaction(self._conn):
             for key, value in meta.items():
                 db.set_meta(self._conn, key, value, now)
+            body_queue.ensure(self._conn)
             body_search.claim(self._conn, now)
             write.record_process_start(self._conn, now)
         discover.register(self._conn, self._settings)

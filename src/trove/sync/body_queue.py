@@ -22,6 +22,18 @@ from collections.abc import Iterable
 from trove import body_held, body_search
 
 
+def ensure(conn: sqlite3.Connection) -> None:
+    """The index `release` finds the held bodies by; without it each page written reads
+    the whole queue, which on a first sync holds every page. Inside the caller's
+    transaction, at each start of the sync, [bodies] on or not: `release` runs in both.
+    It is no migration and `db_schema` does not count it: the version before opens the
+    file, and keeps the index with every row it writes, as any SQLite does."""
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS body_queue_by_error ON body_queue(last_error) "
+        "WHERE last_error IS NOT NULL"
+    )
+
+
 def edited(conn: sqlite3.Connection, page_id: str, now: str) -> None:
     """Queue the page as edited, inside the caller's transaction. One already
     queued is queued anew: a failed read waiting for its next try is tried
@@ -87,7 +99,8 @@ def behind(conn: sqlite3.Connection, page_id: str, version: str, now: str) -> No
 def release(conn: sqlite3.Connection, page_id: str) -> None:
     """The bodies held for `page_id` in the trash (`body_held.held`, or in the
     words it said before) tried again at once, their count back at 0: the page is
-    written live. Inside the caller's transaction; run again, it changes none."""
+    written live. Inside the caller's transaction; run again, it changes none.
+    Run for every page written: found by the index `ensure` makes."""
     conn.execute(
         "UPDATE body_queue SET not_before = NULL, attempts = 0 WHERE last_error IN (?, ?)",
         (body_held.held(page_id), body_held.held_before(page_id)),
