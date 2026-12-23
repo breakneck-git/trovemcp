@@ -62,9 +62,17 @@ _CHECKED = ("first", "sweep", "render")
 def behind(conn: sqlite3.Connection, page_id: str, version: str, now: str) -> None:
     """Queue the page to be read first when the copy kept of its body is not at
     `version`, the one Notion was just read at: `read_body` then answers live until the
-    copy is read anew. Inside the caller's transaction. A copy at that version, or none,
-    queues nothing. A page already queued as behind keeps its queuing: its wait (a
-    template Notion still fills, a read that failed) and a read of it under way."""
+    copy is read anew. Inside the caller's transaction. A copy at that version queues
+    nothing, and neither does a page with no copy that is not queued. A page already
+    queued as behind, or for its first read, keeps its queuing and its wait (a template
+    Notion still fills, a read that failed), but for `queued_at`: a read of it under way,
+    begun before the body was at `version` maybe, is not kept and does not take it off
+    the queue (`bodies.Worker._store`)."""
+    conn.execute(
+        "UPDATE body_queue SET queued_at = ? WHERE page_id = ? AND NOT EXISTS "
+        "(SELECT 1 FROM bodies WHERE page_id = body_queue.page_id AND body_version IS ?)",
+        (now, page_id, version),
+    )
     conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at) "
         "SELECT page_id, 'refresh', ? FROM bodies "

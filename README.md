@@ -1206,7 +1206,8 @@ outcome or left a block, though it lands a moment later. The next call that name
 `version_conflict` and asks to read the page or its body again: nothing is written twice,
 and the new read shows whether the first write is there. A copy of the body the sync
 keeps is not that new read: refused for a changed body, `read_body` reads it live until
-the sync has read it anew.
+the sync has read it anew. Only where Trove's database was locked at the refusal, which
+the log of the sync says, may the old copy answer until the sync sees the edit itself.
 
 A block sent to the trash takes the pages and databases in it along, so
 `delete_blocks` needs more than `write` there: `delete` too where a block is

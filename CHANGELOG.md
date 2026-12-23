@@ -111,7 +111,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read_body` after a write or a `revert` refused `version_conflict` for the body gives
   the body as it is in Notion now. Before, where the sync keeps the body and had not seen
   the edit yet, it went on answering with its old copy, and the write made at that version
-  was refused again, until the next pass; `with_ids` was the way around. (#142)
+  was refused again, until the next pass; `with_ids` was the way around. A read of the body the sync had
+  begun before the refusal is not kept as the copy, and the body is read anew. (#142)
 - A page moved into a wiki database the sync does not read (`exclude`, or not shared with
   the integration) is no longer given as a live page of `pages`, or of the collection it
   was a row of: the next sweep of the pages outside databases, or full pass of the

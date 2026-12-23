@@ -41,14 +41,42 @@ from trove.settings import BodySettings
 from trove.sync import bodies, body_queue
 
 
-def _drain(daemon: Daemon) -> None:
-    """The sync reads the queued bodies, as between two ticks."""
+def _worker(daemon: Daemon) -> bodies.Worker:
     worker = aged(bodies.Worker(
         daemon.conn, daemon.client,
         replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=600)),
         lambda: datetime.now(UTC) + timedelta(minutes=5)))
     worker.start()
-    worker.drain(60, threading.Event())
+    return worker
+
+
+def _drain(daemon: Daemon) -> None:
+    """The sync reads the queued bodies, as between two ticks."""
+    _worker(daemon).drain(60, threading.Event())
+
+
+def _begun(daemon: Daemon, fake: FakeNotion) -> bodies.Worker:
+    """The worker of the sync, its read of the page's body cut after the top level was
+    read: it is to go on from there in the next round."""
+    worker, stop = _worker(daemon), threading.Event()
+    mark = len(fake.requests)
+
+    def passes() -> None:
+        if any(p.startswith(f"/v1/blocks/{P1}/children")
+               for _m, p, _b, _h in fake.requests[mark:]):
+            stop.set()
+
+    fake.slow("GET", passes)
+    worker.drain(60, stop)
+    fake.slow("GET", lambda: None)
+    assert stop.is_set() and P1 in _queue(daemon)  # cut on the way
+    return worker
+
+
+def _nested(fake: FakeNotion) -> None:
+    """A body of two levels: more than one listing to read it."""
+    _put(fake, P1, [block("paragraph", "top"),
+                    block("bulleted_list_item", "item", children=[block("paragraph", "in")])])
 
 
 def _keep(daemon: Daemon) -> None:
@@ -234,7 +262,9 @@ def test_a_copy_behind_is_queued_once_and_read_once(daemon: Daemon, fake: FakeNo
     first = _queue(daemon)
     assert first[P1]["reason"] == "refresh" and first[P1]["not_before"] is None
     _refused(daemon, old)
-    assert _queue(daemon) == first  # a read of it under way is not begun anew
+    again = _queue(daemon)
+    assert again.keys() == first.keys()
+    assert {**again[P1], "queued_at": None} == {**first[P1], "queued_at": None}
 
     _drain(daemon)
     assert _queue(daemon) == {}
@@ -262,6 +292,73 @@ def test_only_a_queuing_that_leaves_the_copy_current_is_made_anew(
     entry = _queue(daemon)[P1]
     assert (entry["reason"], entry["not_before"], entry["attempts"]) == (
         (reason, wait, 2) if reason in _BEHIND else ("refresh", None, 0))
+    assert entry["queued_at"] > "2026-01-01T00:00:00.000Z"  # a read under way is not kept
+
+
+# -- a read of the body under way when the write is refused ---------------------------
+
+
+@pytest.mark.parametrize("reason", _BEHIND)
+def test_a_read_begun_before_the_edit_a_write_was_refused_for_is_not_kept(
+    daemon: Daemon, fake: FakeNotion, reason: str
+) -> None:
+    _nested(fake)
+    _keep(daemon)
+    old = _copy(daemon)
+    daemon.conn.execute("INSERT INTO body_queue(page_id, reason, queued_at) "
+                        "VALUES (?, ?, '2026-01-01T00:00:00.000Z')", (P1, reason))
+    worker = _begun(daemon, fake)
+    _edit(fake)
+    _refused(daemon, old)
+
+    worker.drain(60, threading.Event())
+
+    async def body(s: Session) -> None:
+        now = _payload(await s.call("read_body", page_id=P1))
+        assert "EDITED" in now["markdown"], now
+        done = _payload(await s.call("append_body", page_id=P1, markdown="more",
+                                     expected_body_version=now["body_version"]))
+        assert done["ok"] is True, done
+
+    _client(daemon, body)
+    assert _copy(daemon) != old
+
+
+def test_a_first_read_begun_before_the_edit_a_write_was_refused_for_is_not_kept(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """With no copy yet the page stays queued for its first read, begun anew."""
+    _nested(fake)
+    _keep(daemon)
+    daemon.conn.execute("DELETE FROM bodies WHERE page_id = ?", (P1,))
+    daemon.conn.execute("INSERT INTO body_queue(page_id, reason, queued_at) "
+                        "VALUES (?, 'first', '2026-01-01T00:00:00.000Z')", (P1,))
+    worker = _begun(daemon, fake)
+    _edit(fake)
+    _refused(daemon)
+    assert _queue(daemon)[P1]["reason"] == "first"
+
+    worker.drain(60, threading.Event())
+
+    assert _queue(daemon) == {}
+    assert _copy(daemon) == daemon.read_ok()["body_version"]
+
+
+def test_a_first_read_that_waits_keeps_its_wait(daemon: Daemon, fake: FakeNotion) -> None:
+    _nested(fake)
+    _keep(daemon)
+    daemon.conn.execute("DELETE FROM bodies WHERE page_id = ?", (P1,))
+    wait = "9999-01-01T00:00:00.000Z"
+    daemon.conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at, not_before, attempts, last_error) "
+        "VALUES (?, 'first', '2026-01-01T00:00:00.000Z', ?, 3, 'refused')", (P1, wait))
+
+    _refused(daemon)
+    _refused(daemon)
+
+    entry = _queue(daemon)[P1]
+    assert (entry["reason"], entry["not_before"], entry["attempts"], entry["last_error"]) == (
+        "first", wait, 3, "refused")
 
 
 def test_a_conflict_on_a_page_whose_body_the_sync_does_not_keep_queues_nothing(
