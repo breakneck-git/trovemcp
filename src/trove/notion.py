@@ -10,6 +10,11 @@ waits as long as Notion asked.
 A request asked for under `priority()` takes the next free slot before any
 request without it. The token goes into one header and nowhere else — not into
 an exception, a repr or a log line.
+
+A request is carried out in a thread of its own (`_Exchange`), and the thread that asked
+waits for it no longer than `REQUEST_S`, or than a stop lets it: a socket's timeout is
+between two bytes, and a name being looked up has none at all. A request given up before
+its first byte never goes; a write given up after that is WriteUncertain.
 """
 
 from __future__ import annotations
@@ -18,15 +23,17 @@ import json
 import logging
 import math
 import re
+import socket
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from http.client import HTTPException
+from email.message import Message
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -38,6 +45,16 @@ log = logging.getLogger("trove.notion")
 # The longest pause a 429 or 529 is waited out for, whatever Retry-After asks: a
 # write holds the turn of writes meanwhile, and the sync stands.
 RETRY_AFTER_MAX_S = 300
+
+# The longest one request takes, from its connection to the last byte of its answer.
+REQUEST_S = 30.0
+# How long a write that has gone is waited for once a stop is asked for: within the 20 s
+# launchd gives a process to end.
+STOP_WRITE_S = 10.0
+# The most requests given up whose threads still hang: past it none is begun.
+HANGING_MAX = 8
+# How often the wait for an answer looks at the stop.
+_STOP_LOOK_S = 0.1
 
 _BACKOFF_BASE_S = 0.5
 # The most 429 pauses kept for `retry_after_since`; past it the oldest goes.
@@ -235,6 +252,137 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _GivenUp(OSError):
+    """The request was given up before its first byte: nothing of it is sent."""
+
+
+@dataclass(frozen=True)
+class _Reply:
+    """An answer of Notion, read whole; `payload` None for the body of an error answer
+    that could not be read."""
+
+    status: int
+    headers: Message
+    payload: bytes | None
+
+
+class _Exchange:
+    """One request in a thread of its own. The thread that asked gives it up
+    (`give_up`); one lock decides which came first, that or the first byte sent
+    (`going`), so a request given up before it was sent is never sent. The thread left
+    behind hands its result to nobody and touches nothing of the client but `left`,
+    called with 1 when it is left and with -1 when it ends."""
+
+    def __init__(self, left: Callable[[int], None]) -> None:
+        self._left = left
+        self._lock = threading.Lock()
+        self._sock: socket.socket | None = None
+        self._given_up = False
+        self._ended = threading.Event()
+        self._result: _Reply | BaseException | None = None
+
+    def start(self, carry_out: Callable[[], _Reply]) -> None:
+        # A daemon: one that hangs does not hold the end of the process. `carry_out` is
+        # not kept: it knows the request, which knows this, and an answer would stay in
+        # that ring until the garbage is collected.
+        threading.Thread(target=self._run, args=(carry_out,), name="trove-notion-request",
+                         daemon=True).start()
+
+    def _run(self, carry_out: Callable[[], _Reply]) -> None:
+        result: _Reply | BaseException
+        try:
+            result = carry_out()
+        except BaseException as exc:  # noqa: BLE001 - raised in the thread that asked
+            result = exc
+        with self._lock:
+            self._result = result
+            self._ended.set()
+            if self._given_up:
+                self._left(-1)
+
+    def going(self, sock: socket.socket) -> None:
+        """Called on the connection made, before the first byte of the request."""
+        with self._lock:
+            if self._given_up:
+                raise _GivenUp("given up before it was sent")
+            self._sock = sock
+
+    @property
+    def sent(self) -> bool:
+        with self._lock:
+            return self._sock is not None
+
+    def ended(self, within: float) -> bool:
+        return self._ended.wait(max(0.0, within))
+
+    def result(self) -> _Reply:
+        """What the request came to, once it `ended`, given once; raises what it raised."""
+        result, self._result = self._result, None
+        if isinstance(result, BaseException):
+            raise result
+        assert result is not None
+        return result
+
+    def give_up(self) -> bool:
+        """Leave the thread to itself, its connection broken off; False when the
+        request had ended by then."""
+        with self._lock:
+            if self._ended.is_set():
+                return False
+            self._given_up = True
+            self._left(1)
+            if self._sock is not None:
+                # The method of the plain socket: that of a TLS one takes the TLS off
+                # first, and what the thread sends meanwhile would go in the clear.
+                with suppress(OSError):
+                    socket.socket.shutdown(self._sock, socket.SHUT_RDWR)
+            return True
+
+
+class _Request(urllib.request.Request):
+    """A request that knows its exchange, for the connection made for it to tell."""
+
+    exchange: _Exchange
+
+
+class _TellsHTTP(HTTPConnection):
+    exchange: _Exchange
+
+    def connect(self) -> None:
+        super().connect()
+        self.exchange.going(self.sock)
+
+
+class _TellsHTTPS(HTTPSConnection):
+    exchange: _Exchange
+
+    def connect(self) -> None:
+        super().connect()  # the tunnel of a proxy and the TLS handshake included
+        self.exchange.going(self.sock)
+
+
+def _telling(kind: type[_TellsHTTP | _TellsHTTPS], request: Any) -> Callable[..., Any]:
+    """Makes the connection urllib asks for, one that tells the exchange of `request`."""
+
+    def make(*args: Any, **kwargs: Any) -> HTTPConnection:
+        conn = kind(*args, **kwargs)
+        conn.exchange = request.exchange
+        return conn
+
+    return make
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(_telling(_TellsHTTP, req), req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(_telling(_TellsHTTPS, req), req,
+                            context=self._context)  # type: ignore[attr-defined]
+
+
 class _Retry(Exception):
     """One attempt failed in a way worth another attempt. `reached`: as
     `NotionUnavailable` has it."""
@@ -410,12 +558,15 @@ class NotionClient:
         sleep: Callable[[float], object] | None = None,
         clock: Callable[[], float] = time.monotonic,
         timeout_s: float = 10,
+        request_s: float = REQUEST_S,
+        stop_write_s: float = STOP_WRITE_S,
         stop: threading.Event | None = None,
     ) -> None:
         """`stop`, once set, has no request sent and cuts the pause between
         attempts short, both with Stopped; by default the pause is its wait.
-        A request already out is not cut: `timeout_s` bounds each socket
-        operation of it, below launchd's 20 s ExitTimeOut."""
+        A read already out is given up then too; a write already out is waited for
+        `stop_write_s` more. `timeout_s` bounds each socket operation of a request,
+        `request_s` the whole of it, by the time as it is, not by `clock`."""
         self._token = token
         self._version = version
         self._base_url = base_url.rstrip("/")
@@ -427,6 +578,10 @@ class NotionClient:
         self._sleep = sleep
         self._clock = clock
         self._timeout_s = timeout_s
+        self._request_s = request_s
+        self._stop_write_s = stop_write_s
+        # How many requests were given up and hang still (`_Exchange`).
+        self._hanging = 0
         self._lock = threading.Lock()
         # The turn to write the body of a page, and the turn of every other write
         # (`WriteTurn`): a large body takes a minute, and the others do not wait for
@@ -454,7 +609,7 @@ class NotionClient:
         self._mine = threading.local()
         # Loopback (the fake Notion in tests) must not go through a proxy.
         host = urlsplit(self._base_url).hostname
-        handlers: list[Any] = [_NoRedirect()]
+        handlers: list[Any] = [_NoRedirect(), _HTTPHandler(), _HTTPSHandler()]
         if host in LOOPBACK:
             handlers.append(urllib.request.ProxyHandler({}))
         self._opener = urllib.request.build_opener(*handlers)
@@ -868,8 +1023,9 @@ class NotionClient:
     def writes_sent(self) -> int:
         """How many requests that write have gone out from this thread, never zeroed:
         counted once past the last point where one can still stop unsent, as its sending
-        begins. The same count before and after a call says that the call wrote nothing,
-        whatever a write in another thread sent meanwhile."""
+        begins; one given up before its first byte is not counted. The same count before
+        and after a call says that the call wrote nothing, whatever a write in another
+        thread sent meanwhile."""
         return getattr(self._mine, "writes_sent", 0)
 
     def saw_429_since(self, mark: int) -> bool:
@@ -954,7 +1110,7 @@ class NotionClient:
         self, method: str, path: str, body: dict | None, attempt: int, write: bool = False
     ) -> dict:
         data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(
+        request = _Request(
             self._base_url + path,
             data=data,
             method=method,
@@ -969,6 +1125,11 @@ class NotionClient:
             # After the wait: with the stop event's wait it ends at once on a stop.
             self._check_stop()
             with self._lock:
+                if self._hanging >= HANGING_MAX:
+                    reason = f"{self._hanging} requests are still hanging"
+                    if write:
+                        raise NotionUnavailable(f"not sent: {reason}")
+                    raise _Retry(reason, _backoff(attempt), reached=False)
                 self.seq += 1
                 self._requests += 1
                 seq = self.seq
@@ -977,47 +1138,7 @@ class NotionClient:
         self._mine.seq = seq
         sent = self._clock()
         try:
-            with self._opener.open(request, timeout=self._timeout_s) as response:
-                payload = response.read()
-            self._mine.at = db.utc_now()
-            self._mine.answer = Answer(response.headers.get("Date"), self._clock() - sent)
-            answer = _parsed(payload)
-            if not isinstance(answer, dict):
-                raise _no_json(write, attempt)
-            return answer
-        except urllib.error.HTTPError as err:
-            self._mine.at = db.utc_now()
-            status = err.code
-            code, message = _error_body(err) if status < 500 else (None, None)
-            # Its connection is closed here, not when the error is collected: an
-            # error kept in a cycle (a traceback) would hold the socket till then.
-            err.close()
-            if status == 429 and code == "public_api_request_blocked":
-                # Not load but a block: waiting does not help, and it is no reason
-                # for the sync to slow down, so it is not counted as a 429.
-                raise NotionHTTPError(status, code, message) from None
-            if write and (status >= 500 or (status == 409 and code == "conflict_error")):
-                # 529 too: that it did not apply the write, nothing says.
-                # 409 conflict_error: "potentially due to a data collision".
-                raise WriteUncertain(f"HTTP {status}", status) from None
-            if status in (429, 529):  # 529 service_overload is rate limiting too
-                pause = _retry_after(err.headers.get("Retry-After"), attempt)
-                with self._lock:
-                    self._http_429 += 1
-                    self._last_429_seq = seq
-                    # Answers of parallel requests may come back out of order.
-                    while (
-                        self._429_pauses
-                        and self._429_pauses[-1][0] < seq
-                        and self._429_pauses[-1][1] <= pause
-                    ):
-                        self._429_pauses.pop()
-                    self._429_pauses.append((seq, pause))
-                    del self._429_pauses[:-_429_PAUSES_KEPT]
-                raise _Retry("rate limited", pause, limited=True) from None
-            if status >= 500:
-                raise _Retry(f"HTTP {status}", _backoff(attempt)) from None
-            raise NotionHTTPError(status, code, message) from None
+            reply = self._exchanged(request, write, attempt)
         except (urllib.error.URLError, HTTPException, OSError) as err:
             reason = f"network error ({_network_cause(err)})"
             if write:
@@ -1028,13 +1149,104 @@ class NotionClient:
                          reached=isinstance(err, TimeoutError)) from None
         except ValueError:
             raise _no_json(write, attempt) from None
+        self._mine.at = db.utc_now()
+        status = reply.status
+        if status < 300:
+            self._mine.answer = Answer(reply.headers.get("Date"), self._clock() - sent)
+            try:
+                answer = _parsed(reply.payload or b"")
+            except ValueError:
+                raise _no_json(write, attempt) from None
+            if not isinstance(answer, dict):
+                raise _no_json(write, attempt)
+            return answer
+        code, message = _error_words(reply.payload) if status < 500 else (None, None)
+        if status == 429 and code == "public_api_request_blocked":
+            # Not load but a block: waiting does not help, and it is no reason
+            # for the sync to slow down, so it is not counted as a 429.
+            raise NotionHTTPError(status, code, message)
+        if write and (status >= 500 or (status == 409 and code == "conflict_error")):
+            # 529 too: that it did not apply the write, nothing says.
+            # 409 conflict_error: "potentially due to a data collision".
+            raise WriteUncertain(f"HTTP {status}", status)
+        if status in (429, 529):  # 529 service_overload is rate limiting too
+            pause = _retry_after(reply.headers.get("Retry-After"), attempt)
+            with self._lock:
+                self._http_429 += 1
+                self._last_429_seq = seq
+                # Answers of parallel requests may come back out of order.
+                while (
+                    self._429_pauses
+                    and self._429_pauses[-1][0] < seq
+                    and self._429_pauses[-1][1] <= pause
+                ):
+                    self._429_pauses.pop()
+                self._429_pauses.append((seq, pause))
+                del self._429_pauses[:-_429_PAUSES_KEPT]
+            raise _Retry("rate limited", pause, limited=True)
+        if status >= 500:
+            raise _Retry(f"HTTP {status}", _backoff(attempt))
+        raise NotionHTTPError(status, code, message)
+
+    def _exchanged(self, request: _Request, write: bool, attempt: int) -> _Reply:
+        """The answer to a request, within `request_s` and as the stop lets it."""
+        exchange = request.exchange = _Exchange(self._left)
+        limit = time.monotonic() + self._request_s
+        exchange.start(lambda: self._carried_out(request))
+        stopped: float | None = None
+        until = limit
+        while not exchange.ended(min(_STOP_LOOK_S, until - time.monotonic())):
+            now = time.monotonic()
+            if stopped is None and self._stop is not None and self._stop.is_set():
+                stopped = now
+            if stopped is not None:
+                # Asked each time: a write may go just after the stop. An answer on its
+                # way right now is still taken.
+                more = self._stop_write_s if write and exchange.sent else _STOP_LOOK_S
+                until = min(limit, stopped + more)
+            if now < until or not exchange.give_up():
+                continue
+            sent = exchange.sent
+            if write and not sent:
+                self._mine.writes_sent = self.writes_sent() - 1
+            if stopped is not None and not (write and sent):
+                raise Stopped()
+            waited = f"no whole answer in {self._request_s:g} s"
+            if not write:
+                raise _Retry(f"network error ({waited})", _backoff(attempt), reached=sent)
+            if not sent:
+                raise NotionUnavailable(f"not sent: no connection in {self._request_s:g} s")
+            if until < limit:
+                waited = f"no whole answer in {self._stop_write_s:g} s after the stop"
+            raise WriteUncertain(f"network error ({waited})")
+        return exchange.result()
+
+    def _carried_out(self, request: _Request) -> _Reply:
+        """The request sent and its answer read whole, an error's too. In a thread of its
+        own: what it answers is all it leaves."""
+        try:
+            with self._opener.open(request, timeout=self._timeout_s) as response:
+                return _Reply(200, response.headers, response.read())
+        except urllib.error.HTTPError as err:
+            # Its connection is closed here, not when the error is collected: an
+            # error kept in a cycle (a traceback) would hold the socket till then.
+            with err:
+                payload: bytes | None = None
+                if err.code < 500:  # the words of the others are not asked for
+                    with suppress(ValueError, OSError, HTTPException):
+                        payload = err.read()
+                return _Reply(err.code, err.headers, payload)
+
+    def _left(self, change: int) -> None:
+        with self._lock:
+            self._hanging += change
 
 
-def _error_body(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
+def _error_words(payload: bytes | None) -> tuple[str | None, str | None]:
     """`code` and `message` of an error answer; None for what is not there."""
     try:
-        body = _parsed(err.read())
-    except (ValueError, OSError):
+        body = _parsed(payload or b"")
+    except ValueError:
         return None, None
     if not isinstance(body, dict):
         return None, None

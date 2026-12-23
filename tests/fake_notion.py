@@ -16,8 +16,10 @@ import email.utils
 import json
 import re
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Self
@@ -203,6 +205,8 @@ class FakeNotion:
         # The direction of the search of pages that ends early, and the results it gives.
         self._search_ended: tuple[str, int] | None = None
         self._held: list[tuple[re.Pattern[str], threading.Event]] = []
+        # The methods answered a byte at a time (`drip`).
+        self._drips: dict[str, threading.Event] = {}
         # What runs before each request of a method is answered (`slow`).
         self._slow: dict[str, Callable[[], object]] = {}
         # (data source, property id) -> (data source, property id) of the other side.
@@ -509,6 +513,12 @@ class FakeNotion:
         request takes, on a clock the test keeps."""
         self._slow[method] = passes
 
+    def drip(self, method: str) -> threading.Event:
+        """Answer the requests of `method` a byte at a time, never to the end; the event
+        is set once one is being answered so."""
+        self._drips[method] = threading.Event()
+        return self._drips[method]
+
     def hold(self, path_regex: str, release: threading.Event) -> None:
         """Keep the answer to every request whose path matches until `release` is set."""
         self._held.append((re.compile(path_regex), release))
@@ -552,6 +562,16 @@ class FakeNotion:
             if self._clock is not None:
                 self.request_times.append(self._clock())
             failure = self._next_failure(method, split.path)
+        if method in self._drips:
+            handler.send_response(200)
+            handler.send_header("Content-Length", "100000")
+            handler.end_headers()
+            self._drips[method].set()
+            with suppress(OSError):
+                for _ in range(1000):
+                    handler.wfile.write(b" ")
+                    time.sleep(0.05)
+            return
         if method in self._slow:
             self._slow[method]()
         for pattern, release in self._held:

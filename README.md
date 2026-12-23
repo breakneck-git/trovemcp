@@ -543,11 +543,12 @@ no body is read until the wait it asked for is over. In a pause longer than the
 interval, as the one after a 429, the bodies get a new stretch every interval, and go on
 at up to `rpm`. A body Notion refuses is tried again after 60 s, then after twice as
 long each time, up to 6 hours, and the others are read meanwhile. So is one it answers
-with a 5xx, with no JSON or not in time (10 s, three times), while the passes go
-through, but after 30 minutes at most, for that may pass; where no pass of the last tick
+with a 5xx, with no JSON or not in time (10 s with no byte of it, or 30 s in all, three
+times), while the passes go through, but after 30 minutes at most, for that may pass; where no pass of the last tick
 went through, or on a second page in a row, that is taken for Notion being down, and the
 bodies wait for the next stretch. A page that does not answer in time may hold the next
-pass by about half a minute, one page a pass at most. When the passes themselves take
+pass by about half a minute (a minute and a half where its answers come bit by bit), one
+page a pass at most. When the passes themselves take
 longer than the interval, the bodies go slower than `rpm`: about one stretch of them is
 read a pass. For the full `rpm`, set `incremental_interval_s` no shorter than a pass and
 its stretch together; the stretch grows with the interval, so at `rpm` 60 and `rps` 3
@@ -698,6 +699,10 @@ Clients and the server never meet it. Two things it does not stop:
 | 0 | asked to stop (SIGTERM, SIGINT) | |
 | 1 | it failed: SQLite did (damage, no space left to write the database, an error of reading or writing), or an error nobody foresaw | a traceback |
 | 2 | the config, the database or the write socket did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made | one line, after what it logged before |
+
+Asked to stop, it gives up the request to Notion it waits for, but for a write it has
+sent: that one has 10 s more for its answer, and may have landed if none comes
+(`outcome_unknown`). So give it 20 s to end before it is killed, as launchd does by itself.
 
 Let the service manager start it again after 1 and 2 alike: a volume that was not
 mounted yet is a 2 as well.

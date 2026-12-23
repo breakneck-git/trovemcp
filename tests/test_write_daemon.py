@@ -22,6 +22,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -862,24 +864,25 @@ archived_fields = []
 """
 
 
-def test_trove_sync_serves_writes_beside_its_sync(short_dir: Path, fake: FakeNotion) -> None:
-    (short_dir / "trove.toml").write_text(_config(short_dir))
-    (short_dir / "profiles.toml").write_text('[profiles.editor]\nwrite = ["example_db"]\n')
+@contextmanager
+def _process(root: Path, fake: FakeNotion) -> Iterator[tuple[subprocess.Popen[bytes], str]]:
+    """`trove-sync` itself, once it takes writes, and the version of P1 it has read."""
+    (root / "trove.toml").write_text(_config(root))
+    (root / "profiles.toml").write_text('[profiles.editor]\nwrite = ["example_db"]\n')
     env = {k: v for k, v in os.environ.items() if not k.startswith("TROVE_")}
-    env.update(TROVE_CONFIG=str(short_dir / "trove.toml"), TROVE_HOST="example-host",
-               TROVE_DB=str(short_dir / "t.db"), TROVE_NOTION_TOKEN=TOKEN,
+    env.update(TROVE_CONFIG=str(root / "trove.toml"), TROVE_HOST="example-host",
+               TROVE_DB=str(root / "t.db"), TROVE_NOTION_TOKEN=TOKEN,
                TROVE_NOTION_URL=fake.base_url)
     script = Path(sys.executable).parent / "trove-sync"
     proc = subprocess.Popen([str(script)], env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE)
     try:
-        sock = short_dir / "w.sock"
         version = None
         deadline = time.monotonic() + 30
         while version is None and time.monotonic() < deadline:
-            if sock.exists():
+            if (root / "w.sock").exists():
                 try:
-                    reader = db.open_reader(short_dir / "t.db")
+                    reader = db.open_reader(root / "t.db")
                     try:
                         row = reader.execute(
                             "SELECT version FROM pages WHERE id = ?", (P1,)
@@ -891,21 +894,50 @@ def test_trove_sync_serves_writes_beside_its_sync(short_dir: Path, fake: FakeNot
                     pass
             time.sleep(0.05)
         assert version is not None, "no socket or no synced page"
-        assert stat.S_IMODE(os.stat(sock).st_mode) == 0o660
-        answer = ask(sock, {"op": "update_page", "profile": "editor", "caller": "proc",
-                            "page_id": P1, "expected_version": version,
-                            "properties": {"Amount": 3}})
-        assert answer["ok"] is True, answer
-        assert fake.page(P1)["properties"]["Amount"]["number"] == 3
-        proc.send_signal(signal.SIGTERM)
-        _out, err = proc.communicate(timeout=30)
+        yield proc, version
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def _amount(version: str) -> dict:
+    return {"op": "update_page", "profile": "editor", "caller": "proc", "page_id": P1,
+            "expected_version": version, "properties": {"Amount": 3}}
+
+
+def test_trove_sync_serves_writes_beside_its_sync(short_dir: Path, fake: FakeNotion) -> None:
+    sock = short_dir / "w.sock"
+    with _process(short_dir, fake) as (proc, version):
+        assert stat.S_IMODE(os.stat(sock).st_mode) == 0o660
+        answer = ask(sock, _amount(version))
+        assert answer["ok"] is True, answer
+        assert fake.page(P1)["properties"]["Amount"]["number"] == 3
+        proc.send_signal(signal.SIGTERM)
+        _out, err = proc.communicate(timeout=30)
     assert proc.returncode == 0, err.decode()
     assert TOKEN.encode() not in err
-    assert not (short_dir / "w.sock").exists()
+    assert not sock.exists()
+
+
+def test_trove_sync_ends_in_time_while_a_write_it_sent_hangs(
+    short_dir: Path, fake: FakeNotion
+) -> None:
+    """Notion's answer to the write never ends: the caller is told that it may have
+    landed, and the process ends within the 20 s launchd gives it."""
+    answers: list[dict] = []
+    with _process(short_dir, fake) as (proc, version):
+        sent = fake.drip("PATCH")
+        caller = threading.Thread(
+            target=lambda: answers.append(ask(short_dir / "w.sock", _amount(version))))
+        caller.start()
+        assert sent.wait(10)
+        proc.send_signal(signal.SIGTERM)
+        _out, err = proc.communicate(timeout=18)
+        caller.join(10)
+    assert proc.returncode == 0, err.decode()
+    (answer,) = answers
+    may_have_landed(answer)
 
 
 # -- further cases --------------------------------------------------------------

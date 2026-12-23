@@ -77,6 +77,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `internal_error`, with `database or disk is full` and that nothing was written, where no
   request of it went to Notion, and `outcome_unknown` where one did. Before, the
   connection was closed with no answer, and every such write was said to have maybe landed.
+- One request to Notion takes 30 s at the most, from the look-up of its name to the last
+  byte of its answer. Before, an answer that came a byte at a time, or a name the system
+  looked up for ever, held the sync, or the write that waited for it, for as long as it
+  went on, and SIGTERM did not end `trove-sync`. A read that was cut is tried again; a write
+  is `outcome_unknown` if it was sent, and is never sent later if it was not. Asked to
+  stop, `trove-sync` waits 10 s at the most for the answer to a write it sent, and for no
+  other. While 8 requests cut so still hang in the system, no new one is begun.
 
 ## [0.3.2] - 2026-12-23
 
