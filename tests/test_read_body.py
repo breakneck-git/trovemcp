@@ -330,7 +330,7 @@ def test_twelve_reads_at_once_are_all_answered(daemon: Daemon, fake: FakeNotion)
 
     refused = [a for a in answers if isinstance(a, Refused)]
     assert refused == [] and len(answers) == 12, [str(r) for r in refused]
-    assert all(a["markdown"] == "held\n" for a in answers if isinstance(a, dict))
+    assert [a["markdown"] for a in answers if isinstance(a, dict)] == ["held\n"] * 12
 
 
 def test_a_read_does_not_wait_for_a_read_under_way(daemon: Daemon, fake: FakeNotion) -> None:

@@ -57,7 +57,7 @@ from trove import db, sources
 from trove.notion import Stopped
 from trove.sync import discover, passes, relations, write
 from trove.sync.write_socket import CALL_THREAD, WriteServer
-from trove.write_access import _ask
+from trove.write_access import Access, _ask
 from trove.write_base import (
     Refused,
 )
@@ -777,6 +777,21 @@ def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_t
     assert lost.value.code == "outcome_unknown"
     assert "gave no answer" in lost.value.message and "may have landed" in lost.value.message
     assert took < 4, took
+
+
+@pytest.mark.parametrize("said", [
+    {"ok": False, "code": "forbidden"}, {"ok": False, "error": "forbidden: no"}, {"ok": False},
+], ids=["no error", "no code", "neither"])
+def test_a_refusal_the_daemon_gives_in_part_is_an_answer_lost(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch, said: dict
+) -> None:
+    monkeypatch.setattr("trove.write_access._ask", lambda *_args, **_request: said)
+
+    with pytest.raises(Refused) as lost:
+        Access(socket_path=short_dir / "w.sock").send("read_body", {"page_id": P1})
+
+    assert lost.value.code == "sync_down"
+    assert "answered with no code" in lost.value.message
 
 
 def test_close_removes_the_socket_and_a_stale_one_is_replaced(

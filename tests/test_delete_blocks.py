@@ -335,6 +335,31 @@ def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
         assert fake.deletes() == ids
 
 
+def test_a_block_brought_back_by_a_request_whose_answer_was_lost_is_not_counted_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The restore of the second landed, its answer was lost and the block could not be
+    read: the next revert brings back the third alone and counts it alone."""
+    _inner, blocks = _body(fake)
+    before = daemon.read_ok()["markdown"]
+    ids = [b["id"] for b in blocks[2:]]
+    done = _delete(daemon, ids)
+    assert done["ok"] is True, done
+    fake.fail(rf"^/v1/blocks/{ids[1]}$", 502, 1, method="PATCH", applied=True)
+    fake.fail(rf"^/v1/blocks/{ids[1]}$", 400, 1, method="GET", code="validation_error")
+    lost = daemon.revert(done["write_id"])
+    assert lost["code"] == "outcome_unknown", lost
+    assert fake.block_ids(P1)[-2:] == ids[:2]
+    sent = len(_restores(fake))
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert (answer["restored"], answer["left"]) == (1, []), answer
+    assert _restores(fake)[sent:] == ids[2:]
+    assert daemon.read_ok()["markdown"] == before
+
+
 def test_a_revert_an_earlier_daemon_left_pending_before_its_first_request_holds_back_no_revert(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

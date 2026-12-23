@@ -74,6 +74,19 @@ def test_the_revert_of_the_revert_of_an_append_puts_the_row_back_where_it_stood(
     assert (progress["written"], progress.get("trashed", 0)) == (3, 0)
 
 
+def test_a_dry_run_of_the_row_put_back_counts_its_blocks(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _done, undone, ids = _undone(daemon, fake, [block("paragraph", "one")], "end")
+    daemon.mark = len(fake.requests)
+
+    dry = daemon.revert(undone["write_id"], dry_run=True)
+
+    assert dry["ok"] is True and dry["dry_run"] is True, dry
+    assert dry["blocks"] == 3, dry
+    assert daemon.sent() == [] and fake.block_ids(P1) == ids
+
+
 def test_the_row_is_put_back_on_a_body_that_markdown_does_not_carry_all_of(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

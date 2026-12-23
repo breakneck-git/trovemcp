@@ -168,6 +168,69 @@ def test_the_first_block_of_an_append_moved_away_stops_a_revert_with_none_before
     assert fake.block_ids(P1)[1:] == [copy, *made[1:]]
 
 
+def test_a_revert_whose_read_of_the_body_notion_fails_names_no_block_to_trash_by_hand(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Nothing is known of the body: the way is the revert again, not by hand."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "x\n\ny\n")
+    made = fake.block_ids(P1)[1:]
+    fake.fail(rf"^/v1/blocks/{P1}/children", 400, 1, method="GET")
+
+    failed = daemon.revert(done["write_id"])
+
+    assert failed["code"] == "notion_error", failed
+    assert "by hand" not in failed["error"], failed
+    assert not any(block_id in failed["error"] for block_id in made), failed
+    assert daemon.revert(done["write_id"])["trashed"] == 2
+
+
+def test_a_revert_trashes_as_many_blocks_as_the_call_holds_and_not_one_fewer(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n\nc\n\nd\n")
+    made = fake.block_ids(P1)[1:]
+    priced(monkeypatch, 5)  # the read before (2) and three trashes
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["ok"] is True and (answer["trashed"], answer["left"]) == (3, made[3:]), answer
+
+
+def test_a_revert_that_holds_not_one_trash_says_what_one_would_take(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "a\n\nb\n")
+    priced(monkeypatch, 2.5)  # the read before (2) and half a trash
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["code"] == "body_too_large", answer
+    assert ("this revert takes 3 requests to Notion, about 3 s: reading the body, "
+            "trashing 1 blocks; one call has 2 s") in answer["error"], answer
+    assert fake.deletes() == []
+
+
+def test_the_revert_of_a_revert_that_took_out_what_a_replace_wrote_writes_the_body_whole(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Only the blocks of an append go back as a row, by one append in their place:
+    the body a replace left is written anew, no block that stood kept."""
+    write_id, stood, _new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=3)
+    left = daemon.read_ok()["markdown"]
+    undone = daemon.revert(write_id)
+    assert undone["ok"] is True and undone["trashed"] == 3, undone
+
+    again = daemon.revert(undone["write_id"])
+
+    assert again["ok"] is True, again
+    assert (again["written"], again["trashed"], again["left"]) == (5, 2, [])
+    assert daemon.read_ok()["markdown"] == left
+    assert not set(fake.block_ids(P1)) & set(stood)
+
+
 def test_an_append_journaled_without_its_blocks_is_not_reverted_by_the_trash_alone(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

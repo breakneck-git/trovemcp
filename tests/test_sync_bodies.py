@@ -1196,7 +1196,8 @@ def test_the_clients_repeats_of_a_body_request_count_against_rpm(conn, fake) -> 
     for _ in range(4):
         after(worker, clock, 15)
 
-    assert len(body_gets(fake, mark)) <= 60 + 2  # a minute, and the last one's repeats
+    # A minute, no less, and the last one's repeats.
+    assert 60 <= len(body_gets(fake, mark)) <= 60 + 2
 
 
 # -- a 5xx of Notion's own, told by the passes of the tick --------------------------
@@ -2048,7 +2049,8 @@ def test_restarts_in_a_row_spend_no_more_than_rpm(conn, fake) -> None:
         after(worker, clock, 10)
 
     window = (clock.now - began).total_seconds()
-    assert len(body_gets(fake, mark)) <= 60 * window / 60 + 60 * 15 / 60
+    earned = 60 * window / 60
+    assert earned <= len(body_gets(fake, mark)) <= earned + 60 * 15 / 60
 
 
 def test_a_debt_is_paid_before_any_body_is_read(conn, fake) -> None:
