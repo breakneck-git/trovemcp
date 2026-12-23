@@ -67,7 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the argument `state` of `query` and `aggregate` is removed, with the keys of
   `[[sources]]` that said what it meant: `status_field`, `closed_status`,
   `archived_fields` and `archived_rollup`. Which items are finished is a rule of the
-  workspace, and a condition says it. A call with `state` is refused, `invalid_value:
+  workspace, and a condition says it. Delete the four from every source before you
+  upgrade, `archived_fields = []` too: with them the same three commands end with 2, and
+  the line names every source that has one. A call with `state` is refused, `invalid_value:
   query takes no state`, `"any"` too. Instead of `state="active"`, by the names of the
   fields the keys gave the ids of:
   `where={"Status": {"not_in": ["Resolved"]}, "Shelved": false, "Place closed": {"not": true}}`

@@ -164,9 +164,8 @@ def _pages_override(tmp_path: Path, lines: str) -> Path:
 
 
 @pytest.mark.parametrize("line", [
-    f'data_source_id = "{DS_A}"\n', "archived_fields = []\n", "window_days = 7\n",
-    'coverage = "window"\n', 'coverage = "full"\n',
-    'status_field = "x"\n'])
+    f'data_source_id = "{DS_A}"\n', "window_days = 7\n",
+    'coverage = "window"\n', 'coverage = "full"\n'])
 def test_an_override_of_pages_takes_export_and_bodies_alone(tmp_path: Path, line: str) -> None:
     with pytest.raises(ConfigInvalid) as caught:
         load_settings(_pages_override(tmp_path, line), "example-host")

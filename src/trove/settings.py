@@ -83,12 +83,7 @@ class Source:
     # without them the collection is kept whole.
     window_field: str | None = None
     window_days: int | None = None
-    # Property ids. None: the source has no archive, and only its status and
-    # `archived_rollup` close a page of it.
-    archived_fields: tuple[str, ...] = ()
-    archived_rollup: str | None = None
-    status_field: str | None = None
-    closed_status: tuple[str, ...] = ()
+    # By property id: how a date is read, and the collection a relation points at.
     date_fields: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     relations: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     # Whether the Trove export writes a file for it.
@@ -110,8 +105,7 @@ class Source:
         # frozensets keep it equal for equal mappings whatever their key order.
         return hash((
             self.name, self.data_source_id, self.window_field, self.window_days,
-            self.archived_fields, self.archived_rollup, self.status_field,
-            self.closed_status, frozenset(self.date_fields.items()), frozenset(self.relations.items()),
+            frozenset(self.date_fields.items()), frozenset(self.relations.items()),
             self.export, self.bodies,
         ))
 
@@ -348,6 +342,14 @@ _REMOVED = {
     ("sources", "writeback"): "the sync fills no dates: let a script of yours call "
                               "update_page under a profile, or an automation of the "
                               "database in Notion do it",
+    # Which items are finished: the conditions are README's, "Live items and finished
+    # ones", with its names of fields.
+    ("sources", "status_field"): "leave the finished out by a condition on the status in "
+                                 'where, such as {"Status": {"not_in": ["Resolved"]}}',
+    ("sources", "closed_status"): "they are the values of that not_in",
+    ("sources", "archived_fields"): "for each a condition, such as "
+                                    '{"Shelved": {"not": true}}',
+    ("sources", "archived_rollup"): 'a condition, such as {"Place closed": {"not": true}}',
 }
 # What is still taken and does nothing, as `_REMOVED` has its keys: the log says so once
 # a start. For a key every trove.toml has: a refusal would stop them all.
@@ -691,8 +693,7 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
 
 
 _SOURCE_KEYS = {
-    "name", "data_source_id", "window_field", "window_days", "archived_fields",
-    "archived_rollup", "status_field", "closed_status", "date_fields", "relations",
+    "name", "data_source_id", "window_field", "window_days", "date_fields", "relations",
     "export", "bodies",
 }
 # What an override of `pages`, the pages outside databases, takes: it has no data
@@ -914,22 +915,12 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                 "(32 hex digits, with dashes or without)")
         window_field = text_value(entry, "window_field", label, where, optional=True)
         window_days = _window_days(entry, window_field, label, where)
-        archived_rollup = text_value(entry, "archived_rollup", label, where, optional=True)
-        status_field = text_value(entry, "status_field", label, where, optional=True)
-        closed_status = _strings(entry, "closed_status", label, where)
         sources.append(
             Source(
                 name=name,
                 data_source_id=data_source_id,
                 window_field=_prop_id(window_field, "window_field", label, where),
                 window_days=window_days,
-                archived_fields=tuple(
-                    _prop_id(p, "archived_fields", label, where)
-                    for p in _strings(entry, "archived_fields", label, where)
-                ),
-                archived_rollup=_prop_id(archived_rollup, "archived_rollup", label, where),
-                status_field=_prop_id(status_field, "status_field", label, where),
-                closed_status=closed_status,
                 date_fields=_by_prop_id(
                     _date_kinds(_strings_map(entry, "date_fields", label, where), label, where),
                     "date_fields", label, where,

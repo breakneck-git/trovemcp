@@ -895,10 +895,16 @@ the `sqlite3` command line tool.
      or look for a month in a text with `{"contains": "2026-10"}`. A title or a text with
      no value on any page answers 0, as before;
    - `state` of `query` and `aggregate` is gone, and with it `status_field`,
-     `closed_status`, `archived_fields` and `archived_rollup` of `[[sources]]`: a call with
-     `state` is refused, `invalid_value: query takes no state`. Ask by the fields
-     themselves, and [write the condition down](#live-items-and-finished-ones) in the
-     prompt or the skill that asks;
+     `closed_status`, `archived_fields` and `archived_rollup` of `[[sources]]`. Delete the
+     four from every source before you start the new version, `archived_fields = []` too:
+     with one of them left nothing starts, as with the tables above. A call with `state`
+     is refused, `invalid_value: query takes no state`. Ask by the fields themselves, and
+     [write the condition down](#live-items-and-finished-ones) in the prompt or the skill
+     that asks;
+   - the sync fills no completion dates: delete `[sources.writeback]` and `[sync]
+     writeback_max_per_pass` before you start the new version, for it does not start with
+     them either. The changelog says what to do instead. The `role` of a host does nothing:
+     delete it once you will not go back to 0.3.2;
    - a value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused:
      neither `trove-sync` nor `trove` starts with it in `trove.toml`;
    - a second `trove-sync` on a database is refused, with or without `[write]`: if you
@@ -972,7 +978,9 @@ the `sqlite3` command line tool.
    `archived_fields` in every source but `pages` (`[]` if it has none), `integration` in
    every host (any label), and `TROVE_HOST` in the environment of the sync and of the
    server, with one host too; and in `[sync] timezone` write an offset such as `"+02:00"`
-   in place of a zone name. Before 0.3.0, take `writes_keep_days` out of `[sync]`.
+   in place of a zone name. Before 0.3.0, take `writes_keep_days` out of `[sync]`. For
+   0.3.2 or older, put `role = "primary"` into one host and `role = "replica"` into any
+   other.
 3. Put the copy back, as the account that runs `trove-sync`:
 
    ```bash
@@ -1102,7 +1110,9 @@ the related pages each finish an item, these are the live ones, then the finishe
 ```
 
 An item with no status, or whose rollup is empty, is live: `not_in` and `not` keep an item
-with no value. In place of the rollup a path does, with no property made for it:
+with no value. An item is in neither answer while its status is still of the type the
+property had before: `degraded` counts such values until the sync has read the pages again.
+In place of the rollup a path does, with no property made for it:
 `{"Place.Closed": {"not": true}}`. The two differ where the related page is not in the
 database: the rollup still has its checkbox, and the path keeps the item and names it in
 `undetermined`.

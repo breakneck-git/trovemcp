@@ -166,6 +166,11 @@ def test_foreign_value_kept_but_not_compared(cat: Catalog, sync: SyncDb) -> None
     where = {"Fee": 3}
     assert run_query(loaded.items, where).count == 1  # a plain comparison would take it
     assert run_query(loaded.comparable(where), where).count == 0
+    # Neither does a condition that keeps a row with no value: this one has a value.
+    leaves: list[dict[str, Any]] = [{"Fee": {"not_in": ["9"]}}, {"Fee": {"not": "9"}}]
+    for leave in leaves:
+        kept = run_query(loaded.comparable(leave), leave)
+        assert [item["id"] for item in kept.items] == [page_id(12)]
     # A condition on another field keeps the row.
     named = {"Name": "Drill"}
     assert run_query(loaded.comparable(named), named).count == 1

@@ -161,3 +161,38 @@ def test_a_config_with_what_is_removed_is_refused_in_one_line_that_names_each(
     assert str(config) in line and "delete" in line
     for table, (_, instead) in REMOVED.items():
         assert (table in line) == (instead in line) == (table in held), line
+
+
+# The keys of a source that said which of its items are finished, by the condition the
+# refusal gives in place of each.
+FINISHED = {
+    "status_field": ('"p_done"', '{"not_in": ["Resolved"]}'),
+    "closed_status": ('["Done", "Dropped"]', "the values of that not_in"),
+    "archived_fields": ('["p_shelf"]', '{"Shelved": {"not": true}}'),
+    "archived_rollup": ('"p_gone"', '{"Place closed": {"not": true}}'),
+}
+
+
+@pytest.mark.parametrize("command", [*COMMANDS, "trove-export-check"])
+def test_a_config_that_says_what_is_finished_is_refused_at_once_with_the_conditions(
+    command: str, tmp_path: Path
+) -> None:
+    config = tmp_path / ".config" / "trove" / "trove.toml"
+    config.parent.mkdir(parents=True)
+    keys = "".join(f"{key} = {value}\n" for key, (value, _) in FINISHED.items())
+    config.write_text(HOST + "".join(
+        f'[[sources]]\nname = "{name}"\n'
+        f'data_source_id = "00000000-0000-4000-8000-0000000000e{n}"\n{keys}'
+        for n, name in enumerate(("loans", "members"), start=1)
+    ))
+
+    done = _run(command, *([str(tmp_path)] if command == "trove-export-check" else []),
+                home=tmp_path)
+
+    assert done.returncode == 2, done.stderr
+    (line,) = (done.stdout + done.stderr).splitlines()
+    assert str(config) in line and "delete" in line
+    for key, (_, instead) in FINISHED.items():
+        places = f"source 'loans' {key}, source 'members' {key} ("
+        assert line.count(places) == 1, line
+        assert instead in line.split(places)[1].split(");")[0], line

@@ -134,10 +134,10 @@ def _properties(text: str) -> list[_Property]:
 # the name.
 BODY = "body"
 
-# What each role of trove.toml can stand on: the types of the schema it reads.
 # Where a date lies in the value of each type that is one: under a key of an object,
 # or, for "", the value is its text (`domain.date_of`).
 _DATE_KEYS = {"date": "start", "created_time": "", "last_edited_time": ""}
+# What each role of trove.toml can stand on: the types of the schema it reads.
 _DATES = frozenset(_DATE_KEYS)
 _RELATIONS = frozenset({"relation", "rollup"})
 # The types whose value may be a text that is a date, such as a title `2026-10-21`: the

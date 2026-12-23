@@ -36,10 +36,6 @@ SOURCES = """
 [[sources]]
 name = "loans"
 data_source_id = "00000000-0000-4000-8000-0000000000e1"
-archived_fields = []
-archived_rollup = "p_rollup"
-status_field = "p_done"
-closed_status = ["Done", "Cancelled"]
 
 [sources.date_fields]
 p_deadline = "start"
@@ -51,7 +47,6 @@ p_member = "members"
 [[sources]]
 name = "members"
 data_source_id = "00000000-0000-4000-8000-0000000000e2"
-archived_fields = ["p_archived", "p_archive"]
 """
 
 
@@ -136,32 +131,12 @@ def test_unknown_host_names_it(tmp_path: Path) -> None:
     assert "example-replica" in str(caught.value) and "example-host" in str(caught.value)
 
 
-def test_no_archived_fields_is_the_same_as_an_empty_list(tmp_path: Path) -> None:
-    key = 'archived_fields = ["p_archived", "p_archive"]\n'
-    empty = settings.load_settings(
-        write(tmp_path, ONE_HOST, SOURCES.replace(key, "archived_fields = []\n")))
-    absent = settings.load_settings(write(tmp_path, ONE_HOST, SOURCES.replace(key, "")))
-
-    assert absent.source("members").archived_fields == ()
-    assert absent == empty
-
-
-def test_empty_archived_fields_means_none(tmp_path: Path) -> None:
-    path = write(tmp_path, HOSTS, SOURCES)
-    loaded = settings.load_settings(path, host="example-replica")
-    assert loaded.source("loans").archived_fields == ()
-    assert loaded.source("members").archived_fields == ("p_archived", "p_archive")
-
-
 def test_source_fields_are_read(tmp_path: Path) -> None:
     path = write(tmp_path, HOSTS, SOURCES)
     loans = settings.load_settings(path, host="example-replica").source("loans")
     assert loans.data_source_id == "00000000-0000-4000-8000-0000000000e1"
     assert loans.coverage == "full"
     assert loans.window_field is None
-    assert loans.archived_rollup == "p_rollup"
-    assert loans.status_field == "p_done"
-    assert loans.closed_status == ("Done", "Cancelled")
     assert dict(loans.date_fields) == {"p_deadline": "start", "p_created": ""}
     assert dict(loans.relations) == {"p_member": "members"}
 
@@ -171,7 +146,7 @@ def log_source(*lines: str, name: str = "example_log", n: int = 3) -> str:
     return "\n".join([
         "", "[[sources]]", f'name = "{name}"',
         f'data_source_id = "00000000-0000-4000-8000-0000000000e{n}"',
-        "archived_fields = []", *lines, "",
+        *lines, "",
     ])
 
 
@@ -326,9 +301,6 @@ name = "log"
 data_source_id = "00000000-0000-4000-8000-0000000000e3"
 window_field = "{spelling}"
 window_days = 7
-archived_fields = ["{spelling}"]
-archived_rollup = "{spelling}"
-status_field = "{spelling}"
 
 [sources.date_fields]
 "{spelling}" = "start"
@@ -338,19 +310,13 @@ status_field = "{spelling}"
 """
     log = settings.load_settings(write(tmp_path, HOSTS, sources), host="example-replica").source("log")
     assert log.window_field == "%3AUPp"
-    assert log.archived_fields == ("%3AUPp",)
-    assert log.archived_rollup == "%3AUPp"
-    assert log.status_field == "%3AUPp"
     assert dict(log.date_fields) == {"%3AUPp": "start"}
     assert dict(log.relations) == {"%3AUPp": "log"}
 
 
 def test_plain_property_ids_stay_as_written(tmp_path: Path) -> None:
     loaded = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-replica")
-    loans = loaded.source("loans")
-    assert loans.status_field == "p_done"
-    assert dict(loans.relations) == {"p_member": "members"}
-    assert loaded.source("members").archived_fields == ("p_archived", "p_archive")
+    assert dict(loaded.source("loans").relations) == {"p_member": "members"}
 
 
 def test_a_relation_may_point_at_a_collection_not_in_sources(tmp_path: Path) -> None:
@@ -535,16 +501,12 @@ def test_example_toml_hosts_parse() -> None:
 
 
 def test_example_toml_sources_parse() -> None:
-    """The example's sources: synthetic ids, an archive checkbox, a status that
-    closes, and pages outside databases; every database whole."""
+    """The example's sources: synthetic ids, relations between them, and pages
+    outside databases; every database whole."""
     sources = {s.name: s for s in settings.load_settings(EXAMPLE_TOML, host="laptop").sources}
     assert set(sources) == {"example_db", "example_places", "example_log", "pages"}
     ids = [s.data_source_id for n, s in sources.items() if n != "pages"]
     assert len(set(ids)) == 3 and all(i.startswith("00000000-") for i in ids)
-    assert len(sources["example_places"].archived_fields) == 1
-    assert len(sources["example_db"].archived_fields) == 1
-    assert sources["example_db"].archived_rollup is None
-    assert sources["example_db"].closed_status == ("Resolved",)
     assert sources["example_log"].relations == {"exSpot": "example_places"}
     assert all(s.coverage == "full" for s in sources.values())
 
@@ -571,14 +533,10 @@ def load_error(path: Path, host: str = "example-replica") -> str:
 @pytest.mark.parametrize(
     ("old", "new", "source", "key"),
     [
-        ('archived_fields = ["p_archived", "p_archive"]', 'archived_fields = "p_archived"', "members", "archived_fields"),
-        ('closed_status = ["Done", "Cancelled"]', 'closed_status = "Done"', "loans", "closed_status"),
-        ('archived_fields = []\narchived_rollup', 'archived_fields = [1]\narchived_rollup', "loans", "archived_fields"),
+        ('name = "members"', 'name = "members"\nwindow_field = 5', "members", "window_field"),
         ('p_deadline = "start"', 'p_deadline = 5', "loans", "date_fields"),
         ("[sources.date_fields]\np_deadline", "[sources.dates]\np_deadline", "loans", "dates"),
         ('p_member = "members"', 'p_member = ["members"]', "loans", "relations"),
-        ('status_field = "p_done"', "status_field = 5", "loans", "status_field"),
-        ('archived_rollup = "p_rollup"', "archived_rollup = 5", "loans", "archived_rollup"),
     ],
 )
 def test_source_values_of_the_wrong_shape_name_source_and_key(
@@ -612,13 +570,13 @@ def test_each_way_a_date_is_read_is_taken_as_written(tmp_path: Path, kind: str) 
 
 def test_date_fields_given_as_a_list_is_a_config_error(tmp_path: Path) -> None:
     bad = SOURCES.replace("[sources.date_fields]\np_deadline = \"start\"\np_created = \"\"\n", "")
-    bad = bad.replace('closed_status = ["Done", "Cancelled"]', 'closed_status = ["Done", "Cancelled"]\ndate_fields = ["p_deadline"]')
+    bad = bad.replace('name = "loans"', 'name = "loans"\ndate_fields = ["p_deadline"]')
     message = load_error(write(tmp_path, HOSTS, bad))
     assert "loans" in message and "date_fields" in message
 
 
 def test_sources_as_a_table_instead_of_an_array(tmp_path: Path) -> None:
-    table = '[sources]\nname = "loans"\ndata_source_id = "00000000-0000-4000-8000-0000000000e1"\narchived_fields = []\n'
+    table = '[sources]\nname = "loans"\ndata_source_id = "00000000-0000-4000-8000-0000000000e1"\n'
     assert "[[sources]]" in load_error(write(tmp_path, HOSTS, table))
 
 
@@ -645,8 +603,8 @@ def test_unknown_key_in_a_host_is_rejected(tmp_path: Path) -> None:
 
 
 def test_unknown_key_in_a_source_is_rejected(tmp_path: Path) -> None:
-    message = load_error(write(tmp_path, HOSTS, SOURCES.replace("status_field =", "status_fild =")))
-    assert "status_fild" in message and "loans" in message
+    message = load_error(write(tmp_path, HOSTS, SOURCES.replace("[sources.relations]", "[sources.relatoins]")))
+    assert "relatoins" in message and "loans" in message
 
 
 def test_token_env_must_be_a_variable_name_and_is_never_echoed(tmp_path: Path) -> None:
@@ -660,7 +618,7 @@ def test_token_env_must_be_a_variable_name_and_is_never_echoed(tmp_path: Path) -
 def test_duplicate_source_name_is_rejected(tmp_path: Path) -> None:
     again = (
         '\n[[sources]]\nname = "loans"\n'
-        'data_source_id = "00000000-0000-4000-8000-0000000000e9"\narchived_fields = []\n'
+        'data_source_id = "00000000-0000-4000-8000-0000000000e9"\n'
     )
     message = load_error(write(tmp_path, HOSTS, SOURCES + again))
     assert "loans" in message
@@ -790,7 +748,7 @@ def test_an_unknown_timezone_name_is_refused_with_where_names_come_from(tmp_path
     ],
 )
 def test_an_encoded_property_id_is_not_encoded_again(given: str, expected: str) -> None:
-    assert settings._prop_id(given, "status_field", "source 'loans'", "trove.toml") == expected
+    assert settings._prop_id(given, "window_field", "source 'loans'", "trove.toml") == expected
 
 
 @pytest.mark.parametrize("given", ["%3AU:p", "100%", "%zz", "%3", "%3AU p", "%3AU/p", "%C3%A9é"])
@@ -798,34 +756,17 @@ def test_a_wrongly_encoded_property_id_is_refused(given: str) -> None:
     # A value holding a `%` is taken as copied from the API, so it must be wholly
     # encodeURIComponent output: a stray `:`, a bare `%` or a bad escape matches nothing.
     with pytest.raises(ConfigInvalid) as caught:
-        settings._prop_id(given, "status_field", "source 'loans'", "trove.toml")
+        settings._prop_id(given, "window_field", "source 'loans'", "trove.toml")
     message = str(caught.value)
-    assert "status_field" in message
+    assert "window_field" in message
     assert "source 'loans'" in message
     assert "trove.toml" in message
 
 
-@pytest.mark.parametrize(
-    ("old", "key"),
-    [
-        ('status_field = "p_done"', "status_field"),
-        ('archived_rollup = "p_rollup"', "archived_rollup"),
-        ('p_deadline = "start"', "date_fields"),
-        ('archived_fields = []', "archived_fields"),
-    ],
-)
-def test_a_wrongly_encoded_property_id_in_the_file_names_key_and_source(
-    tmp_path: Path, old: str, key: str
-) -> None:
-    bad = {
-        'status_field = "p_done"': 'status_field = "%zz"',
-        'archived_rollup = "p_rollup"': 'archived_rollup = "100%"',
-        'p_deadline = "start"': '"%3AU:p" = "start"',
-        'archived_fields = []': 'archived_fields = ["%3AU:p"]',
-    }[old]
-    path = write(tmp_path, HOSTS, SOURCES.replace(old, bad, 1))
+def test_a_wrongly_encoded_property_id_in_the_file_names_key_and_source(tmp_path: Path) -> None:
+    path = write(tmp_path, HOSTS, SOURCES.replace("p_deadline = ", '"%3AU:p" = '))
     message = load_error(path)
-    assert key in message
+    assert "date_fields" in message
     assert "source 'loans'" in message
     assert str(path) in message
 
@@ -941,7 +882,7 @@ def test_a_wrongly_encoded_relations_key_names_relations(tmp_path: Path) -> None
 def test_a_wrongly_encoded_window_field_names_window_field(tmp_path: Path) -> None:
     windowed = (
         '[[sources]]\nname = "log"\ndata_source_id = "00000000-0000-4000-8000-0000000000e3"\n'
-        'window_field = "%zz"\nwindow_days = 7\narchived_fields = []\n'
+        'window_field = "%zz"\nwindow_days = 7\n'
     )
     message = load_error(write(tmp_path, HOSTS, windowed))
     assert "window_field" in message and "source 'log'" in message
@@ -1002,8 +943,7 @@ def test_export_dir_is_optional_and_a_path(tmp_path: Path) -> None:
 @pytest.mark.parametrize("line, exported", [("", True), ("export = false", False),
                                             ("export = true", True)])
 def test_source_export_flag_defaults_true(tmp_path: Path, line: str, exported: bool) -> None:
-    flagged = SOURCES.replace('archived_fields = ["p_archived", "p_archive"]',
-                              f'archived_fields = ["p_archived", "p_archive"]\n{line}')
+    flagged = SOURCES.replace('name = "members"', f'name = "members"\n{line}')
     sources = {s.name: s for s in settings.load_settings(
         write(tmp_path, HOSTS, flagged), host="example-replica").sources}
     assert sources["members"].export is exported
@@ -1011,8 +951,7 @@ def test_source_export_flag_defaults_true(tmp_path: Path, line: str, exported: b
 
 
 def test_source_export_flag_must_be_bool(tmp_path: Path) -> None:
-    flagged = SOURCES.replace('archived_fields = ["p_archived", "p_archive"]',
-                              'archived_fields = ["p_archived", "p_archive"]\nexport = "no"')
+    flagged = SOURCES.replace('name = "members"', 'name = "members"\nexport = "no"')
     message = load_error(write(tmp_path, HOSTS, flagged))
     assert "export" in message and "members" in message
 
@@ -1074,8 +1013,7 @@ def test_bodies_are_off_unless_the_file_turns_them_on(tmp_path: Path) -> None:
 
 
 def test_the_bodies_table_and_a_source_left_out_of_it_are_read(tmp_path: Path) -> None:
-    text = SOURCES.replace('closed_status = ["Done", "Cancelled"]\n',
-                           'closed_status = ["Done", "Cancelled"]\nbodies = false\n')
+    text = SOURCES.replace('name = "loans"\n', 'name = "loans"\nbodies = false\n')
     path = write(tmp_path, HOSTS, "[bodies]\nenabled = true\nrpm = 30\n", text,
                  '[[sources]]\nname = "pages"\nbodies = false\n')
 
@@ -1100,7 +1038,7 @@ def test_a_wrong_bodies_table_names_its_key(tmp_path: Path, table: str, words: s
 
 
 def test_a_source_bodies_key_must_be_true_or_false(tmp_path: Path) -> None:
-    text = SOURCES.replace('archived_fields = []\n', 'archived_fields = []\nbodies = "no"\n')
+    text = SOURCES.replace('name = "loans"\n', 'name = "loans"\nbodies = "no"\n')
     with pytest.raises(ConfigInvalid) as caught:
         settings.load_settings(write(tmp_path, HOSTS, text), host="example-replica")
     assert "source 'loans' bodies must be true or false" in str(caught.value)

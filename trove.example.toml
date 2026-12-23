@@ -103,23 +103,16 @@ incremental_interval_s = 30
 # integration sees, named here or not. Roles are addressed by property id,
 # percent-encoded as the API sends it (README, "The roles of fields", says how to
 # list them); the name beside each is a comment, since a rename keeps the id. name
-# and data_source_id are required, the rest is optional: without archived_fields, say,
-# a source has no archive.
+# and data_source_id are required, the rest is optional.
 # Dates and relations are read from the Notion schema, and a role declared here wins:
 # [sources.date_fields] is needed for a date read by its "end", and [sources.relations]
 # for a rollup that shows another page's relation. The ones below say what the schema
 # says already, to show the form; delete them and nothing changes.
 
-# Requests: a status resolves them, a checkbox shelves them, a relation ties
-# each to a place.
+# Requests: each has a date it is needed by and a relation to a place.
 [[sources]]
 name = "example_db"  # Example DB
 data_source_id = "00000000-0000-4000-8000-0000000000e1"
-archived_fields = ["exShelf"]  # Shelved
-# A rollup that shows a checkbox of related pages: one of them ticked closes the page.
-# archived_rollup = "exSpotGone"  # Place closed
-status_field = "exStat"  # Status
-closed_status = ["Resolved"]
 
 [sources.relations]
 "exSpot" = "example_places"  # Place
@@ -129,11 +122,10 @@ closed_status = ["Resolved"]
 created_time = ""
 last_edited_time = ""
 
-# Places: an archive checkbox and the requests that point here.
+# Places: a relation to the requests that point here.
 [[sources]]
 name = "example_places"  # Example places
 data_source_id = "00000000-0000-4000-8000-0000000000e2"
-archived_fields = ["exGone"]  # Closed
 
 [sources.relations]
 "exReqs" = "example_db"  # Requests
