@@ -581,16 +581,6 @@ def test_a_collection_turned_to_bodies_false_has_its_text_dropped_from_the_index
     assert _index_rows(sync_db, "notes") == 0
 
 
-def test_a_sqlite_without_the_index_stops_the_sync_at_its_start(
-    kept: Bodies, sync_db, monkeypatch
-) -> None:
-    monkeypatch.setattr(body_search, "_TOKENIZE", "no_such_tokenizer")
-
-    with pytest.raises(body_search.BodyIndexUnsupported):
-        kept.worker().start()
-    assert not body_search.exists(sync_db.conn)
-
-
 def test_a_full_disk_is_not_taken_for_a_sqlite_without_the_index(
     kept: Bodies, sync_db
 ) -> None:

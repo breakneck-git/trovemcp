@@ -1782,9 +1782,7 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   The database takes more room for that time, and the file does not shrink after
   it. The index needs a SQLite with FTS5's trigram tokenizer and
   `contentless_delete` (3.43 or later); without them a sync with `[bodies]` on
-  that has the index to begin ends at its start with 2 and says so in one line. One
-  that finds it begun already, by a newer SQLite, starts, and ends with 1 and a
-  traceback once it writes to it.
+  ends at its start with 2 and says so in one line.
 - **No write without a profile.** The server opens the database read-only and never
   writes Notion itself; only `trove-sync` writes, what a call asks for and the
   profile file lets it.

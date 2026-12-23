@@ -754,6 +754,8 @@ def main() -> None:
         settings = load_settings(config)
         secret = token(settings.host)
         url = _notion_url()
+        if settings.bodies.enabled:
+            body_search.require_support()
         # A system that cannot tell who connected takes no writes: said before
         # anything starts, not after the sync has run a while.
         peer = (kernel_peer(settings.write.socket)
@@ -784,8 +786,7 @@ def main() -> None:
     try:
         with db_lock.held(settings.host.db_path):
             _sync(settings, client, stop, writers, peer)
-    except (DatabaseTaken, DatabaseNotOpened, SocketNotTaken,
-            body_search.BodyIndexUnsupported) as exc:
+    except (DatabaseTaken, DatabaseNotOpened, SocketNotTaken) as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
 

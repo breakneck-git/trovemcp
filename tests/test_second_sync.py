@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +37,7 @@ from test_sync_runner import (  # noqa: F401 - fixture
     wait_for_runs,
 )
 
-from trove import db
+from trove import body_search, db
 from trove.errors import SocketNotTaken
 from trove.notion import NotionClient
 from trove.settings import load_settings
@@ -60,9 +60,11 @@ not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root is held by no mode
 
 
 def ran(env: dict[str, str], *, until: Callable[[], bool] = lambda: False,
-        ) -> subprocess.CompletedProcess[str]:
-    """`trove-sync` until it ends by itself, or is asked to once `until` holds."""
-    proc = subprocess.Popen([trove_sync()], env=env, stderr=subprocess.PIPE, text=True)
+        code: str | None = None) -> subprocess.CompletedProcess[str]:
+    """`trove-sync`, or the Python `code` that runs it, until it ends by itself, or is
+    asked to once `until` holds."""
+    command = [trove_sync()] if code is None else [sys.executable, "-c", code]
+    proc = subprocess.Popen(command, env=env, stderr=subprocess.PIPE, text=True)
     try:
         deadline = time.monotonic() + 30
         while proc.poll() is None and time.monotonic() < deadline and not until():
@@ -402,21 +404,57 @@ runner.main()
 """
 
 
-def test_a_sqlite_that_cannot_index_bodies_is_refused_in_one_line(tmp_path: Path, fake) -> None:
-    """As one before 3.43 answers, once `[bodies]` asks for the index."""
-    env = process_env(tmp_path, fake.base_url, "[bodies]\nenabled = true\n" + STILL)
+def _by_a_newer_sqlite(path: Path, *, whole: bool) -> None:
+    """The index in the database at `path` becomes one the SQLite of this process cannot
+    open, `whole` or part built from the text of another version. No older SQLite is at
+    hand: an option none knows stands for `contentless_delete`, which one before 3.43
+    does not know, and it refuses the table in the same way, whatever is asked of it."""
+    conn = db.open_writer(path)
+    if not whole:
+        conn.execute(f"ALTER TABLE {body_search.TABLE} RENAME TO {body_search.NEXT}")
+        db.set_meta(conn, body_search.KEY,
+                    json.dumps({"rev": "of another version", "process": NOW, "upto": 0}), NOW)
+    conn.execute("PRAGMA writable_schema = ON")
+    conn.execute("UPDATE sqlite_master SET sql = replace(sql, 'contentless_delete', 'unheard_of') "
+                 "WHERE sql LIKE 'CREATE VIRTUAL TABLE%'")
+    db.close_writer(conn, path)
+    with closing(sqlite3.connect(path)) as raw, pytest.raises(
+            sqlite3.OperationalError, match="unheard_of"):
+        raw.execute(f"SELECT rowid FROM {body_search.TABLE if whole else body_search.NEXT}")
 
-    ended = subprocess.run([sys.executable, "-c", _NO_TRIGRAM], env=env,
-                           capture_output=True, text=True, timeout=30, check=False)
+
+@pytest.mark.parametrize("index", ["none", "whole", "part built"])
+def test_a_sqlite_that_cannot_index_bodies_is_refused_in_one_line(
+    tmp_path: Path, fake, index: str
+) -> None:
+    """As one before 3.43 answers, once `[bodies]` asks for the index; also where the
+    sync has run on a newer one, and the index is there."""
+    env = process_env(tmp_path, fake.base_url, "[bodies]\nenabled = true\n" + STILL)
+    path = tmp_path / "t.db"
+    before = None
+    if index != "none":
+        assert ran(env, until=lambda: "full" in wait_for_runs(path, {"full"})).returncode == 0
+        _by_a_newer_sqlite(path, whole=index == "whole")
+        before = path.read_bytes()
+
+    ended = ran(env, code=_NO_TRIGRAM)
 
     assert ended.returncode == 2, ended.stderr
-    assert "Traceback" not in ended.stderr
-    said = ended.stderr.splitlines()[-1]
-    assert said.startswith("trove-sync: [bodies] is on, and SQLite "), said
-    assert "3.43 or later" in said
-    # The database is left as it was taken: the next start, on another SQLite, goes on.
-    assert ran(env, until=lambda: "full" in wait_for_runs(tmp_path / "t.db", {"full"})
-               ).returncode == 0
+    assert ended.stderr.startswith("trove-sync: [bodies] is on, and SQLite "), ended.stderr
+    assert ended.stderr.count("\n") == 1, ended.stderr
+    assert "3.43 or later" in ended.stderr
+    assert (path.read_bytes() if path.exists() else None) == before
+
+
+def test_a_sqlite_that_cannot_index_bodies_does_for_a_sync_that_keeps_none(
+    tmp_path: Path, fake
+) -> None:
+    env = process_env(tmp_path, fake.base_url, STILL)
+
+    ended = ran(env, code=_NO_TRIGRAM,
+                until=lambda: "full" in wait_for_runs(tmp_path / "t.db", {"full"}))
+
+    assert ended.returncode == 0, ended.stderr
 
 
 _FULL = """
