@@ -58,7 +58,6 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
 
 from trove import db
 from trove.errors import TroveError
@@ -169,7 +168,7 @@ def outside_pass(
             candidates = live - met.outside - met.held.keys()
             sent = client.stats().requests
             asked_at = client.received_at() or now  # before the first of the reads
-            read: dict[str, dict | None] = {}
+            read: dict[str, dict] = {}
             passes.mark_confirmed_gone(
                 conn, client, source, candidates, now, max(trash.left, 0),
                 counters, read=read,
@@ -183,7 +182,7 @@ def outside_pass(
         # A page the sweep read live by id (`by_id`) stands under none, so none
         # it counted refuted is marked gone here.
         under = {i for i, seen in list(met.seen.items())
-                 if seen is not None and not flagged_gone(seen) and trash.under(i)}
+                 if not flagged_gone(seen) and trash.under(i)}
         counters.pages_gone += _mark_under(conn, source, met, under, now)
     except BaseException as exc:
         finish(passes.describe(exc))
@@ -352,8 +351,8 @@ class _Met:
     # Those of them that are live and outside databases.
     outside: set[str] = field(default_factory=set)
     # What the pass read of each page outside databases, listed or by id: its
-    # deletion flags and parent; None for one that is no page now (`passes.no_page_now`).
-    seen: dict[str, dict | None] = field(default_factory=dict)
+    # deletion flags and parent, of one that is no page now too (`passes.no_page_now`).
+    seen: dict[str, dict] = field(default_factory=dict)
     # When the answer each of `seen` was read from came, or a time before it.
     read_at: dict[str, str] = field(default_factory=dict)
     # Those of `seen` read by id, not as search listed them.
@@ -408,22 +407,22 @@ class _Trash:
                 return False
             asked_at = self._client.received_at() or ""
             found = self._read(page_id)
-            if found is False:
+            if found is None:
                 self._known[page_id] = None
                 return None
             self._seen[page_id] = found
             self._read_at[page_id] = asked_at
             self._by_id.add(page_id)
-        seen = self._seen[page_id]
-        known = False if seen is None else (flagged_gone(seen) or self.under(page_id))
+        known = flagged_gone(self._seen[page_id]) or self.under(page_id)
         self._known[page_id] = known
         return known
 
-    def _read(self, page_id: str) -> dict | None | Literal[False]:
-        """What a read by id tells (`seen_of`), None for one that is no page now
-        (`passes.no_page_now`): it is not in the trash; False when it tells nothing."""
+    def _read(self, page_id: str) -> dict | None:
+        """What a read by id tells (`seen_of`), of one that is no page now too
+        (`passes.no_page_now`): one that is a database is in the trash where the
+        database is, one gone is not. None when it tells nothing."""
         if self._stopped or self.left <= 0:
-            return False
+            return None
         self.left -= 1
         try:
             page = self._client.get_page(page_id)
@@ -433,17 +432,17 @@ class _Trash:
                 went = passes.no_page_now(self._client, page_id, exc)
             except (NotionHTTPError, NotionUnavailable, RateLimited):
                 self._stopped = True
-                return False
-            self.left -= self._client.stats().requests - sent
-            if went:
-                self._refusals.read()
                 return None
+            self.left -= self._client.stats().requests - sent
+            if went is not None:
+                self._refusals.read()
+                return went
             if not self._refusals.for_the_page(exc, page_id):
                 self._stopped = True
-            return False
+            return None
         except (NotionUnavailable, RateLimited):
             self._stopped = True
-            return False
+            return None
         self._refusals.read()
         return seen_of(page)
 

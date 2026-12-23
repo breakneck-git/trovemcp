@@ -720,7 +720,8 @@ class FakeNotion:
             if block is None and parts[1] in self._databases:
                 database = self._databases[parts[1]]
                 block = {"object": "block", "id": parts[1], "type": "child_database",
-                         "parent": database.get("parent"), "in_trash": False}
+                         "parent": database.get("parent"),
+                         "in_trash": database.get("in_trash", False)}
             if block is None:
                 raise _Rejected(404, "object_not_found", "no such block")
             return 200, {"parent": self._parent_in_body(parts[1]), **block}
@@ -1333,7 +1334,10 @@ class FakeNotion:
                 return True
             seen.add(above["id"])
             parent = above.get("parent") or {}
-        return False
+        # A row of a wiki database in the trash (measured, read by id).
+        database = self._databases.get(parent.get("database_id", "")) \
+            if parent.get("type") == "database_id" else None
+        return rows and database is not None and database["in_trash"] is True
 
     def _database(self, db_id: str, body: Any) -> dict:
         """GET or PATCH a database."""

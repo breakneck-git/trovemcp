@@ -1772,6 +1772,47 @@ def test_a_page_under_a_page_turned_into_a_wiki_database_keeps_its_edits(
             f"/v1/pages/{turned['id']}", f"/v1/blocks/{turned['id']}"]
 
 
+def test_a_page_under_a_wiki_database_in_the_trash_goes_with_it_and_comes_back(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """The block that says the page is a database says whether it is in the trash: what
+    stands under it is as under a page in the trash, at no more requests."""
+    turned, child = loose(1, T0), loose(2, T0)
+    fake.put_loose_page(turned)
+    fake.put_loose_page(child, under(turned["id"]))
+    sweep(conn, fake, path, T0)
+    turned_into_a_wiki(fake, turned["id"], DS_C)
+    day = T0 + timedelta(days=1, seconds=1000)
+    sweep(conn, fake, path, day)
+    assert in_pages(conn) == [child["id"]]
+    reads = [f"/v1/pages/{turned['id']}", f"/v1/blocks/{turned['id']}"]
+
+    for trashed, live in ((True, []), (False, [child["id"]])):
+        fake.database(turned["id"])["in_trash"] = trashed
+        day += timedelta(days=1, seconds=1000)
+        fake.put_loose_page(renamed(child, f"Trashed {trashed}", day), under(turned["id"]))
+        mark = len(fake.requests)
+        sweep(conn, fake, path, day)
+        assert in_pages(conn) == live
+        assert reads_of(fake, turned["id"], mark) == reads
+
+
+def test_a_page_turned_into_a_database_in_the_trash_takes_the_pages_under_it(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """In the sweep that finds it to be a database, too."""
+    turned, child = loose(1, T0), loose(2, T0)
+    fake.put_loose_page(turned)
+    fake.put_loose_page(child, under(turned["id"]))
+    sweep(conn, fake, path, T0)
+    turned_into_a_wiki(fake, turned["id"], DS_C)
+    fake.database(turned["id"])["in_trash"] = True
+
+    sweep(conn, fake, path, T0 + timedelta(days=1, seconds=1000))
+
+    assert in_pages(conn) == []
+
+
 def refused_partial(fake: FakeNotion, count: int) -> list[str]:
     """Pages search lists in part, each refused for itself when it is read by id."""
     made = [loose(50 + n, T0 + timedelta(hours=1, minutes=-n)) for n in range(count)]

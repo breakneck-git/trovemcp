@@ -125,6 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pages outside databases that Notion refuses one after another no longer stop the sync
   of the rest when the page read to tell whether Notion answers at all has been turned
   into a wiki database.
+- A page under a wiki database in the trash that was a page itself, its id the same, is
+  marked gone with it, as one under a page in the trash is, and comes back with it.
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.

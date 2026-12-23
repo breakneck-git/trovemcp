@@ -778,12 +778,12 @@ def mark_confirmed_gone(
     limit: int,
     counters: RunCounters,
     window: _Window | None = None,
-    read: dict[str, dict | None] | None = None,
+    read: dict[str, dict] | None = None,
 ) -> list[str]:
     """Set `gone_at` on the candidates Notion confirms deleted (`_confirmed_gone`),
     counted in `pages_gone`; the live ones of a windowed collection that left its
     window are returned for the caller to cut. `read`, when given, takes what
-    was read of each candidate (`seen_of`), None for one that is no page now
+    was read of each candidate (`seen_of`), of one that is no page now too
     (`no_page_now`); one refused otherwise, a 403 too, or left unread has no entry.
 
     The marks are dated by the first answer that showed a page gone. A row written
@@ -800,21 +800,24 @@ def mark_confirmed_gone(
     return left_window
 
 
-def no_page_now(client: NotionClient, page_id: str, exc: NotionHTTPError) -> bool:
-    """Whether the read by id Notion refused with `exc` tells that the page is one no
-    more: a 404 (`GONE`), or a database now (`database_now`).
+def no_page_now(client: NotionClient, page_id: str, exc: NotionHTTPError) -> dict | None:
+    """What the read by id Notion refused with `exc` tells of a page that is one no
+    more (`seen_of`): nothing of one it answers 404 for (`GONE`), the deletion flags and
+    the parent of one that is a database now (`database_now`). None when it does not
+    tell that the page is no more.
 
-    A block refused for itself, a 404 too, is a no; a read that fails for a
+    A block refused for itself, a 404 too, does not tell; a read that fails for a
     reason that is not the page's own is raised, as the same failure of the read of the
     page."""
     if exc.status in GONE:
-        return True
+        return {}
     try:
-        return database_now(client.get_block, page_id, exc) is not None
+        block = database_now(client.get_block, page_id, exc)
     except NotionHTTPError as of_block:
         if refused_for_the_page(of_block):
-            return False
+            return None
         raise
+    return None if block is None else seen_of(block)
 
 
 def _confirmed_gone(
@@ -828,7 +831,7 @@ def _confirmed_gone(
     *,
     database_id: str | None = None,
     probe: Callable[[set[str]], bool] | None = None,
-    read: dict[str, dict | None] | None = None,
+    read: dict[str, dict] | None = None,
 ) -> tuple[list[str], list[str], str | None]:
     """The candidates Notion itself confirms deleted from `source`, read by id,
     those of a windowed collection that are live but left its window, and when
@@ -868,7 +871,7 @@ def _confirmed_gone(
                 went = no_page_now(client, page_id, exc)
             except (NotionHTTPError, NotionUnavailable, RateLimited):
                 break
-            if not went:
+            if went is None:
                 if not refusals.for_the_page(exc, page_id):
                     break
                 # Refused for the page itself, and on every read: not gone, and no
@@ -881,7 +884,7 @@ def _confirmed_gone(
             answered_at = answered_at or client.received_at()
             counters.gone_unchecked -= 1
             if read is not None:
-                read[page_id] = None
+                read[page_id] = went
             continue
         except (NotionUnavailable, RateLimited):
             break
@@ -923,7 +926,7 @@ def live_page_probe(
             try:
                 client.get_page(known)
             except NotionHTTPError as exc:
-                return no_page_now(client, known, exc)
+                return no_page_now(client, known, exc) is not None
         except TroveError:
             return False
         return True
