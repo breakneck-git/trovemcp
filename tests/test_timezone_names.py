@@ -7,13 +7,12 @@ the fake on 127.0.0.1. Every id and value is invented.
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
-from db_fixtures import SyncDb, build_for_readers, host_settings, settings_for
+from db_fixtures import SyncDb, build_wide, host_settings, settings_for
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
@@ -26,7 +25,6 @@ from trove.query import run_query
 from trove.server import Tools
 from trove.settings import Settings, Source, SyncSettings, zone_of
 from trove.sync import passes
-from trove.sync.export import exporter_for
 
 ATHENS = "Europe/Athens"
 LOG = Collection(name="log", date_fields={"made": ""})
@@ -258,22 +256,19 @@ def test_changing_the_offset_to_a_name_writes_no_page_again(fake, conn, then: st
     assert (counters.pages_pruned, counters.pages_gone) == (0, 0)
 
 
-def test_changing_the_offset_to_a_name_leaves_the_export_byte_for_byte(tmp_path: Path) -> None:
-    sync = build_for_readers(tmp_path / "trove.db")
-    sets = []
-    for n, zone in enumerate(("+03:00", ATHENS)):
-        out = tmp_path / f"export-{n}"
-        out.mkdir()
-        plain = settings_for(sync.path, timezone=zone)
-        exporter = exporter_for(
-            sync.conn,
-            dataclasses.replace(plain, host=dataclasses.replace(plain.host, export_dir=out)),
-            clock=lambda: datetime(2026, 10, 18, 8, 0, tzinfo=UTC),
-        )
-        assert exporter is not None
-        assert exporter.export() is True
-        exporter.close()
-        sets.append({p.name: p.read_bytes() for p in out.glob("*.json")})
+def test_changing_the_offset_to_a_name_leaves_the_answers_of_query_as_they_were(
+    tmp_path: Path,
+) -> None:
+    sync = build_wide(tmp_path / "trove.db")
+    names = ["loans", "members", "notices", "branches", "checkins", "pages"]
+    answers = []
+    for zone in ("+03:00", ATHENS):
+        catalog = Catalog(settings_for(sync.path, timezone=zone),
+                          now=lambda: datetime(2026, 10, 18, 8, 0, tzinfo=UTC))
+        tools = Tools(catalog)
+        answers.append({name: tools.query(name) for name in names})
+        catalog.close()
     sync.close()
 
-    assert sets[0] and sets[0] == sets[1]
+    assert all(answer["items"] for answer in answers[0].values())
+    assert answers[0] == answers[1]

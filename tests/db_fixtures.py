@@ -131,8 +131,7 @@ def settings_toml(path: Path, srcs: Iterable[Source] | None = None) -> str:
     ]
     for source in srcs if srcs is not None else sources():
         lines += ["", "[[sources]]", f"name = {q(source.name)}",
-                  f"data_source_id = {q(source.data_source_id)}",
-                  f"export = {'true' if source.export else 'false'}"]
+                  f"data_source_id = {q(source.data_source_id)}"]
         for key in ("window_field", "window_days"):
             if getattr(source, key) is not None:
                 lines.append(f"{key} = {q(getattr(source, key))}")
@@ -148,9 +147,8 @@ def write_toml(socket: Path | str, profiles: Path) -> str:
             f"profiles = {json.dumps(str(profiles))}\n")
 
 
-# Properties the five schemas above lack, of several types: the export of a database
-# built with them is what a readers' contract ([export.contract]) is checked against.
-READER_FIELDS: dict[str, dict[str, tuple[str, str]]] = {
+# Properties the five schemas above lack, of several types.
+WIDE_FIELDS: dict[str, dict[str, tuple[str, str]]] = {
     "loans": {
         "Stage": ("p101", "select"),
         "Member left": ("p102", "rollup"),
@@ -398,40 +396,29 @@ def build(path: Path) -> SyncDb:
     return sync
 
 
-def build_for_readers(
-    path: Path, *, without: dict[str, set[str]] | None = None
-) -> SyncDb:
-    """`build` with `READER_FIELDS` filled in, less the ones named in `without`: the
-    database whose export a readers' contract is checked against."""
-    drop = without or {}
-    extra = {
-        name: {k: v for k, v in fields.items() if k not in drop.get(name, set())}
-        for name, fields in READER_FIELDS.items()
-    }
-
-    def given(collection: str, **values: Any) -> dict[str, Any]:
-        return {k: v for k, v in values.items() if k not in drop.get(collection, set())}
-
-    sync = SyncDb(path, extra)
+def build_wide(path: Path) -> SyncDb:
+    """`build` with `WIDE_FIELDS` filled in."""
+    sync = SyncDb(path, WIDE_FIELDS)
     sync.register()
-    sync.put("members", 1, **given("members", Name="Greta", Status="Active",
-             Loans=[page_id(11), page_id(12)], Joined="2025-03-01", **{"Paid up": True},
-             **{"Home branch": [page_id(31)]}, Note="prefers mornings"))
-    sync.put("members", 2, **given("members", Name="Amos", Status="Done", Left=True,
-             Joined="2024-07-15"))
-    sync.put("loans", 11, **given("loans", Name="Drill", Stage="Out",
-             Member=[page_id(1)], Due="2026-10-20", Tags=["power", "heavy"], Deposit=20,
-             **{"Member left": [False]}))
-    sync.put("loans", 12, **given("loans", Name="Bench saw", Stage="Back", Status="Done",
-             Member=[page_id(1)], Returned="2026-10-15", **{"Member left": [False]}))
-    sync.put("notices", 21, **given("notices", Title="Schedule", Member=[page_id(1)],
-             Posted="2026-10-12", Body="Closed on Mondays", Audience=["members"]))
-    sync.put("branches", 31, **given("branches", Name="Hill", Staff=[page_id(1)],
-             Opened="2019-05-04", Seats=12))
-    sync.put("checkins", 41, **given("checkins", Visit="Drill back",
+    sync.put("members", 1, Name="Greta", Status="Active",
+             Loans=[page_id(11), page_id(12)], Joined="2025-03-01",
+             Note="prefers mornings",
+             **dict[str, Any]({"Paid up": True, "Home branch": [page_id(31)]}))
+    sync.put("members", 2, Name="Amos", Status="Done", Left=True, Joined="2024-07-15")
+    sync.put("loans", 11, Name="Drill", Stage="Out", Member=[page_id(1)],
+             Due="2026-10-20", Tags=["power", "heavy"], Deposit=20,
+             **dict[str, Any]({"Member left": [False]}))
+    sync.put("loans", 12, Name="Bench saw", Stage="Back", Status="Done",
+             Member=[page_id(1)], Returned="2026-10-15",
+             **dict[str, Any]({"Member left": [False]}))
+    sync.put("notices", 21, Title="Schedule", Member=[page_id(1)],
+             Posted="2026-10-12", Body="Closed on Mondays", Audience=["members"])
+    sync.put("branches", 31, Name="Hill", Staff=[page_id(1)],
+             Opened="2019-05-04", Seats=12)
+    sync.put("checkins", 41, Visit="Drill back",
              Start="2026-10-17T09:00:00+02:00", Ended="2026-10-17T09:20:00+02:00",
-             Loan=[page_id(11)], Condition="Worn", **{"Late days": 2}, Damaged=False,
-             Photo="https://example.invalid/drill.jpg"))
+             Loan=[page_id(11)], Condition="Worn", Damaged=False,
+             Photo="https://example.invalid/drill.jpg", **dict[str, Any]({"Late days": 2}))
     sync.put_loose(61, "Loose note")
     sync.succeed_all()
     return sync

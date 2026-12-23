@@ -421,13 +421,12 @@ def test_grouping_by_a_computed_date_says_it_is_no_date_property(dated: SyncDb) 
     assert "trove.toml" not in str(grouped.value) + str(cut.value)
 
 
-def test_the_items_of_the_export_do_not_depend_on_the_roles(dated: SyncDb) -> None:
+def test_the_items_of_a_query_do_not_depend_on_the_roles(dated: SyncDb) -> None:
     declared = settings_for(dated.path)
 
     for name in ("loans", "members", "notices", "checkins", "pages"):
         said, read = (
-            json.dumps(query(Catalog(settings, now=lambda: NOW_DT), name, limit=None,
-                             answer_chars=None)["items"])
+            json.dumps(query(Catalog(settings, now=lambda: NOW_DT), name)["items"])
             for settings in (declared, undeclared(declared)))
         assert read == said
 

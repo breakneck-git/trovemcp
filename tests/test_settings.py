@@ -436,7 +436,6 @@ def test_token_missing_names_variable_not_value(
 REL_HOST = """
 [hosts.example-host]
 db_path = "data/trove.db"
-export_dir = "out"
 incremental_interval_s = 30
 integration = "test-sync"
 
@@ -470,7 +469,6 @@ def test_relative_paths_of_the_config_are_read_from_its_folder_not_the_cwd(
     loaded = settings.load_settings(config, host="example-host")
 
     assert loaded.host.db_path == folder / "data" / "trove.db"
-    assert loaded.host.export_dir == folder / "out"
     assert loaded.write is not None
     assert loaded.write.socket == folder / "run" / "write.sock"
     assert loaded.write.profiles == home / "profiles.toml"
@@ -501,11 +499,13 @@ def test_example_toml_hosts_parse() -> None:
 
 
 def test_example_toml_sources_parse() -> None:
-    """The example's sources: synthetic ids, relations between them, and pages
-    outside databases; every database whole."""
-    sources = {s.name: s for s in settings.load_settings(EXAMPLE_TOML, host="laptop").sources}
-    assert set(sources) == {"example_db", "example_places", "example_log", "pages"}
-    ids = [s.data_source_id for n, s in sources.items() if n != "pages"]
+    """The example's sources: synthetic ids and relations between them; every database
+    whole."""
+    laptop = settings.load_settings(EXAMPLE_TOML, host="laptop")
+    assert laptop.host.db_path == EXAMPLE_TOML.parent / "trove.db"
+    sources = {s.name: s for s in laptop.sources}
+    assert set(sources) == {"example_db", "example_places", "example_log"}
+    ids = [s.data_source_id for s in sources.values()]
     assert len(set(ids)) == 3 and all(i.startswith("00000000-") for i in ids)
     assert sources["example_log"].relations == {"exSpot": "example_places"}
     assert all(s.coverage == "full" for s in sources.values())
@@ -928,52 +928,6 @@ def test_two_spellings_of_one_data_source_id_are_one_id(tmp_path: Path, second: 
     assert "loans" in message and "members" in message
 
 
-# -- the Trove export ----------------------------------------
-
-
-def test_export_dir_is_optional_and_a_path(tmp_path: Path) -> None:
-    assert settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-replica").host.export_dir is None
-    named = HOSTS.replace(
-        'integration = "test-sync-example-replica"', 'integration = "test-sync-example-replica"\nexport_dir = "/x/export"'
-    )
-    host = settings.load_settings(write(tmp_path, named, SOURCES), host="example-replica").host
-    assert host.export_dir == Path("/x/export")
-
-
-@pytest.mark.parametrize("line, exported", [("", True), ("export = false", False),
-                                            ("export = true", True)])
-def test_source_export_flag_defaults_true(tmp_path: Path, line: str, exported: bool) -> None:
-    flagged = SOURCES.replace('name = "members"', f'name = "members"\n{line}')
-    sources = {s.name: s for s in settings.load_settings(
-        write(tmp_path, HOSTS, flagged), host="example-replica").sources}
-    assert sources["members"].export is exported
-    assert sources["loans"].export is True
-
-
-def test_source_export_flag_must_be_bool(tmp_path: Path) -> None:
-    flagged = SOURCES.replace('name = "members"', 'name = "members"\nexport = "no"')
-    message = load_error(write(tmp_path, HOSTS, flagged))
-    assert "export" in message and "members" in message
-
-
-def test_two_sources_apart_only_by_export_are_not_equal() -> None:
-    one = settings.Source(name="n", data_source_id="x")
-    other = settings.Source(name="n", data_source_id="x", export=False)
-    assert one != other
-    assert hash(one) != hash(other)
-
-
-def test_example_config_exports_its_collections_and_not_pages() -> None:
-    """No export_dir in the example: no export until one is named; the collections
-    it would write are the sources not marked export = false."""
-    laptop = settings.load_settings(EXAMPLE_TOML, host="laptop")
-    assert laptop.host.db_path == EXAMPLE_TOML.parent / "trove.db"
-    assert laptop.host.export_dir is None
-    assert [s.name for s in laptop.sources if s.export] == [
-        "example_db", "example_places", "example_log"]
-    assert [s.name for s in laptop.sources if not s.export] == ["pages"]
-
-
 def test_the_heartbeat_interval_is_read_from_sync(tmp_path: Path) -> None:
     assert settings.load_settings(write(tmp_path, HOSTS), host="example-replica").sync.heartbeat_interval_s == 60
     loaded = settings.load_settings(
@@ -992,8 +946,6 @@ def test_a_negative_heartbeat_interval_is_refused(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", ["../x", "a/b", "Loans", "my loans", "грядки", ".hidden"])
 def test_a_source_name_that_is_not_a_slug_is_refused(tmp_path: Path, name: str) -> None:
-    """The name becomes a file name in the export folder: a path in it would
-    write outside the folder."""
     named = SOURCES.replace('name = "loans"', f"name = {json.dumps(name)}", 1)
     message = load_error(write(tmp_path, HOSTS, named))
     assert "[a-z0-9_]" in message and repr(name) in message
@@ -1112,16 +1064,6 @@ def test_a_source_without_a_name_is_told_of_a_removed_key_by_its_number(
     said = refused(write(tmp_path, HOSTS, SOURCES, "[[sources]]\nold_flag = true"))
 
     assert "[[sources]] #3 old_flag (write a script)" in said
-
-
-def test_an_export_check_refuses_a_removed_key_of_a_source_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(settings, "_REMOVED", OLD_KEYS)
-    path = write(tmp_path, HOSTS, "[[sources]]\nname = 'loans'\nold_flag = true")
-
-    with pytest.raises(ConfigInvalid, match="source 'loans' old_flag"):
-        settings.load_export_contract(path)
 
 
 @pytest.mark.parametrize(("text", "says"), [

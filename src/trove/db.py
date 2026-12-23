@@ -62,10 +62,6 @@ META_KEYS = frozenset(
         "heartbeat.withheld_since",
         "integration",
         "timezone",
-        # The Trove export: when the last whole set was published, and
-        # why the last attempt was not ("" after a published one).
-        "export.last_at",
-        "export.last_error",
         # The last row of the journal `writes` the scrub of signed links went
         # through (`write_journal.scrub_signed_links`).
         "journal.scrubbed_through",

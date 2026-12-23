@@ -1,9 +1,7 @@
-"""The answer of `query` as the MCP tool and the export both give it.
+"""The answer of `query`, and what the answers of the other tools share with it.
 
 One `Answer` of the catalog, the items of one collection and the envelope of
-the oldest collection they touched: `Tools.query` answers with it, and the
-export writes it to a file, so the readers' contract is one. Nothing here
-loads the MCP server: the sync daemon imports this module.
+the oldest collection they touched.
 """
 
 from __future__ import annotations
@@ -34,18 +32,14 @@ def query(
     fields: list[str] | None = None,
     sort: str | None = None,
     order: str = "asc",
-    limit: int | None = 50,
+    limit: int = 50,
     offset: int = 0,
-    answer_chars: int | None = ANSWER_CHARS_MAX,
 ) -> dict[str, Any]:
-    """`answer_chars` None answers every item up to `limit`: the export's
-    file is the whole collection."""
     check_limit(limit, 0)
     answer = catalog.answer()
     found = query_one(answer, collection, where or {}, fields, sort, order, limit, offset)
     return wrap(answer, found.touched,
-                {**found.payload,
-                 **listed(found.payload["items"], offset, answer_chars, found.loaded)})
+                {**found.payload, **listed(found.payload["items"], offset, found.loaded)})
 
 
 def query_one(
@@ -58,7 +52,7 @@ def query_one(
     limit: int | None,
     offset: int,
 ) -> Queried:
-    """`query` of one collection, before the envelope."""
+    """`query` of one collection, before the envelope; every item with `limit` None."""
     found = queried(answer, collection, where, fields=fields, sort=sort, limit=limit,
                     calendar=answer.calendar(), order=order, offset=offset)
     return Queried(touched(answer, found.block) + found.read, {
@@ -128,12 +122,9 @@ def wrap(answer: Answer, touched: list[str], payload: dict[str, Any]) -> dict[st
     return {"freshness": envelope, **{k: v for k, v in payload.items() if k != "freshness"}}
 
 
-def check_limit(limit: int | None, least: int, most: int = LIMIT_MAX) -> None:
+def check_limit(limit: int, least: int, most: int = LIMIT_MAX) -> None:
     """Refused `invalid_value` unless `limit` is from `least` to `most`: the one
-    refusal of a limit in every tool. None, every item, is asked only inside
-    Trove (the export): the tools take no null."""
-    if limit is None:
-        return
+    refusal of a limit in every tool."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not least <= limit <= most:
         raise Refused("invalid_value", f"limit is from {least} to {most}, not {limit!r}")
 
@@ -151,13 +142,11 @@ def within(items: list[dict[str, Any]], chars: int | None) -> int:
     return len(items)
 
 
-def listed(
-    items: list[dict[str, Any]], offset: int, chars: int | None, loaded: Loaded
-) -> dict[str, Any]:
+def listed(items: list[dict[str, Any]], offset: int, loaded: Loaded) -> dict[str, Any]:
     """`items` of the collection `loaded`, which begin at `offset` of all that matched, as
-    an answer gives them: as many as fit in `chars` (`within`), the people in those
+    an answer gives them: as many as fit in it (`within`), the people in those
     (`people_in`) and, where some items do not fit, `cut` and the offset to page on with."""
-    kept = within(items, chars)
+    kept = within(items, ANSWER_CHARS_MAX)
     return {"returned": kept, "items": items[:kept], **people_in(loaded, items[:kept]),
             **({"cut": "chars", "next_offset": offset + kept} if kept < len(items) else {})}
 

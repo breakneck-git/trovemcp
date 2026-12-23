@@ -2,7 +2,7 @@
 
 An integration with the right to read email addresses gets them inside every
 person object Notion gives, with the avatar and, for a bot, its owner. None of it
-reaches the database, an answer or the export, and the start of the sync takes it
+reaches the database or an answer, and the start of the sync takes it
 out of the rows an older version wrote. The objects below are in the form Notion
 gives them; every id, name and address is invented.
 """
@@ -586,11 +586,11 @@ def _body_kept(path: Path, page_id: str, deadline_s: float = 30) -> bool:
     return False
 
 
-def test_the_process_leaves_no_address_in_the_database_the_answers_or_the_export(
+def test_the_process_leaves_no_address_in_the_database_or_the_answers(
     tmp_path: Path, fake: FakeNotion
 ) -> None:
     """`trove-sync` over a database of an older version and a Notion that gives the
-    addresses: neither the file, nor the export, nor an answer has one."""
+    addresses: neither the file nor an answer has one."""
     schema = {"Name": _p("title", "Name", "title"), **{
         name: _p(pid, name, prop["type"]) for name, (pid, prop) in zip(
             ("Who", "Notes", "Check", "Made by", "Edited by", "Crew"),
@@ -603,14 +603,11 @@ def test_the_process_leaves_no_address_in_the_database_the_answers_or_the_export
         "properties": {"Name": {"id": "title", "type": "title", "title": [mention()]},
                        **{names[pid]: prop for pid, prop in properties().items()}}})
     fake.put_children(P2, [paragraph()])
-    path, out = tmp_path / "t.db", tmp_path / "export"
-    out.mkdir()
+    path = tmp_path / "t.db"
     conn = db.open_writer(path)
     older_rows(conn, [])
     db.close_writer(conn, path)
-    config = CONFIG.replace('integration = "Trove test"',
-                            f'integration = "Trove test"\nexport_dir = "{out}"')
-    config += "\n[bodies]\nenabled = true\n"
+    config = CONFIG + "\n[bodies]\nenabled = true\n"
     proc = subprocess.Popen([trove_sync()], env=process_env(tmp_path, fake.base_url, config),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
@@ -627,9 +624,6 @@ def test_the_process_leaves_no_address_in_the_database_the_answers_or_the_export
 
     check = sqlite3.connect(path)
     holds_no_mail(dump(check))
-    exported = (out / "loans.json").read_text("utf-8")
-    assert json.loads(exported)["items"][0]["Check"]["verified_by"] == KEPT
-    holds_no_mail(exported)
     _names, results = _calls(tmp_path / "trove.toml", [
         ("query", {"collection": "loans"}), ("read_body", {"page_id": P2}),
         ("describe", {}), ("status", {}), ("writes", {}),

@@ -38,9 +38,6 @@ pass of its collection before it holds that stamp (`_pass_stamp`): the stamp is
 how the end of a pass is told from another's, so no two share one, though the
 clock went back.
 
-A full pass that went to the end is followed by the Trove export of a host that
-names an `export_dir` (`export.py`); one a stop cut short is not.
-
 A configuration with [write] has the process take writes on its socket too, in
 a thread of its own, on the same writer connection and the same client
 (`writes.py`).
@@ -60,7 +57,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import FrameType
-from typing import Literal, Protocol
+from typing import Literal
 from urllib.parse import urlsplit
 
 from trove import body_search, db, sources
@@ -90,7 +87,6 @@ from trove.sync import (
     body_queue,
     db_lock,
     discover,
-    export,
     heartbeat,
     outside,
     passes,
@@ -196,15 +192,6 @@ def sync_version() -> str:
     return sha if head.returncode == 0 and sha else "unknown"
 
 
-class Exports(Protocol):
-    """What the runner asks of an exporter (`export.Exporter`): an export after
-    a round, and a close when it stops."""
-
-    def export(self) -> bool: ...
-
-    def close(self) -> None: ...
-
-
 class Runner:
     """Ticks over every collection of `settings`, one at a time.
 
@@ -220,12 +207,10 @@ class Runner:
         *,
         clock: Callable[[], datetime] = db.now_utc,
         sleep: Callable[[float], None] | None = None,
-        exporter: Exports | None = None,
         heartbeat_url: str | None = None,
     ) -> None:
         self._conn = conn
         self._heartbeat_url = heartbeat_url
-        self._exporter = exporter
         self._client = client
         self._settings = settings
         self._clock = clock
@@ -360,8 +345,6 @@ class Runner:
         self._bodies.notion_answers = passed
         if kind == "full" and whole:
             self._last_full = now
-            if self._exporter is not None and not self._stop.is_set():
-                self._exporter.export()
         if whole and not self._stop.is_set():
             # Whatever failed in it: what Notion refuses for good would withhold it for
             # good, and a database that fails ends the process before this.
@@ -397,9 +380,8 @@ class Runner:
         return stamp
 
     def _beat(self, failures: list[tuple[str, str]]) -> None:
-        """Tell the monitor how the tick went: up when no collection failed, the
-        last search for data sources went through and the last export passed the
-        contract gate (`export.last_error` empty).
+        """Tell the monitor how the tick went: up when no collection failed and the
+        last search for data sources went through.
 
         The first after a start and a change between up and down go at once; the
         same state again, once `heartbeat_interval_s` has passed since the last, or
@@ -411,10 +393,7 @@ class Runner:
         process that then ends again. Neither up nor down is known: nothing is sent."""
         if not self._heartbeat_url:
             return
-        row = self._conn.execute(
-            "SELECT value FROM sync_meta WHERE key = ?", (export.ERROR_KEY,)
-        ).fetchone()
-        up, why = heartbeat.verdict(failures, (row[0] if row else "") or "")
+        up, why = heartbeat.verdict(failures)
         if up and write.up_withheld(self._conn):
             return
         now = self._clock()
@@ -427,12 +406,6 @@ class Runner:
         # time) is not sent: the next tick tries again.
         if heartbeat.send(self._heartbeat_url, up, why):
             self._beaten = (now, up)
-
-    def close(self) -> None:
-        """Close what the runner reads by besides the writer: the export's reader, which
-        would keep the writer's close from leaving the file in rollback mode."""
-        if self._exporter is not None:
-            self._exporter.close()
 
     def _failed(self, source: str, kind: Kind, exc: Exception) -> None:
         """Warn of a failed pass once per error: a source Notion keeps refusing fails
@@ -845,7 +818,6 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
     # lock on the database, is met there, and writes on once this one is refused.
     place = Place(settings.write.socket) if settings.write is not None else None
     conn: db.WriterConnection | None = None
-    runner: Runner | None = None
     server: WriteServer | None = None
     try:
         conn = _open(settings.host.db_path)
@@ -860,11 +832,7 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
         if stop.is_set():
             # Rows may be left: no start is recorded (`people.claim`), the next goes on.
             return
-        runner = Runner(
-            conn, client, settings,
-            exporter=export.exporter_for(conn, settings, clock=db.now_utc),
-            heartbeat_url=heartbeat_url,
-        )
+        runner = Runner(conn, client, settings, heartbeat_url=heartbeat_url)
         runner.start()
         if settings.write is not None:
             profiles = ProfileStore(
@@ -884,7 +852,5 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
             server.close()
         elif place is not None:
             place.release()
-        if runner is not None:
-            runner.close()
         if conn is not None:
             db.close_writer(conn, settings.host.db_path)

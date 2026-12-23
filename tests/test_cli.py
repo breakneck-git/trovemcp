@@ -69,36 +69,31 @@ def test_a_config_it_cannot_begin_with_ends_the_command_with_2(
     assert done.stdout == ""
 
 
-@pytest.mark.parametrize("args", [[command] for command in COMMANDS]
-                         + [["trove-export-check", "out"]], ids=lambda args: args[0])
-def test_a_config_under_no_home_ends_the_command_with_2(args: list[str], tmp_path: Path) -> None:
-    done = _run(*args, home=tmp_path, TROVE_CONFIG=f"{NO_HOME}/trove.toml")
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_config_under_no_home_ends_the_command_with_2(command: str, tmp_path: Path) -> None:
+    done = _run(command, home=tmp_path, TROVE_CONFIG=f"{NO_HOME}/trove.toml")
 
     assert done.returncode == 2, done.stderr
-    # The check tells everything on stdout, the others on stderr.
-    said = done.stdout + done.stderr
-    assert len(said.splitlines()) == 1, said
-    assert f"no home folder for '{NO_HOME}/trove.toml'" in said
+    assert len(done.stderr.splitlines()) == 1, done.stderr
+    assert f"no home folder for '{NO_HOME}/trove.toml'" in done.stderr
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
-@pytest.mark.parametrize("args", [[command] for command in COMMANDS]
-                         + [["trove-export-check", "out"]], ids=lambda args: args[0])
+@pytest.mark.parametrize("command", COMMANDS)
 def test_a_config_folder_closed_to_the_account_ends_the_command_with_2(
-    args: list[str], tmp_path: Path
+    command: str, tmp_path: Path
 ) -> None:
     folder = tmp_path / ".config" / "trove"
     folder.mkdir(parents=True)
     folder.chmod(0)
     try:
-        done = _run(*args, home=tmp_path)
+        done = _run(command, home=tmp_path)
     finally:
         folder.chmod(0o700)
 
     assert done.returncode == 2, done.stderr
-    said = done.stdout + done.stderr
-    assert len(said.splitlines()) == 1, said
-    assert "trove.toml" in said
+    assert len(done.stderr.splitlines()) == 1, done.stderr
+    assert "trove.toml" in done.stderr
 
 
 HOST = """[hosts.here]
@@ -110,7 +105,6 @@ WRITE = '[write]\nsocket = "/s"\nprofiles = "p.toml"\n'
 
 @pytest.mark.parametrize(("text", "given"), [
     pytest.param(HOST.replace("t.db", f"{NO_HOME}/t.db"), {}, id="db_path"),
-    pytest.param(HOST + f'export_dir = "{NO_HOME}/out"\n', {}, id="export_dir"),
     pytest.param(HOST + WRITE.replace('"/s"', f'"{NO_HOME}/s"'), {}, id="socket"),
     pytest.param(HOST + WRITE.replace("p.toml", f"{NO_HOME}/p.toml"), {}, id="profiles"),
     pytest.param(HOST, {"TROVE_DB": f"{NO_HOME}/t.db"}, id="TROVE_DB"),
@@ -139,13 +133,17 @@ REMOVED = {
     "[briefing]": ('[[briefing.sections]]\ntitle = "loans"\ncollection = "loans"\n',
                    "query or aggregate"),
     "[dossier]": ("[dossier]\nlimit = 10\n", "What points at a page"),
+    "[hosts.here] export_dir": ('[hosts.here]\nexport_dir = "out"\n', "ask query for"),
+    "source 'pages' export": ('[[sources]]\nname = "pages"\nexport = false\n',
+                              "whether the collection had a file"),
+    "[export]": ('[export.contract.loans.item]\nid = ["str"]\n', "checks the answer itself"),
 }
 
 
 @pytest.mark.parametrize("held", [
     *(pytest.param([one], id=one) for one in REMOVED), pytest.param(list(REMOVED), id="all"),
 ])
-@pytest.mark.parametrize("command", [*COMMANDS, "trove-export-check"])
+@pytest.mark.parametrize("command", COMMANDS)
 def test_a_config_with_what_is_removed_is_refused_in_one_line_that_names_each(
     command: str, held: list[str], tmp_path: Path
 ) -> None:
@@ -153,11 +151,10 @@ def test_a_config_with_what_is_removed_is_refused_in_one_line_that_names_each(
     config.parent.mkdir(parents=True)
     config.write_text("[sync]\n" + "\n".join(REMOVED[table][0] for table in held))
 
-    done = _run(command, *([str(tmp_path)] if command == "trove-export-check" else []),
-                home=tmp_path)
+    done = _run(command, home=tmp_path)
 
     assert done.returncode == 2, done.stderr
-    (line,) = (done.stdout + done.stderr).splitlines()
+    (line,) = done.stderr.splitlines()
     assert str(config) in line and "delete" in line
     for table, (_, instead) in REMOVED.items():
         assert (table in line) == (instead in line) == (table in held), line
@@ -173,7 +170,7 @@ FINISHED = {
 }
 
 
-@pytest.mark.parametrize("command", [*COMMANDS, "trove-export-check"])
+@pytest.mark.parametrize("command", COMMANDS)
 def test_a_config_that_says_what_is_finished_is_refused_at_once_with_the_conditions(
     command: str, tmp_path: Path
 ) -> None:
@@ -186,8 +183,7 @@ def test_a_config_that_says_what_is_finished_is_refused_at_once_with_the_conditi
         for n, name in enumerate(("loans", "members"), start=1)
     ))
 
-    done = _run(command, *([str(tmp_path)] if command == "trove-export-check" else []),
-                home=tmp_path)
+    done = _run(command, home=tmp_path)
 
     assert done.returncode == 2, done.stderr
     (line,) = (done.stdout + done.stderr).splitlines()

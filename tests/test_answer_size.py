@@ -105,15 +105,6 @@ def test_an_item_larger_than_the_bound_comes_alone(sync_db: SyncDb) -> None:
     assert answer["next_offset"] == 2
 
 
-def test_the_export_answer_is_not_cut(sync_db: SyncDb) -> None:
-    long_loans(sync_db, 8)
-
-    answer = tools_for(sync_db).query("loans", limit=None, answer_chars=None)
-
-    assert answer["returned"] == answer["count"] == 10
-    assert "cut" not in answer
-
-
 def test_search_keeps_its_own_limit_and_is_not_cut(
     kept: Bodies, sync_db: SyncDb,  # noqa: F811 - the fixture
 ) -> None:

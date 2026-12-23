@@ -54,11 +54,8 @@
 # its own trove-sync and reads Notion itself.
 # integration (optional) is also written to the database as a label. The Notion token
 # comes from the environment.
-# export_dir, if set, is where every whole full pass writes one JSON file per
-# collection; no key, no export.
 [hosts.laptop]
 db_path = "trove.db"                # relative paths start at the folder of this file
-# export_dir = "export"
 incremental_interval_s = 30
 # integration = "example-integration"
 # The name of the environment variable that holds the Notion token, never the token.
@@ -154,32 +151,8 @@ data_source_id = "00000000-0000-4000-8000-0000000000e3"
 created_time = ""
 last_edited_time = ""
 
-# Pages outside any database: synced, kept out of the export.
-[[sources]]
-name = "pages"
-export = false
-
-# -- export contract ---------------------------------------------------------------
-# What the readers of the export rely on: a set of files that breaks it is not
-# published, and `trove-export-check --config trove.toml <export folder>` checks a
-# folder against it. Keys are field names; types follow the property's Notion type:
-# a title or rich text is a str; a status, select, date, number or url may be
-# null; a relation, multi-select or people field is a list.
-# A collection named here that is not in the export holds all of it back: name
-# your own.
-# [export.contract.example_db.wrapper]
-# "export_generated_at" = ["str"]
-# "freshness.success_at" = ["str", "null"]
-# "items" = ["list"]
-
-# [export.contract.example_db.item]
-# "id" = ["str"]
-# "Name" = ["str"]
-# "Status" = ["str", "null"]
-# "Owner" = ["list"]
-# "Place" = ["list"]
-# "Needed by" = ["dict", "null"]
-
-# [export.contract.example_log.item]
-# "id" = ["str"]
-# "Start" = ["dict"]  # a reader that needs the date takes nothing else
+# Pages outside any database are the collection "pages": an entry of it takes bodies
+# alone.
+# [[sources]]
+# name = "pages"
+# bodies = false

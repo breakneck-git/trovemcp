@@ -237,7 +237,7 @@ def generate() -> dict[str, list[dict[str, Any]]]:
                 # deeper than a direct relation does.
                 "Imprint": [[imprint]],
                 "Genres": rng.sample(GENRES, i % 3),
-                # The end of the range serialises first in a real export, which
+                # The end of the range serialises first in a real workspace, which
                 # is exactly what makes sorting by the raw object wrong.
                 "Due date": (
                     {"end": "2026-04-02", "start": "2026-03-20", "time_zone": None}

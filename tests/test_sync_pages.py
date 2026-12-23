@@ -166,18 +166,18 @@ def _pages_override(tmp_path: Path, lines: str) -> Path:
 @pytest.mark.parametrize("line", [
     f'data_source_id = "{DS_A}"\n', "window_days = 7\n",
     'coverage = "window"\n', 'coverage = "full"\n'])
-def test_an_override_of_pages_takes_export_and_bodies_alone(tmp_path: Path, line: str) -> None:
+def test_an_override_of_pages_takes_bodies_alone(tmp_path: Path, line: str) -> None:
     with pytest.raises(ConfigInvalid) as caught:
         load_settings(_pages_override(tmp_path, line), "example-host")
     key = line.split(" =")[0]
-    assert f"{key!r}" in str(caught.value) and "takes export and bodies alone" in str(caught.value)
+    assert f"{key!r}" in str(caught.value) and "takes bodies alone" in str(caught.value)
 
 
-def test_an_override_of_pages_turns_its_export_off(tmp_path: Path) -> None:
-    loaded = load_settings(_pages_override(tmp_path, "export = false\n"), "example-host")
+def test_an_override_of_pages_turns_its_bodies_off(tmp_path: Path) -> None:
+    loaded = load_settings(_pages_override(tmp_path, "bodies = false\n"), "example-host")
 
     (pages,) = loaded.sources
-    assert pages == Source(name=db.PAGES, data_source_id=db.PAGES, export=False)
+    assert pages == Source(name=db.PAGES, data_source_id=db.PAGES, bodies=False)
 
 
 # -- the pass ----------------------------------------------------------------------
@@ -206,11 +206,11 @@ def test_pages_outside_databases_are_synced_into_pages_and_read_over_mcp(
         catalog.close()
 
 
-def test_pages_not_exported_are_still_synced(
+def test_pages_with_an_override_are_still_synced(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock
 ) -> None:
     fake.put_loose_page(loose(1, T0))
-    off = Source(name=db.PAGES, data_source_id=db.PAGES, export=False)
+    off = Source(name=db.PAGES, data_source_id=db.PAGES, bodies=False)
     runner = Runner(conn, client_for(fake), settings_for(off, db_path=path), clock=clock,
                     sleep=lambda s: None)
     runner.start()
@@ -3253,10 +3253,10 @@ def test_a_note_after_sweeps_that_failed_waits_longer_and_a_stop_ends_the_row(
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
 
 
-# -- exported as every collection synced ------------------------------------------
+# -- a collection as every other -------------------------------------------------
 
 
-def test_pages_is_exported(conn: sqlite3.Connection, path: Path) -> None:
+def test_pages_is_a_collection_with_no_override_of_its_own(conn: sqlite3.Connection, path: Path) -> None:
     found = sources.named(conn, settings_for(db_path=path), db.PAGES)
     assert found == Source(name=db.PAGES, data_source_id=db.PAGES)
 

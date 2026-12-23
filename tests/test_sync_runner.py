@@ -97,7 +97,6 @@ def make_runner(
     fake: FakeNotion,
     clock: FakeClock,
     settings: Settings | None = None,
-    exporter: SpyExporter | None = None,
     heartbeat_url: str | None = None,
 ) -> Runner:
     client = NotionClient(
@@ -106,23 +105,8 @@ def make_runner(
     )
     return Runner(
         conn, client, settings or settings_for(), clock=clock, sleep=clock.sleep,
-        exporter=exporter, heartbeat_url=heartbeat_url,
+        heartbeat_url=heartbeat_url,
     )
-
-
-class SpyExporter:
-    """Counts the exports the runner asks for, and whether it was closed."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-        self.closed = False
-
-    def export(self) -> bool:
-        self.calls += 1
-        return True
-
-    def close(self) -> None:
-        self.closed = True
 
 
 def runs(conn: sqlite3.Connection, kind: str) -> list[dict]:
@@ -1559,84 +1543,6 @@ def test_half_of_a_surrogate_pair_in_one_page_does_not_stop_its_collection(conn,
         "cut \ufffd", "whole \U0001f600"]
 
 
-# -- the Trove export ----------------------------------------
-
-
-def test_export_after_a_whole_full_tick_only(conn, fake) -> None:
-    spy = SpyExporter()
-    clock = FakeClock(T0)
-    r = make_runner(conn, fake, clock, exporter=spy)
-    r.start()
-
-    assert r.tick() == "full" and spy.calls == 1
-    clock.advance(15)
-    assert r.tick() == "incremental" and spy.calls == 1
-
-
-def test_stopped_full_tick_does_not_export(conn, fake, monkeypatch) -> None:
-    spy = SpyExporter()
-    clock = FakeClock(T0)
-    r = make_runner(conn, fake, clock, exporter=spy)
-    r.start()
-    real = passes.full_pass
-
-    def full_then_stop(*args, **kwargs):
-        try:
-            return real(*args, **kwargs)
-        finally:
-            clock.stop.set()  # SIGTERM while the first collection is read
-
-    monkeypatch.setattr(passes, "full_pass", full_then_stop)
-    r.run(clock.stop)
-
-    assert [run["collection"] for run in runs(conn, "full")] == ["loans"]
-    assert spy.calls == 0
-
-
-def test_a_stop_during_the_last_collection_does_not_export(conn, fake, monkeypatch) -> None:
-    """The tick went over every collection (it is whole), but the stop came while the
-    last was read: the process is ending, and the export is not started."""
-    spy = SpyExporter()
-    clock = FakeClock(T0)
-    r = make_runner(conn, fake, clock, exporter=spy)
-    r.start()
-    real = passes.full_pass
-
-    def stop_on_the_last(conn, client, settings, source, at):
-        try:
-            return real(conn, client, settings, source, at)
-        finally:
-            if source.name == "notices":
-                clock.stop.set()
-
-    monkeypatch.setattr(passes, "full_pass", stop_on_the_last)
-    r.run(clock.stop)
-
-    assert [run["collection"] for run in runs(conn, "full")] == ["loans", "notices"]
-    assert spy.calls == 0
-
-
-def test_a_full_tick_with_a_failed_collection_still_exports(conn, fake) -> None:
-    """The pass went to the end; the export itself decides what a failed collection
-    means (its rows held: exported with its error; unreadable: its file is broken and
-    the rest are published)."""
-    spy = SpyExporter()
-    clock = FakeClock(T0)
-    r = make_runner(conn, fake, clock, exporter=spy)
-    r.start()
-    fake.fail(rf"/data_sources/{DS_A}$", 400, times=1)
-
-    assert r.tick() == "full" and spy.calls == 1
-
-
-def test_close_closes_the_exporter(conn, fake) -> None:
-    spy = SpyExporter()
-    r = make_runner(conn, fake, FakeClock(T0), exporter=spy)
-    r.close()
-    assert spy.closed
-    make_runner(conn, fake, FakeClock(T0)).close()  # no exporter: nothing to close
-
-
 # -- sync_meta -------------------------------------------------------------
 
 
@@ -1663,11 +1569,12 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
         assert TOKEN not in value
 
 
-def test_what_0_3_2_left_of_the_removed_dates_and_role_is_in_no_ones_way(
+def test_what_0_3_2_left_of_what_is_removed_is_in_no_ones_way(
     conn, fake, tmp_path: Path
 ) -> None:
     """The marks stay as they were, for a way back to 0.3.2, and `status` shows them."""
-    left = {"role": "primary", "writeback.last_page": f"{DS_A} a page"}
+    left = {"role": "primary", "writeback.last_page": f"{DS_A} a page",
+            "export.last_at": db.stamp(T0), "export.last_error": "contract: loans: no done"}
     for key, value in left.items():
         conn.execute("INSERT INTO sync_meta(key, value, updated_at) VALUES (?, ?, ?)",
                      (key, value, db.stamp(T0)))
@@ -1852,24 +1759,6 @@ def wait_for_runs(path: Path, kinds: set[str], deadline_s: float = 30) -> set[st
     return seen
 
 
-def wait_for_meta(path: Path, key: str, deadline_s: float = 30) -> str | None:
-    """The value of `key` in sync_meta once it is there, or None at the target."""
-    deadline = time.monotonic() + deadline_s
-    while time.monotonic() < deadline:
-        try:
-            reader = db.open_reader(path)
-            try:
-                row = reader.execute("SELECT value FROM sync_meta WHERE key = ?", (key,)).fetchone()
-            finally:
-                reader.close()
-        except sqlite3.Error:
-            row = None
-        if row is not None:
-            return row[0]
-        time.sleep(0.05)
-    return None
-
-
 def test_sigterm_stops_cleanly(tmp_path: Path, fake) -> None:
     env = process_env(tmp_path, fake.base_url)
     proc = subprocess.Popen(
@@ -1980,44 +1869,6 @@ def test_the_process_scrubs_signed_links_from_old_rows_of_the_journal(
         check.close()
     assert kept["properties"]["efil"]["files"] == [
         {"name": "old.png", "type": "file", "file": {}}]
-
-
-def test_sigterm_with_export_leaves_rollback_mode(tmp_path: Path, fake) -> None:
-    """The export's reader is closed before the writer, so the file still goes back to
-    rollback mode. A set the readers' contract ([export.contract]) does not
-    take is not published: the export of the first full pass reads it all and
-    publishes nothing, and says so in `export.last_error`."""
-    out = tmp_path / "export"
-    out.mkdir()
-    # A schema with no title is refused by the reader, and nothing would be read.
-    fake.set_schema(DS_A, {
-        "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
-        "Fee": {"id": "pts", "name": "Fee", "type": "number", "number": {}},
-    })
-    config = CONFIG.replace(
-        'integration = "Trove test"', f'integration = "Trove test"\nexport_dir = "{out}"'
-    ) + '\n[export.contract.loans.wrapper]\nowner = ["str"]\n'
-    env = process_env(tmp_path, fake.base_url, config_text=config)
-    proc = subprocess.Popen(
-        [trove_sync()], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    try:
-        seen = wait_for_runs(tmp_path / "t.db", {"full", "incremental_idle"})
-        assert {"full", "incremental_idle"} <= seen
-        error = wait_for_meta(tmp_path / "t.db", "export.last_error")
-        proc.send_signal(signal.SIGTERM)
-        _out, err = proc.communicate(timeout=30)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-    assert proc.returncode == 0, err.decode()
-    assert error is not None and " contract: loans: " in error, err.decode()
-    assert list(out.iterdir()) == []
-    assert not (tmp_path / "t.db-wal").exists()
-    assert not (tmp_path / "t.db-shm").exists()
-    with open(tmp_path / "t.db", "rb") as file:
-        assert file.read(19)[18] == 1
 
 
 @pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGINT], ids=["sigterm", "ctrl_c"])

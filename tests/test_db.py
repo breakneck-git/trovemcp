@@ -151,14 +151,6 @@ def test_meta_rejects_unknown_key(db_path: Path) -> None:
     assert tuple(row) == ("testhost", NOW)
 
 
-def test_export_meta_keys_are_allowed(db_path: Path) -> None:
-    conn = db.open_writer(db_path)
-    db.set_meta(conn, "export.last_at", "2026-10-25T00:00:00.000Z", NOW)
-    db.set_meta(conn, "export.last_error", "", NOW)
-    rows = dict(conn.execute("SELECT key, value FROM sync_meta WHERE key LIKE 'export.%'"))
-    assert rows == {"export.last_at": "2026-10-25T00:00:00.000Z", "export.last_error": ""}
-
-
 # -- further cases ----------------------------------------------------------
 
 PLAN_DDL = """

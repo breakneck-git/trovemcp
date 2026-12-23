@@ -9,7 +9,6 @@ test; every id, title and value is invented.
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 from dataclasses import replace
@@ -27,7 +26,6 @@ from trove.errors import UnknownCollection
 from trove.profiles import ProfileStore
 from trove.settings import Settings, Source, SyncSettings
 from trove.sync import discover
-from trove.sync.export import Exporter
 from trove.sync.runner import Runner
 
 DS_A = "00000000-0000-4000-8000-0000000000d1"
@@ -371,32 +369,6 @@ def test_a_name_that_moved_to_another_data_source_is_read_from_the_new_one(
         assert [i["id"] for i in catalog.answer().load("notices").items] == [page(1)["id"]]
     finally:
         catalog.close()
-
-
-# -- export -----------------------------------------------------------------------
-
-
-def test_a_discovered_collection_goes_out_with_the_export(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, tmp_path: Path,
-) -> None:
-    """The export covers what the sync syncs, not only the [[sources]] overrides."""
-    out = tmp_path / "export"
-    out.mkdir()
-    base = settings_for(Source(name="work", data_source_id=DS_A), db_path=path)
-    settings = replace(base, host=replace(base.host, export_dir=out))
-    runner = runner_for(conn, fake, settings)
-    runner.start()
-    runner.tick()
-    exporter = Exporter(conn, settings, clock=lambda: T0)
-    try:
-        assert exporter.export() is True
-    finally:
-        exporter.close()
-
-    assert "notices" not in {s.name for s in settings.sources}
-    assert sorted(f.name for f in out.glob("*.json")) == ["notices.json", "pages.json", "work.json"]
-    notes = json.loads((out / "notices.json").read_text("utf-8"))
-    assert [i["id"] for i in notes["items"]] == [page(2)["id"]], notes
 
 
 # -- loud logs: a relation target or a profile's collection that is not there --

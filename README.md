@@ -144,7 +144,6 @@ These commands come with it:
 |---|---|
 | `trove`, `trovemcp` | the MCP server over stdio; opens the database read-only, makes no network calls |
 | `trove-sync` | the sync: reads Notion into the database, runs until SIGTERM or SIGINT |
-| `trove-export-check` | checks an export folder against `[export.contract]` |
 
 ## Try it without any data of your own
 
@@ -181,7 +180,7 @@ or, in any client that takes a JSON config (Claude Desktop's
 }
 ```
 
-A relative path in a config (`db_path`, `export_dir`, `[write]`) is read from
+A relative path in a config (`db_path`, `[write]`) is read from
 the folder of the config file, so the demo works wherever the client starts the
 server; `~` is the home folder. `TROVE_DB`, being an environment variable, is
 taken as the process sees it: relative to its working directory. The database is stamped
@@ -213,8 +212,7 @@ stale. Generate it again to have it fresh.
 
    [`trove.example.toml`](https://github.com/breakneck-git/trovemcp/blob/main/trove.example.toml) shows every key with comments;
    copy it to `trove.toml` (git ignores that name) and replace its example
-   `[[sources]]` entries with your own, or delete them. Its
-   `[export.contract]` is commented out.
+   `[[sources]]` entries with your own, or delete them.
 4. **Run the sync**, with the secret in the environment (the variable is
    `TROVE_NOTION_TOKEN` unless the host's `token_env` names another):
 
@@ -323,64 +321,13 @@ changes between workspaces**. It holds:
   Pages outside databases (under another page, or in the workspace) are the
   collection `pages`, with the title alone: each tick reads the ones edited
   since the last, and once a day a sweep notices the ones that went. They are
-  read only; a `[[sources]]` entry named `pages` takes `export` and `bodies`
-  alone.
+  read only; a `[[sources]]` entry named `pages` takes `bodies` alone.
 - `[[sources]]` — optional overrides of the data sources they name:
-  `data_source_id`, the collection's `name` (`a-z`, `0-9` and `_` only: it
-  names a file of the export), how far back to keep it (`window_field` and
-  `window_days`, [below](#keeping-only-the-recent-part-of-a-database)), and the
-  roles of their fields, addressed by property id so that a rename in Notion
-  changes nothing here ([below](#the-roles-of-fields)).
-  The export folder (`export_dir`) gets a file for every collection synced,
-  `pages` too, and that includes the ones found later: a database shared with
-  the integration tomorrow is in the folder after the next full pass, whoever
-  reads the folder. Each file is the answer of `query(<collection>)` with
-  no limit, plus `export_generated_at`, and all the files of one export are of one moment of the database. Its `freshness`
-  (`stale`, `age_minutes`, `warning`) is as it stood at that moment and does not
-  age in the file: the export is written after a whole full pass, so a file
-  read later is older than it says, and one left behind while the sync is down
-  still says `stale: false`. A reader judges the age by `freshness.success_at`
-  and its own clock. `export = false` on an override keeps that one out. Beside
-  the files it keeps `trove-export.manifest`, the names it published last: a
-  file it published before and no longer does is removed, anything else in the
-  folder is left alone, and a `<collection>.json` it did not write is never
-  written over: that collection stays out of the set, and `export.last_error`
-  names the file. A folder with no manifest yet (an earlier version wrote it)
-  is taken as the export's where a `<collection>.json` is a plain file that
-  begins `{"export_generated_at": "`, as every export file does; only that
-  head is read. The manifest begins with the line `# trove export manifest v1`:
-  a file of that name without it, or a file at one of the export's hidden
-  `.<name>.tmp` names that is not the export's, is left as it is, and nothing is
-  published until it is moved away (`export.last_error` names it). The files of
-  a set are renamed into place one by one: a reader that finds two
-  `export_generated_at` among them reads them again. A rename that fails after
-  another went through cannot be taken back, so the set stays on two stamps
-  until the next export, and `export.last_error` names the files on the new one.
-  Two things a reader of the folder has to know. A collection that cannot be read
-  (Notion answers 404 for it, or its schema is not there) still has its file, with two
-  keys alone: `{"export_generated_at": …, "broken": "<why>"}`, no `items`; the rest of
-  the set is published, and `export.last_error` names it. And the keys of an item are
-  the names of the properties in Notion: rename one there, and the next export has the
-  new key and not the old one, with no error unless `[export.contract]` names it.
-  A file has the names of the people its items hold, in `people` ([below](#tools)): give
-  the folder to those who may see them.
-- `[export.contract]` — optional: what the programs reading the export folder
-  take from it. By collection, the keys of the file (`wrapper`) and of each of
-  its `items` (`item`), each with the types its value may have (`str`, `bool`,
-  `number`, `list`, `dict`, `null`). A set that breaks it is not published, and
-  `trove-export-check --config trove.toml <export folder>` checks a folder
-  against it. With none, every set is published. A `broken` file does not hold a set
-  back, but `trove-export-check` counts it a problem, as it does a missing file and two
-  `export_generated_at` in the folder ([below](#checking-an-export-folder)). The contract looks at the keys and the types of
-  the items there are, so it does not see: a property renamed in a collection with no
-  items, an option renamed, what is inside a list or a date, or how old the set is.
-  Where it names keys of `item`, a file has to have `items`, a list; an empty one passes.
-
-  ```toml
-  [export.contract.manuscripts.item]
-  id = ["str"]
-  Stage = ["str", "null"]
-  ```
+  `data_source_id`, the collection's `name` (`a-z`, `0-9` and `_` only), how far
+  back to keep it (`window_field` and `window_days`,
+  [below](#keeping-only-the-recent-part-of-a-database)), and the roles of
+  their fields, addressed by property id so that a rename in Notion changes
+  nothing here ([below](#the-roles-of-fields)).
 - `[sync] timezone` — the zone in which `today` and the day words, date buckets
   (`day`, `hour`, `weekday`, …) and the first day a source with `window_days`
   keeps are counted: a fixed offset (`±HH:MM`, default `"+00:00"`, UTC) or a zone
@@ -601,23 +548,6 @@ failed ones: search does not list it again, and that sweep finds the page above 
 trash (or, when Trove trashed it, has it marked gone already) and marks the pages under
 it in the same pass.
 
-### Checking an export folder
-
-`trove-export-check [--config trove.toml] <export folder>` says whether the programs
-that read the folder can take what is in it: the files `[export.contract]` names, by the
-keys and types it gives them. It prints one line for each problem and ends with one of
-these codes:
-
-| code | why |
-|---|---|
-| 0 | the set can be read |
-| 1 | something is wrong with it: a file breaks the contract, is missing, cannot be read or is `broken`; two `export_generated_at`; no such folder |
-| 2 | nothing was checked: no config, one it cannot take or one with no `[export.contract]`; arguments it does not take |
-
-The files of a set are renamed into place one by one. A check that finds two
-`export_generated_at`, or a file missing, waits a second, reads the folder once more and
-tells what it found then.
-
 ### Heartbeat
 
 `trove-sync` can tell a monitor that it is alive. Set `TROVE_HEARTBEAT_URL` in
@@ -629,11 +559,10 @@ default; set it to the monitor's own interval or less). `?status=up` when no
 collection failed (the pages outside databases count as failed every tick while
 no sweep of them has passed yet and the last failed: they are not read until the
 next is due, `full_interval_s` after it, doubled for each failed one in a row, an
-hour at most), the last search for data sources went through (one is made at the
+hour at most) and the last search for data sources went through (one is made at the
 start and at each full pass, so a failed one says `down` until the next that goes
-through) and the last export passed the
-contract gate (`export.last_error` empty), else `?status=down&msg=<the error,
-up to 200 characters>`. This is the push format of Uptime Kuma, for example
+through), else `?status=down&msg=<the error, up to 200 characters>`. This is the push
+format of Uptime Kuma, for example
 `https://kuma.example/api/push/your_token_here`; any monitor that takes it
 works. A status, msg or ping in the URL (the monitor's UI hands them out) is not needed: the
 sync sets its own. The sync waits 5 s for the whole answer, not for each part of
@@ -871,18 +800,27 @@ the `sqlite3` command line tool.
      where `trove.toml` does not declare the date.
 
    In the next version:
-   - the tools `project_dossier` and `briefing` are gone: delete `[dossier]`, `[briefing]`
-     and every `[[briefing.sections]]` from `trove.toml` before you start the new version,
-     for with any of them neither `trove-sync`, nor `trove`, nor `trove-export-check`
-     starts, and the refusal names all it found. For the first,
-     [ask what points at a page](#what-points-at-a-page). For the second, keep the
-     sections as calls in the prompt or the skill that asked for the briefing: a section
-     with a `group_by` is one call of `aggregate`, any other one of `query`, with the same
-     arguments but `title`. In place of `"$today"`, or of your own text where the file set
-     `[briefing] today_token`, write `"today"` in a condition on a date, and the date
-     itself, such as `"2026-10-21"`, in one on a text, where `"today"` is a word like any
-     other. A section took any `limit`, and gave every item without one: `query` takes 0 to
+   - the tools `project_dossier` and `briefing` are gone: delete `[dossier]`,
+     `[briefing]` and every `[[briefing.sections]]` from `trove.toml` before you start
+     the new version, for with any of them neither `trove-sync` nor `trove` starts, and
+     the refusal names all it found. For the first, [ask what points at a
+     page](#what-points-at-a-page). For the second, keep the sections as calls in the
+     prompt or the skill that asked for the briefing: a section with a `group_by` is one
+     call of `aggregate`, any other one of `query`, with the same arguments but `title`.
+     In place of `"$today"`, or of your own text where the file set `[briefing]
+     today_token`, write `"today"` in a condition on a date, and the date itself, such
+     as `"2026-10-21"`, in one on a text, where `"today"` is a word like any other. A
+     section took any `limit`, and gave every item without one: `query` takes 0 to
      1,000, 50 without it, and pages on with `offset`;
+   - Trove writes no files any more, and the command `trove-export-check` is gone: delete
+     `export_dir` from every `[hosts.<name>]`, `export` from every `[[sources]]` entry, the
+     one of `pages` too, and the table `[export]` before you start the new version, for
+     neither `trove-sync` nor `trove` starts with any of them. The folder stays on the disk
+     as the last export left it: **a program that goes on reading it gets old data with no
+     word of it**, so move the program first, then delete the folder. Let a script of
+     yours that is an MCP client ask `query` for each collection the program reads: an answer
+     has at most 1000 items and stops at 100,000 characters, so go on with `offset` until
+     it has `count` of them;
    - null among the values of `in` and `not_in` finds or leaves out the items with no
      value: a condition that has it may select other items than before. On `id` it is
      refused, as before: every page has one;
@@ -912,12 +850,6 @@ the `sqlite3` command line tool.
      beside the database, so its account needs the right to make files there;
    - `trove-sync` ends with 2, not 1, when its database cannot be opened: a service
      manager told to start it again after 1 alone has to be told 2 as well;
-   - `trove-export-check` ends with 1 on a file with no list of `items` where
-     `[export.contract]` names keys of its items, and its lines begin with the name of
-     the file, not of the collection;
-   - `trove-export-check` ends with 2, not 1, when it checked nothing: no config, one it
-     cannot take, or one with no `[export.contract]`. A script that takes 1 alone for a
-     failure has to take 2 as well;
    - `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot take, or
      no database.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
@@ -1051,8 +983,8 @@ says who they are:
 }
 ```
 
-`query`, `aggregate` and a file of the export have it, with the people of the items or
-the groups they answer and no others; an answer that holds no person has no such key.
+`query` and `aggregate` have it, with the people of the items or the groups they answer
+and no others; an answer that holds no person has no such key.
 `type` is `person`, `bot` or `group`, and `null` where Notion gave the id alone. The
 names are those Notion gave with the pages, so guests and groups have theirs too; where
 pages differ, the one read last stands, and a person renamed in Notion has the new name
@@ -1076,8 +1008,7 @@ on (`next_offset` for `query`, `next_before_id` to pass as `before_id` for
 `writes`); the first item comes whatever its size. In the list of `writes` a
 `before` or `after` of more than 2,000 characters is `null`, with
 `before_cut`/`after_cut` and its length in `before_chars`/`after_chars`;
-`writes(id=...)` answers that row with both whole. The export's files are not
-cut.
+`writes(id=...)` answers that row with both whole.
 
 ### What points at a page
 
@@ -1288,11 +1219,10 @@ write that stands in both lines. A write that changes a body and more stands in 
 database sent to the trash or brought back. A `revert` stands where the write it makes
 would. A write kept waiting a minute, in both lines together, is refused `busy`, with
 nothing written: call again. The refusal names the last operation it waited for, though
-others may have gone before that one, or says that the sync was writing a page back. An
-edit of a body whose read went so slowly that the answer would come too late is refused
-`busy` too, before anything is written, and the refusal says why: the requests of others
-went between its own, or some were sent again (after a 429 or a 529, another 5xx, a
-network error).
+others may have gone before that one. An edit of a body whose read went so slowly that
+the answer would come too late is refused `busy` too, before anything is written, and
+the refusal says why: the requests of others went between its own, or some were sent
+again (after a 429 or a 529, another 5xx, a network error).
 
 A write whose answer was lost may land late, after the last time the daemon looked for
 it: the answer then says it failed (it "did not land when last read"), has no known
@@ -1390,14 +1320,14 @@ the database, up to twice that:
 
 **What is kept of a person.** Where Notion gives a person or a bot (a people
 property, who made or last edited a page, a mention in a text, who verified a page,
-a rollup of these), the database, the journal of writes, the answers and the export
+a rollup of these), the database, the journal of writes and the answers
 have `object`, `id`, `name` and `type`, and nothing else Notion puts there: no email
 address, no avatar. A property of the type email is your data and is kept as it is,
 and so is an address written in a text or in the name of a person. Rows
 an older version wrote are cleaned when `trove-sync` starts, after a downgrade and an
 upgrade again too. What was taken out may still be read in the free pages of the
-database file until `VACUUM` (above), and in the copies of the database made before:
-delete those you do not need.
+database file until `VACUUM` (above), in the copies of the database made before, and in
+the files an `export_dir` of 0.3.2 or older holds: delete those you do not need.
 
 **Who may write is decided by the account that connected.** The daemon asks
 the kernel for the uid of the account on the other end of each connection,

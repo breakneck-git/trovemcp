@@ -13,8 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`window_days`): `window_start` gives that date by collection, with `window_note`, as
   `query` does. Before, a page older than the window was not found with no word of why.
 - `trove.example.toml` shows every key: `token_env`, `[write.accounts]` and `bodies` of a
-  source were missing. Its `writes_keep_days` can be
-  uncommented as it stands.
+  source were missing. Its `writes_keep_days` can be uncommented as it stands.
 - README begins with a quick start, has examples of a service for launchd and systemd,
   says how to list the property ids `trove.toml` takes, and pins the version in every
   `uvx` command: without one a new release is taken at the next start.
@@ -22,24 +21,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `people` gives by id the `name` and the `type` (`person`, `bot` or `group`, `null` where
   Notion gave the id alone) of each person the answer holds, in a people property, in who
   created or last edited a page, or in a rollup of these. The fields hold ids as before,
-  and an answer with no person in it is what it was. Before, "whose tasks are these" had ids for an answer.
-- **The files of the export have the names of people now**, in the same key `people`: who
-  reads the folder reads them. `trove-export-check` takes the files as before.
+  and an answer with no person in it is what it was. Before, "whose tasks are these" had
+  ids for an answer.
 - README lists every code a refusal begins with, and what each means. Before, the list ended
   in an ellipsis.
 - README says how long a healthy sync may send no heartbeat, and so how patient a monitor
-  has to be, and what an export file looks like when its collection cannot be read.
+  has to be.
 
 ### Changed
 
 - **Breaking:** the tool `project_dossier` and its table `[dossier]` are removed. Delete
-  `[dossier]` from `trove.toml` before you upgrade: with it `trove`, `trove-sync` and
-  `trove-export-check` end with 2 and a line that says so. Instead, find in `describe` the
-  relations whose `target` is the collection of the page, then `query` each collection that
-  has one: `query("example_db", where={"Place": {"contains": "<page id>"}}, limit=25)`.
+  `[dossier]` from `trove.toml` before you upgrade: with it `trove` and `trove-sync` end
+  with 2 and a line that says so. Instead, find in `describe` the relations whose `target`
+  is the collection of the page, then `query` each collection that has one:
+  `query("example_db", where={"Place": {"contains": "<page id>"}}, limit=25)`.
   README, *What points at a page*, has it in full.
 - **Breaking:** the tool `briefing` and its tables `[briefing]` and `[[briefing.sections]]`
-  are removed. Delete them from `trove.toml` before you upgrade: with them the same three
+  are removed. Delete them from `trove.toml` before you upgrade: with them the same two
   commands end with 2, and the line names every table of a removed tool the file has.
   Instead, ask each section yourself and keep the set in a prompt or a skill: a section
   with a `group_by` is one call of `aggregate`, any other one of `query`, with the same
@@ -50,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a word like any other. A section took any `limit`: `query` takes 0 to 1,000.
 - **Breaking:** the sync fills no completion dates any more: `[sources.writeback]` and
   `[sync] writeback_max_per_pass` are removed. Delete them from `trove.toml` before you
-  upgrade: with them the same three commands end with 2, and the line names every source
+  upgrade: with them the same two commands end with 2, and the line names every source
   that has the table. From then on nothing sets the date `completed_field` named, on a
   page closed later; the dates written stay. Instead, let a script of yours `query` the
   closed pages with no date and set it with `update_page`, under a profile that may write
@@ -59,6 +57,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to Notion only what a call asks for and a profile allows. The schema of the database
   stays 13: 0.3.2 opens it as before, and an old `writeback.last_page` in `status` means
   nothing.
+- **Breaking:** Trove writes no files any more: the export is removed, and with it
+  `export_dir` of a `[hosts.<name>]`, `export` of a `[[sources]]` entry (the one of
+  `pages` too), the table `[export]` with its `[export.contract]`, and the command
+  `trove-export-check`, which a script that calls it no longer finds. Delete the keys from
+  `trove.toml` before you upgrade: with them the same two commands end with 2, and the
+  line names every place that has one. The folder with the files stays on the disk and is
+  not updated: **a program that goes on reading it gets old data with no word of it.** Move
+  the program first, then delete the folder: the files of 0.3.2 and older may hold email
+  addresses of people too. Instead, let a script of yours that is an MCP
+  client ask `query("example_db", limit=1000)` and go on with `offset` until it has `count`
+  items: an answer stops at 1000 items or 100,000 characters. A collection that cannot be
+  read is refused there, where the export wrote a file with `broken`. The heartbeat no
+  longer says `down` for an export. The schema of the database stays 13: 0.3.2 opens it as
+  before, and an old `export.last_at` or `export.last_error` in `status` means nothing.
 - `role` of a `[hosts.<name>]` does nothing any more, and a config without it is right:
   only the completion dates asked for it. Delete it at your ease, once you will not go
   back to 0.3.2, which does not start without it. Till then `trove` and `trove-sync`
@@ -68,7 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[[sources]]` that said what it meant: `status_field`, `closed_status`,
   `archived_fields` and `archived_rollup`. Which items are finished is a rule of the
   workspace, and a condition says it. Delete the four from every source before you
-  upgrade, `archived_fields = []` too: with them the same three commands end with 2, and
+  upgrade, `archived_fields = []` too: with them the same two commands end with 2, and
   the line names every source that has one. A call with `state` is refused, `invalid_value:
   query takes no state`, `"any"` too. Instead of `state="active"`, by the names of the
   fields the keys gave the ids of:
@@ -94,9 +106,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `trove-sync` ends with 2, not 1, when its database cannot be opened: no
   directory for it, no right to it, a newer schema, no WAL. It is still 1 when SQLite
   fails (damage, no space left to write the database). A service manager told to start it again after 1 alone needs 2 as well.
-- **Breaking:** `trove-export-check` ends with 2, not 1, when nothing was checked: no
-  config, one it cannot take, or one with no `[export.contract]`. 1 is now only a set with
-  something wrong. The lines are the same, on stdout.
 - **Breaking:** `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot
   take, no database, or with `TROVE_PROFILE` a profile file it cannot use. The line on
   stderr is the same.
@@ -113,14 +122,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers do the waiting. Where the daemon is alive but answers nothing, `read_body` gives
   the copy the sync keeps after 180 s too, not after 120.
 - A path with a `~` the system knows no home folder for, in `TROVE_CONFIG`, `TROVE_DB` or
-  `trove.toml`, is told in one line, and `trove`, `trove-sync` and `trove-export-check` end
-  with 2. So is a `~/.config/trove` closed to the account. Before, they ended with a
-  traceback and 1.
-- `trove-export-check` says why in one line, and ends with 1, when a folder above the
-  export is closed to the account. Before, it ended with a traceback.
-- `trove-export-check` that meets a set between two renames of the export, on two
-  `export_generated_at` or with a file not there yet, reads the folder once more after a
-  second and judges that. Before, it ended with 1 on a set that was whole a moment later.
+  `trove.toml`, is told in one line, and `trove` and `trove-sync` end with 2. So is a
+  `~/.config/trove` closed to the account. Before, they ended with a traceback and 1.
 - `aggregate` refused for what a field holds, or for a `bucket` that does not fit,
   names the argument the field came by: `value_field 'Name': sum needs a number…` and
   `group_by 'Stage': bucket day needs a date field…`, not `condition on …`. Only the
@@ -191,7 +194,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   others go on by their edits.
 - Pages missing from a listing that a full pass could not confirm as deleted, past
   `gone_check_max` or refused by Notion, were answered as live with no word of it.
-  `degraded` of the collection now counts them, in the answers, the export and `problems`
+  `degraded` of the collection now counts them, in the answers and `problems`
   of `status`, and `sync_state` in `status` has `gone_unchecked`. The last full pass of each
   collection that passed stays in `sync_runs` past `runs_keep_days`.
 - Half of an emoji in a text of one page (a text cut in the middle of it) no longer stops
@@ -199,15 +202,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A page outside databases taken out of the trash through the daemon while the daily sweep
   read the pages (moved from under a page in the trash, or the page above it restored) is no
   longer marked gone until the next sweep.
-- The files of one export are of one state of the database. Before, a page the daemon
-  moved to another database while the export ran could be in no file of it, or in two.
-- **Breaking:** `trove-export-check` ends with 1 on a file with no `items`, or with
-  `items` that is no list, where `[export.contract]` names keys of its items: a check that
-  passed before may fail now. Before, it passed unless `wrapper` named `items` too. An
-  empty list passes, as before. Every line about a file begins with its name
-  (`loans.json: …`), where it was the collection's.
-- `[export.contract]` of `trove.example.toml` is commented out. Left in a copy without the
-  example's `[[sources]]`, it kept an export from being published.
 - A config with no `[hosts.<name>]` is refused with the word to add one. Before, with
   no `TROVE_HOST` either, it said to set `TROVE_HOST` to one of an empty list.
 - A database `trove-sync` cannot open is told in one line, not in a traceback, and one
@@ -256,7 +250,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** of a person Trove keeps and answers `object`, `id`, `name` and `type` alone.
   Before, what else Notion put in the same object was kept too: the avatar and, for an
   integration with the right to read email addresses, the address. `verified_by` of a
-  verification, in the answers and the export, and `before` and `after` of `writes` no
+  verification, in the answers, and `before` and `after` of `writes` no
   longer have `avatar_url`, `person` and `bot`, over rows not cleaned yet too. Properties of the type email and the
   versions of pages are as before. `trove-sync` takes the rest out of the rows already
   written when it first starts, which may take a minute on a large database (41 s

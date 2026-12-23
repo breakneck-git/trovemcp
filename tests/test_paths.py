@@ -17,7 +17,7 @@ import pytest
 from db_fixtures import (
     NOW_DT,
     SyncDb,
-    build_for_readers,
+    build_wide,
     page_id,
     settings_for,
     with_member_branches,
@@ -134,7 +134,7 @@ def test_a_related_page_with_no_title_is_found_by_its_whole_id_alone(
 
 @pytest.fixture
 def readers(tmp_path) -> Iterator[Tools]:
-    sync = build_for_readers(tmp_path / "trove.db")
+    sync = build_wide(tmp_path / "trove.db")
     cat = Catalog(settings_for(sync.path), now=lambda: NOW_DT)
     yield Tools(cat)
     cat.close()
@@ -146,7 +146,7 @@ def gaps(tmp_path) -> Iterator[Tools]:
     """`readers` with rows that lack a value or a page. Loans: 13 holds nothing, 14 names a
     member the database lacks. Checkins: 42 -> loan 13, 43 has no loan, 44 -> a loan the
     database lacks, 45 -> loan 14."""
-    sync = build_for_readers(tmp_path / "trove.db")
+    sync = build_wide(tmp_path / "trove.db")
     sync.put("loans", 13, Name="Blank")
     sync.put("loans", 14, Name="Orphan", Member=[page_id(98)])
     for number, loan in ((42, [page_id(13)]), (43, []), (44, [page_id(99)]), (45, [page_id(14)])):

@@ -86,8 +86,6 @@ class Source:
     # By property id: how a date is read, and the collection a relation points at.
     date_fields: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     relations: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
-    # Whether the Trove export writes a file for it.
-    export: bool = True
     # False: the sync keeps none of its bodies, [bodies] on or not
     # (`Settings.keeps_bodies`).
     bodies: bool = True
@@ -106,7 +104,7 @@ class Source:
         return hash((
             self.name, self.data_source_id, self.window_field, self.window_days,
             frozenset(self.date_fields.items()), frozenset(self.relations.items()),
-            self.export, self.bodies,
+            self.bodies,
         ))
 
 
@@ -118,8 +116,6 @@ class Host:
     # A label kept in the database (`sync_meta`); "" for none.
     integration: str = ""
     token_env: str = "TROVE_NOTION_TOKEN"
-    # Where the Trove export goes; None: this host writes none.
-    export_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -176,21 +172,6 @@ class WriteSettings:
     accounts: Mapping[str, tuple[str, ...]] | None = None
 
 
-# The types a key of the export may have: JSON's, a bool apart from a
-# number.
-EXPORT_TYPES = ("str", "bool", "number", "list", "dict", "null")
-
-
-@dataclass(frozen=True)
-class Shape:
-    """What the readers of one export file take: the keys of the file
-    itself (`wrapper`, a dotted key reads into a nested object) and of every element
-    of its `items`, each with the types (`EXPORT_TYPES`) its value may have."""
-
-    wrapper: Mapping[str, tuple[str, ...]]
-    item: Mapping[str, tuple[str, ...]]
-
-
 @dataclass(frozen=True)
 class Settings:
     sync: SyncSettings
@@ -201,11 +182,6 @@ class Settings:
     sources: tuple[Source, ...]
     # None: no [write] table, the daemon takes no writes.
     write: WriteSettings | None = None
-    # [export.contract]: by collection, what the export's readers take; a set that
-    # breaks it is not published. Empty: the deployment names no readers.
-    export_contract: Mapping[str, Shape] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
     bodies: BodySettings = field(default_factory=BodySettings)
 
     def keeps_bodies(self, source: Source) -> bool:
@@ -247,7 +223,6 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
         host=_host(raw.get("hosts", {}), host, where, path),
         sources=sources,
         write=_write(raw["write"], where, path) if "write" in raw else None,
-        export_contract=_export(raw.get("export", {}), where),
         bodies=_bodies(raw.get("bodies", {}), where),
     )
     # Once the file is known to be good: a refusal is one line.
@@ -255,15 +230,6 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
     if unused:
         log.warning("%s: delete what does nothing any more: %s", where, "; ".join(unused))
     return loaded
-
-
-def load_export_contract(path: Path) -> Mapping[str, Shape]:
-    """The [export.contract] of a trove.toml alone, for a check that runs with no
-    host chosen (`trove-export-check`)."""
-    raw = read_toml(path)
-    _refuse_removed(raw, str(path))
-    reject_unknown(raw, _TOP_LEVEL, "the file", str(path))
-    return _export(raw.get("export", {}), str(path))
 
 
 def expanded(text: str, where: str) -> Path:
@@ -294,40 +260,8 @@ def read_toml(path: Path) -> dict[str, Any]:
         raise ConfigInvalid(where, exc.strerror or str(exc)) from None
 
 
-def _export(raw: Any, where: str) -> Mapping[str, Shape]:
-    table = as_table(raw, "[export]", where)
-    reject_unknown(table, {"contract"}, "[export]", where)
-    contract = as_table(table.get("contract", {}), "[export.contract]", where)
-    shapes: dict[str, Shape] = {}
-    for collection, entry in contract.items():
-        label = f"[export.contract.{collection}]"
-        entry = as_table(entry, label, where)
-        reject_unknown(entry, {"wrapper", "item"}, label, where)
-        shapes[collection] = Shape(
-            wrapper=_types(entry.get("wrapper", {}), f"{label} wrapper", where),
-            item=_types(entry.get("item", {}), f"{label} item", where),
-        )
-    return MappingProxyType(shapes)
-
-
-def _types(raw: Any, label: str, where: str) -> Mapping[str, tuple[str, ...]]:
-    table = as_table(raw, label, where)
-    keys: dict[str, tuple[str, ...]] = {}
-    for key, types in table.items():
-        if (
-            not isinstance(types, list) or not types
-            or not all(isinstance(t, str) and t in EXPORT_TYPES for t in types)
-        ):
-            raise ConfigInvalid(
-                where,
-                f"{label} {key!r} must be a non-empty list of {', '.join(EXPORT_TYPES)}",
-            )
-        keys[key] = tuple(types)
-    return MappingProxyType(keys)
-
-
 # Tables trove.toml may hold at the top level.
-_TOP_LEVEL = {"sync", "hosts", "sources", "write", "export", "bodies"}
+_TOP_LEVEL = {"sync", "hosts", "sources", "write", "bodies"}
 # What an earlier version took and this one does not: the table it stood in ("" for the
 # file itself, "hosts" for each [hosts.*], "sources" for each [[sources]] entry), its
 # key there, and what to do instead. The one list of them, for every command that reads
@@ -350,6 +284,12 @@ _REMOVED = {
     ("sources", "archived_fields"): "for each a condition, such as "
                                     '{"Shelved": {"not": true}}',
     ("sources", "archived_rollup"): 'a condition, such as {"Place closed": {"not": true}}',
+    ("hosts", "export_dir"): "no files are written any more: let a script of yours ask "
+                             "query for the collections it reads",
+    ("sources", "export"): "it said whether the collection had a file in export_dir, and "
+                           "no files are written any more",
+    ("", "export"): "it was the contract of the files in export_dir: a script that asks "
+                    "query checks the answer itself",
 }
 # What is still taken and does nothing, as `_REMOVED` has its keys: the log says so once
 # a start. For a key every trove.toml has: a refusal would stop them all.
@@ -660,7 +600,7 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
              if ("hosts", key) not in _UNUSED}
     reject_unknown(
         entry,
-        {"db_path", "incremental_interval_s", "integration", "token_env", "export_dir"},
+        {"db_path", "incremental_interval_s", "integration", "token_env"},
         label,
         where,
     )
@@ -678,7 +618,6 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
         )
     interval = _number(entry, "incremental_interval_s", label, where)
     _in_range(interval, f"{label} incremental_interval_s", False, None, where)
-    export_dir = text_value(entry, "export_dir", label, where, optional=True)
     return Host(
         name=name,
         db_path=(
@@ -688,17 +627,16 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
         incremental_interval_s=interval,
         integration=text_value(entry, "integration", label, where, optional=True) or "",
         token_env=token_env,
-        export_dir=None if export_dir is None else _file_path(export_dir, config),
     )
 
 
 _SOURCE_KEYS = {
     "name", "data_source_id", "window_field", "window_days", "date_fields", "relations",
-    "export", "bodies",
+    "bodies",
 }
 # What an override of `pages`, the pages outside databases, takes: it has no data
-# source, roles or name of its own to set, only whether it is exported.
-_PAGES_KEYS = {"name", "export", "bodies"}
+# source, roles or name of its own to set.
+_PAGES_KEYS = {"name", "bodies"}
 
 
 # How many days a window reached back in 0.2.2 when [sync] window_days was not set.
@@ -885,14 +823,11 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
         if not isinstance(name, str) or not name:
             raise ConfigInvalid(where, f"[[sources]] #{index} has no name")
         if not _SOURCE_NAME.fullmatch(name):
-            # The name is a file name in the export folder, and a key of the database.
+            # The name is a key of the database.
             raise ConfigInvalid(
                 where, f"[[sources]] #{index} name {name!r} must be made of [a-z0-9_] only"
             )
         label = f"source {name!r}"
-        export = entry.get("export", True)
-        if not isinstance(export, bool):
-            raise ConfigInvalid(where, f"{label} export must be true or false")
         bodies = entry.get("bodies", True)
         if not isinstance(bodies, bool):
             raise ConfigInvalid(where, f"{label} bodies must be true or false")
@@ -901,11 +836,9 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                 if key not in _PAGES_KEYS:
                     raise ConfigInvalid(
                         where, f"{label} has no key {key!r}: {PAGES!r} is the collection "
-                        "of pages outside databases, and its override takes export and "
-                        "bodies alone"
+                        "of pages outside databases, and its override takes bodies alone"
                     )
-            sources.append(Source(name=PAGES, data_source_id=PAGES, export=export,
-                                  bodies=bodies))
+            sources.append(Source(name=PAGES, data_source_id=PAGES, bodies=bodies))
             continue
         reject_unknown(entry, _SOURCE_KEYS, label, where)
         data_source_id = text_value(entry, "data_source_id", label, where)
@@ -928,7 +861,6 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                 relations=_by_prop_id(
                     _strings_map(entry, "relations", label, where), "relations", label, where
                 ),
-                export=export,
                 bodies=bodies,
             )
         )

@@ -18,13 +18,12 @@ examples/demo.db*
 trove.toml
 profiles.toml
 
-# A sync database and its export
+# A sync database
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
 *.sqlite*
-export/
 
 # A write socket and a local MCP client config
 *.sock

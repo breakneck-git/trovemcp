@@ -109,7 +109,8 @@ def test_read_only_open_reads_sync_meta(live_db: Path) -> None:
 
     assert keys, "sync_meta is empty"
     # What a version before wrote and this one does not stays in a live database.
-    assert keys <= db.META_KEYS | {"role", "writeback.last_page"}
+    assert keys <= db.META_KEYS | {
+        "role", "writeback.last_page", "export.last_at", "export.last_error"}
     assert {"db_schema", "host"} <= keys
 
 

@@ -8,8 +8,8 @@ secret (it carries the monitor's token): it is read from the environment alone,
 and appears in no log line and no exception.
 
 A heartbeat that cannot be delivered (no route, a timeout, a 4xx / 5xx) is a
-warning, and is sent again on the next tick: the tick, the export and `sync_runs`
-do not know it.
+warning, and is sent again on the next tick: the tick and `sync_runs` do not
+know it.
 """
 
 from __future__ import annotations
@@ -38,13 +38,9 @@ def url_from(env: Mapping[str, str]) -> str | None:
     return (env.get(ENV) or "").strip() or None
 
 
-def verdict(failures: list[tuple[str, str]], export_error: str) -> tuple[bool, str]:
-    """`(up, why)`: up only when nothing failed, a collection or a step of the sync,
-    and the last export is clean."""
-    why = [f"{name}: {error}" for name, error in failures]
-    if export_error:
-        why.append(f"export: {export_error}")
-    return (not why, "; ".join(why))
+def verdict(failures: list[tuple[str, str]]) -> tuple[bool, str]:
+    """`(up, why)`: up only when nothing failed, a collection or a step of the sync."""
+    return (not failures, "; ".join(f"{name}: {error}" for name, error in failures))
 
 
 def _get(url: str, params: dict[str, str], delivered: list[bool]) -> None:

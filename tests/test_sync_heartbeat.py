@@ -1,11 +1,10 @@
 """The sync tells a monitor that it is alive.
 
 After a tick the sync GETs the heartbeat URL: `status=up` when every collection
-went through without an error and the last export passed the contract gate
-(`export.last_error` empty), else `status=down&msg=<the error>`. No URL, nothing
-sent. A heartbeat that cannot be delivered is a warning without the URL, and
-never breaks the tick. The monitor is a fake HTTP server on 127.0.0.1; the URL
-is invented.
+and the search for data sources went through without an error, else
+`status=down&msg=<the error>`. No URL, nothing sent. A heartbeat that cannot be
+delivered is a warning without the URL, and never breaks the tick. The monitor is
+a fake HTTP server on 127.0.0.1; the URL is invented.
 """
 
 from __future__ import annotations
@@ -29,7 +28,6 @@ from support import FakeClock
 from test_sync_runner import (  # noqa: F401 - fixtures
     DS_A,
     T0,
-    SpyExporter,
     loan,
     make_runner,
     process_env,
@@ -41,7 +39,7 @@ from test_sync_runner import (  # noqa: F401 - fixtures
 from trove import db
 from trove.notion import NotionUnavailable
 from trove.settings import SyncSettings
-from trove.sync import export, heartbeat, passes, runner, write
+from trove.sync import heartbeat, passes, runner, write
 
 SECRET = "your_token_here"
 OK = b"HTTP/1.1 200 OK\r\n\r\n"
@@ -141,9 +139,9 @@ def monitor():
     m.close()
 
 
-def beating(conn, fake, monitor, exporter=None, url="") -> tuple:
+def beating(conn, fake, monitor, url="") -> tuple:
     clock = FakeClock(T0)
-    r = make_runner(conn, fake, clock, exporter=exporter, heartbeat_url=url or monitor.url)
+    r = make_runner(conn, fake, clock, heartbeat_url=url or monitor.url)
     r.start()
     return r, clock
 
@@ -211,16 +209,13 @@ def test_down_with_the_error_after_a_failed_collection(conn, fake, monitor) -> N
     assert monitor.queries()[-1] == {"status": ["up"]}
 
 
-def test_down_after_an_export_the_gate_refused(conn, fake, monitor) -> None:
-    class Refusing(SpyExporter):
-        def export(self) -> bool:
-            db.set_meta(conn, "export.last_error", "2026-10-17T07:00:00.000Z contract: loans: no done", "x")
-            return False
-
-    r, _ = beating(conn, fake, monitor, exporter=Refusing())
+def test_an_error_0_3_2_left_of_its_files_does_not_say_down(conn, fake, monitor) -> None:
+    """Nothing clears that row any more: read, it would say down for good."""
+    conn.execute("INSERT INTO sync_meta(key, value, updated_at) "
+                 "VALUES ('export.last_error', 'contract: loans: no done', 'x')")
+    r, _ = beating(conn, fake, monitor)
     r.tick()
-    last = monitor.queries()[-1]
-    assert last["status"] == ["down"] and "contract" in last["msg"][0]
+    assert monitor.queries() == [{"status": ["up"]}]
 
 
 # A full tick, which searches for data sources, each 60 s; a heartbeat each tick. The
@@ -306,15 +301,14 @@ def test_a_clock_set_back_does_not_silence_the_heartbeat(
     assert said(monitor) == ["up"] * 3  # before it, at once after it, and 60 s on
 
 
-def test_the_message_is_cut_to_200_characters(conn, fake, monitor) -> None:
-    class Refusing(SpyExporter):
-        def export(self) -> bool:
-            db.set_meta(conn, "export.last_error", "e" * 1000, "x")
-            return False
+def test_the_message_is_cut_to_200_characters(conn, fake, monitor, monkeypatch) -> None:
+    def failing(*_args) -> None:
+        raise NotionUnavailable("e" * 1000)
 
-    r, _ = beating(conn, fake, monitor, exporter=Refusing())
+    monkeypatch.setattr(passes, "full_pass", failing)
+    r, _ = beating(conn, fake, monitor)
     r.tick()
-    assert len(monitor.queries()[-1]["msg"][0]) <= 200
+    assert len(monitor.queries()[-1]["msg"][0]) == 200
 
 
 def test_no_url_no_request(conn, fake, monitor) -> None:
@@ -466,11 +460,6 @@ def test_a_stop_during_the_last_collection_sends_nothing(conn, fake, monitor, mo
     monkeypatch.setattr(passes, "full_pass", stop_on_the_last)
     r.run(clock.stop)
     assert monitor.requests == []
-
-
-def test_the_export_error_key_is_the_one_the_exporter_writes(conn, fake, monitor) -> None:
-    """The runner reads the key the exporter writes: one name, in export.py."""
-    assert export.ERROR_KEY == "export.last_error"
 
 
 def test_a_monitor_that_drips_gets_one_connection_not_one_per_tick(

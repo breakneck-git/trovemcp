@@ -41,7 +41,6 @@ Changelog = "https://github.com/breakneck-git/trovemcp/blob/main/CHANGELOG.md"
 trovemcp = "trove.server:main"
 trove = "trove.server:main"
 trove-sync = "trove.sync.runner:main"
-trove-export-check = "trove.sync.contract:main"
 
 [dependency-groups]
 dev = [

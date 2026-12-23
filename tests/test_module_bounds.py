@@ -30,7 +30,7 @@ print("\\n".join(loaded))
 def test_no_module_of_the_sync_loads_the_mcp_server() -> None:
     modules = sorted(f"trove.sync.{path.stem}" for path in SYNC.glob("*.py")
                      if path.stem != "__init__")
-    assert "trove.sync.export" in modules
+    assert "trove.sync.runner" in modules
     run = subprocess.run([sys.executable, "-c", _PROBE, *modules],
                          capture_output=True, text=True, check=True)
     assert run.stdout.split() == []

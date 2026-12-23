@@ -9,20 +9,18 @@ answer has either. Every id, name and address here is invented.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for, settings_toml
+from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for
 
 from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
 from trove.server import Tools
-from trove.sync import contract, write
-from trove.sync.export import Exporter
+from trove.sync import write
 
 ADA, BEN, ROBOT, GUEST, EDITORS, NAMELESS = (page_id(n) for n in range(901, 907))
 MAIL = "ada.corran@example.test"
@@ -148,7 +146,7 @@ def test_only_the_people_of_the_items_answered_are_named(people_db: SyncDb) -> N
     def named(**asked: Any) -> set[str]:
         return set(tools.query("loans", **asked).get("people", {}))
 
-    assert named(answer_chars=None) == {ADA, BEN, GUEST}
+    assert named(offset=1) == {GUEST}
     cut = tools.query("loans")
     assert cut["cut"] == "chars" and set(cut["people"]) == {ADA, BEN}
     assert named(limit=1) == {ADA, BEN}
@@ -296,28 +294,3 @@ def test_no_answer_over_rows_not_cleaned_yet_has_an_address(people_db: SyncDb) -
     assert row["before"]["created_by"] == row["after"]["created_by"] == kept
     for answer in (queried, written, tools.describe(), tools.aggregate("loans", "Owner")):
         no_address(answer)
-
-
-# -- the export ----------------------------------------------------------------
-
-
-def test_an_export_file_has_the_names_and_the_check_takes_it(
-    people_db: SyncDb, tmp_path: Path, out: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    put(people_db, 11, owner=[ADA_C])
-    plain = settings_for(people_db.path)
-    settings = dataclasses.replace(plain, host=dataclasses.replace(plain.host, export_dir=out))
-    exporter = Exporter(people_db.conn, settings, clock=lambda: NOW_DT)
-    assert exporter.export() is True
-    exporter.close()
-
-    held = json.loads((out / "loans.json").read_text("utf-8"))
-    assert held["people"] == {ADA: {"name": "Ada Corran", "type": "person"}}
-    assert held["items"][0]["Owner"] == [ADA]
-    no_address(held)
-    assert "people" not in json.loads((out / "members.json").read_text("utf-8"))
-    config = tmp_path / "trove.toml"
-    config.write_text(settings_toml(people_db.path) + (
-        '\n[export.contract.loans]\nwrapper = { count = ["number"] }\n'
-        '[export.contract.loans.item]\nOwner = ["list"]\n'))
-    assert contract.main(["--config", str(config), str(out)]) == 0, capsys.readouterr().out

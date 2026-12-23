@@ -124,14 +124,11 @@ class Tools:
         fields: list[str] | None = None,
         sort: str | None = None,
         order: str = "asc",
-        limit: int | None = 50,
+        limit: int = 50,
         offset: int = 0,
-        answer_chars: int | None = answers.ANSWER_CHARS_MAX,
     ) -> dict[str, Any]:
-        """`answer_chars` None answers every item up to `limit`: the export's
-        file is the whole collection."""
         return answers.query(self._catalog, collection, where, fields, sort, order, limit,
-                             offset, answer_chars)
+                             offset)
 
     def search(
         self, text: str, collections: list[str] | None = None, limit: int = 20

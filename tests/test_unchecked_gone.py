@@ -8,7 +8,6 @@ says how many, by the last full pass that passed. Every id and value is invented
 from __future__ import annotations
 
 import dataclasses
-import json
 import sqlite3
 from collections.abc import Iterator
 from datetime import timedelta
@@ -24,7 +23,6 @@ from trove.catalog import Catalog
 from trove.server import Tools
 from trove.settings import Settings
 from trove.sync import write
-from trove.sync.export import Exporter
 from trove.sync.runner import Runner
 
 FULL_S = 900
@@ -159,22 +157,6 @@ def test_the_count_outlives_the_days_the_journal_of_passes_is_kept(
     left = conn.execute("SELECT kind, collection, started_at FROM sync_runs").fetchall()
     assert sorted(map(tuple, left)) == [
         ("full", "loans", at), ("full", "notices", at), ("full", "pages", first)]
-
-
-def test_the_export_says_it_too(
-    conn: sqlite3.Connection, fake: FakeNotion, clock: FakeClock, runner: Runner,
-    settings: Settings, tmp_path: Path,
-) -> None:
-    out = tmp_path / "out"
-    out.mkdir()
-    delete(fake)
-    at = full_tick(runner, clock)
-    host = dataclasses.replace(settings.host, export_dir=out)
-    exporter = Exporter(conn, dataclasses.replace(settings, host=host), clock=lambda: clock.now)
-
-    assert exporter.export() is True
-
-    assert json.loads((out / "loans.json").read_text("utf-8"))["degraded"] == [line(5, at)]
 
 
 def test_the_pages_outside_databases_say_it_by_their_daily_sweep(

@@ -143,14 +143,6 @@ def cat(sync_db: SyncDb) -> Catalog:
 
 
 @pytest.fixture
-def out(tmp_path: Path) -> Path:
-    """The folder an export is written to."""
-    folder = tmp_path / "export"
-    folder.mkdir()
-    return folder
-
-
-@pytest.fixture
 def server_config(db_file: Path, tmp_path: Path) -> Path:
     """trove.toml of the server over `db_file`: host `example-host`, the five synthetic
     sources."""

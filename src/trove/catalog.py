@@ -352,21 +352,6 @@ class Catalog:
         return Answer(self, states, {s.name: s for s in known},
                       _targets(known, states, {bare(r[0]) for r in stored if r[2]}))
 
-    @contextmanager
-    def one_state(self) -> Iterator[None]:
-        """Every answer made inside sees the database as the first read inside found
-        it, whatever the sync commits meanwhile. For one thread that has the Catalog to
-        itself (the export): it holds one read transaction to the end."""
-        with self._lock, self._reading() as conn:
-            conn.execute("BEGIN")
-        try:
-            yield
-        finally:
-            # A refusal inside may have closed the connection (`_reading`), its
-            # transaction with it.
-            if self._conn is conn and conn.in_transaction:
-                conn.execute("COMMIT")
-
     def check_condition(
         self, name: str, where: dict[str, Any], fields: Iterable[str] = ()
     ) -> None:
@@ -977,12 +962,7 @@ def _targets(
 def _snapshot(conn: sqlite3.Connection) -> Iterator[None]:
     """The reads inside see one state of the database: a transaction, committed
     when they end, rolled back when they raise. One the connection no longer holds
-    (SQLite ended it on an error) is left as it is. Inside `Catalog.one_state` the
-    transaction there is that one's, and stays open."""
-    within = conn.in_transaction
-    if within:
-        yield
-        return
+    (SQLite ended it on an error) is left as it is."""
     conn.execute("BEGIN")
     done = False
     try:

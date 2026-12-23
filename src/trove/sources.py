@@ -3,15 +3,14 @@
 
 The sync registers a data source in `data_sources` when its search finds one
 (`sync/discover.py`) and an override at its start; every reader of the set —
-the sync's passes, the write side, the export and the MCP server — takes it from
-here, by its own connection, so a data source discovered after a process started
-is known to it without a restart.
+the sync's passes, the write side and the MCP server — takes it from here, by its
+own connection, so a data source discovered after a process started is known to it
+without a restart.
 
-A discovered data source has no roles of trove.toml: it is kept whole, and
-its dates and relations are read from its schema (`schema_map.resolve`). It is exported as every collection synced is, unless an override says
-`export = false` (the export covers what the sync syncs). Its collection name is
-made once, from its title, and kept: the key is its id, so renaming the database in
-Notion does not rename the collection.
+A discovered data source has no roles of trove.toml: it is kept whole, and its dates and
+relations are read from its schema (`schema_map.resolve`). Its collection name is made
+once, from its title, and kept: the key is its id, so renaming the database in Notion
+does not rename the collection.
 """
 
 from __future__ import annotations
