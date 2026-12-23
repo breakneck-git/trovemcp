@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The package says it supports Python 3.14, and CI tests it.
+
 ### Changed
 
 - The sync writes far less to disk while nothing changes in Notion: what the passes of one
