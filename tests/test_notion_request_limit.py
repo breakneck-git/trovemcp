@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,8 @@ from trove.notion import (
     NotionUnavailable,
     Stopped,
     WriteUncertain,
+    _Exchange,
+    _Reply,
 )
 
 SENT_PAGE = b'{"object": "page"}'
@@ -291,9 +294,95 @@ def test_a_write_sent_right_after_the_stop_is_left_a_while_too(
     monkeypatch.setattr("trove.notion._STOP_LOOK_S", 0.5)
     stop = Seen()
     _stop_once(lookups.asked, stop)
+    began = time.monotonic()
 
     with pytest.raises(WriteUncertain, match="2 s after the stop"):
         client(dripping.url, stop=stop, request_s=30, stop_write_s=2).patch_page("p", {})
+
+    assert 2 <= time.monotonic() - began < 10
+
+
+def test_a_stop_leaves_a_write_no_longer_than_its_own_limit(dripping: Server) -> None:
+    stop = threading.Event()
+    _stop_once(dripping.asked, stop)
+    began = time.monotonic()
+
+    with pytest.raises(WriteUncertain, match="no whole answer in 1 s"):
+        client(dripping.url, stop=stop, request_s=1, stop_write_s=4).patch_page("p", {})
+
+    assert time.monotonic() - began < 3
+
+
+def test_an_exchange_that_ended_is_not_given_up() -> None:
+    """The answer came between the last look at it and the giving up: it is taken, and
+    the thread, which has ended, is not counted as left behind."""
+    left: list[int] = []
+    exchange = _Exchange(left.append)
+    reply = _Reply(200, Message(), SENT_PAGE)
+    exchange.start(lambda: reply)
+    assert exchange.ended(10)
+
+    assert exchange.give_up() is False
+
+    assert left == []
+    assert exchange.result() is reply
+
+
+# -- a request that never went -----------------------------------------------
+
+
+@pytest.fixture(params=["no thread"])
+def unsent(request: pytest.FixtureRequest, server: Server, monkeypatch: pytest.MonkeyPatch
+           ) -> tuple[NotionClient, str]:
+    """A client whose requests cannot go, and why."""
+    if request.param == "refused":
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        return client(f"http://127.0.0.1:{port}/v1"), "Connection refused"
+    c = client(server.url)
+
+    def start(_thread: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    return c, "can't start new thread"
+
+
+def test_a_write_that_never_went_says_so(unsent: tuple[NotionClient, str]) -> None:
+    c, why = unsent
+
+    with pytest.raises(NotionUnavailable, match=f"not sent: .*{why}") as failed:
+        c.patch_page("p", {})
+
+    assert failed.value.reached is False
+    assert (c.writes_sent(), c._hanging) == (0, 0)
+
+
+def test_a_read_that_never_went_is_tried_again(unsent: tuple[NotionClient, str]) -> None:
+    c, why = unsent
+    c._attempts = 3
+
+    with pytest.raises(NotionUnavailable, match=why) as failed:
+        c.get_page("p")
+
+    assert failed.value.reached is False
+    assert c.stats().requests == 3
+
+
+def test_a_write_whose_connection_broke_after_it_began_may_have_landed() -> None:
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def hang_up() -> None:
+        conn, _ = listener.accept()
+        conn.recv(65536)
+        conn.close()
+
+    threading.Thread(target=hang_up, daemon=True).start()
+    c = client(f"http://127.0.0.1:{listener.getsockname()[1]}/v1", request_s=10)
+    with listener, pytest.raises(WriteUncertain):
+        c.patch_page("p", {})
+
+    assert c.writes_sent() == 1
 
 
 # -- over TLS ----------------------------------------------------------------

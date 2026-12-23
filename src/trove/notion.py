@@ -1195,7 +1195,12 @@ class NotionClient:
         """The answer to a request, within `request_s` and as the stop lets it."""
         exchange = request.exchange = _Exchange(self._left)
         limit = time.monotonic() + self._request_s
-        exchange.start(lambda: self._carried_out(request))
+        try:
+            exchange.start(lambda: self._carried_out(request))
+        except RuntimeError as err:  # the system gives no thread
+            if write:
+                raise self._not_sent(str(err)) from None
+            raise _Retry(str(err), _backoff(attempt), reached=False) from None
         stopped: float | None = None
         until = limit
         while not exchange.ended(min(_STOP_LOOK_S, until - time.monotonic())):
@@ -1211,18 +1216,22 @@ class NotionClient:
                 continue
             sent = exchange.sent
             if write and not sent:
-                self._mine.writes_sent = self.writes_sent() - 1
-            if stopped is not None and not (write and sent):
+                not_sent = self._not_sent(f"no connection in {self._request_s:g} s")
+                raise Stopped() if stopped is not None else not_sent
+            if stopped is not None and not write:
                 raise Stopped()
             waited = f"no whole answer in {self._request_s:g} s"
             if not write:
                 raise _Retry(f"network error ({waited})", _backoff(attempt), reached=sent)
-            if not sent:
-                raise NotionUnavailable(f"not sent: no connection in {self._request_s:g} s")
             if until < limit:
                 waited = f"no whole answer in {self._stop_write_s:g} s after the stop"
             raise WriteUncertain(f"network error ({waited})")
         return exchange.result()
+
+    def _not_sent(self, reason: str) -> NotionUnavailable:
+        """The error of a write no byte of which went, no longer counted as sent."""
+        self._mine.writes_sent = self.writes_sent() - 1
+        return NotionUnavailable(f"not sent: {reason}")
 
     def _carried_out(self, request: _Request) -> _Reply:
         """The request sent and its answer read whole, an error's too. In a thread of its
