@@ -738,7 +738,8 @@ def main() -> None:
     writer is closed well inside launchd's ExitTimeOut.
 
     It ends with 2, and one line of why, when its config, its database or its write
-    socket does not let it begin, another `trove-sync` on either included; with 1 and a
+    socket does not let it begin, another `trove-sync` on either included, or when its
+    SQLite cannot build the index of bodies that `[bodies]` asks for; with 1 and a
     traceback when SQLite fails (damage, a full disk), at the start too.
 
     TROVE_NOTION_URL is for tests only: it points the process at a fake Notion
@@ -783,7 +784,8 @@ def main() -> None:
     try:
         with db_lock.held(settings.host.db_path):
             _sync(settings, client, stop, writers, peer)
-    except (DatabaseTaken, DatabaseNotOpened, SocketNotTaken) as exc:
+    except (DatabaseTaken, DatabaseNotOpened, SocketNotTaken,
+            body_search.BodyIndexUnsupported) as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
 

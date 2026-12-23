@@ -648,7 +648,7 @@ run as another account, stop it, then give that account both, or delete them.
 |---|---|---|
 | 0 | asked to stop (SIGTERM, SIGINT) | |
 | 1 | it failed: SQLite did (damage, no space left to write the database, an error of reading or writing), or an error nobody foresaw | a traceback |
-| 2 | the config, the database or the write socket did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made | one line, after what it logged before |
+| 2 | the config, the database, the write socket or the SQLite it runs on did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made; `[bodies]` on with a SQLite that cannot build their index (before 3.43) | one line, after what it logged before |
 
 Asked to stop, it gives up the request to Notion it waits for, but for a write it has
 sent: that one has 10 s more for its answer, and may have landed if none comes
@@ -1778,7 +1778,7 @@ has no `freshness`: there is no copy in it to be behind.
   The database takes more room for that time, and the file does not shrink after
   it. The index needs a SQLite with FTS5's trigram tokenizer and
   `contentless_delete` (3.43 or later); without them a sync with `[bodies]` on
-  stops at its start.
+  ends at its start with 2 and says so in one line.
 - **No write without a profile.** The server opens the database read-only and never
   writes Notion itself; only `trove-sync` writes, what a call asks for and the
   profile file lets it.

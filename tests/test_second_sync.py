@@ -394,6 +394,31 @@ def test_a_file_system_with_no_locks_is_refused(tmp_path: Path, fake) -> None:
     assert not path.exists()
 
 
+_NO_TRIGRAM = """
+from trove import body_search
+from trove.sync import runner
+body_search._TOKENIZE = "no_such_tokenizer"
+runner.main()
+"""
+
+
+def test_a_sqlite_that_cannot_index_bodies_is_refused_in_one_line(tmp_path: Path, fake) -> None:
+    """As one before 3.43 answers, once `[bodies]` asks for the index."""
+    env = process_env(tmp_path, fake.base_url, "[bodies]\nenabled = true\n" + STILL)
+
+    ended = subprocess.run([sys.executable, "-c", _NO_TRIGRAM], env=env,
+                           capture_output=True, text=True, timeout=30, check=False)
+
+    assert ended.returncode == 2, ended.stderr
+    assert "Traceback" not in ended.stderr
+    said = ended.stderr.splitlines()[-1]
+    assert said.startswith("trove-sync: [bodies] is on, and SQLite "), said
+    assert "3.43 or later" in said
+    # The database is left as it was taken: the next start, on another SQLite, goes on.
+    assert ran(env, until=lambda: "full" in wait_for_runs(tmp_path / "t.db", {"full"})
+               ).returncode == 0
+
+
 def _writing(root: Path, socket_path: Path) -> str:
     profiles = root / "profiles.toml"
     profiles.write_text('[profiles.editor]\nwrite = ["loans"]\n')
