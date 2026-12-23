@@ -46,23 +46,80 @@ That is the demo below, asked in its own words.
 - [uv](https://docs.astral.sh/uv/)
 - for your own data: a Notion workspace where you may add an integration
 
+## Quick start
+
+To see it answer before you give it anything, take
+[the demo](#try-it-without-any-data-of-your-own). With your own Notion:
+
+1. **Make an integration and share databases with it**, as in steps 1 and 2 of
+   [Pointing it at your own workspace](#pointing-it-at-your-own-workspace).
+2. **Make two files** only you can read:
+
+   ```bash
+   (umask 077 && mkdir -p ~/.config/trove && touch ~/.config/trove/trove.toml ~/.config/trove/env)
+   ```
+
+   In `~/.config/trove/trove.toml`, where Trove looks by itself:
+
+   ```toml
+   [hosts.laptop]
+   role = "primary"
+   db_path = "trove.db"             # beside this file
+   incremental_interval_s = 30
+   ```
+
+   In `~/.config/trove/env`, the secret of the integration:
+
+   ```text
+   TROVE_NOTION_TOKEN=your_token_here
+   ```
+3. **Start the sync** and leave it running:
+
+   ```bash
+   (set -a && . ~/.config/trove/env && uvx --from trovemcp@0.3.2 trove-sync)
+   ```
+
+   It works when the log of this first start has both of these for every database you
+   shared:
+
+   ```text
+   discovered data source 00000000-0000-4000-8000-0000000000e1 as collection 'task_list'
+   task_list: full pass done in 0.7 s, 2 requests
+   ```
+
+   With no `discovered` line and no warning, nothing is shared with the integration yet.
+4. **Add the server** to your client, here Claude Code, in another terminal:
+
+   ```bash
+   claude mcp add --scope user trove -- uvx trovemcp@0.3.2
+   ```
+5. **Ask** "what does trove hold?" in a new session. The answer names your databases.
+
+Then [keep the sync running](#keeping-the-sync-running) without the terminal.
+
 ## Install
 
 From PyPI, with nothing installed by hand — the command a client starts:
 
 ```bash
-uvx trovemcp
+uvx trovemcp@0.3.2
 ```
 
 and the sync, from the same package:
 
 ```bash
-uvx --from trovemcp trove-sync
+uvx --from trovemcp@0.3.2 trove-sync
 ```
 
-`uvx trovemcp@<version>` pins a release; give the server and the sync the same
-one. Do not shorten the command to `uvx trove`: the package of that name on
-PyPI is another project.
+**Keep the version in the command**, the same for the server and the sync. Without it
+`uvx` takes a new release by itself, at a restart nobody planned: a new `trove-sync` may
+move the database to its own schema, with no copy made before and no way back, and
+a server of another version may refuse the database. With it, [upgrading](#upgrading)
+is a step you choose.
+
+Started by hand in a terminal, the server prints nothing and waits: it talks to a client
+over stdin. Do not shorten the command to `uvx trove`: the package of that name on PyPI
+is another project.
 
 Or clone the repository, at the latest release:
 
@@ -125,8 +182,9 @@ or, in any client that takes a JSON config (Claude Desktop's
 A relative path in a config (`db_path`, `export_dir`, `[write]`) is read from
 the folder of the config file, so the demo works wherever the client starts the
 server; `~` is the home folder. `TROVE_DB`, being an environment variable, is
-taken as the process sees it: relative to its working directory. The database is stamped when it is generated:
-left for a few hours it is stale, and the answers will say so.
+taken as the process sees it: relative to its working directory. The database is stamped
+when it is generated, and no sync renews it: after 20 minutes the answers say that it is
+stale. Generate it again to have it fresh.
 
 ## Pointing it at your own workspace
 
@@ -151,8 +209,9 @@ left for a few hours it is stale, and the answers will say so.
 
    [`trove.example.toml`](https://github.com/breakneck-git/trovemcp/blob/main/trove.example.toml) shows every key with comments;
    copy it to `trove.toml` (git ignores that name) and replace its example
-   `[[sources]]` entries with your own, or delete them. Its `[dossier]` and
-   `[briefing]` are commented out: each adds a tool once you fill it in.
+   `[[sources]]` entries with your own, or delete them. Its `[dossier]`,
+   `[briefing]` and `[export.contract]` are commented out: each of the first two adds
+   a tool once you fill it in.
 4. **Run the sync**, with the secret in the environment (the variable is
    `TROVE_NOTION_TOKEN` unless the host's `token_env` names another):
 
@@ -162,16 +221,79 @@ left for a few hours it is stale, and the answers will say so.
    ```
 
    Installed from PyPI, the last word of that command is replaced:
-   `uvx --from trovemcp trove-sync` instead of `uv run trove-sync`. It keeps
-   running and keeps the database in step; run it under your service
-   manager (launchd, systemd) to keep it going. One `trove-sync` works on a
+   `uvx --from trovemcp@0.3.2 trove-sync` instead of `uv run trove-sync`. It keeps
+   running and keeps the database in step; [run it as a
+   service](#keeping-the-sync-running) to keep it going. One `trove-sync` works on a
    database at a time (see *One sync on a database*).
 5. **Add the server** as in the demo, with your `TROVE_CONFIG` and without `TROVE_DB`.
-   From PyPI the `command` is `uvx` and the `args` are `["trovemcp"]`. The server
+   From PyPI the `command` is `uvx` and the `args` are `["trovemcp@0.3.2"]`. The server
    needs no token.
 
 A `trove.toml` with several `[hosts.<name>]` tables also needs `TROVE_HOST`, the
 name of this machine's, for the sync and for the server.
+
+### Keeping the sync running
+
+Both examples start `trove-sync` when you log in and again whenever it ends, and read
+`trove.toml` and `env` from `~/.config/trove`, as in the [quick start](#quick-start).
+For `/path/to/uvx` put what `command -v uvx` prints: a service does not have the `PATH`
+of your terminal. First stop a `trove-sync` you started by hand.
+
+**macOS**, `~/Library/LaunchAgents/com.example.trove-sync.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.trove-sync</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>set -a; . "$HOME/.config/trove/env"; exec /path/to/uvx --from trovemcp@0.3.2 trove-sync 2&gt;&gt;"$HOME/Library/Logs/trove-sync.log"</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+</dict>
+</plist>
+```
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.trove-sync.plist
+```
+
+`launchctl bootout gui/$(id -u)/com.example.trove-sync` stops it. The log is
+`~/Library/Logs/trove-sync.log`; Trove does not trim it.
+
+**Linux**, `~/.config/systemd/user/trove-sync.service`:
+
+```ini
+[Unit]
+Description=Trove sync
+
+[Service]
+EnvironmentFile=%h/.config/trove/env
+ExecStart=/path/to/uvx --from trovemcp@0.3.2 trove-sync
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now trove-sync
+```
+
+`systemctl --user stop trove-sync` stops it, `journalctl --user -u trove-sync` shows the
+log. To keep it going while you are logged out, run `loginctl enable-linger` once.
 
 ### The config
 
@@ -321,11 +443,28 @@ still read from it. Declare a role only for what the schema does not say:
   page ids, but its schema does not say of which database: undeclared, a `contains`
   with a name on it matches nothing.
 - `status_field` with `closed_status`, `archived_fields` and `archived_rollup`: what
-  makes a page closed. Without them `state = "active"` keeps every page.
+  makes a page closed. `archived_rollup` is a rollup that shows a checkbox of related
+  pages, an archived project's for instance: one of them ticked closes the page.
+  Without these keys `state = "active"` keeps every page.
 - `window_field` with `window_days`: how far back to keep the database.
 
 A formula or a rollup that gives a date is no date to Trove: a range on it is
 refused. Compare the date property it is made from.
+
+**Where the ids are.** The sync keeps the id of every property in the database. Let
+`trove-sync` run once, then list them, each with its collection, name and type:
+
+```bash
+sqlite3 /path/to/trove.db "SELECT d.collection, p.key, json_extract(p.value, '$.id'), json_extract(p.value, '$.type') FROM data_sources d, json_each(d.schema_json, '$.properties') p ORDER BY 1, 2;"
+```
+
+```text
+task_list|Done|edon|checkbox
+task_list|Status|ests|select
+```
+
+Copy an id as it stands, `%` signs too. The `data_source_id` of a collection is in the
+answer of `describe`, and in the `discovered data source` line of the sync's log.
 
 ### The `[sync]` keys
 
@@ -726,7 +865,10 @@ the `sqlite3` command line tool.
      run two on one, keep one (see *One sync on a database*). It makes the lock file
      beside the database, so its account needs the right to make files there;
    - `trove-sync` ends with 2, not 1, when its database cannot be opened: a service
-     manager told to start it again after 1 alone has to be told 2 as well.
+     manager told to start it again after 1 alone has to be told 2 as well;
+   - `trove-export-check` ends with 1 on a file with no list of `items` where
+     `[export.contract]` names keys of its items, and its lines begin with the name of
+     the file, not of the collection.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:
@@ -751,8 +893,10 @@ the `sqlite3` command line tool.
    uv sync
    ```
 
-   Where a client or a service starts it with `uvx` straight from git, put the
-   tag in its command: `git+https://github.com/breakneck-git/trovemcp@v0.3.2`.
+   From PyPI, put the new version in every command that starts Trove, the clients' and
+   the service's: `trovemcp@0.3.2`. A command with no version may have taken the new
+   release already: give it one. Straight from git, put the tag there:
+   `git+https://github.com/breakneck-git/trovemcp@v0.3.2`.
 4. **Start `trove-sync`**, and restart the clients so that they start the new
    server.
 
@@ -779,7 +923,11 @@ the `sqlite3` command line tool.
    of every source that has it, put `coverage = "window"` there beside its
    `window_field`, and the number into `[sync] window_days`. That is one number for all
    such sources, 7 without it: where theirs differ, take the largest, so that none
-   loses pages it kept. Before 0.3.0, take `writes_keep_days` out of `[sync]`; the
+   loses pages it kept. Before 0.2.4, put in what may be left out since:
+   `archived_fields` in every source but `pages` (`[]` if it has none), `integration` in
+   every host (any label), and `TROVE_HOST` in the environment of the sync and of the
+   server, with one host too; and in `[sync] timezone` write an offset such as `"+02:00"`
+   in place of a zone name. Before 0.3.0, take `writes_keep_days` out of `[sync]`; the
    arguments of `query` and `aggregate` that 0.3.0 added to a `[[briefing.sections]]`
    entry (`order`, `offset`, `metric`, `value_field`, `include_empty`) are passed
    over by 0.2.5, which starts with them.
@@ -796,8 +944,8 @@ the `sqlite3` command line tool.
    Use `.restore`, not `cp`: `trove.db-wal` may still lie beside the database,
    and a file copied over it would be read together with it.
 4. Install the version you came from (`git checkout v0.1.0`, `uv sync`; or its
-   tag in the `uvx` command) and start `trove-sync`. It reads from Notion what
-   was edited since the copy.
+   version or tag in every `uvx` command; PyPI has 0.2.2 and later) and start
+   `trove-sync`. It reads from Notion what was edited since the copy.
 
 0.1.0 does not check which account connected: back on it, whoever can open the
 write socket writes again, with any profile of the file.

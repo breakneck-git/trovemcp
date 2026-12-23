@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- README begins with a quick start, has examples of a service for launchd and systemd,
+  says how to list the property ids `trove.toml` takes, and pins the version in every
+  `uvx` command: without one a new release is taken at the next start.
 - README says how long a healthy sync may send no heartbeat, and so how patient a monitor
   has to be, that a refused completion date is not told to it, and what an export file
   looks like when its collection cannot be read.
@@ -32,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passed before may fail now. Before, it passed unless `wrapper` named `items` too. An
   empty list passes, as before. Every line about a file begins with its name
   (`loans.json: …`), where it was the collection's.
+- `[export.contract]` of `trove.example.toml` is commented out. Left in a copy without the
+  example's `[[sources]]`, it kept an export from being published.
 - A config with no `[hosts.<name>]` is refused with the word to add one. Before, with
   no `TROVE_HOST` either, it said to set `TROVE_HOST` to one of an empty list.
 - A database `trove-sync` cannot open is told in one line, not in a traceback, and one

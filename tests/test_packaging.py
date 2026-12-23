@@ -179,6 +179,9 @@ def test_readme_installs_the_version_of_the_package() -> None:
         readme = readme.replace(place, "")
 
     assert set(re.findall(r"\bv\d+\.\d+\.\d+\b", readme)) == {f"v{PROJECT['version']}"}
+    # `uvx trovemcp@0.3.2`: every command from PyPI is pinned, and to this version.
+    assert set(re.findall(r"\btrovemcp@(\d[\w.]*\w)", readme)) == {PROJECT["version"]}
+    assert not re.search(r"uvx (--from )?trovemcp(?!@)", readme)
 
 
 def test_every_package_the_product_imports_is_a_dependency_it_declares() -> None:

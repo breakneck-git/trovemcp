@@ -95,10 +95,12 @@ incremental_interval_s = 30
 # rpm = 60
 
 # -- sources -----------------------------------------------------------------------
-# The data sources the sync reads. Roles are addressed by property id,
-# percent-encoded as the API sends it; the name beside each is a comment, since a
-# rename keeps the id. name and data_source_id are required, the rest is optional:
-# without archived_fields, say, a source has no archive.
+# What to do otherwise with some data sources: the sync reads every one the
+# integration sees, named here or not. Roles are addressed by property id,
+# percent-encoded as the API sends it (README, "The roles of fields", says how to
+# list them); the name beside each is a comment, since a rename keeps the id. name
+# and data_source_id are required, the rest is optional: without archived_fields, say,
+# a source has no archive.
 # Dates and relations are read from the Notion schema, and a role declared here wins:
 # [sources.date_fields] is needed for a date read by its "end", and [sources.relations]
 # for a rollup that shows another page's relation. The ones below say what the schema
@@ -110,6 +112,8 @@ incremental_interval_s = 30
 name = "example_db"  # Example DB
 data_source_id = "00000000-0000-4000-8000-0000000000e1"
 archived_fields = ["exShelf"]  # Shelved
+# A rollup that shows a checkbox of related pages: one of them ticked closes the page.
+# archived_rollup = "exSpotGone"  # Place closed
 status_field = "exStat"  # Status
 closed_status = ["Resolved"]
 
@@ -204,19 +208,21 @@ export = false
 # folder against it. Keys are field names; types follow the property's Notion type:
 # a title or rich text is a str; a status, select, date, number or url may be
 # null; a relation, multi-select or people field is a list.
-[export.contract.example_db.wrapper]
-"export_generated_at" = ["str"]
-"freshness.success_at" = ["str", "null"]
-"items" = ["list"]
+# A collection named here that is not in the export holds all of it back: name
+# your own.
+# [export.contract.example_db.wrapper]
+# "export_generated_at" = ["str"]
+# "freshness.success_at" = ["str", "null"]
+# "items" = ["list"]
 
-[export.contract.example_db.item]
-"id" = ["str"]
-"Name" = ["str"]
-"Status" = ["str", "null"]
-"Owner" = ["list"]
-"Place" = ["list"]
-"Needed by" = ["dict", "null"]
+# [export.contract.example_db.item]
+# "id" = ["str"]
+# "Name" = ["str"]
+# "Status" = ["str", "null"]
+# "Owner" = ["list"]
+# "Place" = ["list"]
+# "Needed by" = ["dict", "null"]
 
-[export.contract.example_log.item]
-"id" = ["str"]
-"Start" = ["dict"]  # a reader that needs the date takes nothing else
+# [export.contract.example_log.item]
+# "id" = ["str"]
+# "Start" = ["dict"]  # a reader that needs the date takes nothing else

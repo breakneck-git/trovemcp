@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -217,18 +218,31 @@ def test_an_export_without_a_contract_is_said_at_the_start(
 EXAMPLE_TOML = Path(__file__).resolve().parents[1] / "trove.example.toml"
 
 
-def test_the_example_config_carries_a_contract_over_its_own_sources() -> None:
-    """The shipped example shows the gate: a contract over sources it exports."""
-    settings = load_settings(EXAMPLE_TOML, "laptop")
-    assert settings.export_contract
+def _example_with_its_contract(tmp_path: Path) -> Settings:
+    """trove.example.toml with its contract, shown commented out, put in force."""
+    before, shown = EXAMPLE_TOML.read_text("utf-8").split("\n# -- export contract ")
+    shown = re.sub(r'^# (?=\[|")', "", shown, flags=re.MULTILINE)
+    copy = tmp_path / "trove.toml"
+    copy.write_text(f"{before}\n# -- export contract {shown}", "utf-8")
+    return load_settings(copy, "laptop")
+
+
+def test_the_example_config_shows_a_contract_over_its_own_sources(tmp_path: Path) -> None:
+    """The shipped example shows the gate, a contract over sources it exports, and has
+    none in force: one over sources a copy does without holds its whole export back."""
+    assert load_settings(EXAMPLE_TOML, "laptop").export_contract == {}
+
+    settings = _example_with_its_contract(tmp_path)
+
+    assert set(settings.export_contract) == {"example_db", "example_log"}
     assert set(settings.export_contract) <= {s.name for s in settings.sources if s.export}
 
 
-def test_the_example_contract_refuses_a_log_record_without_its_start() -> None:
+def test_the_example_contract_refuses_a_log_record_without_its_start(tmp_path: Path) -> None:
     """The example's log contract takes Start only as a date object, as a reader
     that stops on anything else would: the gate refuses what it refuses."""
     key = "Start"
-    given = load_settings(EXAMPLE_TOML, "laptop").export_contract
+    given = _example_with_its_contract(tmp_path).export_contract
     whole = {"id": "00000000-0000-4000-8000-0000000000e9",
              "Start": {"start": "2026-10-12", "end": None, "time_zone": None}}
     assert contract.check(given, "example_log", _answer(items=[whole], count=1)) == []
