@@ -581,10 +581,11 @@ class Answer:
         """Since when the source of a collection whose last full pass it refused answers the
         passes of the edits: the first of them that passed after the first refusal there was
         since a full pass passed. Counted from the last refusal it would move with each, and
-        a source that refuses the full pass alone would never be named. None where the full
-        pass was not refused, which asks nothing of the journal, or none passed since."""
+        a source that refuses the full pass alone would never be named. None where none passed
+        since. The journal, one for all the collections, is not read where the full pass was
+        not refused, nor while the source refuses: None there too."""
         state = self._state(name)
-        if not _source_refused(state["full_error"]):
+        if not _source_refused(state["full_error"]) or state["attempt_http"] is not None:
             return None
         with self._catalog._lock, self._catalog._reading() as conn:
             failures = conn.execute(_FULL_FAILURES, (name, state["full_success_at"] or ""))

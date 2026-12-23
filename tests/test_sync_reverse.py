@@ -219,6 +219,23 @@ def test_a_page_of_a_wiki_moved_since_waits_for_the_full_pass(fake, conn, parent
     assert (counters.rel_reread, counters.rel_deferred) == (0, 1)
 
 
+def test_a_page_of_a_wiki_marked_gone_is_not_brought_back_by_a_relation(fake, conn) -> None:
+    """The row it is under went from the wiki, and the page with it: its parent is the same."""
+    fake.put_page(DS, a_page(1, []))
+    other_is_a_wiki(fake)
+    client = client_for(fake)
+    baseline(fake, conn, client)
+    conn.execute("UPDATE pages SET gone_at=? WHERE id=?", (PRESET_GONE, b_id(2)))
+    before = row(conn, b_id(2))
+
+    fake.put_page(DS, a_page(1, [b_id(2)], edited=NEW_EDIT))
+    turned(fake, 2)
+    counters = passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+
+    assert row(conn, b_id(2)) == before
+    assert (counters.rel_reread, counters.rel_deferred) == (0, 1)
+
+
 @pytest.mark.parametrize("how", ["in_trash", "is_archived", "archived", "404", "403"])
 def test_trashed_b_not_upserted_gone_untouched(fake, conn, how) -> None:
     fake.put_page(DS, a_page(1, []))

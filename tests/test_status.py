@@ -180,6 +180,59 @@ def test_a_refusal_no_pass_has_passed_since_is_the_cause_of_a_late_full_pass(
     assert _loans_problems(sync_db, "10:00") == [f"{OVERDUE}: {failed}"]
 
 
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_source_that_refuses_now_is_named_without_the_journal(
+    sync_db: SyncDb, status: int
+) -> None:
+    """The edits were read for a while between two refusals. Many collections may be refused
+    at once, and the journal is one for all: it is not read for them."""
+    failed = f"Notion answered {status}"
+    _full_failed(sync_db, "09:15", failed)
+    _edits_read(sync_db, "09:16")
+    _full_failed(sync_db, "09:30", failed)
+    write.record_source_http(sync_db.conn, "loans", status)
+    catalog = Catalog(settings_for(sync_db.path),
+                      now=lambda: datetime.fromisoformat(_at("09:30")))
+    asked: list[str] = []
+    catalog._connection().set_trace_callback(asked.append)
+
+    late = f"no full pass has passed since {NOW}, one is due every 15 minutes: {failed}"
+    assert late in (catalog.answer().freshness(["loans"]).warning or "")
+    # One answered 404 is gone, which is told instead.
+    told = late if status == 403 else f"the data source is gone: {failed}"
+    assert f"loans: {told}" in catalog.problems()
+    of_loans = "FROM sync_runs WHERE kind = 'full' AND collection = 'loans'"
+    assert not [sql for sql in asked if of_loans in sql]
+
+    # The source itself is refused to the full pass alone: the edits are read again.
+    write.record_source_http(sync_db.conn, "loans", None)
+    _edits_read(sync_db, "09:31")
+    assert not [line for line in catalog.problems() if line.startswith("loans:")]
+    assert [sql for sql in asked if of_loans in sql]
+
+
+def test_a_full_pass_failing_now_by_the_network_now_by_a_refusal_is_late_in_the_end(
+    sync_db: SyncDb
+) -> None:
+    """The last failure tells: after one of the network the pass is due from the last good
+    one, after a refusal from the first pass of the edits since the first refusal, so what
+    is said may come and go. Once the later of the two is over it is said after either."""
+    network, refused = OF_THE_PASS[0], REFUSED_SOURCE[1]
+    said = {}
+    for failed_at, error, read in (("08:15", network, "08:16"), ("08:35", network, "08:36"),
+                                   ("08:45", refused, "08:46"), ("09:00", network, "09:01"),
+                                   ("09:15", refused, "09:16"), ("09:30", refused, "09:31"),
+                                   ("09:45", network, "09:46")):
+        _full_failed(sync_db, failed_at, error)
+        _edits_read(sync_db, read)
+        said[read] = _loans_problems(sync_db, read)
+
+    assert said == {"08:16": [], "08:36": [f"{OVERDUE}: {network}"],
+                    "08:46": [], "09:01": [f"{OVERDUE}: {network}"],
+                    "09:16": [], "09:31": [f"{OVERDUE}: {refused}"],
+                    "09:46": [f"{OVERDUE}: {network}"]}
+
+
 @pytest.mark.parametrize("failed", OF_THE_PASS)
 def test_any_other_failure_stays_the_cause_of_a_late_full_pass(
     sync_db: SyncDb, failed: str

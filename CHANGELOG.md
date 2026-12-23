@@ -35,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README says what each scope of a profile covers, `page:<id>` too.
 - A relation changed on one page is seen at once on the page at its other side when that
   one is a row of a wiki database, or a page under such a row. Before, it waited for the
-  next full pass of the wiki, as Notion does not name the data source of these pages.
+  next full pass of the wiki, as Notion does not name the data source of these pages. A page
+  found gone from the wiki is not brought back by it.
 - A rollup of relations none of which holds a page has no value to `null`, `{"in": [null]}`,
   `{"not": null}` and `{"not_in": [null]}`, as it had to `{"exists": false}`: they give the
   same pages.

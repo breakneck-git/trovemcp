@@ -1203,10 +1203,11 @@ What a level is given on:
 - `"example_db"`, a collection: its rows, with their bodies and comments. Not the pages
   under a row;
 - `"pages"`: every page outside databases, one under a row of a database too;
-- `"page:<id>"`: the page of that id and every page under it, at any depth up to 16, by
-  where Notion has them now, through the rows of databases between them too. Pages
-  outside databases alone: never a row. Each page and database on the way up must be
-  shared with the integration;
+- `"page:<id>"`: the page of that id and every page under it, down to 16 levels, by
+  where Notion has them now, through the rows of databases between them too: each block,
+  data source and database on the way is a level, as each page is. Pages outside databases
+  alone: never a row. Each page and database on the way up must be shared with the
+  integration;
 - `"*"`: all of these.
 
 A wiki database lists the pages under its rows among its own, with its properties, so

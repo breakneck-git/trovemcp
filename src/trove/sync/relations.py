@@ -207,13 +207,15 @@ def _source_of(page: dict, synced: tuple[Source, ...], held: sqlite3.Row) -> Sou
     """The synced collection the page read by id lives in; None if none or unreadable.
     Notion names it for a row, but not for a row of a wiki database, whose parent is the
     database, nor for a page under one, whose parent is the row: such a page is still in
-    the collection that holds it (`held`, its row in `pages`) while its parent is the same."""
+    the collection that holds it live (`held`, its row in `pages`) while its parent is the
+    same. One marked gone there is not brought back: the row it is under may have gone."""
     parent = page.get("parent")
     if not isinstance(parent, dict):
         return None
     ds_id = parent.get("data_source_id")
     if parent.get("type") != "data_source_id":
-        ds_id = held["data_source_id"] if under_held(page, held["parent_json"]) else None
+        live = held["gone_at"] is None and under_held(page, held["parent_json"])
+        ds_id = held["data_source_id"] if live else None
     if not isinstance(ds_id, str):
         return None
     # `pages` holds a page for its title alone: nothing there has a relation to read.
@@ -264,7 +266,8 @@ def reread_reverse(
         if read_at.get(b, 0) > asked[b]:
             continue
         found = conn.execute(
-            "SELECT last_edited_time, data_source_id, parent_json FROM pages WHERE id = ?", (b,)
+            "SELECT last_edited_time, data_source_id, parent_json, gone_at FROM pages "
+            "WHERE id = ?", (b,)
         ).fetchone()
         if found is not None:
             stored[b] = found
