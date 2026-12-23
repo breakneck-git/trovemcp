@@ -881,6 +881,8 @@ the `sqlite3` command line tool.
      value, on every field: a condition that has it may select other items than before;
    - an empty test of a field, such as `{"Name": {}}`, is refused: leave the field out,
      or write `{"exists": true}`;
+   - a `[[briefing.sections]]` entry with a `group_by` takes no `limit`, `sort` or
+     `fields`: that section answers `broken` until you delete them from `trove.toml`;
    - a second `trove-sync` on a database is refused, with or without `[write]`: if you
      run two on one, keep one (see *One sync on a database*). It makes the lock file
      beside the database, so its account needs the right to make files there;

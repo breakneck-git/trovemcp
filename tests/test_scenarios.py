@@ -220,26 +220,6 @@ def test_a_section_naming_a_field_the_schema_does_not_have_says_so_and_the_rest_
     assert grouped["groups"] == [{"key": "Greta", "value": 1}]
 
 
-def test_a_grouped_section_does_not_check_the_fields_and_sort_it_never_reads(
-    cat: Catalog, tmp_path: Path
-) -> None:
-    # A grouped section answers with its groups: fields and sort play no part,
-    # so a name the schema lacks there breaks nothing.
-    path = tmp_path / "scenarios.toml"
-    path.write_text(
-        SCENARIOS.replace(
-            'group_by = "Member"',
-            'group_by = "Member"\nfields = ["Name", "Nmae"]\nsort = "deadlinee"',
-        )
-    )
-
-    overdue, grouped = briefing(cat.answer(), load_scenarios(path), today="2026-11-01")["sections"]
-
-    assert "broken" not in grouped
-    assert grouped["groups"] == [{"key": "Greta", "value": 1}]
-    assert "broken" not in overdue
-
-
 def test_a_section_showing_a_retyped_window_field_is_degraded_not_broken(
     cat: Catalog, sync_db: SyncDb, tmp_path: Path
 ) -> None:
@@ -413,6 +393,9 @@ def test_a_sections_metric_value_field_and_include_empty_reach_its_groups(
     ("include_empty = true", "include_empty"),
     ('group_by = "Member"\norder = "desc"', "order"),
     ('group_by = "Member"\noffset = 1', "offset"),
+    ('group_by = "Member"\nlimit = 5', "limit"),
+    ('group_by = "Member"\nsort = "Name"', "sort"),
+    ('group_by = "Member"\nfields = ["Name"]', "fields"),
     ('group_by = "Member"\nmetric = "median of all"', "median of all"),
     ('sort = "Name"\norder = "down"', "down"),
 ])

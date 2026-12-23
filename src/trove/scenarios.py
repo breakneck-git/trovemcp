@@ -145,8 +145,9 @@ def _answered(
         if found.left_out:
             section["fields_not_returned"] = found.left_out
         return section
-    # A grouped section answers with its groups: its fields, sort and limit are not read.
-    for key in ("order", "offset"):
+    # A grouped section answers with its groups: what lists items would be dropped
+    # without a word.
+    for key in ("fields", "sort", "order", "limit", "offset"):
         if key in declared:
             raise BadCondition(key, f"a section with a group_by takes no {key}")
     grouped = aggregated(answer, name, where, group_by, calendar=calendar, state=state,

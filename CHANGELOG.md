@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** an empty test of a field, such as `{"Name": {}}`, is refused, as an empty
   alternative of `any_of` is. Before, it matched every item. An empty `where` is every
   item as before.
+- **Breaking:** a `[[briefing.sections]]` entry with a `group_by` and a `limit`, a `sort`
+  or `fields` answers `broken` with the reason, as with an `order` or an `offset`; the
+  other sections answer. Before, the three were not read, with no word of it, a field
+  the database lacks among them.
 - A value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused
   when `trove.toml` is read, by the sync and the server alike, and the refusal names the
   field and the values there are. Before, no page had a date by it: a range answered 0
