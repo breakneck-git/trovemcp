@@ -328,6 +328,23 @@ def test_an_exchange_that_ended_is_not_given_up() -> None:
     assert exchange.result() is reply
 
 
+def test_a_request_given_up_breaks_its_connection_with_no_word_of_its_own_socket() -> None:
+    """A TLS socket's own `shutdown` takes the TLS off first: what the thread sends
+    meanwhile, the token in it, would go in the clear."""
+    class OverTLS(socket.socket):
+        def shutdown(self, how: int) -> None:
+            raise AssertionError("the TLS was taken off")
+
+    near, far = socket.socketpair()
+    with OverTLS(near.family, near.type, fileno=near.detach()) as sock, far:
+        exchange = _Exchange(lambda _n: None)
+        exchange.going(sock)
+
+        assert exchange.give_up() is True
+
+        assert far.recv(1) == b""
+
+
 # -- a request that never went -----------------------------------------------
 
 
