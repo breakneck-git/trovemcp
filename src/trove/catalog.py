@@ -386,6 +386,8 @@ class Catalog:
                 read = {bare(r[0]): r[0] for r in stored if r[2]}
                 targets = _targets(known, states, read)
                 schemas = self._schemas_of(conn, targets, states, read)
+        # One whose schema cannot be read is no more followed into than one with none.
+        targets = {key: name for key, name in targets.items() if key in schemas}
         leads = {name: _Leads(targets, rollup_targets(schemas[key], schemas, targets),
                               frozenset(rollup_sources(schemas[key], schemas)))
                  if key in schemas else _Leads(targets, {})
@@ -1078,7 +1080,8 @@ def _targets(
     """The collections a relation read from the schema is followed into: bare data source
     id -> name. One that is not registered, whose schema the sync has not read (`read`
     has the bare ids of those it has) or that is gone is left out: following it would
-    refuse a condition by id too, which needs nothing of the target."""
+    refuse a condition by id too, which needs nothing of the target. So `answer` leaves
+    out one whose schema, read, says nothing (`_schemas_of`)."""
     return {
         key: source.name for source in known
         if (key := bare(source.data_source_id)) in read

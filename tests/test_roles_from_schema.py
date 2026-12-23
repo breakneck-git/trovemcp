@@ -535,6 +535,25 @@ def _unread(sync: SyncDb, settings: Settings, name: str) -> Settings:
     return settings
 
 
+def _untitled(sync: SyncDb, settings: Settings, name: str) -> Settings:
+    """Notion answered with a schema that has no title: it is stored as it came."""
+    raw = schema(name, sync.extra.get(name))
+    raw["properties"] = {
+        key: prop for key, prop in raw["properties"].items() if prop["type"] != "title"}
+    write.store_schema(sync.conn, sync.sources[name], raw, NOW)
+    return settings
+
+
+def _without_properties(sync: SyncDb, settings: Settings, name: str) -> Settings:
+    write.store_schema(sync.conn, sync.sources[name], {"object": "data_source"}, NOW)
+    return settings
+
+
+def _damaged(sync: SyncDb, settings: Settings, name: str) -> Settings:
+    sync.conn.execute("UPDATE data_sources SET schema_json = '{' WHERE collection = ?", (name,))
+    return settings
+
+
 def _unregistered(sync: SyncDb, settings: Settings, name: str) -> Settings:
     sync.conn.execute("DELETE FROM sync_state WHERE collection = ?", (name,))
     return settings
@@ -552,7 +571,8 @@ def _unnamed(sync: SyncDb, settings: Settings, name: str) -> Settings:
     return settings
 
 
-LOST = [_excluded, _gone, _unread, _unregistered, _unnamed]
+LOST = [_excluded, _gone, _unread, _untitled, _without_properties, _damaged,
+        _unregistered, _unnamed]
 
 
 @pytest.fixture(params=LOST, ids=lambda how: how.__name__.strip("_"))
@@ -714,12 +734,22 @@ def test_the_schema_of_the_database_between_moves_where_a_rollup_leads(sync_db: 
 def test_a_schema_that_cannot_be_read_takes_nothing_from_the_other_collections(
     sync_db: SyncDb,
 ) -> None:
-    settings = undeclared(with_borrowers(sync_db))
-    sync_db.conn.execute(
-        "UPDATE data_sources SET schema_json = '{}' WHERE collection = 'loans'")
+    """The relations into its database are not followed until it can be read again; the
+    pages that hold them are not read anew for it."""
+    cat = Catalog(undeclared(with_borrowers(sync_db)), now=lambda: NOW_DT)
+    followed = {"Loan": "loans", "Tool": "loans", "Borrower": "members"}
+    held = cat.answer().load("checkins")
+    assert dict(cat.answer().collection("checkins").relations) == followed
 
-    relations = Catalog(settings, now=lambda: NOW_DT).answer().collection("checkins").relations
-    assert dict(relations) == {"Loan": "loans", "Tool": "loans"}
+    for spoil in (_untitled, _without_properties):
+        spoil(sync_db, cat._settings, "loans")
+        assert dict(cat.answer().collection("checkins").relations) == {}
+        assert cat.answer().load("checkins") is held
+
+        write.store_schema(
+            sync_db.conn, sync_db.sources["loans"], schema("loans", sync_db.extra["loans"]), NOW)
+        assert dict(cat.answer().collection("checkins").relations) == followed
+        assert cat.answer().load("checkins") is held
 
 
 def test_a_rollup_named_as_a_key_of_the_page_gives_the_key_no_role(sync_db: SyncDb) -> None:

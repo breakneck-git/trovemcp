@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A condition by page id on a relation no longer fails when the schema Trove holds of the
+  database it points at cannot be read, as one Notion gave with no title. Since 0.3.2 it was
+  refused with `collection '…' cannot be read`, and so was grouping by such a relation. It is
+  answered by page id now, as for a database Trove does not sync.
 - `status` keeps the failure of the last search for databases in `problems` until a search
   goes through. Before, it was lost once `runs_keep_days` had passed, where full passes
   come further apart than that.
