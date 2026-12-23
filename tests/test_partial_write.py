@@ -7,7 +7,6 @@ invented.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import sqlite3
@@ -437,8 +436,8 @@ def test_a_queue_that_fails_by_a_bug_of_ours_is_not_taken_for_a_busy_database(
     caplog: pytest.LogCaptureFixture
 ) -> None:
     """Only a database busy or locked is logged and let be; a misuse of it is
-    raised, not hidden behind the answer of the write: the caller is left with
-    no answer, as by any bug of ours, and the row says the write was done."""
+    raised, not hidden behind the answer of the write: the caller is told that it may
+    have landed, as by any bug of ours, and the row says the write was done."""
     _put(fake, P1, [block("paragraph", "kept")])
     before = daemon.read_ok()["body_version"]
 
@@ -447,10 +446,10 @@ def test_a_queue_that_fails_by_a_bug_of_ours_is_not_taken_for_a_busy_database(
 
     monkeypatch.setattr(body_queue, "refresh", refresh)
 
-    with caplog.at_level(logging.ERROR, logger="trove.sync.write"), \
-            pytest.raises(json.JSONDecodeError):  # the socket closed with no answer
-        _append(daemon, "p0\n\np1", expected_body_version=before)
+    with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
+        answer = _append(daemon, "p0\n\np1", expected_body_version=before)
 
+    assert answer["code"] == "outcome_unknown", answer
     assert _row(daemon)["state"] == "done"
     assert not [r for r in caplog.records if "could not be queued" in r.getMessage()]
 

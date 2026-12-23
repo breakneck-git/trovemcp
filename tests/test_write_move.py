@@ -24,6 +24,7 @@ from daemon import (
     T11,
     Daemon,
     _p,
+    may_have_landed,
     page_id,
     text,
 )
@@ -152,8 +153,7 @@ def test_a_write_that_landed_and_then_broke_in_the_daemon_is_a_failed_row_that_s
         raise RuntimeError("the answer could not be made")
 
     monkeypatch.setattr(writes, "_shown", broken)
-    with pytest.raises(RuntimeError):
-        daemon.service.handle(request, os.getuid())
+    may_have_landed(daemon.service.handle(request, os.getuid()))
 
     row = daemon.writes()[-1]
     assert (row["op"], row["state"]) == (op, "failed")
@@ -541,10 +541,9 @@ def test_a_bug_once_a_lost_move_is_found_landed_keeps_the_row_landed(
             raise RuntimeError("the log broke")
 
     monkeypatch.setattr(writes, "log", Broken())
-    with pytest.raises(RuntimeError):
-        daemon.service.handle({"op": "move_page", "profile": "mover", "caller": "t",
-                               "page_id": P2, "parent": {"collection": "other_db"}},
-                              os.getuid())
+    may_have_landed(daemon.service.handle({"op": "move_page", "profile": "mover", "caller": "t",
+                                           "page_id": P2, "parent": {"collection": "other_db"}},
+                                          os.getuid()))
     monkeypatch.undo()
 
     row = daemon.writes()[-1]

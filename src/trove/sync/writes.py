@@ -483,6 +483,15 @@ def _block_ids(value: Any) -> list[str]:
     return ids
 
 
+def _in_words(exc: Exception) -> str:
+    """What broke a call in the daemon, for its caller: the type of the error, and of one
+    of the database its words too ("database or disk is full")."""
+    if isinstance(exc, Stopped):
+        return "the daemon is stopping"
+    said = f": {exc}" if isinstance(exc, sqlite3.Error) else ""
+    return f"internal error: {type(exc).__name__}{said}"
+
+
 def _broke(journal: _Journal, exc: Exception) -> dict:
     """The answer to a call a bug of ours ended before any request of it was sent:
     `internal_error`, nothing written. Its row, unless a way out ended it already,
@@ -496,8 +505,21 @@ def _broke(journal: _Journal, exc: Exception) -> dict:
                                **({"after_json": after} if after is not None else {}))
     else:
         write_id = journal.id
-    return refusal("internal_error", f"internal error: {type(exc).__name__}; "
-                   "nothing was written", write_id)
+    return refusal("internal_error", f"{_in_words(exc)}; nothing was written", write_id)
+
+
+def _unanswered(op: str, journal: _Journal, exc: Exception, *, sent: bool) -> dict:
+    """The answer to a call that ended with none of its own: what broke it broke outside
+    its row, or kept the row from being ended (no space left for it), or came once a
+    request of it was `sent`. The row stays as it is."""
+    log.error("a write ended in the daemon with no answer of its own", exc_info=exc)
+    if sent or journal.keeps_lost_at:
+        which = "the write" if journal.id is None else f"write {journal.id}"
+        then = write_protocol.SECOND_PAGE if op == "create_page" else journal.next_step()
+        return refusal("outcome_unknown", f"{_in_words(exc)}; {which} may have landed: {then}",
+                       journal.id)
+    return refusal("sync_down" if isinstance(exc, Stopped) else "internal_error",
+                   f"{_in_words(exc)}; nothing was written", journal.id)
 
 
 def _unended(journal: _Journal, exc: BaseException, *, sent: bool) -> None:
@@ -595,6 +617,10 @@ class WriteService:
                                              with_ids=with_ids)
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)
+        except Exception as exc:
+            # As a read whose answer is lost: the server gives the copy it has.
+            log.exception("a read failed in the daemon")
+            return refusal("sync_down", f"{_in_words(exc)}; nothing was read")
 
     def _list_templates(self, name: Any, after: Any) -> dict:
         """One page of the templates of a collection, up to 100; `next` goes on."""
@@ -649,10 +675,20 @@ class WriteService:
         # The client waits from here: what goes before the write's first request
         # comes off what the call has for them (`write_protocol.over_budget`).
         arrived = time.monotonic()
-        # Before the turns: a large body takes seconds to parse, no other write waits.
-        parse = body_write.parsed_ahead(call.op, call.args)
-        with self._in_turn(call) as kept_by:
-            return self._journaled(call, kept_by=kept_by, arrived=arrived, parse=parse)
+        journal = _Journal(
+            self._conn, op=call.op, profile=call.profile, caller=call.caller,
+            peer_uid=call.peer_uid, target_kind="page", target_id=call.page_id,
+        )
+        sent = self._client.writes_sent()
+        try:
+            # Before the turns: a large body takes seconds to parse, no other write waits.
+            parse = body_write.parsed_ahead(call.op, call.args)
+            with self._in_turn(call) as kept_by:
+                return self._journaled(call, journal, kept_by=kept_by, arrived=arrived,
+                                       parse=parse)
+        except Exception as exc:  # noqa: BLE001 - logged and answered there
+            return _unanswered(call.op, journal, exc,
+                               sent=self._client.writes_sent() != sent)
 
     @contextmanager
     def _in_turn(self, call: Call) -> Iterator[str | None]:
@@ -705,17 +741,14 @@ class WriteService:
                         write_id, exc_info=True)
             return None
 
-    def _journaled(self, call: Call, *, kept_by: str | None, arrived: float,
+    def _journaled(self, call: Call, journal: _Journal, *, kept_by: str | None, arrived: float,
                    parse: Callable[[str], body_blocks.Parsed]) -> dict:
-        """One call, from the profile to its row's last state; `busy` where a turn it
+        """One call, from the profile to its row's last state (`journal`); `busy` where a turn it
         takes did not come, `kept_by` another (`_in_turn`). `parse`: the markdown of a
         body, parsed before the turns (`body_write.parsed_ahead`)."""
         op, request, peer_uid = call.op, call.args, call.peer_uid
         loaded = self._profiles.load()
-        journal = _Journal(
-            self._conn, op=op, profile=call.profile, profiles_sha=loaded.sha,
-            caller=call.caller, peer_uid=peer_uid, target_kind="page", target_id=call.page_id,
-        )
+        journal.note(profiles_sha=loaded.sha)
         sent = self._client.writes_sent()
 
         def went() -> bool:

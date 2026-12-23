@@ -13,7 +13,7 @@ import os
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from daemon import P1, P2, Daemon
+from daemon import P1, P2, Daemon, may_have_landed
 from fake_notion import PERSON_ID, FakeNotion
 from test_body import block, other, text
 from test_server_write import _config, _session, _text
@@ -399,8 +399,7 @@ def _closed_without_its_id(daemon: Daemon, monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(daemon.client, "create_comment", answered_without_an_id)
     call = {"op": "add_comment", "profile": "editor", "caller": "t", "page_id": P1,
             "text": text, "idempotency_key": key}
-    with pytest.raises(KeyError):
-        daemon.service.handle(call, os.getuid())
+    may_have_landed(daemon.service.handle(call, os.getuid()))
     monkeypatch.setattr(daemon.client, "create_comment", real)
     row = _rows(daemon)[-1]
     assert row["state"] == "failed" and row["idempotency_key"] == key, row
@@ -604,8 +603,7 @@ def _broken_comment(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *,
     if lands:
         call = {"op": "add_comment", "profile": "editor", "caller": "t", "page_id": P1,
                 "text": "a **note**", "idempotency_key": "note-bug"}
-        with pytest.raises(RuntimeError):
-            daemon.service.handle(call, os.getuid())
+        may_have_landed(daemon.service.handle(call, os.getuid()))
     else:
         answer = _comment(daemon, idempotency_key="note-bug")
     monkeypatch.setattr(daemon.client, "create_comment", real)

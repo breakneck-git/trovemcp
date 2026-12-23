@@ -1125,17 +1125,20 @@ itself failed before any request of the write was sent — in its first look at 
 its place or what else the write goes by, or anywhere before — or as it looked at the page
 again, before a request was sent again after a 429 or sent the first time once a read of
 the call had to wait; nothing was written, the row in `writes` is `failed` with the type
-of the error, and the error is in its log. `outcome_unknown`
+of the error, and the error is in its log. Where the database itself failed the answer has
+its words (`database or disk is full`), and `writes` may have no row of the call, or one
+left `pending`. `outcome_unknown`
 says an answer was lost after the write was sent — Notion's to the daemon, or
 the daemon's to the server (it closed the connection, the answer did not come
-in time or is not one) — or the daemon failed after a request of a body write
-was sent, before it counted it; the write may have landed: look at `writes`
+in time or is not one) — or the daemon failed after a request of the write
+was sent, as when its database had no space left to say how it ended; the write may have landed: look at `writes`
 before calling again, as a retry without `idempotency_key` may do it twice. Where
 Notion's answer was lost the daemon reads what the write changes, and gives this code
 too if that holds neither what was there before nor what was sent: someone edited it
 meanwhile, so read it before writing it again.
-`sync_down` is a call that was never sent: the daemon cannot be reached. A read whose
-answer is lost is `sync_down` too: nothing was read.
+`sync_down` is a call that was never sent: the daemon cannot be reached, or is stopping. A
+read whose answer is lost, or that failed in the daemon, is `sync_down` too: nothing was
+read.
 
 Writes through Trove wait for each other in two lines, one write of each at a time, and
 reads wait for neither, but for `list_views`, which stands in the second:

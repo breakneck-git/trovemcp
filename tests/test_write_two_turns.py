@@ -467,9 +467,11 @@ def test_a_call_that_breaks_before_its_row_leaves_both_turns_free(
         raise RuntimeError("synthetic")
 
     monkeypatch.setattr(daemon.service._profiles, "load", broken)
-    with pytest.raises(RuntimeError, match="synthetic"):
-        daemon.service.handle({"op": op, "profile": "wide", "page_id": P1}, None)
 
+    answer = daemon.service.handle({"op": op, "profile": "wide", "page_id": P1}, None)
+
+    assert answer["code"] == "internal_error", answer
+    assert "nothing was written" in answer["error"]
     assert _free(daemon)
 
 

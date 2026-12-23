@@ -28,6 +28,7 @@ from daemon import (
     PROFILES,
     T11,
     Daemon,
+    may_have_landed,
     page_id,
     text,
 )
@@ -541,8 +542,7 @@ def test_a_retry_while_a_write_broken_after_its_post_landed_is_without_an_outcom
     monkeypatch.setattr(daemon.client, "create_page", answered_without_an_id)
     call = {"op": "create_page", "profile": "editor", "caller": "t",
             "parent": MAIN_PARENT, "properties": {"Name": "A"}}
-    with pytest.raises(KeyError):
-        daemon.service.handle(call, os.getuid())
+    may_have_landed(daemon.service.handle(call, os.getuid()))
     monkeypatch.setattr(daemon.client, "create_page", real)
     a = daemon.conn.execute("SELECT * FROM writes ORDER BY id DESC").fetchone()
     assert a["state"] == "failed" and a["target_id"] is None, dict(a)
@@ -1329,8 +1329,7 @@ def test_a_page_found_not_as_asked_and_broken_after_is_held_so_on_the_retry(
     monkeypatch.setattr(daemon.service, "_learn", learn_once_broken)
     call = {"op": "create_page", "profile": "keeper", "caller": "t", "parent": MAIN_PARENT,
             "properties": {"Name": "Mine"}, "idempotency_key": "k-held"}
-    with pytest.raises(RuntimeError):
-        daemon.service.handle(call, os.getuid())
+    may_have_landed(daemon.service.handle(call, os.getuid()))
     (row,) = daemon.writes()
     assert (row["state"], row["target_id"]) == ("failed", OTHERS)
     if not held:
@@ -1382,8 +1381,7 @@ def test_a_body_unread_by_the_look_but_read_after_leaves_its_version_unknown(
         call = {"op": "create_page", "profile": "keeper", "caller": "t",
                 "parent": MAIN_PARENT, "properties": {"Name": "Mine"}, "body": "Hello",
                 "idempotency_key": "k-unread"}
-        with pytest.raises(RuntimeError):
-            daemon.service.handle(call, os.getuid())
+        may_have_landed(daemon.service.handle(call, os.getuid()))
 
     answer = create(daemon, "keeper", properties={"Name": "Mine"}, body="Hello",
                     idempotency_key="k-unread")
@@ -1688,8 +1686,7 @@ def _broken_create(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, *, lands: bo
             "properties": {"Name": "Draft one"}, "idempotency_key": "k-bug"}
     answer: dict = {}
     if lands:
-        with pytest.raises(RuntimeError):
-            daemon.service.handle(call, os.getuid())
+        may_have_landed(daemon.service.handle(call, os.getuid()))
     else:
         answer = daemon.service.handle(call, os.getuid())
     monkeypatch.setattr(daemon.client, "create_page", real)
@@ -1846,8 +1843,7 @@ def test_a_row_that_said_unsent_and_then_posted_is_never_posted_again(
     monkeypatch.setattr(daemon.service, "_learn", learn_once_broken)
     call = {"op": "create_page", "profile": "editor", "caller": "t", "parent": MAIN_PARENT,
             "properties": {"Name": "Draft one"}, "idempotency_key": "k-bug"}
-    with pytest.raises(RuntimeError):
-        daemon.service.handle(call, os.getuid())
+    may_have_landed(daemon.service.handle(call, os.getuid()))
     (made,) = created_ids(fake)
     (after,) = daemon.writes()
     assert after["state"] == "failed" and not _unsent(daemon, row["id"]), dict(after)

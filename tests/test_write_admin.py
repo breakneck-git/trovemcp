@@ -14,7 +14,17 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, MAIN, NOW, P1, PROFILES, Daemon
+from daemon import (
+    DS_MAIN,
+    DS_OTHER,
+    DS_PEOPLE,
+    MAIN,
+    NOW,
+    P1,
+    PROFILES,
+    Daemon,
+    may_have_landed,
+)
 from fake_notion import FakeNotion, database_of
 from test_server_write import CALLER, _config, _session
 
@@ -1342,8 +1352,7 @@ def test_a_write_that_landed_and_then_broke_in_the_daemon_is_a_failed_row_that_s
         raise RuntimeError("the answer could not be made")
 
     monkeypatch.setattr(*target, broken)
-    with pytest.raises(RuntimeError):
-        daemon.service.handle(request, os.getuid())
+    may_have_landed(daemon.service.handle(request, os.getuid()))
 
     row = daemon.writes()[-1]
     assert (row["op"], row["state"]) == (op, "failed")

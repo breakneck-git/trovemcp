@@ -43,6 +43,7 @@ from daemon import (
     _p,
     ask,
     main_page,
+    may_have_landed,
     page_id,
     sha,
     text,
@@ -927,10 +928,9 @@ def test_a_failure_after_the_patch_leaves_the_before_in_the_journal(
         raise Stopped()
 
     monkeypatch.setattr(relations, "complete", stopped)
-    with pytest.raises(Stopped):
-        daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
-                               "page_id": P1, "expected_version": version,
-                               "properties": {"Amount": 42}}, os.getuid())
+    may_have_landed(daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
+                                           "page_id": P1, "expected_version": version,
+                                           "properties": {"Amount": 42}}, os.getuid()))
     assert fake.page(P1)["properties"]["Amount"]["number"] == 42
     (row,) = daemon.writes()
     assert row["state"] == "failed" and "Stopped" in row["reason"]
@@ -1086,10 +1086,9 @@ def test_the_row_turns_done_only_after_the_answer_is_built(
         raise RuntimeError("the answer could not be made")
 
     monkeypatch.setattr(writes, "flatten_page", watching)
-    with pytest.raises(RuntimeError):
-        daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
-                               "page_id": P1, "expected_version": daemon.version(P1),
-                               "properties": {"Amount": 42}}, os.getuid())
+    may_have_landed(daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
+                                           "page_id": P1, "expected_version": daemon.version(P1),
+                                           "properties": {"Amount": 42}}, os.getuid()))
     assert states == ["pending"]
     (row,) = daemon.writes()
     assert row["state"] == "failed" and row["reason"] == "after the write landed: RuntimeError"

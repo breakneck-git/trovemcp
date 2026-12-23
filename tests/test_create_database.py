@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from daemon import Daemon
+from daemon import Daemon, may_have_landed
 from fake_notion import FakeNotion
 from test_write_outside import CHILD, ROOT, STRAY, _id, outside_daemon  # noqa: F401 - fixtures
 
@@ -248,10 +248,9 @@ def test_a_failure_after_the_database_is_made_ends_the_row_failed(
         raise RuntimeError("the collection could not be taken in")
 
     monkeypatch.setattr(discover, "adopt", broken)
-    with pytest.raises(RuntimeError):
-        d.service.handle({"op": "create_database", "profile": "star_admin", "caller": "t",
-                          "parent": {"page_id": ROOT}, "title": "Reading list",
-                          "properties": PROPERTIES}, os.getuid())
+    may_have_landed(d.service.handle({"op": "create_database", "profile": "star_admin", "caller": "t",
+                                      "parent": {"page_id": ROOT}, "title": "Reading list",
+                                      "properties": PROPERTIES}, os.getuid()))
 
     assert len(posted(d)) == 1
     (row,) = d.writes()

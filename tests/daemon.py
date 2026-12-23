@@ -269,5 +269,11 @@ def ask(path: Path, request: dict) -> dict:
     return json.loads(data)
 
 
+def may_have_landed(answer: dict) -> None:
+    """The answer of a call the daemon broke in once a request of its write was sent."""
+    assert answer["ok"] is False and answer["code"] == "outcome_unknown", answer
+    assert "may have landed" in answer["error"], answer
+
+
 def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
