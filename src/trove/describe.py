@@ -7,11 +7,11 @@ from collections.abc import Iterable
 from typing import Any
 
 from trove.api_limits import LIMITS
-from trove.catalog import Answer, Loaded, Person
+from trove.catalog import Answer, Loaded
 from trove.db import PAGES
 from trove.domain import outside_entry
 from trove.errors import CollectionUnavailable
-from trove.flatten import CAP
+from trove.flatten import CAP, Person
 from trove.schema_map import relation_target
 from trove.settings import bare
 from trove.write_base import OPTION_KINDS

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from trove.errors import UnknownType
 from trove.settings import bare, canonical_or_same
@@ -195,6 +195,31 @@ def persons(prop: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     else:
         return []
     return [person for person in found if person.get("id")]
+
+
+class Person(NamedTuple):
+    """A person, a bot or a group as a page names it."""
+
+    # None where Notion gave none: the integration may not read users.
+    name: str | None
+    # `person`, `bot` or `group`; None where Notion gave the id alone.
+    type: str | None
+    # When the page was read (`pages.fetched_at`), "" where that is not known.
+    read_at: str
+
+    def over(self, other: Person | None) -> Person:
+        """The one of the two that stands for the same id: the name read later, for a
+        person may be renamed; one with no name says nothing of the name."""
+        if other is None:
+            return self
+        mine, others = (self.name is not None, self.read_at), (other.name is not None, other.read_at)
+        return self if mine > others else other
+
+
+def person_of(given: Mapping[str, Any], read_at: str | None) -> Person:
+    """The person of one of the objects `persons` gives, on a page read at `read_at`."""
+    kind = "group" if given.get("object") == "group" else given.get("type")
+    return Person(given.get("name"), kind, read_at or "")
 
 
 # relation, multi_select and people are unordered sets in Notion; they are sorted

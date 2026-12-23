@@ -46,7 +46,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from trove import body, body_held, body_search, db
 from trove.config import Collection
@@ -72,9 +72,11 @@ from trove.flatten import (
     PERSON_KINDS,
     SHOWN_KEYS,
     PageMeta,
+    Person,
     flatten_page,
     flatten_value,
     page_url,
+    person_of,
     persons,
     shows_pages,
     strip_record,
@@ -223,25 +225,6 @@ class KeptBody:
     # The error of a queuing that holds the body (`body_held.held`): a page
     # above is in the trash, and Notion gives the body empty. None otherwise.
     held: str | None = None
-
-
-class Person(NamedTuple):
-    """A person, a bot or a group as a page names it."""
-
-    # None where Notion gave none: the integration may not read users.
-    name: str | None
-    # `person`, `bot` or `group`; None where Notion gave the id alone.
-    type: str | None
-    # When the page was read (`pages.fetched_at`), "" where that is not known.
-    read_at: str
-
-    def over(self, other: Person | None) -> Person:
-        """The one of the two that stands for the same id: the name read later, for a
-        person may be renamed; one with no name says nothing of the name."""
-        if other is None:
-            return self
-        mine, others = (self.name is not None, self.read_at), (other.name is not None, other.read_at)
-        return self if mine > others else other
 
 
 @dataclass(frozen=True)
@@ -1248,8 +1231,7 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
             if shows_pages(prop):
                 page_rollups.add(field_name)
             for each in persons(prop):
-                kind = "group" if each.get("object") == "group" else each.get("type")
-                named = Person(each.get("name"), kind, page["fetched_at"] or "")
+                named = person_of(each, page["fetched_at"])
                 people[each["id"]] = named.over(people.get(each["id"]))
                 people_fields.add(field_name)
         items.append(item)
