@@ -152,6 +152,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A full pass, every 15 minutes, no longer writes again to disk the pages that did not
+  change: their `synced_at` stays when the sync last wrote them.
 - An edit of a large body made while other calls write too is answered. The server waits
   180 s for the daemon, not 120, and an edit that would not end in time, by how slowly its
   read of the body went, is refused `busy` with nothing written. What

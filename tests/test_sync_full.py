@@ -964,8 +964,203 @@ def test_unchanged_reread_keeps_data_rev(fake, conn) -> None:
     counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
 
     assert state(conn)["data_rev"] == rev
-    assert page_row(conn, 4)["synced_at"] == T1
+    assert page_row(conn, 4)["synced_at"] == T0  # not written again
     assert counters.pages_upserted == 0
+
+
+# -- a page listed as it is stored is not written ----------------------------
+
+
+def _editor(name: str) -> dict:
+    """A property a person stands in: a change of the name alone moves no version."""
+    return {"Editor": {"id": "edby", "type": "last_edited_by", "last_edited_by": {
+        "object": "user", "id": "00000000-0000-4000-8000-00000000abcd", "type": "person",
+        "name": name}}}
+
+
+def _full_page() -> dict:
+    page = make_page(1)
+    return {**page, "icon": {"type": "emoji", "emoji": "📕"},
+            "properties": {**page["properties"], **_editor("Example Person")}}
+
+
+@pytest.mark.parametrize("change, column, held", [
+    (lambda page: page["properties"]["Fee"].update(number=77), "props_json", "77"),
+    (lambda page: page.update(last_edited_time="2026-10-17T07:10:00.000Z"),
+     "last_edited_time", "07:10"),
+    (lambda page: page["properties"].update(_editor("Renamed Person")),
+     "props_json", "Renamed Person"),
+    (lambda page: page.update(icon={"type": "emoji", "emoji": "📗"}), "icon_json", "📗"),
+    (lambda page: page.update(icon=None), "icon_json", "null"),
+    (lambda page: page.update(created_time="2026-09-30T09:00:00.000Z"),
+     "created_time", "2026-09-30"),
+    (lambda page: page["parent"].update(database_id=database_of(OTHER_DS)),
+     "parent_json", database_of(OTHER_DS)),
+], ids=["value", "edit time", "name of a person", "icon", "icon taken off", "created",
+        "parent"])
+def test_a_page_listed_with_any_change_is_written_by_a_full_pass(
+    fake, conn, change, column, held
+) -> None:
+    fake.put_page(DS, _full_page())
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    assert held not in page_row(conn, 1)[column]
+
+    change(fake._pages[page_id(1)])
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    row = page_row(conn, 1)
+    assert held in row[column]
+    assert row["synced_at"] == T1
+
+
+def test_a_page_back_from_the_trash_as_it_was_is_written_by_a_full_pass(fake, conn) -> None:
+    fill(fake, 2)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    fake.trash(page_id(2))
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+    assert page_row(conn, 2)["gone_at"] == T1
+
+    fake.restore(page_id(2))
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T2)
+
+    row = page_row(conn, 2)
+    assert (row["gone_at"], row["synced_at"]) == (None, T2)
+
+
+def test_a_page_moved_here_as_it_was_is_written_by_a_full_pass(fake, conn) -> None:
+    """The pass of the collection it left has not run: the row is live and the same but
+    for its collection."""
+    other = Source(name="returns", data_source_id=OTHER_DS)
+    fake.add_source(OTHER_DS, {"title": [], "properties": {}})
+    fill(fake, 1)
+    client = client_for(fake)
+    settings = host_settings(SOURCE, other)
+    passes.full_pass(conn, client, settings, SOURCE, T0)
+
+    fake.set_parent(page_id(1), {"type": "data_source_id", "data_source_id": OTHER_DS})
+    passes.full_pass(conn, client, settings, other, T1)
+
+    row = page_row(conn, 1)
+    assert (row["data_source_id"], row["gone_at"], row["synced_at"]) == (OTHER_DS, None, T1)
+
+
+@pytest.mark.parametrize("held", [None, "2027-10-17T07:00:00.000Z"],
+                         ids=["none, of an old version", "of a clock that was ahead"])
+def test_a_row_with_no_good_time_of_reading_gets_one_from_a_full_pass(
+    fake, conn, monkeypatch, held
+) -> None:
+    """The page is listed as stored, yet the row is written: the time is wrong."""
+    monkeypatch.setattr(db, "utc_now", lambda: T1)
+    fill(fake, 1)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    conn.execute("UPDATE pages SET fetched_at = ?", (held,))
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    row = page_row(conn, 1)
+    assert (row["fetched_at"], row["synced_at"]) == (T1, T1)
+    assert counters.pages_upserted == 0
+
+
+def test_a_write_of_the_daemon_after_the_listing_came_is_not_undone_by_the_pass(
+    fake, conn, monkeypatch
+) -> None:
+    """Notion lists the page as stored; before the pass writes the answer, the daemon
+    writes the page with a new value."""
+    fill(fake, 2)
+    client = client_for(fake)
+    clock = [T0]
+    monkeypatch.setattr(db, "utc_now", lambda: clock[0])
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    clock[0] = T1
+    real = write.upsert_pages
+
+    def after_the_daemon(*args, **kwargs):
+        clock[0] = T2
+        monkeypatch.setattr(write, "upsert_pages", real)
+        write.upsert_page(conn, SOURCE, make_page(1, title="Lease"), {"title": "Lease"},
+                          "v-daemon", None, T2, fetched_at=T2)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(write, "upsert_pages", after_the_daemon)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    row = page_row(conn, 1)
+    assert (row["version"], row["fetched_at"], row["gone_at"]) == ("v-daemon", T2, None)
+
+
+def test_a_page_the_daemon_wrote_as_it_was_during_the_gone_check_is_not_marked_gone(
+    fake, conn, monkeypatch
+) -> None:
+    """Trashed, seen so by the check, then restored through the daemon before the marks:
+    the row holds what it held, and only its time of reading tells it was written."""
+    fill(fake, 3)
+    client = client_for(fake)
+    clock = [T0]
+    monkeypatch.setattr(db, "utc_now", lambda: clock[0])
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    before = dict(page_row(conn, 2))
+    clock[0] = T1
+    fake.trash(page_id(2))
+    fake.trash(page_id(3))
+    real = passes._confirmed_gone
+
+    def checked(*args, **kwargs):
+        found = real(*args, **kwargs)
+        clock[0] = T2
+        fake.restore(page_id(2))
+        page = client.get_page(page_id(2))
+        props, incomplete = relations.to_store(client, page, 5)
+        result = write.upsert_page(conn, SOURCE, page, props, relations.listed_version(page),
+                                   incomplete, T2, fetched_at=client.received_at())
+        assert result.changed is False
+        return found
+
+    monkeypatch.setattr(passes, "_confirmed_gone", checked)
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert [page_row(conn, n)["gone_at"] for n in (1, 2, 3)] == [None, None, T1]
+    assert counters.pages_gone == 1
+    assert dict(page_row(conn, 2)) == {**before, "synced_at": T2, "fetched_at": T2}
+
+
+def _wal_of(conn) -> Path:
+    return Path(conn.execute("PRAGMA database_list").fetchone()["file"] + "-wal")
+
+
+def test_a_collection_registered_as_it_is_writes_nothing(conn) -> None:
+    write.ensure_source(conn, SOURCE, "Loans")
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    write.ensure_source(conn, SOURCE, "Loans")
+    write.ensure_source(conn, SOURCE, None)  # None: the title stays
+
+    assert _wal_of(conn).stat().st_size == 0
+
+
+def test_a_collection_registered_with_any_change_is_written(conn) -> None:
+    def held() -> list[tuple]:
+        return [tuple(r) for r in conn.execute(
+            "SELECT d.collection, d.title, s.data_rev FROM data_sources d "
+            "LEFT JOIN sync_state s ON s.collection = d.collection WHERE d.id = ?", (DS,))]
+
+    write.ensure_source(conn, SOURCE, None)
+    assert held() == [("loans", None, 0)]
+    write.ensure_source(conn, SOURCE, "Loans")
+    assert held() == [("loans", "Loans", 0)]
+    write.ensure_source(conn, SOURCE, "Books lent")
+    assert held() == [("loans", "Books lent", 0)]
+    write.ensure_source(conn, SOURCE, "")  # an untitled one is "", not None
+    assert held() == [("loans", "", 0)]
+    conn.execute("UPDATE sync_state SET data_rev = 7")
+    write.ensure_source(conn, replace(SOURCE, name="lent"), None)
+    assert held() == [("lent", "", 7)]
+    conn.execute("DELETE FROM sync_state")
+    write.ensure_source(conn, replace(SOURCE, name="lent"), None)
+    assert held() == [("lent", "", 0)]
 
 
 def test_full_coverage_lists_everything_and_cuts_nothing(fake, conn) -> None:

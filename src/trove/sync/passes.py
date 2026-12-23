@@ -197,9 +197,10 @@ class Answer:
         self.write()
 
     def write(self) -> None:
-        """Write what is gathered, if anything, and begin anew."""
+        """Write what is gathered, but for the pages stored as they came, and begin
+        anew."""
         results = write.upsert_pages(self._conn, self._source, self.rows, self._now,
-                                     keep_body=self._keep_body)
+                                     keep_body=self._keep_body, skip_equal=True)
         self._counters.pages_upserted += sum(result.changed for result in results)
         self.rows = []
 
@@ -630,7 +631,7 @@ def _list(
     window: _Window | None,
     counters: RunCounters,
 ) -> set[str]:
-    """List the collection, or its window, and write every page; the ids seen."""
+    """List the collection, or its window, and write what changed; the ids seen."""
     flt = window_filter(window[0], window[1]) if window is not None else None
     return write_listing(conn, client, settings, source, now, flt, counters, repeats=False)
 
@@ -648,10 +649,12 @@ def write_listing(
     reverse: _Reverse | None = None,
     lag_from: datetime | None = None,
 ) -> set[str]:
-    """Write every page the query lists; the ids seen.
+    """Write every page the query lists that is not stored as it came
+    (`write.upsert_pages`, `skip_equal`); the ids seen.
 
     With `repeats`, a page stored at the same `version` and `last_edited_time`
-    is not written: its cut fields are not read again, its `synced_at` stays.
+    is passed over before that: its cut fields are not read again, and what moves
+    neither, the name of a person in it, is not looked at.
     With `reverse`, the request that brought each page is noted, and so are the
     pages on the other side of each relation that changed. With `lag_from`, the
     pass's start, `seen_lag_max_s` takes the largest `lag_from − last_edited_time`

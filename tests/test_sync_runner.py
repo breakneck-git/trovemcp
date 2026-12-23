@@ -204,6 +204,55 @@ def test_empty_db_starts_with_full(conn, fake) -> None:
     assert all(run["ok"] == 1 for run in runs(conn, "full"))
 
 
+MARK = "a-value-only-the-rows-of-pages-hold"
+WAL_HEADER, FRAME_HEADER = 32, 24
+
+
+def _frames(conn: sqlite3.Connection) -> list[bytes]:
+    """The pages of the database in the journal file (`-wal`), as committed there."""
+    path = Path(conn.execute("PRAGMA database_list").fetchone()["file"] + "-wal")
+    size = conn.execute("PRAGMA page_size").fetchone()[0]
+    raw = path.read_bytes()[WAL_HEADER:]
+    step = FRAME_HEADER + size
+    return [raw[at + FRAME_HEADER:at + step] for at in range(0, len(raw), step)]
+
+
+def test_a_full_pass_with_nothing_changed_writes_no_row_of_a_page(conn, fake) -> None:
+    """Told by the journal file itself: no page of the database that holds a row of
+    `pages` is in it after a second full pass, and one is after an edit."""
+
+    def marked(n: int, number: int = 0) -> dict:
+        page = loan(n)
+        page["properties"]["Fee"]["number"] = number
+        page["properties"]["Note"] = {"id": "note", "type": "rich_text", "rich_text": [
+            {"type": "text", "text": {"content": MARK, "link": None}, "plain_text": MARK}]}
+        return page
+
+    def rows_written() -> int:
+        """Frames with rows of `pages` that a full tick a quarter of an hour on adds."""
+        clock.advance(900)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        assert _frames(conn) == []
+        assert r.tick() == "full"
+        frames = _frames(conn)
+        assert frames  # the marks of the passes are written all the same
+        return sum(MARK.encode() in frame for frame in frames)
+
+    for n in range(1, 151):  # two answers of the listing
+        fake.put_page(DS_A, marked(n))
+    clock = FakeClock(T0)
+    r = make_runner(conn, fake, clock)
+    r.start()
+    assert rows_written() > 0
+
+    assert rows_written() == 0
+    assert [run["pages_read"] for run in runs(conn, "full") if run["collection"] == "loans"] == [
+        150, 150]
+
+    fake.put_page(DS_A, marked(1, number=77))
+    assert rows_written() == 1
+
+
 def test_after_downtime_incremental_then_full(conn, fake) -> None:
     clock = FakeClock(T0)
     first = make_runner(conn, fake, clock)

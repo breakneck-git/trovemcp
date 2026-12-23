@@ -4,7 +4,9 @@ state and the journal.
 Every change to a collection's data moves its `data_rev` and recounts
 `pages_live` in the same transaction, so a reader that takes both in one
 read transaction never sees half a write. A page's `synced_at` is when the sync last
-wrote its row: a page listed as it is stored is not written, and keeps it.
+wrote its row: a page a pass lists as it is stored is not written, and keeps it, with
+its `fetched_at`, the time of the answer the row was made from. A page read by id, by
+the daemon or for the other side of a relation, is written each time.
 """
 
 from __future__ import annotations
@@ -82,11 +84,17 @@ def ensure_source(conn: sqlite3.Connection, source: Source, title: str | None) -
 
     A title of None keeps the one already stored. A data source stored under
     another name is renamed, its `sync_state` row with it: its marks stay. The
-    name must be free (`free_name`)."""
+    name must be free (`free_name`). With both rows as asked, nothing is written:
+    every pass calls this."""
     with transaction(conn):
         row = conn.execute(
-            "SELECT collection FROM data_sources WHERE id = ?", (source.data_source_id,)
+            "SELECT collection, title, EXISTS ("
+            "  SELECT 1 FROM sync_state s WHERE s.collection = d.collection) AS has_state "
+            "FROM data_sources d WHERE id = ?", (source.data_source_id,)
         ).fetchone()
+        if (row is not None and row["collection"] == source.name and row["has_state"]
+                and title in (None, row["title"])):
+            return
         if row is not None and row["collection"] != source.name:
             # A state row of the new name belongs to no data source (the name is
             # free): the renamed one's marks are the ones that count.
@@ -246,17 +254,20 @@ def upsert_pages(
     now: str,
     *,
     keep_body: bool = False,
+    skip_equal: bool = False,
 ) -> list[Upsert]:
     """Write the pages of one listing answer in one transaction, each as `_upsert_row`
     writes it, in order: a page given twice is left as the last. Each collection whose
     data changed (this one, and one a page moved here from) has `data_rev` moved once.
     Nothing is read from Notion here: the rows come whole. With nothing to write, no
-    transaction is begun."""
+    transaction is begun. With `skip_equal`, a page the row holds as it came is not
+    written."""
     if not rows:
         return []
     touched: set[str] = set()
     with transaction(conn):
-        results = [_upsert_row(conn, source, row, now, keep_body, touched) for row in rows]
+        results = [_upsert_row(conn, source, row, now, keep_body, touched, skip_equal)
+                   for row in rows]
         for data_source_id in sorted(touched):
             _touch_state(conn, data_source_id)
     return results
@@ -279,6 +290,7 @@ def _upsert_row(
     now: str,
     keep_body: bool,
     touched: set[str],
+    skip_equal: bool,
 ) -> Upsert:
     """Write one page and clear its `gone_at`, inside a transaction; the collections
     whose data it changed go into `touched`. With `keep_body`
@@ -296,13 +308,20 @@ def _upsert_row(
     answer must not bring back a page later found gone.
     An earlier `last_edited_time` in an answer that came earlier too is not written over
     a live row, whatever the clock says now: both clocks say the answer is the older one.
+
+    With `skip_equal`, a live row that holds all the page came with is left as it is, its
+    `synced_at` and `fetched_at` too. Not one with no `fetched_at`, of an old version, nor
+    one with a later time than the answer's, of a clock that was ahead: written, it gets
+    a right one. Without `skip_equal` an equal row is written for its new `fetched_at`:
+    by it `mark_gone` knows a page written while it was checked.
     """
     page, fetched_at = row.page, row.fetched_at
     props_json = canonical_json(row.props)
     incomplete_json = canonical_json(row.incomplete) if row.incomplete is not None else None
     old = conn.execute(
         "SELECT data_source_id, props_json, version, last_edited_time, gone_at, "
-        "incomplete_json, icon_json, parent_json, fetched_at FROM pages WHERE id = ?",
+        "incomplete_json, icon_json, parent_json, fetched_at, created_time "
+        "FROM pages WHERE id = ?",
         (page["id"],),
     ).fetchone()
     if old is not None:
@@ -329,6 +348,10 @@ def _upsert_row(
         parent_json,
     )
     changed = old is None or tuple(old)[:8] != new
+    if (skip_equal and old is not None and not changed
+            and old["created_time"] == page["created_time"]
+            and old["fetched_at"] is not None and old["fetched_at"] <= fetched_at):
+        return Upsert(changed=False, revived=False)
     revived = old is not None and old["gone_at"] is not None
     conn.execute(
         "INSERT INTO pages(id, data_source_id, props_json, version, last_edited_time, "
