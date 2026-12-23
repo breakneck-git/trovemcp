@@ -27,6 +27,9 @@ from trove.sync.runner import Runner
 
 T0 = datetime(2026, 10, 17, 7, 5, tzinfo=UTC)
 INTERVAL = 15
+SCHEMA = {"title": [], "properties": {
+    "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
+    "Fee": {"id": "pts", "name": "Fee", "type": "number", "number": {"format": "number"}}}}
 WAL_HEADER, FRAME_HEADER = 32, 24
 
 
@@ -53,7 +56,7 @@ class Stand:
         self.fake, self.path = fake, path
         self.sources = collections(count)
         for n, source in enumerate(self.sources):
-            fake.add_source(source.data_source_id, {"title": [], "properties": {}})
+            fake.add_source(source.data_source_id, SCHEMA)
             fake.put_page(source.data_source_id, page(n))
         self.clock = FakeClock(T0)
         self.conn = db.open_writer(path)
@@ -81,20 +84,31 @@ class Stand:
             found = dict(reader.execute(f"SELECT collection, {column} FROM sync_state"))
         return [found[s.name] for s in self.sources]
 
-    def status(self) -> dict:
+    def attempt(self, collection: str) -> str:
+        """When the last attempt began, as another connection reads it."""
+        with closing(sqlite3.connect(self.path)) as reader:
+            return reader.execute("SELECT attempt_at FROM sync_state WHERE collection = ?",
+                                  (collection,)).fetchone()[0]
+
+    def answer(self, ask: Callable[[Tools], dict]) -> dict:
         catalog = Catalog(self.settings, now=lambda: self.clock.now)
         try:
-            return Tools(catalog).status()
+            return ask(Tools(catalog))
         finally:
             catalog.close()
 
-    def during(self, n: int, act: Callable[[], object]) -> list[int]:
-        """Have `act` done while Notion is asked for the pages of collection `n`, before it
-        answers; grows by one with each such request."""
+    def status(self) -> dict:
+        return self.answer(lambda tools: tools.status())
+
+    def during(self, n: int | None, act: Callable[[], object]) -> list[int]:
+        """Have `act` done while Notion is asked for the pages of collection `n`, or, with
+        None, for those outside databases, before it answers; grows by one with each such
+        request."""
         asked: list[int] = []
+        path = "/search" if n is None else f"/data_sources/{ds(n)}/query"
 
         def on_post() -> None:
-            if self.fake.requests[-1][1].endswith(f"/data_sources/{ds(n)}/query"):
+            if self.fake.requests[-1][1].endswith(path):
                 asked.append(len(asked))
                 act()
 
@@ -255,20 +269,24 @@ def test_a_long_pass_that_writes_holds_back_no_mark_of_those_before_it(stand) ->
     assert at.marks() == [now] * 3
 
 
-def test_after_an_hour_with_no_sync_a_pass_under_way_is_told_of(stand) -> None:
+@pytest.mark.parametrize(("n", "collection"), [(0, "shelf_0"), (None, db.PAGES)])
+def test_after_an_hour_with_no_sync_a_pass_under_way_is_told_of(
+    stand, n: int | None, collection: str
+) -> None:
     """A pass with nothing new may wait long for its answer: the data is old, yet the sync
     runs, and no answer says otherwise."""
     at = stand(3)
     at.clock.advance(3600)
     at.runner._last_full = at.clock.now  # no full pass is due
-    seen: list[tuple[list, dict]] = []
-    at.during(0, lambda: seen.append((at.marks("attempt_at"), at.status()["freshness"])))
-    before = at.marks("attempt_at")
+    seen: list[tuple[str, dict]] = []
+    at.during(n, lambda: seen.append((
+        at.attempt(collection),
+        at.answer(lambda tools: tools.query(collection))["freshness"])))
 
     now = at.tick()
 
-    [(attempts, freshness)] = seen
-    assert attempts == [now, *before[1:]]
+    [(attempt, freshness)] = seen
+    assert attempt == now
     assert freshness["stale"]
     assert "minutes old" in freshness["warning"]
     assert "no sync attempt" not in freshness["warning"]
