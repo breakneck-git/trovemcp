@@ -560,6 +560,26 @@ def test_an_icon_notion_hosts_put_there_before_the_update_is_sent_again_is_kept(
     assert fake.page(P1)["icon"] == HOSTED_IMAGE
 
 
+def test_the_revert_of_an_update_over_an_icon_notion_hosts_is_refused(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """A row of an update_page that holds such an icon from before it, however it
+    came to: it is kept without its link, and there is none to put back."""
+    put_icon(fake, HOSTED_IMAGE)
+    done = write_icon(daemon, "update_page_destructive")
+    assert done["ok"] is True, done
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET op = 'update_page' WHERE id = ?",
+                            (done["write_id"],))
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert "replaced an icon Notion hosts" in answer["error"], answer
+    assert daemon.sent() == []
+    assert fake.page(P1)["icon"]["emoji"] == "🌱"
+
+
 def test_an_icon_put_there_meanwhile_does_not_stop_an_update_that_writes_none(
         daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
     fail_the_patch(fake, P1, "429", lambda: put_icon(fake, HOSTED_IMAGE))

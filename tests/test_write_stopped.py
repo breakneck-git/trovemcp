@@ -10,8 +10,9 @@ process leaves it. Every id, name and value is invented.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from daemon import DS_MAIN, MAIN, NOW, P1, P4, Daemon, main_page, page_id
@@ -22,7 +23,7 @@ from test_write_update_window import MANY, OURS, crowd, owner, set_owner, update
 from trove import sources
 from trove.errors import SocketNotTaken
 from trove.profiles import ProfileStore
-from trove.sync import accounts, passes
+from trove.sync import accounts, passes, relations
 from trove.sync.write_socket import WriteServer
 from trove.sync.writes import WriteService
 
@@ -322,6 +323,62 @@ def test_a_stop_while_the_list_of_a_stopped_write_is_read_is_sync_down(
 
     assert answer["code"] == "sync_down", answer
     assert _row(d, write_id) == before
+
+
+def _at_the_second_read_of_its_lists(monkeypatch: pytest.MonkeyPatch,
+                                     then: Callable[[], object]) -> None:
+    """`then` runs between the read that tells the version of the page and the one
+    that tells the lists the write changed."""
+    real, reads = relations.complete, []
+
+    def complete(*args: Any, **kwargs: Any) -> Any:
+        reads.append(args)
+        if len(reads) == 2:
+            then()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(relations, "complete", complete)
+
+
+def test_a_long_list_that_changes_while_a_stopped_write_is_looked_at_is_not_said_to_be_as_before(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id = _stopped_long_list(started[-1], fake)
+    set_owner(fake, MANY)  # as before the write
+    d = _restart(started, short_dir, fake)
+    _at_the_second_read_of_its_lists(monkeypatch, lambda: set_owner(fake, OURS))
+
+    _may_have_landed(d, write_id, _refused_revert(d, write_id))
+
+
+def test_a_long_list_that_cannot_be_read_again_is_named_as_its_property_is(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id = _stopped_long_list(started[-1], fake)
+    set_owner(fake, MANY)  # as before the write
+    d = _restart(started, short_dir, fake)
+    _at_the_second_read_of_its_lists(monkeypatch, lambda: fake.fail(
+        f"^/v1/pages/{P4}/properties/", status=500, times=99, method="GET"))
+
+    answer = _refused_revert(d, write_id)
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert "Owner" in answer["error"] and "eown" not in answer["error"], answer
+    assert _row(d, write_id)["state"] == "unknown"
+
+
+def test_a_stopped_write_of_a_long_list_and_a_short_one_that_did_not_land_says_so(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
+) -> None:
+    """The page shows the short one whole: it is not among those read past it."""
+    d = started[-1]
+    crowd(d, fake)
+    write_id = _stopped(d, update(d, P4, Owner=OURS, Who=[page_id(300)]))
+    set_owner(fake, MANY)  # as before the write
+    fake.page(P4)["properties"]["Who"]["people"] = []
+    d = _restart(started, short_dir, fake)
+
+    _did_not_land(d, write_id, _refused_revert(d, write_id))
 
 
 def test_a_stopped_long_list_of_people_that_landed_is_told_by_the_whole_list(

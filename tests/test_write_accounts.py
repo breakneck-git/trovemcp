@@ -924,6 +924,21 @@ def test_the_walk_tells_every_directory_from_the_root_on_both_sides_of_a_link(
         *each_link_to(root / "dirlink"), *each_link_to(safe / "p.toml")]
 
 
+def test_a_directory_taken_away_and_put_back_gives_the_profiles_again(tmp_path: Path) -> None:
+    """The file is the one read before, not a thing of it moved: it is read all the
+    same, for the last answer was that there is none."""
+    _open_dir, safe = open_and_safe(tmp_path)
+    store = ProfileStore(safe / "p.toml", lambda: {"example_db"})
+    assert store.load().error is None
+    safe.rename(tmp_path / "away")
+    assert store.load().error == "No such file or directory"
+
+    (tmp_path / "away").rename(safe)
+
+    loaded = store.load()
+    assert loaded.error is None and set(loaded.usable()) == {"editor"}
+
+
 def test_the_walk_gives_up_on_a_loop_of_links(tmp_path: Path) -> None:
     """The kernel refuses the loop first; the walk ends on its own too."""
     (tmp_path / "a").symlink_to(tmp_path / "b")

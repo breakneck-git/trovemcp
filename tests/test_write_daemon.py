@@ -755,6 +755,30 @@ def test_a_request_of_the_whole_length_the_daemon_takes_goes(daemon: Daemon) -> 
     assert "longer than" not in str(answer.get("error")), answer
 
 
+def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_than_the_limit(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("trove.write_access.ANSWER_TIMEOUT_S", 0.2)
+    silent = short_dir / "silent.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(silent))
+        listener.listen()
+        # A call that would wait for ever ends here, late: the test fails, not hangs.
+        late = threading.Timer(5, listener.close)
+        late.start()
+        try:
+            began = time.monotonic()
+            with pytest.raises(Refused) as lost:
+                _ask(silent, {"op": "update_page"}, reading=False, op="update_page")
+            took = time.monotonic() - began
+        finally:
+            late.cancel()
+
+    assert lost.value.code == "outcome_unknown"
+    assert "gave no answer" in lost.value.message and "may have landed" in lost.value.message
+    assert took < 4, took
+
+
 def test_close_removes_the_socket_and_a_stale_one_is_replaced(
     short_dir: Path, fake: FakeNotion
 ) -> None:

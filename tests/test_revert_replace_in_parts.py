@@ -293,6 +293,25 @@ def test_a_call_that_only_writes_the_body_before_leaves_every_block_for_the_next
 # -- the revert of a revert ---------------------------------------------------------
 
 
+def test_a_call_that_holds_the_write_and_no_trash_at_all_still_writes_the_body_before(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not one trash would fit in a call even with nothing written: the body before
+    is written all the same, and every block is left for the next."""
+    write_id, before, after = _replaced(daemon, fake, old=2, new=3)
+    new = fake.block_ids(P1)
+    priced(monkeypatch, 5, delete=4)  # the read (2), an append, the read after it (2)
+
+    first = daemon.revert(write_id)
+
+    assert first["ok"] is True, first
+    assert (first["written"], first["trashed"], first["left"]) == (2, 0, new)
+    assert daemon.read_ok()["markdown"] == f"{after}\n{before}"
+    priced(monkeypatch, 100)
+    assert [(a["written"], a["trashed"]) for a in _to_the_end(daemon, write_id)] == [(0, 3)]
+    assert daemon.read_ok()["markdown"] == before
+
+
 def test_the_revert_of_a_revert_made_in_two_calls_brings_the_whole_replace_back(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

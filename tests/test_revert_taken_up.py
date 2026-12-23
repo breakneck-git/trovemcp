@@ -110,7 +110,7 @@ def test_the_revert_of_an_append_keeps_both_versions_its_body_can_be_at(
 def test_the_revert_of_an_append_after_one_unknown_meets_a_body_changed_since(
     daemon: Daemon, fake: FakeNotion, landed: bool
 ) -> None:
-    write_id, made, _row_before = _unappend_stopped(daemon, fake, landed)
+    write_id, made, stopped = _unappend_stopped(daemon, fake, landed)
     daemon.client.delete_block(fake.block_ids(P1)[0])  # someone takes "kept" away
     daemon.mark = len(fake.requests)
 
@@ -118,6 +118,10 @@ def test_the_revert_of_an_append_after_one_unknown_meets_a_body_changed_since(
 
     assert answer.get("code") == "version_conflict", answer
     assert all(block_id in answer["error"] for block_id in made[1:]), answer
+    # Which revert left it so, and that one of the blocks named may be in the trash.
+    assert (f"the body has changed since write {stopped['id']}, a revert of write {write_id} "
+            "whose outcome is not known") in answer["error"], answer
+    assert "the first of these may be in the trash already" in answer["error"], answer
     # And how they are trashed by hand, as every refusal that names them says it.
     assert answer["error"].endswith(
         "to trash by hand what the revert left: read_body, then delete_blocks, with its "
@@ -146,6 +150,32 @@ def test_the_revert_of_a_replace_after_one_unknown_meets_a_body_changed_since(
         "those nobody edited since of the replace's blocks not yet trashed: "
         + ", ".join(new[1:])), answer
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []  # nothing sent
+
+
+def test_a_block_trashed_since_a_lost_trash_known_not_to_have_landed_is_a_version_conflict(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The body after the lost trash was read, the block still in it: that is the
+    version the next revert goes on from, not the one with the trash landed."""
+    write_id, made = _appended(daemon, fake)
+    fake.fail(f"/v1/blocks/{made[1]}$", 502, 2, method="DELETE")
+    fake.fail(f"/v1/blocks/{made[1]}$", 500, 9, method="GET")
+    lost = daemon.revert(write_id)
+    assert lost["code"] == "outcome_unknown", lost
+    fake.clear_failures()
+    row = _row(daemon, lost["write_id"])
+    versions = json.loads(row["after_json"])["versions"]
+    assert row["version_after"] == versions[0]
+    daemon.client.delete_block(made[1])  # someone takes the block away
+    assert daemon.read_ok()["body_version"] == versions[1]
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert answer["error"].endswith(
+        "of the append's blocks not yet trashed: " + ", ".join(made[1:])), answer
+    assert daemon.sent() == []
 
 
 def test_the_revert_of_an_append_after_one_unknown_whose_body_cannot_be_read_fails(

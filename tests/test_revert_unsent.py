@@ -17,7 +17,7 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append
 from test_body import block
-from test_delete_blocks import _delete
+from test_delete_blocks import _delete, _restores
 from test_read_body import _put
 from test_revert_replace_in_parts import _edited, _replaced
 from test_revert_replace_in_place import _row, _stopped_before_the_trash
@@ -193,6 +193,35 @@ def test_a_row_kept_before_it_said_whether_a_request_went_is_refused_as_before(
     assert _row(daemon, stopped)["state"] == "unknown"
 
 
+def test_a_block_of_the_append_in_a_body_that_reads_as_the_one_before_it_is_still_to_trash(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The append wrote a block like the one that stood, and someone took away the
+    one that stood: the body reads as before the append and holds its block. The
+    revert stopped is not taken for one that trashed all it had to."""
+    _put(fake, P1, [block("paragraph", "same")])
+    before = daemon.read_ok()["body_version"]
+    done = _append(daemon, "same\n")
+    assert done["ok"] is True, done
+    stood, made = fake.block_ids(P1)
+    stopped = _killed(daemon, monkeypatch, done["write_id"], "before")
+    with daemon.conn:  # a row that does not say whether a request went
+        daemon.conn.execute("UPDATE writes SET after_json = NULL WHERE id = ?", (stopped,))
+    daemon.client.delete_block(stood)
+    assert daemon.read_ok()["body_version"] == before
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert answer["error"].endswith(f"of the append's blocks not yet trashed: {made}"), answer
+    row = _row(daemon, stopped)
+    assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
+    assert json.loads(row["after_json"]) == {"left": [made]}
+    assert daemon.sent() == []
+    assert _row(daemon, done["write_id"])["reverted_by"] is None
+
+
 def test_a_row_of_a_revert_says_no_request_went_until_the_first_goes(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -258,6 +287,27 @@ def test_a_revert_of_a_delete_killed_before_it_restored_then_an_edit_is_a_versio
     _edited(fake, first)
 
     _conflict(daemon, fake, done["write_id"], stopped)
+
+
+def test_a_revert_of_a_delete_killed_after_its_first_restore_is_not_said_to_have_sent_none(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One block is out of the trash: the next revert goes on from the body it left."""
+    _put(fake, P1, [block("paragraph", f"p {n}") for n in range(4)])
+    before = daemon.read_ok()["markdown"]
+    gone = fake.block_ids(P1)[2:]
+    done = _delete(daemon, gone)
+    assert done["ok"] is True, done
+    stopped = _killed(daemon, monkeypatch, done["write_id"], "after")
+    assert _restores(fake) == gone[:1]
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["ok"] is True and answer["restored"] == 1, answer
+    assert _restores(fake) == gone
+    assert daemon.read_ok()["markdown"] == before
+    row = _row(daemon, stopped)
+    assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
 
 
 @pytest.mark.parametrize("sends", ["delete_block", "append_block_children"])

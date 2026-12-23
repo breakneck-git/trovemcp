@@ -14,7 +14,7 @@ import json
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_append_body import _append, priced
+from test_append_body import _append, journaled_revert, priced, stopped_revert
 from test_body import block
 from test_read_body import _put
 
@@ -263,6 +263,25 @@ def test_a_revert_journaled_without_what_it_left_does_not_hold_back_the_next(
     assert answer["ok"] is True and answer["left"] == [], answer
     assert fake.block_ids(P1) == stood
     assert daemon.read_ok()["markdown"] == before
+
+
+def test_a_revert_stopped_after_one_journaled_without_what_it_left_moved_nothing(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row before it says nothing of the body: the one stopped is told by the
+    body the replace left, and closed with nothing said of blocks."""
+    write_id, stood, _new, before = _stopped_before_the_trash(daemon, fake, old=2, new=3)
+    journaled_revert(daemon, write_id, "failed", reason="notion_error", version_after="unknown",
+                     after_json=json.dumps({"written": 2, "of": 2, "trashed": 1, "of_old": 5}))
+    stopped = stopped_revert(daemon, write_id)
+
+    answer = daemon.revert(write_id)
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert fake.block_ids(P1) == stood
+    assert daemon.read_ok()["markdown"] == before
+    row = _row(daemon, stopped)
+    assert (row["state"], row["reason"], row["after_json"]) == ("failed", "not_landed", None), row
 
 
 # -- a part of a revert reverted: the write is reverted from its own row again -------

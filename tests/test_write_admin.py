@@ -480,6 +480,110 @@ def test_revert_puts_back_names_configuration_title_and_icon(
     assert "Remarks" in fake.source(DS_MAIN)["properties"]
 
 
+def lose_the_answer(fake: FakeNotion, *, applied: bool) -> None:
+    """The answer to the next PATCH of the data source is lost; whether the write
+    behind it was carried out."""
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 502, times=1, method="PATCH", applied=applied)
+
+
+def told_whether_it_landed(d: Daemon, answer: dict, *, applied: bool) -> None:
+    assert answer["ok"] is applied, answer
+    if not applied:
+        assert "did not land" in answer["error"], answer
+    assert d.writes()[-1]["state"] == ("done" if applied else "failed")
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["landed", "not landed"])
+@pytest.mark.parametrize("change", [
+    {"op": "rename_property", "property": "Notes", "name": "Remarks"},
+    {"op": "set_config", "property": "Total", "config": {"expression": "2 + 2"}},
+    {"op": "set_title", "title": "New"},
+    {"op": "set_icon", "icon": "🧪"},
+], ids=lambda change: change["op"])
+def test_a_lost_answer_of_a_revert_of_a_schema_is_ok_only_where_it_landed(
+    daemon: Daemon, fake: FakeNotion, change: dict, applied: bool
+) -> None:
+    first = schema_call(daemon, [change])
+    assert first["ok"] is True, first
+    lose_the_answer(fake, applied=applied)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    told_whether_it_landed(daemon, answer, applied=applied)
+    assert (daemon.writes()[0]["reverted_by"] is not None) is applied
+    assert len(source_patches(fake)) == 2
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["landed", "not landed"])
+def test_a_lost_answer_of_a_change_of_type_is_ok_only_where_it_landed(
+    daemon: Daemon, fake: FakeNotion, applied: bool
+) -> None:
+    lose_the_answer(fake, applied=applied)
+
+    answer = schema_call(daemon, [{"op": "change_type", "property": "Notes", "type": "number"}],
+                         op="update_schema_destructive")
+
+    told_whether_it_landed(daemon, answer, applied=applied)
+    assert len(source_patches(fake)) == 1
+
+
+RENAMED = {"op": "rename_property", "property": "Notes", "name": "Remarks"}
+RECOLOURED = {"op": "update_options", "property": "Status",
+              "options": [{"id": "opt-b", "color": "green"}]}
+
+
+@pytest.mark.parametrize("change", [RENAMED, RECOLOURED], ids=lambda change: change["op"])
+def test_a_property_or_an_option_deleted_since_stops_the_revert_of_its_change(
+    daemon: Daemon, fake: FakeNotion, change: dict
+) -> None:
+    first = schema_call(daemon, [change])
+    assert first["ok"] is True, first
+    held = fake.source(DS_MAIN)["properties"]
+    if change is RENAMED:
+        del held["Remarks"]
+    else:
+        options = held["Status"]["select"]["options"]
+        options[:] = [o for o in options if o["id"] != "opt-b"]
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["code"] == "version_conflict", answer
+    assert len(source_patches(fake)) == 1
+
+
+@pytest.mark.parametrize("gone", ["before", "now"])
+@pytest.mark.parametrize(("change", "says"), [
+    (RENAMED, "the journal holds no property enot to put back"),
+    (RECOLOURED, "option opt-b is not held now: nothing to put back"),
+], ids=["property", "option"])
+def test_a_schema_row_that_names_what_is_not_there_is_refused_and_nothing_is_sent(
+    daemon: Daemon, fake: FakeNotion, change: dict, says: str, gone: str
+) -> None:
+    """What the row changed is not in what it kept from before, or not in the schema
+    though that is at the version the row gives: no value to put back, or nowhere."""
+    first = schema_call(daemon, [change])
+    assert first["ok"] is True, first
+    row = daemon.writes()[0]
+    before, version = json.loads(row["before_json"]), row["version_after"]
+    held = fake.source(DS_MAIN)["properties"] if gone == "now" else before["properties"]
+    if change is RENAMED:
+        del held["Remarks" if gone == "now" else "enot"]
+    else:
+        select = held["Status" if gone == "now" else "ests"]["select"]
+        select["options"] = [o for o in select["options"] if o["id"] != "opt-b"]
+    if gone == "now":
+        version = schema_hash(held)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = ?, version_after = ? WHERE id = ?",
+                            (json.dumps(before), version, row["id"]))
+
+    answer = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert says in answer["error"], answer
+    assert len(source_patches(fake)) == 1
+
+
 @pytest.mark.parametrize(("changes", "op", "says"), [
     ([{"op": "add_property", "name": "Size", "type": "number"}], "update_schema",
      "update_schema_destructive"),
