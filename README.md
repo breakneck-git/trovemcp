@@ -886,9 +886,11 @@ the `sqlite3` command line tool.
      [ask what points at a page](#what-points-at-a-page). For the second, keep the
      sections as calls in the prompt or the skill that asked for the briefing: a section
      with a `group_by` is one call of `aggregate`, any other one of `query`, with the same
-     arguments but `title`. In place of `"$today"` write `"today"` in a condition on a
-     date, and the date itself, such as `"2026-10-21"`, in one on a text, where `"today"`
-     is a word like any other. `query` gives 50 items unless `limit` says more;
+     arguments but `title`. In place of `"$today"`, or of your own text where the file set
+     `[briefing] today_token`, write `"today"` in a condition on a date, and the date
+     itself, such as `"2026-10-21"`, in one on a text, where `"today"` is a word like any
+     other. A section took any `limit`, and gave every item without one: `query` takes 0 to
+     1,000, 50 without it, and pages on with `offset`;
    - null among the values of `in` and `not_in` finds or leaves out the items with no
      value: a condition that has it may select other items than before. On `id` it is
      refused, as before: every page has one;
@@ -1087,6 +1089,8 @@ one `query` a collection, by the id of the page:
    `{"Place": {"contains": "<page id>"}}`, `state` `"active"` and `limit` 25. Where nothing
    closes a page of it leave `state` out; where two of its relations lead there, put a
    condition for each into `any_of`.
+
+A page that points at itself, a task that blocks itself say, is in the answer too.
 
 `count` is of all that matched, and `limit` 0 gives it alone.
 

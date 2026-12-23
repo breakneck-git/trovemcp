@@ -72,10 +72,14 @@ def test_a_query_past_the_bound_of_characters_stops_and_says_where_to_page_on(
 
     seen = [item["id"] for item in first["items"]]
     offset = first["next_offset"]
-    while offset is not None:
+    # A page for each item at most: an offset that never ends fails, and hangs nothing.
+    for _ in range(first["count"]):
+        if offset is None:
+            break
         page = tools.query("loans", sort="Name", limit=1000, offset=offset)
         seen += [item["id"] for item in page["items"]]
         offset = page.get("next_offset")
+    assert offset is None
     assert len(seen) == len(set(seen)) == 10
 
 
@@ -204,10 +208,13 @@ def test_writes_past_the_bound_of_characters_stop_and_page_on_by_before_id(
 
     seen = [row["id"] for row in first["writes"]]
     before_id = first["next_before_id"]
-    while before_id is not None:
+    for _ in ids:
+        if before_id is None:
+            break
         page = tools.writes(limit=100, before_id=before_id)
         seen += [row["id"] for row in page["writes"]]
         before_id = page.get("next_before_id")
+    assert before_id is None
     assert seen == sorted(ids, reverse=True)
 
 

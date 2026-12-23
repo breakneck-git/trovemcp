@@ -19,10 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says how to list the property ids `trove.toml` takes, and pins the version in every
   `uvx` command: without one a new release is taken at the next start.
 - `query` and `aggregate` say who the people in them are:
-  `people` gives by id the `name` and the `type` (`person`, `bot` or `group`) of each
-  person the answer holds, in a people property, in who created or last edited a page, or
-  in a rollup of these. The fields hold ids as before, and an answer with no person in it
-  is what it was. Before, "whose tasks are these" had ids for an answer.
+  `people` gives by id the `name` and the `type` (`person`, `bot` or `group`, `null` where
+  Notion gave the id alone) of each person the answer holds, in a people property, in who
+  created or last edited a page, or in a rollup of these. The fields hold ids as before,
+  and an answer with no person in it is what it was. Before, "whose tasks are these" had ids for an answer.
 - **The files of the export have the names of people now**, in the same key `people`: who
   reads the folder reads them. `trove-export-check` takes the files as before.
 - README lists every code a refusal begins with, and what each means. Before, the list ended
@@ -45,8 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a `group_by` is one call of `aggregate`, any other one of `query`, with the same
   arguments but `title`:
   `query("example_db", where={"Due": {"before": "today"}}, state="active", sort="Due")`.
-  Where `"$today"` stood, write `"today"` in a condition on a date, and the date itself,
-  such as `"2026-10-21"`, in one on a text, where `"today"` is a word like any other.
+  Where `"$today"` stood, or your own `today_token`, write `"today"` in a condition on a
+  date, and the date itself, such as `"2026-10-21"`, in one on a text, where `"today"` is
+  a word like any other. A section took any `limit`: `query` takes 0 to 1,000.
 - **Breaking:** the sync fills no completion dates any more: `[sources.writeback]` and
   `[sync] writeback_max_per_pass` are removed. Delete them from `trove.toml` before you
   upgrade: with them the same three commands end with 2, and the line names every source
