@@ -32,7 +32,7 @@ from fake_notion import FakeNotion
 from test_server_write import CALLER, Session, _config, _payload, _session
 
 from trove import db, sources
-from trove.sync import outside, page_values, passes, writes
+from trove.sync import outside, page_move, page_values, passes
 from trove.sync.write_journal import LANDED_THEN_FAILED
 
 FOLDER = page_id(500)  # a page outside databases, under the workspace
@@ -510,7 +510,7 @@ def test_a_bug_in_the_look_after_a_lost_answer_leaves_the_move_unknown(
     def broken(*args: object, **kwargs: object) -> bool:
         raise KeyError("parent")
 
-    monkeypatch.setattr(writes, "whether_landed", broken)
+    monkeypatch.setattr(page_move, "whether_landed", broken)
 
     answer = to_other(daemon)
 
@@ -531,7 +531,7 @@ def test_a_bug_once_a_lost_move_is_found_landed_keeps_the_row_landed(
     part of the write that ends its row: the row still says the move landed."""
     fake.fail(f"{MOVE}$", 503, times=1, method="POST", applied=True)
 
-    real = writes.log
+    real = page_move.log
 
     class Broken:
         def __getattr__(self, name: str) -> object:
@@ -540,7 +540,7 @@ def test_a_bug_once_a_lost_move_is_found_landed_keeps_the_row_landed(
         def info(self, *args: object) -> None:
             raise RuntimeError("the log broke")
 
-    monkeypatch.setattr(writes, "log", Broken())
+    monkeypatch.setattr(page_move, "log", Broken())
     may_have_landed(daemon.service.handle({"op": "move_page", "profile": "mover", "caller": "t",
                                            "page_id": P2, "parent": {"collection": "other_db"}},
                                           os.getuid()))

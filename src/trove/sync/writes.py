@@ -118,7 +118,6 @@ from trove.flatten import (
     flatten_page,
     flatten_value,
     hosted,
-    page_parent,
     page_url,
     strip_file,
 )
@@ -143,7 +142,6 @@ from trove.profiles import (
 from trove.settings import (
     Settings,
     Source,
-    bare,
     canonical_id,
     hyphenated,
     is_id,
@@ -154,20 +152,18 @@ from trove.sync import (
     body_write,
     comments,
     page_values,
-    passes,
     relations,
-    write,
     write_place,
     writes_admin,
 )
 from trove.sync.accounts import Accounts
 from trove.sync.body_revert import NOT_KNOWN, Reverts, moved_blocks
+from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import (
     by_id,
     flagged_gone,
     props_as_read,
-    same_parent,
 )
 from trove.sync.write_journal import (
     LIST_DELAY,
@@ -183,14 +179,11 @@ from trove.sync.write_journal import (
     held_to_asked,
     key_checked,
     key_mismatch,
-    look_failed,
-    once_sent,
     one_made,
     other_listed,
     past_keep,
     retry_keyed,
     target_name,
-    whether_landed,
 )
 from trove.sync.write_journal import STOPPED as _STOPPED
 from trove.sync.write_journal import Ambiguous as _Ambiguous
@@ -209,7 +202,6 @@ from trove.version import (
 )
 from trove.write_base import (
     CALLER_MAX,
-    OPTION_KINDS,
     Refused,
     cut,
 )
@@ -534,6 +526,7 @@ class WriteService:
         self._accounts = accounts
         self._places = Places(conn, client, settings)
         self._page_writes = PageWrites(conn, client, settings, self._places)
+        self._page_moves = PageMoves(conn, client, self._places, self._page_writes)
         self._admin = writes_admin.AdminWrites(conn, client, settings)
         # The id of the token's bot, asked at the first look and kept: the
         # daemon starts while Notion cannot be reached too.
@@ -1376,127 +1369,9 @@ class WriteService:
         missing = request.get("missing_properties")
         if missing is not None and missing not in ("add", "omit"):
             raise Refused("invalid_value", 'missing_properties is "add" or "omit"')
-        return self._move(journal, profile, page_id, request.get("parent"),
-                          missing=missing, expected=None, dry_run=bool(request.get("dry_run")))
-
-    def _move(
-        self, journal: _Journal, profile: Profile, page_id: str, parent: Any, *,
-        missing: str | None, expected: dict | None, dry_run: bool,
-    ) -> dict:
-        """The page moved to `parent` ({"collection"} or {"page_id"}), with level
-        admin where Trove holds it and where it goes; the parent it leaves is in
-        the row before the POST. `expected` is the Notion parent a revert finds it
-        under; otherwise it must be where Trove holds it. A revert takes the level
-        where Notion has the page: Trove may hold it where it was before. Both
-        places are looked at again before the POST is sent again after a 429, or sent
-        the first time once the client paused since, the page under the very parent it
-        was found under."""
-        level = LEVEL["move_page"]
-        since = self._client.pauses()
-        source, stored = self._places.stored(page_id)
-        journal.note(collection=source.name)
-        held = None if expected is not None else self._places.allow_held(profile, level, source,
-                                                                   page_id)
-        target, to = self._move_target(profile, parent, missing, level)
-        journal.note(collection=target.name)
-        journal.open("pending")
-        page = held if held is not None else self._places.at_place(profile, level, page_id, source,
-                                                                   under=expected)
-        was = write_place.parent_of(page)
-        if same_parent(page_parent(was), page_parent(to)):
-            raise Refused("invalid_value", f"page {page_id} is already "
-                          f"{write_place.place_text(self._places.named(to))}")
-        body: dict[str, Any] = {"parent": to}
-        if missing is not None:
-            body["missing_properties"] = missing
-        journal.update(before_json=canonical_json({"parent": was}),
-                       version_before=self._page_writes.version(page))
-        moved = {"from": self._places.named(was), "to": self._places.named(to)}
-        if dry_run:
-            planned = journal.dry_run(
-                moved=moved, notion_request={"method": "POST",
-                                             "path": f"/v1/pages/{page_id}/move", "body": body})
-            if to["type"] == "data_source_id":
-                planned["adds_to_schema"], planned["values_lost"] = _move_effects(
-                    page, write.stored_schema(self._conn, source),
-                    write.stored_schema(self._conn, target), add=missing != "omit")
-            return planned
-
-        def look() -> None:
-            self._places.at_place(profile, level, page_id, source, under=was)
-            self._move_target(profile, parent, missing, level)
-
-        try:
-            with before_repeat(self._client, look, since=since):
-                self._client.move_page(page_id, body)
-        except WriteUncertain as exc:
-            self._move_landed(page_id, was, to, exc.reason)
-        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
-            raise _failure(exc) from None
-        with journal.failed_once_sent():
-            after, fetched_at = self._page_writes.read_after(page_id)
-            answer: dict[str, Any] = {"ok": True, "write_id": journal.id, "moved": moved,
-                                      "db_fresh": False}
-            version_after = None
-            if to["type"] == "data_source_id" and missing != "omit":
-                # Notion added to the schema what the page held and it lacked.
-                passes.schema_read_again(self._conn, self._client, target)
-            if after is not None:
-                schema = write.stored_schema(self._conn, target)
-                names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
-                written = self._page_writes.write_through(target, schema, after, fetched_at, stored)
-                answer["db_fresh"] = written is not None
-                answer["page"], version_after = page_values.shown(
-                    page_id, after, names, self._page_writes.version_written(after, written))
-                answer["version"] = version_after
-            journal.end("done", after_json=canonical_json({"parent": to}), version_after=version_after)
-            return answer
-
-    def _move_target(
-        self, profile: Profile, parent: Any, missing: str | None, level: str
-    ) -> tuple[Source, dict]:
-        """The collection the page goes to and the parent of the POST."""
-        if not isinstance(parent, dict) or len(parent) != 1 \
-                or not set(parent) <= {"collection", "page_id"}:
-            raise Refused("invalid_value",
-                          'parent must be {"collection": "<name>"} or {"page_id": "<id>"}')
-        if "collection" in parent:
-            source = self._places.in_collection(None, profile, parent, level=level)
-            return source, {"type": "data_source_id",
-                            "data_source_id": hyphenated(source.data_source_id)}
-        if missing is not None:
-            raise Refused("invalid_value", "missing_properties is for a move into a "
-                          "collection: under a page a page keeps its title alone")
-        source, under = self._places.under_page(None, profile, {}, parent["page_id"], level=level)
-        return source, {"type": "page_id", "page_id": under["page_id"]}
-
-    def _move_landed(self, page_id: str, was: dict, to: dict, lost: str) -> None:
-        """After a lost answer: the page read to see where it is. Where it went, the
-        move is done; where it was, it did not land when read; anywhere else, someone
-        moved it meanwhile and nobody can tell (`whether_landed`). It is not sent
-        again. A bug of ours in the look leaves it unknown too (`once_sent`,
-        `look_failed`): the move may have landed."""
-        try:
-            with once_sent():
-                try:
-                    now = write_place.parent_of(self._places.get(page_id))
-                except _Failed as exc:
-                    raise _Unknown(f"the answer to the move was lost ({lost}) and the page "
-                                   f"could not be read to see where it is ({exc.message})"
-                                   ) from None
-                there = page_parent(now)
-                landed = whether_landed(same_parent(there, page_parent(to)),
-                                        same_parent(there, page_parent(was)),
-                                        f"the answer to the move was lost ({lost})",
-                                        "the page, now "
-                                        f"{write_place.place_text(self._places.named(now))},")
-        except _Failed as exc:
-            raise look_failed(exc, lost) from None
-        if landed:
-            log.info("%s: the move landed though its answer was lost (%s)", page_id, lost)
-            return
-        raise _Failed("notion_error", f"the answer to the move was lost ({lost}) and the "
-                      "page is where it was: the move did not land when last read; call again")
+        return self._page_moves.move(journal, profile, page_id, request.get("parent"),
+                                     missing=missing, expected=None,
+                                     dry_run=bool(request.get("dry_run")))
 
     def _stopped(self, profile: Profile, row: sqlite3.Row) -> None:
         """A write of `_BEFORE_SENT` an earlier daemon stopped in (`close_stopped`):
@@ -1698,9 +1573,10 @@ class WriteService:
             journal.reverts = write_id
             before = (before_of(row) or {}).get("parent") or {}
             after = after_of(row).get("parent") or {}
-            return self._move(journal, profile, page_id, self._parent_asked(before, write_id),
-                              missing=None, expected=after,
-                              dry_run=bool(request.get("dry_run")))
+            return self._page_moves.move(journal, profile, page_id,
+                                         self._parent_asked(before, write_id),
+                                         missing=None, expected=after,
+                                         dry_run=bool(request.get("dry_run")))
         source, stored = self._places.stored(page_id, gone_too=True)
         journal.note(collection=source.name)
         with self._places.held(profile, LEVEL[reverse], source, page_id) as (live, admit):
@@ -1900,115 +1776,6 @@ class WriteService:
             undone = self._conn.execute(
                 "SELECT * FROM writes WHERE reverted_by = ?", (row["id"],)).fetchone()
         return "" if undone is None else REVERSE.get(self._done_op(undone), "")
-
-
-# A formula is not carried: seen live. A unique id and a verification:
-# ASSUMPTION, not seen live (Notion's documentation of the move says so).
-_NOT_CARRIED = frozenset({"formula", "unique_id", "verification"})
-
-
-def _move_effects(
-    page: dict, left: dict, entered: dict, *, add: bool
-) -> tuple[list[dict], list[dict]]:
-    """What a move into a collection does to it and to the page's values: the
-    properties it adds to the schema, and the values it loses — of the page as
-    read, its properties with a value alone, for Notion adds a property only
-    for a value the page has.
-
-    Added, with `add` (missing_properties "add", Notion's default): a property
-    the collection has no property of the name of, with the options the page's
-    collection gives it, chosen or not; one whose name it has with another type
-    as well, `as_new_property`, for Notion adds it under a new name and leaves the
-    property there empty. A rollup is listed: whether Notion adds one is not
-    known, and a list that says too much warns where one that says too little
-    does not.
-
-    Lost, `reason`: "not_carried", a formula (unless the collection has a formula
-    of the name: it computes its own), a unique id, a verification;
-    "relation_unpaired", a relation but into a one-way relation of the name that
-    points where it points, from a one-way one; "option_missing", with `options`,
-    the chosen options a property of the name and type has not, for Notion does
-    not add them to it; "option_replaced", of a status, with `options` and
-    `becomes`, the option the page takes instead: the status's default option
-    (seen live), None where the schema names none (ASSUMPTION, not seen live:
-    what Notion gives then); "omitted", without `add`,
-    what the collection has no
-    property of the name and type of. The title is always kept."""
-    have = entered.get("properties") or {}
-    known = left.get("properties") or {}
-    added: list[dict] = []
-    lost: list[dict] = []
-    for name, prop in (page.get("properties") or {}).items():
-        kind = prop.get("type")
-        if kind == "title" or not _has_value(prop):
-            continue
-        there: dict = have.get(name) or {}
-        same = there.get("type") == kind
-        if kind in _NOT_CARRIED:
-            if not (kind == "formula" and same):
-                lost.append({"name": name, "reason": "not_carried"})
-        elif kind == "relation":
-            if not (same and _one_way_pair(known.get(name), there)):
-                lost.append({"name": name, "reason": "relation_unpaired"})
-        elif same:
-            missing = _options_missing(prop, there)
-            if missing and kind == "status":
-                lost.append({"name": name, "reason": "option_replaced", "options": missing,
-                             "becomes": _default_option(there)})
-            elif missing:
-                lost.append({"name": name, "reason": "option_missing", "options": missing})
-        elif not add:
-            lost.append({"name": name, "reason": "omitted"})
-        else:
-            entry: dict[str, Any] = {"name": name, "type": kind}
-            # Every option of the collection it leaves, under a new name as well:
-            # seen live.
-            options = ((known.get(name) or {}).get(kind) or {}).get("options")
-            if kind in OPTION_KINDS and options:
-                entry["options"] = [o["name"] for o in options]
-            if there:
-                entry["as_new_property"] = True
-            added.append(entry)
-    return added, lost
-
-
-def _has_value(prop: dict) -> bool:
-    """Whether a page property as Notion reads it holds a value: of a formula
-    or a rollup, its result. A checkbox always does, unchecked too: seen live,
-    Notion adds an unchecked one."""
-    kind = prop.get("type")
-    value = prop.get(kind) if isinstance(kind, str) else None
-    if kind in ("formula", "rollup") and isinstance(value, dict):
-        inner = value.get("type")
-        value = value.get(inner) if isinstance(inner, str) else None
-    return value not in (None, [], "", {})
-
-
-def _one_way_pair(left: dict | None, entered: dict | None) -> bool:
-    """Two relation properties, both one-way, that point to one collection."""
-    a, b = ((p or {}).get("relation") for p in (left, entered))
-    if not (isinstance(a, dict) and isinstance(b, dict)) \
-            or writes_admin.two_way(a) or writes_admin.two_way(b):
-        return False
-    return bare(str(a.get("data_source_id"))) == bare(str(b.get("data_source_id")))
-
-
-def _default_option(there: dict) -> str | None:
-    """The name of the option a status gives a page that has none of its own:
-    its `default_option`; None where the schema read names none."""
-    default = (there.get("status") or {}).get("default_option")
-    return default if isinstance(default, str) else None
-
-
-def _options_missing(prop: dict, there: dict) -> list[str]:
-    """The options chosen on the page that the collection's property has not."""
-    kind = prop["type"]
-    if kind not in OPTION_KINDS:
-        return []
-    value = prop.get(kind)
-    chosen = value if isinstance(value, list) else [value]
-    offered = {o.get("name") for o in ((there.get(kind) or {}).get("options") or [])}
-    return [c["name"] for c in chosen if isinstance(c, dict) and c.get("name") not in offered]
 
 
 def _refuse_uploaded_since(write_id: int, lost: list[str]) -> None:

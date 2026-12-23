@@ -346,7 +346,7 @@ class Places:
                     or parent.get("type") == "data_source_id":
                 raise
             # The collection and the place are told only to a profile that holds the
-            # collection: a revert of a move takes no look at it first (`WriteService._move`).
+            # collection: a revert of a move takes no look at it first (`PageMoves.move`).
             try:
                 allow(profile, level, source.name)
             except Refused:
