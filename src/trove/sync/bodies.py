@@ -127,6 +127,10 @@ def _moment(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
+# A queued page (id, `queued_at`, `last_edited_time`, attempts) and its collection.
+_Item = tuple[tuple[str, str, str, int], str]
+
+
 class _Stretch:
     """The seconds left of a stretch by the host's clock. It is read before every
     request, and time between two readings that goes back counts as none: the clock
@@ -267,11 +271,12 @@ class Worker:
             body_queue.sweep(self._conn, keeping,
                              db.stamp(began - timedelta(seconds=SWEEP_S)), db.stamp(began))
         spent_by: dict[str, write.RunCounters] = {}
+        batch: list[str] = []
         while budget >= 1 and not stop.is_set() and stretch.left() > 0:
             if self._reading is not None and not self._still_queued(self._reading):
                 self._reading = None  # gone, or queued anew: read anew if at all
             if self._reading is None:
-                found = self._next(there)
+                found = self._next(there, batch, int(budget))
                 if found is None:
                     self._down.clear()  # each was asked: from the first again
                     idle = True
@@ -335,28 +340,49 @@ class Worker:
         return [s.data_source_id for s in sources.known(self._conn, self._settings)
                 if s.data_source_id in keeping and s.name not in gone]
 
-    def _next(self, keeping: list[str]) -> tuple[tuple[str, str, str, int], str] | None:
+    def _next(self, keeping: list[str], batch: list[str], most: int) -> _Item | None:
         """The page to read next: (id, `queued_at`, `last_edited_time`, attempts)
-        and its collection; None when none is due."""
+        and its collection; None when none is due.
+
+        A body written through the daemon comes first. The others are taken from `batch`,
+        the pages due in their order, at most `most` of them, filled anew once it is
+        empty: to put the whole queue in order for each body would cost more than the
+        read of it where the queue is long. The row of each is read again when its turn
+        comes: one gone or put off meanwhile is passed by. One edited meanwhile waits for
+        the next batch, unless it is in this one."""
         if not keeping:
             return None
-        row = self._conn.execute(
+        # By its own index: `+` keeps the plan off that of the pages of a data source.
+        written = self._due(keeping, "AND q.reason = 'refresh' ORDER BY "
+                            "p.last_edited_time DESC, q.page_id LIMIT 1")
+        if written:
+            return written[0]
+        while True:
+            if not batch:
+                batch += [item[0][0] for item in self._due(
+                    # The edited, freshest first; then the ones only checked (`sweep`,
+                    # `render`), the longest unread first.
+                    keeping, "ORDER BY q.reason IN ('sweep', 'render'), "
+                    "CASE WHEN q.reason IN ('sweep', 'render') THEN b.synced_at END, "
+                    "p.last_edited_time DESC, q.page_id LIMIT ?", most)]
+                if not batch:
+                    return None
+            found = self._due(keeping, "AND q.page_id = ?", batch.pop(0))
+            if found:
+                return found[0]
+
+    def _due(self, keeping: list[str], rest: str, *given: object) -> list[_Item]:
+        """The queued pages of these data sources that may be read now, those `rest` of
+        the query leaves, in its order."""
+        return [((row[0], row[1], row[2], row[3]), row[4]) for row in self._conn.execute(
             "SELECT q.page_id, q.queued_at, p.last_edited_time, q.attempts, d.collection "
             "FROM body_queue q JOIN pages p ON p.id = q.page_id "
             "JOIN data_sources d ON d.id = p.data_source_id "
             "LEFT JOIN bodies b ON b.page_id = q.page_id "
             "WHERE p.gone_at IS NULL AND (q.not_before IS NULL OR q.not_before <= ?) "
-            f"AND p.data_source_id IN ({', '.join('?' * len(keeping))}) "
-            "AND q.page_id NOT IN (SELECT value FROM json_each(?)) "
-            # A body written through the daemon first; then the edited, freshest
-            # first; then the ones only checked (`sweep`, `render`), the
-            # longest unread first.
-            "ORDER BY q.reason = 'refresh' DESC, q.reason IN ('sweep', 'render'), "
-            "CASE WHEN q.reason IN ('sweep', 'render') THEN b.synced_at END, "
-            "p.last_edited_time DESC, q.page_id LIMIT 1",
-            (db.stamp(self._clock()), *keeping, json.dumps(sorted(self._down))),
-        ).fetchone()
-        return None if row is None else ((row[0], row[1], row[2], row[3]), row[4])
+            f"AND +p.data_source_id IN ({', '.join('?' * len(keeping))}) "
+            f"AND q.page_id NOT IN (SELECT value FROM json_each(?)) {rest}",
+            (db.stamp(self._clock()), *keeping, json.dumps(sorted(self._down)), *given))]
 
     def _read(self, reading: _Reading, stretch: _Stretch, gets: float,
               stop: threading.Event) -> bool | None:
@@ -464,7 +490,8 @@ class Worker:
         write of the page through the daemon is no copy of the body: Notion may
         have answered part of it before the write and part after. One queued
         anew while it was read (the daemon queues `refresh` at the end of a body
-        write, `edited` after a page write) is dropped and read again at once;
+        write, `edited` after a page write) is dropped and read again, the first
+        at once, the second with the next batch (`_next`);
         one with a write of the page still under way is dropped and waits
         `RETRY_BASE_S`, or the end of the write, which queues it anew. A page
         taken off the queue meanwhile — gone, out of the window — gets no body.

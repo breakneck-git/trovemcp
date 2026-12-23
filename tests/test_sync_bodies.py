@@ -15,6 +15,7 @@ import socket
 import sqlite3
 import threading
 import urllib.error
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -1762,7 +1763,7 @@ def test_a_round_that_fails_part_way_carries_nothing(
     after(worker, clock, 15, stop)  # half a request, carried
     real = worker._next
 
-    def failing(keeping: list[str]):
+    def failing(*_args: object):
         monkeypatch.setattr(worker, "_next", real)
         raise sqlite3.OperationalError("disk I/O error")
 
@@ -2845,6 +2846,96 @@ def test_a_body_written_through_the_daemon_is_read_before_fresher_edits(conn, fa
 
     assert stored(conn, 1)["markdown"] == "text 1\n" and stored(conn, 2) is None
     assert set(queued(conn)) == {page_id(2)}
+
+
+def test_a_round_puts_the_whole_queue_in_order_once_not_for_each_body(conn, fake) -> None:
+    """The last look, of a queue read to its end, finds none. What is asked before each
+    body finds its row by a key of its own."""
+    clock = FakeClock(T0, stop_after=1)
+    pages = range(1, 21)
+    synced(conn, fake, clock, *pages)
+    for n in pages:
+        put_body(fake, page_id(n), [block("paragraph", f"text {n}")])
+    worker = worker_for(conn, fake, clock)
+    asked: list[str] = []
+    conn.set_trace_callback(asked.append)
+
+    worker.drain(60, threading.Event())
+
+    conn.set_trace_callback(None)
+    assert [stored(conn, n)["markdown"] for n in pages] == [f"text {n}\n" for n in pages]
+    looks = [sql for sql in asked if sql.startswith("SELECT q.page_id")]
+    whole = [sql for sql in looks if "CASE WHEN q.reason" in sql]
+    assert len(whole) <= 2
+    # The first table of each, `q`: the rows the others are looked up by.
+    plans = {conn.execute(f"EXPLAIN QUERY PLAN {sql}").fetchone()[3]
+             for sql in looks if sql not in whole}
+    assert plans == {"SCAN q USING INDEX body_queue_refresh",  # of `refresh` rows alone
+                     "SEARCH q USING INDEX sqlite_autoindex_body_queue_1 (page_id=?)"}
+
+
+def _on_the_first_read(monkeypatch: pytest.MonkeyPatch, act: Callable[[], object]) -> list[str]:
+    """Have `act` done while the first body of a round is read; the pages read, in order."""
+    real = Reader.page
+    read: list[str] = []
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        read.append(block_id)
+        if len(read) == 1:
+            act()
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    return read
+
+
+def test_a_body_written_through_the_daemon_in_a_round_is_the_next_one_read(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, 1, 2, 3, 4)
+    worker = worker_for(conn, fake, clock)
+
+    def written() -> None:
+        with db.transaction(conn):
+            body_queue.refresh(conn, page_id(4), db.stamp(clock.now + timedelta(seconds=1)))
+
+    read = _on_the_first_read(monkeypatch, written)
+    worker.drain(60, threading.Event())
+
+    assert read == [page_id(n) for n in (1, 4, 2, 3)]
+    assert queued(conn) == {}
+
+
+def test_a_page_edited_in_a_round_is_read_after_the_pages_the_round_began_with(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The freshest edit, of a page that was not queued, waits for the pages the round
+    began with. One of these gone meanwhile is passed by."""
+    clock = FakeClock(T0, stop_after=1)
+    kept(conn, fake, clock, 1, 2, 3, 4, 9)
+    with db.transaction(conn):
+        for n in (1, 2, 3, 4):
+            body_queue.edited(conn, page_id(n), db.stamp(clock.now))
+    worker = worker_for(conn, fake, clock, settings_for(rpm=12))  # three requests a round
+    now = db.stamp(clock.now + timedelta(seconds=1))
+
+    def edited() -> None:
+        put_body(fake, page_id(9), [block("paragraph", "edited")])
+        with db.transaction(conn):
+            conn.execute("UPDATE pages SET last_edited_time = ? WHERE id = ?", (now, page_id(9)))
+            body_queue.edited(conn, page_id(9), now)
+        write.mark_gone(conn, LOANS, [page_id(2)], now)
+
+    read = _on_the_first_read(monkeypatch, edited)
+    worker.drain(15, threading.Event())
+    # The batch is of three pages, and one of them went: a new one begins with the edit.
+    assert read == [page_id(n) for n in (1, 3, 9)]
+
+    after(worker, clock, 60)
+    assert read == [page_id(n) for n in (1, 3, 9, 4)]
+    assert stored(conn, 9)["markdown"] == "edited\n"
+    assert stored(conn, 2) is None and page_id(4) not in queued(conn)
 
 
 # -- the sweep every 7 days, and a new render ------------------------------------------

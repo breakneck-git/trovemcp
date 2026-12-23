@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no edits may move later than its pass ended, by about that interval.
 - A page body read again with the text it had is not written again to disk, and neither is
   its part of the search index, many times its size.
+- With tens of thousands of page bodies still to read, the sync reads them as fast as
+  `[bodies] rpm` lets it: it no longer puts the whole queue in order before each. A page
+  edited while a round of them is read may wait for the next round, up to
+  `incremental_interval_s`; one whose body was written through Trove is still read next.
 
 ## [0.4.0] - 2026-12-24
 
