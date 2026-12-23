@@ -94,6 +94,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `trash_page` whose answer was lost no longer marks a row of a wiki database as gone where
   a person took it out of the trash meanwhile and the sync has read that. Before, Trove
   left the page out until the sync read it again.
+- A `create_page` called again with the `idempotency_key` of a write that is done answers its
+  page also where an option or a property it wrote is gone from the schema since. Before,
+  it was refused `unknown_option` or `unknown_property`, as if no page had been made.
+  Another request with that key is refused `idempotency_mismatch` before its values are read.
 
 ## [0.4.0] - 2026-12-24
 

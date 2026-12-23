@@ -98,6 +98,21 @@ def age(d: Daemon, write_id: int, seconds: float) -> None:
                        (back(row["created_at"]), back(row["finished_at"]), write_id))
 
 
+def gone_from_schema(d: Daemon, field: str, option: str | None = None) -> None:
+    """The property, or the one option of it, is gone from the schema Trove holds."""
+    (raw,) = d.conn.execute("SELECT schema_json FROM data_sources WHERE id = ?",
+                            (DS_MAIN,)).fetchone()
+    held = json.loads(raw)
+    if option is None:
+        del held["properties"][field]
+    else:
+        of = held["properties"][field][held["properties"][field]["type"]]
+        of["options"] = [o for o in of["options"] if o["name"] != option]
+    with d.conn:
+        d.conn.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?",
+                       (json.dumps(held), DS_MAIN))
+
+
 # -- 1. create_page ---------------------------------------------------------------
 
 
@@ -289,6 +304,58 @@ def test_the_same_key_with_another_request_is_a_mismatch(
     ]
 
 
+@pytest.mark.parametrize("gone", [("Status", "Beta"), ("Status",)], ids=["option", "property"])
+def test_a_done_create_answers_its_key_though_what_it_wrote_is_gone_from_the_schema(
+    daemon: Daemon, fake: FakeNotion, gone: tuple[str, ...]
+) -> None:
+    asked = {"Name": "Report", "Status": "Beta"}
+    first = create(daemon, properties=asked, idempotency_key="k-schema")
+    gone_from_schema(daemon, *gone)
+    daemon.mark = len(fake.requests)
+
+    again = create(daemon, properties=asked, idempotency_key="k-schema")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert (again["id"], again["write_id"]) == (first["id"], first["write_id"])
+    assert again["page"]["Name"] == "Report"
+    assert daemon.since_mark() == [] and len(daemon.writes()) == 1
+
+
+def test_the_key_of_a_done_create_is_a_mismatch_before_the_values_are_read(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    create(daemon, properties={"Name": "A"}, idempotency_key="k-values")
+    daemon.mark = len(fake.requests)
+
+    answer = create(daemon, properties={"Name": "A", "Status": "Gamma"},
+                    idempotency_key="k-values")
+
+    assert answer["code"] == "idempotency_mismatch", answer
+    assert daemon.since_mark() == []
+
+
+@pytest.mark.parametrize("name", ["Lost", "Another"], ids=["the same request", "another"])
+def test_a_retry_refused_for_its_values_leaves_the_row_of_the_key_as_it_was(
+    daemon: Daemon, fake: FakeNotion, name: str
+) -> None:
+    """The page may have been made: a row closed by the refusal of a later call would
+    say that it was not, and the key would be lost to it."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    lost = create(daemon, properties={"Name": "Lost", "Status": "Beta"}, idempotency_key="k-left")
+    assert lost["code"] == "outcome_unknown", lost
+    gone_from_schema(daemon, "Status", "Beta")
+    age(daemon, lost["write_id"], 61)
+    (before,) = daemon.writes()
+
+    again = create(daemon, properties={"Name": name, "Status": "Beta"}, idempotency_key="k-left")
+
+    assert again["ok"] is False and again["code"] == "unknown_option", again
+    left, refused = daemon.writes()
+    assert left == before and left["state"] == "unknown"
+    assert (refused["state"], refused["idempotency_key"]) == ("refused", None)
+    assert len(fake.posts()) == 1
+
+
 # A client that retries a create regenerates its text:
 # another request with the key of a write left without an outcome is looked for
 # as that write asked, once Notion lists fresh pages.
@@ -363,13 +430,7 @@ def test_another_request_whose_earlier_request_is_refused_now_names_that_write(
     fake.fail("^/v1/pages$", 503, times=1, method="POST")
     first = create(daemon, properties={"Name": "Draft one", "Amount": 3},
                    idempotency_key="k-gone")
-    with daemon.conn:  # the property the first request wrote is gone from the schema
-        row = daemon.conn.execute("SELECT schema_json FROM data_sources WHERE id = ?",
-                                  (DS_MAIN,)).fetchone()
-        held = json.loads(row[0])
-        del held["properties"]["Amount"]
-        daemon.conn.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?",
-                            (json.dumps(held), DS_MAIN))
+    gone_from_schema(daemon, "Amount")
     age(daemon, first["write_id"], 61)
 
     again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-gone")

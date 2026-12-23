@@ -61,7 +61,6 @@ from trove.settings import bare, is_id
 from trove.sync import body_read, write_area
 from trove.sync.write_journal import (
     LOOK_BACK,
-    UNKNOWN,
     WITHOUT_OUTCOME,
     Failed,
     Journal,
@@ -236,15 +235,15 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
 def _instead(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
              bot: Callable[[], str], post: _Post) -> dict:
     """Another request with the key of an add_comment, as `create_page` takes one: a
-    client that retries regenerates its text. A write done, or failed, keeps its key. A
-    write left without an outcome is looked for as it asked (`_Post.asked`), once
-    Notion lists a comment that fresh: found, it answers that comment
+    client that retries regenerates its text. The write was left without an outcome
+    (`by_itself` answers for any other): it is looked for as it asked (`_Post.asked`),
+    once Notion lists a comment that fresh: found, it answers that comment
     (`input_differed`); none, it did not land, and the key goes to this request. A row
     that keeps no request, or one on another page, whose rights this call did not
     weigh, is refused."""
     asked = after_of(earlier)
-    if earlier["state"] not in ("pending", UNKNOWN) or "discussion_id" not in asked \
-            or not isinstance(asked.get("text"), str) or earlier["target_id"] != post.page_id:
+    if "discussion_id" not in asked or not isinstance(asked.get("text"), str) \
+            or earlier["target_id"] != post.page_id:
         raise key_mismatch(earlier, "comment")
     journal = post.journal
     other_listed(journal, earlier, "comment")

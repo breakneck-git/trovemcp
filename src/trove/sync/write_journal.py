@@ -235,22 +235,36 @@ def other_listed(journal: Journal, earlier: sqlite3.Row, made: str) -> None:
         )
 
 
+def by_itself(earlier: sqlite3.Row, request_hash: str, *, made: str,
+              done: Callable[[], T]) -> T | None:
+    """What the row of a key answers a call that makes a `made` with no more asked of the
+    call, or None where the call goes on: the same request, done, is answered from the
+    journal (`done`); another is refused (`key_mismatch`) unless the row was left without
+    an outcome."""
+    if earlier["request_hash"] == request_hash:
+        return done() if earlier["state"] == "done" else None
+    if earlier["state"] not in ("pending", UNKNOWN):
+        raise key_mismatch(earlier, made)
+    return None
+
+
 def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, made: str,
                 made_id: str | None, done: Callable[[], T], send: Callable[[], T],
                 look: Callable[[], T | None], other: Callable[[], T],
                 known: Callable[[], T] | None = None) -> T:
     """A call with the key of `earlier`, a write that makes a page or a comment
-    (`made`), whatever it makes: the one rule of a retry with a key. Another request
-    goes as `other` says. The same request: done, answered from the journal (`done`);
-    else the call goes on with `earlier`'s row. One that failed before any request of
-    it went (`UNSENT`) made nothing, and is sent at once; one that learnt the id of
-    what it made (`made_id`) answers that (`known`, where the write reads it back);
-    otherwise what its lost request may have made is looked for (`look`), and sent
-    again only when none is there once Notion lists one that fresh."""
+    (`made`), whatever it makes: the one rule of a retry with a key. A row that answers
+    `by_itself` does. Another request goes as `other` says. The same request goes on with
+    `earlier`'s row. One that failed before any request of it went (`UNSENT`) made
+    nothing, and is sent at once; one that learnt the id of what it made (`made_id`)
+    answers that (`known`, where the write reads it back); otherwise what its lost request
+    may have made is looked for (`look`), and sent again only when none is there once
+    Notion lists one that fresh."""
+    answered = by_itself(earlier, request_hash, made=made, done=done)
+    if answered is not None:
+        return answered
     if earlier["request_hash"] != request_hash:
         return other()
-    if earlier["state"] == "done":
-        return done()
     journal.take(earlier)
     if made_id is None and journal.again_unsent(earlier):
         # No request of it went: none made anything to look for.

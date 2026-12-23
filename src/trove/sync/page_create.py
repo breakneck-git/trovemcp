@@ -34,7 +34,6 @@ from trove.sync.pages import by_id, props_as_read
 from trove.sync.write_journal import (
     LIST_DELAY,
     LOOK_BACK,
-    UNKNOWN,
     VERSION_UNKNOWN,
     WITHOUT_OUTCOME,
     Failed,
@@ -43,6 +42,7 @@ from trove.sync.write_journal import (
     after_of,
     allow,
     before_repeat,
+    by_itself,
     failure,
     held_to_asked,
     key_checked,
@@ -59,14 +59,15 @@ from trove.write_values import REQUEST_BYTES_MAX, Planned, emoji_icon
 
 
 @dataclass(frozen=True)
-class _Create:
-    """One page to make, checked: the request to POST and what it should hold."""
+class _Form:
+    """A create request checked in all but the values of its properties: what its key is
+    looked up by, and what a write done answers it with."""
 
     source: Source
     schema: dict
     names: Mapping[str, str]
-    api: dict
-    planned: list[Planned]
+    # The parent as the POST names it.
+    parent: dict
     icon: dict | None
     body: str | None
     # The blocks the body makes, parsed once.
@@ -80,6 +81,20 @@ class _Create:
     asked: dict
     # The client's count of pauses before its place was first looked at.
     since: int
+
+    def request_hash(self) -> str:
+        return hashlib.sha256(canonical_json({
+            "op": "create_page", **self.asked, "body": self.body,
+        }).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class _Create(_Form):
+    """One page to make, its values checked too: the request to POST and what it should
+    hold."""
+
+    api: dict
+    planned: list[Planned]
 
 
 class _Found(NamedTuple):
@@ -120,14 +135,13 @@ class PageCreates:
     def create(self, journal: Journal, profile: Profile, request: dict,
                parse: Callable[[str], body_blocks.Parsed]) -> dict:
         """A new page in a collection, by one POST with its body (`parse`: its
-        markdown's, `body_write.parsed_ahead`); its idempotency key looked up first."""
+        markdown's, `body_write.parsed_ahead`); its idempotency key looked up first,
+        before the values of its properties are read (`_create_again`)."""
         key = key_checked(request.get("idempotency_key"))
-        create = self._checked(journal, profile, request, parse=parse)
-        request_hash = hashlib.sha256(canonical_json({
-            "op": "create_page", **create.asked, "body": create.body,
-        }).encode()).hexdigest()
-        journal.note(request_hash=request_hash)
+        form = self._form(journal, profile, request, parse=parse)
+        journal.note(request_hash=form.request_hash())
         if request.get("dry_run"):
+            create = self._valued(profile, form)
             self._places.of_collection(create.source, create.template)
             notion_request = {"method": "POST", "path": "/v1/pages", "body": create.api}
             return body_write.warned(
@@ -140,10 +154,11 @@ class PageCreates:
                 "SELECT * FROM writes WHERE idempotency_key = ?", (key,)
             ).fetchone()
             if earlier is not None:
-                answer = self._create_again(journal, profile, earlier, create, request_hash)
+                answer = self._create_again(journal, profile, earlier, form)
                 # The page of another request does not hold this one's body.
                 return answer if answer.get("input_differed") \
-                    else body_write.warned(answer, create.changed)
+                    else body_write.warned(answer, form.changed)
+        create = self._valued(profile, form)
         self._open_create(journal, create, key)
         return body_write.warned(self._post(journal, profile, create), create.changed)
 
@@ -159,12 +174,12 @@ class PageCreates:
                                                    "body_plain": _body_plain(create)})
         journal.open("pending", **fields)
 
-    def _checked(
+    def _form(
         self, journal: Journal | None, profile: Profile, request: Mapping[str, Any], *,
         parse: Callable[[str], body_blocks.Parsed],
-    ) -> _Create:
-        """The page a create request asks for, checked against the collection's
-        schema and the profile's level on it."""
+    ) -> _Form:
+        """The page a create request asks for, checked against the profile's level on its
+        collection; the values of its properties are not read yet (`_valued`)."""
         since = self._client.pauses()
         parent = request.get("parent")
         template = write_place.template(request.get("template"))
@@ -201,20 +216,35 @@ class PageCreates:
         if held is None:
             raise Refused("unknown_collection", f"collection {name!r} is not synced yet")
         schema = json.loads(held["schema_json"] or "{}")
-        planned = page_values.plan_values(properties, schema, {}, request,
-                                          option_fields=profile.option_fields(name))
+        made = parse(body) if body else body_blocks.Parsed([])
+        return _Form(
+            source=source, schema=schema,
+            names={p["id"]: n for n, p in (schema.get("properties") or {}).items()},
+            parent=api_parent, icon=icon_object, body=body, tree=made.blocks,
+            changed=made.changed,
+            template=template,
+            asked={"parent": parent, "properties": properties, "icon": icon,
+                   **({"template": template.get("template_id", "default")}
+                      if template is not None else {})},
+            since=since,
+        )
+
+    def _valued(self, profile: Profile, form: _Form) -> _Create:
+        """The page asked with the values of its properties, checked against the
+        collection's schema, and the request that makes it."""
+        planned = page_values.plan_values(
+            form.asked["properties"], form.schema, {}, form.asked,
+            option_fields=profile.option_fields(form.source.name))
         api: dict[str, Any] = {
-            "parent": api_parent,
+            "parent": form.parent,
             "properties": {p.pid: {p.kind: p.api} for p in planned},
         }
-        if icon_object is not None:
-            api["icon"] = icon_object
-        if template is not None:
-            api["template"] = template
-        made = parse(body) if body else body_blocks.Parsed([])
-        tree = made.blocks
-        children = body_blocks.one_request(tree)
-        body_read.readable(tree, "create")
+        if form.icon is not None:
+            api["icon"] = form.icon
+        if form.template is not None:
+            api["template"] = form.template
+        children = body_blocks.one_request(form.tree)
+        body_read.readable(form.tree, "create")
         if children:
             api["children"] = children
         size = len(json.dumps(api, ensure_ascii=False).encode())
@@ -224,21 +254,11 @@ class PageCreates:
                 f"the request is {size} bytes; Notion takes at most 500 KB "
                 f"({REQUEST_BYTES_MAX} bytes) in one",
             )
-        return _Create(
-            source=source, schema=schema,
-            names={p["id"]: n for n, p in (schema.get("properties") or {}).items()},
-            api=api, planned=planned, icon=icon_object, body=body, tree=tree,
-            changed=made.changed,
-            template=template,
-            asked={"parent": parent, "properties": properties, "icon": icon,
-                   **({"template": template.get("template_id", "default")}
-                      if template is not None else {})},
-            since=since,
-        )
+        return _Create(**vars(form), api=api, planned=planned)
 
     def _allow_parent(self, profile: Profile, create: _Create) -> None:
         """Refused `forbidden` unless the profile still holds the place the page is
-        made in, by the check `_checked` made of it: the page it goes under, read up
+        made in, by the check `_form` made of it: the page it goes under, read up
         its chain; a collection asks Notion nothing."""
         level = OP_LEVEL["create_page"]
         under = create.api["parent"].get("page_id")
@@ -248,13 +268,26 @@ class PageCreates:
             self._places.allow_page(profile, level, under)
 
     def _create_again(
-        self, journal: Journal, profile: Profile, earlier: sqlite3.Row, create: _Create,
-        request_hash: str,
+        self, journal: Journal, profile: Profile, earlier: sqlite3.Row, form: _Form,
     ) -> dict:
         """A key seen before, by the one rule of a retry with a key (`retry_keyed`):
         done, it answers that page; with the page's id known, it takes that page;
         otherwise it looks for the page in the collection and makes it only when there
-        is none. Another request goes as `_create_instead` says."""
+        is none. Another request goes as `_create_instead` says.
+
+        A row that answers by itself (`by_itself`) does so whatever became of the
+        schema since. For any other the values are read before the row is taken: a
+        refusal after it would close the row of a page that may have been made."""
+        request_hash = form.request_hash()
+
+        def done() -> dict:
+            return self._made_before(earlier, form)
+
+        answered = by_itself(earlier, request_hash, made="page", done=done)
+        if answered is not None:
+            return answered
+        create = self._valued(profile, form)
+
         def known() -> dict:
             return self._take_made(journal, create, self._known(earlier), created=False)
 
@@ -267,28 +300,24 @@ class PageCreates:
 
         return retry_keyed(
             journal, earlier, request_hash, made="page", made_id=earlier["target_id"] or None,
-            done=lambda: self._made_before(earlier, create),
-            send=lambda: self._post(journal, profile, create), look=look,
+            done=done, send=lambda: self._post(journal, profile, create), look=look,
             other=lambda: self._create_instead(journal, profile, earlier, create), known=known,
         )
 
     def _create_instead(
         self, journal: Journal, profile: Profile, earlier: sqlite3.Row, create: _Create
     ) -> dict:
-        """Another request with the key of a write: a
-        client that retries regenerates its text. A write done keeps its key. A
-        write left without an outcome is looked for as it asked, once Notion lists
-        a page that fresh: found, it answers that page; none, it did not land, and
-        the key goes to the new request."""
-        mismatch = key_mismatch(earlier, "page")
-        if earlier["state"] not in ("pending", UNKNOWN):
-            raise mismatch
+        """Another request with the key of a write: a client that retries regenerates its
+        text. The write was left without an outcome (`by_itself` answers for any other):
+        it is looked for as it asked, once Notion lists a page that fresh: found, it
+        answers that page; none, it did not land, and the key goes to the new request."""
         asked = after_of(earlier).get("asked")
         if not isinstance(asked, dict):
-            raise mismatch
+            raise key_mismatch(earlier, "page")
         other_listed(journal, earlier, "page")
         try:
-            before = self._checked(None, profile, asked, parse=body_blocks.parsed)
+            before = self._valued(profile, self._form(None, profile, asked,
+                                                      parse=body_blocks.parsed))
         except Refused as exc:
             raise Refused(
                 exc.code,
@@ -329,14 +358,14 @@ class PageCreates:
         return _Found(page, fetched_at,
                       tuple(held.get("not_as_asked") or ()), held.get("body_told") is True)
 
-    def _made_before(self, earlier: sqlite3.Row, create: _Create) -> dict:
+    def _made_before(self, earlier: sqlite3.Row, form: _Form) -> dict:
         """The answer to a key whose write is done: the page as Trove holds it, no
         request to Notion."""
         page_id = earlier["target_id"]
         row = self._conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
         if row is None:
             page = self._places.get(page_id)
-            shown, version = page_values.shown(page_id, page, create.names,
+            shown, version = page_values.shown(page_id, page, form.names,
                                                self._page_writes.version(page))
         else:
             version = stored_version(json.loads(row["props_json"]), row["incomplete_json"],
@@ -347,7 +376,7 @@ class PageCreates:
                 version=version,
             )
             shown = flatten_page(page_values.readable(json.loads(row["props_json"])), meta,
-                                 dict(create.names))
+                                 dict(form.names))
         not_as_asked = after_of(earlier).get("not_as_asked")
         return {"ok": True, "write_id": earlier["id"], "id": page_id, "url": page_url(page_id),
                 "created": False, "page": shown, "version": version, "diff": {},
