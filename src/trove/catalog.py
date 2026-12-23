@@ -168,7 +168,8 @@ _SEARCH = (f"SELECT ok, error, started_at FROM sync_runs WHERE {db.SEARCH_ENDED}
 _FULL_FAILURES = ("SELECT started_at, error FROM sync_runs WHERE kind = 'full' "
                   "AND collection = ? AND NOT ok AND started_at > ? ORDER BY started_at")
 # The end of the first pass of the edits that passed after a moment. The row of an hour
-# with no edits begins with the hour (`write.add_to_hour`), and ends with the last pass of it.
+# with no edits begins with the hour (`write.add_to_hour`), and ends when the last pass of it
+# was recorded, which may be later than that pass ended (`IdleEnds`).
 _EDITS_READ = ("SELECT min(finished_at) FROM sync_runs "
                "WHERE kind IN ('incremental', 'incremental_idle') AND collection = ?1 AND ok "
                "AND started_at >= substr(?2, 1, 13) AND finished_at > ?2")
