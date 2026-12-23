@@ -232,6 +232,54 @@ def test_a_path_to_an_undeclared_date_is_grouped_by_a_bucket(dated: SyncDb) -> N
             {"key": "2026-10", "value": 1}]
 
 
+# A range on a field whose type is never a date.
+
+
+@pytest.mark.parametrize(("kind", "value"), [
+    ("rich_text", None), ("select", None), ("status", None), ("number", 5), ("number", None),
+    ("checkbox", True), ("url", None), ("email", None), ("phone_number", None),
+    ("multi_select", []), ("people", []),
+], ids=str)
+def test_a_range_on_a_type_that_is_never_a_date_is_refused_whatever_the_pages_hold(
+    dated: SyncDb, kind: str, value: Any
+) -> None:
+    loans_with(dated, "Entered", kind, value)
+    tools = tools_of(settings_for(dated.path))
+
+    for operator in RANGES:
+        with pytest.raises(BadCondition, match=f"Entered.*{kind}.*{operator}"):
+            tools.query("loans", {"Entered": {operator: "2026-10-10"}})
+    with pytest.raises(BadCondition, match="Entered"):
+        tools.aggregate("loans", "Fee", where={"any_of": [
+            {"Fee": 5}, {"Entered": {"before": "2026-10-10"}}]})
+
+
+def test_a_range_on_the_title_or_a_key_of_the_page_that_is_no_date_is_refused(
+    dated: SyncDb,
+) -> None:
+    tools = tools_of(settings_for(dated.path))
+
+    for field in ("Name", "Status", "url", "id", "version", "archived"):
+        with pytest.raises(BadCondition, match=f"{field}.*before"):
+            tools.query("loans", {field: {"before": "2026-10-10"}})
+
+
+def test_a_section_with_a_range_on_no_date_is_broken_and_says_why(dated: SyncDb) -> None:
+    tools = tools_of(settings_for(dated.path), Scenarios(briefing_sections=(
+        {"title": "late", "collection": "loans", "where": {"Name": {"before": "$today"}}},)))
+
+    (section,) = tools.briefing()["sections"]
+    assert "Name" in section["broken"] and "before" in section["broken"], section
+
+
+def test_a_range_on_a_formula_that_gives_a_date_as_text_selects_by_it(dated: SyncDb) -> None:
+    """The schema does not say what a formula gives."""
+    loans_with(dated, "Computed", "formula", {"type": "string", "string": "2026-10-01"})
+    tools = tools_of(settings_for(dated.path))
+
+    assert names(tools.query("loans", {"Computed": {"before": "2026-10-05"}})) == ["Drill"]
+
+
 # A range on a field that is no date and holds an object or a list.
 
 

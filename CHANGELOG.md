@@ -43,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field and the values there are. Before, no page had a date by it: a range answered 0
   with no word of why. `""` on a date property now reads its start, and `"start"` or
   `"end"` on a created or last edited time reads the time: they too found no date.
+- A range of dates (`before`, `after`, `on_or_before`, `on_or_after`) on a field whose
+  type is never a date, such as a title, a text, a status, a number or a checkbox, is
+  refused, and so it is on `id`, `url`, `version` and `archived`. Before, it answered 0
+  with no word of why. A text that holds dates such as `2026-10-21` was compared as one
+  and is refused too: keep such a date in a date property. A formula that gives such a
+  text is compared as before.
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.

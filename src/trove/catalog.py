@@ -78,9 +78,10 @@ from trove.flatten import (
 from trove.join import Path as JoinPath
 from trove.join import parse_path
 from trove.notion import GONE, STOPPED
-from trove.query import condition_fields
+from trove.query import condition_fields, range_on
 from trove.schema_map import (
     BODY,
+    MAYBE_DATES,
     WINDOW_FIELD,
     WINDOW_FIELD_GONE,
     WINDOW_LINE,
@@ -719,6 +720,9 @@ class Answer:
         in `where` like a gone column: the window no longer cuts on it, so a
         condition on it would be answered from rows the window does not bound. As a
         field it is still shown, by the type of its own value.
+
+        A range of dates on a field of a type that is never a date is refused
+        whatever the pages hold: it would select none, and look like no such items.
         """
         cached = self._current(name)
         schema = cached.schema
@@ -749,6 +753,11 @@ class Answer:
                     field_name, f"{window_line(schema, pid, gone=False)}; no condition is taken on it"
                 )
             if field_name in PAGE_KEYS or pid is not None:
+                # A key of the page shadows the property of its name.
+                kind = field_name if field_name in PAGE_KEYS else schema.type_of(pid or "")
+                operator = range_on(where, field_name) if is_condition else None
+                if operator is not None and kind not in MAYBE_DATES:
+                    raise BadCondition(field_name, _no_date(field_name, kind, operator))
                 continue
             if field_name in self.page_keys_shown(name):
                 if refusal is BadShown:
@@ -969,6 +978,14 @@ def _gone(status: int, error: str | None) -> str:
     if error == STOPPED:
         return f"{reason}; {error}"
     return f"{reason}; the last sync attempt failed: {error}"
+
+
+def _no_date(field: str, kind: str | None, operator: str) -> str:
+    """Why a range of dates on the field is refused; `kind` is its type in Notion, or
+    the field itself, where it is a key of the page."""
+    what = "is no date" if kind == field else f"is of type {kind}, not a date"
+    return (f"{field} {what}, so {operator} does not select by it; a range takes a date "
+            "property, or a time a page was created or last edited")
 
 
 def _missing(schema: SchemaMap, field_name: str) -> str:

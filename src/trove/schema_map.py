@@ -143,6 +143,9 @@ _STATUS = frozenset({"status", "select"})
 _DATE_KEYS = {"date": "start", "created_time": "", "last_edited_time": ""}
 _DATES = frozenset(_DATE_KEYS)
 _RELATIONS = frozenset({"relation", "rollup"})
+# The types a value of which may be a date: the schema does not say what a formula or
+# a rollup gives, so there the values tell (`query._refuse_range_on_composite`).
+MAYBE_DATES = _DATES | {"formula", "rollup"}
 
 
 
