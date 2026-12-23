@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The refusal of a condition by name on a rollup tells to name its collection in
   `[sources.relations]` only where that can be done. Where the schemas say which database
   the rollup leads into, and Trove does not sync it, the refusal says that.
+- `status` no longer says of a database back from the trash, or shared again, that no full
+  pass has passed because it is in the trash. Its full pass counts as late once passes have
+  gone on for twice its period after the last one that was refused.
 
 ## [0.4.0] - 2026-12-24
 

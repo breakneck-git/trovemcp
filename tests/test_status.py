@@ -92,6 +92,53 @@ def test_status_names_a_full_pass_overdue_while_the_edits_come_in(sync_db: SyncD
         f"no full pass has passed since {NOW}, one is due every 1440 minutes: {failed}")
 
 
+REFUSED_SOURCE = ["it is in the trash in Notion", "Notion answered 404 (object_not_found)",
+                  "Notion answered 404", "Notion answered 403 (restricted_resource)"]
+OF_THE_PASS = ["Notion is unavailable: network error (URLError)",
+               "Notion answered 400 (validation_error)", "window field deleted"]
+
+
+def _loans_problems(sync_db: SyncDb, failed: str, read_at: str) -> list[str]:
+    """What `status` says of loans, last read whole at NOW (08:00), its full pass of 10:00
+    failed for `failed`, and a pass of the edits passed at `read_at`."""
+    write.record_full(sync_db.conn, "loans", "2026-10-18T10:00:00.000Z", failed)
+    sync_db.succeed("loans", read_at)
+    catalog = Catalog(settings_for(sync_db.path),
+                      now=lambda: datetime.fromisoformat(read_at))
+    return [line for line in catalog.problems() if line.startswith("loans:")]
+
+
+OVERDUE = f"loans: no full pass has passed since {NOW}, one is due every 15 minutes"
+
+
+@pytest.mark.parametrize("failed", REFUSED_SOURCE)
+def test_a_refusal_of_the_source_that_is_over_is_not_the_cause_of_a_late_full_pass(
+    sync_db: SyncDb, failed: str
+) -> None:
+    """The source answered since. Its full pass is due from the refusal on: late by twice
+    its period, it is named with no cause."""
+    assert _loans_problems(sync_db, failed, "2026-10-18T10:01:00.000Z") == []
+    assert _loans_problems(sync_db, failed, "2026-10-18T10:30:00.000Z") == []
+    assert _loans_problems(sync_db, failed, "2026-10-18T10:31:00.000Z") == [OVERDUE]
+
+
+@pytest.mark.parametrize("failed", REFUSED_SOURCE)
+def test_a_refusal_no_pass_has_passed_since_is_the_cause_of_a_late_full_pass(
+    sync_db: SyncDb, failed: str
+) -> None:
+    assert _loans_problems(sync_db, failed, "2026-10-18T09:59:00.000Z") == [
+        f"{OVERDUE}: {failed}"]
+
+
+@pytest.mark.parametrize("failed", OF_THE_PASS)
+def test_any_other_failure_stays_the_cause_of_a_late_full_pass(
+    sync_db: SyncDb, failed: str
+) -> None:
+    """A pass of the edits that passes proves nothing of what a full pass meets."""
+    assert _loans_problems(sync_db, failed, "2026-10-18T10:01:00.000Z") == [
+        f"{OVERDUE}: {failed}"]
+
+
 def test_a_full_pass_a_new_process_has_not_got_to_is_named_once_it_is_late(
     sync_db: SyncDb
 ) -> None:

@@ -142,6 +142,23 @@ def test_a_database_trove_brings_back_is_read_by_the_next_pass(stand: Stand, how
     assert stand.daemon.writes()[-1]["state"] == "done"
 
 
+def test_a_database_back_from_a_long_stay_in_the_trash_is_no_problem(stand: Stand) -> None:
+    """Its last full pass that passed is as old as the stay, and the last one failed for
+    what is over."""
+    stand.trash()
+    for _ in range(3):
+        stand.full()
+    assert stand.tools.status()["problems"] == [f"example_db: {IN_TRASH}"]
+
+    stand.call("restore_database", collection="example_db")
+    stand.tick()
+
+    report = stand.tools.status()
+    assert stand.query() == ["Item 1", "Item 2"]
+    assert report["problems"] == []
+    assert report["freshness"]["warning"] is None
+
+
 def test_every_collection_of_the_database_is_read_by_the_next_pass(
     stand: Stand, fake: FakeNotion
 ) -> None:

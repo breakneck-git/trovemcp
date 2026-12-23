@@ -80,7 +80,7 @@ from trove.flatten import (
 )
 from trove.join import Path as JoinPath
 from trove.join import parse_path
-from trove.notion import GONE, IN_TRASH, STOPPED
+from trove.notion import GONE, IN_TRASH, REFUSED, STOPPED
 from trove.query import condition_fields, range_on, refuse_mistyped
 from trove.schema_map import (
     BODY,
@@ -1316,18 +1316,34 @@ def _full_overdue(
     A process that started at `started_at` after a stop asked for
     (`_catching_up_since`) catches up on the edits of the time it was down first, and its full pass comes after: until one
     has ended since the start, passed or failed, none is overdue, for twice
-    `period_s` from the start at most (a full pass that never gets to end is)."""
+    `period_s` from the start at most (a full pass that never gets to end is).
+
+    A source that refused the last full pass and has answered since (`_refusal_over`), one
+    back from the trash say, is no cause any more, and its full pass is due from then on."""
     error = row["full_error"] if row["full_error"] != STOPPED else None
-    last = _moment(row["full_success_at"])
-    if last is None:
+    last = due_from = _moment(row["full_success_at"])
+    if _refusal_over(row):
+        error, due_from = None, _moment(row["full_error_at"])
+    if last is None or due_from is None:
         return f"no full pass has passed yet: {error}" if error else None
     latest = _moment(row["success_at"])
-    if latest is None or (latest - last).total_seconds() <= 2 * period_s:
+    if latest is None or (latest - due_from).total_seconds() <= 2 * period_s:
         return None
     if _catching_up(row, period_s, now, _moment(started_at)):
         return None
     return (f"no full pass has passed since {row['full_success_at']}, one is due every "
             f"{period_s / 60:g} minutes" + (f": {error}" if error else ""))
+
+
+def _refusal_over(row: dict[str, Any]) -> bool:
+    """Whether the last full pass failed on a refusal of the data source itself (it is in
+    the trash, a 404, a 403) and a pass begun after it passed: the source answers. What
+    else fails a full pass, one that reads only the edits may not meet."""
+    refusals = tuple(f"Notion answered {status}" for status in REFUSED)
+    if not (row["full_error"] or "").startswith((IN_TRASH, *refusals)):
+        return False
+    failed, passed = _moment(row["full_error_at"]), _moment(row["success_at"])
+    return failed is not None and passed is not None and passed > failed
 
 
 def _catching_up_since(meta: dict[str, str]) -> str | None:
