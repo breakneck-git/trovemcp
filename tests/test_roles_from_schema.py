@@ -1032,6 +1032,13 @@ def test_a_rollup_into_a_database_the_schemas_name_is_not_told_to_name_its_colle
         assert "sources.relations" not in str(refused.value)
 
 
+def test_a_rollup_into_a_database_out_of_the_sync_says_so(sync_db: SyncDb) -> None:
+    tools = _tools_with(_lost(_excluded, "members"), sync_db)
+    for where in ({"Borrower": "Greta"}, {"Borrower.Name": "Greta"}):
+        with pytest.raises(BadCondition, match="points at a database Trove does not sync"):
+            tools.query("checkins", where)
+
+
 @_BY_REASON
 def test_a_rollup_into_a_synced_database_that_cannot_be_read_says_why(
     sync_db: SyncDb, how: Callable[..., Settings], reason: str
