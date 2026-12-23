@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import re
 import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -201,6 +202,13 @@ def test_the_demo_answers_what_a_newcomer_would_ask_it(demo: Answer) -> None:
 
     assert listed.result.items
     assert by_week.result.groups and by_editor.result.groups
+
+
+def test_the_demo_titles_take_the_right_article(demo: Answer) -> None:
+    titles = [m["Title"] for m in demo.load("manuscripts").items]
+    titles += [r["Headline"] for r in demo.load("reviews").items]
+    assert any(re.search(r"\bAn [AEIOU]", title) for title in titles)
+    assert [t for t in titles if re.search(r"\bA [AEIOU]", t)] == []
 
 
 def test_conditions_part_the_demo_into_live_and_finished_manuscripts(demo: Answer) -> None:

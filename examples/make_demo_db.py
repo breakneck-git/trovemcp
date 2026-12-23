@@ -15,6 +15,7 @@ produces the same database.
 from __future__ import annotations
 
 import random
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -195,6 +196,11 @@ def _options(rows: list[dict[str, Any]], name: str) -> list[dict[str, str]]:
     return [{"id": f"opt-{v}", "name": v} for v in sorted(held)]
 
 
+def title(rng: random.Random) -> str:
+    drawn = rng.choice(TITLE_FORMS).format(rng.choice(TITLE_WORDS))
+    return re.sub(r"^A (?=[AEIOU])", "An ", drawn)
+
+
 def generate() -> dict[str, list[dict[str, Any]]]:
     """The invented rows, one flat dict per page, by collection."""
     rng = random.Random(7)
@@ -241,7 +247,7 @@ def generate() -> dict[str, list[dict[str, Any]]]:
         manuscripts.append(
             {
                 "id": uid("m", i),
-                "Title": rng.choice(TITLE_FORMS).format(rng.choice(TITLE_WORDS)),
+                "Title": title(rng),
                 "Stage": rng.choice(stages),
                 "Author": [author["id"]],
                 # A rollup reaches through the author, so it nests one level
