@@ -101,7 +101,7 @@ from trove.sync import (
     write_journal,
     writeback,
 )
-from trove.sync.write_socket import Peer, WriteServer, kernel_peer
+from trove.sync.write_socket import Peer, Place, WriteServer, kernel_peer
 from trove.sync.writes import WriteService
 
 log = logging.getLogger("trove.sync")
@@ -870,10 +870,14 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
           writers: accounts.Accounts, peer: Peer | None, heartbeat_url: str | None) -> None:
     """Open the database and run the sync on it, with the socket for writes where
     there is a [write], until `stop`; the database closed at the end, however it ends."""
-    conn = _open(settings.host.db_path)
+    # The place of the socket before anything is written: an older daemon, which takes no
+    # lock on the database, is met there, and writes on once this one is refused.
+    place = Place(settings.write.socket) if settings.write is not None else None
+    conn: db.WriterConnection | None = None
     runner: Runner | None = None
     server: WriteServer | None = None
     try:
+        conn = _open(settings.host.db_path)
         # Rows an older daemon wrote, before anything else writes the journal.
         scrubbed = write_journal.scrub_signed_links(conn)
         if scrubbed:
@@ -896,6 +900,7 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
                 settings.write.socket,
                 WriteService(conn, client, settings, profiles, accounts=writers),
                 peer=peer,
+                place=place,
             )
             server.start()
         runner.run(stop)
@@ -903,6 +908,9 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
         # The socket first: a write under way ends before the writer closes.
         if server is not None:
             server.close()
+        elif place is not None:
+            place.release()
         if runner is not None:
             runner.close()
-        db.close_writer(conn, settings.host.db_path)
+        if conn is not None:
+            db.close_writer(conn, settings.host.db_path)

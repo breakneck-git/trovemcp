@@ -13,6 +13,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -22,6 +23,7 @@ from typing import Any
 import pytest
 from daemon import ask
 from db_fixtures import write_toml
+from test_people_kept import MAIL, dump, older_rows
 from test_server_stdio import _call, _payload
 from test_sync_heartbeat import monitor, ran, said  # noqa: F401 - fixture
 from test_sync_runner import (  # noqa: F401 - fixture
@@ -34,6 +36,9 @@ from test_sync_runner import (  # noqa: F401 - fixture
 
 from trove import db
 from trove.errors import SocketNotTaken
+from trove.notion import NotionClient
+from trove.settings import load_settings
+from trove.sync import accounts, db_lock, people, runner, write_socket, writes
 from trove.sync.write_socket import WriteServer
 
 # One pass at the start and then nothing: what changes afterwards, another changed.
@@ -358,6 +363,84 @@ def test_a_socket_another_sync_takes_writes_on_is_refused_in_one_line(
         assert first.poll() is None
         answer = ask(taken, {"op": "none"})
         assert answer["code"] == "invalid_value"
+
+
+def _older(path: Path) -> dict[str, list[tuple]]:
+    """A database an older `trove-sync` left at `path`, the mark of a start in it, and
+    all it holds."""
+    conn = db.open_writer(path)
+    older_rows(conn, [])
+    db.set_meta(conn, "process_started_at", NOW, NOW)
+    db.close_writer(conn, path)
+    return _all(path)
+
+
+def _all(path: Path) -> dict[str, list[tuple]]:
+    raw = sqlite3.connect(path)
+    try:
+        return dump(raw)
+    finally:
+        raw.close()
+
+
+@pytest.mark.parametrize("by", ["an older sync", "a sync with a lock", "a file"])
+def test_a_start_refused_the_socket_changes_nothing_in_the_database(
+    tmp_path: Path, short_dir: Path, fake, by: str
+) -> None:
+    """A sync of 0.3.2 or older takes no lock: one at work on the database is met at
+    the socket. It writes on after the refusal, so the rows are not marked as clean."""
+    path, taken = tmp_path / "t.db", short_dir / "w.sock"
+    before = _older(path)
+    assert MAIL in repr(before)
+    lock = None
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as live:
+        if by == "a file":
+            taken.write_text("kept")
+        elif by == "an older sync":
+            live.bind(str(taken))
+            live.listen()
+        else:
+            lock = db_lock.take(taken)
+        try:
+            line = refused_after_its_log(
+                process_env(tmp_path, fake.base_url, _writing(tmp_path, taken)))
+        finally:
+            if lock is not None:
+                db_lock.give_back(lock)
+
+    assert "cannot be taken" in line
+    assert _all(path) == before
+
+
+@pytest.mark.parametrize("at", [
+    (runner, "_open"), (people, "scrub"), (runner.Runner, "start"),
+    (write_socket, "_Server"), (writes.WriteService, "open"), (runner.Runner, "run"),
+], ids=lambda at: at[1])
+def test_the_place_of_the_socket_is_given_back_however_the_start_ends(
+    tmp_path: Path, short_dir: Path, fake, monkeypatch: pytest.MonkeyPatch,
+    at: tuple[Any, str]
+) -> None:
+    taken = short_dir / "w.sock"
+    for key, value in process_env(tmp_path, fake.base_url, _writing(tmp_path, taken)).items():
+        if key.startswith("TROVE_"):
+            monkeypatch.setenv(key, value)
+    settings = load_settings(tmp_path / "trove.toml")
+
+    def broken(*_args: Any, **_kwargs: Any) -> None:
+        # The place is held by then: a second sync is refused.
+        with pytest.raises(db_lock.Taken):
+            db_lock.take(taken)
+        raise RuntimeError("stopped here")
+
+    monkeypatch.setattr(*at, broken)
+    client = NotionClient("invented", version=settings.sync.notion_version,
+                          base_url=fake.base_url, rps=1000)
+    with pytest.raises(RuntimeError, match="stopped here"):
+        runner._sync(settings, client, threading.Event(), accounts.resolve(None, "t"),
+                     None, None)
+
+    db_lock.give_back(db_lock.take(taken))
+    assert not taken.exists()
 
 
 @pytest.mark.parametrize("left", ["a file", "no directory"])

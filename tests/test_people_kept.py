@@ -27,7 +27,7 @@ from test_sync_runner import CONFIG, DS_A, process_env, trove_sync, wait_for_run
 
 from trove import db
 from trove.flatten import strip_record, strip_volatile
-from trove.sync import people, write
+from trove.sync import people, rewrite, write, write_journal
 from trove.version import canonical_json, page_version, schema_hash
 
 MAIL = "ada.corran@example.test"
@@ -415,21 +415,25 @@ def test_a_start_stopped_part_way_is_made_whole_by_the_next(
 ) -> None:
     whole = sqlite3.connect(":memory:")
     old.backup(whole)
-    monkeypatch.setattr(people, "BATCH", 1)
+    monkeypatch.setattr(rewrite, "BATCH", 1)
     commit = write.transaction
-    done: list[int] = []
+
+    def with_mail(conn: sqlite3.Connection) -> int:
+        return conn.execute("SELECT count(*) FROM pages WHERE instr(props_json, ?)",
+                            (MAIL,)).fetchone()[0]
+
+    first = with_mail(old)
 
     def stopping(conn: sqlite3.Connection) -> Any:
-        if len(done) == 2:
+        if with_mail(conn) < first:
             raise KeyboardInterrupt
-        done.append(1)
         return commit(conn)
 
     monkeypatch.setattr(write, "transaction", stopping)
     with pytest.raises(KeyboardInterrupt):
         people.scrub(old)
     monkeypatch.setattr(write, "transaction", commit)
-    assert MAIL in repr(dump(old))
+    assert with_mail(old) == first - 1
 
     people.scrub(old)
 
@@ -437,6 +441,56 @@ def test_a_start_stopped_part_way_is_made_whole_by_the_next(
     kept = {t: rows for t, rows in dump(old).items() if t != "sync_state"}
     people.scrub(whole)
     assert kept == {t: rows for t, rows in dump(whole).items() if t != "sync_state"}
+
+
+SIGNED = {"type": "file", "file": {"url": "https://files.example.test/a?sig=1",
+                                   "expiry_time": "2026-12-01T01:00:00.000Z"}}
+
+
+@pytest.mark.parametrize(("table", "scrub"), [
+    ("pages", people.scrub), ("writes", people.scrub),
+    ("writes", write_journal.scrub_signed_links),
+], ids=["people-pages", "people-writes", "links-writes"])
+def test_what_another_process_writes_during_the_scrub_is_kept(
+    sync_db: SyncDb, table: str, scrub: Any
+) -> None:
+    """A daemon of 0.3.2 or older takes no lock on the database, so it may be at work
+    beside this one. Here it writes the row right before the first transaction of the
+    scrub begins, the last moment SQLite lets it."""
+    conn = sync_db.conn
+    column, where = ("props_json", "id") if table == "pages" else ("before_json", "rowid")
+
+    def value(text_: str) -> str:
+        return canonical_json({**properties(), "left": {"id": "left", "type": "rich_text",
+                                                         "rich_text": text(text_)},
+                               "icon": SIGNED})
+
+    if table == "pages":
+        row = conn.execute("SELECT id FROM pages ORDER BY rowid LIMIT 1").fetchone()[0]
+        conn.execute("UPDATE pages SET props_json = ? WHERE id = ?", (value("first"), row))
+    else:
+        row = conn.execute(
+            "INSERT INTO writes(created_at, op, state, before_json) "
+            "VALUES ('2026-12-01T00:00:00Z', 'update_page', 'pending', ?)",
+            (value("first"),)).lastrowid
+    other = sqlite3.connect(sync_db.path, isolation_level=None, timeout=1)
+    wrote: list[str] = []
+
+    def meanwhile(sql: str) -> None:
+        if sql.startswith("BEGIN") and not wrote:
+            other.execute(f"UPDATE {table} SET {column} = ? WHERE {where} = ?",
+                          (value("second"), row))
+            wrote.append(sql)
+
+    conn.set_trace_callback(meanwhile)
+    changed = scrub(conn)
+    conn.set_trace_callback(None)
+    other.close()
+
+    assert wrote and changed == 1
+    held = conn.execute(f"SELECT {column} FROM {table} WHERE {where} = ?", (row,)).fetchone()[0]
+    assert json.loads(held)["left"]["rich_text"] == text("second")
+    holds_no_mail(held)
 
 
 def test_a_start_after_one_of_this_version_reads_no_row(old: sqlite3.Connection) -> None:

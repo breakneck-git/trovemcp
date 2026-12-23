@@ -31,6 +31,7 @@ from trove.notion import (
 from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same
 from trove.sync import write
+from trove.sync.rewrite import rewrite
 from trove.version import canonical_json
 from trove.write_base import (
     Refused,
@@ -360,45 +361,20 @@ def scrub_signed_links(conn: sqlite3.Connection) -> int:
     daemon wrote, as `strip_record` keeps them now; return how many rows changed.
     Only the rows written since the last scrub are read: it marks the last row
     it went through (`SCRUBBED_THROUGH`), so a row an older daemon writes after
-    a downgrade is scrubbed at the next start. One row a transaction, the mark
-    moved to it in the same one, and to the last row at the end: run again, or
-    after a stop half way, it ends the same, and a row already scrubbed is not
-    read again. The daemon runs it before it writes
+    a downgrade is scrubbed at the next start. The mark moves with each batch, in
+    its transaction: run again, or after a stop half way, it ends the same, and a
+    row already scrubbed is not read again. The daemon runs it before it writes
     anything else."""
     mark = conn.execute("SELECT value FROM sync_meta WHERE key = ?",
                         (SCRUBBED_THROUGH,)).fetchone()
-    after = int(mark[0]) if mark else 0
-    last = conn.execute("SELECT MAX(id) FROM writes").fetchone()[0]
-    if last is None or last <= after:
-        return 0
-    rows = conn.execute(
-        "SELECT id, before_json, after_json FROM writes WHERE id > ? AND id <= ? AND ("
-        "before_json LIKE '%expiry_time%' OR after_json LIKE '%expiry_time%'"
-        """ OR before_json LIKE '%"url"%' OR after_json LIKE '%"url"%')""",
-        (after, last),
-    ).fetchall()
-    changed = 0
-    for row_id, *columns in rows:
-        fields: dict[str, str] = {}
-        for name, text in zip(("before_json", "after_json"), columns, strict=True):
-            if text is None:
-                continue
-            value = json.loads(text)
-            kept = strip_record(value)
-            if kept != value:
-                fields[name] = canonical_json(kept)
-        if not fields:
-            continue
-        with write.transaction(conn):
-            conn.execute(
-                f"UPDATE writes SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
-                (*fields.values(), row_id),
-            )
-            db.set_meta(conn, SCRUBBED_THROUGH, str(row_id), db.utc_now())
-        changed += 1
-    with write.transaction(conn):
-        db.set_meta(conn, SCRUBBED_THROUGH, str(last), db.utc_now())
-    return changed
+
+    def marked(_changed: list[int], through: int) -> None:
+        db.set_meta(conn, SCRUBBED_THROUGH, str(through), db.utc_now())
+
+    columns = ("before_json", "after_json")
+    linked = " OR ".join(f"{c} LIKE '%expiry_time%' OR {c} LIKE '%\"url\"%'" for c in columns)
+    return rewrite(conn, "writes", columns, linked, strip_record, marked,
+                   after=int(mark[0]) if mark else 0)
 
 
 def close_stopped(conn: sqlite3.Connection) -> int:

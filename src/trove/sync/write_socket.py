@@ -151,25 +151,53 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         return self._handle(request, peer_uid)
 
 
+class Place:
+    """The place of the socket at `path`, this process's alone from here to `release`;
+    SocketNotTaken where another process takes writes on it, or something else is there.
+
+    Nothing listens yet: a call made meanwhile is refused at once, not left waiting for
+    a server that may answer after the caller gave up."""
+
+    def __init__(self, path: Path) -> None:
+        # Held until the socket is removed: a sync that starts meanwhile would find it
+        # refusing connections, before it listens or after, and take it for a dead one's.
+        self._lock: int | None = _lock(path)
+        try:
+            _clear_stale(path)
+        except BaseException:
+            self.release()
+            raise
+
+    @property
+    def held(self) -> bool:
+        return self._lock is not None
+
+    def release(self) -> None:
+        """Give the place back; again, nothing."""
+        lock, self._lock = self._lock, None
+        if lock is not None:
+            db_lock.give_back(lock)
+
+
 class WriteServer:
     """The socket at `path`, served by `service.handle(request, peer_uid)` until
-    `close`; `peer` tells the uid of each connection (`kernel_peer` unless given)."""
+    `close`; `peer` tells the uid of each connection (`kernel_peer` unless given).
+    `place` is that of `path`, taken here unless given; `close` releases it, and so does
+    a server that could not be made."""
 
-    def __init__(self, path: Path, service: Any, peer: Peer | None = None) -> None:
+    def __init__(self, path: Path, service: Any, peer: Peer | None = None,
+                 place: Place | None = None) -> None:
         self._path = Path(path)
         # Before anything at the path is touched: a system that cannot tell
         # who connected gets no socket.
         peer = peer if peer is not None else kernel_peer(self._path)
         self._service = service
-        # Held until the socket is removed: a sync that starts meanwhile would find it
-        # refusing connections, before it listens or after, and take it for a dead one's.
-        lock = _lock(self._path)
+        self._place = place if place is not None else Place(self._path)
         try:
             self._server = self._bound(peer)
         except BaseException:
-            db_lock.give_back(lock)
+            self._place.release()
             raise
-        self._lock: int | None = lock
         self._thread = threading.Thread(
             target=self._server.serve_forever, kwargs={"poll_interval": 0.2},
             name="trove-sync-write", daemon=True,
@@ -177,6 +205,7 @@ class WriteServer:
 
     def _bound(self, peer: Peer) -> _Server:
         """The server, listening at the path; SocketNotTaken where it cannot."""
+        # Again: a sync of a version that takes no lock may have come since.
         _clear_stale(self._path)
         # Bound under a umask that leaves others out: no moment when anyone may
         # connect before the chmod. The umask is the process's, so it is put back.
@@ -201,8 +230,7 @@ class WriteServer:
     def close(self) -> None:
         """Stop taking calls, finish those under way, remove the socket. Once closed, what
         is at the path may be another's: closing again does nothing."""
-        lock, self._lock = self._lock, None
-        if lock is None:
+        if not self._place.held:
             return
         if self._thread.is_alive():
             self._server.shutdown()
@@ -211,7 +239,7 @@ class WriteServer:
         try:
             self._path.unlink(missing_ok=True)
         finally:
-            db_lock.give_back(lock)
+            self._place.release()
 
 
 def _lock(path: Path) -> int:

@@ -13,16 +13,14 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from trove import db
 from trove.flatten import strip_people, strip_record
-from trove.sync import write
-from trove.version import canonical_json
+from trove.sync.rewrite import rewrite
 
 KEY = "people.kept_by"
-# The rows of one transaction, and those held in memory at once.
-BATCH = 500
 # Each table that keeps objects of Notion: its columns, and how they are kept. The
 # former names of a schema (`schema_prev_json`) hold none of a person, nor do the icon
 # and the parent of a page; a body is kept as markdown.
@@ -49,42 +47,18 @@ def scrub(conn: sqlite3.Connection) -> int:
                               (KEY, "process_started_at")).fetchall())
     if KEY in marks and marks[KEY] == marks.get("process_started_at"):
         return 0
-    return sum(_scrub(conn, *held) for held in _HELD)
+    return sum(rewrite(conn, table, columns,
+                       " OR ".join(f"instr({c}, '\"user\"')" for c in columns), strip,
+                       partial(_read_anew, conn, table))
+               for table, columns, strip in _HELD)
 
 
-def _scrub(conn: sqlite3.Connection, table: str, columns: tuple[str, ...],
-           strip: Callable[[Any], Any]) -> int:
-    holding = " OR ".join(f"instr({c}, '\"user\"')" for c in columns)
-    source = "data_source_id" if table == "pages" else "NULL"
-    changed, after = 0, 0
-    while True:
-        rows = conn.execute(
-            f"SELECT rowid, {source}, {', '.join(columns)} FROM {table} "
-            f"WHERE rowid > ? AND ({holding}) ORDER BY rowid LIMIT ?", (after, BATCH)).fetchall()
-        updates, touched = [], set()
-        for row_id, of, *texts in rows:
-            kept = [text and _kept(text, strip) for text in texts]
-            if kept != texts:
-                updates.append((*kept, row_id))
-                touched.add(of)
-        if updates:
-            with write.transaction(conn):
-                conn.executemany(
-                    f"UPDATE {table} SET {', '.join(f'{c} = ?' for c in columns)} "
-                    "WHERE rowid = ?", updates)
-                # No page came or went: `pages_live` stands, and is not counted again.
-                conn.executemany(
-                    "UPDATE sync_state SET data_rev = data_rev + 1 WHERE collection = "
-                    "(SELECT collection FROM data_sources WHERE id = ?)",
-                    [(one,) for one in touched if one is not None])
-        changed += len(updates)
-        if len(rows) < BATCH:
-            return changed
-        after = rows[-1][0]
-
-
-def _kept(text: str, strip: Callable[[Any], Any]) -> str:
-    """The JSON `text` as `strip` leaves it; the same text where that changes nothing."""
-    value = json.loads(text)
-    kept = strip(value)
-    return text if kept == value else canonical_json(kept)
+def _read_anew(conn: sqlite3.Connection, table: str, changed: list[int], _through: int) -> None:
+    """Move the `data_rev` of the collections the pages `changed` are of. No page came or
+    went: `pages_live` stands, and is not counted again."""
+    if table == "pages" and changed:
+        conn.execute(
+            "UPDATE sync_state SET data_rev = data_rev + 1 WHERE collection IN "
+            "(SELECT collection FROM data_sources WHERE id IN (SELECT data_source_id "
+            "FROM pages WHERE rowid IN (SELECT value FROM json_each(?))))",
+            (json.dumps(changed),))
