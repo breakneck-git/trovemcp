@@ -463,16 +463,44 @@ def transaction(conn: sqlite3.Connection) -> Iterator[None]:
             raise
 
 
-def _close_to_others(path: Path) -> None:
-    """Make `path` 0640 if it is missing, else take away the bits of others."""
+def _close_to_others(path: Path) -> int | None:
+    """Make `path` 0640 if it is missing, else take away the bits of others: the mode
+    it had, where that took some."""
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
     except FileExistsError:
         mode = stat.S_IMODE(os.stat(path).st_mode)
         if mode & 0o007:
             os.chmod(path, mode & ~0o007)
-        return
+            return mode
+        return None
     os.close(fd)
+    return None
+
+
+def _refuse_foreign(conn: sqlite3.Connection) -> None:
+    """DatabaseUnfit for a file that holds something and no schema of ours: the first
+    migration writes its version in one transaction with the tables it makes."""
+    if conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
+        return
+    named = {row[0] for row in conn.execute("SELECT name FROM pragma_table_info('sync_meta')")}
+    if not {"key", "value"} <= named or _current_version(conn) == 0:
+        raise DatabaseUnfit("it is the database of another program: it holds tables, and "
+                            "none of a Trove database; name another file, or a new one")
+
+
+def _refuse_foreign_unopened(path: Path) -> None:
+    """`_refuse_foreign` before the writer opens the file: a writer's close moves into
+    it what its -wal holds, and a read-only one leaves both as they are. What cannot be
+    read so (a journal to roll back, a lock) is asked again of the writer."""
+    try:
+        conn = open_reader(path)
+        try:
+            _refuse_foreign(conn)
+        finally:
+            conn.close()
+    except (sqlite3.Error, DatabaseNotReadable):
+        return
 
 
 def open_writer(path: Path) -> WriterConnection:
@@ -485,15 +513,24 @@ def open_writer(path: Path) -> WriterConnection:
     The file is never readable by others: a new one is made with at most 0640
     (the umask may take more), and an existing one loses the bits of others.
     SQLite gives the WAL and shared-memory files the mode of the database.
+
+    The database of another program is refused (DatabaseUnfit), its file as it was.
     """
     if str(path) != ":memory:":  # no file: nothing to close
-        _close_to_others(path)
+        mode = _close_to_others(path)
+        try:
+            _refuse_foreign_unopened(path)
+        except DatabaseUnfit:
+            if mode is not None:
+                os.chmod(path, mode)
+            raise
     conn = sqlite3.connect(
         path, isolation_level=None, check_same_thread=False, factory=WriterConnection
     )
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=5000")
+        _refuse_foreign(conn)
         _enable_wal(conn)
         conn.execute("PRAGMA foreign_keys=ON")
         migrate(conn)

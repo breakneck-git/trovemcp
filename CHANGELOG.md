@@ -64,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no `TROVE_HOST` either, it said to set `TROVE_HOST` to one of an empty list.
 - A database `trove-sync` cannot open is told in one line, not in a traceback, and one
   of a newer schema is told to the monitor too (`down`).
+- `trove-sync` refuses the database of another program, in one line, and leaves the file as
+  it was. Before, a `db_path` that named one by mistake had the tables of Trove made in it.
 - With no right to read the database the server says so in the answer to each call, and
   answers again once the right is given. Before, it ended with a traceback, and the client
   said only that the connection was closed.

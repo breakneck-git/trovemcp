@@ -462,8 +462,7 @@ def test_writer_closes_its_connection_when_migrate_fails(
     with pytest.raises(DatabaseUnfit, match="newer"):
         db.open_writer(db_path)
 
-    assert len(opened) == 1
-    assert _is_closed(opened[0])
+    assert opened and all(_is_closed(conn) for conn in opened)
 
 
 def test_writer_refuses_a_file_that_stays_out_of_wal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -850,6 +849,81 @@ def test_an_existing_database_readable_by_others_is_closed_to_them(tmp_path: Pat
     db.open_writer(path).close()
 
     assert path.stat().st_mode & 0o777 == 0o640
+
+
+def _of_another(path: Path, *, wal: bool = False, script: str = "") -> sqlite3.Connection:
+    """The database of another program, open; what it committed last is in its -wal."""
+    conn = sqlite3.connect(path, isolation_level=None)
+    if wal:
+        conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(script or "CREATE TABLE contacts (name TEXT);"
+                       "INSERT INTO contacts VALUES ('Someone Invented');")
+    return conn
+
+
+def _closed(path: Path) -> None:
+    _of_another(path).close()
+
+
+def _closed_in_wal(path: Path) -> None:
+    _of_another(path, wal=True).close()
+
+
+def _killed_in_wal(path: Path) -> None:
+    """Its last commits are in the -wal alone, which nobody holds open."""
+    made = path.with_name("made.db")
+    conn = _of_another(made, wal=True)
+    for end in ("", "-wal"):
+        path.with_name(path.name + end).write_bytes(
+            made.with_name(made.name + end).read_bytes())
+    conn.close()
+    made.unlink()
+    assert path.with_name(path.name + "-wal").stat().st_size > 0
+
+
+def _with_a_table_of_our_name(path: Path) -> None:
+    _of_another(path, script="CREATE TABLE sync_meta (id INTEGER, at TEXT);").close()
+
+
+@pytest.mark.parametrize(
+    "made", [_closed, _closed_in_wal, _killed_in_wal, _with_a_table_of_our_name])
+def test_the_database_of_another_program_is_refused_and_not_touched(
+    db_path: Path, made: Callable[[Path], None]
+) -> None:
+    made(db_path)
+    db_path.chmod(0o644)
+    wal = db_path.with_name(db_path.name + "-wal")
+    before = db_path.read_bytes(), wal.read_bytes() if wal.exists() else b""
+
+    for _ in range(2):
+        with pytest.raises(DatabaseUnfit, match="another program"):
+            db.open_writer(db_path)
+
+    assert (db_path.read_bytes(), wal.read_bytes() if wal.exists() else b"") == before
+    assert db_path.stat().st_mode & 0o777 == 0o644
+
+
+def _nothing(path: Path) -> None:
+    path.write_bytes(b"")
+
+
+def _no_tables(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA user_version = 0")
+    conn.execute("VACUUM")
+    conn.close()
+
+
+@pytest.mark.parametrize("made", [_nothing, _no_tables])
+def test_a_file_with_nothing_in_it_becomes_the_database(
+    db_path: Path, made: Callable[[Path], None]
+) -> None:
+    made(db_path)
+
+    conn = db.open_writer(db_path)
+
+    assert db.migrate(conn) == db.SCHEMA_VERSION
+    conn.close()
 
 
 def test_an_in_memory_database_leaves_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

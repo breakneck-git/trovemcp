@@ -249,8 +249,16 @@ def a_newer_schema(root: Path) -> tuple[Path, str]:
                   f"({db.SCHEMA_VERSION})")
 
 
+def a_database_of_another_program(root: Path) -> tuple[Path, str]:
+    path = root / "contacts.db"
+    raw = sqlite3.connect(path)
+    raw.execute("CREATE TABLE contacts (name TEXT)")
+    raw.close()
+    return path, "it is the database of another program"
+
+
 @pytest.mark.parametrize("broken", [
-    no_directory, a_file_for_a_directory, a_newer_schema,
+    no_directory, a_file_for_a_directory, a_newer_schema, a_database_of_another_program,
     *(pytest.param(case, marks=not_root) for case in (
         no_right_to_the_file, no_right_to_write_the_file,
         no_right_to_write_a_file_closed_well, a_closed_directory,

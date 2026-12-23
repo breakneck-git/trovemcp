@@ -694,7 +694,7 @@ Clients and the server never meet it. Two things it does not stop:
 |---|---|---|
 | 0 | asked to stop (SIGTERM, SIGINT) | |
 | 1 | it failed: SQLite did (damage, no space left to write the database, an error of reading or writing), or an error nobody foresaw | a traceback |
-| 2 | the config or the database did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, a file system with no locks, another `trove-sync` at work | one line |
+| 2 | the config or the database did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, the database of another program, a file system with no locks, another `trove-sync` at work | one line |
 
 Let the service manager start it again after 1 and 2 alike: a volume that was not
 mounted yet is a 2 as well.
