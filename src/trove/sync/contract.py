@@ -8,8 +8,8 @@ set is published.
 `Exporter.export` checks every answer before it renames anything: a set against the
 contract is not published. A collection that cannot be read is no breach of it there
 (its file is `broken` and the set goes out), but `trove-export-check DIR` counts
-it a problem, as it does a missing file and mixed stamps: rc 0 is a set the readers
-can take.
+it a problem, as it does a missing file, one of a format it does not know
+(`EXPORT_FORMAT`) and mixed stamps: rc 0 is a set the readers can take.
 """
 
 from __future__ import annotations
@@ -25,6 +25,10 @@ from trove.errors import ConfigInvalid, ConfigNotFound
 from trove.settings import Shape, load_export_contract
 
 Contract = Mapping[str, Shape]
+
+# The form of an export file, by its number: `export.py` writes it into each, and the
+# check reads no other. It is here and not there, for that module imports this one.
+EXPORT_FORMAT = 1
 
 
 def _type(value: Any) -> str:
@@ -106,7 +110,8 @@ def check(
 
 def check_dir(contract: Contract, folder: Path) -> list[str]:
     """What in the export in `folder` keeps the readers from taking it: a contract
-    file missing or unreadable, a breach of the contract, stamps that differ."""
+    file missing or unreadable, or of a format this version does not know, a breach of
+    the contract, stamps that differ."""
     if not folder.is_dir():
         return [f"{folder}: no such folder"]
     problems: list[str] = []
@@ -122,6 +127,12 @@ def check_dir(contract: Contract, folder: Path) -> list[str]:
             problems.append(f"{path.name}: not an object")
             continue
         stamps[path.name] = answer.get("export_generated_at")
+        # A file that states no format is of a version before the first to state one.
+        stated = answer.get("export_format", EXPORT_FORMAT)
+        if type(stated) is not int or stated != EXPORT_FORMAT:
+            problems.append(f"{path.name}: export_format {json.dumps(stated)}: "
+                            f"this version of Trove reads {EXPORT_FORMAT}")
+            continue
         problems += check(contract, collection, answer, path.name)
     if len(set(stamps.values())) > 1:
         seen = ", ".join(f"{name} {stamp}" for name, stamp in sorted(stamps.items()))

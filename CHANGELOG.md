@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README begins with a quick start, has examples of a service for launchd and systemd,
   says how to list the property ids `trove.toml` takes, and pins the version in every
   `uvx` command: without one a new release is taken at the next start.
+- Every file of the export states the form it has: `export_format`, `1`, its second key
+  after `export_generated_at`, in a `broken` file too. `trove-export-check` counts a
+  number it does not know a problem; a file with none, of an earlier version, passes. A
+  program that takes the keys of a file by name reads it as before.
 - README lists every code a refusal begins with, and what each means. Before, the list ended
   in an ellipsis.
 - README says how long a healthy sync may send no heartbeat, and so how patient a monitor
