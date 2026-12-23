@@ -44,4 +44,5 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked
-      - run: uv run --locked pytest
+      # One process for each core of the runner, shared out as tools/full_test_run.py does.
+      - run: uv run --locked pytest -n auto
