@@ -95,7 +95,6 @@ def test_export_file_is_the_query_answer(ex: Exporter, settings: Settings, out: 
     for name in EXPORTED:
         got = json.loads((out / f"{name}.json").read_text("utf-8"))
         got.pop("export_generated_at")
-        got.pop("export_format")
         assert got == tools.query(name, limit=None, state="any", answer_chars=None)
     cat.close()
     assert sorted(files(out)) == sorted(f"{name}.json" for name in EXPORTED)
@@ -122,8 +121,7 @@ def test_the_file_is_byte_for_byte_the_answer_as_one_json_dumps_wrote_it(
     tools = Tools(cat, Scenarios())
     for name in EXPORTED:
         answer = tools.query(name, limit=None, state="any", answer_chars=None)
-        whole = json.dumps({"export_generated_at": FIRST, "export_format": 1, **answer},
-                           ensure_ascii=False)
+        whole = json.dumps({"export_generated_at": FIRST, **answer}, ensure_ascii=False)
         assert (out / f"{name}.json").read_bytes() == whole.encode("utf-8")
     loans_answer = tools.query("loans", limit=None, state="any", answer_chars=None)
     cat.close()
@@ -359,8 +357,7 @@ def test_a_gone_collection_is_published_broken(
     assert ex.export() is True
 
     notes = json.loads((out / "notices.json").read_text("utf-8"))
-    assert list(notes) == ["export_generated_at", "export_format", "broken"]
-    assert notes["export_format"] == 1
+    assert set(notes) == {"export_generated_at", "broken"}
     assert "Could not find database" in notes["broken"]
     assert {json.loads(body)["export_generated_at"] for body in files(out).values()} == {LATER}
     assert json.loads((out / "loans.json").read_text("utf-8"))["items"]  # the rest hold data
@@ -571,21 +568,6 @@ def test_a_big_file_without_a_manifest_is_judged_by_its_head(
 
     assert sum(taken) <= 64
     assert json.loads((out / "members.json").read_text("utf-8"))["export_generated_at"] == FIRST
-
-
-def test_a_file_of_a_version_that_wrote_no_format_is_the_exports(
-    ex: Exporter, out: Path
-) -> None:
-    """The stamp stays the first key, so a set 0.3.2 left with no manifest is known by
-    how it begins, and written over with the format."""
-    (out / "members.json").write_text(
-        '{"export_generated_at": "2026-10-01T00:00:00.000Z", "count": 0, "items": []}')
-
-    assert ex.export() is True
-
-    members = json.loads((out / "members.json").read_text("utf-8"))
-    assert list(members)[:2] == ["export_generated_at", "export_format"]
-    assert (members["export_generated_at"], members["export_format"]) == (FIRST, 1)
 
 
 def test_a_link_to_an_export_file_is_someone_elses(

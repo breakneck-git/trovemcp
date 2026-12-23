@@ -301,7 +301,6 @@ def test_an_export_file_has_the_names_and_the_check_takes_it(
     exporter.close()
 
     held = json.loads((out / "loans.json").read_text("utf-8"))
-    assert held["export_format"] == 1
     assert held["people"] == {ADA: {"name": "Ada Corran", "type": "person"}}
     assert held["items"][0]["Owner"] == [ADA]
     no_address(held)

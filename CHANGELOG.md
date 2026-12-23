@@ -20,10 +20,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README begins with a quick start, has examples of a service for launchd and systemd,
   says how to list the property ids `trove.toml` takes, and pins the version in every
   `uvx` command: without one a new release is taken at the next start.
-- Every file of the export states the form it has: `export_format`, `1`, its second key
-  after `export_generated_at`, in a `broken` file too. `trove-export-check` counts a
-  number it does not know a problem; a file with none, of an earlier version, passes. A
-  program that takes the keys of a file by name reads it as before.
 - `trove-export-check --max-age MINUTES` counts it a problem when the rows of a file the
   contract names were read from Notion longer ago (`freshness.success_at`), or the file
   does not say when: an export no longer written passed the check for ever. Without it a
@@ -34,8 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a rollup of these. The fields hold ids as before, and an answer with no person in it
   is what it was. Before, "whose tasks are these" had ids for an answer.
 - **The files of the export have the names of people now**, in the same key `people`: who
-  reads the folder reads them. `export_format` is still `1`, and `trove-export-check` takes
-  the files as before.
+  reads the folder reads them. `trove-export-check` takes the files as before.
 - README lists every code a refusal begins with, and what each means. Before, the list ended
   in an ellipsis.
 - README says how long a healthy sync may send no heartbeat, and so how patient a monitor

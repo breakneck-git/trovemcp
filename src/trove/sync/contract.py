@@ -8,10 +8,9 @@ set is published.
 `Exporter.export` checks every answer before it renames anything: a set against the
 contract is not published. A collection that cannot be read is no breach of it there
 (its file is `broken` and the set goes out), but `trove-export-check DIR` counts
-it a problem, as it does a missing file, one of a format it does not know
-(`EXPORT_FORMAT`), mixed stamps and, with `--max-age`, a set read too long ago. It ends
-with 0 on a set the readers can take, 1 on one they cannot, and 2 where nothing was
-checked: no contract to go by, or arguments it does not take.
+it a problem, as it does a missing file, mixed stamps and, with `--max-age`, a set read
+too long ago. It ends with 0 on a set the readers can take, 1 on one they cannot, and 2
+where nothing was checked: no contract to go by, or arguments it does not take.
 """
 
 from __future__ import annotations
@@ -32,9 +31,6 @@ from trove.settings import Shape, load_export_contract
 
 Contract = Mapping[str, Shape]
 
-# The form of an export file, by its number: `export.py` writes it into each, and the
-# check reads no other. It is here and not there, for that module imports this one.
-EXPORT_FORMAT = 1
 # A set met between two renames is read again after this long: they take far less.
 REREAD_AFTER_S = 1.0
 
@@ -133,8 +129,8 @@ def _too_old(called: str, answer: Mapping[str, Any], max_age: int) -> str | None
 
 def check_dir(contract: Contract, folder: Path, max_age: int | None = None) -> list[str]:
     """What in the export in `folder` keeps the readers from taking it: a contract
-    file missing or unreadable, or of a format this version does not know, a breach of
-    the contract, stamps that differ, rows read more than `max_age` minutes ago.
+    file missing or unreadable, a breach of the contract, stamps that differ, rows
+    read more than `max_age` minutes ago.
 
     The files are renamed into place one by one, so a set met meanwhile has two stamps,
     or lacks a file the export had not written before: it is read again once, and
@@ -172,12 +168,6 @@ def _look(contract: Contract, folder: Path, max_age: int | None) -> tuple[list[s
             problems.append(f"{path.name}: not an object")
             continue
         stamps[path.name] = answer.get("export_generated_at")
-        # A file that states no format is of a version before the first to state one.
-        stated = answer.get("export_format", EXPORT_FORMAT)
-        if type(stated) is not int or stated != EXPORT_FORMAT:
-            problems.append(f"{path.name}: export_format {json.dumps(stated)}: "
-                            f"this version of Trove reads {EXPORT_FORMAT}")
-            continue
         problems += check(contract, collection, answer, path.name)
         if max_age is not None and "broken" not in answer:
             old = _too_old(path.name, answer, max_age)

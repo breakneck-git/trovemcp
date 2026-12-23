@@ -3,8 +3,7 @@
 After every whole full pass the sync writes into `export_dir` one file per
 collection synced (`sources.known`, discovered ones too) that no override marks
 `export = false`: `<collection>.json`, the answer of MCP
-`query(<collection>, state="any")` with no limit, after `export_generated_at` and
-`export_format`, the number of the form the file has (`contract.EXPORT_FORMAT`). The
+`query(<collection>, state="any")` with no limit, plus `export_generated_at`. The
 answer is made by `answers.query` over a `Catalog` of its own (a `mode=ro`
 reader of the same database): the code is the MCP's, so the contract is one.
 
@@ -13,7 +12,7 @@ The set is of one state of the database: every file is read in one read transact
 
 The set is published whole or not at all, up to its renames. Every file is written
 to a hidden tmp beside it first. A collection that cannot be read (gone: a 404; no schema) gets
-the file `{"export_generated_at", "export_format", "broken": <reason>}`, as MCP answers for it, and the
+the file `{"export_generated_at", "broken": <reason>}`, as MCP answers for it, and the
 set is published with `export.last_error` naming it. When the database refuses the
 reader, an answer breaks the readers' contract ([export.contract], `contract.py`), a write
 fails or anything else goes wrong, the tmps are removed, nothing is
@@ -78,9 +77,8 @@ ERROR_KEY = "export.last_error"
 MANIFEST = "trove-export.manifest"
 # Its first line: a file of that name that does not begin so is not the export's.
 _MANIFEST_HEAD = b"# trove export manifest v1\n"
-# How every export file begins, whatever version wrote it: the body goes through
-# `json.dumps` with its default separators, the stamp key first. The format is the
-# second key, so a file of a version that wrote none is still known by this head.
+# How every export file begins: the body is `{"export_generated_at": stamp, **answer}`
+# through `json.dumps` with its default separators, the stamp key first.
 _HEAD = json.dumps({"export_generated_at": ""}, ensure_ascii=False)[:-2].encode("utf-8")
 # How much of a file is gathered before a write(2): the file goes to disk in pieces
 # of about this size, never as one text of the whole answer.
@@ -155,8 +153,7 @@ class Exporter:
                         error = f"{stamp} {source.name}: {exc}"
                         log.warning("export not published: %s: %s", source.name, exc)
                         break
-                    body = {"export_generated_at": stamp,
-                            "export_format": contract.EXPORT_FORMAT, **answer}
+                    body = {"export_generated_at": stamp, **answer}
                     if "broken" not in answer:  # a broken file goes out, and says why
                         breaches += contract.check(self._settings.export_contract, source.name, body)
                     tmp = self._dir / f".{source.name}.json.tmp"

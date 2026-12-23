@@ -337,9 +337,7 @@ changes between workspaces**. It holds:
   `pages` too, and that includes the ones found later: a database shared with
   the integration tomorrow is in the folder after the next full pass, whoever
   reads the folder. Each file is the answer of `query(<collection>,
-  state="any")` with no limit, after two keys of its own: `export_generated_at`, and
-  `export_format`, the number of the form the file has, `1` (a file of 0.3.2 or older
-  has none). All the files of
+  state="any")` with no limit, plus `export_generated_at`, and all the files of
   one export are of one moment of the database. Its `freshness`
   (`stale`, `age_minutes`, `warning`) is as it stood at that moment and does not
   age in the file: the export is written after a whole full pass, so a file
@@ -362,9 +360,8 @@ changes between workspaces**. It holds:
   another went through cannot be taken back, so the set stays on two stamps
   until the next export, and `export.last_error` names the files on the new one.
   Two things a reader of the folder has to know. A collection that cannot be read
-  (Notion answers 404 for it, or its schema is not there) still has its file, with three
-  keys alone: `{"export_generated_at": …, "export_format": 1, "broken": "<why>"}`, no
-  `items`; the rest of
+  (Notion answers 404 for it, or its schema is not there) still has its file, with two
+  keys alone: `{"export_generated_at": …, "broken": "<why>"}`, no `items`; the rest of
   the set is published, and `export.last_error` names it. And the keys of an item are
   the names of the properties in Notion: rename one there, and the next export has the
   new key and not the old one, with no error unless `[export.contract]` names it.
@@ -386,8 +383,7 @@ changes between workspaces**. It holds:
   `number`, `list`, `dict`, `null`). A set that breaks it is not published, and
   `trove-export-check --config trove.toml <export folder>` checks a folder
   against it. With none, every set is published. A `broken` file does not hold a set
-  back, but `trove-export-check` counts it a problem, as it does a missing file, an
-  `export_format` it does not know (a file with none passes) and two
+  back, but `trove-export-check` counts it a problem, as it does a missing file and two
   `export_generated_at` in the folder ([below](#checking-an-export-folder)). The contract looks at the keys and the types of
   the items there are, so it does not see: a property renamed in a collection with no
   items, an option renamed, what is inside a list or a date, or how old the set is (`--max-age` does).
@@ -645,7 +641,7 @@ each problem and ends with one of these codes:
 | code | why |
 |---|---|
 | 0 | the set can be read |
-| 1 | something is wrong with it: a file breaks the contract, is missing, cannot be read, is `broken` or has an `export_format` this version does not know; two `export_generated_at`; rows read longer ago than `--max-age`; no such folder |
+| 1 | something is wrong with it: a file breaks the contract, is missing, cannot be read or is `broken`; two `export_generated_at`; rows read longer ago than `--max-age`; no such folder |
 | 2 | nothing was checked: no config, one it cannot take or one with no `[export.contract]`; arguments it does not take |
 
 The files of a set are renamed into place one by one. A check that finds two

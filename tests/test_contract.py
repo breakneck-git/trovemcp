@@ -346,7 +346,7 @@ def test_a_broken_file_is_published_but_the_check_fails(
     assert _export(readers_db, out, given, LATER_DT) is True  # the set goes out
 
     assert set(json.loads((out / "notices.json").read_text("utf-8"))) == {
-        "export_generated_at", "export_format", "broken"
+        "export_generated_at", "broken"
     }
     assert _check(config, out) == 1
     printed = capsys.readouterr().out
@@ -430,34 +430,6 @@ def test_the_check_wants_one_stamp(
     assert any("export_generated_at" in p for p in contract.check_dir(given, out))
 
 
-@pytest.mark.parametrize("number", [2, 0, "1", True, None])
-@pytest.mark.parametrize("content", [{"items": [{"id": 1}]}, {"broken": "gone"}])
-def test_the_check_does_not_read_a_file_of_a_format_it_does_not_know(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: dict[str, Any], number: Any
-) -> None:
-    """What such a file holds is not known, so it is not held to the contract too."""
-    config = tmp_path / "trove.toml"
-    config.write_text('[export.contract.log.item]\nid = ["str"]\n', "utf-8")
-    (tmp_path / "log.json").write_text(json.dumps(
-        {"export_generated_at": LATER, "export_format": number, **content}), "utf-8")
-
-    assert _check(config, tmp_path) == 1
-    assert capsys.readouterr().out == (
-        f"log.json: export_format {json.dumps(number)}: this version of Trove reads 1\n")
-
-
-@pytest.mark.parametrize("stated", [{}, {"export_format": 1}])
-def test_the_check_takes_the_format_it_knows_and_a_file_that_states_none(
-    tmp_path: Path, stated: dict[str, int]
-) -> None:
-    config = tmp_path / "trove.toml"
-    config.write_text('[export.contract.log.item]\nid = ["str"]\n', "utf-8")
-    (tmp_path / "log.json").write_text(json.dumps(
-        {"export_generated_at": LATER, **stated, "items": [{"id": "a"}]}), "utf-8")
-
-    assert _check(config, tmp_path) == 0
-
-
 def test_stamps_that_are_no_text_are_compared_too(
     tmp_path: Path, waits: list[float], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -526,7 +498,6 @@ def _command(*args: str | Path, home: Path) -> subprocess.CompletedProcess[str]:
 @pytest.mark.parametrize("over", [
     pytest.param({"items": [{"id": 1}]}, id="contract-broken"),
     pytest.param({"broken": "gone"}, id="broken"),
-    pytest.param({"export_format": 2}, id="format-not-known"),
 ])
 def test_a_set_with_something_wrong_ends_the_check_with_1(
     tmp_path: Path, over: dict[str, Any]
@@ -774,7 +745,7 @@ def test_a_broken_file_is_told_once_whatever_the_age_asked(
     config = tmp_path / "trove.toml"
     config.write_text(LOG_TOML, "utf-8")
     (tmp_path / "log.json").write_text(json.dumps(
-        {"export_generated_at": LATER, "export_format": 1, "broken": "gone"}), "utf-8")
+        {"export_generated_at": LATER, "broken": "gone"}), "utf-8")
 
     assert contract.main(["--config", str(config), "--max-age", "5", str(tmp_path)]) == 1
     assert capsys.readouterr().out == "log.json: broken: gone\n"
