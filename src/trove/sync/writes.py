@@ -657,15 +657,16 @@ class WriteService:
     @contextmanager
     def _in_turn(self, call: Call) -> Iterator[str | None]:
         """The turns of the call held (`_turns`), within `_write_wait_s` for all of them:
-        None; or, when one did not come, who held it as the wait ended, those taken
+        None; or, when one did not come, who held it as the wait ended (others may have
+        held it before), those taken
         given back at once. Whatever ends the call, they are given back."""
         until = time.monotonic() + self._write_wait_s
         kept_by: str | None = None
         with ExitStack() as taken:
             for turn in self._turns(call):
                 if not turn.acquire(max(0.0, until - time.monotonic()),
-                                    holder=f"another write ({call.op})"):
-                    kept_by = turn.holder or "another write"
+                                    holder=call.op):
+                    kept_by = turn.holder or "one that has just ended"
                     taken.close()
                     break
                 taken.callback(turn.release)
@@ -725,8 +726,9 @@ class WriteService:
 
         try:
             if kept_by is not None:
-                raise Refused("busy", f"{kept_by} held the daemon for "
-                              f"{self._write_wait_s:g} s; nothing was written: call again")
+                raise Refused("busy", f"waited {self._write_wait_s:g} s for the writes before "
+                              f"it, the last of them {kept_by}; nothing was written: "
+                              "call again")
             name = call.profile_name
             # The account is checked first, before the profile file is asked for
             # the name: one that may not write is `forbidden` whatever the file

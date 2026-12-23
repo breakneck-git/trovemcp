@@ -377,9 +377,29 @@ def test_a_write_refused_busy_names_the_operation_it_waited_for(
     answer = daemon.call(profile="wide", **second)
     read.set()
 
-    assert answer["error"] == ("busy: another write (update_block) held the daemon for "
-                               "0.05 s; nothing was written: call again"), answer
+    assert answer["error"] == ("busy: waited 0.05 s for the writes before it, the last of "
+                               "them update_block; nothing was written: call again"), answer
     assert calls.done("first")["ok"] is True, calls.answers
+
+
+def test_a_write_kept_waiting_by_two_in_a_row_does_not_lay_the_whole_wait_on_the_last(
+    daemon: Daemon, calls: Calls
+) -> None:
+    turn = _turn(daemon, BODIES)
+    daemon.service._write_wait_s = 0.5
+    assert turn.acquire(0, holder="update_block")
+    calls.start("late", op="append_body", profile="wide", page_id=P1, markdown="x")
+    _until(lambda: turn.writes_waiting() == 1, "the call waits")
+    with turn._changed:  # the call that waits cannot come between the two
+        turn.release()
+        assert turn.acquire(0, holder="replace_body")
+    try:
+        answer = calls.done("late")
+    finally:
+        turn.release()
+
+    assert answer["error"] == ("busy: waited 0.5 s for the writes before it, the last of "
+                               "them replace_body; nothing was written: call again"), answer
 
 
 def test_a_write_refused_at_its_second_turn_gives_back_the_first_and_names_who_held_it(
@@ -402,7 +422,7 @@ def test_a_write_refused_at_its_second_turn_gives_back_the_first_and_names_who_h
     finally:
         _turn(daemon, OTHERS).release()
 
-    assert answer["code"] == "busy" and "a test held the daemon" in answer["error"], answer
+    assert answer["code"] == "busy" and "the last of them a test;" in answer["error"], answer
     assert free == [True]
 
 

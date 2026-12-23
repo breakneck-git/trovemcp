@@ -1148,8 +1148,8 @@ write that stands in both lines. A write that changes a body and more stands in 
 `apply_template`, a page or a database made under a page, `move_page`, and a page or a
 database sent to the trash or brought back. A `revert` stands where the write it makes
 would. A write kept waiting a minute, in both lines together, is refused `busy`, with
-nothing written: call again. The refusal names the operation it waited for, or says that
-the sync was writing a page back.
+nothing written: call again. The refusal names the last operation it waited for, though
+others may have gone before that one, or says that the sync was writing a page back.
 
 A write whose answer was lost may land late, after the last time the daemon looked for
 it: the answer then says it failed (it "did not land when last read"), has no known

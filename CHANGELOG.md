@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and what changes a body and more waits for both: a template, a page or a database made
   under a page, a move, the trash and the way back. A write of properties still waits for
   those, and for a page being made with its body. README says what waits for what.
-- A write refused `busy` names the operation it waited for:
-  `another write (update_block) held the daemon for 60 s`.
+- A write refused `busy` names the last operation it waited for: `waited 60 s for the
+  writes before it, the last of them update_block`.
 - **Breaking:** one `trove-sync` at a time works on a database: a second one is refused in one line
   that names the first by its pid, and ends with 2. Before, without `[write]` both worked,
   with twice the requests, and once one was stopped the server said that the sync was
