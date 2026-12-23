@@ -192,5 +192,22 @@ def test_a_retry_with_a_key_that_failed_once_has_a_row_and_says_the_same(
     assert answer["error"].endswith("may have landed: retry with the same key"), answer
 
 
+def test_a_call_with_a_key_that_failed_past_its_own_row_names_no_earlier_one(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It has a row of its own once the key was looked for: no earlier call held it."""
+    def broken(*_args: object) -> dict:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(NotionClient, "create_page", broken)
+
+    answer = create(daemon, properties={"Name": "Draft"}, idempotency_key="k-own")
+
+    (row,) = daemon.writes()
+    assert answer["code"] == "internal_error" and answer["write_id"] == row["id"], answer
+    assert row["idempotency_key"] == "k-own" and daemon.sent() == []
+    assert answer["error"].endswith("; nothing was written"), answer
+
+
 def _row(daemon: Daemon, write_id: int) -> dict:
     return next(r for r in daemon.writes() if r["id"] == write_id)
