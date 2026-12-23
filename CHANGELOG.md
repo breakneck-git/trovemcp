@@ -26,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `status` keeps the failure of the last search for databases in `problems` until a search
   goes through. Before, it was lost once `runs_keep_days` had passed, where full passes
   come further apart than that.
+- A page under a row of a wiki database stays in the collection of the wiki. Before, each
+  pass of the wiki put it there and each sweep of the pages outside databases took it to
+  `pages`, without the properties of the wiki and with its body read again. A profile with
+  `pages` or `page:<id>` over it writes it now; before, such a write was refused
+  `version_conflict`, to wait for a sync that changed nothing. The right to the wiki's
+  collection is still one to its rows alone, and the refusal says so. A page moved out of a
+  database in Notion is in `pages` once a full pass of the database has found it gone.
+  (#149)
+- README says what each scope of a profile covers, `page:<id>` too.
 
 ## [0.4.0] - 2026-12-24
 

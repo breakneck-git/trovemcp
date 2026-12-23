@@ -184,6 +184,8 @@ class FakeNotion:
         self._limits: dict[str, tuple[int, str | None]] = {}
         # Data sources whose queries come in an order of their own, whatever is asked.
         self._unsorted: set[str] = set()
+        # Data sources whose database is a wiki (`make_wiki`).
+        self._wikis: set[str] = set()
         self._cursorless = False
         self._flagless = False
         self._resultless = False
@@ -300,6 +302,30 @@ class FakeNotion:
             self._new_view({"data_source_id": ds_id, "database_id": db_id,
                             "name": "Default view", "type": "table"})
         database["data_sources"].append({"id": ds_id, "name": ""})
+
+    def make_wiki(self, ds_id: str) -> None:
+        """The database of the source is a wiki from now on. Notion names the parent of
+        its rows by the database, and a query of the source gives, beside the rows, the
+        pages under them, each with its own parent and the properties of the wiki; a
+        read by id and search give the same page (seen live, one level down).
+        ASSUMPTION, not seen live: a page deeper, or under a block of a row, is not
+        given."""
+        self._wikis.add(ds_id)
+        for page in self._pages.values():
+            if page["parent"].get("data_source_id") == ds_id:
+                page["parent"] = dict(self._sources[ds_id]["parent"])
+
+    def _in_source(self, ds_id: str, page: dict) -> bool:
+        """Whether a query of the source gives the page, by its parent."""
+        parent = page["parent"]
+        if parent.get("data_source_id") == ds_id:
+            return True
+        if ds_id not in self._wikis:
+            return False
+        db_id = self._sources[ds_id]["parent"]["database_id"]
+        above = self._pages.get(parent.get("page_id", ""))
+        return parent.get("database_id") == db_id or (
+            above is not None and above["parent"].get("database_id") == db_id)
 
     def database(self, db_id: str) -> dict:
         """The database as stored, for a test to look at."""
@@ -1543,7 +1569,7 @@ class FakeNotion:
         rows = [
             page
             for page in self._pages.values()
-            if page["parent"].get("data_source_id") == ds_id
+            if self._in_source(ds_id, page)
             and not page["in_trash"]
             and page["id"] not in self._hidden
         ]

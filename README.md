@@ -325,7 +325,8 @@ changes between workspaces**. It holds:
   Pages outside databases (under another page, or in the workspace) are the
   collection `pages`, with the title alone: each tick reads the ones edited
   since the last, and once a day a sweep notices the ones that went. They are
-  read only; a `[[sources]]` entry named `pages` takes `bodies` alone.
+  read only; a `[[sources]]` entry named `pages` takes `bodies` alone. A page under a row
+  of a wiki database is in the collection of the wiki instead, while that is synced.
 - `[[sources]]` — optional overrides of the data sources they name:
   `data_source_id`, the collection's `name` (lower-case letters and digits, of any script,
   and `_`), how far back to keep it (`window_field` and `window_days`,
@@ -1197,7 +1198,24 @@ comments too; `delete` moves pages to the trash and back and nothing else;
 `admin` holds them all, and the schema, the database, the views and moves
 of pages besides.
 
-and the profile a session writes by, in one of two ways:
+What a level is given on:
+
+- `"example_db"`, a collection: its rows, with their bodies and comments. Not the pages
+  under a row;
+- `"pages"`: every page outside databases, one under a row of a database too;
+- `"page:<id>"`: the page of that id and every page under it, at any depth up to 16, by
+  where Notion has them now, through the rows of databases between them too. Pages
+  outside databases alone: never a row. Each page and database on the way up must be
+  shared with the integration;
+- `"*"`: all of these.
+
+A wiki database lists the pages under its rows among its own, with its properties, so
+`query` of its collection gives them. They are still pages under a page: a profile with
+that collection alone writes its rows, not them, and is refused `forbidden`. One with
+`pages`, or `page:<id>` of the row, writes them, the properties of the wiki too, where
+Notion takes them.
+
+The third thing is the profile a session writes by, given in one of two ways:
 
 - `TROVE_PROFILE=example-editor` in the `env` of the `trove` server: every
   session that server starts in writes by it;

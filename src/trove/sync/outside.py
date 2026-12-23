@@ -2,8 +2,10 @@
 
 Search lists every page shared with the integration, those of data sources too,
 last edited first; a page whose parent is a page, a block or the workspace
-goes into `pages`, its one property the title. A pass reads down to the mark of
-the last one, less `overlap_s`: one search as a rule. Search gives no complete
+goes into `pages`, its one property the title. Not one a collection the sync reads
+holds live: a query of a wiki database gives the pages under its rows too, with the
+properties of the wiki, and there they stay until a full pass of it finds them gone.
+A pass reads down to the mark of the last one, less `overlap_s`: one search as a rule. Search gives no complete
 inventory, so being absent from it proves nothing: once a day a sweep reads
 the whole list (one the network or Notion broke on its way is tried again after
 `full_interval_s`, doubled for each such failure in a row, a day at most; any that
@@ -59,7 +61,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from trove import db
+from trove import db, sources
 from trove.errors import TroveError
 from trove.notion import (
     GONE,
@@ -547,6 +549,9 @@ def _read(
     answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters, attempt)
     pages = answer.read(client.iter_search_pages(oldest_first=oldest_first))
     refusals = PageRefusals(passes.live_page_probe(conn, client, source))
+    gone = db.gone(conn)
+    synced = {s.data_source_id for s in sources.known(conn, settings)
+              if not sources.is_pages(s) and s.name not in gone}
     while True:
         try:
             _seq, fetched_at, found = next(pages)
@@ -607,8 +612,8 @@ def _read(
         met.read_at[page["id"]] = fetched_at
         if not listed:
             met.by_id.add(page["id"])
-        if flagged_gone(page):
-            continue
+        if flagged_gone(page) or _live_in(conn, page["id"]) in synced:
+            continue  # its collection holds it: a page under a row of a wiki database
         parent = parent_page(page)
         if parent is not None and parent not in met.outside and _marked_gone(conn, parent):
             met.held[page["id"]] = (page, fetched_at, refusal)  # `_write_held` decides
@@ -641,6 +646,14 @@ def _take(
         return
     props, incomplete = relations.to_store(client, page, settings.sync.relation_page_limit)
     answer.rows.append(write.Row(page, props, version, incomplete, fetched_at))
+
+
+def _live_in(conn: sqlite3.Connection, page_id: str) -> str | None:
+    """The data source the database holds the page live in; None for none."""
+    row = conn.execute(
+        "SELECT data_source_id FROM pages WHERE id = ? AND gone_at IS NULL", (page_id,)
+    ).fetchone()
+    return None if row is None else row[0]
 
 
 def _marked_gone(conn: sqlite3.Connection, page_id: str) -> bool:

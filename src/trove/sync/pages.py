@@ -5,12 +5,13 @@ against a window, when it was last edited.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime, tzinfo
 from typing import Any
 
-from trove.flatten import strip_volatile
+from trove.flatten import page_parent, strip_volatile
 from trove.notion import NotionHTTPError
 from trove.sync.write import RunCounters, start_of
 
@@ -82,6 +83,15 @@ def parent_database(page: dict) -> str | None:
         return None
     found = parent.get("database_id")
     return found if isinstance(found, str) and found else None
+
+
+def under_held(page: dict, parent_json: str | None) -> bool:
+    """Whether Notion names, for the page as read, the very parent Trove holds it under
+    (`pages.parent_json`). False where either does not tell it."""
+    if parent_json is None:
+        return False
+    held, now = json.loads(parent_json), page_parent(page.get("parent"))
+    return held == now and (now.get("type") == "workspace" or now.get("id") is not None)
 
 
 def before_window(page: dict, field_id: str, start: datetime, tz: tzinfo) -> bool:

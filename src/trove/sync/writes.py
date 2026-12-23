@@ -175,6 +175,7 @@ from trove.sync.pages import (
     flagged_gone,
     is_database,
     props_as_read,
+    under_held,
 )
 from trove.sync.write_journal import (
     LIST_DELAY,
@@ -932,9 +933,9 @@ class WriteService:
         after the body, or, with `erase`, in place of the body read at
         `expected_body_version`. Notion applies it after it answers; nothing tells
         when, and nothing undoes an erase: the body before is kept in `before_json`."""
-        if sources.is_pages(source):
-            raise Refused("invalid_value", "a template is one of a data source's: a page "
-                          "outside databases takes none")
+        if self._outside_rows(source, page_id):
+            raise Refused("invalid_value", "a template is one of a data source's, for its "
+                          "rows: a page outside databases, or under a row of one, takes none")
         template = _template(request.get("template"))
         if template is None:
             raise Refused("invalid_value", 'template is required: "default" or the id of a '
@@ -1276,13 +1277,25 @@ class WriteService:
         `version_conflict` when that is not where Trove holds it: a move the sync
         has not seen yet. A profile with no way to hold the place Trove holds it in
         is refused before the read: the page is written only there."""
-        if sources.is_pages(source):
+        if self._outside_rows(source, page_id):
             why = write_area.nowhere(profile, level, page_id)
             if why is not None:
-                raise Refused("forbidden", why)
+                raise Refused("forbidden", _no_row(profile, level, source, page_id, why))
         else:
             _allow(profile, level, source.name)
         return self._at_place(profile, level, page_id, source)
+
+    def _parent_held(self, page_id: str) -> str | None:
+        """The parent Trove holds the page under (`pages.parent_json`)."""
+        row = self._conn.execute(
+            "SELECT parent_json FROM pages WHERE id = ?", (page_id,)).fetchone()
+        return None if row is None else row[0]
+
+    def _outside_rows(self, source: Source, page_id: str) -> bool:
+        """Whether the page, which Trove holds in `source`, is no row of a database: one
+        of `pages`, or a page under a row of a wiki database, which its collection holds
+        to be read. The right to a collection is one to its rows alone."""
+        return sources.is_pages(source) or _elsewhere(self._parent_held(page_id))
 
     @contextmanager
     def _held(self, profile: Profile, level: str, source: Source,
@@ -1335,6 +1348,9 @@ class WriteService:
                 _allow(profile, level, source.name)
             except Refused:
                 raise exc from None
+            if self._outside_rows(source, page_id):
+                raise Refused("forbidden", _no_row(profile, level, source, page_id,
+                                                   exc.message)) from None
             raise Refused("forbidden", f"page {page_id} is held in collection "
                           f"{source.name!r}, but Notion has it "
                           f"{_place_text(self._place(parent))}, in no collection Trove "
@@ -1348,8 +1364,14 @@ class WriteService:
         return page
 
     def _not_moved(self, page: dict, source: Source, page_id: str) -> None:
-        """`version_conflict` unless Notion has the page where Trove holds it."""
-        if passes.left_source(page, source) is not False:
+        """`version_conflict` unless Notion has the page where Trove holds it: in the
+        collection, or, of a page a collection holds that is no row of it
+        (`_outside_rows`), under the same parent."""
+        held = self._parent_held(page_id)
+        there = (under_held(page, held)
+                 if _elsewhere(held) and not sources.is_pages(source)
+                 else passes.left_source(page, source) is False)
+        if not there:
             raise Refused("version_conflict", f"page {page_id} is not where Trove holds it: "
                           f"it is now {_place_text(self._place(_parent_of(page)))}; "
                           "wait for the sync")
@@ -2973,6 +2995,23 @@ def _options_missing(prop: dict, there: dict) -> list[str]:
 
 def _a_database(page_id: str) -> Refused:
     return Refused("invalid_value", f"{page_id} is a database, not a page")
+
+
+def _elsewhere(parent_json: str | None) -> bool:
+    """Whether the parent Trove holds a page under (`pages.parent_json`) is never a data
+    source (`passes.ELSEWHERE`). A query of a wiki database gives the pages under its rows
+    as well: of a collection to read, and no rows of it. False where no parent is held."""
+    return (parent_json is not None
+            and json.loads(parent_json).get("type") in passes.ELSEWHERE)
+
+
+def _no_row(profile: Profile, level: str, source: Source, page_id: str, why: str) -> str:
+    """The refusal `why` of a page that is no row, with what the profile's right to the
+    collection that holds it gives; told only to a profile that has it."""
+    if sources.is_pages(source) or not profile.covers(level, source.name):
+        return why
+    return (f"page {page_id}, held in collection {source.name!r}, is no row of it but a page "
+            f"under a page, and the right to a collection is one to its rows alone: {why}")
 
 
 def _parent_of(page: dict) -> dict:
