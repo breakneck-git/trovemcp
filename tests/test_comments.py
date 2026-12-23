@@ -1020,6 +1020,18 @@ def test_an_anchor_is_matched_by_the_plain_text_of_a_block_too(
     assert answer["ok"] is True and answer["block_id"] == inner["id"], answer
 
 
+def test_an_anchor_is_matched_by_the_plain_text_with_its_spaces_at_a_line_break(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Markdown carries no space there, so no other form of the text holds them."""
+    one = block("paragraph", "the ", text("first", bold=True), " \n second")
+    _body(fake, P1, [one, block("paragraph", "another")])
+
+    answer = _comment(daemon, "x", anchor="the first \n second")
+
+    assert answer["ok"] is True and answer["block_id"] == one["id"], answer
+
+
 @pytest.mark.parametrize("one", [
     block("paragraph", "the snake_case ", text("line", bold=True)),
     block("bulleted_list_item", "the ", text("line", href="https://example.com/a_b"), " of it"),

@@ -458,8 +458,9 @@ def fragment(markdown: str | None, text: str) -> str | None:
     start = bisect_right(ends, at)
     stop = bisect_left(ends, at + len(text.casefold())) + 1
     left, right = max(0, start - FRAGMENT_SIDE), min(len(seen), stop + FRAGMENT_SIDE)
-    return (("…" if left else "") + seen[left:right].strip()
-            + ("…" if right < len(seen) else ""))
+    # The spaces of what was looked for stay; those at the ends of what is beside it go.
+    return (("…" if left else "") + seen[left:start].lstrip() + seen[start:stop]
+            + seen[stop:right].rstrip() + ("…" if right < len(seen) else ""))
 
 
 def _kept(kept: KeptBody) -> dict[str, Any]:

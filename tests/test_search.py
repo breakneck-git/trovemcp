@@ -136,6 +136,20 @@ def test_a_fragment_is_cut_by_the_characters_read_not_by_those_of_the_markdown(
     assert hit["fragment"] == "…" + "_" * 79 + " hinge " + "*" * 79 + "…"
 
 
+@pytest.mark.parametrize(("words", "shown"), [
+    ("    return", "    return total"), ("total  ", "return total  "),
+    ("return total", "return total")], ids=["before", "after", "neither"])
+def test_a_fragment_keeps_the_spaces_of_the_text_looked_for_and_no_others(
+    two: Bodies, sync_db, words: str, shown: str
+) -> None:
+    two.fake.put_children(DRILL, [block("code", "    return total  ", language="plain text")])
+    two.read(two_kept(sync_db))
+
+    (hit,) = tools_for(sync_db, two_kept(sync_db)).search(words)["items"]
+
+    assert hit["fragment"] == shown
+
+
 @pytest.mark.parametrize("markdown", ["nothing here", ""], ids=["another text", "no text"])
 def test_a_hit_by_the_title_alone_has_no_fragment(
     two: Bodies, sync_db, markdown: str

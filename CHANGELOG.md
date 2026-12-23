@@ -61,16 +61,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the language of code are found as before; a text copied from `read_body` with the
   backslashes or signs of markdown in it is not. The `fragment` of `search` is cut from
   the same text: it has no signs of markdown any more, and the address of a link stands
-  on a line of its own after the text of its block. Such a fragment of one block, where
-  it is not cut, is an `anchor` for `add_comment` and `comments`, as before. After the
-  update the sync builds the index of bodies again by itself, between its passes and
-  with no request to Notion: about 15 seconds for 5,000 pages of 4,000 characters, while
-  no body is read. Until it is done the index before answers, and `degraded` of `query`,
-  and of `search`, which has the key only then, says `body index is being rebuilt`. The
-  database file grows by about the size of the index for it, and keeps that room for
-  what comes later. The schema of the database stays 13, so 0.3.1 opens it still; after
-  a return from 0.3.1 the index is built again. `sync_meta` in `status` has a new key,
-  `body_index`.
+  on a line of its own after the text of its block. A fragment that is not cut and holds
+  one paragraph, heading, list item, to-do, quote, toggle, code block or callout with no
+  icon, and nothing of another block, is an `anchor` for `add_comment` and `comments`.
+  One of a callout with an emoji, of an image, a file or a bookmark with its address, or
+  of a row of a table is not: give the text of the callout, the caption or one cell
+  alone. After the update the sync builds the index of bodies again by itself, between
+  its passes and with no request to Notion: about 15 seconds for 5,000 pages of 4,000
+  characters, while no body is read. Until it is done the index before answers, and
+  `degraded` of `query`, and of `search`, which has the key only then, says
+  `body index is being rebuilt`. The database file grows by about the size of the index
+  for it, and keeps that room for what comes later. The schema of the database stays 13,
+  so 0.3.1 opens it still; after a return from 0.3.1 the index is built again.
+  `sync_meta` in `status` has a new key, `body_index`.
 - The `mcp` package is taken from 2.1.0 up to, but not including, 3, and
   `markdown-it-py` from 4.3. With `mcp` 2.0.0 or 2.0.1 already installed the server
   did not start (`ImportError: cannot import name 'UnexpectedToolError'`), and with
