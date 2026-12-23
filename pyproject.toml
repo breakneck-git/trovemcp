@@ -91,6 +91,7 @@ parallel = true
 # Lines and branches together, over the whole package (coverage.yml).
 [tool.coverage.report]
 fail_under = 97
+precision = 1
 
 [tool.ruff.lint]
 # The default rules of ruff 0.17, spelled out: a newer ruff adds none unasked.
