@@ -758,6 +758,13 @@ def test_a_request_of_the_whole_length_the_daemon_takes_goes(daemon: Daemon) -> 
 def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_than_the_limit(
     short_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    limits: list[float | None] = []
+
+    class Timed(socket.socket):
+        def settimeout(self, value: float | None, /) -> None:
+            limits.append(value)
+            super().settimeout(value)
+
     monkeypatch.setattr("trove.write_access.ANSWER_TIMEOUT_S", 0.2)
     silent = short_dir / "silent.sock"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -772,6 +779,7 @@ def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_t
 
         late = threading.Timer(30, end)
         late.start()
+        monkeypatch.setattr(socket, "socket", Timed)
         try:
             with pytest.raises(Refused) as lost:
                 _ask(silent, {"op": "update_page"}, reading=False, op="update_page")
@@ -780,7 +788,7 @@ def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_t
 
     assert lost.value.code == "outcome_unknown"
     assert "gave no answer" in lost.value.message and "may have landed" in lost.value.message
-    assert not hung.is_set()
+    assert limits == [0.2] and not hung.is_set()
 
 
 @pytest.mark.parametrize("said", [

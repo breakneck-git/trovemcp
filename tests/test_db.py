@@ -507,15 +507,20 @@ def test_closed_writer_leaves_a_file_a_reader_opens_without_writing_the_director
 
 
 def test_closing_writer_keeps_wal_at_once_while_a_reader_holds_the_file(
-    db_path: Path, read_only_dir: Callable[[], None], caplog: pytest.LogCaptureFixture
+    db_path: Path, read_only_dir: Callable[[], None], caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     writer = _writer_with_a_row(db_path)
     reader = db.open_reader(db_path)
     reader.execute("SELECT count(*) FROM data_sources WHERE id != 'pages'").fetchone()
 
+    def slept(seconds: float) -> None:
+        raise AssertionError(f"the close slept {seconds} s")
+
     asked: list[str] = []
     writer.set_trace_callback(asked.append)
-    with caplog.at_level(logging.INFO, logger="trove.db"):
+    with caplog.at_level(logging.INFO, logger="trove.db"), monkeypatch.context() as patch:
+        patch.setattr("time.sleep", slept)
         db.close_writer(writer, db_path)
 
     # Asked for once: SQLite refuses it with no wait of its own, and it is not tried again
