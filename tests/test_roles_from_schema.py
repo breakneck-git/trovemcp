@@ -753,11 +753,8 @@ def _followed(rollup: dict[str, Any], keeper: dict[str, Any] | None = None) -> d
                                                             bare(ds_id(2)): "members"})
 
 
-@pytest.mark.parametrize("rollup", [
-    {}, {"relation_property_id": TOOL[0], "rollup_property_id": KEEPER[0]}],
-    ids=["decoded", "as the schema keys them"])
-def test_a_rollup_leads_where_the_relation_it_shows_does(rollup: dict[str, Any]) -> None:
-    assert _followed(rollup) == {BORROWER[0]: "members"}
+def test_a_rollup_leads_where_the_relation_it_shows_does() -> None:
+    assert _followed({}) == {BORROWER[0]: "members"}
 
 
 def _related(raw: dict[str, Any], name: str, key: str, target: str) -> None:
@@ -845,6 +842,22 @@ def _says_no_ids(sync: SyncDb, settings: Settings) -> Settings:
     return settings
 
 
+def _own_property_gone(sync: SyncDb, settings: Settings, which: str) -> Settings:
+    """The rollup still names a property `%3Ab`, keyed `%253Ab`, that is gone from the schema.
+    One keyed `%3Ab` (its id is `:b`) is left there, and leads into another database."""
+    checkins, loans = (schema(name, sync.extra[name]) for name in ("checkins", "loans"))
+    branches = schema("branches", sync.extra.get("branches"))
+    if which == "relation_property_id":
+        _related(checkins, "Branch", "%3Ab", ds_id(4))
+        _related(branches, "Keeper", KEEPER[0], ds_id(4))
+    else:
+        _related(loans, "Branch", "%3Ab", ds_id(4))
+    checkins["properties"]["Borrower"]["rollup"][which] = "%3Ab"
+    for name, raw in (("checkins", checkins), ("loans", loans), ("branches", branches)):
+        write.store_schema(sync.conn, sync.sources[name], raw, NOW)
+    return settings
+
+
 def _lost(how: Callable[..., Settings], name: str) -> Callable[..., Settings]:
     return lambda sync, settings: how(sync, settings, name)
 
@@ -854,6 +867,8 @@ def _lost(how: Callable[..., Settings], name: str) -> Callable[..., Settings]:
       for name in ("loans", "members") for how in LOST),
     *(pytest.param(how, id=how.__name__.strip("_"))
       for how in (_shows_unique, _shown_deleted, _says_no_ids)),
+    *(pytest.param(_lost(_own_property_gone, which), id=f"{which} gone, its id a key of another")
+      for which in ("relation_property_id", "rollup_property_id")),
 ])
 def unled(request: pytest.FixtureRequest, sync_db: SyncDb) -> Tools:
     """The tools where `Borrower` holds pages and its schema leads to no collection."""
