@@ -61,7 +61,7 @@ call fails and `"made_whole"` is false: which blocks it made is not known. Its
 revert (`body_revert.unappend`) sends `made` to the trash, their children with them, and
 nothing else: read first at the version the append left, a body changed since
 is `version_conflict`. A row failed with `made` not whole, or failed before
-`made_whole` was kept, is not reverted (`Writes.revert`).
+`made_whole` was kept, is not reverted (`PageReverts.revert`).
 
 A revert of these writes, and the rows of the reverts of a write before, which it
 goes on from: `trove.sync.body_revert`.
