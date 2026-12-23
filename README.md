@@ -1283,8 +1283,9 @@ database sent to the trash or brought back. A `revert` stands where the write it
 would. A write kept waiting a minute, in both lines together, is refused `busy`, with
 nothing written: call again. The refusal names the last operation it waited for, though
 others may have gone before that one, or says that the sync was writing a page back. An
-edit of a body whose read went so slowly, among the requests of others, that the answer
-would come too late is refused `busy` too, before anything is written.
+edit of a body whose read went so slowly, among the requests of others or for a wait
+Notion asked for (a 429), that the answer would come too late is refused `busy` too,
+before anything is written, and the refusal says why.
 
 A write whose answer was lost may land late, after the last time the daemon looked for
 it: the answer then says it failed (it "did not land when last read"), has no known

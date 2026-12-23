@@ -138,28 +138,143 @@ def test_a_wait_and_a_price_past_one_call_are_busy_however_fast_the_read(
     assert daemon.sent() == []
 
 
-def test_a_pause_in_a_short_read_refuses_no_write(
+def _nested(many: int) -> str:
+    """Markdown of `many` items with one under each: a request for each to read it."""
+    return "".join(f"- a{n}\n  - b{n}\n" for n in range(many))
+
+
+def _limited(monkeypatch: pytest.MonkeyPatch, daemon: Daemon, fake: FakeNotion, clock: Clock,
+             pause: int, *, times: int = 1) -> None:
+    """The next `times` reads of a list of blocks are answered 429, with `pause` seconds to
+    wait, which the client waits on the clock of the test."""
+    def wait(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setattr(daemon.client, "_clock", clock.monotonic)
+    monkeypatch.setattr(daemon.client, "_last_sent", None)  # a time of the clock before
+    monkeypatch.setattr(daemon.client, "_sleep", wait)
+    fake.fail(r"/children$", 429, times, retry_after=str(pause), method="GET")
+
+
+@pytest.mark.parametrize(("held", "added", "pause"), [
+    (0, 85, 30), (0, 70, 60), (38, 38, 30), (30, 55, 30),
+])
+def test_the_pause_of_a_429_in_the_read_refuses_no_write_that_ends_in_time(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    held: int, added: int, pause: int,
+) -> None:
+    """The pause is time gone, and says nothing of how long the requests left will take."""
+    _line, version = _body(daemon, fake, held)
+    clock = _timed(monkeypatch, fake)
+    _limited(monkeypatch, daemon, fake, clock, pause)
+
+    answer = _append(daemon, _nested(added), expected_body_version=version)
+
+    assert answer["ok"] is True, answer
+    assert 100 < clock.now < ANSWER_TIMEOUT_S - ANSWER_MARGIN_S
+
+
+def test_two_429s_in_a_short_read_refuse_no_write_either(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two reads with the 30 s of a 429 in them take twenty times their price: the write
-    after them is not reckoned to go as slowly."""
-    _put(fake, P1, [block("paragraph", "kept")])
-    version = daemon.read_ok()["body_version"]
+    """The requests answered 429 are no part of the pace: with them two reads would be
+    four, at twice their price."""
+    _line, version = _body(daemon, fake, 0)
     clock = _timed(monkeypatch, fake)
-    pause = [30.0]
+    _limited(monkeypatch, daemon, fake, clock, 15, times=2)
+
+    answer = _append(daemon, _nested(85), expected_body_version=version)
+
+    assert answer["ok"] is True, answer
+
+
+def test_a_read_slowed_by_others_is_refused_with_a_429_in_it_too(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """By the pace of the read this write ends in time; by the pace and the pause, not."""
+    _line, version = _body(daemon, fake, 30)
+    clock = _timed(monkeypatch, fake, more=0.6)
+    _limited(monkeypatch, daemon, fake, clock, 30)
+
+    answer = _append(daemon, _nested(55), expected_body_version=version)
+
+    assert answer.get("code") == "busy", answer
+    assert "for other calls or the sync send requests to Notion too" in answer["error"], answer
+    assert daemon.sent() == []
+
+
+def test_a_pause_that_leaves_no_time_for_the_write_is_told(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _line, version = _body(daemon, fake, 0)
+    clock = _timed(monkeypatch, fake)
+    _limited(monkeypatch, daemon, fake, clock, 120)
+
+    answer = _append(daemon, _nested(70), expected_body_version=version)
+
+    assert answer.get("code") == "busy", answer
+    assert "121 s went on requests sent again" in answer["error"], answer
+    assert "other calls" not in answer["error"], answer
+    assert daemon.sent() == []
+
+
+def test_a_wait_before_the_read_is_not_taken_for_its_pace(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _line, version = _body(daemon, fake, 0)
+    clock = _timed(monkeypatch, fake, first=22)
+
+    answer = _append(daemon, _nested(85), expected_body_version=version)
+
+    assert answer["ok"] is True, answer
+    assert clock.now < CALL_SECONDS_MAX + 5
+
+
+def test_a_revert_that_puts_a_piece_back_is_refused_where_its_read_went_too_slowly(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is one append at the place the piece stood, and trashes nothing."""
+    _line, version = _body(daemon, fake, 55)
+    added = _append(daemon, "a piece\n", expected_body_version=version)
+    assert added["ok"] is True, added
+    taken = daemon.revert(added["write_id"])
+    assert taken["ok"] is True, taken
+    daemon.mark = len(fake.requests)
+    _timed(monkeypatch, fake, more=1.0)
+
+    answer = daemon.revert(taken["write_id"])
+
+    assert answer.get("code") == "busy", answer
+    assert "its read of the body took " in answer["error"], answer
+    assert daemon.sent() == []
+
+    fake.slow("GET", lambda: None)
+    again = daemon.revert(taken["write_id"])
+
+    assert again["ok"] is True, again
+    assert daemon.sent() == [("PATCH", f"/v1/blocks/{P1}/children")]
+
+
+def test_one_slow_request_in_a_short_read_refuses_no_write(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two reads, one of them of 30 s, take twenty times their price: the write after
+    them is not reckoned to go as slowly."""
+    _line, version = _body(daemon, fake, 0)
+    clock = _timed(monkeypatch, fake)
+    late = [30.0]
 
     def takes() -> None:
         clock.now += GET_COST_S
-        if fake.requests[-1][1] == f"/v1/blocks/{P1}" and pause:
-            clock.now += pause.pop()
+        if fake.requests[-1][1].startswith(f"/v1/blocks/{P1}/children") and late:
+            clock.now += late.pop()
 
     fake.slow("GET", takes)
 
-    answer = _append(daemon, "".join(f"- a{n}\n  - b{n}\n" for n in range(30)),
-                     expected_body_version=version)
+    answer = _append(daemon, _nested(30), expected_body_version=version)
 
     assert answer["ok"] is True, answer
-    assert pause == []
+    assert late == []
 
 
 def test_a_delete_beside_others_leaves_what_the_call_does_not_hold(

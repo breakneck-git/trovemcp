@@ -64,9 +64,10 @@ def over_budget(seconds: float, waited: float) -> Literal["body_too_large", "bus
 def past_answer(spent: float, left: float, slowed: float) -> bool:
     """Whether a call that has spent `spent` seconds, with requests of `left` seconds at
     their prices still to send, would end past the wait for its answer, the margin off.
-    `slowed`: how many times its price what it has read took, taken as no less than 1,
-    and no more than `SLOWED_MAX`: the pause of one 429 in a short read says nothing of
-    the requests after it."""
+    `slowed`: how many times its price what it has read took, the pauses of a 429 left
+    out: they are in `spent` alone, for they say nothing of the requests after them.
+    Taken as no less than 1, and no more than `SLOWED_MAX`: nor does one slow answer in a
+    short read."""
     slowed = min(max(slowed, 1.0), SLOWED_MAX)
     return spent + left * slowed > ANSWER_TIMEOUT_S - ANSWER_MARGIN_S
 

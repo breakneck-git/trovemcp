@@ -66,6 +66,7 @@ from trove.sync import body_read, body_write
 from trove.sync.body_write import (
     FROM_HISTORY,
     BodyChanged,
+    Pace,
     Writer,
     admit_trash,
     after_read,
@@ -90,6 +91,7 @@ from trove.sync.body_write import (
     or_else,
     pruned,
     read_before,
+    read_paced,
     sized,
     warned,
     within_one_call,
@@ -311,7 +313,7 @@ def _unreplace_open(
     dry_run = bool(request.get("dry_run"))
     try:
         with or_else(FROM_HISTORY):
-            live = read_before(conn, client, journal, page_id, expected)
+            live, pace = read_paced(conn, client, journal, page_id, expected)
     except Failed as exc:
         if exc.code != "version_conflict" or part_by is None:
             raise
@@ -328,7 +330,7 @@ def _unreplace_open(
             writer.of = sized(row, "a revert", "the blocks it puts back")
         return after_read(conn, client, journal, page_id, request, row, position, expected,
                            writer, live, replace=False, admit=None, arrived=arrived,
-                           waited=waited, way=by_hand(began))
+                           waited=waited, pace=pace, way=by_hand(began))
     found = len(live) if stood is None or stood[0] is None else stood[0]
     if stood is not None and body.render(live[:found]).version == stood[1]:
         return _trash_some(conn, client, journal, page_id, live,
@@ -343,7 +345,7 @@ def _unreplace_open(
     carries_all(body.render(live), "the revert", _past_the_list(live, by_hand(began)))
     return warned(_copy_then_trash(
         conn, client, journal, page_id, live, blocks, expected, writer, admit=admit,
-        dry_run=dry_run, arrived=arrived, waited=waited, began=began), made.changed)
+        dry_run=dry_run, arrived=arrived, waited=waited, pace=pace, began=began), made.changed)
 
 
 # What lets a revert through that a numbered list set in Notion to start elsewhere
@@ -413,10 +415,10 @@ def _copy_then_trash(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     live: list[dict[str, Any]], blocks: list[dict[str, Any]], expected: str,
     writer: Writer, *, admit: Callable[[str], None], dry_run: bool, arrived: float,
-    waited: float, began: int,
+    waited: float, pace: Pace, began: int,
 ) -> dict:
     """`blocks`, the body before a write, written at the end of the body `live`,
-    read at `expected`, then the blocks of the top level of `live` to the trash,
+    read at `expected` at `pace`, then the blocks of the top level of `live` to the trash,
     from the first. `began`: the row that holds that body (`unreplace`).
 
     None of them is sent there before the body before stands written after them
@@ -443,7 +445,7 @@ def _copy_then_trash(
     known = {b["id"]: b["children"] for b in live if "children" in b}
     with or_else(by_hand(began)):
         within_one_call(live, after, patches, 0, "revert", waited, more=finds, above=above,
-                         known=known, arrived=arrived)
+                         known=known, arrived=arrived, pace=pace)
     ours = [b["id"] for b in live]
     taken = _trashes_in_one_call(live, ours, waited, above, after=after, patches=patches,
                                  more=finds, known=known)

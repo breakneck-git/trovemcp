@@ -961,6 +961,13 @@ class NotionClient:
         meanwhile. Counted before the look that follows the wait."""
         return getattr(self._mine, "pauses", 0)
 
+    def lost_s(self) -> float:
+        """How many seconds of this thread, never zeroed, went on requests it sent again:
+        each try with no use, from its sending, and the wait after it (`pauses`). A wait
+        is of the thread whose request it follows: the requests of the others go on
+        meanwhile."""
+        return getattr(self._mine, "lost_s", 0.0)
+
     def received_at(self) -> str | None:
         """When the answer to this thread's last request came, in the database's
         time format; None before any."""
@@ -1065,6 +1072,7 @@ class NotionClient:
         if write and self.looked_at() is not None:
             self.look_if_paused()
         for attempt in range(attempts):
+            self._mine.sent = None
             try:
                 return self._send(method, path, body, attempt, write)
             except _Retry as retry:
@@ -1076,6 +1084,10 @@ class NotionClient:
                     raise NotionUnavailable(retry.reason, retry.reached) from None
                 self._sleep(retry.pause_s)
                 self._mine.pauses = self.pauses() + 1
+                # A try that never went lost only the wait after it.
+                sent = self._mine.sent
+                self._mine.lost_s = self.lost_s() + (
+                    retry.pause_s if sent is None else self._clock() - sent)
                 if write:
                     self.look_before_repeat()
         raise AssertionError("unreachable: max_retries is at least 1")
@@ -1144,7 +1156,7 @@ class NotionClient:
             if write:
                 self._mine.writes_sent = self.writes_sent() + 1
         self._mine.seq = seq
-        sent = self._clock()
+        sent = self._mine.sent = self._clock()
         try:
             reply = self._exchanged(request, write, attempt)
         except (urllib.error.URLError, HTTPException, OSError) as err:
