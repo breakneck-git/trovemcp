@@ -222,6 +222,17 @@ def check_new_key(change: Mapping[str, Any], props: Mapping[str, dict]) -> None:
     )
 
 
+def check_relation(name: str, config: Mapping[str, Any]) -> None:
+    """Refused `invalid_value` where the config a request gives relation `name` has a key
+    other than its own: wherever a request gives one, a new database's too."""
+    if unknown := sorted(set(config) - set(_RELATION_KEYS)):
+        raise Refused(
+            "invalid_value",
+            f"config of relation {name} takes {', '.join(_RELATION_KEYS)}, not "
+            f"{', '.join(unknown)}: a relation is pointed by data_source_id",
+        )
+
+
 def _plan_add(plan: Plan, change: dict, names: set[str]) -> None:
     name, kind, config = change.get("name"), change.get("type"), change.get("config")
     if not isinstance(name, str) or not name.strip():
@@ -235,6 +246,8 @@ def _plan_add(plan: Plan, change: dict, names: set[str]) -> None:
             "invalid_value",
             f"a {kind} property is not made through the API",
         )
+    if kind == "relation":
+        check_relation(name, config or {})
     if name in names:
         raise Refused(
             "invalid_value",
@@ -272,12 +285,8 @@ def _plan_config(plan: Plan, name: str, prop: dict, config: Any, *,
             f"options of {name} are added by add_options: a list of options written "
             "here removes every option it leaves out",
         )
-    if kind == "relation" and (unknown := sorted(set(config) - set(_RELATION_KEYS))):
-        raise Refused(
-            "invalid_value",
-            f"config of relation {name} takes {', '.join(_RELATION_KEYS)}, not "
-            f"{', '.join(unknown)}: a relation is pointed by data_source_id",
-        )
+    if kind == "relation":
+        check_relation(name, config)
     held = prop.get("relation") or {}
     elsewhere = kind == "relation" and (
         ("data_source_id" in config and config["data_source_id"] != held.get("data_source_id"))
@@ -503,6 +512,8 @@ def _plan_type(plan: Plan, name: str, prop: dict, change: dict) -> None:
         raise Refused("invalid_value", f"a {kind} property is not made through the API")
     if kind == prop["type"]:
         raise Refused("invalid_value", f"{name} is {kind} already: set_config changes it")
+    if kind == "relation":
+        check_relation(name, config or {})
     plan.props()[prop["id"]] = {kind: config or {}}
     plan.checks.append(lambda s: (by_id(s, prop["id"]) or {}).get("type") == kind)
 

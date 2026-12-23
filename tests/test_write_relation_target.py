@@ -263,3 +263,40 @@ def test_a_database_made_with_a_two_way_relation_by_admin_over_all(d: Daemon) ->
     assert answer["ok"] is True, answer
     (body,) = posted(d)
     assert body["initial_data_source"]["properties"] == properties
+
+
+# -- the keys of a relation's config --------------------------------------------
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(("op", "change"), [
+    ("update_schema", {"op": "add_property", "name": "Link", "type": "relation"}),
+    ("update_schema_destructive",
+     {"op": "change_type", "property": "Notes", "type": "relation"}),
+    ("update_schema", {"op": "set_config", "property": "Owner"}),
+])
+def test_a_change_with_a_key_a_relation_does_not_take_is_refused(
+    admin: Daemon, fake: FakeNotion, op: str, change: dict, dry_run: bool
+) -> None:
+    config = {**_two_way(DS_PEOPLE), "example_key": "x"}
+
+    answer = schema_call(admin, [{**change, "config": config}], op=op, profile="with_people",
+                         dry_run=dry_run)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "example_key" in answer["error"] and "data_source_id" in answer["error"]
+    assert source_patches(fake) == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_database_made_with_a_key_a_relation_does_not_take_is_refused(
+    d: Daemon, dry_run: bool
+) -> None:
+    config = {**_two_way(DS_OTHER), "example_key": "x"}
+
+    answer = _make(d, "star_admin", {"Title": {"title": {}}, "Link": {"relation": config}},
+                   dry_run=dry_run)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "Link" in answer["error"] and "example_key" in answer["error"]
+    assert posted(d) == []
