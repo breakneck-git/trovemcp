@@ -16,7 +16,7 @@ from typing import Any
 
 from trove.config import Collection
 from trove.flatten import PAGE_KEYS
-from trove.settings import Source, bare
+from trove.settings import Source, bare, encoded_prop_id
 
 
 def property_name(key: str, prop: Mapping[str, Any]) -> str:
@@ -39,6 +39,18 @@ def relation_target(prop: Mapping[str, Any]) -> str | None:
     return target if isinstance(target, str) else None
 
 
+def rollup_shows(prop: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The relation a rollup of the schema reads through and the property of the related
+    page it shows, by id as the API spells them there; None for a property that is no
+    rollup, one of another function than `show_original`, which gives something else than
+    the values of that property, or one the API does not say both ids of."""
+    body = prop.get("rollup") if prop.get("type") == "rollup" else None
+    if not isinstance(body, Mapping) or body.get("function") != "show_original":
+        return None
+    through, shown = body.get("relation_property_id"), body.get("rollup_property_id")
+    return (through, shown) if isinstance(through, str) and isinstance(shown, str) else None
+
+
 @dataclass(frozen=True)
 class _Property:
     pid: str
@@ -46,6 +58,8 @@ class _Property:
     kind: str
     # `relation_target` of a relation.
     target: str | None = None
+    # `rollup_shows` of a rollup.
+    shows: tuple[str, str] | None = None
 
 
 class SchemaMap:
@@ -89,6 +103,15 @@ class SchemaMap:
         prop = self._by_id.get(pid)
         return prop.target if prop else None
 
+    def target_said(self, said: str) -> str | None:
+        """`target_of` the relation a rollup names as `said`: the ids inside a rollup are
+        decoded, those the properties are keyed by are encoded."""
+        return self.target_of(said if said in self._by_id else encoded_prop_id(said))
+
+    def rollups(self) -> dict[str, tuple[str, str]]:
+        """`rollup_shows` of each rollup it says that of, by property id."""
+        return {pid: prop.shows for pid, prop in self._by_id.items() if prop.shows is not None}
+
     def renamed(self, old_name: str) -> str | None:
         """The current name of the property that was once called `old_name` (same
         id); None if it is gone or was not renamed, or there is no such hint."""
@@ -125,8 +148,27 @@ def _properties(text: str) -> list[_Property]:
         if not isinstance(pid, str) or not isinstance(kind, str):
             raise ValueError(f"schema property {name!r} has no id or no type")  # noqa: TRY004
         out.append(_Property(pid=pid, name=property_name(name, prop), kind=kind,
-                             target=relation_target(prop)))
+                             target=relation_target(prop), shows=rollup_shows(prop)))
     return out
+
+
+def rollup_targets(
+    sm: SchemaMap, schemas: Mapping[str, SchemaMap], targets: Mapping[str, str]
+) -> dict[str, str]:
+    """The collection each rollup of `sm` that shows a relation leads into, by property id.
+
+    It is one step: the rollup's relation gives a database, whose schema gives the relation
+    shown and with it the data source that one points at. `schemas` are by bare data source
+    id, `targets` as in `resolve`; a rollup that leads out of either is left out, and so is
+    one that shows another rollup.
+    """
+    led: dict[str, str] = {}
+    for pid, (through, shown) in sm.rollups().items():
+        between = schemas.get(bare(sm.target_said(through) or ""))
+        target = targets.get(bare(between.target_said(shown) or "")) if between else None
+        if target is not None:
+            led[pid] = target
+    return led
 
 
 # The key of a condition on the text of the page's body (`query.body_texts`): no
@@ -172,15 +214,17 @@ def window_line(sm: SchemaMap, pid: str, *, gone: bool) -> str:
 
 
 def resolve(
-    source: Source, sm: SchemaMap, targets: Mapping[str, str] = MappingProxyType({})
+    source: Source, sm: SchemaMap, targets: Mapping[str, str] = MappingProxyType({}),
+    rollups: Mapping[str, str] = MappingProxyType({}),
 ) -> tuple[Collection, list[str]]:
     """The collection's roles turned from property ids into names.
 
     A date or a relation trove.toml does not declare is read from the schema, field by
     field: a date by the type of the property (`_DATE_KEYS`), a relation by the data
-    source it points at, when `targets` has it (bare id -> collection). A declared one
-    stands as declared, and a formula or a rollup is neither, since the schema does not
-    say what it gives. The page's own times are dates too. What is read adds no line.
+    source it points at, when `targets` has it (bare id -> collection), and a rollup that
+    shows a relation by `rollups` (`rollup_targets`). A declared one stands as declared.
+    Any other rollup and a formula are neither, since the schema does not say what they
+    give. The page's own times are dates too. What is read adds no line.
 
     A role on an id the schema lacks, or on one of a type the role cannot read,
     is switched off, and its line goes in the list: the answer says what it
@@ -220,7 +264,7 @@ def resolve(
     }
     # A declared target stands over the one of the schema.
     for pid, name in sm.names().items():
-        target = targets.get(bare(sm.target_of(pid) or ""))
+        target = targets.get(bare(sm.target_of(pid) or "")) or rollups.get(pid)
         if target is not None and name not in PAGE_KEYS:
             relations.setdefault(name, target)
     if source.window_field is not None:

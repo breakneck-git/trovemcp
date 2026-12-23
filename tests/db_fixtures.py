@@ -185,10 +185,29 @@ WIDE_FIELDS: dict[str, dict[str, tuple[str, str]]] = {
 _TARGETS = {
     "p003": "members", "p009": "loans", "p011": "members", "p016": "loans",
     "p018": "checkins", "p019": "branches", "p108": "branches", "p110": "members",
+    "%3AkP%60": "members", "tL%7Cq": "loans",
 }
+
+# rollup property id -> what the API says of it. Its two ids are decoded, where the key of a
+# property is encoded: `:kP`` for `%3AkP%60`.
+_ROLLUPS = {
+    "p102": {"function": "show_original",
+             "relation_property_id": "p003", "relation_property_name": "Member",
+             "rollup_property_id": "p008", "rollup_property_name": "Left"},
+    "%5Bb%3F": {"function": "show_original",
+                "relation_property_id": "tL|q", "relation_property_name": "Tool",
+                "rollup_property_id": ":kP`", "rollup_property_name": "Keeper"},
+}
+
+# What `with_borrowers` adds: a relation of loans, and a rollup of checkins that shows it.
+KEEPER = ("%3AkP%60", "relation")
+TOOL = ("tL%7Cq", "relation")
+BORROWER = ("%5Bb%3F", "rollup")
 
 
 def _schema_body(pid: str, kind: str) -> dict[str, Any]:
+    if kind == "rollup":
+        return dict(_ROLLUPS.get(pid, {}))
     if kind != "relation" or pid not in _TARGETS:
         return {}
     return {"data_source_id": _DS[_TARGETS[pid]], "type": "single_property",
@@ -375,6 +394,47 @@ def with_member_branches(sync: SyncDb, at: str = "2026-10-18T08:05:00.000Z") -> 
              raw={"p019": {"id": "p019", "type": "relation", "relation": [{"id": page_id(31)}],
                            "has_more": False}})
     return dataclasses.replace(settings, sources=srcs)
+
+
+def shown_pages(*pages: list[str]) -> dict[str, Any]:
+    """The value of the rollup `Borrower` over `pages`, the ids each page it reads holds."""
+    return {"id": BORROWER[0], "type": "rollup", "rollup": {
+        "type": "array", "function": "show_original",
+        "array": [{"type": "relation", "relation": [{"id": each} for each in ids]}
+                  for ids in pages]}}
+
+
+def with_borrowers(sync: SyncDb, function: str = "show_original") -> Settings:
+    """loans given a relation `Keeper` into members, checkins a relation `Tool` into loans and
+    a rollup `Borrower` of `function` that shows the keepers of its tools. The settings that
+    declare the target of the rollup."""
+    sync.extra = {**sync.extra, "loans": {"Keeper": KEEPER},
+                  "checkins": {"Tool": TOOL, "Borrower": BORROWER}}
+    for name in ("loans", "checkins"):
+        raw = schema(name, sync.extra[name])
+        if name == "checkins":
+            raw["properties"]["Borrower"]["rollup"]["function"] = function
+        write.store_schema(sync.conn, sync.sources[name], raw, NOW)
+    greta, amos = page_id(1), page_id(2)
+    sync.put("loans", 11, Name="Drill", Status="Open", Keeper=[greta])
+    sync.put("loans", 12, Name="Bench saw", Status="Done", Keeper=[greta, amos])
+    for n, visit, tools, shown in (
+        (41, "Drill back", [11], [[greta]]),
+        (42, "Both back", [11, 12], [[greta], [greta, amos]]),
+        (43, "Nothing back", [], []),
+    ):
+        value = shown_pages(*shown)
+        if function == "count":
+            value["rollup"] = {"type": "number", "function": function, "number": len(shown)}
+        value["rollup"]["function"] = function
+        sync.put("checkins", n, Visit=visit, Start="2026-10-17", Tool=[page_id(t) for t in tools],
+                 raw={BORROWER[0]: value})
+    settings = settings_for(sync.path)
+    return dataclasses.replace(settings, sources=tuple(
+        dataclasses.replace(s, relations={**s.relations, BORROWER[0]: "members"})
+        if s.name == "checkins" else s
+        for s in settings.sources
+    ))
 
 
 def build(path: Path) -> SyncDb:

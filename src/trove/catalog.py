@@ -41,7 +41,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time
@@ -90,6 +90,7 @@ from trove.schema_map import (
     WINDOW_LINE,
     SchemaMap,
     resolve,
+    rollup_targets,
     window_line,
 )
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
@@ -297,6 +298,17 @@ class Freshness:
 
 
 @dataclass(frozen=True)
+class _Leads:
+    """Where the roles of one collection read from the schemas lead. Another set of
+    collections moves it, and so does the schema of a database a rollup reads through."""
+
+    # The collections a relation is looked for in (`_targets`).
+    targets: dict[str, str]
+    # Its rollups that show a relation (`rollup_targets`).
+    rollups: dict[str, str]
+
+
+@dataclass(frozen=True)
 class _Cached:
     data_rev: int
     state: dict[str, Any]
@@ -310,8 +322,8 @@ class _Cached:
     properties: dict[str, Any]
     # What it was read as: a collection name may pass to another data source.
     source: Source
-    # The collections its relations were looked for in (`_targets`).
-    targets: dict[str, str]
+    # Where its roles read from the schema lead.
+    leads: _Leads
 
 
 class Catalog:
@@ -324,7 +336,10 @@ class Catalog:
             db.check_there(self._path)
         self._conn: sqlite3.Connection | None = None
         self._cache: dict[str, _Cached] = {}
-        # Guards _conn and _cache; reentrant, as a refusal inside a read closes.
+        # Bare data source id -> the collection and its `data_rev`, which every change of
+        # the schema moves, and the schema read then; None for one that cannot be read.
+        self._schemas: dict[str, tuple[tuple[str, int], SchemaMap | None]] = {}
+        # Guards _conn, _cache and _schemas; reentrant, as a refusal inside a read closes.
         self._lock = threading.RLock()
 
     @property
@@ -345,16 +360,46 @@ class Catalog:
             found, needs = _schema_version(conn)
             if not db.readable(found, needs):
                 raise DatabaseSchema(self._path, found, db.MIN_READ_SCHEMA, db.SCHEMA_VERSION)
-            # One selection: the states and the set of collections agree.
+            # One selection: the states, the set of collections and the schemas agree.
             with _snapshot(conn):
                 rows = conn.execute(_STATES).fetchall()
                 stored = conn.execute(
                     "SELECT id, collection, schema_json IS NOT NULL FROM data_sources"
                 ).fetchall()
-        known = merge(self._settings, [(r[0], r[1]) for r in stored])
-        states = {row["collection"]: dict(row) for row in rows}
-        return Answer(self, states, {s.name: s for s in known},
-                      _targets(known, states, {bare(r[0]) for r in stored if r[2]}))
+                known = merge(self._settings, [(r[0], r[1]) for r in stored])
+                states = {row["collection"]: dict(row) for row in rows}
+                read = {bare(r[0]): r[0] for r in stored if r[2]}
+                targets = _targets(known, states, read)
+                schemas = self._schemas_of(conn, targets, states, read)
+        leads = {name: _Leads(targets, rollup_targets(schemas[key], schemas, targets)
+                              if key in schemas else {})
+                 for name, key in ((s.name, bare(s.data_source_id)) for s in known)}
+        return Answer(self, states, {s.name: s for s in known}, leads)
+
+    def _schemas_of(
+        self, conn: sqlite3.Connection, targets: dict[str, str],
+        states: dict[str, dict[str, Any]], read: dict[str, str],
+    ) -> dict[str, SchemaMap]:
+        """The schemas of the collections `targets` has, by bare data source id, without
+        those that cannot be read: the ones not changed since are not parsed again. `read`
+        gives each id as `data_sources` holds it."""
+        held: dict[str, tuple[tuple[str, int], SchemaMap | None]] = {}
+        for key, name in targets.items():
+            rev = name, states[name]["data_rev"]
+            before = self._schemas.get(key)
+            if before is not None and before[0] == rev:
+                held[key] = before
+                continue
+            row = conn.execute(
+                "SELECT schema_json FROM data_sources WHERE id = ?", (read[key],)
+            ).fetchall()[0]
+            try:
+                held[key] = rev, SchemaMap.from_json(row["schema_json"], None)
+            except ValueError:
+                # Its own answers say so (`_reload`).
+                held[key] = rev, None
+        self._schemas = held
+        return {key: schema for key, (_, schema) in held.items() if schema is not None}
 
     def check_condition(
         self, name: str, where: dict[str, Any], fields: Iterable[str] = ()
@@ -415,7 +460,7 @@ class Catalog:
             return DatabaseBusy(self._path, code)
         return DatabaseUnreadable(self._path, str(exc))
 
-    def _reload(self, name: str, wanted: Source, targets: dict[str, str]) -> _Cached:
+    def _reload(self, name: str, wanted: Source, leads: _Leads) -> _Cached:
         with self._reading() as conn, _snapshot(conn):
             state = conn.execute(_STATES + " WHERE collection = ?", (name,)).fetchall()
             source = conn.execute(
@@ -441,7 +486,7 @@ class Catalog:
             schema = SchemaMap.from_json(source[0]["schema_json"], source[0]["schema_prev_json"])
         except ValueError as exc:
             raise CollectionUnavailable(name, f"its schema cannot be read: {exc}") from None
-        spec, degraded = resolve(wanted, schema, targets)
+        spec, degraded = resolve(wanted, schema, leads.targets, leads.rollups)
         properties = json.loads(source[0]["schema_json"]).get("properties") or {}
         row = dict(state[0])
         return _Cached(
@@ -454,7 +499,7 @@ class Catalog:
             source_id=source[0]["id"],
             properties=properties,
             source=wanted,
-            targets=targets,
+            leads=leads,
         )
 
 
@@ -463,12 +508,12 @@ class Answer:
 
     def __init__(
         self, catalog: Catalog, states: dict[str, dict[str, Any]], known: dict[str, Source],
-        targets: dict[str, str],
+        leads: dict[str, _Leads],
     ) -> None:
         self._catalog = catalog
         self._states = states
         self._known = known
-        self._targets = targets
+        self._leads = leads
 
     @property
     def names(self) -> list[str]:
@@ -947,23 +992,24 @@ class Answer:
         with self._catalog._lock:
             cache = self._catalog._cache
             cached = cache.get(name)
-            wanted = self.source(name)
+            wanted, leads = self.source(name), self._leads[name]
             if cached is None or cached.data_rev != state["data_rev"] or cached.source != wanted:
-                cached = self._catalog._reload(name, wanted, self._targets)
+                cached = self._catalog._reload(name, wanted, leads)
                 cache[name] = cached
                 # The reread is newer than the selection: this answer reports its stamps.
                 self._states[name] = cached.state
-            elif cached.targets != self._targets:
-                # A collection came or went: only where the relations lead is read
-                # again, not the pages. It adds no line to `degraded` (`resolve`).
-                spec, _ = resolve(wanted, cached.schema, self._targets)
-                cached = replace(cached, spec=spec, targets=self._targets)
+            elif cached.leads != leads:
+                # A collection came or went, or a schema a rollup reads through changed:
+                # only where the relations lead is read again, not the pages. It adds no
+                # line to `degraded` (`resolve`).
+                spec, _ = resolve(wanted, cached.schema, leads.targets, leads.rollups)
+                cached = replace(cached, spec=spec, leads=leads)
                 cache[name] = cached
         return cached
 
 
 def _targets(
-    known: Iterable[Source], states: dict[str, dict[str, Any]], read: set[str]
+    known: Iterable[Source], states: dict[str, dict[str, Any]], read: Container[str]
 ) -> dict[str, str]:
     """The collections a relation read from the schema is followed into: bare data source
     id -> name. One that is not registered, whose schema the sync has not read (`read`

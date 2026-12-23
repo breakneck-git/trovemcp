@@ -453,6 +453,12 @@ def _strings_map(entry: dict[str, Any], key: str, label: str, where: str) -> Map
 _ENCODED_PROP_ID = re.compile(r"(?:%[0-9A-Fa-f]{2}|[A-Za-z0-9\-_.~!'()*])+")
 
 
+def encoded_prop_id(decoded: str) -> str:
+    """A decoded property id as the API keys the property by: percent-encoded as
+    encodeURIComponent does, with `!'()*` and `-_.~` left bare."""
+    return quote(decoded, safe="!'()*")
+
+
 def _prop_id(value: Any, key: str, label: str, where: str) -> Any:
     """A property id in the form the API sends it, percent-encoded.
 
@@ -462,13 +468,11 @@ def _prop_id(value: Any, key: str, label: str, where: str) -> Any:
     be wholly encoded: it is left as it is, apart from upper-casing the hex
     digits, and anything else (`%3AU:p`, `100%`, `%zz`) is a ConfigInvalid, for
     mending it silently would key the property to something the API never sends.
-    Only a decoded one is encoded, with `!'()*` and `-_.~` left bare as
-    encodeURIComponent does.
+    Only a decoded one is encoded (`encoded_prop_id`).
 
     Property ids the API sends that hold a `%` are wholly encoded with upper-case
     hex digits, and encoding their decoded form here gives the id back.
-    Encoded as encodeURIComponent does, leaving `!'()*` bare; an id that Notion
-    encodes otherwise would not match the one made here.
+    An id that Notion encodes otherwise would not match the one made here.
     """
     if not isinstance(value, str):
         return value
@@ -481,7 +485,7 @@ def _prop_id(value: Any, key: str, label: str, where: str) -> Any:
                 "character may need encoding); write it decoded or copy it whole",
             )
         return re.sub(r"%[0-9a-fA-F]{2}", lambda m: m.group().upper(), value)
-    return quote(value, safe="!'()*")
+    return encoded_prop_id(value)
 
 
 # How [sources.date_fields] may say a date is read: by a key of the object a date

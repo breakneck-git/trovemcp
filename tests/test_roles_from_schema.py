@@ -11,21 +11,25 @@ from typing import Any
 
 import pytest
 from db_fixtures import (
+    BORROWER,
+    KEEPER,
     NOW,
     NOW_DT,
+    TOOL,
     SyncDb,
     ds_id,
     page_id,
     schema,
     settings_for,
     settings_toml,
+    with_borrowers,
     with_loan_checkins,
 )
 
 from trove.answers import query
 from trove.catalog import Catalog
 from trove.errors import BadCondition
-from trove.schema_map import SchemaMap, resolve
+from trove.schema_map import SchemaMap, resolve, rollup_targets
 from trove.server import Tools
 from trove.settings import Settings, bare, load_settings
 from trove.sync import write
@@ -69,8 +73,8 @@ def outcome(call: Callable[[], Any]) -> Any:
         return f"refused: {exc}"
 
 
-def names(answer: dict[str, Any]) -> list[str]:
-    return [item["Name"] for item in answer["items"]]
+def names(answer: dict[str, Any], title: str = "Name") -> list[str]:
+    return [item[title] for item in answer["items"]]
 
 
 def loans_with(sync: SyncDb, name: str, kind: str, value: Any) -> None:
@@ -626,3 +630,143 @@ def test_a_database_that_comes_or_goes_changes_the_next_answer_without_reading_p
 
     assert cat.answer().load("loans") is held
     sync.close()
+
+
+# --- rollups that show a relation -------------------------------------------------------
+
+ROLLUP_QUESTIONS: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = [
+    ("query", ("checkins", {"Borrower": "Greta"}), {}),
+    ("query", ("checkins", {"Borrower": {"contains": "am"}}), {}),
+    ("query", ("checkins", {"Borrower": {"in": ["Amos"]}}), {}),
+    ("query", ("checkins", {"Borrower": {"not": "Amos"}}), {}),
+    ("query", ("checkins", {"Borrower": {"not_in": ["Greta"]}}), {}),
+    ("query", ("checkins", {"Borrower": {"contains": page_id(1)}}), {}),
+    ("query", ("checkins", {"Borrower": None}), {}),
+    ("query", ("checkins", {"Borrower": {"exists": True}}), {}),
+    ("query", ("checkins", {"Borrower.Status": "Done"}), {}),
+    ("query", ("checkins",), {}),
+    ("aggregate", ("checkins", "Borrower"), {}),
+    ("aggregate", ("checkins", "Borrower.Status"), {}),
+    ("describe", (), {}),
+    ("status", (), {}),
+]
+
+
+@pytest.mark.parametrize(("tool", "args", "kwargs"), ROLLUP_QUESTIONS, ids=str)
+def test_a_rollup_the_schema_says_answers_as_a_declared_one(
+    sync_db: SyncDb, tool: str, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> None:
+    declared = with_borrowers(sync_db)
+
+    said = outcome(lambda: getattr(tools_of(declared), tool)(*args, **kwargs))
+    read = outcome(lambda: getattr(tools_of(undeclared(declared)), tool)(*args, **kwargs))
+
+    assert read == said
+
+
+def test_a_rollup_of_a_relation_is_read_by_title(sync_db: SyncDb) -> None:
+    tools = tools_of(undeclared(with_borrowers(sync_db)))
+
+    assert names(tools.query("checkins", {"Borrower": "Amos"}), "Visit") == ["Both back"]
+    assert tools.query("checkins", {"Borrower": {"contains": "Gre"}})["count"] == 2
+    assert names(tools.query("checkins", {"Borrower.Left": True}), "Visit") == ["Both back"]
+    assert names(tools.query("checkins", {"Borrower.Name": "Amos"}), "Visit") == ["Both back"]
+    by_borrower = tools.aggregate("checkins", "Borrower")
+    assert by_borrower["groups"] == [{"key": "Greta", "value": 2}, {"key": "Amos", "value": 1}]
+    assert by_borrower["without_value"] == 1
+
+
+def test_a_count_of_a_relation_is_a_number(sync_db: SyncDb) -> None:
+    tools = tools_of(undeclared(with_borrowers(sync_db, "count")))
+
+    assert names(tools.query("checkins", {"Borrower": 2}), "Visit") == ["Both back"]
+    assert tools.aggregate("checkins", "Visit", metric="sum", value_field="Borrower",
+                           where={"Visit": "Both back"})["groups"] == [
+        {"key": "Both back", "value": 2}]
+    assert [group["key"] for group in tools.aggregate("checkins", "Borrower")["groups"]] == [0, 1, 2]
+
+
+def test_the_schema_of_the_database_between_moves_where_a_rollup_leads(sync_db: SyncDb) -> None:
+    """The next answer follows it, and the pages of the collection are not read again."""
+    cat = Catalog(undeclared(with_borrowers(sync_db)), now=lambda: NOW_DT)
+    held = cat.answer().load("checkins")
+    assert cat.answer().collection("checkins").relations["Borrower"] == "members"
+
+    raw = schema("loans", {"Keeper": KEEPER})
+    raw["properties"]["Keeper"]["relation"]["data_source_id"] = ds_id(4)
+    write.store_schema(sync_db.conn, sync_db.sources["loans"], raw, NOW)
+    assert cat.answer().collection("checkins").relations["Borrower"] == "branches"
+
+    write.store_schema(sync_db.conn, sync_db.sources["loans"], schema("loans"), NOW)
+    assert "Borrower" not in cat.answer().collection("checkins").relations
+    assert cat.answer().load("checkins") is held
+
+
+def test_a_schema_that_cannot_be_read_takes_nothing_from_the_other_collections(
+    sync_db: SyncDb,
+) -> None:
+    settings = undeclared(with_borrowers(sync_db))
+    sync_db.conn.execute(
+        "UPDATE data_sources SET schema_json = '{}' WHERE collection = 'loans'")
+
+    relations = Catalog(settings, now=lambda: NOW_DT).answer().collection("checkins").relations
+    assert dict(relations) == {"Loan": "loans", "Tool": "loans"}
+
+
+def test_a_rollup_named_as_a_key_of_the_page_gives_the_key_no_role(sync_db: SyncDb) -> None:
+    settings = undeclared(with_borrowers(sync_db))
+    raw = schema("checkins", sync_db.extra["checkins"])
+    raw["properties"]["url"] = {**raw["properties"].pop("Borrower"), "name": "url"}
+    write.store_schema(sync_db.conn, sync_db.sources["checkins"], raw, NOW)
+
+    assert "url" not in Catalog(settings, now=lambda: NOW_DT).answer().collection("checkins").relations
+
+
+def test_a_declared_target_of_a_rollup_stands_over_the_one_of_the_schema(sync_db: SyncDb) -> None:
+    settings = with_borrowers(sync_db)
+    settings = replace(settings, sources=tuple(
+        replace(source, relations={BORROWER[0]: "branches"}) if source.name == "checkins"
+        else source for source in settings.sources))
+
+    relations = Catalog(settings, now=lambda: NOW_DT).answer().collection("checkins").relations
+    assert dict(relations) == {"Borrower": "branches", "Loan": "loans", "Tool": "loans"}
+
+
+def _followed(rollup: dict[str, Any], keeper: dict[str, Any] | None = None) -> dict[str, str]:
+    """Where `Borrower` leads by the schemas, with `rollup` and `keeper` put over what they say
+    of it and of the relation it shows."""
+    checkins = schema("checkins", {"Tool": TOOL, "Borrower": BORROWER})
+    loans = schema("loans", {"Keeper": KEEPER})
+    checkins["properties"]["Borrower"]["rollup"].update(rollup)
+    loans["properties"]["Keeper"].update(keeper or {})
+    here, between = (SchemaMap.from_json(json.dumps(raw), None) for raw in (checkins, loans))
+    return rollup_targets(here, {bare(ds_id(1)): between}, {bare(ds_id(1)): "loans",
+                                                            bare(ds_id(2)): "members"})
+
+
+@pytest.mark.parametrize("rollup", [
+    {}, {"relation_property_id": TOOL[0], "rollup_property_id": KEEPER[0]}],
+    ids=["decoded", "as the schema keys them"])
+def test_a_rollup_leads_where_the_relation_it_shows_does(rollup: dict[str, Any]) -> None:
+    assert _followed(rollup) == {BORROWER[0]: "members"}
+
+
+@pytest.mark.parametrize(("rollup", "keeper"), [
+    *(({"function": function}, None)
+      for function in ("show_unique", "count", "count_values", "unique", None)),
+    ({"relation_property_id": "gone"}, None),
+    ({"relation_property_id": None}, None),
+    ({"relation_property_id": "p014"}, None),
+    ({"rollup_property_id": "gone"}, None),
+    ({"rollup_property_id": None}, None),
+    ({"rollup_property_id": "p005"}, None),
+    ({}, {"relation": {}}),
+    ({}, {"relation": {"data_source_id": ds_id(9)}}),
+    ({}, {"type": "rollup", "rollup": {"function": "show_original",
+                                      "relation_property_id": "p003",
+                                      "rollup_property_id": "p009"}}),
+], ids=str)
+def test_a_rollup_that_shows_no_relation_of_a_known_page_leads_nowhere(
+    rollup: dict[str, Any], keeper: dict[str, Any] | None
+) -> None:
+    assert _followed(rollup, keeper) == {}
