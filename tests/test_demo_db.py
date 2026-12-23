@@ -14,6 +14,7 @@ import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -179,3 +180,21 @@ def test_the_demo_answers_what_a_newcomer_would_ask_it(demo: Answer) -> None:
 
     assert listed.result.items
     assert by_week.result.groups and by_editor.result.groups
+
+
+def test_conditions_part_the_demo_into_live_and_finished_manuscripts(demo: Answer) -> None:
+    """Finished: printed or withdrawn, or of a retired author."""
+    calendar = demo.calendar()
+
+    def ids(where: dict[str, Any], state: str = "any") -> set[str]:
+        found = queried(demo, "manuscripts", where, fields=[], sort=None, limit=None,
+                        calendar=calendar, state=state)
+        return {item["id"] for item in found.result.items}
+
+    stages = ["Printed", "Withdrawn"]
+    live = ids({"Stage": {"not_in": stages}, "Author.Retired": {"not": True}})
+    finished = ids({"any_of": [{"Stage": {"in": stages}}, {"Author.Retired": {"contains": True}}]})
+
+    assert (len(live), len(finished)) == (103, 217)
+    assert live | finished == ids({}) and not live & finished
+    assert live == ids({}, "active") and finished == ids({}, "closed")
