@@ -87,7 +87,6 @@ from trove.sync import (
     body_queue,
     db_lock,
     discover,
-    heartbeat,
     outside,
     passes,
     people,
@@ -159,7 +158,7 @@ class _Held:
 
 class _Waiting(TroveError):
     """The failure of a pass that waits for the next full tick, in the words it was
-    first said in: the log and the heartbeat tell one error from another by them."""
+    first said in: the log tells one error from another by them."""
 
 
 def _fails_alike(exc: TroveError) -> bool:
@@ -207,10 +206,8 @@ class Runner:
         *,
         clock: Callable[[], datetime] = db.now_utc,
         sleep: Callable[[float], None] | None = None,
-        heartbeat_url: str | None = None,
     ) -> None:
         self._conn = conn
-        self._heartbeat_url = heartbeat_url
         self._client = client
         self._settings = settings
         self._clock = clock
@@ -237,8 +234,6 @@ class Runner:
         # The sources this process has begun a full pass of: one still with no mark is
         # read whole again by its own pass (`NoBaseline`), not by a full tick of all.
         self._tried: set[str] = set()
-        # The last heartbeat sent: when, and whether it said up.
-        self._beaten: tuple[datetime, bool] | None = None
         self._bodies = bodies.Worker(conn, client, settings, clock)
 
     # -- start --------------------------------------------------------------
@@ -300,15 +295,9 @@ class Runner:
         kind = self._choose(now)
         in_backoff = self.backoff.active
         whole = True
-        failures: list[tuple[str, str]] = []
         passed = False
         if kind == "full":
             discover.discover(self._conn, self._client, self._settings, db.stamp(now))
-        # A failure until the next search goes through, in the ticks that make none too:
-        # with no collection known, nothing else tells of a token that does not work.
-        undiscovered = discover.last_error(self._conn)
-        if undiscovered is not None:
-            failures.append(("discovery of data sources", undiscovered))
         for source in sources.known(self._conn, self._settings):
             if self._stop.is_set():
                 whole = False
@@ -325,7 +314,6 @@ class Runner:
             except TroveError as exc:
                 # The pass has recorded it in sync_state and sync_runs.
                 self._failed(source.name, self._kind_of(source.name, at, kind), exc)
-                failures.append((source.name, str(exc)))
             except (sqlite3.Error, MemoryError):
                 # Everyone's, not the collection's: it ends the process.
                 raise
@@ -334,7 +322,6 @@ class Runner:
                 # has recorded it as it does any error, `_failed` logs it with its
                 # traceback; the other collections go on.
                 self._failed(source.name, self._kind_of(source.name, at, kind), exc)
-                failures.append((source.name, passes.describe(exc)))
             else:
                 passed = True
                 self._passed(source.name)
@@ -345,13 +332,6 @@ class Runner:
         self._bodies.notion_answers = passed
         if kind == "full" and whole:
             self._last_full = now
-        if whole and not self._stop.is_set():
-            # Whatever failed in it: what Notion refuses for good would withhold it for
-            # good, and a database that fails ends the process before this.
-            if kind == "full" and write.up_withheld(self._conn):
-                with write.transaction(self._conn):
-                    write.release_up(self._conn, db.stamp(now))
-            self._beat(failures)
         if kind == "full" and whole and not self._stop.is_set():
             self._trim_journal(db.stamp(now))  # last: nothing of the tick writes after
         return kind
@@ -378,34 +358,6 @@ class Runner:
         while write.stamp_taken(self._conn, collection, stamp := db.stamp(moment)):
             moment += timedelta(milliseconds=1)
         return stamp
-
-    def _beat(self, failures: list[tuple[str, str]]) -> None:
-        """Tell the monitor how the tick went: up when no collection failed and the
-        last search for data sources went through.
-
-        The first after a start and a change between up and down go at once; the
-        same state again, once `heartbeat_interval_s` has passed since the last, or
-        when the clock went back past it, which says nothing of when it was.
-
-        After a process that ended on no one's asking (its database failed, say) `up`
-        is not said before a full tick has gone to its end: the passes of a start read the
-        edits alone, and may go through in a damaged database at every start of a
-        process that then ends again. Neither up nor down is known: nothing is sent."""
-        if not self._heartbeat_url:
-            return
-        up, why = heartbeat.verdict(failures)
-        if up and write.up_withheld(self._conn):
-            return
-        now = self._clock()
-        if self._beaten is not None:
-            at, was_up = self._beaten
-            interval = self._settings.sync.heartbeat_interval_s
-            if was_up == up and 0 <= (now - at).total_seconds() < interval:
-                return
-        # One the monitor did not take (a GET still running, an error, no answer in
-        # time) is not sent: the next tick tries again.
-        if heartbeat.send(self._heartbeat_url, up, why):
-            self._beaten = (now, up)
 
     def _failed(self, source: str, kind: Kind, exc: Exception) -> None:
         """Warn of a failed pass once per error: a source Notion keeps refusing fails
@@ -754,6 +706,11 @@ def main() -> None:
     except TroveError as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
+    if os.environ.get("TROVE_HEARTBEAT_URL", "").strip():
+        # Never the URL itself: it holds the token of a monitor.
+        log.warning("TROVE_HEARTBEAT_URL does nothing any more, and no monitor is told how "
+                    "the sync does: let a script of yours ask `status`, and launchd or systemd "
+                    "whether trove-sync runs (README, Watching the sync), then unset it")
 
     stop = threading.Event()
     _stop_on_signals(stop)
@@ -765,26 +722,12 @@ def main() -> None:
         rps=settings.sync.rps,
         stop=stop,
     )
-    heartbeat_url = heartbeat.url_from(os.environ)
     try:
         with db_lock.held(settings.host.db_path):
-            _sync(settings, client, stop, writers, peer, heartbeat_url)
-    except DatabaseTaken as exc:
-        # The monitor is not told: the sync it watches is at work.
+            _sync(settings, client, stop, writers, peer)
+    except (DatabaseTaken, DatabaseNotOpened, SocketNotTaken) as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
-    except DatabaseNotOpened as exc:
-        print(f"trove-sync: {exc}", file=sys.stderr)
-        heartbeat.send(heartbeat_url, False, f"database: {exc.why}")
-        sys.exit(2)
-    except SocketNotTaken as exc:
-        print(f"trove-sync: {exc}", file=sys.stderr)
-        heartbeat.send(heartbeat_url, False, f"write socket: {exc.why}")
-        sys.exit(2)
-    except sqlite3.Error as exc:
-        # It ends the process, and a supervisor starts it again: the monitor is told.
-        heartbeat.send(heartbeat_url, False, f"database: {passes.describe(exc)}")
-        raise
 
 
 # What SQLite answers when it is not let at the file; any other error of its own is a
@@ -801,7 +744,7 @@ def _open(path: Path) -> db.WriterConnection:
     except DatabaseUnfit as exc:
         raise DatabaseNotOpened(path, str(exc)) from exc
     except OSError as exc:
-        # Its text holds the path, which the monitor is not to have.
+        # Its text names the path again.
         raise DatabaseNotOpened(path, exc.strerror or type(exc).__name__) from exc
     except sqlite3.Error as exc:
         # The low byte is the primary code, the rest says which kind of it.
@@ -811,7 +754,7 @@ def _open(path: Path) -> db.WriterConnection:
 
 
 def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
-          writers: accounts.Accounts, peer: Peer | None, heartbeat_url: str | None) -> None:
+          writers: accounts.Accounts, peer: Peer | None) -> None:
     """Open the database and run the sync on it, with the socket for writes where
     there is a [write], until `stop`; the database closed at the end, however it ends."""
     # The place of the socket before anything is written: an older daemon, which takes no
@@ -832,7 +775,7 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
         if stop.is_set():
             # Rows may be left: no start is recorded (`people.claim`), the next goes on.
             return
-        runner = Runner(conn, client, settings, heartbeat_url=heartbeat_url)
+        runner = Runner(conn, client, settings)
         runner.start()
         if settings.write is not None:
             profiles = ProfileStore(

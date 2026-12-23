@@ -71,8 +71,7 @@ def held(database: Path) -> Iterator[None]:
         raise DatabaseTaken(database, exc.pid) from None
     except OSError as exc:
         why = exc.strerror or type(exc).__name__
-        raise DatabaseNotOpened(
-            database, why, f"its lock file {lock_path(database)}: {why}") from exc
+        raise DatabaseNotOpened(database, f"its lock file {lock_path(database)}: {why}") from exc
     try:
         yield
     finally:

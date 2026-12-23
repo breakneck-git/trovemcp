@@ -422,7 +422,6 @@ says otherwise.
 | `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next, answered as live meanwhile and counted in `degraded` of the collection, as is a page Notion refuses to give; a whole number, 0 reads none |
 | `relation_page_limit` | `25` | requests one cut relation, people or text property may take to be read whole; past it the value stays cut and is flagged; a whole number, at least 1 |
 | `rps` | `3.0` | requests to Notion a second at most |
-| `heartbeat_interval_s` | `60` | seconds between heartbeats that say the same state (below); 0 sends one after every tick |
 | `notion_version` | `"2026-03-11"` | the `Notion-Version` header the sync sends |
 | `exclude` | `[]` | ids of data sources the sync leaves out though the integration sees them; `"pages"` leaves out the pages outside databases |
 
@@ -495,8 +494,7 @@ Two things to know of one:
 - **More than 10,000 rows created in the same minute**, as an import may make them,
   cannot all be had: Notion gives no way to the rest of them. The other rows are
   read, but each full pass of that database ends in an error that names the minute
-  (`full_error` in `status`), the heartbeat says `down`, and pages deleted from it are
-  not noticed. Where no pass of it has gone through yet, as on a new installation,
+  (`full_error` in `status`), and pages deleted from it are not noticed. Where no pass of it has gone through yet, as on a new installation,
   edits to the rows that can be read come with the full passes alone, every
   `full_interval_s`; one read whole before gets edits as usual. A window
   ([above](#keeping-only-the-recent-part-of-a-database)) that leaves fewer than 10,000
@@ -529,7 +527,7 @@ pages are not read. Where the page the first search ended at was edited or delet
 the second came to it, `full_error` says instead that whether the two met is not known:
 the list may have been read whole, and the next day's sweep looks again. Either way the
 sweep's `full` row in `sync_runs` is not `ok`, and
-`full_success_at` stays where it was. The heartbeat does not say `down` for it. The
+`full_success_at` stays where it was. The
 databases themselves are not affected: their rows are read by queries. To have the
 list whole, share less with the integration; `[sync] exclude` does not shorten it.
 
@@ -548,60 +546,54 @@ failed ones: search does not list it again, and that sweep finds the page above 
 trash (or, when Trove trashed it, has it marked gone already) and marks the pages under
 it in the same pass.
 
-### Heartbeat
+### Watching the sync
 
-`trove-sync` can tell a monitor that it is alive. Set `TROVE_HEARTBEAT_URL` in
-the sync's environment (not in `trove.toml`: the URL carries the monitor's
-token, and is never logged). After a tick the sync sends one GET (5 s
-timeout): the first after a start and a change between up and down at once,
-the same state again at most once per `[sync] heartbeat_interval_s` (60 s by
-default; set it to the monitor's own interval or less). `?status=up` when no
-collection failed (the pages outside databases count as failed every tick while
-no sweep of them has passed yet and the last failed: they are not read until the
-next is due, `full_interval_s` after it, doubled for each failed one in a row, an
-hour at most) and the last search for data sources went through (one is made at the
-start and at each full pass, so a failed one says `down` until the next that goes
-through), else `?status=down&msg=<the error, up to 200 characters>`. This is the push
-format of Uptime Kuma, for example
-`https://kuma.example/api/push/your_token_here`; any monitor that takes it
-works. A status, msg or ping in the URL (the monitor's UI hands them out) is not needed: the
-sync sets its own. The sync waits 5 s for the whole answer, not for each part of
-it. Unset or empty: nothing is sent. A heartbeat that fails (an error, a 4xx /
-5xx, no answer in 5 s) is a warning in the log, without the URL, and is tried
-again on the next tick; it changes nothing else. A GET the monitor still holds
-open (an answer that comes bit by bit, never 5 s apart) is left to run: until it
-ends, a tick sends nothing and logs `previous heartbeat still pending`.
+Trove sends no signal of its own. Whether the sync works is told in three places.
 
-**How long a healthy sync may be silent.** A heartbeat follows a tick, so none is sent
-while a pass runs or the sync waits for Notion. After a 429 the ticks begin 120 s
-apart, twice that after each tick that meets another, up to 480 s (`backoff_floor_s`,
+**In every answer**, in `freshness`. `stale` is true when the last pass of a collection
+the answer reads failed, or its data is older than `[sync] stale_after_minutes`, and
+`warning` says why. `full_error` is why the last full pass failed: edits may come in all
+the same, so `stale` can be false beside it, but what was deleted is not noticed.
+
+**In `status`**, for a check that runs by itself: a script of yours that is an MCP client
+calls it every few minutes and raises the alarm when `freshness.stale` is true, when
+`freshness.full_error` is set, when `problems` names something new, or when the call is
+refused or not answered. The `freshness` of `status` is that of the databases. The pages
+outside databases have theirs in `sync_state`, under `pages`: `attempt_error` and
+`full_error`. While no sweep of them has passed yet they are not read at all, and after
+one that failed the next is due in `full_interval_s`, doubled for each failed one in a
+row, an hour at most.
+
+**In the service manager**, whether the process runs and how often it was started again:
+
+```bash
+launchctl print gui/$(id -u)/com.example.trove-sync
+```
+
+```bash
+systemctl --user show trove-sync -p ActiveState,NRestarts,ExecMainStatus
+```
+
+The first shows `state`, `runs` and `last exit code`. A `trove-sync` that ends at every
+start is seen here, and in its log with the reason, before it is seen in `freshness`:
+the data grows old only with time.
+
+One failure `freshness` does not tell; look in the log for `discovery of data sources
+failed`. It is the search for databases shared with the integration since, made at the
+start and at each full pass. The databases known already are read as before. `sync_runs` in `status` has it as a `discover`
+row that is not `ok`, but shows the last ten rows only: with ten collections or more the
+passes that follow push it out at once.
+
+**How old the data of a healthy sync may get.** After a 429 the passes begin 120 s apart,
+twice that after each round of them that meets another, up to 480 s (`backoff_floor_s`,
 `backoff_cap_s`), and at the host's own interval again 600 s after the last 429. With
 `[bodies]` on, a 429 late in such a pause adds the wait Notion asked for, up to 300 s:
-about 780 s in all, and the next pass on top of it, with waits of its own if it meets
-a 429. So let the monitor call the sync down after 15 minutes of silence at the least,
-and later by as much as your full pass takes over two minutes; one interval missed says
-nothing.
-
-When the database fails (damaged, no space left) or cannot be opened (no directory for
-it, no right to write it, a newer schema), the sync says `down` with
-`database: <the error>` and exits, for its supervisor to start again. A sync started
-after one that ended other than by SIGTERM or SIGINT (a crash, a `kill -9`, a power cut)
-sends no `up` until it has tried a full pass of every
-collection: its first pass reads only the edits, and may miss the damage. A pass that
-fails then says `down` at once, as ever. So after a power cut the monitor hears nothing
-for as long as the first pass, one interval and a full pass take. A full pass makes a
+about 780 s in all, and the next pass on top of it, with waits of its own if it meets a
+429. So keep `stale_after_minutes`, and any limit of your own, at 15 minutes at the least,
+and higher by as much as your full pass takes over two minutes. A full pass makes a
 request for each 100 pages, more where values are long, and no more than `rps` a second:
-at 3 a second, 30,000 pages are 100 seconds at the least, and longer where Notion
-answers slowly. The log says how long yours takes (`full pass done`). Give the monitor a
-window well over that, or it calls down a sync that is well. A sync that its database
-ends says `down` once at each start: with the database damaged there is nowhere to keep
-that it was said, so how often is up to the pause the supervisor makes between starts.
-
-A sync whose write socket is taken by another, or cannot be made, says `down` with
-`write socket: <why>` and exits too. While it runs it holds a lock on a file beside the
-socket, `<socket>-sync.lock`, as it does on its database (below). Both files are the
-account's that first ran the sync, and no other's to open: when the sync is to run as
-another account, stop it, then give that account both, or delete them.
+at 3 a second, 30,000 pages are 100 seconds at the least, and longer where Notion answers
+slowly. The log says how long yours takes (`full pass done`).
 
 ### One sync on a database
 
@@ -612,14 +604,19 @@ it, by whatever path or symbolic link it was given:
 trove-sync: another trove-sync (pid 4242) is at work on /path/to/trove.db; stop it first
 ```
 
-The first goes on, and the monitor is not told. The lock is on a file beside the
-database, `trove.db-sync.lock`, and ends with the process that took it, a `kill -9`
-included: the file stays, holds nobody up, and is not to be deleted while a sync runs.
+The first goes on. The lock is on a file beside the database, `trove.db-sync.lock`, and
+ends with the process that took it, a `kill -9` included: the file stays, holds nobody
+up, and is not to be deleted while a sync runs.
 Clients and the server never meet it. Two things it does not stop:
 
 - a `trove-sync` of 0.3.2 or older, which knows no lock: stop it before you start
   another;
 - the `sqlite3` command line tool: stop the sync before you change the database by hand.
+
+With `[write]` it holds a lock on a file beside the socket too, `<socket>-sync.lock`:
+a sync whose socket is taken by another, or cannot be made, does not start. Both files
+are the account's that first ran the sync, and no other's to open: when the sync is to
+run as another account, stop it, then give that account both, or delete them.
 
 `trove-sync` ends with one of these codes:
 
@@ -642,8 +639,8 @@ mounted yet is a 2 as well.
 ## A damaged database
 
 The log of `trove-sync` ends with `database disk image is malformed` or `file is
-not a database`, the monitor gets `down` with it, and calls of the server are
-refused with `cannot be read` and the same words. With `TROVE_PROFILE` set the
+not a database`, it ends with 1 at every start, and calls of the server are
+refused with `cannot be read` and the same words once they read a damaged place. With `TROVE_PROFILE` set the
 server may not start at all: the client says `Connection closed`, and the reason is
 in the server's stderr.
 
@@ -821,6 +818,12 @@ the `sqlite3` command line tool.
      yours that is an MCP client ask `query` for each collection the program reads: an answer
      has at most 1000 items and stops at 100,000 characters, so go on with `offset` until
      it has `count` of them;
+   - the sync sends no heartbeat any more: delete `heartbeat_interval_s` from `[sync]`
+     before you start the new version, for neither `trove-sync` nor `trove` starts with
+     it. `TROVE_HEARTBEAT_URL` does nothing, and the log says so at each start. **A
+     monitor that waited for the signal calls the sync down from then on**: put a check of
+     your own in its place first ([Watching the sync](#watching-the-sync)), then unset the
+     variable;
    - null among the values of `in` and `not_in` finds or leaves out the items with no
      value: a condition that has it may select other items than before. On `id` it is
      refused, as before: every page has one;

@@ -9,11 +9,6 @@
 # them, which is the point. A relative path in a config is read from the folder of
 # the config file, so db_path below is examples/demo.db wherever the server starts.
 
-[sync]
-# At most one heartbeat (TROVE_HEARTBEAT_URL) per this many seconds while the
-# state stays the same; a change between up and down goes at once.
-# heartbeat_interval_s = 60
-
 [hosts.demo]
 db_path = "demo.db"
 incremental_interval_s = 30

@@ -52,7 +52,7 @@ from trove.notion import (
 )
 from trove.server import Tools
 from trove.settings import Settings, Source, SyncSettings, load_settings
-from trove.sync import heartbeat, outside, passes, write
+from trove.sync import outside, passes, write
 from trove.sync.runner import Runner
 
 DS_NEW = "00000000-0000-4000-8000-0000000000d4"
@@ -608,21 +608,14 @@ def test_a_minute_the_limit_falls_in_is_read_whole(
 
 
 def test_a_list_past_both_ends_names_the_gap_and_is_no_failure(
-    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The middle cannot be had: what the two searches gave is in, the next ticks go
     on from there, and the sweep is not taken for a whole one."""
-    beats: list[bool] = []
-
-    def send(url: str | None, up: bool, why: str = "") -> bool:
-        beats.append(up)
-        return True
-
-    monkeypatch.setattr(heartbeat, "send", send)
     made = put_pages(fake, 400)
     fake.cut_search(150)
-    runner = Runner(conn, client_for(fake), settings_for(db_path=path), clock=clock,
-                    sleep=lambda s: None, heartbeat_url="http://unused")
+    runner = runner_for(conn, fake, path, clock)
     runner.start()
     assert runner.tick() == "full"
 
@@ -646,7 +639,7 @@ def test_a_list_past_both_ends_names_the_gap_and_is_no_failure(
     later = state(conn)
     assert later["success_at"] == db.stamp(clock.now)
     assert later["full_error"] == st["full_error"]  # until a sweep is whole
-    assert beats == [True, True][:len(beats)] and beats
+    assert "pass failed" not in caplog.text and "ended not whole" in caplog.text
 
 
 def test_a_list_of_twice_the_limit_is_read_but_not_taken_for_whole(
@@ -1163,36 +1156,34 @@ def test_a_first_sweep_that_failed_waits_and_holds_up_nothing(
     assert last_run(conn)["kind"] == "full"
 
 
-def test_while_no_sweep_has_passed_the_heartbeat_stays_down(
+def test_while_no_sweep_has_passed_the_pages_stay_stale(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, clock: FakeClock,
-    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A first sweep that failed leaves the pages unread until the next is due, up to
-    an hour: every tick till then the monitor hears down, with why, and not up after the
-    one tick that failed. The ticks between make no request and write no journal row."""
-    beats: list[tuple[bool, str]] = []
-
-    def send(url: str | None, up: bool, why: str = "") -> bool:
-        beats.append((up, why))
-        return True
-
-    monkeypatch.setattr(heartbeat, "send", send)
+    an hour: till then every answer says why, and the log does not call them recovered.
+    The ticks between make no request and write no journal row."""
+    caplog.set_level(logging.INFO, logger="trove.sync")
     fake.put_loose_page(loose(1, T0))
-    runner = Runner(conn, client_for(fake), settings_for(db_path=path), clock=clock,
-                    sleep=lambda s: None, heartbeat_url="http://unused")
+    runner = runner_for(conn, fake, path, clock)
     runner.start()
     fake.cut_search(reason=None)  # not the result limit: the sweep fails
     assert runner.tick() == "full"
-    assert beats[-1][0] is False
 
     clock.advance(600)  # within full_interval_s: no discovery searches either
     runs = conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?",
                         (db.PAGES,)).fetchone()[0]
     mark = len(fake.requests)
-    beats.clear()
+    caplog.clear()
     assert runner.tick() == "incremental"
-    assert beats and beats[-1][0] is False, beats
-    assert db.PAGES in beats[-1][1] and "no sweep" in beats[-1][1]
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith(db.PAGES)]
+    assert "no sweep" in line and "recovered" not in line
+    catalog = Catalog(settings_for(db_path=path), now=lambda: clock.now)
+    try:
+        said = Tools(catalog).describe()["collections"][db.PAGES]["freshness"]
+    finally:
+        catalog.close()
+    assert said["stale"] and said["full_error"] and said["full_error"] in said["warning"]
     assert not [r for r in fake.requests[mark:] if "/search" in r[1]]
     assert conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ?",
                         (db.PAGES,)).fetchone()[0] == runs
@@ -1310,8 +1301,8 @@ def test_a_sweep_that_keeps_failing_for_the_moment_waits_longer_each_time(
 def test_while_no_sweep_has_passed_a_failed_one_is_tried_again_within_the_hour(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int
 ) -> None:
-    """Before the first sweep passes the pages are not read at all and the heartbeat
-    is down (`NoSweepYet`): whatever broke the last one, a refusal too, the next is
+    """Before the first sweep passes the pages are not read at all (`NoSweepYet`):
+    whatever broke the last one, a refusal too, the next is
     due `full_interval_s` after it, twice as long after each failed one before it in a
     row, an hour at most, not a day. Once one passes, the waits are those of any sweep."""
     put_pages(fake, 3)

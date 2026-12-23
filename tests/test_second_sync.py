@@ -1,8 +1,9 @@
 """One `trove-sync` at a time on a database, and one line when it cannot be opened.
 
 Every case starts the process itself. A second sync on the same file is refused
-before it touches it, and the first and its monitor do not notice. The lock goes with
-its process, however that ends, and readers never meet it.
+before it touches it, and the first does not notice. The lock goes with
+its process, however that ends, and readers never meet it. A damaged database ends the
+sync at every start.
 """
 
 from __future__ import annotations
@@ -26,9 +27,10 @@ from daemon import ask
 from db_fixtures import write_toml
 from test_people_kept import MAIL, PERSON, SIGNED, dump, older_rows
 from test_server_stdio import _call, _payload
-from test_sync_heartbeat import monitor, ran, said  # noqa: F401 - fixture
 from test_sync_runner import (  # noqa: F401 - fixture
     CONFIG,
+    DS_A,
+    loan,
     process_env,
     runner_fake,
     trove_sync,
@@ -55,6 +57,23 @@ STILL = CONFIG.replace("incremental_interval_s = 1", "incremental_interval_s = 3
 NOW = "2026-10-17T07:00:00.000Z"
 
 not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root is held by no mode of a file")
+
+
+def ran(env: dict[str, str], *, until: Callable[[], bool] = lambda: False,
+        ) -> subprocess.CompletedProcess[str]:
+    """`trove-sync` until it ends by itself, or is asked to once `until` holds."""
+    proc = subprocess.Popen([trove_sync()], env=env, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 30
+        while proc.poll() is None and time.monotonic() < deadline and not until():
+            time.sleep(0.05)
+        proc.terminate()
+        _out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    return subprocess.CompletedProcess(proc.args, proc.returncode, None, err)
 
 
 @contextmanager
@@ -123,10 +142,10 @@ def refused(env: dict[str, str]) -> str:
 
 @pytest.mark.parametrize("by", ["path", "link"])
 def test_a_second_sync_is_refused_and_leaves_no_trace(
-    tmp_path: Path, fake, monitor, by: str  # noqa: F811
+    tmp_path: Path, fake, by: str
 ) -> None:
     path = tmp_path / "t.db"
-    env = process_env(tmp_path, fake.base_url, STILL, TROVE_HEARTBEAT_URL=monitor.url)
+    env = process_env(tmp_path, fake.base_url, STILL)
     second = dict(env)
     if by == "link":
         (tmp_path / "other").mkdir()
@@ -135,13 +154,11 @@ def test_a_second_sync_is_refused_and_leaves_no_trace(
         second["TROVE_DB"] = str(link)
     with syncing(env, path) as first:
         before = settled(path), status(env)
-        monitor.requests.clear()
 
         why = refused(second)
 
         assert f"another trove-sync (pid {first.pid}) is at work on {second['TROVE_DB']}" in why
         assert first.poll() is None
-        assert said(monitor) == []
         assert (settled(path), status(env)) == before
 
 
@@ -283,10 +300,8 @@ def a_database_of_another_program(root: Path) -> tuple[Path, str]:
         no_right_to_write_a_file_closed_well, a_closed_directory,
         a_closed_directory_with_the_lock_in_it, a_lock_with_no_right_to_it)),
 ])
-def test_a_database_that_cannot_be_opened_is_one_line_and_a_down(
-    tmp_path: Path, fake, monitor, broken  # noqa: F811
-) -> None:
-    env = process_env(tmp_path, fake.base_url, TROVE_HEARTBEAT_URL=monitor.url)
+def test_a_database_that_cannot_be_opened_is_one_line(tmp_path: Path, fake, broken) -> None:
+    env = process_env(tmp_path, fake.base_url)
     path, why = broken(tmp_path)
     env["TROVE_DB"] = str(path)
     try:
@@ -298,10 +313,44 @@ def test_a_database_that_cannot_be_opened_is_one_line_and_a_down(
     assert str(path) in line and why in line
     if why == "Permission denied":
         assert str(lock_of(path)) in line  # the file to put right
-    (told,) = said(monitor)
-    assert told.startswith("down database: ") and why in told
-    assert str(tmp_path) not in told
     assert fake.requests == []
+
+
+def _smash_a_page_of_pages(path: Path) -> None:
+    """Bytes of no meaning over one leaf in the middle of the table `pages`."""
+    raw = bytearray(path.read_bytes())
+    size = int.from_bytes(raw[16:18], "big")
+    leaves = [at for at in range(size, len(raw), size)  # 0x0d: a leaf of a table
+              if raw[at] == 0x0D and b"2026-10-01T09:00:00.000Z" in raw[at:at + size]]
+    assert len(leaves) > 5
+    middle = leaves[len(leaves) // 2]
+    raw[middle:middle + size] = b"\xa5" * size
+    path.write_bytes(raw)
+
+
+def _smash_the_header(path: Path) -> None:
+    path.write_bytes(b"\xa5" * 100 + path.read_bytes()[100:])
+
+
+@pytest.mark.parametrize(("smash", "why"), [
+    (_smash_a_page_of_pages, "database disk image is malformed"),
+    (_smash_the_header, "file is not a database")])
+def test_a_damaged_database_ends_the_sync_with_1_at_every_start(
+    tmp_path: Path, fake, smash, why: str
+) -> None:
+    """Though the first pass, which reads the edits alone, may not meet the damage."""
+    for n in range(10, 300):
+        fake.put_page(DS_A, loan(n))
+    env = process_env(tmp_path, fake.base_url)
+    path = tmp_path / "t.db"
+    whole = {"full", "incremental_idle"}
+    assert ran(env, until=lambda: wait_for_runs(path, whole, 1) >= whole).returncode == 0
+    smash(path)
+
+    for _start in range(2):
+        ended = ran(env)
+        assert ended.returncode == 1, ended.stderr
+        assert "Traceback" in ended.stderr and ended.stderr.splitlines()[-1].endswith(why)
 
 
 _NO_LOCKS = """
@@ -316,10 +365,8 @@ runner.main()
 """
 
 
-def test_a_file_system_with_no_locks_is_refused(
-    tmp_path: Path, fake, monitor  # noqa: F811
-) -> None:
-    env = process_env(tmp_path, fake.base_url, TROVE_HEARTBEAT_URL=monitor.url)
+def test_a_file_system_with_no_locks_is_refused(tmp_path: Path, fake) -> None:
+    env = process_env(tmp_path, fake.base_url)
     path = tmp_path / "t.db"
 
     ended = subprocess.run([sys.executable, "-c", _NO_LOCKS], env=env,
@@ -327,8 +374,7 @@ def test_a_file_system_with_no_locks_is_refused(
 
     assert ended.returncode == 2, ended.stderr
     assert ended.stderr.count("\n") == 1 and str(lock_of(path)) in ended.stderr
-    (told,) = said(monitor)
-    assert told.startswith("down database: ") and "not supported" in told
+    assert "not supported" in ended.stderr
     assert not path.exists()
 
 
@@ -350,7 +396,7 @@ def refused_after_its_log(env: dict[str, str]) -> str:
 
 
 def test_a_socket_another_sync_takes_writes_on_is_refused_in_one_line(
-    tmp_path: Path, short_dir: Path, fake, monitor  # noqa: F811
+    tmp_path: Path, short_dir: Path, fake
 ) -> None:
     """Two databases, each with its sync, and one `[write] socket` for both."""
     taken = short_dir / "w.sock"
@@ -358,7 +404,6 @@ def test_a_socket_another_sync_takes_writes_on_is_refused_in_one_line(
     for root in roots:
         root.mkdir()
     mine, other = (process_env(root, fake.base_url, _writing(root, taken)) for root in roots)
-    other["TROVE_HEARTBEAT_URL"] = monitor.url
     with syncing(mine, roots[0] / "t.db") as first:
         until = time.monotonic() + 30
         while not taken.exists() and time.monotonic() < until:
@@ -367,8 +412,6 @@ def test_a_socket_another_sync_takes_writes_on_is_refused_in_one_line(
         line = refused_after_its_log(other)
 
         assert str(taken) in line and "another process takes writes on it" in line
-        (told,) = said(monitor)
-        assert told.startswith("down ") and str(short_dir) not in told
         assert first.poll() is None
         answer = ask(taken, {"op": "none"})
         assert answer["code"] == "invalid_value"
@@ -446,7 +489,7 @@ def test_the_place_of_the_socket_is_given_back_however_the_start_ends(
                           base_url=fake.base_url, rps=1000)
     with pytest.raises(RuntimeError, match="stopped here"):
         runner._sync(settings, client, threading.Event(), accounts.resolve(None, "t"),
-                     None, None)
+                     None)
 
     db_lock.give_back(db_lock.take(taken))
     assert not taken.exists()
@@ -619,7 +662,7 @@ def test_one_sync_alone_takes_the_socket_another_takes_or_leaves_right_now(
         try:
             WriteServer(path, service())
         except SocketNotTaken as exc:
-            refusals.append(exc.why)
+            refusals.append(str(exc))
 
     if moment == "a start":
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as dead:
@@ -633,7 +676,9 @@ def test_one_sync_alone_takes_the_socket_another_takes_or_leaves_right_now(
         _at_the_unlink(monkeypatch, path, another)
         server.close()
 
-    assert refusals == ["another process takes writes on it; give each sync a socket of its own"]
+    (refusal,) = refusals
+    assert refusal == (f"the write socket {path} cannot be taken: another process takes "
+                       "writes on it; give each sync a socket of its own")
     assert not path.exists()
     WriteServer(path, service()).close()  # given back
 
@@ -662,5 +707,6 @@ def test_a_lock_of_the_socket_with_no_right_to_it_is_named(short_dir: Path) -> N
     with pytest.raises(SocketNotTaken, match="Permission denied") as refused_:
         WriteServer(path, object())
 
-    assert str(lock.name) in str(refused_.value)
-    assert refused_.value.why == "Permission denied"  # the monitor is told no path
+    assert str(refused_.value) == (
+        f"the write socket {path} cannot be taken: its lock file "
+        f"{lock.resolve()}: Permission denied")

@@ -118,12 +118,3 @@ def discover(
     with write.transaction(conn):
         write.write_run(conn, "discover", None, now, db.utc_now(), error is None, error, counters)
     return added
-
-
-def last_error(conn: sqlite3.Connection) -> str | None:
-    """Why the last search for data sources failed, by whichever process made it;
-    None when it went through, or none was made."""
-    row = conn.execute(
-        "SELECT error FROM sync_runs WHERE kind = 'discover' ORDER BY id DESC LIMIT 1"
-    ).fetchone()
-    return row[0] if row is not None else None

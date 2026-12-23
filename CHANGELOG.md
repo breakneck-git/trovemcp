@@ -25,8 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ids for an answer.
 - README lists every code a refusal begins with, and what each means. Before, the list ended
   in an ellipsis.
-- README says how long a healthy sync may send no heartbeat, and so how patient a monitor
-  has to be.
+- README, *Watching the sync*, says where to see that the sync fails or does not run, and
+  how old the data of a healthy one may get.
 
 ### Changed
 
@@ -68,9 +68,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   addresses of people too. Instead, let a script of yours that is an MCP
   client ask `query("example_db", limit=1000)` and go on with `offset` until it has `count`
   items: an answer stops at 1000 items or 100,000 characters. A collection that cannot be
-  read is refused there, where the export wrote a file with `broken`. The heartbeat no
-  longer says `down` for an export. The schema of the database stays 13: 0.3.2 opens it as
-  before, and an old `export.last_at` or `export.last_error` in `status` means nothing.
+  read is refused there, where the export wrote a file with `broken`. The schema of the
+  database stays 13: 0.3.2 opens it as before, and an old `export.last_at` or
+  `export.last_error` in `status` means nothing.
+- **Breaking:** the sync sends no heartbeat any more, and `[sync] heartbeat_interval_s` is
+  removed. Delete it from `trove.toml` before you upgrade: with it the same two commands
+  end with 2, and the line names it. `TROVE_HEARTBEAT_URL` does nothing; while it is set,
+  `trove-sync` says so in one line of the log at each start, without the URL. **A monitor
+  that waited for the signal calls the sync down from then on**: replace it first.
+  Instead, let a script of yours ask `status` and look at `freshness.stale` and
+  `freshness.full_error`, and let launchd or systemd tell whether the process runs. README,
+  *Watching the sync*, has it in full, with the one failure that only the log tells: a
+  search for new databases that failed. The exit codes and what is said with them stay.
+  The schema of the database stays 13: 0.3.2 opens it as before, and an old
+  `heartbeat.withheld_since` in `status` means nothing.
 - `role` of a `[hosts.<name>]` does nothing any more, and a config without it is right:
   only the completion dates asked for it. Delete it at your ease, once you will not go
   back to 0.3.2, which does not start without it. Till then `trove` and `trove-sync`
@@ -204,16 +215,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer marked gone until the next sweep.
 - A config with no `[hosts.<name>]` is refused with the word to add one. Before, with
   no `TROVE_HOST` either, it said to set `TROVE_HOST` to one of an empty list.
-- A database `trove-sync` cannot open is told in one line, not in a traceback, and one
-  of a newer schema is told to the monitor too (`down`).
+- A database `trove-sync` cannot open is told in one line, not in a traceback.
 - `trove-sync` refuses the database of another program, in one line, and leaves the file as
   it was. Before, a `db_path` that named one by mistake had the tables of Trove made in it.
 - With no right to read the database the server says so in the answer to each call, and
   answers again once the right is given. Before, it ended with a traceback, and the client
   said only that the connection was closed.
 - A `[write] socket` that another `trove-sync` takes writes on, or that cannot be made, is
-  told in one line that names it, with exit code 2 and a `down` to the monitor, not in a
-  traceback with 1. A live socket this account may not connect to is no longer deleted as
+  told in one line that names it, with exit code 2, not in a traceback with 1. A live socket this account may not connect to is no longer deleted as
   one a dead process left, nor is that of a `trove-sync` started or stopped at the same
   moment: each holds a lock on a new file beside its socket, `<socket>-sync.lock`.
 - A call the daemon fails on is always answered with a code. A write on a full disk is

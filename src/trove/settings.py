@@ -138,9 +138,6 @@ class SyncSettings:
     gone_check_max: int = 25
     relation_page_limit: int = 25
     rps: float = 3.0
-    # The heartbeat: at most one per this many seconds while the
-    # state stays the same; the first after a start and a change up <-> down at once.
-    heartbeat_interval_s: float = 60
     # The Notion-Version header the sync sends; [sync] notion_version in trove.toml
     # overrides it.
     notion_version: str = "2026-03-11"
@@ -273,6 +270,8 @@ _REMOVED = {
                      "says what to ask instead",
     ("sync", "writeback_max_per_pass"): "it was the limit of [sources.writeback], which is "
                                         "removed",
+    ("sync", "heartbeat_interval_s"): "no monitor is told how the sync does: README, "
+                                      "Watching the sync, says what to ask instead",
     ("sources", "writeback"): "the sync fills no dates: let a script of yours call "
                               "update_page under a profile, or an automation of the "
                               "database in Notion do it",
@@ -501,7 +500,6 @@ _SYNC_RANGES: dict[str, tuple[bool, float | None]] = {
     "gone_check_max": (True, 0),
     "relation_page_limit": (True, 1),
     "rps": (False, None),
-    "heartbeat_interval_s": (False, 0),
 }
 
 

@@ -39,9 +39,6 @@
 # relation_page_limit = 25
 # Requests to Notion a second at most.
 # rps = 3.0
-# At most one heartbeat (TROVE_HEARTBEAT_URL) per this many seconds while the
-# state stays the same; a change between up and down goes at once.
-# heartbeat_interval_s = 60
 # The Notion-Version header the sync sends.
 # notion_version = "2026-03-11"
 # Ids of data sources the sync leaves out though the integration sees them.

@@ -56,10 +56,6 @@ META_KEYS = frozenset(
         # The `process_stopped_at` the process found at its start: "" when the
         # one before it ended any other way than on being asked to (or there was none).
         "previous_stopped_at",
-        # The start of the process that came after one that ended any other way than on
-        # being asked to: the heartbeat says no `up` until a full tick has ended
-        # (`Runner._beat`), which makes it "".
-        "heartbeat.withheld_since",
         "integration",
         "timezone",
         # The last row of the journal `writes` the scrub of signed links went

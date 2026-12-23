@@ -928,19 +928,6 @@ def test_two_spellings_of_one_data_source_id_are_one_id(tmp_path: Path, second: 
     assert "loans" in message and "members" in message
 
 
-def test_the_heartbeat_interval_is_read_from_sync(tmp_path: Path) -> None:
-    assert settings.load_settings(write(tmp_path, HOSTS), host="example-replica").sync.heartbeat_interval_s == 60
-    loaded = settings.load_settings(
-        write(tmp_path, HOSTS, "[sync]\nheartbeat_interval_s = 300\n"), host="example-replica")
-    assert loaded.sync.heartbeat_interval_s == 300
-
-
-def test_a_negative_heartbeat_interval_is_refused(tmp_path: Path) -> None:
-    message = load_error(write(tmp_path, HOSTS, "[sync]\nheartbeat_interval_s = -1\n"))
-
-    assert "heartbeat_interval_s" in message
-
-
 # -- a source's name is a slug --------------------------------------------------
 
 

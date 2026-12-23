@@ -124,9 +124,10 @@ def test_a_path_under_no_home_ends_the_command_with_2(
 
 
 # What an earlier version took, by the place the refusal names: as a config held it, and
-# what the refusal says to do instead. The key of [sync] first: the config begins with it.
+# what the refusal says to do instead. The keys of [sync] first: the config begins with them.
 REMOVED = {
     "[sync] writeback_max_per_pass": ("writeback_max_per_pass = 50\n", "it was the limit of"),
+    "[sync] heartbeat_interval_s": ("heartbeat_interval_s = 300\n", "Watching the sync"),
     "source 'loans' [sources.writeback]": (
         '[[sources]]\nname = "loans"\n[sources.writeback]\ncompleted_field = "p1"\n',
         "update_page"),

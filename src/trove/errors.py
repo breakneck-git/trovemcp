@@ -139,13 +139,11 @@ class DatabaseUnfit(TroveError):
 
 
 class DatabaseNotOpened(TroveError):
-    """The sync cannot begin on its database. `why` is without the path, for the
-    monitor; `detail`, where given, is said in its place to who reads the log."""
+    """The sync cannot begin on its database."""
 
-    def __init__(self, path: Path | str, why: str, detail: str | None = None) -> None:
-        super().__init__(f"the database {path} cannot be opened: {detail or why}")
+    def __init__(self, path: Path | str, why: str) -> None:
+        super().__init__(f"the database {path} cannot be opened: {why}")
         self.path = str(path)
-        self.why = why
 
 
 class DatabaseTaken(TroveError):
@@ -159,13 +157,11 @@ class DatabaseTaken(TroveError):
 
 
 class SocketNotTaken(TroveError):
-    """The sync cannot take writes on its socket. `why` is without the path, for the
-    monitor; `detail`, where given, is said in its place to who reads the log."""
+    """The sync cannot take writes on its socket."""
 
-    def __init__(self, path: Path | str, why: str, detail: str | None = None) -> None:
-        super().__init__(f"the write socket {path} cannot be taken: {detail or why}")
+    def __init__(self, path: Path | str, why: str) -> None:
+        super().__init__(f"the write socket {path} cannot be taken: {why}")
         self.path = str(path)
-        self.why = why
 
 
 class DatabaseSchema(TroveError):

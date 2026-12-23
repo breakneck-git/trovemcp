@@ -88,7 +88,7 @@ log = logging.getLogger("trove.sync.outside")
 
 SWEEP_S = db.SWEEP_S
 # The longest wait after a failed sweep while none has passed yet: the pages are not
-# read at all till one does, and the heartbeat is down.
+# read at all till one does.
 FIRST_SWEEP_MAX_S = 3600
 # The sweeps in a row `_sweep_due` reads at most: as many doublings take
 # `full_interval_s` past a day.
@@ -123,7 +123,7 @@ def outside_pass(
         except passes.NoBaseline:
             # No sweep has passed yet and the last failed: nothing to read from
             # until the next is due (`_sweep_due`). Its error stays in full_error, and is
-            # this tick's failure too: the pages are not read, the heartbeat is not up.
+            # this tick's failure too: the pages are not read.
             raise NoSweepYet(conn, source) from None
     write.ensure_source(conn, source, None)
     write.begin_attempt(conn, source.name, "full" if sweep else "incremental", now)
