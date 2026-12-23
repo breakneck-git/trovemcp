@@ -11,9 +11,11 @@ import logging
 import os
 import sqlite3
 import threading
+from collections.abc import Callable
 from typing import Any
 
 import pytest
+from broken_connections import writes_meet
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, _row
@@ -486,3 +488,82 @@ def test_a_delete_in_more_than_one_parent_that_failed_part_way_names_a_revert_th
     else:
         assert answer["error"].endswith(": read the body before writing it again"), answer
         assert then["ok"] is False, (answer["error"], then)
+
+
+def _to_replace(d: Daemon, fake: FakeNotion) -> dict[str, Any]:
+    _put(fake, P1, [block("paragraph", "a"), block("paragraph", "b")])
+    return {"op": "replace_body", "page_id": P1, "markdown": "new",
+            "expected_body_version": d.read_ok()["body_version"]}
+
+
+def _to_revert_a_replace(d: Daemon, fake: FakeNotion) -> dict[str, Any]:
+    done = d.call(profile="editor", **_to_replace(d, fake))
+    assert done["ok"] is True, done
+    return {"op": "revert", "write_id": done["write_id"]}
+
+
+def _to_append_in_parts(d: Daemon, fake: FakeNotion) -> dict[str, Any]:
+    _put(fake, P1, [block("paragraph", "kept")])
+    return {"op": "append_body", "page_id": P1, "markdown": MARKDOWN,
+            "expected_body_version": d.read_ok()["body_version"]}
+
+
+def _to_delete_two(d: Daemon, fake: FakeNotion) -> dict[str, Any]:
+    _put(fake, P1, [block("paragraph", "a"), block("paragraph", "b")])
+    return {"op": "delete_blocks", "page_id": P1, "block_ids": fake.block_ids(P1),
+            "expected_body_version": d.read_ok()["body_version"]}
+
+
+def _to_revert_a_delete(d: Daemon, fake: FakeNotion) -> dict[str, Any]:
+    done = d.call(profile="editor", **_to_delete_two(d, fake))
+    assert done["ok"] is True, done
+    return {"op": "revert", "write_id": done["write_id"]}
+
+
+_IN_PARTS = [
+    pytest.param(_to_replace, "1 of 1 blocks were written, 0 of 2 old ones trashed",
+                 id="replace_body"),
+    pytest.param(_to_revert_a_replace, "2 of 2 blocks were written, 0 of the 1 blocks were trashed",
+                 id="revert of a replace_body"),
+    pytest.param(_to_append_in_parts, "100 of 250 blocks were written", id="append_body"),
+    pytest.param(_to_delete_two, "1 of the 2 blocks were trashed", id="delete_blocks"),
+    pytest.param(_to_revert_a_delete, "1 of the 2 blocks were taken out of the trash",
+                 id="revert of a delete_blocks"),
+]
+
+
+@pytest.mark.parametrize(("ready", "landed"), _IN_PARTS)
+def test_a_connection_refused_after_part_landed_says_that_the_next_request_was_not_sent(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    ready: Callable[[Daemon, FakeNotion], dict[str, Any]], landed: str,
+) -> None:
+    """The requests before it were sent and answered: "not sent" is not of the call."""
+    call = ready(daemon, fake)
+
+    with writes_meet(monkeypatch, "served", "refused") as met:
+        answer = daemon.call(profile="editor", **call)
+
+    assert met == ["served", "refused"]
+    assert answer["code"] == "partial_write", answer
+    assert answer["error"].startswith(
+        "partial_write: Notion is unavailable: the next request was not sent: "
+        "network error ("), answer
+    assert f"; {landed}" in answer["error"], answer
+    row = next(r for r in daemon.writes() if r["id"] == answer["write_id"])
+    assert (row["state"], row["reason"]) == ("failed", "notion_error"), row
+
+
+@pytest.mark.parametrize("ready", [
+    pytest.param(case.values[0], id=case.id) for case in _IN_PARTS])
+def test_a_connection_refused_to_the_first_request_says_that_the_write_was_not_sent(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    ready: Callable[[Daemon, FakeNotion], dict[str, Any]],
+) -> None:
+    call = ready(daemon, fake)
+
+    with writes_meet(monkeypatch, "refused") as met:
+        answer = daemon.call(profile="editor", **call)
+
+    assert met == ["refused"]
+    assert answer["error"].startswith(
+        "notion_error: Notion is unavailable: not sent: network error ("), answer

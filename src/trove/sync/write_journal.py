@@ -655,6 +655,17 @@ def failure(
     return Failed("notion_error", str(exc), reached=exc.reached)
 
 
+def of_the_next(said: str) -> str:
+    """The words of a failure (`failure`) that ends a call once part of it landed. "not
+    sent" is of the last request alone, and beside what landed would be read of the call:
+    it is said of the next request."""
+    unsent = NotionUnavailable.PREFIX + NOT_SENT
+    if not said.startswith(unsent):
+        return said
+    return (f"{NotionUnavailable.PREFIX}the next request was {NOT_SENT}"
+            f"{said.removeprefix(unsent)}")
+
+
 @contextmanager
 def once_sent() -> Iterator[None]:
     """A look taken once a request of the write has gone: what it refuses ends the
@@ -723,9 +734,10 @@ def landed_after(stop: Failed | Unknown, lost: str | None,
     the answer to an earlier request of it was lost (None: none was). With none
     lost, `stop`. Else that request may have landed late, and the last one too:
     `look(lost)` reads once more whether the write is there, and gives what it
-    read where it is, the write done, or None: `as_it_was`, else `stop`. A look that cannot be taken
-    leaves the outcome unknown (`look_failed`), and so does one that raises Unknown
-    (`whether_landed`), and the answer names `stop` too; a `stop` unknown stays so.
+    read where it is, the write done, or None: `as_it_was`, else `stop`. A look that
+    cannot be taken leaves the outcome unknown (`look_failed`), and so does one that
+    raises Unknown (`whether_landed`), and the answer names `stop` too; a `stop`
+    unknown stays so.
     Called as the error `stop` was made of is handled: that one is not shown with it."""
     if lost is None or isinstance(stop, Unknown):
         raise stop from None

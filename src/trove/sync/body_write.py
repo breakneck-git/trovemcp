@@ -130,6 +130,7 @@ from trove.sync.write_journal import (
     failure,
     found_changed,
     landed_then_failed,
+    of_the_next,
     read,
     send_write,
 )
@@ -1010,7 +1011,8 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
             _closed, journal, reason="outcome_unknown", message=f"{exc}{said}",
             landed=writer.landed, unknown=True, **done))
     return then_queued(conn, journal, page_id, partial(
-        _closed, journal, code=exc.code, message=f"{exc.message}{said}",
+        _closed, journal, code=exc.code,
+        message=f"{of_the_next(exc.message) if writer.landed else exc.message}{said}",
         reason=landed_then_failed(exc) if broke and writer.landed else exc.reason,
         landed=writer.landed, unknown=False, **done))
 

@@ -173,8 +173,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that the earlier one may have landed.
 - After a pass that met a 429 the sync waits only for what is left of the wait Notion
   asked for. Before, the whole of it was waited again, though the pass had waited it out
-  before it repeated the request, and the next pass came up to 5 minutes late
-  (#144).
+  before it repeated the request, and the next pass came up to 5 minutes late. (#144)
 - One request to Notion takes 30 s at the most, from the look-up of its name to the last
   byte of its answer. Before, an answer that came a byte at a time, or a name the system
   looked up for ever, held the sync, or the write that waited for it, for as long as it
@@ -186,7 +185,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `notion_error`, `not sent`, and its `idempotency_key` is free again. Before, it was
   said to have maybe landed. One whose connection broke once made still is. Where an
   earlier request of the call did go and its answer was lost, the answer says so, and that
-  the write could not be sent again.
+  the write could not be sent again. Where part of the call landed before it, it is
+  `partial_write`, which says that the next request was not sent.
 
 ## [0.3.2] - 2026-12-23
 
