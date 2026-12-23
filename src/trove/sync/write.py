@@ -737,13 +737,34 @@ def record_source_http(conn: sqlite3.Connection, collection: str, status: int | 
     )
 
 
-def confirm_gone(conn: sqlite3.Connection, source: Source, at: str) -> None:
+# How many times Trove itself took each data source out of the trash (`brought_back`): what
+# a pass was told of it before the last of them is no word of it now (`confirm_gone`). A
+# count, not a time: the clock may go back. A table of the writer's connection alone
+# (TEMP), as `sweep_needed`: the passes and the writes share it, and a pass outlives no
+# process.
+_RETURNS = ("CREATE TEMP TABLE IF NOT EXISTS returns("
+            "data_source_id TEXT PRIMARY KEY, times INTEGER NOT NULL)")
+
+
+def returns(conn: sqlite3.Connection) -> dict[str, int]:
+    """data source id -> how many times Trove brought it back, in this process."""
+    conn.execute(_RETURNS)
+    return {row[0]: row[1] for row in conn.execute(
+        "SELECT data_source_id, times FROM temp.returns")}
+
+
+def confirm_gone(conn: sqlite3.Connection, source: Source, at: str,
+                 before: Mapping[str, int]) -> None:
     """Record that the data source was confirmed gone at `at` (`db.GONE_AT`); one
-    recorded already keeps the time it has."""
+    recorded already keeps the time it has. Not one Trove brought back since `before`
+    (`returns`), taken ahead of all that proves it gone."""
+    ds_id = source.data_source_id
     with transaction(conn):
+        if returns(conn).get(ds_id) != before.get(ds_id):
+            return
         held = _confirmed(conn)
-        if source.data_source_id not in held:
-            db.set_meta(conn, db.GONE_KEY, json.dumps({**held, source.data_source_id: at}), at)
+        if ds_id not in held:
+            db.set_meta(conn, db.GONE_KEY, json.dumps({**held, ds_id: at}), at)
 
 
 def forget_gone(conn: sqlite3.Connection, ds_id: str) -> None:
@@ -756,9 +777,38 @@ def forget_gone(conn: sqlite3.Connection, ds_id: str) -> None:
     if ds_id not in _confirmed(conn):
         return
     with transaction(conn):
-        held = _confirmed(conn)
-        if held.pop(ds_id, None) is not None:
-            db.set_meta(conn, db.GONE_KEY, json.dumps(held), db.utc_now())
+        _forget(conn, {ds_id})
+
+
+def brought_back(conn: sqlite3.Connection, ds_id: str) -> None:
+    """Trove took the data source `ds_id` out of the trash: it is not confirmed gone, nor
+    is it by the pass under way, if any (`confirm_gone`)."""
+    with transaction(conn):
+        conn.execute(_RETURNS)
+        conn.execute("INSERT INTO temp.returns VALUES (?, 1) "
+                     "ON CONFLICT(data_source_id) DO UPDATE SET times = times + 1", (ds_id,))
+        _forget(conn, {ds_id})
+
+
+def forget_outlived(conn: sqlite3.Connection) -> None:
+    """Take back that a data source was confirmed gone where a pass has read it since;
+    inside the caller's transaction, at the start of the process. A pass of this version
+    takes it back itself (`forget_gone`); one of a version older than the record does not,
+    and the next 404 would be taken for one of a data source confirmed gone long ago."""
+    held = _confirmed(conn)
+    _forget(conn, {ds_id for ds_id, read_at in conn.execute(
+        "SELECT d.id, max(COALESCE(s.success_at, ''), COALESCE(s.full_success_at, '')) "
+        "FROM data_sources d JOIN sync_state s ON s.collection = d.collection")
+        if ds_id in held and read_at > held[ds_id]})
+
+
+def _forget(conn: sqlite3.Connection, ds_ids: Collection[str]) -> None:
+    """Take `ds_ids` out of the data sources recorded as confirmed gone, inside the
+    caller's transaction."""
+    held = _confirmed(conn)
+    kept = {ds_id: at for ds_id, at in held.items() if ds_id not in ds_ids}
+    if kept != held:
+        db.set_meta(conn, db.GONE_KEY, json.dumps(kept), db.utc_now())
 
 
 def _confirmed(conn: sqlite3.Connection) -> dict[str, str]:

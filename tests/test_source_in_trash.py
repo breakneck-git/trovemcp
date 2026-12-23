@@ -311,6 +311,40 @@ def test_it_stays_confirmed_over_a_restart_and_is_read_by_the_first_tick_once_ba
     assert stand.freshness()["stale"] is False
 
 
+@pytest.mark.parametrize("mark", [write.record_success, "full"])
+def test_a_record_that_outlived_the_return_of_its_database_is_no_word_of_a_new_404(
+    stand: Stand, mark: Any
+) -> None:
+    """A version older than the record leaves it as it is when it reads the database again;
+    the next one that knows it starts on such a file."""
+    stand.trash()
+    stand.trash(ds_id=DS_B)
+    stand.full()
+    first = stand.recorded()
+    assert set(first) == {DS_A, DS_B}
+    stand.trash(False)
+    stand.clock.advance(FULL_S)
+    later = db.stamp(stand.clock.now)
+    with write.transaction(stand.conn):
+        write.record_source_http(stand.conn, "loans", None)
+        write.record_attempt(stand.conn, "loans", "incremental", later, None)
+        if mark == "full":
+            write.record_full(stand.conn, "loans", later, None)
+        else:
+            mark(stand.conn, "loans", later)
+    assert stand.recorded() == first
+
+    # Out of reach for a moment, the first Notion answers of it.
+    stand.fake.fail(rf"/data_sources/{DS_A}(/query)?$", 404, times=2, code="object_not_found")
+    stand.start()
+    stand.tick()
+
+    assert stand.query() == NOT_FOUND
+    assert stand.confirmed() is None
+    assert stand.freshness()["stale"] is True
+    assert stand.recorded() == {DS_B: first[DS_B]}  # in the trash still
+
+
 def test_it_stays_confirmed_once_notion_answers_404_for_it(stand: Stand) -> None:
     stand.trash()
     stand.full()

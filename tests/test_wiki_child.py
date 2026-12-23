@@ -217,7 +217,7 @@ def test_the_page_of_a_wiki_no_longer_shared_is_one_of_the_pages(daemon: Daemon)
     assert source is not None
     with write.transaction(daemon.conn):
         write.record_source_http(daemon.conn, "other_db", 404)
-    write.confirm_gone(daemon.conn, source, NOW)
+    write.confirm_gone(daemon.conn, source, NOW, {})
 
     pages_pass(daemon)
 

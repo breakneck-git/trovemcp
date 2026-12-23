@@ -684,7 +684,8 @@ class AdminWrites:
 
         One taken out of the trash is no longer confirmed gone (`db.GONE_AT`), for which
         the passes between two full ones leave it out: the answer to the PATCH says so,
-        whatever Notion, late to show it, answers next. The schema of each of its
+        whatever Notion, late to show it, answers next, or told the pass under way
+        (`write.brought_back`). The schema of each of its
         collections is read again, to take back the 404 kept of it at once; one not read
         is left to the next pass, and the answer is the same."""
         def read_again(database: dict) -> None:
@@ -694,7 +695,7 @@ class AdminWrites:
                 source = sources.of_data_source(self._conn, self._settings, held["id"])
                 if source is not None:
                     passes.schema_read_again(self._conn, self._client, source)
-                    write.forget_gone(self._conn, source.data_source_id)
+                    write.brought_back(self._conn, source.data_source_id)
 
         def revertible(held: dict) -> dict[str, bool]:
             return {"revertible": _database_revertible(held)} if says_revertible else {}

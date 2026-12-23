@@ -248,6 +248,80 @@ def test_one_trashed_again_right_after_the_restore_is_confirmed_gone_anew(
     assert stand.tools.status()["freshness"]["stale"] is False
 
 
+@pytest.mark.parametrize("confirmed", [False, True], ids=["first", "confirmed_twice"])
+def test_a_restore_inside_a_full_pass_is_not_undone_by_what_the_pass_read_before_it(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch, confirmed: bool
+) -> None:
+    """The pass was told that the database is in the trash, and says so once it ends."""
+    if confirmed:
+        stand.trash()
+        stand.call("restore_database", collection="example_db")
+        stand.tick()
+        stand.trash()
+    else:
+        stand.call("trash_database", collection="example_db")
+    client = stand.daemon.client
+    real = client.get_data_source
+    restored: list[dict] = []
+
+    def answered_before_the_restore(ds_id: str, *args: Any, **kwargs: Any) -> dict:
+        answer = real(ds_id, *args, **kwargs)
+        if ds_id == DS_MAIN and not restored:
+            assert answer["in_trash"] is True
+            restored.append(answer)
+            stand.call("restore_database", collection="example_db")
+        return answer
+
+    monkeypatch.setattr(client, "get_data_source", answered_before_the_restore)
+    stand.full()
+    assert restored
+    assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] is None
+    assert stand.tools.status()["freshness"]["stale"] is True
+
+    stand.tick()
+
+    assert stand.query() == ["Item 1", "Item 2"]
+    assert stand.tools.status()["freshness"]["stale"] is False
+
+
+def test_a_restore_after_the_search_of_a_full_tick_is_not_undone_by_a_late_404(
+    stand: Stand, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The search did not have the database, and its own pass, begun after the restore,
+    meets the 404 Notion still answers."""
+    stand.trash()
+    client = stand.daemon.client
+    real = client.search_data_sources
+    searched: list[list[dict]] = []
+
+    def then_restored() -> list[dict]:
+        found = real()
+        if not searched:
+            searched.append(found)
+            # The check before the write is answered; the schema after it and the pass not.
+            fake.fail(f"/v1/data_sources/{DS_MAIN}(/query)?$", 404, 2, after=1,
+                      code="object_not_found")
+            stand.call("restore_database", collection="example_db")
+        return found
+
+    monkeypatch.setattr(client, "search_data_sources", then_restored)
+    stand.full()
+    assert searched and DS_MAIN not in {found["id"] for found in searched[0]}
+    assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] is None
+
+    stand.tick()
+
+    assert stand.query() == ["Item 1", "Item 2"]
+
+
+def test_one_restored_and_trashed_again_is_confirmed_gone_each_time(stand: Stand) -> None:
+    for _ in range(2):
+        stand.trash()
+        stand.call("restore_database", collection="example_db")
+        stand.tick()
+        assert stand.query() == ["Item 1", "Item 2"]
+
+
 def test_only_a_restore_reads_the_schema_again(stand: Stand) -> None:
     def asked(op: str, **request: Any) -> tuple[list[str], dict]:
         stand.daemon.mark = len(stand.fake.requests)

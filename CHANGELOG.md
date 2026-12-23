@@ -57,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pass has passed because it is in the trash. Its full pass is late once the edits have been
   read for twice its period since the database answers again; `status` then names what
   the last full pass failed for.
+- A database Trove brings back from the trash while a full pass is under way is read by the
+  next pass. Before, the full pass, told of the trash ahead of that, could end by taking it
+  for one still there, and `query` refused it until the next full pass.
+- After a time on an older version, a database that had been in the trash and is back is not
+  taken for one still gone, with the date of then, at the first 404 Notion answers for it.
 
 ## [0.4.0] - 2026-12-24
 

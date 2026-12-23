@@ -52,7 +52,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -272,6 +272,7 @@ class Runner:
             body_queue.ensure(self._conn)
             body_search.claim(self._conn, now)
             people.claim(self._conn, now)
+            write.forget_outlived(self._conn)
             write.record_process_start(self._conn, now)
         discover.register(self._conn, self._settings)
         discover.discover(self._conn, self._client, self._settings, now)
@@ -312,6 +313,8 @@ class Runner:
         passed = False
         found: frozenset[str] | None = None
         skipped: set[str] = set()
+        # Ahead of the search too: it is part of what proves a data source gone.
+        returns = write.returns(self._conn)
         if kind == "full":
             found = discover.discover(self._conn, self._client, self._settings, db.stamp(now))
         else:
@@ -337,7 +340,7 @@ class Runner:
                 except TroveError as exc:
                     # The pass has recorded it in sync_state and sync_runs.
                     self._failed(source.name, self._kind_of(source.name, at, kind), exc)
-                    self._confirm_gone(source, exc, at, missing, found)
+                    self._confirm_gone(source, exc, at, missing, found, returns)
                 except (sqlite3.Error, MemoryError):
                     # Everyone's, not the collection's: it ends the process.
                     raise
@@ -369,12 +372,14 @@ class Runner:
         return row is not None and row[0] in GONE
 
     def _confirm_gone(self, source: Source, exc: TroveError, at: str, missing: bool,
-                      found: frozenset[str] | None) -> None:
+                      found: frozenset[str] | None, returns: Mapping[str, int]) -> None:
         """Record that a data source is gone (`db.GONE_AT`) where the pass of it stamped
         `at`, failed with `exc`, proves it: Notion says that it is in the trash; or it
         answered 404 before the pass (`missing`) and in it, and the search of this tick
         ended without it (`found`, None when none did). The answer in the pass is told by
         `exc`: the 404 kept in `sync_state` outlives a 429, a 5xx and a lost connection.
+        One Trove brought back since the tick began (`returns`, `write.returns` then) is
+        not: what proves it gone may be older than that.
 
         Never one named in [[sources]]: it is there by the user's word, and stays told
         of as failing; nor the pages, which are no data source."""
@@ -385,7 +390,7 @@ class Runner:
         refused = isinstance(exc, NotionHTTPError) and exc.status in GONE
         absent = found is not None and key not in found
         if isinstance(exc, SourceInTrash) or (missing and refused and absent):
-            write.confirm_gone(self._conn, source, at)
+            write.confirm_gone(self._conn, source, at, returns)
 
     def _trim_journal(self, now: str) -> None:
         """[sync] writes_keep_days: once a full tick, however many collections it read."""
