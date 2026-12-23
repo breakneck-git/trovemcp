@@ -939,6 +939,46 @@ def test_a_retry_finds_a_page_whose_relation_comes_cut(
     assert sorted(again["diff"]["Owner"][1]) == sorted(many)
 
 
+def test_a_pass_that_read_the_page_while_the_look_read_its_list_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The look lists the page, then reads its long relation. Between the two a person
+    edits the page and a pass of the sync writes it as edited: what the look lists is
+    older than that row, though its last request is answered later, and stays out."""
+    fake.cut_long_lists()
+    asked = {"Name": "Crowd", "Amount": 1, "Owner": [page_id(100 + i) for i in range(30)]}
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    lost = create(daemon, properties=asked, idempotency_key="k-between")
+    assert lost["code"] == "outcome_unknown", lost
+    (new,) = created_ids(fake)
+    age(daemon, lost["write_id"], 61)
+    assert stored(daemon, new) is None
+    passed: list[dict] = []
+
+    def edited_and_read_by_a_pass() -> None:
+        listed_by = db.utc_now()
+        while db.utc_now() <= listed_by:  # the pass reads later than the look listed
+            pass
+        (amount,) = [p for p in fake.page(new)["properties"].values() if p["id"] == "eamt"]
+        amount["number"] = 7
+        passes.incremental_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+        passed.append(stored(daemon, new) or {})
+
+    # The first read of the list is answered only after the edit and the pass, and again.
+    fake.fail(f"^/v1/pages/{new}/properties/eown", 503, times=1, method="GET",
+              then=edited_and_read_by_a_pass)
+
+    again = create(daemon, properties=asked, idempotency_key="k-between")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["id"] == new
+    (by_the_pass,) = passed
+    assert json.loads(by_the_pass["props_json"])["eamt"]["number"] == 7
+    assert daemon.props(new)["eamt"]["number"] == 7
+    assert stored(daemon, new) == by_the_pass
+
+
 def test_a_page_another_write_made_is_no_candidate(daemon: Daemon, fake: FakeNotion) -> None:
     """The look takes no page the journal holds as another write's target: that
     page is someone else's, and taking it would let a revert trash it."""
