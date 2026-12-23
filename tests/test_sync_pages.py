@@ -1026,8 +1026,8 @@ def test_a_failed_attempt_on_the_pages_is_told_until_a_later_one_passes(
     fake.slow("POST", look)
     sweep(conn, fake, path, at)
 
-    # An incremental attempt is recorded to begin only once it has rows to write: until
-    # then the one before it is told of.
+    # An incremental attempt a minute after the one before is recorded to begin only once it
+    # has rows to write: until then the one before it is told of.
     before = (db.stamp(T0 + timedelta(minutes=1)), "incremental", failed)
     swept = (db.stamp(at), "full", failed)
     assert list(dict.fromkeys(during)) == {

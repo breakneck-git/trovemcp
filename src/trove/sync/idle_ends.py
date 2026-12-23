@@ -3,9 +3,10 @@
 On a tick with nothing new every collection has a pass that lists no edit. Recorded each
 by itself, their ends are as many commits of the same few pages of the database, all day
 long. The runner keeps them instead (`IdleEnds`) and records them at the end of the tick,
-or sooner: before the first rows a pass writes (`Attempt.begin`), before a full pass, with
-the end of a pass that failed, and once the first of them has been kept for an interval of
-the ticks: with many collections, or a Notion slow to answer, a tick takes minutes.
+or sooner: before the first rows a pass writes (`Attempt.begin`), at the beginning of one
+after a long silence (`Attempt.begin_after`), before a full pass, with the end of a pass
+that failed, and once the first of them has been kept for an interval of the ticks: with
+many collections, or a Notion slow to answer, a tick takes minutes.
 
 A process killed in a tick loses the ends kept so far, and nothing else: the next passes
 read from the marks before them, and what they list again is stored as it is.

@@ -1467,9 +1467,7 @@ def test_a_failed_attempt_is_told_until_a_later_one_passes(
 
     assert len(during) == 3
     for status in during:
-        # An incremental attempt is recorded to begin only once it has rows to write.
-        begun = T2 if one_pass is passes.full_pass else T1
-        assert status["sync_state"]["loans"]["attempt_at"] == begun
+        assert status["sync_state"]["loans"]["attempt_at"] == T2
         assert status["freshness"]["attempt_error"] == f"loans: {failed}"
         assert status["freshness"]["stale"] is True
         assert "the last sync attempt failed" in status["freshness"]["warning"]
@@ -1500,10 +1498,8 @@ def test_an_attempt_with_no_end_is_no_success(fake, conn, tmp_path: Path, one_pa
 
     (status,) = during
     loans = status["sync_state"]["loans"]
-    # An incremental attempt is recorded to begin only once it has rows to write.
-    begun = T1 if one_pass is passes.full_pass else T0
     assert (loans["attempt_at"], loans["success_at"], loans["full_success_at"]) == (
-        begun, T0, T0)
+        T1, T0, T0)
     fresh = status["freshness"]  # asked at T3, 45 minutes after T0
     assert fresh["success_at"] == T0 and fresh["stale"] is True
     assert fresh["warning"]
