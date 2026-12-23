@@ -76,12 +76,28 @@ def ran(env: dict[str, str], *, until: Callable[[], bool] = lambda: False,
     return subprocess.CompletedProcess(proc.args, proc.returncode, None, err)
 
 
+def not_read_whole(path: Path) -> set[str]:
+    """The collections the sync knows of and has made no full pass of yet."""
+    reader = db.open_reader(path)
+    try:
+        return {row[0] for row in reader.execute(
+            "SELECT collection FROM sync_state EXCEPT "
+            "SELECT collection FROM sync_runs WHERE kind = 'full'")}
+    finally:
+        reader.close()
+
+
 @contextmanager
 def syncing(env: dict[str, str], path: Path) -> Iterator[subprocess.Popen]:
-    """A `trove-sync` at work on `path`, its first full pass made; killed at the end."""
+    """A `trove-sync` at work on `path`, the first full pass of every collection made;
+    killed at the end."""
     proc = subprocess.Popen([trove_sync()], env=env, stderr=subprocess.DEVNULL)
     try:
         assert wait_for_runs(path, {"full"}) >= {"full"}
+        deadline = time.monotonic() + 30
+        while left := not_read_whole(path):
+            assert time.monotonic() < deadline, f"no full pass of {left}"
+            time.sleep(0.05)
         yield proc
     finally:
         proc.kill()
