@@ -17,6 +17,7 @@ import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -2490,6 +2491,90 @@ def test_a_page_back_while_a_sweep_reads_has_the_next_pass_sweep_too(
     sweep(conn, fake, path, windows(3))
     assert last_run(conn)["kind"].startswith("incremental")
 
+
+
+def test_a_page_under_one_gone_before_stays_when_the_daemon_restores_that_one(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """The page above went in an earlier sweep: this one reads it by id, still in the
+    trash, and then the daemon restores it. Its row is newer than that read,
+    so the live page moved under it is not marked gone."""
+    top, child, _grandchild, _other = family(fake)
+    fake.set_parent(child["id"], {"type": "workspace", "workspace": True})
+    sweep(conn, fake, path, T0)
+    fake.trash(top["id"])
+    sweep(conn, fake, path, windows(100))
+    assert top["id"] not in in_pages(conn) and child["id"] in in_pages(conn)
+    fake.set_parent(child["id"], under(top["id"]))
+    settings = settings_for(db_path=path)
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+    client, daemon = client_for(fake), client_for(fake)
+    confirm = passes.mark_confirmed_gone
+
+    def restored_first(*args: Any, **kwargs: Any) -> object:
+        """The sweep has read the page above and gathered what it asks about."""
+        fake.restore(top["id"])
+        live = daemon.get_page(top["id"])
+        assert passes.write_through(conn, daemon, settings, pages, {}, live,
+                                    daemon.received_at(), None) is not None
+        return confirm(*args, **kwargs)
+
+    ticks = itertools.count()
+    clock = lambda: db.stamp(windows(200) + timedelta(milliseconds=next(ticks)))
+    with (mock.patch.object(passes, "mark_confirmed_gone", restored_first),
+          mock.patch.object(db, "utc_now", clock)):
+        outside.outside_pass(conn, client, settings, pages, db.stamp(windows(200)))
+
+    assert {top["id"], child["id"]} <= set(in_pages(conn))
+
+
+def test_a_write_of_the_daemon_does_not_come_between_the_check_and_the_marks(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """The daemon has moved the child out from under the page in the trash, and its thread
+    writes the row as soon as the writer's lock lets it: at once if the lock is free after
+    the sweep has checked the row, else once the marks are made. The child is live after
+    either, unless the marks go over a row they did not see."""
+    top, child, _grandchild, _other = family(fake)
+    sweep(conn, fake, path, T0)
+    fake.trash(top["id"])
+    settings = settings_for(db_path=path)
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+    client, daemon = client_for(fake), client_for(fake)
+    checked = outside._written_since
+    wrote: list[bool] = []
+
+    def write_row(wait: bool) -> None:
+        lock = conn.lock  # type: ignore[attr-defined]
+        if not wrote and lock.acquire(blocking=wait):
+            try:
+                live = daemon.get_page(child["id"])
+                assert passes.write_through(conn, daemon, settings, pages, {}, live,
+                                            daemon.received_at(), None) is not None
+                wrote.append(wait)
+            finally:
+                lock.release()
+
+    def written_since(*args: Any) -> str | None:
+        answer = checked(*args)
+        if args[-1] == child["id"]:
+            fake.set_parent(child["id"], {"type": "workspace", "workspace": True})
+            thread = threading.Thread(target=write_row, args=(False,))
+            thread.start()
+            thread.join()
+        return answer
+
+    ticks = itertools.count()
+    clock = lambda: db.stamp(windows(100) + timedelta(milliseconds=next(ticks)))
+    with (mock.patch.object(outside, "_written_since", written_since),
+          mock.patch.object(db, "utc_now", clock)):
+        outside.outside_pass(conn, client, settings, pages, db.stamp(windows(100)))
+        write_row(True)
+
+    assert len(wrote) == 1
+    assert child["id"] in in_pages(conn)
 
 
 @pytest.mark.parametrize("how", ["moved", "restored"])

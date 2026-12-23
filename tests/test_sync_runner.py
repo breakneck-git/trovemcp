@@ -810,6 +810,23 @@ def test_a_new_source_that_always_fails_with_5xx_does_not_hold_every_tick_full(
     assert loans["attempt_error"] is None and loans["pages_live"] == 1
 
 
+def test_a_restart_with_a_source_notion_refuses_begins_with_the_edits(conn, fake) -> None:
+    """What the process before was told of loans stands in the database: the next one,
+    which has tried nothing yet, does not read every collection whole for it."""
+    fake.fail(rf"/data_sources/{DS_A}", 404, times=10_000)
+    clock = FakeClock(T0)
+    before = make_runner(conn, fake, clock)
+    before.start()
+    assert before.tick() == "full"
+    clock.advance(15)
+
+    after = make_runner(conn, fake, clock)
+    after.start()
+
+    assert after.tick() == "incremental"
+    assert [run["collection"] for run in runs(conn, "full")].count("notices") == 1
+
+
 @pytest.mark.parametrize("status", [404, 403])
 def test_a_source_notion_refuses_does_not_hold_every_tick_full(conn, fake, status) -> None:
     """DS_A is not shared with the integration (404), or the token lacks a permission
