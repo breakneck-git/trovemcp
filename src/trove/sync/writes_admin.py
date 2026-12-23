@@ -525,8 +525,8 @@ class AdminWrites:
             )
         for name, config in properties.items():
             check_new_status(name, config.get("status"))
-            if isinstance(config.get("relation"), dict):
-                schema_plan.check_relation(name, config["relation"])
+            if "relation" in config or config.get("type") == "relation":
+                schema_plan.check_relation(name, config.get("relation"))
         self._other_sides(profile, "create_database", properties, None, None)
         journal.note(target_kind="database", target_id=None)
         since = self._client.pauses()

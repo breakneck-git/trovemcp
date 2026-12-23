@@ -222,9 +222,12 @@ def check_new_key(change: Mapping[str, Any], props: Mapping[str, dict]) -> None:
     )
 
 
-def check_relation(name: str, config: Mapping[str, Any]) -> None:
-    """Refused `invalid_value` where the config a request gives relation `name` has a key
-    other than its own: wherever a request gives one, a new database's too."""
+def check_relation(name: str, config: Any) -> None:
+    """Refused `invalid_value` where the config a request gives relation `name` is no
+    object, or has a key other than its own: wherever a request gives one, a new
+    database's too."""
+    if not isinstance(config, dict):
+        raise Refused("invalid_value", f"config of relation {name} must be an object")
     if unknown := sorted(set(config) - set(_RELATION_KEYS)):
         raise Refused(
             "invalid_value",

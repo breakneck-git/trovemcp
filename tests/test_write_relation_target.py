@@ -300,3 +300,21 @@ def test_a_database_made_with_a_key_a_relation_does_not_take_is_refused(
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
     assert "Link" in answer["error"] and "example_key" in answer["error"]
     assert posted(d) == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("prop", [
+    {"relation": [_two_way(DS_OTHER)]},
+    {"relation": "x"},
+    {"relation": None},
+    {"type": "relation"},
+    {"type": "relation", "example_key": _two_way(DS_OTHER)},
+], ids=["a list", "a text", "null", "none", "another key"])
+def test_a_database_made_with_a_relation_whose_config_is_no_object_is_refused(
+    d: Daemon, prop: dict, dry_run: bool
+) -> None:
+    answer = _make(d, "star_admin", {"Title": {"title": {}}, "Link": prop}, dry_run=dry_run)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "config of relation Link must be an object" in answer["error"]
+    assert posted(d) == []
