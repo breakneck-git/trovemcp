@@ -49,6 +49,7 @@ dev = [
     "mypy>=1.15",
     "ruff>=0.16",
     "pytest-xdist>=3.9.0",
+    "cryptography>=42",
 ]
 
 [build-system]
