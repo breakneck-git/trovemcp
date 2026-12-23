@@ -53,8 +53,10 @@ from trove.flatten import flatten_value
 TABLE = "body_search"
 NEXT = "body_search_next"
 KEY = "body_index"
-# The pages one batch of a build takes: a write of the daemon waits for one at most.
+# The pages one batch of a build takes, and the characters of their markdown (a body
+# longer than that is a batch by itself): a write of the daemon waits for one at most.
 BATCH = 50
+BATCH_CHARS = 1_000_000
 _TOKENIZE = "trigram case_sensitive 1"
 # The kept bodies that have a row in the index.
 _INDEXED = ("FROM pages p JOIN bodies b ON b.page_id = p.id "
@@ -111,9 +113,10 @@ def ensure(conn: sqlite3.Connection, now: str) -> None:
             f"page bodies (FTS5 with trigram and contentless_delete, SQLite 3.43 or later): "
             f"{exc}"
         ) from None
-    _write_state(conn, _process(conn), 0, now)
+    process = _process(conn)
+    _write_state(conn, process, 0, now)
     if conn.execute(f"SELECT 1 {_INDEXED} LIMIT 1").fetchone() is None:
-        _finish(conn, now)
+        _finish(conn, process, now)
 
 
 def building(conn: sqlite3.Connection) -> bool:
@@ -129,11 +132,17 @@ def build(conn: sqlite3.Connection, now: str) -> None:
     state = _state(conn)
     if state is None or state["upto"] is None:
         return
-    rows = conn.execute(
-        f"SELECT p.rowid, p.props_json, b.markdown {_INDEXED} AND p.rowid > ? "
-        "ORDER BY p.rowid LIMIT ?", (state["upto"], BATCH)).fetchall()
+    rows: list[tuple[int, str, str]] = []
+    chars = 0
+    for row in conn.execute(
+            f"SELECT p.rowid, p.props_json, b.markdown {_INDEXED} AND p.rowid > ? "
+            "ORDER BY p.rowid LIMIT ?", (state["upto"], BATCH)):
+        chars += len(row[2])
+        if rows and chars > BATCH_CHARS:
+            break
+        rows.append(row)
     if not rows:
-        _finish(conn, now)
+        _finish(conn, state["process"], now)
         return
     for rowid, props_json, markdown in rows:
         _insert(conn, [NEXT], rowid, props_json, markdown)
@@ -240,11 +249,12 @@ def _forget(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM sync_meta WHERE key = ?", (KEY,))
 
 
-def _finish(conn: sqlite3.Connection, now: str) -> None:
-    """The index built takes the place of the one before."""
+def _finish(conn: sqlite3.Connection, process: str | None, now: str) -> None:
+    """The index built takes the place of the one before, kept by `process`, whose build
+    it is: where another sync has started meanwhile, it is not `current`."""
     conn.execute(f"DROP TABLE IF EXISTS {TABLE}")
     conn.execute(f"ALTER TABLE {NEXT} RENAME TO {TABLE}")
-    _write_state(conn, _process(conn), None, now)
+    _write_state(conn, process, None, now)
 
 
 def _insert(conn: sqlite3.Connection, tables: Iterable[str], rowid: int, props_json: str,

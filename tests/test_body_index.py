@@ -300,6 +300,42 @@ def test_a_round_builds_a_batch_at_least_and_none_after_a_stop(
     assert len(read_texts) == 4
 
 
+def test_a_batch_ends_by_the_characters_of_its_bodies_too(
+    numbered: Host, read_texts: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A body past the bound by itself is a batch of its own."""
+    size = len("mark\\_11\n")
+    monkeypatch.setattr(body_search, "BATCH_CHARS", 2 * size)
+    numbered.conn.execute("UPDATE bodies SET markdown = ? WHERE page_id = ?",
+                          ("long " * size, PAGES[3]))
+    numbered.start()
+
+    batches = []
+    while numbered.rebuilding():
+        numbered.drain(0)
+        batches.append(len(read_texts))
+        read_texts.clear()
+
+    # The last round of all puts the index in its place.
+    assert batches == [2, 1, 1, 2, 1, 0]
+    assert numbered.found("long long") == {PAGES[3]}
+    assert numbered.rows() == numbered.with_text()
+
+
+def test_a_change_of_the_last_page_of_a_batch_is_in_the_index_built(
+    numbered: Host, small: None
+) -> None:
+    numbered.start()
+    numbered.drain(0)  # the pages 11 and 12
+
+    numbered.rewrite(PAGES[1], "new\\_12")
+    numbered.drain()
+
+    assert numbered.found("new_12") == {PAGES[1]}
+    assert numbered.found("mark_12") == set()
+    assert numbered.rows() == numbered.with_text()
+
+
 def test_a_stop_asked_for_in_a_batch_ends_the_build_after_it(
     numbered: Host, small: None, read_texts: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -456,6 +492,29 @@ def test_a_sync_that_did_not_keep_the_index_in_between_has_it_built_again(
     numbered.drain()
 
     assert len(read_texts) == numbered.with_text()
+    assert not numbered.rebuilding()
+
+
+def test_an_index_built_while_another_sync_started_is_not_taken_for_a_current_one(
+    numbered: Host, small: None
+) -> None:
+    """The other sync writes its rows to the index searched alone: what it wrote of the
+    pages the build has passed is not in the one that takes its place."""
+    numbered.start()
+    numbered.drain(0)
+    numbered.clock.advance(60)
+    numbered.started_by_another()
+    numbered.conn.execute("UPDATE bodies SET markdown = 'later' WHERE page_id = ?", (PAGES[0],))
+
+    numbered.drain()
+
+    assert numbered.tables() == {"body_search"}
+    assert numbered.rebuilding()
+
+    numbered.start()
+    numbered.drain()
+
+    assert numbered.found("later") == {PAGES[0]}
     assert not numbered.rebuilding()
 
 
