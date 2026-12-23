@@ -50,6 +50,7 @@ dev = [
     "ruff>=0.16",
     "pytest-xdist>=3.9.0",
     "cryptography>=42",
+    "pytest-cov>=7.1.0",
 ]
 
 [build-system]
@@ -77,6 +78,19 @@ pythonpath = ["."]
 markers = [
     "host: needs a live sync database and an account that may only read it; run with -m host",
 ]
+
+# The tests start the server and the sync as processes of their own, which count too.
+# No contexts: coverage would then write during a test, on a connection that
+# tests/conftest.py closes at the end of it.
+[tool.coverage.run]
+branch = true
+source_pkgs = ["trove"]
+patch = ["subprocess"]
+parallel = true
+
+# Lines and branches together, over the whole package (coverage.yml).
+[tool.coverage.report]
+fail_under = 97
 
 [tool.ruff.lint]
 # The default rules of ruff 0.17, spelled out: a newer ruff adds none unasked.
