@@ -91,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is `outcome_unknown` if it was sent, and is never sent later if it was not. Asked to
   stop, `trove-sync` waits 10 s at the most for the answer to a write it sent, and for no
   other. While 8 requests cut so still hang in the system, no new one is begun.
+- A write whose connection to Notion was never made (refused, no name found, no TLS) is
+  `notion_error`, `not sent`, and its `idempotency_key` is free again. Before, it was
+  said to have maybe landed. One whose connection broke once made still is.
 
 ## [0.3.2] - 2026-12-23
 

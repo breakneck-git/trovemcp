@@ -14,7 +14,8 @@ an exception, a repr or a log line.
 A request is carried out in a thread of its own (`_Exchange`), and the thread that asked
 waits for it no longer than `REQUEST_S`, or than a stop lets it: a socket's timeout is
 between two bytes, and a name being looked up has none at all. A request given up before
-its first byte never goes; a write given up after that is WriteUncertain.
+its first byte never goes; a write given up after that is WriteUncertain. A write whose
+connection was not made did not go either: NotionUnavailable, "not sent".
 """
 
 from __future__ import annotations
@@ -102,8 +103,9 @@ class NotionUnavailable(TroveError):
 
 class WriteUncertain(TroveError):
     """A write got no answer that says what became of it: 5xx (529 too), a
-    network error or an answer that is not JSON. It may have landed, so it
-    is never sent again blindly; the caller reads the page to see."""
+    network error once its connection was made, or an answer that is not JSON. It may
+    have landed, so it is never sent again blindly; the caller reads the page to see.
+    One whose connection was not made was not sent: NotionUnavailable."""
 
     def __init__(self, reason: str, status: int | None = None) -> None:
         super().__init__(f"Notion did not say whether the write landed: {reason}")
@@ -1143,6 +1145,9 @@ class NotionClient:
             reply = self._exchanged(request, write, attempt)
         except (urllib.error.URLError, HTTPException, OSError) as err:
             reason = f"network error ({_network_cause(err)})"
+            if write and not request.exchange.sent:
+                # Refused, no name, no TLS: not one byte of the request went.
+                raise self._not_sent(reason) from None
             if write:
                 raise WriteUncertain(reason) from None
             # A connection not made in time comes as a URLError; a bare timeout is of

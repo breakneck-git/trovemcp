@@ -331,7 +331,7 @@ def test_an_exchange_that_ended_is_not_given_up() -> None:
 # -- a request that never went -----------------------------------------------
 
 
-@pytest.fixture(params=["no thread"])
+@pytest.fixture(params=["refused", "no thread"])
 def unsent(request: pytest.FixtureRequest, server: Server, monkeypatch: pytest.MonkeyPatch
            ) -> tuple[NotionClient, str]:
     """A client whose requests cannot go, and why."""

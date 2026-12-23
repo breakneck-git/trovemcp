@@ -18,7 +18,13 @@ from support import NOTION_VERSION
 
 from trove import db
 from trove.errors import ConfigInvalid
-from trove.notion import NotionClient, NotionHTTPError, RateLimited, WriteUncertain
+from trove.notion import (
+    NotionClient,
+    NotionHTTPError,
+    NotionUnavailable,
+    RateLimited,
+    WriteUncertain,
+)
 from trove.settings import Settings, load_settings
 from trove.sync import write
 from trove.write_base import (
@@ -128,7 +134,7 @@ def test_patch_is_not_retried_on_5xx(fake: FakeNotion, status: int) -> None:
     assert info.value.status == status
 
 
-def test_patch_is_not_retried_on_a_network_error() -> None:
+def test_patch_is_not_retried_on_a_connection_refused_and_was_not_sent() -> None:
     # Nothing listens on this port: the connection is refused.
     probe = __import__("socket").socket()
     probe.bind(("127.0.0.1", 0))
@@ -137,7 +143,7 @@ def test_patch_is_not_retried_on_a_network_error() -> None:
     sent: list[float] = []
     c = NotionClient(TOKEN, version=NOTION_VERSION, base_url=f"http://127.0.0.1:{port}/v1",
                      sleep=sent.append)
-    with pytest.raises(WriteUncertain):
+    with pytest.raises(NotionUnavailable, match="not sent"):
         c.patch_page(PAGE, BODY)
     assert c.stats().requests == 1 and sent == []
 
