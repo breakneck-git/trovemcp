@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `version_conflict`, to wait for a sync that changed nothing. The right to the wiki's
   collection is still one to its rows alone, and the refusal says so. (#149)
 - README says what each scope of a profile covers, `page:<id>` too.
+- README says that a date read by its end (`"end"` in `[sources.date_fields]`) is in no range
+  where it has none.
 - A relation changed on one page is seen at once on the page at its other side when that
   one is a row of a wiki database, or a page under such a row. Before, it waited for the
   next full pass of the wiki, as Notion does not name the data source of these pages. A page

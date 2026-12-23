@@ -377,9 +377,11 @@ schema of each database, field by field.
 What `trove.toml` declares for a field wins over the schema, and the other fields are
 still read from it. Declare a role only for what the schema does not say:
 
-- `[sources.date_fields]`: `"end"` for a date to be read by its end. The other values
-  are `"start"` and, for a created or last edited time, `""`; any other is refused when
-  the config is read.
+- `[sources.date_fields]`: `"end"` for a date to be read by its end. An item whose date
+  has no end is then in no range, neither `before` nor `on_or_after`, and `aggregate`
+  counts it in `without_value`; `{"exists": true}` still finds it, and `null` does not.
+  The other values are `"start"` and, for a created or last edited time, `""`; any other
+  is refused when the config is read.
 - `[sources.relations]`: a rollup that holds pages and has no `target` in `describe`. The
   schema does not lead to their collection where the database between is not synced, where
   the rollup shows unique values, not the original ones, and where it shows another
