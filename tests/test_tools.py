@@ -102,8 +102,8 @@ def test_what_points_at_a_page_is_found_as_readme_says(tools: Tools) -> None:
 
     assert pointing == {"loans": "Member", "notices": "Member"}
     where = {"Member": {"contains": page_id(1)}}
-    active = tools.query("loans", where, state="active", limit=25)
-    assert [item["Name"] for item in active["items"]] == ["Drill"]
+    still_out = tools.query("loans", {**where, "Status": {"not_in": ["Done"]}}, limit=25)
+    assert [item["Name"] for item in still_out["items"]] == ["Drill"]
     assert [tools.query(name, where, limit=0)["count"] for name in pointing] == [2, 1]
 
 
@@ -638,9 +638,9 @@ def test_aggregate_by_a_bucketed_date_and_a_field_of_mixed_types_answers(
     assert answer["group_by"] == ["Due", "Fee"]
 
 
-def test_aggregate_counts_only_the_state_it_is_asked_for(tools: Tools) -> None:
+def test_aggregate_counts_only_what_the_condition_keeps(tools: Tools) -> None:
     assert tools.aggregate("loans", "Member")["groups"] == [{"key": "Greta", "value": 2}]
-    assert tools.aggregate("loans", "Member", state="active")["groups"] == [
+    assert tools.aggregate("loans", "Member", where={"Status": {"not_in": ["Done"]}})["groups"] == [
         {"key": "Greta", "value": 1}]
 
 

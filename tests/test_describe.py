@@ -152,13 +152,13 @@ def test_outside_window_gives_the_count_and_a_sample_of_twenty_ids(
 
 def test_the_block_names_the_collections_own_degradations(cat: Catalog, sync_db: SyncDb) -> None:
     gone = schema("members")
-    del gone["properties"]["Left"]
+    del gone["properties"]["Loans"]
     write.store_schema(sync_db.conn, sync_db.sources["members"], gone, LATER)
 
     answer = cat.answer()
     block = about(answer, "members", answer.load("members").items)
 
-    assert block["degraded"] == ["archive: field deleted (archive is not filtered)"]
+    assert block["degraded"] == ["relations: field deleted (the relation is not followed)"]
     assert about(answer, "loans", answer.load("loans").items)["degraded"] == []
 
 

@@ -74,7 +74,6 @@ SCHEMAS: dict[str, dict[str, tuple[str, str]]] = {
         "Stage": ("mStage", "status"),
         "Author": ("mAuth", "relation"),
         "Imprint": ("mImp", "rollup"),
-        "Author retired": ("mRet", "rollup"),
         "Genres": ("mGen", "multi_select"),
         "Due date": ("mDue", "date"),
         "Sent to print": ("mPrint", "date"),
@@ -128,17 +127,12 @@ def encode(kind: str, value: Any) -> Any:
         # A rollup reaches through a relation, so each element is itself a
         # property: it nests one level deeper than a direct relation does.
         return {"type": "array", "function": "show_original",
-                "array": [_element(v) for v in value]}
+                "array": [{"type": "relation", "relation": [{"id": v} for v in each]}
+                          for each in value]}
     if kind == "date":
         return {"start": value["start"], "end": value["end"],
                 "time_zone": value["time_zone"]} if value else None
     return value
-
-
-def _element(value: Any) -> dict[str, Any]:
-    if isinstance(value, bool):
-        return {"type": "checkbox", "checkbox": value}
-    return {"type": "relation", "relation": [{"id": v} for v in value]}
 
 
 def put(conn, source, schema_names: dict[str, tuple[str, str]], row: dict[str, Any], at: str) -> None:
@@ -242,7 +236,6 @@ def generate() -> dict[str, list[dict[str, Any]]]:
                 # A rollup reaches through the author, so it nests one level
                 # deeper than a direct relation does.
                 "Imprint": [[imprint]],
-                "Author retired": [author["Retired"]],
                 "Genres": rng.sample(GENRES, i % 3),
                 # The end of the range serialises first in a real export, which
                 # is exactly what makes sorting by the raw object wrong.

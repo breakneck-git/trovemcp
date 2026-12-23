@@ -3,7 +3,7 @@
 After every whole full pass the sync writes into `export_dir` one file per
 collection synced (`sources.known`, discovered ones too) that no override marks
 `export = false`: `<collection>.json`, the answer of MCP
-`query(<collection>, state="any")` with no limit, plus `export_generated_at`. The
+`query(<collection>)` with no limit, plus `export_generated_at`. The
 answer is made by `answers.query` over a `Catalog` of its own (a `mode=ro`
 reader of the same database): the code is the MCP's, so the contract is one.
 
@@ -141,7 +141,7 @@ class Exporter:
                         log.warning("export: %s not published: %s", source.name, reason)
                         continue
                     try:
-                        answer = answers.query(catalog, source.name, limit=None, state="any",
+                        answer = answers.query(catalog, source.name, limit=None,
                                                answer_chars=None)
                     except CollectionUnavailable as exc:
                         # One collection that cannot be read does not hold up the rest: its

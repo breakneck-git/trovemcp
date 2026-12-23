@@ -246,7 +246,7 @@ def test_a_search_result_without_a_title_reads_the_data_source(
 def test_an_override_names_its_data_source_and_the_rest_are_discovered(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path
 ) -> None:
-    work = Source(name="work", data_source_id=DS_A, archived_fields=("arch",))
+    work = Source(name="work", data_source_id=DS_A, date_fields={"arch": "end"})
     settings = settings_for(work, db_path=path)
     runner = runner_for(conn, fake, settings)
     runner.start()
@@ -254,7 +254,7 @@ def test_an_override_names_its_data_source_and_the_rest_are_discovered(
 
     assert sorted(collections(conn).values()) == ["notices", "work"]
     found = {s.name: s for s in sources.known(conn, settings)}
-    assert found["work"].archived_fields == ("arch",)
+    assert dict(found["work"].date_fields) == {"arch": "end"}
     assert synced_pages(conn, DS_A) == [page(1)["id"]]
 
 

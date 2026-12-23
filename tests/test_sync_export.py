@@ -94,7 +94,7 @@ def test_export_file_is_the_query_answer(ex: Exporter, settings: Settings, out: 
     for name in EXPORTED:
         got = json.loads((out / f"{name}.json").read_text("utf-8"))
         got.pop("export_generated_at")
-        assert got == tools.query(name, limit=None, state="any", answer_chars=None)
+        assert got == tools.query(name, limit=None, answer_chars=None)
     cat.close()
     assert sorted(files(out)) == sorted(f"{name}.json" for name in EXPORTED)
 
@@ -119,10 +119,10 @@ def test_the_file_is_byte_for_byte_the_answer_as_one_json_dumps_wrote_it(
     cat = Catalog(settings, now=lambda: NOW_DT)
     tools = Tools(cat)
     for name in EXPORTED:
-        answer = tools.query(name, limit=None, state="any", answer_chars=None)
+        answer = tools.query(name, limit=None, answer_chars=None)
         whole = json.dumps({"export_generated_at": FIRST, **answer}, ensure_ascii=False)
         assert (out / f"{name}.json").read_bytes() == whole.encode("utf-8")
-    loans_answer = tools.query("loans", limit=None, state="any", answer_chars=None)
+    loans_answer = tools.query("loans", limit=None, answer_chars=None)
     cat.close()
     assert loans_answer["truncated"] and loans_answer["outside_window"]
     assert loans_answer["degraded"]

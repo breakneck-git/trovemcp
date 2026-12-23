@@ -135,9 +135,6 @@ def _properties(text: str) -> list[_Property]:
 BODY = "body"
 
 # What each role of trove.toml can stand on: the types of the schema it reads.
-_ARCHIVE = frozenset({"checkbox", "formula"})
-_ROLLUP = frozenset({"rollup"})
-_STATUS = frozenset({"status", "select"})
 # Where a date lies in the value of each type that is one: under a key of an object,
 # or, for "", the value is its text (`domain.date_of`).
 _DATE_KEYS = {"date": "start", "created_time": "", "last_edited_time": ""}
@@ -205,12 +202,6 @@ def resolve(
             return sm.name_of(pid)
         return None
 
-    archived = tuple(
-        n for p in source.archived_fields
-        if (n := named(p, "archive", _ARCHIVE, "archive is not filtered")) is not None
-    )
-    rollup = named(source.archived_rollup, "archive", _ROLLUP, "archive is not filtered")
-    status = named(source.status_field, "status", _STATUS, "status is not counted")
     dates = {
         n: _date_key(p if p in PAGE_KEYS else sm.type_of(p), kind)
         for p, kind in source.date_fields.items()
@@ -240,10 +231,6 @@ def resolve(
     collection = Collection(
         name=source.name,
         title_field=sm.title_name(),
-        status_field=status,
-        closed_status=source.closed_status,
-        archived_rollup=rollup,
-        archived_fields=archived,
         date_fields={**read, **dates},
         relations=relations,
     )

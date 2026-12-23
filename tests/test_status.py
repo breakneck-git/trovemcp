@@ -47,10 +47,10 @@ def test_status_reads_sync_tables(tools: Tools, sync_db: SyncDb) -> None:
 
 def test_status_lists_what_degrades_answers(tools: Tools, sync_db: SyncDb) -> None:
     gone = schema("members")
-    del gone["properties"]["Left"]
+    del gone["properties"]["Loans"]
     write.store_schema(sync_db.conn, sync_db.sources["members"], gone, LATER)
 
-    assert tools.status()["problems"] == ["members: archive: field deleted (archive is not filtered)"]
+    assert tools.status()["problems"] == ["members: relations: field deleted (the relation is not followed)"]
 
 
 def test_status_names_a_collection_the_sync_has_not_registered(

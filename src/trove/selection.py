@@ -14,8 +14,7 @@ from typing import Any
 from trove.aggregate import AggregateResult, aggregate, group_fields
 from trove.catalog import BODY_REBUILT, Answer, Loaded
 from trove.describe import about, people_of
-from trove.domain import Calendar, can_close, select_state
-from trove.errors import BadCondition
+from trove.domain import Calendar
 from trove.join import annotate, cut_fields, group_view, narrow
 from trove.query import (
     QueryResult,
@@ -24,7 +23,6 @@ from trove.query import (
     run_query,
     with_bodies,
 )
-from trove.sources import is_pages
 
 
 @dataclass(frozen=True)
@@ -56,25 +54,6 @@ class Aggregated:
     targets: list[str]
 
 
-def _refuse_untold_state(answer: Answer, collection: str, state: str) -> None:
-    """BadCondition for `active` or `closed` where nothing declared closes a page: every
-    page would be active and none closed. By what trove.toml declares: a field declared
-    and gone from Notion is said in `degraded`. An unknown state is left for
-    `select_state` to refuse."""
-    source = answer.source(collection)
-    if state not in ("active", "closed") or can_close(source):
-        return
-    if is_pages(source):
-        raise BadCondition("state", (
-            f"{collection} are the pages outside databases, which have no status and no "
-            f"archive, so there is no telling which are {state!r}; ask with state \"any\""))
-    raise BadCondition("state", (
-        f"nothing in trove.toml says what closes a page of {collection}, so there is no "
-        f"telling which are {state!r}; declare archived_fields, archived_rollup, or "
-        "status_field with closed_status in its [[sources]] entry (add the entry where it "
-        "has none), or ask with state \"any\""))
-
-
 def queried(
     answer: Answer,
     collection: str,
@@ -86,11 +65,9 @@ def queried(
     calendar: Calendar,
     order: str = "asc",
     offset: int = 0,
-    state: str = "any",
 ) -> Queried:
     spec = answer.collection(collection)
     loaded = answer.load(collection)
-    _refuse_untold_state(answer, collection, state)
     # A condition on the body becomes one on the ids of the pages whose body
     # holds the text; a page whose body is not read matches none, and is counted.
     asked = where
@@ -108,7 +85,7 @@ def queried(
     shown = None if fields is None else [name for name in fields if name not in left_out]
     answer.check_condition(collection, where, shown=shown or [], sort=sort)
     conditioned = cut_fields(answer, collection, condition_fields(where))
-    items = select_state(loaded.comparable(where, conditioned), spec, state)
+    items = loaded.comparable(where, conditioned)
     narrowed = narrow(answer, collection, items, where, calendar)
     result = run_query(
         narrowed.items, fields=shown, sort=sort, order=order,
@@ -145,19 +122,17 @@ def aggregated(
     calendar: Calendar,
     metric: str = "count",
     value_field: str | None = None,
-    state: str = "any",
     include_empty: bool = False,
     bucket: str | None = None,
 ) -> Aggregated:
     spec = answer.collection(collection)
     loaded = answer.load(collection)
-    _refuse_untold_state(answer, collection, state)
     fields = group_fields(group_by)
     answer.check_condition(
         collection, where, [value_field] if value_field else [], grouped=fields
     )
     conditioned = cut_fields(answer, collection, condition_fields(where))
-    candidates = select_state(loaded.comparable(where, conditioned), spec, state)
+    candidates = loaded.comparable(where, conditioned)
     narrowed = narrow(answer, collection, candidates, where, calendar)
     items = narrowed.items
     grouped = group_view(answer, collection, items, fields)

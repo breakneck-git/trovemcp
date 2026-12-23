@@ -7,7 +7,8 @@ Every id and name here is invented.
 
 from __future__ import annotations
 
-from dataclasses import replace
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from trove.catalog import Catalog
 from trove.server import Tools
 from trove.sync import write
 
+README = Path(__file__).resolve().parents[1] / "README.md"
 GRETA, AMOS, MISSING = page_id(1), page_id(2), page_id(99)
 FIELDS = {"Shelved": ("p201", "checkbox"), "Member left": ("p202", "rollup"),
           "Written off": ("p203", "formula")}
@@ -41,22 +43,15 @@ BY_STATUS = {"done", "done, no member"}
 BY_CHECKBOX = {"shelved", "shelved, no status"}
 BY_ROLLUP = {"member left", "member left, no status", "one of two left", "a member not held"}
 
-ROLES: dict[str, dict[str, Any]] = {
-    "status": {"status_field": "p002", "closed_status": ("Done",)},
-    "checkbox": {"archived_fields": ("p201",)},
-    "rollup": {"archived_rollup": "p202"},
-    "formula": {"archived_fields": ("p203",)},
-}
 CASES = [
-    pytest.param(["status"], {"Status": {"not_in": ["Done"]}}, {"Status": {"in": ["Done"]}},
+    pytest.param({"Status": {"not_in": ["Done"]}}, {"Status": {"in": ["Done"]}},
                  BY_STATUS, id="status"),
-    pytest.param(["checkbox"], {"Shelved": False}, {"Shelved": True}, BY_CHECKBOX, id="checkbox"),
-    pytest.param(["rollup"], {"Member left": {"not": True}}, {"Member left": {"contains": True}},
+    pytest.param({"Shelved": False}, {"Shelved": True}, BY_CHECKBOX, id="checkbox"),
+    pytest.param({"Member left": {"not": True}}, {"Member left": {"contains": True}},
                  BY_ROLLUP, id="rollup"),
-    pytest.param(["formula"], {"Written off": {"not": True}}, {"Written off": True},
+    pytest.param({"Written off": {"not": True}}, {"Written off": True},
                  {"written off"}, id="formula"),
     pytest.param(
-        ["status", "checkbox", "rollup"],
         {"Status": {"not_in": ["Done"]}, "Shelved": False, "Member left": {"not": True}},
         {"any_of": [{"Status": {"in": ["Done"]}}, {"Shelved": True},
                     {"Member left": {"contains": True}}]},
@@ -64,8 +59,8 @@ CASES = [
 ]
 
 
-def tools_over(sync_db: SyncDb, roles: list[str]) -> Tools:
-    """Over `LOANS`, with `roles` declared of them."""
+def tools_over(sync_db: SyncDb) -> Tools:
+    """Over `LOANS`."""
     loans = sync_db.sources["loans"]
     write.store_schema(sync_db.conn, loans, schema("loans", FIELDS), NOW)
     sync_db.gone("loans", [page_id(11), page_id(12)])
@@ -77,38 +72,27 @@ def tools_over(sync_db: SyncDb, roles: list[str]) -> Tools:
                 "array": [{"type": "checkbox", "checkbox": each} for each in left]}},
             "p203": {"id": "p203", "type": "formula",
                      "formula": {"type": "boolean", "boolean": off}}})
-    declared: dict[str, Any] = {
-        "status_field": None, "closed_status": (), "archived_fields": (), "archived_rollup": None}
-    for role in roles:
-        declared.update(ROLES[role])
-    base = settings_for(sync_db.path)
-    settings = replace(base, sources=tuple(
-        replace(source, **declared) if source.name == "loans" else source
-        for source in base.sources))
-    return Tools(Catalog(settings, now=lambda: NOW_DT))
+    return Tools(Catalog(settings_for(sync_db.path), now=lambda: NOW_DT))
 
 
 def names(answer: dict[str, Any]) -> set[str]:
     return {item["Name"] for item in answer["items"]}
 
 
-@pytest.mark.parametrize(("roles", "live", "finished", "expected"), CASES)
+@pytest.mark.parametrize(("live", "finished", "expected"), CASES)
 def test_conditions_part_the_items_into_live_and_finished(
-    sync_db: SyncDb, roles: list[str], live: dict[str, Any], finished: dict[str, Any],
-    expected: set[str],
+    sync_db: SyncDb, live: dict[str, Any], finished: dict[str, Any], expected: set[str]
 ) -> None:
-    tools = tools_over(sync_db, roles)
+    tools = tools_over(sync_db)
 
     assert names(tools.query("loans", finished)) == expected
     assert names(tools.query("loans", live)) == set(LOANS) - expected
-    assert names(tools.query("loans", state="closed")) == expected
-    assert names(tools.query("loans", state="active")) == set(LOANS) - expected
 
 
 def test_a_path_to_the_checkbox_parts_them_too_but_for_a_page_not_held(sync_db: SyncDb) -> None:
     """The rollup holds the checkbox of a page the database lacks, a path does not
     reach it: the item is kept as live, and named in `undetermined`."""
-    tools = tools_over(sync_db, ["rollup"])
+    tools = tools_over(sync_db)
 
     live = tools.query("loans", {"Member.Left": {"not": True}})
     finished = tools.query("loans", {"Member.Left": {"contains": True}})
@@ -116,3 +100,14 @@ def test_a_path_to_the_checkbox_parts_them_too_but_for_a_page_not_held(sync_db: 
     assert names(finished) == BY_ROLLUP - {"a member not held"}
     assert names(live) == set(LOANS) - names(finished)
     assert live["undetermined"]["count"] == 1
+
+
+def test_the_two_conditions_of_readme_part_the_items_so(sync_db: SyncDb) -> None:
+    """Its names are of another database: they are put in the terms of this one."""
+    section = README.read_text(encoding="utf-8").split("### Live items and finished ones")[1]
+    here = section.replace("Resolved", "Done").replace("Place closed", "Member left")
+    live, finished = (json.loads(block.split("```")[0]) for block in here.split("```json")[1:3])
+    tools = tools_over(sync_db)
+
+    assert names(tools.query("loans", finished)) == BY_STATUS | BY_CHECKBOX | BY_ROLLUP
+    assert names(tools.query("loans", live)) == set(LOANS) - names(tools.query("loans", finished))

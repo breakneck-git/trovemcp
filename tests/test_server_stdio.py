@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import sqlite3
 import subprocess
 import sys
@@ -178,7 +177,7 @@ def test_every_answer_carries_the_freshness_envelope(server_config: Path) -> Non
 
 def test_query_answers_over_stdio(server_config: Path) -> None:
     _, result = _call(
-        server_config, "query", {"collection": "loans", "state": "active", "fields": ["Name"]}
+        server_config, "query", {"collection": "loans", "where": {"Status": "Open"}, "fields": ["Name"]}
     )
 
     payload = _payload(result)
@@ -206,21 +205,6 @@ def test_a_query_against_an_unknown_collection_lists_the_real_ones(
     assert "loans" in text
 
 
-def _ageless(collections: dict[str, Any]) -> dict[str, Any]:
-    """The collection blocks of `describe` without the age of their data: the server
-    counts it by the real clock, and of two servers the later one may answer a minute
-    older. All else the blocks say is kept, the rest of `freshness` too."""
-
-    def ageless(fresh: dict[str, Any]) -> dict[str, Any]:
-        assert isinstance(fresh["age_minutes"], int)
-        warning = fresh["warning"] and re.sub(r"\bdata is \d+ minutes old\b",
-                                              "data is N minutes old", fresh["warning"])
-        return {**fresh, "age_minutes": "N", "warning": warning}
-
-    return {name: {**block, "freshness": ageless(block["freshness"])}
-            for name, block in collections.items()}
-
-
 def test_aggregate_groups_by_a_relation_under_its_name(server_config: Path) -> None:
     _, result = _call(server_config, "aggregate", {"collection": "loans", "group_by": "Member"})
 
@@ -229,42 +213,25 @@ def test_aggregate_groups_by_a_relation_under_its_name(server_config: Path) -> N
     assert payload["item_count"] == 2
 
 
-def test_a_source_without_archived_fields_has_no_archive(
-    sync_db: SyncDb, tmp_path: Path
+@pytest.mark.parametrize("state", ["active", "closed", "any"])
+@pytest.mark.parametrize(("name", "asked"), [
+    ("query", {"collection": "loans"}), ("aggregate", {"collection": "loans", "group_by": "Name"}),
+])
+def test_a_call_with_the_removed_state_is_refused_and_not_answered_without_it(
+    server_config: Path, name: str, asked: dict[str, Any], state: str
 ) -> None:
-    """Its checkbox closes nothing, so a state of it is refused; a status still does."""
-    sync_db.put("branches", 8, Name="Attic", Disused=True)
-    text = settings_toml(sync_db.path)
-    config = tmp_path / "server.toml"
-    asked = [("query", {"collection": c, "state": state, "fields": ["Name"]})
-             for c in ("branches", "loans") for state in ("active", "closed")]
+    """0.3 took it: dropped unsaid, `active` would be answered with every item."""
+    _, result = _call(server_config, name, {**asked, "state": state})
 
-    def answered(toml: str) -> tuple[list[set[str] | str], Any]:
-        config.write_text(toml)
-        _, (*found, described) = _calls(config, [*asked, ("describe", {})])
-        return ([r.content[0].text if r.is_error
-                 else {i["Name"] for i in _payload(r)["items"]} for r in found],
-                _payload(described)["collections"])
-
-    with_key, _ = answered(text)
-    without, described = answered(re.sub(r"archived_fields = .*\n", "", text))
-    empty, as_empty = answered(re.sub(r"archived_fields = .*\n", "archived_fields = []\n", text))
-
-    assert "Attic" in with_key[1]
-    assert all("archived_fields" in refused for refused in without[:2])
-    assert without[2:] == with_key[2:]
-    assert without[3]  # closed by its status
-    # No key is the empty list, in what is found as in what is described: `describe`
-    # does not name the fields, so the rows tell the two apart, not it.
-    assert with_key != without == empty
-    assert _ageless(described) == _ageless(as_empty)
+    assert result.is_error
+    assert result.content[0].text == f"invalid_value: {name} takes no state"
 
 
 def test_aggregate_can_count_only_the_live_work(server_config: Path) -> None:
     _, result = _call(
         server_config,
         "aggregate",
-        {"collection": "loans", "group_by": "Member", "state": "active"},
+        {"collection": "loans", "group_by": "Member", "where": {"Status": {"not_in": ["Done"]}}},
     )
 
     payload = _payload(result)
@@ -386,11 +353,10 @@ def test_stale_is_warning_not_refusal(server_config: Path, sync_db: SyncDb) -> N
 
 
 def test_r3_archive_checkbox(tmp_path: Path) -> None:
-    """Five synthetic places, two with the archive checkbox ticked; the checkbox is
-    the property id the shipped trove.example.toml names for its places."""
+    """Five synthetic places, two with a checkbox of their own ticked, read by the shipped
+    trove.example.toml."""
     source = load_settings(EXAMPLE_TOML, "laptop").source("example_places")
-    assert len(source.archived_fields) == 1
-    archive = source.archived_fields[0]
+    archive = "exGone"
     path = tmp_path / "trove.db"
     conn = db.open_writer(path)
     write.ensure_source(conn, source, title="Places")
@@ -414,8 +380,8 @@ def test_r3_archive_checkbox(tmp_path: Path) -> None:
     _, results = _calls(
         EXAMPLE_TOML,
         [
-            ("query", {"collection": "example_places", "state": "active", "fields": ["Name"]}),
-            ("query", {"collection": "example_places", "state": "any"}),
+            ("query", {"collection": "example_places", "where": {"Closed": False}, "fields": ["Name"]}),
+            ("query", {"collection": "example_places"}),
         ],
         {"TROVE_DB": str(path), "TROVE_HOST": "laptop"},
     )

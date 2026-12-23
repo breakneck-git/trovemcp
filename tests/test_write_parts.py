@@ -48,7 +48,6 @@ integration = "Trove test"
 [[sources]]
 name = "example_db"
 data_source_id = "{DS}"
-archived_fields = []
 """
 
 

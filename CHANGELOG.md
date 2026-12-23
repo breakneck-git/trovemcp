@@ -12,8 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `search` says which of the collections searched are kept only from a date on
   (`window_days`): `window_start` gives that date by collection, with `window_note`, as
   `query` does. Before, a page older than the window was not found with no word of why.
-- `trove.example.toml` shows every key: `token_env`, `[write.accounts]`,
-  `archived_rollup` and `bodies` of a source were missing. Its `writes_keep_days` can be
+- `trove.example.toml` shows every key: `token_env`, `[write.accounts]` and `bodies` of a
+  source were missing. Its `writes_keep_days` can be
   uncommented as it stands.
 - README begins with a quick start, has examples of a service for launchd and systemd,
   says how to list the property ids `trove.toml` takes, and pins the version in every
@@ -36,15 +36,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[dossier]` from `trove.toml` before you upgrade: with it `trove`, `trove-sync` and
   `trove-export-check` end with 2 and a line that says so. Instead, find in `describe` the
   relations whose `target` is the collection of the page, then `query` each collection that
-  has one: `query("example_db", where={"Place": {"contains": "<page id>"}},
-  state="active", limit=25)`. README, *What points at a page*, has it in full.
+  has one: `query("example_db", where={"Place": {"contains": "<page id>"}}, limit=25)`.
+  README, *What points at a page*, has it in full.
 - **Breaking:** the tool `briefing` and its tables `[briefing]` and `[[briefing.sections]]`
   are removed. Delete them from `trove.toml` before you upgrade: with them the same three
   commands end with 2, and the line names every table of a removed tool the file has.
   Instead, ask each section yourself and keep the set in a prompt or a skill: a section
   with a `group_by` is one call of `aggregate`, any other one of `query`, with the same
   arguments but `title`:
-  `query("example_db", where={"Due": {"before": "today"}}, state="active", sort="Due")`.
+  `query("example_db", where={"Due": {"before": "today"}}, sort="Due")`.
   Where `"$today"` stood, or your own `today_token`, write `"today"` in a condition on a
   date, and the date itself, such as `"2026-10-21"`, in one on a text, where `"today"` is
   a word like any other. A section took any `limit`: `query` takes 0 to 1,000.
@@ -64,13 +64,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   back to 0.3.2, which does not start without it. Till then `trove` and `trove-sync`
   take it and say so in one line of the log at each start; 1.0 will refuse it. `status`
   shows the `role` an older version wrote, and a new database has none.
-- **Breaking:** `state` `"active"` or `"closed"` is refused, by `query` and
-  `aggregate`, for a database where `trove.toml` declares nothing that closes a
-  page: no `archived_fields`, no `archived_rollup` and no `status_field` with
-  `closed_status`. The refusal names these keys and `state` `"any"`. It is refused for
-  `pages` too, which have no status and no archive. Before, `"active"` gave every page and
-  `"closed"` none, with no word of why. `"any"`, the default, answers as before, and so
-  does a database whose declared field is gone from Notion, with its line in `degraded`.
+- **Breaking:** the argument `state` of `query` and `aggregate` is removed, with the keys of
+  `[[sources]]` that said what it meant: `status_field`, `closed_status`,
+  `archived_fields` and `archived_rollup`. Which items are finished is a rule of the
+  workspace, and a condition says it. A call with `state` is refused, `invalid_value:
+  query takes no state`, `"any"` too. Instead of `state="active"`, by the names of the
+  fields the keys gave the ids of:
+  `where={"Status": {"not_in": ["Resolved"]}, "Shelved": false, "Place closed": {"not": true}}`
+  for a status, a checkbox and a rollup of a checkbox, and instead of `state="closed"`:
+  `where={"any_of": [{"Status": {"in": ["Resolved"]}}, {"Shelved": true}, {"Place closed": {"contains": true}}]}`.
+  They give the same items, those with no status and with an empty rollup among the live.
+  README, *Live items and finished ones*, has more.
 - A write of properties, a comment or a new row no longer waits for an edit of a body.
   Before, an edit of one block of a large page kept every other write waiting for a
   minute or more, and some were refused `busy`. Writes of bodies still go one at a time,

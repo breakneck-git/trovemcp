@@ -20,7 +20,6 @@ import pytest
 
 from trove.aggregate import aggregate
 from trove.catalog import Answer, Catalog
-from trove.domain import select_state
 from trove.query import run_query
 from trove.selection import aggregated, queried
 from trove.settings import load_settings
@@ -30,6 +29,9 @@ DEMO = EXAMPLES / "demo.toml"
 # What a relation property holds before Notion cuts it off: the sync reads the
 # rest.
 RELATION_CAP = 25
+FINISHED = ["Printed", "Withdrawn"]
+# The condition README asks its question of the demo with.
+IN_THE_WORKS = {"Stage": {"not_in": FINISHED}}
 
 
 def _generator():
@@ -79,10 +81,8 @@ def test_demo_db_answers_demo_questions(demo: Answer) -> None:
     by_author = aggregate(
         authors.items, group_by="Imprint", resolve=lambda v: demo.titles("imprints", v)
     )
-    live = select_state(manuscripts.items, demo.collection("manuscripts"), "active")
-    by_manuscript = aggregate(
-        live, group_by="Imprint", resolve=lambda v: demo.titles("imprints", v)
-    )
+    by_manuscript = aggregated(demo, "manuscripts", IN_THE_WORKS, "Imprint",
+                               calendar=demo.calendar()).result
 
     signing = {g["key"] for g in by_author.groups}
     working = {g["key"] for g in by_manuscript.groups}
@@ -164,10 +164,6 @@ def test_the_demo_has_a_schema_of_its_own(demo: Answer) -> None:
     assert all(isinstance(m["Word count"], int) for m in manuscripts)
     assert {"Rating", "Outlet"} <= set(demo.load("reviews").items[0])
 
-    settings = load_settings(DEMO, "demo")
-    stages = next(s for s in settings.sources if s.name == "manuscripts")
-    assert stages.closed_status == ("Printed", "Withdrawn")
-
 
 def test_the_demo_answers_what_a_newcomer_would_ask_it(demo: Answer) -> None:
     """A list, a count by week and a count by editor: a question the demo cannot answer
@@ -176,25 +172,23 @@ def test_the_demo_answers_what_a_newcomer_would_ask_it(demo: Answer) -> None:
     listed = queried(demo, "manuscripts", {"Stage": "Copyedit"}, sort="Word count", limit=10,
                      fields=["Title", "Editor", "Word count"], calendar=calendar)
     by_week = aggregated(demo, "reviews", {}, "Received", bucket="week", calendar=calendar)
-    by_editor = aggregated(demo, "manuscripts", {}, "Editor", state="active", calendar=calendar)
+    by_editor = aggregated(demo, "manuscripts", IN_THE_WORKS, "Editor", calendar=calendar)
 
     assert listed.result.items
     assert by_week.result.groups and by_editor.result.groups
 
 
 def test_conditions_part_the_demo_into_live_and_finished_manuscripts(demo: Answer) -> None:
-    """Finished: printed or withdrawn, or of a retired author."""
+    """The numbers README gives: 103 in the works of 320."""
     calendar = demo.calendar()
 
-    def ids(where: dict[str, Any], state: str = "any") -> set[str]:
+    def ids(where: dict[str, Any]) -> set[str]:
         found = queried(demo, "manuscripts", where, fields=[], sort=None, limit=None,
-                        calendar=calendar, state=state)
+                        calendar=calendar)
         return {item["id"] for item in found.result.items}
 
-    stages = ["Printed", "Withdrawn"]
-    live = ids({"Stage": {"not_in": stages}, "Author.Retired": {"not": True}})
-    finished = ids({"any_of": [{"Stage": {"in": stages}}, {"Author.Retired": {"contains": True}}]})
+    live = ids(IN_THE_WORKS)
+    finished = ids({"Stage": {"in": FINISHED}})
 
     assert (len(live), len(finished)) == (103, 217)
     assert live | finished == ids({}) and not live & finished
-    assert live == ids({}, "active") and finished == ids({}, "closed")

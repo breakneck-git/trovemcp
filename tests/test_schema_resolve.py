@@ -17,11 +17,6 @@ from trove.settings import Source
 
 # (role as the source names it, its value naming the field "pp", a type it stands on)
 ROLES: list[tuple[str, Any, str]] = [
-    ("archived_fields", ("pp",), "checkbox"),
-    ("archived_fields", ("pp",), "formula"),
-    ("archived_rollup", "pp", "rollup"),
-    ("status_field", "pp", "status"),
-    ("status_field", "pp", "select"),
     ("date_fields", {"pp": "start"}, "date"),
     ("date_fields", {"pp": "start"}, "created_time"),
     ("date_fields", {"pp": "start"}, "last_edited_time"),
@@ -32,10 +27,6 @@ ROLES: list[tuple[str, Any, str]] = [
 
 # A neighbouring type that a role must still refuse: the lists are not widened.
 NEIGHBOURS: list[tuple[str, Any, str]] = [
-    ("archived_fields", ("pp",), "rollup"),
-    ("archived_rollup", "pp", "formula"),
-    ("archived_rollup", "pp", "relation"),
-    ("status_field", "pp", "checkbox"),
     ("date_fields", {"pp": "start"}, "rich_text"),
     ("relations", {"pp": "loans"}, "formula"),
 ]
@@ -103,6 +94,6 @@ def test_role_goes_off_on_another_type(role: str, value: Any) -> None:
 
 
 def test_several_fields_of_one_role_say_it_once() -> None:
-    gone = Source(name="x", data_source_id="d", archived_fields=("g1", "g2"))
+    gone = Source(name="x", data_source_id="d", relations={"g1": "loans", "g2": "loans"})
     _, lines = resolve(gone, schema_with(None))
-    assert lines == ["archive: field deleted (archive is not filtered)"]
+    assert lines == ["relations: field deleted (the relation is not followed)"]

@@ -36,15 +36,13 @@ def query(
     order: str = "asc",
     limit: int | None = 50,
     offset: int = 0,
-    state: str = "any",
     answer_chars: int | None = ANSWER_CHARS_MAX,
 ) -> dict[str, Any]:
     """`answer_chars` None answers every item up to `limit`: the export's
     file is the whole collection."""
     check_limit(limit, 0)
     answer = catalog.answer()
-    found = query_one(answer, collection, where or {}, fields, sort, order, limit,
-                      offset, state)
+    found = query_one(answer, collection, where or {}, fields, sort, order, limit, offset)
     return wrap(answer, found.touched,
                 {**found.payload,
                  **listed(found.payload["items"], offset, answer_chars, found.loaded)})
@@ -59,11 +57,10 @@ def query_one(
     order: str,
     limit: int | None,
     offset: int,
-    state: str,
 ) -> Queried:
     """`query` of one collection, before the envelope."""
     found = queried(answer, collection, where, fields=fields, sort=sort, limit=limit,
-                    calendar=answer.calendar(), order=order, offset=offset, state=state)
+                    calendar=answer.calendar(), order=order, offset=offset)
     return Queried(touched(answer, found.block) + found.read, {
         **own_freshness(found.block),
         "count": found.result.count,

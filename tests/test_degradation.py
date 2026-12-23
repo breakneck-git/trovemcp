@@ -30,8 +30,6 @@ TEXT_THREE = {"id": "p005", "type": "rich_text", "rich_text": [
     {"type": "text", "text": {"content": "3", "link": None}, "annotations": {},
      "plain_text": "3"}]}
 
-NO_ARCHIVE = "archive: field deleted (archive is not filtered)"
-NO_STATUS = "status: field deleted (status is not counted)"
 NO_DATE = "dates: field deleted (the field is not read as a date)"
 NO_RELATION = "relations: field deleted (the relation is not followed)"
 
@@ -61,7 +59,7 @@ def test_renamed_column_hint(cat: Catalog, sync: SyncDb) -> None:
 
     def rename(props: dict[str, Any]) -> None:
         props["Score"] = {**props.pop("Fee"), "name": "Score"}
-        props["State"] = {**props.pop("Status"), "name": "State"}
+        props["Return by"] = {**props.pop("Due"), "name": "Return by"}
 
     edit_schema(sync, "loans", rename)
     answer = cat.answer()
@@ -69,7 +67,7 @@ def test_renamed_column_hint(cat: Catalog, sync: SyncDb) -> None:
     assert loan["Score"] == 3
     assert "Fee" not in loan
     # The role is an id: it follows the new name and is not degraded.
-    assert answer.collection("loans").status_field == "State"
+    assert answer.collection("loans").date_fields["Return by"] == "start"
     assert answer.degraded("loans") == []
 
     with pytest.raises(BadCondition) as caught:
@@ -89,25 +87,23 @@ def test_renamed_column_hint(cat: Catalog, sync: SyncDb) -> None:
 
 def test_deleted_column_dropped_and_role_off(cat: Catalog, sync: SyncDb) -> None:
     cat.answer().load("members")
-    edit_schema(sync, "members", lambda p: (p.pop("Left"), p.pop("Status")))
+    edit_schema(sync, "members", lambda p: (p.pop("Left"), p.pop("Loans")))
     edit_schema(sync, "loans", lambda p: (p.pop("Member"), p.pop("Due")))
     answer = cat.answer()
 
     member = by_id(answer.load("members").items)[page_id(2)]
     # The key is still in props_json; the answer carries the current schema only.
     assert "Left" not in member
-    assert "Status" not in member
+    assert "Loans" not in member
     assert member["Name"] == "Amos"
-    spec = answer.collection("members")
-    assert spec.archived_fields == ()
-    assert spec.status_field is None
-    assert answer.degraded("members") == [NO_ARCHIVE, NO_STATUS]
+    assert dict(answer.collection("members").relations) == {}
+    # Left has no role: gone from the schema, it is gone from the answer alone.
+    assert answer.degraded("members") == [NO_RELATION]
 
     loans = answer.collection("loans")
     assert dict(loans.relations) == {}
     assert dict(loans.date_fields) == {"created_time": "", "last_edited_time": ""}
     assert answer.degraded("loans") == [NO_DATE, NO_RELATION]
-    assert loans.status_field == "Status"  # untouched
 
     with pytest.raises(BadCondition) as caught:
         cat.check_condition("members", {"Left": True})
@@ -126,12 +122,13 @@ def test_type_changed_counts_mismatch(cat: Catalog, sync: SyncDb) -> None:
     def change(props: dict[str, Any]) -> None:
         retype(props, "Fee", "rich_text")
         retype(props, "Status", "checkbox")
+        retype(props, "Due", "number")
 
     edit_schema(sync, "loans", change)
     answer = cat.answer()
     loaded = answer.load("loans")
-    # Two pages, two values each of another type than the schema now says.
-    assert loaded.type_mismatch == 4
+    # Two pages, three values each of another type than the schema now says.
+    assert loaded.type_mismatch == 6
     items = by_id(loaded.items)
     # The value stays as the page has it, by its own type.
     assert items[page_id(11)]["Fee"] == 3
@@ -139,18 +136,18 @@ def test_type_changed_counts_mismatch(cat: Catalog, sync: SyncDb) -> None:
     assert items[page_id(11)]["Name"] == "Drill"
     # Such a row does not satisfy a condition on the field.
     assert run_query(loaded.comparable({"Fee": 3}), {"Fee": 3}).count == 0
-    # The role waiting for a status is off; the answer says so and counts.
-    assert answer.collection("loans").status_field is None
+    # The role waiting for a date is off; the answer says so and counts.
+    assert "Due" not in answer.collection("loans").date_fields
     assert answer.degraded("loans") == [
-        "status: type changed (status is not counted)",
-        "values of another type: 4 (until the collection is read again)",
+        "dates: type changed (the field is not read as a date)",
+        "values of another type: 6 (until the collection is read again)",
     ]
 
     # The sync rereads the pages: the values come in the new type, the count falls.
     sync.put("loans", 11, Name="Drill", Member=[page_id(1)], raw={"p005": TEXT_THREE})
     sync.put("loans", 12, Name="Bench saw", Member=[page_id(1)], raw={"p005": TEXT_THREE})
     again = cat.answer().load("loans")
-    assert again.type_mismatch == 2  # Done is still a status in the pages
+    assert again.type_mismatch == 4  # still a status and a date in the pages
     assert by_id(again.items)[page_id(11)]["Fee"] == "3"
     assert run_query(again.items, {"Fee": "3"}).count == 2
 
@@ -374,10 +371,11 @@ def test_role_without_field_at_start(sync: SyncDb) -> None:
     def broken(source):
         if source.name == "loans":
             return dataclasses.replace(
-                source, status_field="zzzz", date_fields={"p004": "start", "qqqq": "start"}
+                source, relations={"p003": "members", "zzzz": "members"},
+                date_fields={"p004": "start", "qqqq": "start"}
             )
         if source.name == "members":
-            return dataclasses.replace(source, archived_fields=("p008", "yyyy"))
+            return dataclasses.replace(source, relations={"p009": "loans", "yyyy": "loans"})
         return source
 
     settings = dataclasses.replace(settings, sources=tuple(broken(s) for s in settings.sources))
@@ -386,15 +384,15 @@ def test_role_without_field_at_start(sync: SyncDb) -> None:
     answer = cat.answer()
     assert len(answer.load("loans").items) == 2
     loans = answer.collection("loans")
-    assert loans.status_field is None
+    assert dict(loans.relations) == {"Member": "members"}
     assert dict(loans.date_fields) == {
         "Due": "start", "created_time": "", "last_edited_time": ""}
-    assert answer.degraded("loans") == [NO_STATUS, NO_DATE]
-    assert answer.collection("members").archived_fields == ("Left",)
-    assert answer.degraded("members") == [NO_ARCHIVE]
+    assert answer.degraded("loans") == [NO_DATE, NO_RELATION]
+    assert dict(answer.collection("members").relations) == {"Loans": "loans"}
+    assert answer.degraded("members") == [NO_RELATION]
     # The status tool lists them from the first second.
     assert cat.problems() == [
-        f"loans: {NO_STATUS}", f"loans: {NO_DATE}", f"members: {NO_ARCHIVE}"
+        f"loans: {NO_DATE}", f"loans: {NO_RELATION}", f"members: {NO_RELATION}"
     ]
 
 

@@ -22,12 +22,6 @@ class Collection:
 
     name: str
     title_field: str = "Name"
-    status_field: str | None = None
-    closed_status: tuple[str, ...] = ()
-    archived_rollup: str | None = None
-    # Notion's own trash flag is `archived`, but a workspace usually keeps its
-    # own archive checkbox as well, and that is the one people actually use.
-    archived_fields: tuple[str, ...] = ("archived",)
     date_fields: Mapping[str, str] = field(default_factory=dict)
     relations: Mapping[str, str] = field(default_factory=dict)
     # Names that hold the values a path reached (join.py), as a list, or the ids of a

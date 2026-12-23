@@ -555,7 +555,7 @@ def test_what_a_schema_change_took_from_a_collection_on_the_path_is_reported(
     from trove.sync import write
 
     gone = schema("loans")
-    del gone["properties"]["Status"]
+    del gone["properties"]["Due"]
     assert write.store_schema(sync_db.conn, sync_db.sources["loans"], gone, EARLIER)
 
     answers = [
@@ -564,7 +564,7 @@ def test_what_a_schema_change_took_from_a_collection_on_the_path_is_reported(
     ]
 
     for answer in answers:
-        assert any(line.startswith("loans: status") for line in answer["degraded"])
+        assert any(line.startswith("loans: dates") for line in answer["degraded"])
 
 
 def test_a_path_does_not_read_a_value_of_another_type_on_its_first_relation_as_empty(

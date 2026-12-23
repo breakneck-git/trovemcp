@@ -25,10 +25,6 @@ integration = "demo"
 [[sources]]
 name = "manuscripts"
 data_source_id = "00000000-0000-4000-8000-0000000000d1"
-archived_fields = []
-archived_rollup = "mRet"  # Author retired
-status_field = "mStage"  # Stage
-closed_status = ["Printed", "Withdrawn"]
 
 [sources.relations]
 "mAuth" = "authors"  # Author
@@ -41,7 +37,6 @@ closed_status = ["Printed", "Withdrawn"]
 [[sources]]
 name = "authors"
 data_source_id = "00000000-0000-4000-8000-0000000000d2"
-archived_fields = ["aRet"]  # Retired
 
 [sources.relations]
 "aImp" = "imprints"  # Imprint
@@ -50,7 +45,6 @@ archived_fields = ["aRet"]  # Retired
 [[sources]]
 name = "imprints"
 data_source_id = "00000000-0000-4000-8000-0000000000d3"
-archived_fields = ["iShut"]  # Closed down
 
 [sources.relations]
 "iAuth" = "authors"  # Authors
@@ -58,7 +52,6 @@ archived_fields = ["iShut"]  # Closed down
 [[sources]]
 name = "reviews"
 data_source_id = "00000000-0000-4000-8000-0000000000d4"
-archived_fields = []
 
 [sources.relations]
 "rMan" = "manuscripts"  # Manuscript

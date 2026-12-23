@@ -322,8 +322,8 @@ def test_a_range_on_a_text_that_holds_no_date_is_refused_and_says_what_works(
     assert names(tools.query("loans", {"Entered": {"contains": "2026-10"}})) == ["Drill"]
 
 
-def test_a_text_is_judged_by_every_page_not_by_those_the_state_selects(dated: SyncDb) -> None:
-    """The same range is not refused for one state and answered for another."""
+def test_a_text_is_judged_by_every_page_not_by_those_the_rest_of_the_condition_selects(dated: SyncDb) -> None:
+    """The same range is not refused beside one status and answered beside another."""
     loans_with(dated, "Entered", "rich_text", of_text("rich_text", "2026-10-01"))
     dated.put("loans", 12, Name="Bench saw", Status="Done",
               raw={"p201": {"id": "p201", "type": "rich_text",
@@ -331,8 +331,8 @@ def test_a_text_is_judged_by_every_page_not_by_those_the_state_selects(dated: Sy
     tools = tools_of(settings_for(dated.path))
 
     late = {"Entered": {"before": "2026-10-05"}}
-    assert tools.query("loans", late, state="active")["count"] == 1
-    assert tools.query("loans", late, state="closed")["count"] == 0
+    assert tools.query("loans", {**late, "Status": "Open"})["count"] == 1
+    assert tools.query("loans", {**late, "Status": "Done"})["count"] == 0
 
 
 def test_a_range_on_a_formula_that_gives_a_number_is_refused(dated: SyncDb) -> None:

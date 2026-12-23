@@ -32,10 +32,12 @@ unreachable.
 Lantern Books    6 authors, 0 manuscripts in the works
 Quayside Press   6 authors, 0 manuscripts in the works
 
-(computed over 40 authors and 103 live manuscripts of 320, synced 4 minutes ago)
+(computed over 40 authors and 103 manuscripts in the works of 320, synced 4 minutes ago)
 ```
 
-That is the demo below, asked in its own words.
+That is the demo below, asked in its own words. The client asks `aggregate` twice, for the
+authors by `Imprint` and for the manuscripts by `Imprint` with `where`
+`{"Stage": {"not_in": ["Printed", "Withdrawn"]}}`.
 
 ## Requirements
 
@@ -332,9 +334,8 @@ changes between workspaces**. It holds:
   The export folder (`export_dir`) gets a file for every collection synced,
   `pages` too, and that includes the ones found later: a database shared with
   the integration tomorrow is in the folder after the next full pass, whoever
-  reads the folder. Each file is the answer of `query(<collection>,
-  state="any")` with no limit, plus `export_generated_at`, and all the files of
-  one export are of one moment of the database. Its `freshness`
+  reads the folder. Each file is the answer of `query(<collection>)` with
+  no limit, plus `export_generated_at`, and all the files of one export are of one moment of the database. Its `freshness`
   (`stale`, `age_minutes`, `warning`) is as it stood at that moment and does not
   age in the file: the export is written after a whole full pass, so a file
   read later is older than it says, and one left behind while the sync is down
@@ -393,9 +394,6 @@ changes between workspaces**. It holds:
 [[sources]]
 name = "manuscripts"
 data_source_id = "<the data source's id>"
-archived_fields = ["<property id>"]  # optional: the checkboxes that archive a page
-status_field = "<property id>"
-closed_status = ["Printed", "Withdrawn"]
 
 [sources.relations]
 "<property id>" = "authors"          # optional: a rollup that shows another source's pages
@@ -431,12 +429,6 @@ still read from it. Declare a role only for what the schema does not say:
 - `[sources.relations]`: a rollup that shows a relation of another page. It holds
   page ids, but its schema does not say of which database: undeclared, a `contains`
   with a name on it matches nothing.
-- `status_field` with `closed_status`, `archived_fields` and `archived_rollup`: what
-  makes a page closed: a status with one of the values in `closed_status`, or a ticked
-  archive. `archived_rollup` is a rollup that shows a checkbox of related pages, an
-  archived project's for instance: one of them ticked closes the page. Without any of
-  these keys, and with a `status_field` that has no `closed_status`, `state` `"active"`
-  and `"closed"` are refused, as they are for `pages`; `"any"`, the default, answers.
 - `window_field` with `window_days`: how far back to keep the database.
 
 A formula or a rollup that gives a date is no date to Trove: a range on it is
@@ -902,10 +894,11 @@ the `sqlite3` command line tool.
      or a title or a text whose values hold no date, is refused: compare a date property,
      or look for a month in a text with `{"contains": "2026-10"}`. A title or a text with
      no value on any page answers 0, as before;
-   - `state` `"active"` or `"closed"` is refused for a database with no `[[sources]]` entry,
-     or whose entry has none of `archived_fields`, `archived_rollup` and `status_field`
-     with `closed_status`: add the entry or complete it, or leave `state` out. It is
-     refused for `pages` too: leave `state` out there;
+   - `state` of `query` and `aggregate` is gone, and with it `status_field`,
+     `closed_status`, `archived_fields` and `archived_rollup` of `[[sources]]`: a call with
+     `state` is refused, `invalid_value: query takes no state`. Ask by the fields
+     themselves, and [write the condition down](#live-items-and-finished-ones) in the
+     prompt or the skill that asks;
    - a value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused:
      neither `trove-sync` nor `trove` starts with it in `trove.toml`;
    - a second `trove-sync` on a database is refused, with or without `[write]`: if you
@@ -1086,13 +1079,33 @@ one `query` a collection, by the id of the page:
 1. `describe` names in `properties` the relations of each collection, and in `target` the
    collection each points at: `Place` of `example_db` has `example_places` there.
 2. For each such relation ask its collection: `query` of `example_db` with `where`
-   `{"Place": {"contains": "<page id>"}}`, `state` `"active"` and `limit` 25. Where nothing
-   closes a page of it leave `state` out; where two of its relations lead there, put a
-   condition for each into `any_of`.
+   `{"Place": {"contains": "<page id>"}}` and `limit` 25. To leave the finished ones out
+   add [a condition of your own](#live-items-and-finished-ones); where two of its
+   relations lead there, put a condition for each into `any_of`.
 
 A page that points at itself, a task that blocks itself say, is in the answer too.
 
 `count` is of all that matched, and `limit` 0 gives it alone.
+
+### Live items and finished ones
+
+Trove does not know which items are finished: that is a workspace's own rule, and a
+condition says it. In a database where a status, a checkbox and a rollup of a checkbox of
+the related pages each finish an item, these are the live ones, then the finished:
+
+```json
+{"Status": {"not_in": ["Resolved", "Dropped"]}, "Shelved": false, "Place closed": {"not": true}}
+```
+
+```json
+{"any_of": [{"Status": {"in": ["Resolved", "Dropped"]}}, {"Shelved": true}, {"Place closed": {"contains": true}}]}
+```
+
+An item with no status, or whose rollup is empty, is live: `not_in` and `not` keep an item
+with no value. In place of the rollup a path does, with no property made for it:
+`{"Place.Closed": {"not": true}}`. The two differ where the related page is not in the
+database: the rollup still has its checkbox, and the path keeps the item and names it in
+`undetermined`.
 
 ## Writing, by profile
 

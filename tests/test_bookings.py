@@ -1,6 +1,5 @@
-"""A collection closed by its status alone (no archive, no relations), over a
-synthetic database: its status closes a booking, and nothing else does;
-its bookings are selected and counted by a date field.
+"""A collection with a status and a date and no relations, over a synthetic database:
+its bookings are selected by either and counted by the date.
 
 Every id and value here is invented.
 """
@@ -31,8 +30,6 @@ ARRIVES_ON = "bkArr"
 BOOKINGS = Source(
     name="bookings",
     data_source_id="00000000-0000-4000-8000-0000000000f1",
-    status_field=STATUS,
-    closed_status=CLOSED,
     date_fields=MappingProxyType(
         {ARRIVES_ON: "start", "created_time": "", "last_edited_time": ""}
     ),
@@ -70,12 +67,12 @@ def _bookings(tmp_path: Path) -> Tools:
     return Tools(Catalog(dataclasses.replace(settings, host=host), now=lambda: NOW_DT))
 
 
-def test_the_collection_is_listed_and_closes_on_its_status(tmp_path: Path) -> None:
+def test_the_collection_is_listed_and_selected_by_its_status(tmp_path: Path) -> None:
     tools = _bookings(tmp_path)
 
     assert "bookings" in tools.describe()["collections"]
-    active = tools.query("bookings", state="active", fields=["Status"])
-    closed = tools.query("bookings", state="closed", fields=["Status"])
+    active = tools.query("bookings", where={"Status": {"not_in": [*CLOSED]}}, fields=["Status"])
+    closed = tools.query("bookings", where={"Status": {"in": [*CLOSED]}}, fields=["Status"])
 
     assert {item["Status"] for item in active["items"]} == set(OPEN)
     assert {item["Status"] for item in closed["items"]} == set(CLOSED)

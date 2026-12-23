@@ -126,13 +126,12 @@ class Tools:
         order: str = "asc",
         limit: int | None = 50,
         offset: int = 0,
-        state: str = "any",
         answer_chars: int | None = answers.ANSWER_CHARS_MAX,
     ) -> dict[str, Any]:
         """`answer_chars` None answers every item up to `limit`: the export's
         file is the whole collection."""
         return answers.query(self._catalog, collection, where, fields, sort, order, limit,
-                             offset, state, answer_chars)
+                             offset, answer_chars)
 
     def search(
         self, text: str, collections: list[str] | None = None, limit: int = 20
@@ -163,7 +162,7 @@ class Tools:
             try:
                 title = answer.collection(name).title_field
                 found = answers.query_one(answer, name, {BODY: {"contains": text}}, [title],
-                                          None, "asc", None, 0, "any")
+                                          None, "asc", None, 0)
             except CollectionUnavailable as exc:
                 broken[name] = exc
                 continue
@@ -198,14 +197,13 @@ class Tools:
         metric: str = "count",
         value_field: str | None = None,
         where: dict[str, Any] | None = None,
-        state: str = "any",
         include_empty: bool = False,
         bucket: str | None = None,
     ) -> dict[str, Any]:
         answer = self._catalog.answer()
         found = aggregated(answer, collection, where or {}, group_by,
                            calendar=answer.calendar(), metric=metric, value_field=value_field,
-                           state=state, include_empty=include_empty, bucket=bucket)
+                           include_empty=include_empty, bucket=bucket)
         result, block = found.result, found.block
         touched = answers.touched(answer, block) + found.targets + found.read
         return answers.wrap(answer, touched, {
@@ -902,9 +900,10 @@ def build_server(tools: Tools) -> MCPServer:
             "condition, not even by its title, and is counted in 'degraded' "
             "(body_unread); contains on the title field finds it by title. Where bodies are "
             "not kept, or their index not built yet, the condition is refused. "
-            "'state' is active, closed or any (the default); active and closed are refused "
-            "for a collection where trove.toml declares nothing that closes a page (an "
-            "archive, or a status with its closed values), and for pages outside databases. "
+            "Which items are finished is for the condition to say, by the fields of the "
+            "collection: {\"Stage\": {\"not_in\": [\"Printed\", \"Withdrawn\"]}, "
+            "\"Author.Retired\": {\"not\": true}} leaves them out, and keeps an item with no "
+            "stage or no author. "
             "'order' is asc or desc, and a "
             "date field sorts by its date rather than by the object around it. "
             f"'limit' is 0 to {answers.LIMIT_MAX}; page on with 'offset'. "
@@ -952,9 +951,8 @@ def build_server(tools: Tools) -> MCPServer:
         order: str = "asc",
         limit: int = 50,
         offset: int = 0,
-        state: str = "any",
     ) -> str:
-        return answers.as_json(tools.query(collection, where, fields, sort, order, limit, offset, state))
+        return answers.as_json(tools.query(collection, where, fields, sort, order, limit, offset))
 
     @tool(
         name="search",
@@ -1031,7 +1029,7 @@ def build_server(tools: Tools) -> MCPServer:
             "timezone as 'where' dates are, and listed in calendar order. A "
             "date with no time has no hour. An item with no date is counted in "
             "'without_value'. 'bucket' on a field that is not a date is refused. "
-            "'where' and 'state' select the items as in query, and are refused alike."
+            "'where' selects the items as in query, and is refused alike."
         ),
         annotations=READ_ONLY,
     )
@@ -1041,12 +1039,11 @@ def build_server(tools: Tools) -> MCPServer:
         metric: str = "count",
         value_field: str | None = None,
         where: dict[str, Any] | None = None,
-        state: str = "any",
         include_empty: bool = False,
         bucket: str | None = None,
     ) -> str:
         return answers.as_json(tools.aggregate(
-            collection, group_by, metric, value_field, where, state, include_empty, bucket
+            collection, group_by, metric, value_field, where, include_empty, bucket
         ))
 
     @tool(

@@ -2,7 +2,7 @@
 
 Each rule here is one whose absence produces a plausible wrong answer rather
 than an error, and each is parameterised by the config: a workspace names its
-own statuses, and a different workspace names different ones.
+own dates, and a different workspace names different ones.
 """
 
 from __future__ import annotations
@@ -10,10 +10,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
-from typing import Any, Protocol
+from typing import Any
 
 from trove.config import Collection
-from trove.errors import BadCondition
 
 
 @dataclass(frozen=True)
@@ -86,68 +85,6 @@ def outside_entry(ids: list[str]) -> dict[str, Any]:
     return {
         "count": len(ids), "ids": ids[:OUTSIDE_SAMPLE], "truncated": len(ids) > OUTSIDE_SAMPLE
     }
-
-
-class Closing(Protocol):
-    """What closes a page, as trove.toml declares it (`Source`, by property ids) or as the
-    schema holds it (`Collection`, by names)."""
-
-    @property
-    def archived_fields(self) -> tuple[str, ...]: ...
-    @property
-    def archived_rollup(self) -> str | None: ...
-    @property
-    def status_field(self) -> str | None: ...
-    @property
-    def closed_status(self) -> tuple[str, ...]: ...
-
-
-def can_close(roles: Closing) -> bool:
-    """Whether any page could be closed by these roles (`is_closed`): a status needs the
-    values that close. Without it every page is active, whatever it holds."""
-    return bool(roles.archived_fields or roles.archived_rollup
-                or (roles.status_field and roles.closed_status))
-
-
-def is_closed(item: dict[str, Any], collection: Collection) -> bool:
-    """Whether an item is finished with.
-
-    Three independent ways to be closed, and any one is enough: the status says
-    so, the item itself is archived, or it belongs to an archived parent.
-
-    Which field marks "archived" is a workspace's own business. Notion has a
-    trash flag of its own, but a workspace typically keeps a checkbox beside
-    it, and that is the one people actually tick — so the fields are named in
-    the config rather than assumed.
-
-    The parent test carries real weight — an item can be closed by it alone,
-    with an open status of its own — so the array of booleans behind
-    it closes the item when any of them is true. An empty array means there is
-    no parent at all, which is not the same as being closed.
-    """
-    if collection.status_field:
-        status = item.get(collection.status_field)
-        if status in collection.closed_status:
-            return True
-    if any(item.get(flag) for flag in collection.archived_fields):
-        return True
-    if collection.archived_rollup:
-        rollup = item.get(collection.archived_rollup) or []
-        if any(rollup):
-            return True
-    return False
-
-
-def select_state(
-    items: list[dict[str, Any]], collection: Collection, state: str
-) -> list[dict[str, Any]]:
-    if state == "any":
-        return list(items)
-    if state == "active":
-        return [item for item in items if not is_closed(item, collection)]
-    if state == "closed":
-        return [item for item in items if is_closed(item, collection)]
-    raise BadCondition("state", f"unknown state {state!r}; known: active, closed, any")
 
 
 def date_of(item: dict[str, Any], field: str, collection: Collection) -> str | None:

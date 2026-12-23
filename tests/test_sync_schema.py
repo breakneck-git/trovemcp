@@ -377,7 +377,6 @@ name = "checkins"
 data_source_id = "{DS_LOG}"
 window_field = "{spelling}"
 window_days = 7
-archived_fields = []
 """,
         encoding="utf-8",
     )

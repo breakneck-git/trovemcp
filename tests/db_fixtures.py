@@ -71,20 +71,16 @@ def sources() -> tuple[Source, ...]:
         Source(
             name="loans",
             data_source_id=_DS["loans"],
-            status_field="p002",
-            closed_status=("Done",),
             date_fields={"p004": "start", "created_time": ""},
             relations={"p003": "members"},
         ),
         Source(
             name="members",
             data_source_id=_DS["members"],
-            archived_fields=("p008",),
-            status_field="p007",
             relations={"p009": "loans"},
         ),
         Source(name="notices", data_source_id=_DS["notices"], relations={"p011": "members"}),
-        Source(name="branches", data_source_id=_DS["branches"], archived_fields=("p013",)),
+        Source(name="branches", data_source_id=_DS["branches"]),
         Source(
             name="checkins",
             data_source_id=_DS["checkins"],
@@ -136,10 +132,8 @@ def settings_toml(path: Path, srcs: Iterable[Source] | None = None) -> str:
     for source in srcs if srcs is not None else sources():
         lines += ["", "[[sources]]", f"name = {q(source.name)}",
                   f"data_source_id = {q(source.data_source_id)}",
-                  f"archived_fields = {q(list(source.archived_fields))}",
-                  f"closed_status = {q(list(source.closed_status))}",
                   f"export = {'true' if source.export else 'false'}"]
-        for key in ("window_field", "window_days", "archived_rollup", "status_field"):
+        for key in ("window_field", "window_days"):
             if getattr(source, key) is not None:
                 lines.append(f"{key} = {q(getattr(source, key))}")
         for table in ("date_fields", "relations"):
