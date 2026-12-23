@@ -166,6 +166,9 @@ claude mcp add trove-demo \
   -- uv run --directory "$PWD" trove
 ```
 
+Then open Claude Code in the clone too: added so, the server is there for that folder
+alone. With `--scope user` after `add` it is there in every folder.
+
 or, in any client that takes a JSON config (Claude Desktop's
 `claude_desktop_config.json`, a project's `.mcp.json`):
 

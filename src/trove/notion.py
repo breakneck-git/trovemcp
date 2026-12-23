@@ -185,7 +185,7 @@ GONE = (404,)
 # What Notion answers when it refuses an object: GONE, or 403
 # (`restricted_resource`: the token lacks a permission, or the workspace is past a
 # limit), which says nothing of the object being there. A data source answered so
-# keeps the mark the schedule leaves out (`runner._refused`), and the MCP serves a
+# keeps the mark the schedule leaves out (`Runner._refused`), and the MCP serves a
 # 403 one as stale.
 REFUSED = (403, 404)
 
