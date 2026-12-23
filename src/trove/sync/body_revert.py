@@ -218,11 +218,14 @@ def left_at_the_end(write_id: int, by: int, whole: bool) -> str:
     """What the refusal of a revert of write `write_id` says where the body before is no
     longer kept, and revert `by`, broken off, left a part of it, or all (`whole`), at
     the end of the page: what stands there, and how to go on by hand. All of it is the
-    one copy Trove can name: it is not to trash."""
+    one copy Trove can name: it is not to trash. The body is not read for these words,
+    so the way by that copy is only for a page nobody edited since; the row of `by`
+    holds the body it found (`read_before`), all that stood before the copy."""
     return (f"this call wrote nothing, but write {by}, a revert of write {write_id} broken off, "
             f"left {'all' if whole else 'a part'} of that body at the end of the page: "
-            + ("read_body with_ids, then delete_blocks the blocks that stood before it"
-               if whole else FROM_HISTORY))
+            + ("if nobody edited the page since, read_body with_ids, then "
+               f"delete_blocks the blocks that stood before it, those in 'before' of write {by} "
+               f"(tool writes); else {FROM_HISTORY}" if whole else FROM_HISTORY))
 
 
 def unreplace(

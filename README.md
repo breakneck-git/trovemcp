@@ -1262,7 +1262,8 @@ state, times, `reverts` and `reverted_by`) and the ids a repeat with its
 "<when>"}`. A `revert` of such a row is refused `invalid_value`: what it
 overwrote is no longer kept. So is the `revert` of a revert that went in several
 calls, once the first of them is such a row: that one held the body to bring
-back. The key is how far back a revert reaches. A row
+back. One that had written that body back before then still goes on, called again: it
+only trashes what is left. The key is how far back a revert reaches. A row
 left `pending` or `unknown` keeps everything, however old, and so does a row
 with an `idempotency_key` that is not `done`: a repeat with its key takes it up
 again.

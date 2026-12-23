@@ -478,15 +478,19 @@ def test_a_revert_stopped_after_its_last_trash_is_closed_past_the_keep(
     assert _row(daemon, back["write_id"])["state"] == "failed"
 
 
-@pytest.mark.parametrize(("refused", "says"), [
+@pytest.mark.parametrize(("refused", "says", "whole"), [
     # The second of two appends: the first hundred blocks stand at the end.
-    ({"method": "PATCH", "after": 1}, "left a part of that body at the end of the page"),
+    ({"method": "PATCH", "after": 1}, "left a part of that body at the end of the page", False),
     # The read back of the whole.
-    ({"method": "GET", "after": 1}, "left all of that body at the end of the page"),
+    ({"method": "GET", "after": 1}, "left all of that body at the end of the page", True),
 ])
 def test_a_revert_broken_off_as_it_wrote_the_body_back_is_refused_past_the_keep_saying_so(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, refused: dict, says: str
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, refused: dict, says: str,
+    whole: bool,
 ) -> None:
+    """All of the body stands there: the way is to trash what stood before it, told by the
+    row of the revert broken off, in a page not edited since. A part is no body to keep:
+    nothing is to trash, and the way is the page history."""
     done, parts = _undone_in_parts(daemon, fake, monkeypatch, _replace)
     last = parts[-1]
     fake.fail(_APPENDS, 400, 1, **refused)
@@ -504,6 +508,31 @@ def test_a_revert_broken_off_as_it_wrote_the_body_back_is_refused_past_the_keep_
         f"{says}" in answer["error"], answer
     assert "nothing was written" not in answer["error"], answer
     assert "this call wrote nothing" in answer["error"], answer
+    assert ("delete_blocks" in answer["error"]) is whole, answer
+    assert ("if nobody edited the page since" in answer["error"]) is whole, answer
+    assert (f"'before' of write {broken['write_id']}" in answer["error"]) is whole, answer
+    assert answer["error"].endswith(FROM_HISTORY), answer
+    before = _row(daemon, broken["write_id"])["before_json"]
+    assert json.loads(before) == "old 0\n\nold 1\n"  # what stood before the copy
+    assert daemon.sent() == [] and fake.block_ids(P1) == there
+
+
+def test_a_first_part_trimmed_before_the_write_itself_is_a_body_lost_too(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The clock went back between the write and its revert: the first part of the revert
+    is past the keep, the row of the write is not. That row holds the body before the
+    write, not the one it left, so no row does: refused, not a part of it written."""
+    done, parts = _undone_in_parts(daemon, fake, monkeypatch, _replace)
+    _past_keep(daemon, *(p["write_id"] for p in parts[:-1]))
+    assert "past_writes_keep_days" not in _row(daemon, done["write_id"])["after_json"]
+    there = fake.block_ids(P1)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(parts[-1]["write_id"])
+
+    assert answer.get("code") == "invalid_value", answer
+    assert "past writes_keep_days" in answer["error"], answer
     assert daemon.sent() == [] and fake.block_ids(P1) == there
 
 
