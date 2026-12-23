@@ -29,6 +29,9 @@ from daemon import (
     PROFILES,
     T11,
     Daemon,
+    edited_and_passed_before,
+    left_as_passed,
+    main_page,
     may_have_landed,
     page_id,
     text,
@@ -939,6 +942,19 @@ def test_a_retry_finds_a_page_whose_relation_comes_cut(
     assert sorted(again["diff"]["Owner"][1]) == sorted(many)
 
 
+def _left_for_a_look(daemon: Daemon, fake: FakeNotion, asked: dict, key: str) -> str:
+    """The page of a keyed create that landed, its answer and the look after it lost, once
+    a retry may look; Trove does not hold it yet."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    lost = create(daemon, properties=asked, idempotency_key=key)
+    assert lost["code"] == "outcome_unknown", lost
+    (new,) = created_ids(fake)
+    age(daemon, lost["write_id"], 61)
+    assert stored(daemon, new) is None
+    return new
+
+
 def test_a_pass_that_read_the_page_while_the_look_read_its_list_is_not_written_over(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -947,36 +963,34 @@ def test_a_pass_that_read_the_page_while_the_look_read_its_list_is_not_written_o
     older than that row, though its last request is answered later, and stays out."""
     fake.cut_long_lists()
     asked = {"Name": "Crowd", "Amount": 1, "Owner": [page_id(100 + i) for i in range(30)]}
-    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
-    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
-    lost = create(daemon, properties=asked, idempotency_key="k-between")
-    assert lost["code"] == "outcome_unknown", lost
-    (new,) = created_ids(fake)
-    age(daemon, lost["write_id"], 61)
-    assert stored(daemon, new) is None
-    passed: list[dict] = []
-
-    def edited_and_read_by_a_pass() -> None:
-        listed_by = db.utc_now()
-        while db.utc_now() <= listed_by:  # the pass reads later than the look listed
-            pass
-        (amount,) = [p for p in fake.page(new)["properties"].values() if p["id"] == "eamt"]
-        amount["number"] = 7
-        passes.incremental_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
-        passed.append(stored(daemon, new) or {})
-
-    # The first read of the list is answered only after the edit and the pass, and again.
-    fake.fail(f"^/v1/pages/{new}/properties/eown", 503, times=1, method="GET",
-              then=edited_and_read_by_a_pass)
+    new = _left_for_a_look(daemon, fake, asked, "k-between")
+    passed = edited_and_passed_before(daemon, f"^/v1/pages/{new}/properties/eown", new)
 
     again = create(daemon, properties=asked, idempotency_key="k-between")
 
-    assert again["ok"] is True and again["created"] is False, again
-    assert again["id"] == new
-    (by_the_pass,) = passed
-    assert json.loads(by_the_pass["props_json"])["eamt"]["number"] == 7
-    assert daemon.props(new)["eamt"]["number"] == 7
-    assert stored(daemon, new) == by_the_pass
+    assert again["ok"] is True and again["created"] is False and again["id"] == new, again
+    left_as_passed(daemon, new, passed)
+
+
+def test_a_pass_that_read_the_page_while_the_look_listed_the_rest_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The page is in the first answer of a listing of two. Before the second a person
+    edits it and a pass of the sync writes it as edited: the page the look found is as
+    old as the answer that listed it, not as the last of the listing, and stays out."""
+    asked = {"Name": "First", "Amount": 1}
+    new = _left_for_a_look(daemon, fake, asked, "k-paged")
+    made = datetime.fromisoformat(fake.page(new)["created_time"])
+    for n in range(110):
+        fake.put_page(DS_MAIN, {**main_page(5000 + n, edited=db.utc_now()),
+                                "created_time": db.stamp(made + timedelta(seconds=1))})
+    passed = edited_and_passed_before(
+        daemon, f"^/v1/data_sources/{DS_MAIN}/query$", new, after=1)
+
+    again = create(daemon, properties=asked, idempotency_key="k-paged")
+
+    assert again["ok"] is True and again["created"] is False and again["id"] == new, again
+    left_as_passed(daemon, new, passed)
 
 
 def test_a_page_another_write_made_is_no_candidate(daemon: Daemon, fake: FakeNotion) -> None:

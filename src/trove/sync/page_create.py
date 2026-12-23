@@ -423,7 +423,9 @@ class PageCreates:
         try:
             bot = self.bot()
             candidates = []
-            for _seq, page in self._client.iter_query(create.source.data_source_id, flt):
+            # When the answer that listed each came: the listing may go on after it.
+            listed_at: dict[str, str] = {}
+            for _seq, at, page in self._client.iter_query_at(create.source.data_source_id, flt):
                 if (page.get("created_by") or {}).get("id") != bot:
                     continue
                 if self._conn.execute(
@@ -433,6 +435,7 @@ class PageCreates:
                 ).fetchone():
                     continue
                 candidates.append(page)
+                listed_at[page["id"]] = at
         except (NotionHTTPError, NotionUnavailable, RateLimited, NotionIncomplete,
                 Stopped) as exc:
             raise Unknown(
@@ -442,10 +445,9 @@ class PageCreates:
         found = one_made(candidates, partial(self._open_before, journal, create), "page")
         if found is None:
             return None
-        fetched_at = self._client.received_at()
         page = self._whole(found, create, lost)
         body_told, differs = self._not_as_asked(create, page, body_plain, body_kept)
-        return _Found(page, fetched_at,
+        return _Found(page, listed_at[found["id"]],
                       tuple(held_to_asked(page, differs, journal.lost_at, "page")), body_told)
 
     def _not_as_asked(self, create: _Create, page: dict, body_plain: str | None,

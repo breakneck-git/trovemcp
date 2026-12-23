@@ -222,6 +222,10 @@ class Daemon:
         row = self.conn.execute("SELECT props_json FROM pages WHERE id = ?", (pid,)).fetchone()
         return json.loads(row[0])
 
+    def row(self, pid: str) -> dict:
+        """The whole row of the page."""
+        return dict(self.conn.execute("SELECT * FROM pages WHERE id = ?", (pid,)).fetchone())
+
     def writes(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM writes ORDER BY id")]
 
@@ -252,6 +256,35 @@ class Daemon:
         `writes_only` is off, of the paths that start with `prefix`."""
         return [(m, p) for m, p in self.since_mark()
                 if not (writes_only and m == "GET") and p.startswith(prefix or "")]
+
+
+def edited_and_passed_before(d: Daemon, path_regex: str, pid: str, *, after: int = 0) -> list[dict]:
+    """Before the next request whose path matches is answered (`after` lets that many go
+    first), a person sets the Amount of the page to 7 and an incremental pass of the sync
+    writes it. The request itself is answered only when sent again. The list returned takes
+    the row as the pass left it."""
+    passed: list[dict] = []
+
+    def edited_and_passed() -> None:
+        before = db.utc_now()
+        while db.utc_now() <= before:  # the pass reads later than any answer so far
+            pass
+        (amount,) = [p for p in d.fake.page(pid)["properties"].values() if p["id"] == "eamt"]
+        amount["number"] = 7
+        passes.incremental_pass(d.conn, d.client, d.settings, MAIN, db.utc_now())
+        passed.append(d.row(pid))
+
+    d.fake.fail(path_regex, 503, times=1, after=after, then=edited_and_passed)
+    return passed
+
+
+def left_as_passed(d: Daemon, pid: str, passed: list[dict]) -> None:
+    """The row is the one the pass of `edited_and_passed_before` wrote, the edit in it."""
+    (by_the_pass,) = passed
+    amounts = [json.loads(row["props_json"])["eamt"]["number"]
+               for row in (by_the_pass, d.row(pid))]
+    assert amounts == [7, 7], f"the pass wrote, the row holds: {amounts}"
+    assert d.row(pid) == by_the_pass, (d.row(pid), by_the_pass)
 
 
 def ask(path: Path, request: dict) -> dict:
