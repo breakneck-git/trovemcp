@@ -19,8 +19,10 @@ from fake_notion import FakeNotion
 from test_append_body import _append, priced
 from test_body import block
 from test_read_body import _put
+from test_revert_replace_broken_off import _left_open
 from test_revert_replace_in_place import _replace, _row
 
+from trove.sync.body_write import FROM_HISTORY
 from trove.sync.write_journal import trim_past_keep
 
 _RUN = "a\n\nb\n\nc\n"
@@ -344,10 +346,10 @@ def test_past_the_keep_a_row_put_back_and_taken_out_again_is_put_back_again(
 
 
 def _undone_in_parts(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
-                     write: Callable[..., dict]) -> tuple[dict, list[dict]]:
-    """A write of 150 blocks (`write`) on a body of two, reverted in as many calls as
+                     write: Callable[..., dict], stood: int = 2) -> tuple[dict, list[dict]]:
+    """A write of 150 blocks (`write`) on a body of `stood`, reverted in as many calls as
     it takes, more than one: its answer and theirs."""
-    _put(fake, P1, [block("paragraph", "one"), block("paragraph", "two")])
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(stood)])
     priced(monkeypatch, 1000)
     done = write(daemon, "\n\n".join(f"p{n}" for n in range(150)) + "\n")
     assert done["ok"] is True, done
@@ -418,3 +420,137 @@ def test_the_revert_of_the_revert_of_a_replace_goes_the_same_way_past_the_keep(
     assert again["ok"] is True, again
     assert (again["written"], again["trashed"]) == (3, 2), again
     assert daemon.read_ok()["markdown"] == "one\n\ntwo\n\nnew\n"
+
+
+# -- a revert past the keep whose own revert is under way -------------------------------
+
+_APPENDS = rf"^/v1/blocks/{P1}/children$"
+
+
+def _written_back_past_the_keep(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, seconds: float,
+) -> tuple[dict, dict, dict, list[dict]]:
+    """A replace of 60 blocks by 150, reverted in parts, and the last part's own revert,
+    given `seconds`, that wrote the 150 back; the rows before the last part's trimmed.
+    The replace's answer, the last part's, its revert's, and the parts."""
+    done, parts = _undone_in_parts(daemon, fake, monkeypatch, _replace, stood=60)
+    priced(monkeypatch, seconds)
+    back = daemon.revert(parts[-1]["write_id"])
+    assert back["ok"] is True and back["written"] == 150 and back["left"], back
+    priced(monkeypatch, 1000)
+    _past_keep(daemon, done["write_id"], *(p["write_id"] for p in parts[:-1]))
+    return done, parts[-1], back, parts
+
+
+def test_a_revert_that_wrote_the_body_back_goes_on_trashing_past_the_keep(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body the replace left stands written back already: what is left to trash asks
+    for no row past the keep."""
+    done, last, back, _parts = _written_back_past_the_keep(daemon, fake, monkeypatch, 40)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(last["write_id"])
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert (answer["written"], answer["trashed"]) == (0, len(back["left"])), answer
+    assert {m for m, _p in daemon.sent()} == {"DELETE"}
+    assert answer["body_version"] == done["body_version"]
+    assert len(fake.block_ids(P1)) == 150
+
+
+@pytest.mark.parametrize("how", ["pending", "closed"])
+def test_a_revert_stopped_after_its_last_trash_is_closed_past_the_keep(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The daemon stopped once all was trashed: the body is the one the replace left,
+    told by the version its row keeps past the keep."""
+    done, last, back, _parts = _written_back_past_the_keep(daemon, fake, monkeypatch, 40)
+    _left_open(daemon, back["write_id"], how)
+    for block_id in back["left"]:
+        fake._trash_block(block_id)
+    assert daemon.read_ok()["body_version"] == done["body_version"]
+
+    answer = daemon.revert(last["write_id"])
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert (answer["written"], answer["trashed"]) == (0, 0), answer
+    assert _row(daemon, back["write_id"])["state"] == "failed"
+
+
+@pytest.mark.parametrize(("refused", "says"), [
+    # The second of two appends: the first hundred blocks stand at the end.
+    ({"method": "PATCH", "after": 1}, "left a part of that body at the end of the page"),
+    # The read back of the whole.
+    ({"method": "GET", "after": 1}, "left all of that body at the end of the page"),
+])
+def test_a_revert_broken_off_as_it_wrote_the_body_back_is_refused_past_the_keep_saying_so(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, refused: dict, says: str
+) -> None:
+    done, parts = _undone_in_parts(daemon, fake, monkeypatch, _replace)
+    last = parts[-1]
+    fake.fail(_APPENDS, 400, 1, **refused)
+    broken = daemon.revert(last["write_id"])
+    assert broken["code"] == "partial_write", broken
+    _past_keep(daemon, done["write_id"], *(p["write_id"] for p in parts[:-1]))
+    there = fake.block_ids(P1)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(last["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert "past writes_keep_days" in answer["error"], answer
+    assert f"write {broken['write_id']}, a revert of write {last['write_id']} broken off, " \
+        f"{says}" in answer["error"], answer
+    assert "nothing was written" not in answer["error"], answer
+    assert "this call wrote nothing" in answer["error"], answer
+    assert daemon.sent() == [] and fake.block_ids(P1) == there
+
+
+def test_a_revert_broken_off_with_its_body_not_known_names_no_row_that_lost_the_body(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The way by hand is the page history: the body in the row of the last part is not
+    the one the replace left."""
+    done, parts = _undone_in_parts(daemon, fake, monkeypatch, _replace)
+    last = parts[-1]
+    fake.fail(_APPENDS, 502, 1, method="PATCH", applied=True)
+    lost = daemon.revert(last["write_id"])
+    assert lost["code"] == "outcome_unknown", lost
+    _past_keep(daemon, done["write_id"], *(p["write_id"] for p in parts[:-1]))
+
+    answer = daemon.revert(last["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert "'before' of write" not in answer["error"], answer
+    assert answer["error"].endswith(FROM_HISTORY), answer
+
+
+@pytest.mark.parametrize("past", [False, True])
+def test_a_body_written_whole_is_no_row_of_blocks_past_the_keep(
+    daemon: Daemon, fake: FakeNotion, past: bool
+) -> None:
+    """Of a replace broken off before its trash, the revert of the revert wrote the body
+    whole and was broken off before its own: the revert of that one only trashes, and its
+    revert writes the body whole again, as with the rows kept."""
+    _put(fake, P1, [block("paragraph", "one"), block("paragraph", "two")])
+
+    def refuse_the_trash() -> None:
+        fake.fail(r"^/v1/blocks/[^/]+$", 400, 1, method="DELETE", code="validation_error")
+
+    refuse_the_trash()
+    broken = _replace(daemon, "new\n")
+    undone = daemon.revert(broken["write_id"])
+    assert undone["ok"] is True and undone["trashed"] == 1, undone
+    refuse_the_trash()
+    whole = daemon.revert(undone["write_id"])
+    assert whole["code"] == "partial_write", whole
+    out = daemon.revert(whole["write_id"])
+    assert out["ok"] is True, out
+    if past:
+        _past_keep(daemon, broken["write_id"], undone["write_id"], whole["write_id"])
+
+    again = daemon.revert(out["write_id"])
+
+    assert again["ok"] is True, again
+    assert again["trashed"] == 2, again

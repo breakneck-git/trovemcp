@@ -2271,25 +2271,36 @@ class WriteService:
                 # is the last of the reverts of a write made in several calls, the
                 # one the first of them found, not what the last still had to trash.
                 began = self._reverts.began(row)
-                if not self._reverts.keeps_the_start(row, began):
-                    raise Refused(
-                        "invalid_value",
-                        f"write {write_id} is one of the reverts that took write "
-                        f"{row['reverts']} out in parts, and the journal row of the first is "
-                        f"past writes_keep_days: the body write {row['reverts']} left is no "
-                        "longer kept; nothing was written: bring it back from the page "
-                        "history in Notion")
+                lost_start = self._reverts.lost_start(row, began)
                 # What an earlier revert of it left to trash, at the version that
                 # one left: this one goes on with it, as that of an append does.
                 rest, version, gone = self._reverts.left_by_reverts(
                     write_id, page_id, None, row["version_after"],
                     partial(body_revert.left_by_hand, whose), in_body=True,
-                    whose=whose, began=began["id"])
+                    whose=whose, began=began["id"], lost_start=lost_start)
                 if rest is not None:
                     return body_revert.unappend(self._conn, self._client, journal, page_id, rest,
                                                version, admit=admit, dry_run=dry_run,
                                                arrived=arrived, gone=gone, whose=whose,
                                                written=0)
+                # The last revert of it, broken off with a part of the body before
+                # written: that part stands at the end, at the version it left. All of
+                # it, where only the read of it back was not made.
+                last = self._reverts.last_revert(write_id, False)
+                part_by = (last[0]["id"], last[1]["written"] == last[1].get("of")) \
+                    if last is not None and last[1].get("copied") is False \
+                    and last[1].get("written") else None
+                if lost_start is not None:
+                    # The body is still to write, and no row holds it.
+                    raise Refused(
+                        "invalid_value",
+                        f"write {write_id} is one of the reverts that took write "
+                        f"{row['reverts']} out in parts, and the journal row of the first is "
+                        f"past writes_keep_days: the body write {row['reverts']} left is no "
+                        "longer kept; "
+                        + ("nothing was written: bring it back from the page history in Notion"
+                           if part_by is None else
+                           body_revert.left_at_the_end(write_id, *part_by)))
                 # The markdown before, at the version the write left (an append
                 # journaled before its blocks were kept by id too), or the one a
                 # revert broken off while it wrote that body back left.
@@ -2304,13 +2315,6 @@ class WriteService:
                     len(progress.get("left") or []) if "copied" in progress
                     else None if row["op"] == "revert" and not moved_blocks(progress)
                     else progress.get("of_old", 0), began["version_before"])
-                # The last revert of it, broken off with a part of the body before
-                # written: that part stands at the end, at the version it left. All of
-                # it, where only the read of it back was not made.
-                last = self._reverts.last_revert(write_id, False)
-                part_by = (last[0]["id"], last[1]["written"] == last[1].get("of")) \
-                    if last is not None and last[1].get("copied") is False \
-                    and last[1].get("written") else None
                 try:
                     return body_revert.unreplace(
                         self._conn, self._client, journal, page_id, back, stood, admit=admit,

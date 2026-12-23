@@ -105,7 +105,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write was refused `invalid_value`.
 - With `[sync] writes_keep_days`, the `revert` of a revert made in several calls, the
   first of them past the keep, is refused `invalid_value`, nothing written: the body to
-  bring back is no longer kept. Before, it brought back the part of the body the last
+  bring back is no longer kept. One that has written it back already goes on and trashes
+  what is left. Before, it brought back the part of the body the last
   call had found, and answered `ok`.
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the

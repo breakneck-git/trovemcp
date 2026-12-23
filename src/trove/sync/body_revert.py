@@ -214,6 +214,17 @@ def left_by_hand(whose: str, left: list[str]) -> str:
             f"trashed: {', '.join(left)}")
 
 
+def left_at_the_end(write_id: int, by: int, whole: bool) -> str:
+    """What the refusal of a revert of write `write_id` says where the body before is no
+    longer kept, and revert `by`, broken off, left a part of it, or all (`whole`), at
+    the end of the page: what stands there, and how to go on by hand. All of it is the
+    one copy Trove can name: it is not to trash."""
+    return (f"this call wrote nothing, but write {by}, a revert of write {write_id} broken off, "
+            f"left {'all' if whole else 'a part'} of that body at the end of the page: "
+            + ("read_body with_ids, then delete_blocks the blocks that stood before it"
+               if whole else FROM_HISTORY))
+
+
 def unreplace(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int | None, str] | None, *, admit: Callable[[str], None],
@@ -672,15 +683,17 @@ class Reverts:
     def left_by_reverts(self, write_id: int, page_id: str, made: None, version: str,
                          by_hand: Callable[[list[str]], str], *, in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
-                         whose: str = "append",
-                         began: int | None = None) -> tuple[list[str] | None, str, int]: ...
+                         whose: str = "append", began: int | None = None,
+                         lost_start: str | None = None,
+                         ) -> tuple[list[str] | None, str, int]: ...
 
     def left_by_reverts(self, write_id: int, page_id: str, made: list[str] | None,
                          version: str, by_hand: Callable[[list[str]], str], *,
                          in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
-                         whose: str = "append",
-                         began: int | None = None) -> tuple[list[str] | None, str, int]:
+                         whose: str = "append", began: int | None = None,
+                         lost_start: str | None = None,
+                         ) -> tuple[list[str] | None, str, int]:
         """What of write `write_id` (an append or a replace, `whose` blocks to
         trash, or a delete_blocks, its blocks to restore) is still to carry back,
         and the version of the body to find it at: those the last revert of it
@@ -703,7 +716,9 @@ class Reverts:
         that version is given: the body before is written whole anew after all
         that stands there, the part among it (`unreplace`). Its body
         after not known, no revert takes it up: refused, with the way by hand
-        (`body_write.by_hand`) from the row that holds the body before, `began`.
+        (`body_write.by_hand`) from the row that holds the body before, `began`. Where
+        no row does any more, `lost_start` is the version of that body (`lost_start`),
+        and the way is the page history.
 
         A revert left `pending`, or closed `unknown` as its daemon stopped
         (`close_stopped`), was under way when its daemon stopped (writes of
@@ -767,10 +782,9 @@ class Reverts:
         in_the_body: dict[int, list[str] | None] = {}
         # The version of the body before the write: where its blocks are of the
         # body, a revert stopped that left none of them left that body.
-        before = self._conn.execute(
+        before = None if not in_body else lost_start or self._conn.execute(
             "SELECT version_before FROM writes WHERE id = ?",
-            (write_id if began is None else began,)).fetchone()["version_before"] \
-            if in_body else None
+            (write_id if began is None else began,)).fetchone()["version_before"]
         for row in self._conn.execute(
             "SELECT id, after_json, version_after FROM writes WHERE op = 'revert' "
             f"AND reverts = ? AND (state = 'pending' OR (state = '{UNKNOWN}' AND reason = ?)) "
@@ -817,7 +831,8 @@ class Reverts:
                 "invalid_value",
                 f"write {write_id} was reverted in part by write {by}, which {how}, and "
                 f"{NOT_KNOWN}: "
-                f"{body_write.by_hand(write_id if began is None else began)}",
+                + (FROM_HISTORY if lost_start is not None
+                   else body_write.by_hand(write_id if began is None else began)),
             )
         if left is None:  # journaled before `left` was kept: all the append made
             assert made is not None
@@ -1031,7 +1046,7 @@ class Reverts:
         same write (`_moved_by_reverts`), where it is the first of those: each
         after it read a body the ones before had moved already. One of them whose
         bodies are gone past [sync] writes_keep_days holds none and is not it: the
-        row given may then hold a body the first had moved (`keeps_the_start`)."""
+        row given may then hold a body the first had moved (`lost_start`)."""
         first = row
         if row["op"] == "revert" and row["reverts"] is not None:
             for earlier, progress in self._moved_by_reverts(
@@ -1040,18 +1055,19 @@ class Reverts:
                     first = earlier
         return first
 
-    def keeps_the_start(self, row: sqlite3.Row, began: sqlite3.Row) -> bool:
-        """Whether `began`, the row `row` begins from, holds the body the write that
-        `row` reverts left. Not so only where a revert before it took a part of that
-        write out and its bodies are gone past [sync] writes_keep_days: the write is
-        older, so its own are gone too, and `began` then found another version than
-        the write left, which a row keeps past the keep."""
+    def lost_start(self, row: sqlite3.Row, began: sqlite3.Row) -> str | None:
+        """The version of the body the write that `row` reverts left, where `began`,
+        the row `row` begins from, does not hold it; None where it does. It does not
+        where a revert before `row` took a part of that write out and its bodies are gone
+        past [sync] writes_keep_days: `began` then found the body at another version
+        than the write left, which a row keeps past the keep."""
         if row["op"] != "revert" or row["reverts"] is None:
-            return True
+            return None
         undone = self._conn.execute(
-            "SELECT * FROM writes WHERE id = ?", (row["reverts"],)).fetchone()
-        return undone is None or not past_keep(undone) \
-            or began["version_before"] == undone["version_after"]
+            "SELECT version_after FROM writes WHERE id = ?", (row["reverts"],)).fetchone()
+        if undone is None or began["version_before"] == undone["version_after"]:
+            return None
+        return undone["version_after"] or VERSION_UNKNOWN
 
     def _made_by(self, write_id: int) -> bool:
         """Whether the row of write `write_id` keeps the blocks it made by their
