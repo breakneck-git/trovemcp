@@ -33,16 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no role declared, a range on a date or a relation compared by name answered 0 with
   no word of why. Answers to questions whose fields are all declared stay as they
   were. For a field not declared:
-  - `aggregate` by a relation gives the **titles** of the related pages as group keys,
-    not their ids; a page the database lacks is counted in `unresolved`. A relation
-    into a database Trove does not sync is still grouped by id.
-  - `query` selects by a range of dates, `sort` orders a date by its moment, and a
-    lone value on a date is refused with a hint, as on a declared one. A relation is
-    compared by title as well as by id, and a path goes on through it.
+  - **Breaking:** `aggregate` by a relation gives the titles of the related pages as
+    group keys, not their ids; a page the database lacks is counted in `unresolved`. A
+    relation into a database Trove does not sync is still grouped by id.
+  - `query` selects by a range of dates, and `sort` orders a date by its moment. A
+    relation is compared by title as well as by id, and a path goes on through it.
+    **Breaking:** a lone value on a date is refused with a hint, as on a declared one.
   - `aggregate` groups a date and takes a `bucket`, on a created or last edited time
-    too. Two dates in `group_by` with a `bucket`, such as a declared date and
-    `created_time`, are refused as ambiguous: before, the undeclared one was grouped
-    by its raw time.
+    too. **Breaking:** two dates in `group_by` with a `bucket`, such as a declared date
+    and `created_time`, are refused as ambiguous: before, the undeclared one was
+    grouped by its raw time.
   - `project_dossier` also lists the collections and fields that point at the project
     by a relation not declared, after the declared ones; `field` stays the first
     declared.
@@ -110,7 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `replace_body` and `apply_template_destructive` refuse it, and a `revert` that would
     erase such a list is refused, and says what lets it through: the list set to start
     at 1 in numbers. Before, a replace by the text `read_body` had just given
-    made the list start at 1. A copy the sync keeps says so once the page is read again.
+    lost the start of the list. A copy the sync keeps says so once the page is read again.
 - A paragraph that begins with a link whose text is code such as `a]:b` is written as that
   link. Before, it was refused as a link reference definition, though `read_body` had
   said `lossless`. A definition inside a list or a quote is now refused by its line.
@@ -118,16 +118,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`snake_case`, `a[0]`, `R&D`), and a phrase with a bold word, a link or code inside
   it, and `search` shows it in its `fragment`. Before, the index held the markdown,
   with its backslashes and marks, and they matched nothing.
-- A name on a relation into a database Trove does not sync is refused. Before, it
-  matched nothing, or everything when negated. By page id the relation is compared
+- **Breaking:** a name on a relation into a database Trove does not sync is refused.
+  Before, it matched nothing, or everything when negated. By page id the relation is compared
   as before, and now by a lone id and `null` too.
-- A range of dates (`before`, `after`, `on_or_before`, `on_or_after`) on a field that
-  is no date and holds an object or a list is refused: a formula or a rollup that
+- **Breaking:** a range of dates (`before`, `after`, `on_or_before`, `on_or_after`) on a
+  field that is no date and holds an object or a list is refused: a formula or a rollup that
   gives a date, a relation, a list such as tags. Before, no such value matched, in a
   database with its roles declared too: a formula that gives a date on some pages and
   a text on others matched by the text alone, and an `any_of` with such a range
   answered with the items of its other conditions.
-- A range of dates on a path is refused whatever the path ends in: a created or last
+- **Breaking:** a range of dates on a path is refused whatever the path ends in: a created or last
   edited time, or a field that is no date, such as a title. Before, it matched
   nothing, in a database with its roles declared too.
 - With `[bodies]` on, a 429 on a request for a page's body slows the sync as one
