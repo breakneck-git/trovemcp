@@ -443,6 +443,8 @@ def test_a_sqlite_that_cannot_index_bodies_is_refused_in_one_line(
     assert ended.stderr.startswith("trove-sync: [bodies] is on, and SQLite "), ended.stderr
     assert ended.stderr.count("\n") == 1, ended.stderr
     assert "3.43 or later" in ended.stderr
+    # In the words of SQLite: which of the three it lacks.
+    assert ended.stderr.endswith("): no such tokenizer: no_such_tokenizer\n"), ended.stderr
     assert (path.read_bytes() if path.exists() else None) == before
 
 

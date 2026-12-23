@@ -585,6 +585,9 @@ def test_a_place_is_the_same_whether_or_not_its_database_is_named(
     moved = to_other(daemon)
     assert moved["ok"] is True, moved
     assert held(daemon, P2) == (DS_OTHER, None)
+    # The answers did name it: unnamed, a parent is the same however the two are compared.
+    (parent,) = daemon.conn.execute("SELECT parent_json FROM pages WHERE id = ?", (P2,)).fetchone()
+    assert json.loads(parent)["database_id"] is not None
 
     back = daemon.call(op="revert", profile="mover", write_id=moved["write_id"])
     assert back["ok"] is True, back
