@@ -790,5 +790,10 @@ def write_run(
 
 
 def prune_runs(conn: sqlite3.Connection, older_than: str) -> int:
-    """Delete journal rows started before `older_than`; how many went."""
-    return conn.execute("DELETE FROM sync_runs WHERE started_at < ?", (older_than,)).rowcount
+    """Delete journal rows started before `older_than`; how many went. The last full pass
+    of each collection that passed stays, however old: it tells how many pages that pass
+    could not confirm as deleted (`Answer.degraded`)."""
+    return conn.execute(
+        "DELETE FROM sync_runs WHERE started_at < ? AND NOT (kind = 'full' AND EXISTS ("
+        "SELECT 1 FROM sync_state s WHERE s.collection = sync_runs.collection "
+        "AND s.full_success_at = sync_runs.started_at))", (older_than,)).rowcount

@@ -141,8 +141,16 @@ _STATE_COLUMNS = (
     "window_start", "data_rev",
     *BODY_STATE,
 )
+# How many pages the last full pass that passed missed and could not confirm as deleted:
+# the pages past `gone_check_max`, and those Notion would not give. `write.prune_runs`
+# keeps that pass in the journal.
+_GONE_UNCHECKED = ("COALESCE((SELECT r.gone_unchecked FROM sync_runs r WHERE r.kind = 'full' "
+                   "AND r.collection = sync_state.collection "
+                   "AND r.started_at = sync_state.full_success_at "
+                   "ORDER BY r.id DESC LIMIT 1), 0)")
 _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
-           f"{db.BEHIND_SCHEMA} AS behind_schema FROM sync_state")
+           f"{db.BEHIND_SCHEMA} AS behind_schema, "
+           f"{_GONE_UNCHECKED} AS gone_unchecked FROM sync_state")
 _RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
 # A queue row of these says the page was edited or written since its body was
 # read; `first`, `sweep` and `render` only check a body that may
@@ -615,8 +623,11 @@ class Answer:
     def degraded(
         self, name: str, body_asked: bool = False, shown: Iterable[str] = ()
     ) -> list[str]:
-        """What a schema change takes from this collection's answer: the
-        roles switched off, values of another type, the window that stands still;
+        """What this collection's answer cannot be relied on for. What a schema
+        change takes from it: the roles switched off, values of another type, the
+        window that stands still; the pages the sync could not confirm as deleted,
+        answered as live (read with the state, not with the pages: a pass that
+        confirms them live changes no page);
         with `body_asked`, a condition on the page body, the property it hides;
         for each key of `SHOWN_KEYS` in `shown`, the names asked in `fields`, the
         property that hides it.
@@ -631,6 +642,12 @@ class Answer:
             pid = self._source(name).window_field
             if pid is not None and error.startswith(WINDOW_FIELD):
                 lines.append(window_line(cached.schema, pid, gone=error == WINDOW_FIELD_GONE))
+        state = self._state(name)
+        if state["gone_unchecked"]:
+            lines.append(
+                f"pages missing from Notion's listing at {state['full_success_at']} could not "
+                f"be confirmed as deleted and are answered as live: up to "
+                f"{state['gone_unchecked']}")
         if body_asked and self.has_field(name, BODY):
             lines.append(BODY_SHADOWS)
         wanted = set(shown)

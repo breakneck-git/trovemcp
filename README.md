@@ -484,9 +484,9 @@ says otherwise.
 | `backoff_recover_s` | `600` | seconds after the last 429 when the host's own interval is back |
 | `timezone` | `"+00:00"` | the zone days are counted in: an offset `±HH:MM` or a name such as `Europe/Athens` (above) |
 | `stale_after_minutes` | `20` | the age of the data past which the server's answers carry a warning |
-| `runs_keep_days` | `7` | days the passes stay in `sync_runs`; a whole number, at least 1 |
+| `runs_keep_days` | `7` | days the passes stay in `sync_runs`, the last full pass of each collection that passed for as long as it is the last; a whole number, at least 1 |
 | `writes_keep_days` | not set | days the journal of writes keeps what each write overwrote and wrote; not set, it keeps it for ever (below, "How long the journal keeps what was written"); a whole number, at least 1 |
-| `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next; a whole number, 0 reads none |
+| `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next, answered as live meanwhile and counted in `degraded` of the collection, as is a page Notion refuses to give; a whole number, 0 reads none |
 | `relation_page_limit` | `25` | requests one cut relation, people or text property may take to be read whole; past it the value stays cut and is flagged; a whole number, at least 1 |
 | `rps` | `3.0` | requests to Notion a second at most |
 | `writeback_max_per_pass` | `50` | pages `[sources.writeback]` writes after one full pass at most; a whole number, 0 writes none |
@@ -589,7 +589,7 @@ of the list is not read:
   since the last pass, as after a long time down: those in the middle are then missed
   until the next edit;
 - a page deleted there is noticed late: at most `gone_check_max` (25) of the pages a
-  sweep did not meet are asked about a day.
+  sweep did not meet are asked about a day (`degraded` of `pages` counts the rest).
 
 `full_error` of `pages` in `status` says so and names the edit times between which
 pages are not read. Where the page the first search ended at was edited or deleted before
@@ -990,7 +990,9 @@ tools; the rest appear only when you allow them.
 | `move_page` | moves a page into another collection or under another page. Into a collection the properties it has that the collection lacks are added to that collection's schema unless `missing_properties` is `"omit"`; `dry_run` lists them (`adds_to_schema`, with the options of a select) | profile: `admin` where it is and where it goes |
 
 Every answer carries an envelope: when the sync last succeeded, how old that
-makes the data, and a warning once it has fallen behind.
+makes the data, and a warning once it has fallen behind. The block of each collection
+has `degraded`, a list of what in it cannot be relied on: what a change of its schema took,
+and how many pages missing from Notion the sync could not confirm as deleted.
 
 What a call may ask for is bounded, and past a bound it is refused with
 `invalid_value` naming the bound: the text `search` looks for, and a

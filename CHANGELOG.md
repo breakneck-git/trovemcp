@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.
+- Pages missing from a listing that a full pass could not confirm as deleted, past
+  `gone_check_max` or refused by Notion, were answered as live with no word of it.
+  `degraded` of the collection now counts them, in the answers, the export and `problems`
+  of `status`, and `sync_state` in `status` has `gone_unchecked`. The last full pass of each
+  collection that passed stays in `sync_runs` past `runs_keep_days`.
 - Half of an emoji in a text of one page (a text cut in the middle of it) no longer stops
   the sync of its whole database: it is read as U+FFFD, the replacement character.
 - A page outside databases taken out of the trash through the daemon while the daily sweep

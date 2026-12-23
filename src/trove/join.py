@@ -74,7 +74,7 @@ class Notes:
     """What an answer must say about the collections beyond the first step of a path, in
     the words it uses for the first one: a relation cut by the sync (`truncated`, the
     path up to and including it), ids older than the window (`outside_window`, same
-    keys) and what a schema change took from a collection on the way (`degraded`).
+    keys) and what a collection on the way cannot be relied on for (`degraded`).
 
     `undetermined` is of the items selected: those a negation kept although a link of
     theirs leads to a page the database lacks, and the fields of the condition where."""
