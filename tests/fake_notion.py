@@ -1669,7 +1669,7 @@ class FakeNotion:
     def _answer(self, page: dict) -> dict:
         """A page as an answer carries it: cut long lists under `cut_long_lists`, the
         database of a row under `name_databases`."""
-        parent = page["parent"]
+        parent = page.get("parent") or {}  # none under `drop_key`
         if self._databases_named and parent.get("type") == "data_source_id":
             of_source = self._sources[parent["data_source_id"]]["parent"]
             page = {**page, "parent": {**parent, "database_id": of_source["database_id"]}}
