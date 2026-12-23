@@ -63,7 +63,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `trove-sync` ends with 2, not 1, when its database cannot be opened: no
   directory for it, no right to it, a newer schema, no WAL. It is still 1 when SQLite
   fails (damage, no space left to write the database). A service manager told to start it again after 1 alone needs 2 as well.
-
 - **Breaking:** `trove-export-check` ends with 2, not 1, when nothing was checked: no
   config, one it cannot take, or one with no `[export.contract]`. 1 is now only a set with
   something wrong. The lines are the same, on stdout.
