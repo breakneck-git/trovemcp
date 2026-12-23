@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
-from support import NOTION_VERSION
+from support import NOTION_VERSION, REFUSED_PORT
 
 from trove import db
 from trove.errors import ConfigInvalid
@@ -131,17 +131,12 @@ def test_patch_is_not_retried_on_5xx(fake: FakeNotion, status: int) -> None:
 
 
 def test_patch_is_not_retried_on_a_connection_refused_and_was_not_sent() -> None:
-    # Nothing listens on this port: the connection is refused.
-    probe = __import__("socket").socket()
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    sent: list[float] = []
-    c = NotionClient(TOKEN, version=NOTION_VERSION, base_url=f"http://127.0.0.1:{port}/v1",
-                     sleep=sent.append)
+    paused: list[float] = []
+    c = NotionClient(TOKEN, version=NOTION_VERSION,
+                     base_url=f"http://127.0.0.1:{REFUSED_PORT}/v1", sleep=paused.append)
     with pytest.raises(NotionUnavailable, match="not sent"):
         c.patch_page(PAGE, BODY)
-    assert c.stats().requests == 1 and sent == []
+    assert c.stats().requests == 1 and paused == []
 
 
 def test_patch_is_not_retried_on_an_answer_that_is_not_json(fake: FakeNotion) -> None:

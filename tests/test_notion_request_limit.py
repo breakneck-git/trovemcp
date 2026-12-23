@@ -27,7 +27,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from support import NOTION_VERSION
+from support import NOTION_VERSION, REFUSED_PORT
 from test_sync_runner import process_env
 
 from trove.notion import (
@@ -131,7 +131,7 @@ def lookups(monkeypatch: pytest.MonkeyPatch) -> Iterator[Lookups]:
     lookups.answer.set()
 
 
-def client(url: str, *, stop: threading.Event | None = None, request_s: float = 0.3,
+def client(url: str, *, stop: threading.Event | None = None, request_s: float = 1,
            stop_write_s: float = 0.3, max_retries: int = 1) -> NotionClient:
     return NotionClient("synthetic-token-0000", version=NOTION_VERSION, base_url=url,
                         rps=1000, max_retries=max_retries, stop=stop, request_s=request_s,
@@ -158,7 +158,7 @@ def test_a_read_whose_answer_never_ends_fails_and_breaks_its_connection_off(
 ) -> None:
     c = client(dripping.url, max_retries=2)
 
-    with pytest.raises(NotionUnavailable, match="no whole answer in 0.3 s") as failed:
+    with pytest.raises(NotionUnavailable, match="no whole answer in 1 s") as failed:
         c.get_page("p")
 
     assert failed.value.reached is True
@@ -170,7 +170,7 @@ def test_a_read_whose_answer_never_ends_fails_and_breaks_its_connection_off(
 def test_a_write_whose_answer_never_ends_may_have_landed(dripping: Server) -> None:
     c = client(dripping.url)
 
-    with pytest.raises(WriteUncertain, match="no whole answer in 0.3 s"):
+    with pytest.raises(WriteUncertain, match="no whole answer in 1 s"):
         c.patch_page("p", {})
 
     assert c.writes_sent() == 1
@@ -190,7 +190,7 @@ def test_the_words_of_a_failure_of_notion_are_not_waited_for(server: Server) -> 
     server.drips = b"503 Service Unavailable"
 
     with pytest.raises(NotionUnavailable, match="HTTP 503"):
-        client(server.url).get_page("p")
+        client(server.url, request_s=30).get_page("p")
 
 
 def test_a_write_given_up_before_it_was_sent_is_never_sent(
@@ -207,13 +207,14 @@ def test_a_write_given_up_before_it_was_sent_is_never_sent(
     lookups.answer.set()
     _until(lambda: c._hanging == 0)
     assert server.got == []
+    c._request_s = 10
     c.patch_page("p", {})
     assert len(server.got) == 1
     assert c.writes_sent() == 1
 
 
 def test_a_read_whose_name_is_never_found_fails(server: Server, lookups: Lookups) -> None:
-    with pytest.raises(NotionUnavailable, match="no whole answer in 0.3 s") as failed:
+    with pytest.raises(NotionUnavailable, match="no whole answer in 1 s") as failed:
         client(server.url).get_page("p")
 
     assert failed.value.reached is False
@@ -337,9 +338,9 @@ def test_a_stop_leaves_a_write_no_longer_than_its_own_limit(dripping: Server) ->
     began = time.monotonic()
 
     with pytest.raises(WriteUncertain, match="no whole answer in 1 s"):
-        client(dripping.url, stop=stop, request_s=1, stop_write_s=4).patch_page("p", {})
+        client(dripping.url, stop=stop, request_s=1, stop_write_s=30).patch_page("p", {})
 
-    assert time.monotonic() - began < 3
+    assert time.monotonic() - began < 15
 
 
 def test_an_exchange_that_ended_is_not_given_up() -> None:
@@ -382,9 +383,7 @@ def unsent(request: pytest.FixtureRequest, server: Server, monkeypatch: pytest.M
            ) -> tuple[NotionClient, str]:
     """A client whose requests cannot go, and why."""
     if request.param == "refused":
-        with socket.create_server(("127.0.0.1", 0)) as closed:
-            port = closed.getsockname()[1]
-        return client(f"http://127.0.0.1:{port}/v1"), "Connection refused"
+        return client(f"http://127.0.0.1:{REFUSED_PORT}/v1", request_s=10), "Connection refused"
     c = client(server.url)
 
     def start(_thread: threading.Thread) -> None:

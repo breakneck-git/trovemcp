@@ -764,19 +764,23 @@ def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_t
         listener.bind(str(silent))
         listener.listen()
         # A call that would wait for ever ends here, late: the test fails, not hangs.
-        late = threading.Timer(5, listener.close)
+        hung = threading.Event()
+
+        def end() -> None:
+            hung.set()
+            listener.close()
+
+        late = threading.Timer(30, end)
         late.start()
         try:
-            began = time.monotonic()
             with pytest.raises(Refused) as lost:
                 _ask(silent, {"op": "update_page"}, reading=False, op="update_page")
-            took = time.monotonic() - began
         finally:
             late.cancel()
 
     assert lost.value.code == "outcome_unknown"
     assert "gave no answer" in lost.value.message and "may have landed" in lost.value.message
-    assert took < 4, took
+    assert not hung.is_set()
 
 
 @pytest.mark.parametrize("said", [

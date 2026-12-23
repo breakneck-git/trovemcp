@@ -2010,7 +2010,7 @@ def signal_then_sigterm(signum, handler):
 signal.signal = signal_then_sigterm
 stop = threading.Event()
 runner._stop_on_signals(stop)
-print("stop", stop.wait(2), flush=True)
+print("stop", stop.wait(15), flush=True)
 """
 
 

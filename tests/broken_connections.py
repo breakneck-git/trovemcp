@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from typing import Literal
 
 import pytest
+from support import REFUSED_PORT
 
 from trove.notion import NotionClient
 
@@ -24,8 +25,6 @@ def writes_meet(monkeypatch: pytest.MonkeyPatch, *fates: Fate,
     connection (RST); `refused`, sent to a port nobody listens on, `refusing` called just
     before. Yields what each request met."""
     met: list[Fate] = []
-    with socket.create_server(("127.0.0.1", 0)) as closed:
-        nobody = closed.getsockname()[1]
     real = NotionClient._send
 
     def send(self: NotionClient, method: str, path: str, body: dict | None,
@@ -39,7 +38,7 @@ def writes_meet(monkeypatch: pytest.MonkeyPatch, *fates: Fate,
         if fate == "refused":
             refusing()
         url = self._base_url
-        self._base_url = f"http://127.0.0.1:{resets if fate == 'broken' else nobody}/v1"
+        self._base_url = f"http://127.0.0.1:{resets if fate == 'broken' else REFUSED_PORT}/v1"
         try:
             return real(self, method, path, body, attempt, write)
         finally:

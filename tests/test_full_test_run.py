@@ -76,11 +76,18 @@ def test_second_run_waits_for_the_first(tmp_path):
     second_in = tmp_path / "second_in"
     stamp = "import time; open('{}', 'w').write(str(time.monotonic()))"
 
+    # The first ends once the second has said that it waits, however late it starts.
+    seen = tmp_path / "seen"
+    until_seen = f"any(os.path.exists('{seen}') or time.sleep(0.02) for _ in range(1500))"
+
     first = run_wrapper(lock, py(
-        stamp.format(first_in) + "; time.sleep(1.0); " + stamp.format(first_out)))
+        "import os; " + stamp.format(first_in) + f"; {until_seen}; " + stamp.format(first_out)))
     wait_for(first_in)
     second = run_wrapper(lock, py(stamp.format(second_in)))
-    second_text, _ = second.communicate(timeout=30)
+    assert second.stdout
+    second_text = second.stdout.readline()
+    seen.touch()
+    second_text += second.communicate(timeout=30)[0]
     first.communicate(timeout=30)
 
     assert first.returncode == second.returncode == 0

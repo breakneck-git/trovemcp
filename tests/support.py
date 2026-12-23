@@ -1,5 +1,6 @@
 """What test modules share beside the daemon: the API version, a client of the fake
-Notion, an empty fake, a clock a test moves and a reader of bodies already under way."""
+Notion, an empty fake, a port nobody listens on, a clock a test moves and a reader of
+bodies already under way."""
 
 from __future__ import annotations
 
@@ -16,6 +17,11 @@ from trove.settings import SyncSettings
 from trove.sync import bodies
 
 NOTION_VERSION = SyncSettings().notion_version
+# A port of 127.0.0.1 that refuses every connection. Nobody listens there, and the system
+# gives none below 1024 to a process that asks for a free one: a port found free and let go
+# may be another test's by the time it is called. One held and not listened on will not do:
+# macOS leaves the connection unanswered.
+REFUSED_PORT = 1
 
 
 def aged(worker: bodies.Worker) -> bodies.Worker:

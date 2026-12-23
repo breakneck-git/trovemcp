@@ -14,7 +14,6 @@ import sqlite3
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -514,11 +513,14 @@ def test_closing_writer_keeps_wal_at_once_while_a_reader_holds_the_file(
     reader = db.open_reader(db_path)
     reader.execute("SELECT count(*) FROM data_sources WHERE id != 'pages'").fetchone()
 
-    started = time.monotonic()
+    asked: list[str] = []
+    writer.set_trace_callback(asked.append)
     with caplog.at_level(logging.INFO, logger="trove.db"):
         db.close_writer(writer, db_path)
-    assert time.monotonic() - started < 0.5
 
+    # Asked for once: SQLite refuses it with no wait of its own, and it is not tried again
+    # until the reader leaves, as the switch to WAL is until another writer does.
+    assert [sql for sql in asked if "journal_mode" in sql] == ["PRAGMA journal_mode=DELETE"]
     assert _db_files(db_path) == ["trove.db", "trove.db-shm", "trove.db-wal"]
     assert "kept WAL: a reader holds it" in caplog.text
     reader.close()

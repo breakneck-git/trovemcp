@@ -12,7 +12,6 @@ import inspect
 import io
 import logging
 import threading
-import time
 import urllib.error
 import urllib.request
 import warnings
@@ -1141,20 +1140,30 @@ def test_wait_left_since_keeps_a_bounded_list(fake: FakeNotion, time_: FakeTime)
     assert client.wait_left_since(mark) == 0
 
 
+class StopInAPause(threading.Event):
+    """The stop of the process, asked for as soon as the client pauses on it: the wait ends
+    there, however long it was to be. `waits` has how long each was: the pause first, then
+    what was left of the interval between two requests."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waits: list[float | None] = []
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.waits.append(timeout)
+        self.set()
+        return True
+
+
 def test_stop_cuts_a_retry_after_pause_short(fake: FakeNotion) -> None:
-    # Real time: the wait is the stop event's, as in the process.
     fake.fail(r"/query$", 429, times=3, retry_after="30")
-    stop = threading.Event()
+    stop = StopInAPause()
     client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url, stop=stop)
-    timer = threading.Timer(0.3, stop.set)
-    timer.start()
-    began = time.monotonic()
-    try:
-        with pytest.raises(Stopped):
-            client.query_data_source(DS, filter=None)
-    finally:
-        timer.cancel()
-    assert time.monotonic() - began < 2
+
+    with pytest.raises(Stopped):
+        client.query_data_source(DS, filter=None)
+
+    assert stop.waits[:1] == [30]
     assert len(fake.requests) == 1  # the 429; no attempt after the stop
 
 
@@ -1189,17 +1198,13 @@ def test_the_log_of_a_retry_after_past_the_ceiling_says_the_number_not_the_text(
 
 def test_stop_cuts_a_pause_of_a_retry_after_past_the_ceiling_short(fake: FakeNotion) -> None:
     fake.fail(r"/query$", 429, times=3, retry_after="1e9")
-    stop = threading.Event()
+    stop = StopInAPause()
     client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url, stop=stop)
-    timer = threading.Timer(0.3, stop.set)
-    timer.start()
-    began = time.monotonic()
-    try:
-        with pytest.raises(Stopped):
-            client.query_data_source(DS, filter=None)
-    finally:
-        timer.cancel()
-    assert time.monotonic() - began < 2
+
+    with pytest.raises(Stopped):
+        client.query_data_source(DS, filter=None)
+
+    assert stop.waits[:1] == [RETRY_AFTER_MAX_S]
 
 
 def test_a_stopped_client_sends_nothing(fake: FakeNotion, time_: FakeTime) -> None:
