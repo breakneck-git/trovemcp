@@ -44,6 +44,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable
+from contextlib import closing
 from typing import Any
 
 from trove import body, db
@@ -97,21 +98,22 @@ def ensure(conn: sqlite3.Connection, now: str) -> None:
     """Begin to build the index (`build`) unless it is whole or being built; with no
     body kept to put in it, it is whole at once. Inside the caller's transaction, so
     a start that fails part way leaves it as it was. BodyIndexUnsupported when this
-    SQLite has no FTS5, trigram or `contentless_delete`."""
+    SQLite has no FTS5, trigram or `contentless_delete`; any other error of SQLite, as
+    of a full disk, is raised as it is."""
     state = _state(conn)
     if state is not None and _usable(conn, state):
         return
     _forget(conn)
     try:
-        conn.execute(
-            f"CREATE VIRTUAL TABLE {NEXT} USING fts5(text, content='', "
-            f"contentless_delete=1, tokenize='{_TOKENIZE}')"
-        )
-    except sqlite3.OperationalError as exc:
+        _create(conn)
+    except sqlite3.OperationalError:
+        lacks = _lacks()
+        if lacks is None:
+            raise
         raise BodyIndexUnsupported(
             f"[bodies] is on, and SQLite {sqlite3.sqlite_version} cannot build the index of "
             f"page bodies (FTS5 with trigram and contentless_delete, SQLite 3.43 or later): "
-            f"{exc}"
+            f"{lacks}"
         ) from None
     process = _process(conn)
     _write_state(conn, process, 0, now)
@@ -216,6 +218,24 @@ def read(conn: sqlite3.Connection, data_source_id: str) -> frozenset[str]:
     return frozenset(row[0] for row in conn.execute(
         "SELECT p.id FROM pages p JOIN bodies b ON b.page_id = p.id "
         "WHERE p.data_source_id = ? AND b.markdown IS NOT NULL", (data_source_id,)))
+
+
+def _create(conn: sqlite3.Connection) -> None:
+    conn.execute(f"CREATE VIRTUAL TABLE {NEXT} USING fts5(text, content='', "
+                 f"contentless_delete=1, tokenize='{_TOKENIZE}')")
+
+
+def _lacks() -> str | None:
+    """What this SQLite says it lacks for the index, None when it can build one: asked of
+    an empty database in memory, where nothing else can refuse the table. The error on the
+    file does not tell: SQLite has one code (SQLITE_ERROR) for a module, a tokenizer or an
+    option it does not know and for a table left in the way."""
+    with closing(sqlite3.connect(":memory:")) as conn:
+        try:
+            _create(conn)
+        except sqlite3.OperationalError as exc:
+            return str(exc)
+    return None
 
 
 def _there(conn: sqlite3.Connection, table: str) -> bool:

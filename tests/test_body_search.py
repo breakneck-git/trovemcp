@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import sqlite3
 import sys
 import threading
 from collections.abc import Callable
@@ -588,6 +589,20 @@ def test_a_sqlite_without_the_index_stops_the_sync_at_its_start(
     with pytest.raises(body_search.BodyIndexUnsupported):
         kept.worker().start()
     assert not body_search.exists(sync_db.conn)
+
+
+def test_a_full_disk_is_not_taken_for_a_sqlite_without_the_index(
+    kept: Bodies, sync_db
+) -> None:
+    sync_db.conn.execute("PRAGMA max_page_count = 1")  # as many as it has: no fewer
+
+    with pytest.raises(sqlite3.OperationalError, match="database or disk is full"):
+        kept.worker().start()
+    assert not body_search.exists(sync_db.conn)
+
+    sync_db.conn.execute("PRAGMA max_page_count = 1000000")
+    kept.worker().start()
+    assert body_search.building(sync_db.conn) or body_search.exists(sync_db.conn)
 
 
 def _found(sync_db: SyncDb, text: str) -> set[str]:

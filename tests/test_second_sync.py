@@ -419,6 +419,35 @@ def test_a_sqlite_that_cannot_index_bodies_is_refused_in_one_line(tmp_path: Path
                ).returncode == 0
 
 
+_FULL = """
+from trove import body_search
+from trove.sync import runner
+
+ensure = body_search.ensure
+
+def full(conn, now):
+    conn.execute("PRAGMA max_page_count = 1")  # as many as it has: no fewer
+    ensure(conn, now)
+
+body_search.ensure = full
+runner.main()
+"""
+
+
+def test_no_space_for_the_index_of_bodies_is_a_failure_not_a_refusal(
+    tmp_path: Path, fake
+) -> None:
+    env = process_env(tmp_path, fake.base_url, "[bodies]\nenabled = true\n" + STILL)
+
+    ended = subprocess.run([sys.executable, "-c", _FULL], env=env,
+                           capture_output=True, text=True, timeout=30, check=False)
+
+    assert ended.returncode == 1, ended.stderr
+    assert "Traceback" in ended.stderr
+    assert ended.stderr.splitlines()[-1].endswith("database or disk is full")
+    assert "3.43" not in ended.stderr
+
+
 def _writing(root: Path, socket_path: Path) -> str:
     profiles = root / "profiles.toml"
     profiles.write_text('[profiles.editor]\nwrite = ["loans"]\n')
