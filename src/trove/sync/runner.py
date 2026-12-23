@@ -38,10 +38,8 @@ pass of its collection before it holds that stamp (`_pass_stamp`): the stamp is
 how the end of a pass is told from another's, so no two share one, though the
 clock went back.
 
-A full pass that went to the end is followed by the writeback of the dates of
-closed pages (`writeback.py`), then by the Trove export of a host
-that names an `export_dir` (`export.py`); one a stop cut short is
-followed by neither.
+A full pass that went to the end is followed by the Trove export of a host that
+names an `export_dir` (`export.py`); one a stop cut short is not.
 
 A configuration with [write] has the process take writes on its socket too, in
 a thread of its own, on the same writer connection and the same client
@@ -99,7 +97,6 @@ from trove.sync import (
     people,
     write,
     write_journal,
-    writeback,
 )
 from trove.sync.write_socket import Peer, Place, WriteServer, kernel_peer
 from trove.sync.writes import WriteService
@@ -364,9 +361,6 @@ class Runner:
         self._bodies.notion_answers = passed
         if kind == "full" and whole:
             self._last_full = now
-            if not self._stop.is_set():
-                # Before the export, so that it carries the dates written.
-                failures.extend(self._writeback())
             if self._exporter is not None and not self._stop.is_set():
                 self._exporter.export()
         if whole and not self._stop.is_set():
@@ -389,28 +383,6 @@ class Runner:
         if write_journal.trim_past_keep(self._conn, older_than, now):
             # The file does not shrink (no VACUUM); its WAL is given back.
             self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-
-    def _writeback(self) -> list[tuple[str, str]]:
-        """Fill the dates of closed pages; the failure the heartbeat is to tell, if
-        any. Its failures of Notion are its own to journal. One of another kind
-        (a bug of ours, an answer of a shape we do not expect) is logged with its
-        traceback and goes where a failed pass goes, a `sync_runs` row of kind
-        `writeback` that `status` shows, and the heartbeat's failures; it keeps
-        neither the export nor the next tick from going."""
-        at = db.stamp(self._clock())
-        try:
-            writeback.run(self._conn, self._client, self._settings, at, self._stop)
-        except (sqlite3.Error, MemoryError):
-            # Everyone's, not the writeback's: it ends the process.
-            raise
-        except Exception as exc:
-            log.exception("writeback failed")
-            error = passes.describe(exc)
-            with write.transaction(self._conn):
-                write.write_run(self._conn, "writeback", None, at, db.utc_now(), False, error,
-                                write.RunCounters())
-            return [("writeback", error)]
-        return []
 
     def _pass_stamp(self, collection: str, moment: datetime) -> str:
         """The stamp of a pass of `collection` begun at `moment`: its time, made

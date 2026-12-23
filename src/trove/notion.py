@@ -455,23 +455,14 @@ def _retry_after(raw: str | None, attempt: int) -> float:
 
 class WriteTurn:
     """A turn to change pages in Notion: of a client's two (`NotionClient.body_turn`,
-    `NotionClient.write_turn`), one. It is taken by a write through the daemon
-    (`acquire`), for the whole call, and by the sync's write-back (`background`), for
-    one page it reads, writes and reads back. The write-back gives way: before each
-    page it waits until no write waits and none holds the turn, so a write that
-    comes while it is on a page goes right after that page, before the next. Writes
-    among themselves take it in no order. The write-back does not wait for ever:
-    writes end; a stop (`stop`) ends its wait, with Stopped. `holder` says who holds
+    `NotionClient.write_turn`), one. It is taken by a write through the daemon, for the
+    whole call; those that wait for it take it in no order. `holder` says who holds
     it, for a write kept waiting to tell; None when nobody does, or it was not said."""
 
-    # How often the write-back's wait looks at the stop.
-    _STOP_LOOK_S = 0.05
-
-    def __init__(self, stop: threading.Event | None = None) -> None:
+    def __init__(self) -> None:
         self._changed = threading.Condition()
         self._held = False
         self._waiting = 0  # writes waiting for the turn
-        self._stop = stop
         self.holder: str | None = None
 
     def writes_waiting(self) -> int:
@@ -488,7 +479,6 @@ class WriteTurn:
                     return False
             finally:
                 self._waiting -= 1
-                self._changed.notify_all()  # the write-back may go once none waits
             self._held, self.holder = True, holder
             return True
 
@@ -496,23 +486,6 @@ class WriteTurn:
         with self._changed:
             self._held, self.holder = False, None
             self._changed.notify_all()
-
-    @contextmanager
-    def background(self, holder: str) -> Iterator[None]:
-        """The turn for one page of the write-back, by `holder`, once no write waits
-        and none holds it; Stopped when the stop comes first."""
-        with self._changed:
-            while self._held or self._waiting:
-                if self._stop is not None and self._stop.is_set():
-                    raise Stopped()
-                self._changed.wait(self._STOP_LOOK_S if self._stop is not None else None)
-            if self._stop is not None and self._stop.is_set():
-                raise Stopped()
-            self._held, self.holder = True, holder
-        try:
-            yield
-        finally:
-            self.release()
 
 
 def next_cursor(answer: dict) -> str | None:
@@ -593,8 +566,8 @@ class NotionClient:
         # (`WriteTurn`): a large body takes a minute, and the others do not wait for
         # it. A write that takes both takes `body_turn` first, always: two that each
         # held one and waited for the other would never end.
-        self.body_turn = WriteTurn(stop)
-        self.write_turn = WriteTurn(stop)
+        self.body_turn = WriteTurn()
+        self.write_turn = WriteTurn()
         # The slot: one request at a time goes through the throttle, a waiting
         # priority request first.
         self._slot = threading.Condition()

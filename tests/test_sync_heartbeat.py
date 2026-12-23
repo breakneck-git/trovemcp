@@ -42,7 +42,6 @@ from trove import db
 from trove.notion import NotionUnavailable
 from trove.settings import SyncSettings
 from trove.sync import export, heartbeat, passes, runner, write
-from trove.sync.runner import Runner
 
 SECRET = "your_token_here"
 OK = b"HTTP/1.1 200 OK\r\n\r\n"
@@ -611,7 +610,7 @@ def _heard_over_four_full_ticks(conn, fake, monitor, clock) -> list[list[str]]:
     return heard
 
 
-@pytest.mark.parametrize("always", ["full pass", "writeback", "source refused", "nothing"])
+@pytest.mark.parametrize("always", ["full pass", "source refused", "nothing"])
 def test_what_always_fails_is_said_after_a_crash_as_it_is_without_one(
     conn, fake, monitor, monkeypatch: pytest.MonkeyPatch, always: str
 ) -> None:
@@ -623,8 +622,6 @@ def test_what_always_fails_is_said_after_a_crash_as_it_is_without_one(
         def fails(*_args, **_kwargs):
             raise NotionUnavailable("HTTP 503", reached=True)
         monkeypatch.setattr(passes, "full_pass", fails)
-    elif always == "writeback":
-        monkeypatch.setattr(Runner, "_writeback", lambda self: [("writeback", "a bug")])
     elif always == "source refused":
         fake.fail(rf"/data_sources/{DS_A}", 404, times=10**6)
     after_crash = _heard_over_four_full_ticks(conn, fake, monitor, clock)

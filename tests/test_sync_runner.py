@@ -38,6 +38,7 @@ from trove import db
 from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable, ConfigInvalid
 from trove.notion import STOPPED, NotionClient
+from trove.server import Tools
 from trove.settings import Settings, Source, SyncSettings, load_settings
 from trove.sync import heartbeat, passes, runner, write
 from trove.sync.runner import Backoff, Runner
@@ -1661,6 +1662,32 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
     }
     for value in meta.values():
         assert TOKEN not in value
+
+
+def test_what_0_3_2_left_of_the_removed_dates_is_in_no_ones_way(
+    conn, fake, tmp_path: Path
+) -> None:
+    """The marks stay as they were, for a way back to 0.3.2, and `status` shows them."""
+    left = {"writeback.last_page": f"{DS_A} a page"}
+    for key, value in left.items():
+        conn.execute("INSERT INTO sync_meta(key, value, updated_at) VALUES (?, ?, ?)",
+                     (key, value, db.stamp(T0)))
+    conn.execute("INSERT INTO sync_runs(kind, collection, started_at, finished_at, ok) "
+                 "VALUES ('writeback', 'loans', ?, ?, 1)", (db.stamp(T0), db.stamp(T0)))
+    settings = settings_for(LOANS)
+    r = make_runner(conn, fake, FakeClock(T0), settings)
+    r.start()
+
+    assert r.tick() == "full"
+
+    on_disk = replace(settings, host=replace(settings.host, db_path=tmp_path / "trove.db"))
+    catalog = Catalog(on_disk, now=lambda: T0)
+    try:
+        status = Tools(catalog).status()
+    finally:
+        catalog.close()
+    assert status["sync_meta"].items() >= left.items()
+    assert {"writeback", "full"} <= {run["kind"] for run in status["sync_runs"]}
 
 
 def test_the_label_in_the_database_is_that_of_the_last_start(

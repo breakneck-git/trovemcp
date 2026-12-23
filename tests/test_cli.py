@@ -130,8 +130,13 @@ def test_a_path_under_no_home_ends_the_command_with_2(
     assert f"no home folder for '{NO_HOME}/" in done.stderr
 
 
-# Each table of a removed tool: as a config held it, and what the refusal says of it.
+# What an earlier version took, by the place the refusal names: as a config held it, and
+# what the refusal says to do instead. The key of [sync] first: the config begins with it.
 REMOVED = {
+    "[sync] writeback_max_per_pass": ("writeback_max_per_pass = 50\n", "it was the limit of"),
+    "source 'loans' [sources.writeback]": (
+        '[[sources]]\nname = "loans"\n[sources.writeback]\ncompleted_field = "p1"\n',
+        "update_page"),
     "[briefing]": ('[[briefing.sections]]\ntitle = "loans"\ncollection = "loans"\n',
                    "query or aggregate"),
     "[dossier]": ("[dossier]\nlimit = 10\n", "What points at a page"),
@@ -139,16 +144,15 @@ REMOVED = {
 
 
 @pytest.mark.parametrize("held", [
-    pytest.param(tables, id="+".join(tables))
-    for tables in (["[briefing]"], ["[dossier]"], ["[briefing]", "[dossier]"])
+    *(pytest.param([one], id=one) for one in REMOVED), pytest.param(list(REMOVED), id="all"),
 ])
 @pytest.mark.parametrize("command", [*COMMANDS, "trove-export-check"])
-def test_a_config_with_tables_of_removed_tools_is_refused_in_one_line_that_names_each(
+def test_a_config_with_what_is_removed_is_refused_in_one_line_that_names_each(
     command: str, held: list[str], tmp_path: Path
 ) -> None:
     config = tmp_path / ".config" / "trove" / "trove.toml"
     config.parent.mkdir(parents=True)
-    config.write_text("[sync]\n\n" + "\n".join(REMOVED[table][0] for table in held))
+    config.write_text("[sync]\n" + "\n".join(REMOVED[table][0] for table in held))
 
     done = _run(command, *([str(tmp_path)] if command == "trove-export-check" else []),
                 home=tmp_path)

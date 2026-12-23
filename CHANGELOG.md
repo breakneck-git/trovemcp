@@ -28,8 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README lists every code a refusal begins with, and what each means. Before, the list ended
   in an ellipsis.
 - README says how long a healthy sync may send no heartbeat, and so how patient a monitor
-  has to be, that a refused completion date is not told to it, and what an export file
-  looks like when its collection cannot be read.
+  has to be, and what an export file looks like when its collection cannot be read.
 
 ### Changed
 
@@ -48,6 +47,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `query("example_db", where={"Due": {"before": "today"}}, state="active", sort="Due")`.
   Where `"$today"` stood, write `"today"` in a condition on a date, and the date itself,
   such as `"2026-10-21"`, in one on a text, where `"today"` is a word like any other.
+- **Breaking:** the sync fills no completion dates any more: `[sources.writeback]` and
+  `[sync] writeback_max_per_pass` are removed. Delete them from `trove.toml` before you
+  upgrade: with them the same three commands end with 2, and the line names every source
+  that has the table. From then on nothing sets the date `completed_field` named, on a
+  page closed later; the dates written stay. Instead, let a script of yours `query` the
+  closed pages with no date and set it with `update_page`, under a profile that may write
+  that collection: such a write is in the journal and has a `revert`, which the dates of
+  the sync never had. Or make an automation of the database in Notion. Trove now writes
+  to Notion only what a call asks for and a profile allows. The schema of the database
+  stays 13: 0.3.2 opens it as before, and an old `writeback.last_page` in `status` means
+  nothing.
 - **Breaking:** `state` `"active"` or `"closed"` is refused, by `query` and
   `aggregate`, for a database where `trove.toml` declares nothing that closes a
   page: no `archived_fields`, no `archived_rollup` and no `status_field` with

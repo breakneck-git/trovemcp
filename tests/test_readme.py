@@ -153,7 +153,7 @@ def test_the_example_config_loads_with_every_comment_sign_taken_off_and_shows_ev
 
     assert loaded.write is not None and loaded.write.accounts
     taken = (
-        settings._SOURCE_KEYS | settings._WRITEBACK_KEYS | settings._PAGES_KEYS
+        settings._SOURCE_KEYS | settings._PAGES_KEYS
         | {f.name for f in fields(settings.Host)} | {f.name for f in fields(settings.BodySettings)}
         | {f.name for f in fields(settings.WriteSettings)} | {f.name for f in fields(SyncSettings)}
     ) - {"name"}

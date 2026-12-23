@@ -551,9 +551,6 @@ def test_example_toml_sources_parse() -> None:
     assert sources["example_db"].archived_rollup is None
     assert sources["example_db"].closed_status == ("Resolved",)
     assert sources["example_log"].relations == {"exSpot": "example_places"}
-    # The writeback writes to Notion outside any profile: the example leaves it
-    # for the user to switch on.
-    assert sources["example_db"].writeback_field is None
     assert all(s.coverage == "full" for s in sources.values())
 
 
@@ -1010,56 +1007,6 @@ def test_example_config_exports_its_collections_and_not_pages() -> None:
     assert [s.name for s in laptop.sources if s.export] == [
         "example_db", "example_places", "example_log"]
     assert [s.name for s in laptop.sources if not s.export] == ["pages"]
-
-
-# -- the writeback --------------------------------------------------
-
-WRITEBACK = """
-[[sources]]
-name = "example_db"
-data_source_id = "00000000-0000-4000-8000-0000000000c1"
-archived_fields = []
-status_field = "wsts"
-closed_status = ["Done"]
-[sources.writeback]
-completed_field = ":Cls"
-"""
-
-
-def test_writeback_names_the_date_by_its_encoded_id(tmp_path: Path) -> None:
-    loaded = settings.load_settings(write(tmp_path, HOSTS, WRITEBACK), host="example-replica")
-
-    assert loaded.source("example_db").writeback_field == "%3ACls"
-    assert loaded.sync.writeback_max_per_pass == 50
-
-
-def test_writeback_is_off_without_its_table(tmp_path: Path) -> None:
-    plain = WRITEBACK.replace('[sources.writeback]\ncompleted_field = ":Cls"\n', "")
-    loaded = settings.load_settings(write(tmp_path, HOSTS, plain), host="example-replica")
-
-    assert loaded.source("example_db").writeback_field is None
-
-
-@pytest.mark.parametrize(("old", "new", "says"), [
-    ('status_field = "wsts"\n', "", "needs status_field and closed_status"),
-    ('closed_status = ["Done"]', "closed_status = []", "needs status_field and closed_status"),
-    ('completed_field = ":Cls"', 'completed_field = ":Cls"\nfield = "x"', "no key 'field'"),
-    ('completed_field = ":Cls"', "completed_field = 5", "completed_field"),
-    ('[sources.writeback]\ncompleted_field = ":Cls"', 'writeback = "x"', "must be a table"),
-])
-def test_a_writeback_the_source_cannot_carry_is_refused(
-    tmp_path: Path, old: str, new: str, says: str
-) -> None:
-    message = load_error(write(tmp_path, HOSTS, WRITEBACK.replace(old, new)))
-
-    assert "example_db" in message and says in message, message
-
-
-@pytest.mark.parametrize("value", ["-1", "1.5"])
-def test_a_writeback_quota_that_is_no_count_is_refused(tmp_path: Path, value: str) -> None:
-    message = load_error(write(tmp_path, HOSTS, f"[sync]\nwriteback_max_per_pass = {value}\n"))
-
-    assert "writeback_max_per_pass" in message
 
 
 def test_the_heartbeat_interval_is_read_from_sync(tmp_path: Path) -> None:

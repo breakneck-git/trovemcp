@@ -39,8 +39,6 @@
 # relation_page_limit = 25
 # Requests to Notion a second at most.
 # rps = 3.0
-# Pages [sources.writeback] writes after one full pass at most.
-# writeback_max_per_pass = 50
 # At most one heartbeat (TROVE_HEARTBEAT_URL) per this many seconds while the
 # state stays the same; a change between up and down goes at once.
 # heartbeat_interval_s = 60
@@ -53,8 +51,7 @@
 
 # -- hosts -------------------------------------------------------------------------
 # With several, TROVE_HOST picks one; TROVE_DB replaces its db_path. Every host runs
-# its own trove-sync and reads Notion itself; only a "primary" fills the date of
-# [sources.writeback], so use one "primary" per workspace and "replica" for the rest.
+# its own trove-sync and reads Notion itself.
 # role and integration (optional) are also written to the database as labels. The
 # Notion token comes from the environment.
 # export_dir, if set, is where every whole full pass writes one JSON file per
@@ -132,13 +129,6 @@ closed_status = ["Resolved"]
 "exDue" = "start"  # Needed by
 created_time = ""
 last_edited_time = ""
-
-# Writeback (optional, off unless you uncomment it): after each whole full pass
-# the sync itself writes the date a closed item closed into this property. It is
-# a write to Notion that goes past the profiles of [write], so the integration
-# needs Update content, and nothing but this table switches it on.
-# [sources.writeback]
-# completed_field = "exDone"  # Closed on
 
 # Places: an archive checkbox and the requests that point here.
 [[sources]]

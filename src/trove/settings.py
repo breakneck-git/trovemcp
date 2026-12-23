@@ -90,9 +90,6 @@ class Source:
     relations: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     # Whether the Trove export writes a file for it.
     export: bool = True
-    # Property id of the date the sync's writeback fills on a page closed by its
-    # status ([sources.writeback] completed_field); None: off.
-    writeback_field: str | None = None
     # False: the sync keeps none of its bodies, [bodies] on or not
     # (`Settings.keeps_bodies`).
     bodies: bool = True
@@ -112,7 +109,7 @@ class Source:
             self.name, self.data_source_id, self.window_field, self.window_days,
             self.archived_fields, self.archived_rollup, self.status_field,
             self.closed_status, frozenset(self.date_fields.items()), frozenset(self.relations.items()),
-            self.export, self.writeback_field, self.bodies,
+            self.export, self.bodies,
         ))
 
 
@@ -149,8 +146,6 @@ class SyncSettings:
     gone_check_max: int = 25
     relation_page_limit: int = 25
     rps: float = 3.0
-    # Pages the writeback writes after one full pass at most.
-    writeback_max_per_pass: int = 50
     # The heartbeat: at most one per this many seconds while the
     # state stays the same; the first after a start and a change up <-> down at once.
     heartbeat_interval_s: float = 60
@@ -341,6 +336,11 @@ _REMOVED = {
                       "section asked",
     ("", "dossier"): "the tool project_dossier is removed: README, What points at a page, "
                      "says what to ask instead",
+    ("sync", "writeback_max_per_pass"): "it was the limit of [sources.writeback], which is "
+                                        "removed",
+    ("sources", "writeback"): "the sync fills no dates: let a script of yours call "
+                              "update_page under a profile, or an automation of the "
+                              "database in Notion do it",
 }
 # sun_path is 104 bytes on macOS, 108 on Linux, the closing NUL included.
 _SOCKET_PATH_MAX = 103
@@ -547,7 +547,6 @@ _SYNC_RANGES: dict[str, tuple[bool, float | None]] = {
     "gone_check_max": (True, 0),
     "relation_page_limit": (True, 1),
     "rps": (False, None),
-    "writeback_max_per_pass": (True, 0),
     "heartbeat_interval_s": (False, 0),
 }
 
@@ -685,32 +684,11 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
 _SOURCE_KEYS = {
     "name", "data_source_id", "window_field", "window_days", "archived_fields",
     "archived_rollup", "status_field", "closed_status", "date_fields", "relations",
-    "export", "writeback", "bodies",
+    "export", "bodies",
 }
-# What [sources.writeback] takes: the date the sync fills on a closed page.
-_WRITEBACK_KEYS = {"completed_field"}
 # What an override of `pages`, the pages outside databases, takes: it has no data
 # source, roles or name of its own to set, only whether it is exported.
 _PAGES_KEYS = {"name", "export", "bodies"}
-
-
-def _writeback(
-    entry: dict[str, Any], status_field: str | None, closed_status: tuple[str, ...],
-    label: str, where: str,
-) -> str | None:
-    """`completed_field` of [sources.writeback], or None when the table is absent:
-    the writeback is off. It fills the date on a page closed by its status, so the
-    source must say which status and which of its values close a page."""
-    if "writeback" not in entry:
-        return None
-    table = as_table(entry["writeback"], f"{label} [sources.writeback]", where)
-    reject_unknown(table, _WRITEBACK_KEYS, f"{label} [sources.writeback]", where)
-    if not status_field or not closed_status:
-        raise ConfigInvalid(
-            where, f"{label} [sources.writeback] needs status_field and closed_status: "
-            "the date is filled on a page its status closes"
-        )
-    return text_value(table, "completed_field", f"{label} [sources.writeback]", where)
 
 
 # How many days a window reached back in 0.2.2 when [sync] window_days was not set.
@@ -925,7 +903,6 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
         archived_rollup = text_value(entry, "archived_rollup", label, where, optional=True)
         status_field = text_value(entry, "status_field", label, where, optional=True)
         closed_status = _strings(entry, "closed_status", label, where)
-        writeback_field = _writeback(entry, status_field, closed_status, label, where)
         sources.append(
             Source(
                 name=name,
@@ -947,7 +924,6 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                     _strings_map(entry, "relations", label, where), "relations", label, where
                 ),
                 export=export,
-                writeback_field=_prop_id(writeback_field, "completed_field", label, where),
                 bodies=bodies,
             )
         )

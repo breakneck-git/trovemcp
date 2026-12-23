@@ -307,9 +307,7 @@ changes between workspaces**. It holds:
   (`primary` or `replica`), its `db_path`, `integration` (optional, a label kept
   in the database) and `token_env`, the **name** of the environment variable
   that holds the integration token. The token itself is never written in the
-  file. Every host runs its own `trove-sync` and reads Notion itself; only a
-  `primary` fills the date of `[sources.writeback]`, so use one `primary` per
-  workspace.
+  file. Every host runs its own `trove-sync` and reads Notion itself.
 - nothing about which databases to read: the sync reads every data source
   shared with its integration, whole. Each one found is a collection named after
   its title (`Task list` → `task_list`), kept under that name if the database is
@@ -366,16 +364,6 @@ changes between workspaces**. It holds:
   new key and not the old one, with no error unless `[export.contract]` names it.
   A file has the names of the people its items hold, in `people` ([below](#tools)): give
   the folder to those who may see them.
-- `[sources.writeback]` — optional, off without it, and the one write that
-  goes past the profiles of `[write]`: switch it on only if you want it.
-  `completed_field`, the
-  property id of a date. After each whole full pass the `primary` host fills it
-  on every page its `status_field` closes (`closed_status`) and whose date is
-  empty, with the page's last edit time. It is the one write the sync makes
-  itself, so its integration needs Update content in Notion. Every page is read
-  first and written only if it is still closed and still without the date; at
-  most `[sync] writeback_max_per_pass` pages (50) a pass, the rest the next.
-  Each pass leaves a `sync_runs` row of kind `writeback`.
 - `[export.contract]` — optional: what the programs reading the export folder
   take from it. By collection, the keys of the file (`wrapper`) and of each of
   its `items` (`item`), each with the types its value may have (`str`, `bool`,
@@ -496,7 +484,6 @@ says otherwise.
 | `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next, answered as live meanwhile and counted in `degraded` of the collection, as is a page Notion refuses to give; a whole number, 0 reads none |
 | `relation_page_limit` | `25` | requests one cut relation, people or text property may take to be read whole; past it the value stays cut and is flagged; a whole number, at least 1 |
 | `rps` | `3.0` | requests to Notion a second at most |
-| `writeback_max_per_pass` | `50` | pages `[sources.writeback]` writes after one full pass at most; a whole number, 0 writes none |
 | `heartbeat_interval_s` | `60` | seconds between heartbeats that say the same state (below); 0 sends one after every tick |
 | `notion_version` | `"2026-03-11"` | the `Notion-Version` header the sync sends |
 | `exclude` | `[]` | ids of data sources the sync leaves out though the integration sees them; `"pages"` leaves out the pages outside databases |
@@ -674,11 +661,6 @@ about 780 s in all, and the next pass on top of it, with waits of its own if it 
 a 429. So let the monitor call the sync down after 15 minutes of silence at the least,
 and later by as much as your full pass takes over two minutes; one interval missed says
 nothing.
-
-**What it does not tell.** A completion date (`[sources.writeback]`) that Notion refuses,
-at every pass even, as when the integration has no Update content: the heartbeat stays
-`up`. The log warns of it, and `status` has it in `sync_runs`: a row of kind
-`writeback` that is not `ok`, with the reason in `error`.
 
 When the database fails (damaged, no space left) or cannot be opened (no directory for
 it, no right to write it, a newer schema), the sync says `down` with
@@ -1112,10 +1094,8 @@ one `query` a collection, by the id of the page:
 ## Writing, by profile
 
 By default Trove only reads: a session with no profile offers no write tool at
-all, and the sync writes nothing to Notion unless a source has
-a `[sources.writeback]` table (see the config above), which you add yourself
-and which no profile governs. Writing by profile takes three things you add
-yourself:
+all, and the sync writes nothing to Notion of its own. Writing takes three things
+you add yourself:
 
 ```toml
 # trove.toml
@@ -1273,9 +1253,7 @@ Writes through Trove wait for each other in two lines, one write of each at a ti
 reads wait for neither, but for `list_views`, which stands in the second:
 
 - writes of a body: `append_body`, `replace_body`, `update_block`, `delete_blocks`;
-- writes of the rest: properties, comments, a page made in a collection, schemas, views,
-  and the sync's write-back of completion dates, a page at a time. A write waiting goes
-  before the write-back's next page.
+- writes of the rest: properties, comments, a page made in a collection, schemas and views.
 
 So an `update_page` or an `add_comment` does not wait while a large body is edited, which
 may take over a minute. It does wait for a page being made, its body with it, and for a
@@ -1689,10 +1667,9 @@ the API is down is half the point.
   it. The index needs a SQLite with FTS5's trigram tokenizer and
   `contentless_delete` (3.43 or later); without them a sync with `[bodies]` on
   stops at its start.
-- **No write without a profile, or a writeback you switched on.** The server
-  opens the database read-only and never writes Notion itself; only
-  `trove-sync` writes: by the profile file, and the completion dates of
-  `[sources.writeback]` where you configured one.
+- **No write without a profile.** The server opens the database read-only and never
+  writes Notion itself; only `trove-sync` writes, what a call asks for and the
+  profile file lets it.
 - **No network from the server.** If `trove` ever needs a token, something has
   gone wrong with it.
 

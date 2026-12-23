@@ -73,9 +73,6 @@ META_KEYS = frozenset(
         # The `process_started_at` of the last process that keeps no more of a person
         # than `flatten.PERSON_KEYS` (`sync/people.py`).
         "people.kept_by",
-        # The page the writeback of dates tried last: the next pass goes on after it
-        # (`sync/writeback.LAST_PAGE`).
-        "writeback.last_page",
         # How the index of the text of page bodies stands (`body_search`): the version
         # of the text, the process that keeps it, how far it is built.
         "body_index",

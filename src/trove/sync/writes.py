@@ -581,11 +581,9 @@ class WriteService:
         # The id of the token's bot, asked at the first look and kept: the
         # daemon starts while Notion cannot be reached too.
         self._bot_id: str | None = None
-        # Writes of bodies go one at a time, and so do the others, the sync's
-        # write-back a page at a time among them, a write waiting before its next
-        # page (`WriteTurn`, `_turns`): what one checks (the version, an idempotency
-        # key, a row left without an outcome) holds until it is done. Reads take no
-        # turn.
+        # Writes of bodies go one at a time, and so do the others (`WriteTurn`,
+        # `_turns`): what one checks (the version, an idempotency key, a row left
+        # without an outcome) holds until it is done. Reads take no turn.
         self._write_wait_s = write_wait_s
 
     @property
