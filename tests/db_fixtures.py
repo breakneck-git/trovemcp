@@ -94,7 +94,7 @@ def sources() -> tuple[Source, ...]:
 
 def host_settings(
     *sources: Source, sync: SyncSettings | None = None, path: Path = Path("unused.db"),
-    interval: float = 30, integration: str = "Trove test", **rest: Any,
+    interval: float = 30, **rest: Any,
 ) -> Settings:
     """Settings of host `example-host` over `sources`; `rest` is `Settings`' other fields."""
     return Settings(
@@ -103,7 +103,6 @@ def host_settings(
             name="example-host",
             db_path=path,
             incremental_interval_s=interval,
-            integration=integration,
         ),
         sources=sources,
         **rest,
@@ -116,7 +115,7 @@ def settings_for(
     sync = SyncSettings(stale_after_minutes=stale_after_minutes)
     if timezone is not None:
         sync = dataclasses.replace(sync, timezone=timezone)
-    return host_settings(*sources(), sync=sync, path=path, integration="test-sync")
+    return host_settings(*sources(), sync=sync, path=path)
 
 
 def settings_toml(path: Path, srcs: Iterable[Source] | None = None) -> str:
@@ -127,7 +126,6 @@ def settings_toml(path: Path, srcs: Iterable[Source] | None = None) -> str:
         "[hosts.example-host]",
         f"db_path = {q(str(path))}",
         "incremental_interval_s = 30",
-        'integration = "test-sync"',
     ]
     for source in srcs if srcs is not None else sources():
         lines += ["", "[[sources]]", f"name = {q(source.name)}",

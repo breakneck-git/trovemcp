@@ -39,7 +39,7 @@ from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable, ConfigInvalid
 from trove.notion import STOPPED, NotionClient
 from trove.server import Tools
-from trove.settings import Settings, Source, SyncSettings, load_settings
+from trove.settings import Settings, Source, SyncSettings
 from trove.sync import passes, runner, write
 from trove.sync.runner import Backoff, Runner
 
@@ -1505,7 +1505,6 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
         "people.kept_by": db.stamp(T0),
         "process_stopped_at": "",
         "previous_stopped_at": "",
-        "integration": "Trove test",
         "timezone": "+00:00",
     }
     for value in meta.values():
@@ -1515,11 +1514,13 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
 def test_what_0_3_2_left_of_what_is_removed_is_in_no_ones_way(
     conn, fake, tmp_path: Path
 ) -> None:
-    """The marks stay as they were, for a way back to 0.3.2, and `status` shows them."""
-    left = {"role": "primary", "writeback.last_page": f"{DS_A} a page",
+    """The marks stay as they were, for a way back to 0.3.2, and `status` shows them; but
+    what 0.3.2 wrote of its [hosts.<name>], which it writes at each start, is taken out."""
+    gone = {"role": "primary", "integration": "Trove test"}
+    left = {"writeback.last_page": f"{DS_A} a page",
             "export.last_at": db.stamp(T0), "export.last_error": "contract: loans: no done",
             "heartbeat.withheld_since": db.stamp(T0)}
-    for key, value in left.items():
+    for key, value in (gone | left).items():
         conn.execute("INSERT INTO sync_meta(key, value, updated_at) VALUES (?, ?, ?)",
                      (key, value, db.stamp(T0)))
     conn.execute("INSERT INTO sync_runs(kind, collection, started_at, finished_at, ok) "
@@ -1537,29 +1538,8 @@ def test_what_0_3_2_left_of_what_is_removed_is_in_no_ones_way(
     finally:
         catalog.close()
     assert status["sync_meta"].items() >= left.items()
+    assert not gone.keys() & status["sync_meta"].keys()
     assert {"writeback", "full"} <= {run["kind"] for run in status["sync_runs"]}
-
-
-def test_the_label_in_the_database_is_that_of_the_last_start(
-    conn, fake, tmp_path: Path, monkeypatch
-) -> None:
-    """`integration` is optional: a start without it leaves no label of an earlier one."""
-    monkeypatch.setenv("TROVE_HOST", "example-host")
-    monkeypatch.delenv("TROVE_DB", raising=False)
-    config = tmp_path / "trove.toml"
-    label = 'integration = "Trove test"\n'
-    assert label in CONFIG
-
-    def started(text: str) -> str:
-        config.write_text(text)
-        make_runner(conn, fake, FakeClock(T0), load_settings(config)).start()
-        (value,) = conn.execute(
-            "SELECT value FROM sync_meta WHERE key = 'integration'").fetchone()
-        return value
-
-    assert started(CONFIG) == "Trove test"
-    assert started(CONFIG.replace(label, "")) == ""
-    assert started(CONFIG) == "Trove test"
 
 
 def test_sync_version_from_git_else_unknown(monkeypatch) -> None:
@@ -1628,11 +1608,8 @@ def test_empty_notion_url_is_unset(monkeypatch) -> None:
 
 CONFIG = f"""
 [sync]
-
-[hosts.example-host]
 db_path = "unused.db"
 incremental_interval_s = 1
-integration = "Trove test"
 
 [[sources]]
 name = "loans"
@@ -1656,7 +1633,6 @@ def process_env(tmp_path: Path, url: str, config_text: str = CONFIG, **extra: st
     }
     env.update(
         TROVE_CONFIG=str(config),
-        TROVE_HOST="example-host",
         TROVE_DB=str(tmp_path / "t.db"),
         TROVE_NOTION_TOKEN=TOKEN,
         TROVE_NOTION_URL=url,
@@ -1682,6 +1658,35 @@ def test_a_config_of_0_2_2_is_refused_before_the_database_is_opened(tmp_path: Pa
     assert "source 'loans'" in ended.stderr and "window_days = 7" in ended.stderr
     assert path.read_bytes() == before
     assert sorted(p.name for p in tmp_path.iterdir()) == ["t.db", "trove.toml"]
+
+
+def test_a_config_of_0_3_2_starts_with_one_piece_of_advice_a_line(tmp_path: Path, fake) -> None:
+    """Every key 0.3.2 took in a host: the sync runs, and what the log says to delete now
+    and what to move later do not go against each other."""
+    hosts = ('[hosts.laptop]\nrole = "primary"\ndb_path = "t.db"\nincremental_interval_s = 1\n'
+             'integration = "Example"\ntoken_env = "TROVE_NOTION_TOKEN"\n')
+    env = process_env(tmp_path, fake.base_url, hosts)
+    del env["TROVE_DB"]
+    with subprocess.Popen([trove_sync()], env=env, stderr=subprocess.PIPE, text=True) as proc:
+        try:
+            seen = wait_for_runs(tmp_path / "t.db", {"discover"})
+            proc.send_signal(signal.SIGTERM)
+            _out, err = proc.communicate(timeout=30)
+        finally:
+            proc.kill()
+    assert seen and proc.returncode == 0, err
+
+    config = tmp_path / "trove.toml"
+    told = [line.split("trove.settings: ")[1] for line in err.splitlines()
+            if "WARNING trove.settings: " in line]
+    assert told == [
+        (f"{config}: delete what does nothing any more: [hosts.laptop] role (every host works "
+         "alike; 0.3.2 and older ask for it); [hosts.laptop] integration (it was a label that "
+         "nothing read)"),
+        (f"{config}: [hosts.laptop] works as before, and 1.0 will refuse it. Once you will not "
+         "go back to 0.3.2 or older, which read no other form, move db_path, "
+         "incremental_interval_s and token_env to [sync] and delete the table"),
+    ]
 
 
 def wait_for_runs(path: Path, kinds: set[str], deadline_s: float = 30) -> set[str]:
@@ -1781,7 +1786,7 @@ def test_the_smallest_config_of_readme_syncs_and_serves(tmp_path: Path, fake) ->
         "Fee": {"id": "pts", "name": "Fee", "type": "number", "number": {}},
     })
     env = process_env(tmp_path, fake.base_url, text)
-    del env["TROVE_HOST"], env["TROVE_DB"]
+    del env["TROVE_DB"]
     proc = subprocess.Popen(
         [trove_sync()], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
@@ -1978,7 +1983,7 @@ def test_process_with_no_database_in_its_config_is_told_to_name_one(
     tmp_path: Path, hosts: str
 ) -> None:
     env = process_env(tmp_path, "http://127.0.0.1:9/v1", hosts)
-    del env["TROVE_HOST"], env["TROVE_DB"]
+    del env["TROVE_DB"]
     done = subprocess.run(
         [trove_sync()], env=env, check=False, capture_output=True, text=True, timeout=30
     )

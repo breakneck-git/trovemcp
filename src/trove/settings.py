@@ -116,8 +116,6 @@ class Host:
     name: str
     db_path: Path
     incremental_interval_s: float = 30
-    # A label kept in the database (`sync_meta`); "" for none.
-    integration: str = ""
     token_env: str = "TROVE_NOTION_TOKEN"
 
 
@@ -234,7 +232,27 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
     unused = _held(raw, _UNUSED)
     if unused:
         log.warning("%s: delete what does nothing any more: %s", where, "; ".join(unused))
+    if "hosts" in raw:
+        log.warning("%s: %s", where, _hosts_leave(raw["hosts"], loaded.host.name))
+    if not raw.get("hosts") and os.environ.get("TROVE_HOST"):
+        log.warning("TROVE_HOST does nothing: %s has no [hosts.<name>]; unset it", where)
     return loaded
+
+
+def _hosts_leave(hosts: dict[str, dict[str, Any]], chosen: str) -> str:
+    """What to do with [hosts], which still works and 1.0 will refuse, in words that
+    hold beside those said of a key in it that does nothing (`_UNUSED`)."""
+    if not hosts:
+        return "[hosts] is empty: delete it"
+    names = _and([f"[hosts.{name}]" for name in hosts])
+    keys = [key for key in HOST_KEYS if key in hosts[chosen]]
+    if len(hosts) > 1:
+        return (f"{names} work as before, and 1.0 will refuse them. Once no machine goes back "
+                "to 0.3.2 or older, which read no other form, give each a file of its own, "
+                "with the keys of its table in [sync]")
+    move = f"move {_and(keys)} to [sync] and delete the table" if keys else "delete the table"
+    return (f"{names} works as before, and 1.0 will refuse it. Once you will not go back to "
+            f"0.3.2 or older, which read no other form, {move}")
 
 
 def expanded(text: str, where: str) -> Path:
@@ -301,7 +319,8 @@ _REMOVED = {
 # What is still taken and does nothing, as `_REMOVED` has its keys: the log says so once
 # a start. For a key every trove.toml has: a refusal would stop them all.
 _UNUSED = {
-    ("hosts", "role"): "every host works alike; 1.0 will refuse the key",
+    ("hosts", "role"): "every host works alike; 0.3.2 and older ask for it",
+    ("hosts", "integration"): "it was a label that nothing read",
 }
 # sun_path is 104 bytes on macOS, 108 on Linux, the closing NUL included.
 _SOCKET_PATH_MAX = 103
@@ -609,7 +628,7 @@ def _chosen(hosts: Any, wanted: str | None, where: str) -> tuple[str, dict[str, 
              if ("hosts", key) not in _UNUSED}
     reject_unknown(
         entry,
-        {"db_path", "incremental_interval_s", "integration", "token_env"},
+        set(HOST_KEYS),
         label,
         where,
     )
@@ -657,11 +676,7 @@ def _host(raw: dict[str, Any], wanted: str | None, where: str, config: Path) -> 
             '[sync] has no db_path, the path of the database: add one, such as db_path = '
             '"trove.db", which is beside this file, or set TROVE_DB',
         )
-    return Host(
-        name=name, db_path=db_path,
-        integration=text_value(own, "integration", f"[hosts.{name}]", where, optional=True) or "",
-        **set_here,
-    )
+    return Host(name=name, db_path=db_path, **set_here)
 
 
 _SOURCE_KEYS = {

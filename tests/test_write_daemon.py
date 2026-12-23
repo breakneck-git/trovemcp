@@ -854,7 +854,6 @@ def _config(root: Path) -> str:
 [hosts.example-host]
 db_path = "unused.db"
 incremental_interval_s = 1
-integration = "Trove test"
 {write_toml(root / 'w.sock', root / 'profiles.toml')}
 [[sources]]
 name = "example_db"

@@ -56,7 +56,6 @@ META_KEYS = frozenset(
         # The `process_stopped_at` the process found at its start: "" when the
         # one before it ended any other way than on being asked to (or there was none).
         "previous_stopped_at",
-        "integration",
         "timezone",
         # The last row of the journal `writes` the scrub of signed links went
         # through (`write_journal.scrub_signed_links`).

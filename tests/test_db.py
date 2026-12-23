@@ -1013,7 +1013,7 @@ def test_an_in_memory_database_leaves_no_file(tmp_path: Path, monkeypatch: pytes
 
 
 def _settings(path: Path) -> Settings:
-    return host_settings(path=path, integration="test-sync")
+    return host_settings(path=path)
 
 
 def test_threads_sharing_the_writer_each_read_the_collections_whole(db_path: Path) -> None:

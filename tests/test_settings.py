@@ -22,12 +22,10 @@ HOSTS = """
 [hosts.example-replica]
 db_path = "/tmp/trove-test-example-replica.db"
 incremental_interval_s = 30
-integration = "test-sync-example-replica"
 
 [hosts.example-host]
 db_path = "/tmp/trove-test-example-host.db"
 incremental_interval_s = 120
-integration = "test-sync"
 token_env = "TEST_NOTION_TOKEN"
 """
 ONE_HOST = HOSTS.split("[hosts.example-host]")[0]
@@ -87,7 +85,6 @@ def test_host_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     loaded = settings.load_settings(path)
     assert loaded.host.name == "example-host"
     assert loaded.host.incremental_interval_s == 120
-    assert loaded.host.integration == "test-sync"
     assert loaded.host.token_env == "TEST_NOTION_TOKEN"
     assert loaded.sync == settings.SyncSettings()
     assert [s.name for s in loaded.sources] == ["loans", "members"]
@@ -442,7 +439,6 @@ REL_HOST = """
 [hosts.example-host]
 db_path = "data/trove.db"
 incremental_interval_s = 30
-integration = "test-sync"
 
 [write]
 socket = "run/write.sock"
@@ -496,7 +492,6 @@ def test_example_toml_hosts_parse() -> None:
     """The shipped example names one host, and only that one."""
     laptop = settings.load_settings(EXAMPLE_TOML, host="laptop")
     assert laptop.host.incremental_interval_s == 30
-    assert laptop.host.integration == ""
     # The example keeps the product's defaults: it lists no key it does not change.
     assert laptop.sync == settings.SyncSettings()
     with pytest.raises(ConfigInvalid, match="no host 'example-replica'"):
@@ -591,7 +586,6 @@ def test_sources_as_a_table_instead_of_an_array(tmp_path: Path) -> None:
         ("incremental_interval_s = 30", 'incremental_interval_s = "30"', "incremental_interval_s"),
         ('db_path = "/tmp/trove-test-example-replica.db"', "db_path = 5", "db_path"),
         ('token_env = "TEST_NOTION_TOKEN"', "token_env = 5", "token_env"),
-        ('integration = "test-sync-example-replica"', "integration = 5", "integration"),
     ],
 )
 def test_host_values_of_the_wrong_type_name_host_and_key(
@@ -629,23 +623,80 @@ def test_duplicate_source_name_is_rejected(tmp_path: Path) -> None:
     assert "loans" in message
 
 
+def told(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The warnings since the last look."""
+    assert {record.levelname for record in caplog.records} <= {"WARNING"}
+    said = [record.getMessage() for record in caplog.records]
+    caplog.clear()
+    return said
+
+
 @pytest.mark.parametrize("value", ['"primary"', '"leader"', "3"])
-def test_a_role_is_taken_and_changes_nothing_but_one_warning(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str
+@pytest.mark.parametrize("key", ["role", "integration"])
+def test_a_key_of_a_host_that_does_nothing_is_taken_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, key: str, value: str
 ) -> None:
-    """Every trove.toml of 0.3 has the key: a refusal would stop them all."""
+    """Every trove.toml of 0.3 has the one or the other: a refusal would stop them all."""
     path = write(tmp_path, HOSTS, SOURCES)
     without = settings.load_settings(path, "example-host")
-    assert caplog.records == []
+    (of_hosts,) = told(caplog)
 
-    path = write(tmp_path, HOSTS.replace("db_path", f"role = {value}\ndb_path"), SOURCES)
+    path = write(tmp_path, HOSTS.replace("db_path", f"{key} = {value}\ndb_path"), SOURCES)
     assert settings.load_settings(path, "example-host") == without
 
-    (record,) = caplog.records
-    assert record.levelname == "WARNING"
-    said = record.getMessage()
-    assert "[hosts.example-replica] role, [hosts.example-host] role" in said
-    assert str(path) in said and "1.0" in said
+    said, rest = told(caplog)
+    assert said.startswith(f"{path}: delete what does nothing any more: "
+                           f"[hosts.example-replica] {key}, [hosts.example-host] {key} (")
+    assert rest == of_hosts
+
+
+@pytest.mark.parametrize("key", ["role", "integration"])
+def test_sync_takes_no_key_that_does_nothing_in_a_host(tmp_path: Path, key: str) -> None:
+    with pytest.raises(ConfigInvalid, match=rf"\[sync\] has no key '{key}'"):
+        settings.load_settings(write(tmp_path, SYNC_HOST + f'{key} = "a"\n'))
+
+
+LATER = "Once you will not go back to 0.3.2 or older, which read no other form, "
+
+
+@pytest.mark.parametrize(("sync", "hosts", "says"), [
+    ("", '[hosts.a]\ndb_path = "t.db"\n',
+     "[hosts.a] works as before, and 1.0 will refuse it. " + LATER
+     + "move db_path to [sync] and delete the table"),
+    ('db_path = "t.db"', "[hosts.a]\n",
+     "[hosts.a] works as before, and 1.0 will refuse it. " + LATER + "delete the table"),
+    ("", '[hosts.a]\ndb_path = "t.db"\n[hosts.b]\ndb_path = "u.db"\n',
+     ("[hosts.a] and [hosts.b] work as before, and 1.0 will refuse them. Once no machine goes "
+      "back to 0.3.2 or older, which read no other form, give each a file of its own, with the "
+      "keys of its table in [sync]")),
+    ('db_path = "t.db"', "[hosts]\n", "[hosts] is empty: delete it"),
+])
+def test_hosts_are_taken_with_a_word_of_what_to_write_in_their_place(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, sync: str, hosts: str, says: str
+) -> None:
+    path = write(tmp_path, f"[sync]\n{sync}", hosts)
+
+    assert settings.load_settings(path, "a").host.db_path == tmp_path / "t.db"
+
+    assert told(caplog) == [f"{path}: {says}"]
+
+
+@pytest.mark.parametrize(("env", "hosts", "warned"), [
+    (None, "", False), ("", "", False), ("example-host", "", True),
+    ("example-host", "[hosts]\n", True), ("example-host", "[hosts.example-host]\n", False),
+])
+def test_a_trove_host_nothing_reads_is_told_of(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    env: str | None, hosts: str, warned: bool
+) -> None:
+    if env is not None:
+        monkeypatch.setenv("TROVE_HOST", env)
+    path = write(tmp_path, SYNC_HOST, hosts)
+
+    settings.load_settings(path)
+
+    line = f"TROVE_HOST does nothing: {path} has no [hosts.<name>]; unset it"
+    assert [said for said in told(caplog) if "TROVE_HOST" in said] == [line] * warned
 
 
 def test_a_config_refused_says_nothing_of_a_role(

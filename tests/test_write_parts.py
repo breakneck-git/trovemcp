@@ -43,7 +43,6 @@ BASE = f"""
 [hosts.example-host]
 db_path = "unused.db"
 incremental_interval_s = 30
-integration = "Trove test"
 
 [[sources]]
 name = "example_db"

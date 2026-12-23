@@ -252,12 +252,13 @@ class Runner:
             "db_schema": str(db.SCHEMA_VERSION),
             "sync_version": sync_version(),
             "host": host.name,
-            "integration": host.integration,
             "timezone": self._settings.sync.timezone,
         }
         with write.transaction(self._conn):
             for key, value in meta.items():
                 db.set_meta(self._conn, key, value, now)
+            # Of an older version's start: it writes them anew when it is gone back to.
+            self._conn.execute("DELETE FROM sync_meta WHERE key IN ('integration', 'role')")
             body_queue.ensure(self._conn)
             body_search.claim(self._conn, now)
             people.claim(self._conn, now)

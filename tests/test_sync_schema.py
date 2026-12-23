@@ -370,7 +370,6 @@ timezone = "+02:00"
 [hosts.test]
 db_path = "{tmp_path / 'unused.db'}"
 incremental_interval_s = 30
-integration = "Trove test"
 
 [[sources]]
 name = "checkins"

@@ -157,7 +157,7 @@ def _pages_override(tmp_path: Path, lines: str) -> Path:
     file = tmp_path / "trove.toml"
     file.write_text(
         '[hosts.example-host]\ndb_path = "/tmp/x.db"\n'
-        'incremental_interval_s = 30\nintegration = "test"\n\n'
+        'incremental_interval_s = 30\n\n'
         f'[[sources]]\nname = "pages"\n{lines}'
     )
     return file

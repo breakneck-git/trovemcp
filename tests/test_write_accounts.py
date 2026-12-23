@@ -387,7 +387,6 @@ HOST = """
 [hosts.example-host]
 db_path = "t.db"
 incremental_interval_s = 30
-integration = "test-sync"
 
 [write]
 socket = "w.sock"
