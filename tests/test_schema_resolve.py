@@ -69,6 +69,23 @@ def test_role_stands_on_each_of_its_types(role: str, value: Any, kind: str) -> N
     assert got == "Field" or "Field" in got
 
 
+@pytest.mark.parametrize(("declared", "kind", "read"), [
+    ("start", "date", "start"), ("end", "date", "end"), ("", "date", "start"),
+    ("", "created_time", ""), ("start", "created_time", ""), ("end", "last_edited_time", ""),
+])
+def test_a_date_is_read_as_its_type_holds_it_whatever_is_declared(
+    declared: str, kind: str, read: str
+) -> None:
+    """A time is its own text, with no start or end; a date is never a text."""
+    collection, _ = resolve(source("date_fields", {"pp": declared}), schema_with(kind))
+    assert collection.date_fields["Field"] == read
+
+
+def test_the_own_time_of_a_page_is_read_as_text_whatever_is_declared() -> None:
+    collection, _ = resolve(source("date_fields", {"created_time": "start"}), schema_with(None))
+    assert collection.date_fields["created_time"] == ""
+
+
 @pytest.mark.parametrize(("role", "value", "kind"), NEIGHBOURS)
 def test_role_refuses_a_neighbouring_type(role: str, value: Any, kind: str) -> None:
     collection, lines = resolve(source(role, value), schema_with(kind))

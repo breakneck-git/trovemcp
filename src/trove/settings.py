@@ -487,6 +487,22 @@ def _prop_id(value: Any, key: str, label: str, where: str) -> Any:
     return quote(value, safe="!'()*")
 
 
+# How [sources.date_fields] may say a date is read: by a key of the object a date
+# property holds, or as the text a created or last edited time is.
+_DATE_KINDS = ("start", "end", "")
+
+
+def _date_kinds(table: Mapping[str, str], label: str, where: str) -> Mapping[str, str]:
+    """`table` of date_fields, as it is; ConfigInvalid for a kind no date is read by,
+    which would find no date on any page, and so none in any range."""
+    for prop, kind in table.items():
+        if kind not in _DATE_KINDS:
+            raise ConfigInvalid(
+                where, f"{label} date_fields: {prop!r} is {kind!r}; known: "
+                '"start", "end", or "" for a created or last edited time')
+    return table
+
+
 def _by_prop_id(table: Mapping[str, str], key: str, label: str, where: str) -> Mapping[str, str]:
     out: dict[str, str] = {}
     for k, v in table.items():
@@ -860,7 +876,8 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                 status_field=_prop_id(status_field, "status_field", label, where),
                 closed_status=closed_status,
                 date_fields=_by_prop_id(
-                    _strings_map(entry, "date_fields", label, where), "date_fields", label, where
+                    _date_kinds(_strings_map(entry, "date_fields", label, where), label, where),
+                    "date_fields", label, where,
                 ),
                 relations=_by_prop_id(
                     _strings_map(entry, "relations", label, where), "relations", label, where

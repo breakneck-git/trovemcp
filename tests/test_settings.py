@@ -604,6 +604,18 @@ def test_source_values_of_the_wrong_shape_name_source_and_key(
     assert source in message and key in message
 
 
+@pytest.mark.parametrize("kind", ["middle", "Start", "end "])
+def test_a_date_read_by_what_no_date_has_is_a_config_error_that_says_what_there_is(
+    tmp_path: Path, kind: str
+) -> None:
+    bad = SOURCES.replace('p_deadline = "start"', f'p_deadline = "{kind}"')
+
+    message = load_error(write(tmp_path, HOSTS, bad))
+
+    assert "loans" in message and "date_fields" in message and "p_deadline" in message
+    assert repr(kind) in message and '"start", "end"' in message
+
+
 def test_date_fields_given_as_a_list_is_a_config_error(tmp_path: Path) -> None:
     bad = SOURCES.replace("[sources.date_fields]\np_deadline = \"start\"\np_created = \"\"\n", "")
     bad = bad.replace('closed_status = ["Done", "Cancelled"]', 'closed_status = ["Done", "Cancelled"]\ndate_fields = ["p_deadline"]')

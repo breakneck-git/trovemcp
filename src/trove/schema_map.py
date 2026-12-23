@@ -144,6 +144,15 @@ _DATE_KEYS = {"date": "start", "created_time": "", "last_edited_time": ""}
 _DATES = frozenset(_DATE_KEYS)
 _RELATIONS = frozenset({"relation", "rollup"})
 
+
+
+def _date_key(kind: str | None, declared: str) -> str:
+    """Where a date of the type `kind` is read, `declared` being what trove.toml says:
+    the end of a date where it says so; a time is its own text, whatever it says."""
+    key = _DATE_KEYS.get(kind or "", declared)
+    return (declared or key) if key else key
+
+
 _GONE = "field deleted"
 _RETYPED = "type changed"
 # What a full pass leaves in full_error when the window field cannot cut; the
@@ -200,7 +209,8 @@ def resolve(
     rollup = named(source.archived_rollup, "archive", _ROLLUP, "archive is not filtered")
     status = named(source.status_field, "status", _STATUS, "status is not counted")
     dates = {
-        n: kind for p, kind in source.date_fields.items()
+        n: _date_key(p if p in PAGE_KEYS else sm.type_of(p), kind)
+        for p, kind in source.date_fields.items()
         if (n := named(p, "dates", _DATES, "the field is not read as a date")) is not None
     }
     read = {

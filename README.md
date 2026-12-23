@@ -440,7 +440,9 @@ schema of each database, field by field.
 What `trove.toml` declares for a field wins over the schema, and the other fields are
 still read from it. Declare a role only for what the schema does not say:
 
-- `[sources.date_fields]`: `"end"` for a date to be read by its end.
+- `[sources.date_fields]`: `"end"` for a date to be read by its end. The other values
+  are `"start"` and, for a created or last edited time, `""`; any other is refused when
+  the config is read.
 - `[sources.relations]`: a rollup that shows a relation of another page. It holds
   page ids, but its schema does not say of which database: undeclared, a `contains`
   with a name on it matches nothing.

@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused
+  when `trove.toml` is read, by the sync and the server alike, and the refusal names the
+  field and the values there are. Before, no page had a date by it: a range answered 0
+  with no word of why. `""` on a date property now reads its start, and `"start"` or
+  `"end"` on a created or last edited time reads the time: they too found no date.
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.
@@ -83,7 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After a pass that met a 429 the sync waits only for what is left of the wait Notion
   asked for. Before, the whole of it was waited again, though the pass had waited it out
   before it repeated the request, and the next pass came up to 5 minutes late
-  ([#144](https://github.com/breakneck-git/trovemcp/issues/144)).
+  (#144).
 - One request to Notion takes 30 s at the most, from the look-up of its name to the last
   byte of its answer. Before, an answer that came a byte at a time, or a name the system
   looked up for ever, held the sync, or the write that waited for it, for as long as it
