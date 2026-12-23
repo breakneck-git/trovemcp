@@ -178,13 +178,17 @@ def _elements(rollup: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return (r.get("array") or []) if r.get("type") == "array" else []
 
 
+# The types of a property that is people itself: ids, whose objects may give the names.
+PERSON_KINDS = ("people", "created_by", "last_edited_by")
+
+
 def persons(prop: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The objects of the people, bots and groups whose ids `flatten_value` gives for
     `prop`: a people property, who made or last edited a page, a rollup of these."""
     kind = prop.get("type")
     if kind == "people":
         found = prop.get("people") or []
-    elif kind in ("created_by", "last_edited_by"):
+    elif kind in PERSON_KINDS:
         found = [prop.get(kind) or {}]
     elif kind == "rollup":
         return [person for element in _elements(prop) for person in persons(element)]

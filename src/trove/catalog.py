@@ -41,7 +41,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Callable, Container, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time
@@ -69,6 +69,7 @@ from trove.errors import (
 )
 from trove.flatten import (
     PAGE_KEYS,
+    PERSON_KINDS,
     SHOWN_KEYS,
     PageMeta,
     flatten_page,
@@ -796,6 +797,15 @@ class Answer:
         """Whether the field is a rollup that holds ids of pages."""
         return (self._type(name, field_name) == "rollup"
                 and field_name in self.load(name).page_rollups)
+
+    def holds_people(self, name: str, field_name: str) -> bool:
+        """Whether the field is people: a people property, or who created or last edited
+        the page. Not a rollup of these, which is compared by id alone."""
+        return self._kind(name, field_name) in PERSON_KINDS
+
+    def people(self, name: str) -> Mapping[str, Person]:
+        """The people the collection names, by id."""
+        return self.load(name).people
 
     def _type(self, name: str, field_name: str) -> str | None:
         """The type the schema gives the property of that name."""

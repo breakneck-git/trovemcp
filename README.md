@@ -1095,6 +1095,22 @@ after the next full pass. `name` is `null` where Notion gave none: the integrati
 *Read user information without email addresses*. `people` comes on top of the 100,000
 characters the items of `query` stop at.
 
+A condition of `query` or `aggregate` names a person either way, by the name or by the id:
+
+```json
+{"Owner": "Ada Corran"}
+```
+
+It works on a people property, on who created or last edited a page, and at the end of a
+path (`Place.Owner`), with every operator a relation takes: `contains` finds a part of the
+name, ignoring case, or a whole id, the others compare the whole name as it is written. A
+group is found by its name too. A name that several people have finds the items of all of
+them; the id finds one. The names are those of `people` above, so of one person renamed
+the name read last is found, not the one before. An item that `not` or `not_in` keeps
+though a person in it has no name is named in `undetermined`. Where Notion gave no name of
+anyone in the field, a condition by name is refused and says which right is missing; one
+by id is answered. A rollup of people is compared by id alone.
+
 What a call may ask for is bounded, and past a bound it is refused with
 `invalid_value` naming the bound: the text `search` looks for, and a
 `{"body": {"contains": ...}}` in `query`, is 3 to 256 characters (the index

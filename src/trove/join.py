@@ -1,4 +1,5 @@
-"""A relation read by the title of what it points at, and a path through relations.
+"""A relation read by the title of what it points at, a person by the name, and a path
+through relations.
 
 The database keeps a relation as page ids, one collection per table of pages; the
 join is made here, in memory, over the collections the sync already holds, and the
@@ -10,6 +11,10 @@ schema stays as the sync wrote it.
   the same way.
   A relation into a database Trove does not hold has ids alone: a name is refused, and
   so it is on a rollup that shows a relation, where its database is not known.
+- `{"Owner": "Ada Corran"}` on a field of people, or on who created or last edited the
+  page, compares with the name in the same way: a name stands for the title. The names
+  are those the pages of the collection give (`Loaded.people`). A person with no name is
+  as a page not held; where no one in the field has a name, a name is refused.
 - `Manuscript.Author` on a review is the author of the reviewed manuscript,
   `Manuscript.Author.Imprint` that author's imprint: field names joined by dots, every
   name but the last a relation. A path reaches a set of values (a manuscript has
@@ -24,6 +29,7 @@ A path works in `where` and in `group_by`; a date at the end of one can be cut b
 
 from __future__ import annotations
 
+from collections.abc import Container, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -78,7 +84,8 @@ class Notes:
     keys) and what a collection on the way cannot be relied on for (`degraded`).
 
     `undetermined` is of the items selected: those a negation kept although a link of
-    theirs leads to a page the database lacks, and the fields of the condition where."""
+    theirs leads to a page the database lacks, or a person of theirs has no name, and the
+    fields of the condition where."""
 
     truncated: list[str] = field(default_factory=list)
     outside: dict[str, dict[str, Any] | None] = field(default_factory=dict)
@@ -116,6 +123,20 @@ def _nowhere(answer: Answer, name: str, field_name: str) -> str:
         return f"points at collection {refusal.name!r}, which cannot be read ({refusal.reason})"
     known = "know" if answer.declarable(name, field_name) else "sync"
     return f"points at a database Trove does not {known}"
+
+
+def _unnamed(answer: Answer, name: str, field_name: str) -> bool:
+    """Whether the field holds people and none of them has a name: Notion gave none, and
+    a name would find no one, whoever is there. Not so of a field empty on every page."""
+    known = answer.people(name)
+    anyone = False
+    for item in answer.load(name).items:
+        for each in _ids(item.get(field_name)):
+            if (person := known.get(each)) is not None:
+                if person.name is not None:
+                    return False
+                anyone = True
+    return anyone
 
 
 def annotate(block: dict[str, Any], *notes: Notes) -> None:
@@ -203,7 +224,7 @@ def narrow(
     where = with_page_ids(where)
     fields = condition_fields(where)
     paths = {text: path for text in fields if (path := answer.path(name, text)) is not None}
-    names = [each for each in fields if each in spec.relations]
+    names = [each for each in fields if each not in paths and _by_name(answer, name, each)]
     for path in paths.values():
         dates = answer.collection(path.collection).date_fields
         if dates.get(path.last):
@@ -232,8 +253,13 @@ def narrow(
             declare = f", or {_DECLARE}" if answer.declarable(holder, last) else ""
             raise BadCondition(each, f"{last} {_nowhere(answer, holder, last)}: compare it by "
                                      f"page id{declare}")
-        if each != "id" and answer.holds_page_ids(holder, last):
-            titled = path is not None and last in answer.collection(holder).relations
+        people = answer.holds_people(holder, last)
+        if people and names_no_id(where, each) and _unnamed(answer, holder, last):
+            raise BadCondition(each, f"Notion gave no name of anyone in {last}: compare it by user "
+                                     "id, or give the integration *Read user information without "
+                                     "email addresses*; the names come with the next full pass")
+        if people or (each != "id" and answer.holds_page_ids(holder, last)):
+            titled = path is not None and _by_name(answer, holder, last)
             where, spelled[each] = with_linked_ids(where, each, lists_as_written=titled)
     # Relations not followed have no titles to read: they are compared by id alone.
     unfollowed = [each for each in fields if each not in paths and answer.unfollowed(name, each)]
@@ -248,11 +274,10 @@ def narrow(
     for item in items:
         copy = dict(item)
         for each in names:
-            target = spec.relations[each]
             ids = _ids(item.get(each))
-            lost = any(page_id not in index.pages(target) for page_id in ids)
+            titles, untitled = index.names_of(name, each, ids)
             copy[each] = _as_relation(
-                ids, index.titles_of(target, ids), item.get(each), spelled.get(each), lost
+                ids, titles, item.get(each), spelled.get(each), bool(untitled)
             )
         for each in unfollowed:
             ids = _ids(item.get(each))
@@ -263,7 +288,7 @@ def narrow(
                 reads[key] = _as_condition_reads(index.reach(path, item), spelled.get(text))
             copy[text] = reads[key]
         copies.append(copy)
-    view = replace(spec, joined=(*spec.joined, *paths, *unfollowed))
+    view = replace(spec, joined=(*spec.joined, *paths, *names, *unfollowed))
     matched = run_query(copies, where=where, collection=view, calendar=calendar).items
     kept = {c["id"] for c in matched}
     notes = replace(index.notes(), undetermined=_undetermined(matched, where, view, calendar))
@@ -316,22 +341,23 @@ def group_view(
 class _Found:
     """What one path reaches from one item."""
 
-    # The values at the end: for a relation there, the titles of the pages it points at.
+    # The values at the end, as `group_by` gives them: for a relation there, the titles of
+    # the pages it points at; for people, their ids.
     values: list[Any]
-    # Those of them that `contains` reads by a part.
+    # What `contains` reads by a part: those of them that are texts, the names of people.
     texts: list[str]
-    # Ids that `where` compares beside the values and `group_by` leaves out: all a
-    # relation at the end holds, or, for `id`, those of the missing pages ended at.
+    # Ids that `where` compares beside the values or the names: all a relation or people at
+    # the end hold, or, for `id`, those of the missing pages ended at.
     ids: list[str]
     # A page on the way is missing, so what the path ends in is partly unknown.
     unseen: bool
-    # The pages missing at the end: their ids are known, nothing else of them.
+    # The pages missing at the end, or the people there with no name: their ids are known,
+    # nothing else of them.
     untitled: list[str]
-    relation: bool = False
-
-    @property
-    def lost(self) -> bool:
-        return self.unseen or bool(self.untitled)
+    # A link leads to a missing page, on the way or at the end.
+    lost: bool
+    # The end is compared by id and by name (`_by_name`).
+    named: bool = False
 
 
 class _Index:
@@ -341,6 +367,9 @@ class _Index:
         self._answer = answer
         self._pages: dict[str, dict[str, dict[str, Any]]] = {}
         self._titles: dict[str, dict[str, str]] = {}
+        self._people: dict[str, dict[str, str]] = {}
+        # (collection, field compared by name) -> names by id, and the ids that are known.
+        self._names: dict[tuple[str, str], tuple[Mapping[str, str], Container[str]]] = {}
         # path -> for each step, the pages it reached from every item, by id.
         self._trails: dict[Path, list[dict[str, dict[str, Any]]]] = {}
         # (path, the ids of its first relation) -> what it reached.
@@ -362,9 +391,30 @@ class _Index:
             }
         return self._titles[name]
 
-    def titles_of(self, target: str, ids: list[str]) -> list[str]:
-        known = self.titles(target)
-        return list(dict.fromkeys(known[each] for each in ids if each in known))
+    def names_of(self, name: str, field_name: str, ids: list[str]) -> tuple[list[str], list[str]]:
+        """Of the ids a field compared by name (`_by_name`) holds: the names, each once,
+        and the ids whose name is not known. A page is named by its title, a person by
+        the name the collection gives."""
+        found = self._names.get((name, field_name))
+        if found is None:
+            target = self._answer.collection(name).relations.get(field_name)
+            if target is None:
+                people = self.people(name)
+                found = people, people
+            else:
+                found = self.titles(target), self.pages(target)
+            self._names[name, field_name] = found
+        known, held = found
+        return (list(dict.fromkeys(known[each] for each in ids if each in known)),
+                [each for each in ids if each not in held])
+
+    def people(self, name: str) -> dict[str, str]:
+        if name not in self._people:
+            self._people[name] = {
+                who: person.name for who, person in self._answer.people(name).items()
+                if person.name is not None
+            }
+        return self._people[name]
 
     def reach(self, path: Path, item: dict[str, Any]) -> _Found:
         """What the path reaches from `item`, each value once in the order met: read
@@ -393,6 +443,16 @@ class _Index:
             pages = list(reached.values())
             trail[depth].update(reached)
             missing.append(lost)
+        unseen = any(missing)
+        if _by_name(self._answer, path.collection, path.last):
+            ids = list(dict.fromkeys(
+                each for page in pages for each in _ids(page.get(path.last))
+            ))
+            names, untitled = self.names_of(path.collection, path.last, ids)
+            if self._answer.holds_people(path.collection, path.last):
+                return _Found(ids, names, ids, unseen, untitled, lost=unseen, named=True)
+            return _Found(names, names, ids, unseen, untitled, lost=unseen or bool(untitled),
+                          named=True)
         values: list[Any] = []
         texts: dict[str, None] = {}
         for page in pages:
@@ -401,27 +461,15 @@ class _Index:
                 if value not in values:
                     values.append(value)
             texts.update((each, None) for each in whole)
-        spec = self._answer.collection(path.collection)
-        if path.last in spec.relations:
-            target = spec.relations[path.last]
-            ids = list(dict.fromkeys(
-                each for page in pages for each in _ids(page.get(path.last))
-            ))
-            untitled = [each for each in ids if each not in self.pages(target)]
-            return _Found(values, list(texts), ids, any(missing), untitled, relation=True)
         if path.last == "id":
             # The last relation holds the id of a page whether the database has it or not.
             ids = list(missing[-1])
-            return _Found(values, list(texts), ids, any(missing[:-1]), ids)
-        return _Found(values, list(texts), [], any(missing), [])
+            return _Found(values, list(texts), ids, any(missing[:-1]), ids, lost=unseen)
+        return _Found(values, list(texts), [], unseen, [], lost=unseen)
 
     def _values(self, path: Path, page: dict[str, Any]) -> tuple[list[Any], list[str]]:
-        """The values of the end field on `page` (the titles, of a relation), and those of
-        them that are texts."""
+        """The values of the end field on `page`, and those of them that are texts."""
         spec = self._answer.collection(path.collection)
-        if path.last in spec.relations:
-            titles = self.titles_of(spec.relations[path.last], _ids(page.get(path.last)))
-            return titles, titles
         if spec.date_fields.get(path.last):
             stored = date_of(page, path.last, spec)
             return ([] if stored is None else [stored]), []
@@ -477,9 +525,9 @@ def _as_relation(
     ids: list[str], titles: list[str], stored: Any, spelled: dict[str, list[str]] | None,
     lost: bool = False, unseen: bool = False, untitled: list[str] | None = None,
 ) -> Reading:
-    """What `where` compares a relation with, of a field or at the end of a path. At the
-    end of a path (`untitled` given) other spellings stand beside a title that is an id
-    as well, as a path always read them."""
+    """What `where` compares a relation or people with, of a field or at the end of a
+    path: the ids and the titles, or the names. At the end of a path (`untitled` given)
+    other spellings stand beside a title that is an id as well, as a path always read them."""
     named = ids if untitled is None else [*ids, *titles]
     return Reading([*ids, *_beside(named, spelled)], titles, stored, lost, unseen, untitled)
 
@@ -487,9 +535,9 @@ def _as_relation(
 def _as_condition_reads(found: _Found, spelled: dict[str, list[str]] | None) -> list[Any]:
     """A path's value in `where`. A missing page on the way hides what lies behind it: the
     item is not empty and is nothing the condition names."""
-    if found.relation:
+    if found.named:
         return _as_relation(
-            found.ids, found.values, found.ids, spelled, bool(found.untitled), found.unseen,
+            found.ids, found.texts, found.ids, spelled, bool(found.untitled), found.unseen,
             found.untitled,
         )
     reached = [*found.values, *found.ids]
@@ -508,9 +556,16 @@ def _beside(ids: list[Any], spelled: dict[str, list[str]] | None) -> list[str]:
 
 
 def _as_group(found: _Found) -> Reached:
-    """A path's value in `group_by`: what it reached, never the ids beside the titles; a
-    lost link is `unresolved`."""
+    """A path's value in `group_by`: what it reached, never the ids beside the titles nor the
+    names beside the ids; a lost link is `unresolved`."""
     return Reached(found.values, lost=found.lost)
+
+
+def _by_name(answer: Answer, name: str, field_name: str) -> bool:
+    """Whether a condition reads the field by the names of what its ids stand for: a
+    relation followed, or people."""
+    return (field_name in answer.collection(name).relations
+            or answer.holds_people(name, field_name))
 
 
 def _first(path: Path, item: dict[str, Any]) -> tuple[str, ...]:
@@ -520,9 +575,10 @@ def _first(path: Path, item: dict[str, Any]) -> tuple[str, ...]:
 
 
 def _ids(value: Any) -> list[str]:
-    """A relation value of any nesting depth as the ids it holds."""
+    """A value of ids, of any nesting depth, as the ids it holds. An empty text, left by a
+    page not read since the field became one of ids, is none."""
     if isinstance(value, str):
-        return [value]
+        return [value] if value else []
     if isinstance(value, list):
         return [leaf for element in value for leaf in _ids(element)]
     return []
