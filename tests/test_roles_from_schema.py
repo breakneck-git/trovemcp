@@ -760,9 +760,43 @@ def test_a_rollup_leads_where_the_relation_it_shows_does(rollup: dict[str, Any])
     assert _followed(rollup) == {BORROWER[0]: "members"}
 
 
+def _related(raw: dict[str, Any], name: str, key: str, target: str) -> None:
+    """Puts the relation `name`, keyed by `key`, into the schema `raw`."""
+    raw["properties"][name] = {"id": key, "name": name, "type": "relation",
+                               "relation": {"data_source_id": target}}
+
+
+@pytest.mark.parametrize(("said", "key"), [
+    ("%3Ab", "%253Ab"), ("abcd", "abcd"), ("a-b_c.~!'()*", "a-b_c.~!'()*"),
+], ids=["decoded looks encoded", "plain", "bare signs"])
+@pytest.mark.parametrize("which", ["relation_property_id", "rollup_property_id"])
+def test_a_rollup_leads_by_its_own_property_not_by_one_keyed_as_its_id_is_said(
+    sync_db: SyncDb, which: str, said: str, key: str
+) -> None:
+    """Beside the property the rollup names stands one whose key is `%3Ab` (its id is `:b`)."""
+    settings = undeclared(with_borrowers(sync_db))
+    checkins, loans = (schema(name, sync_db.extra[name]) for name in ("checkins", "loans"))
+    if which == "relation_property_id":
+        _related(checkins, "Tool", key, ds_id(1))
+        _related(checkins, "Branch", "%3Ab", ds_id(4))
+    else:
+        _related(loans, "Keeper", key, ds_id(2))
+        _related(loans, "Branch", "%3Ab", ds_id(4))
+    checkins["properties"]["Borrower"]["rollup"][which] = said
+    write.store_schema(sync_db.conn, sync_db.sources["checkins"], checkins, NOW)
+    write.store_schema(sync_db.conn, sync_db.sources["loans"], loans, NOW)
+    tools = tools_of(settings)
+
+    assert tools.aggregate("checkins", "Borrower")["groups"] == [
+        {"key": "Greta", "value": 2}, {"key": "Amos", "value": 1}]
+    assert names(tools.query("checkins", {"Borrower": "Amos"}), "Visit") == ["Both back"]
+
+
 @pytest.mark.parametrize(("rollup", "keeper"), [
     *(({"function": function}, None)
       for function in ("show_unique", "count", "count_values", "unique", None)),
+    *(({which: said}, None) for which in ("relation_property_id", "rollup_property_id")
+      for said in (":gone", "%3Agone", "100%", "")),
     ({"relation_property_id": "gone"}, None),
     ({"relation_property_id": None}, None),
     ({"relation_property_id": "p014"}, None),
@@ -881,6 +915,19 @@ def test_a_path_that_ends_in_a_rollup_of_unknown_pages_is_read_by_id(sync_db: Sy
     assert names(tools.query("loans", {"Checkins.Borrower": page_id(1)})) == ["Drill"]
     assert tools.aggregate("loans", "Checkins.Borrower")["groups"] == [
         {"key": page_id(1), "value": 1}]
+
+
+def test_each_rollup_of_unknown_pages_in_a_collection_is_refused_by_name(sync_db: SyncDb) -> None:
+    rollups = {"Shown": ("p201", "rollup"), "Seen": ("p202", "rollup")}
+    write.store_schema(sync_db.conn, sync_db.sources["loans"], schema("loans", rollups), NOW)
+    sync_db.put("loans", 11, Name="Drill", raw={
+        pid: {**shown_pages([page_id(1)]), "id": pid} for pid, _ in rollups.values()})
+    tools = tools_of(settings_for(sync_db.path))
+
+    for name in rollups:
+        with pytest.raises(BadCondition, match=f"{name} points at a database Trove does not know"):
+            tools.query("loans", {name: "Greta"})
+        assert names(tools.query("loans", {name: page_id(1)})) == ["Drill"]
 
 
 def test_a_rollup_of_relations_with_no_page_in_them_is_one_of_pages(sync_db: SyncDb) -> None:

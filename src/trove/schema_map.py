@@ -105,8 +105,12 @@ class SchemaMap:
 
     def target_said(self, said: str) -> str | None:
         """`target_of` the relation a rollup names as `said`: the ids inside a rollup are
-        decoded, those the properties are keyed by are encoded."""
-        return self.target_of(said if said in self._by_id else encoded_prop_id(said))
+        decoded, those the properties are keyed by are encoded. So the encoded one is looked
+        for first: a decoded id may read as the key of another property (`%3Ab`, keyed
+        `%253Ab`, beside `:b`, keyed `%3Ab`). As it is said it is looked for only after, for
+        a rollup that names the key itself."""
+        encoded = encoded_prop_id(said)
+        return self.target_of(encoded if encoded in self._by_id else said)
 
     def rollups(self) -> dict[str, tuple[str, str]]:
         """`rollup_shows` of each rollup it says that of, by property id."""
