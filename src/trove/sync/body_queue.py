@@ -100,8 +100,8 @@ def release(conn: sqlite3.Connection, page_id: str, database_id: str | None = No
     """The bodies held for `page_id` in the trash (`body_held.held`, or in the
     words it said before) tried again at once, their count back at 0: the page is
     written live. So are those held for `database_id`, the database it is a row of: a
-    row is live only where its database is. Inside the caller's transaction; run again, it changes none.
-    Run for every page written: found by the index `ensure` makes."""
+    row is live only where its database is. Inside the caller's transaction; run again,
+    it changes none. Run for every page written: found by the index `ensure` makes."""
     held = [body_held.held(page_id), body_held.held_before(page_id)]
     if database_id is not None:
         held.append(body_held.held(body_held.database(database_id)))

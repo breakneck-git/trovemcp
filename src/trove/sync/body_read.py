@@ -36,8 +36,8 @@ from trove.write_protocol import CALL_GETS_MAX
 # it a body is `too_large`, kept as no text.
 TREE_BLOCKS_MAX = 20000
 TREE_GETS_MAX = 2000
-# The pages read by id, the page itself first, to know whether a body read
-# empty is one Notion gives under a page in the trash (`in_trash`).
+# The pages and databases read by id, the page itself first, to know whether a body
+# read empty is one Notion gives under one in the trash (`in_trash`).
 ABOVE_MAX = 16
 # A block of these is a page or a database of its own: its children are not the body.
 OWN_CONTENT = frozenset({"child_page", "child_database"})
@@ -252,7 +252,7 @@ def _answer(blocks: list[dict], with_ids: bool) -> dict[str, Any]:
 
 def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
     """The topmost of the pages and databases in the trash from the page up, read by
-    id up the pages above by `reader`, at most `ABOVE_MAX`: the one whose restore
+    id up from it by `reader`, at most `ABOVE_MAX` in all: the one whose restore
     brings the body back (`body_queue.release`); a database is named as
     `body_held.database` does. Notion gives the body of a
     page under one in the trash empty, and serves that page in the trash too,
@@ -280,7 +280,9 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
             return found  # the trash, if any, begins below this page
         found = current
         current = pages.parent_page(page)
-        if current is None and (above := pages.parent_database(page)) is not None:
+        above = pages.parent_database(page)
+        if above is not None and len(seen) < ABOVE_MAX:
+            seen.add(above)
             try:
                 database = reader.get(client.get_database, above)
             except Failed as exc:

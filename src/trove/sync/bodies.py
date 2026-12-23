@@ -10,7 +10,7 @@ and the bodies still get their share. A pause longer than the interval, as after
 a 429, is several stretches an interval apart, the bucket filled anew for each
 (`Runner._pause`). So properties wait for bodies at most
 that long and one request more, but for a body read empty: its page and the pages
-above are read whether they are in the trash, up to `body_read.ABOVE_MAX`
+and databases above are read whether they are in the trash, up to `body_read.ABOVE_MAX`
 requests past the stretch. A request that meets a 429 ends the round, and slows
 the sync as one of a tick does (`Runner._pause`).
 A new process starts with the bucket empty.

@@ -448,6 +448,43 @@ def test_a_row_alone_in_the_trash_says_to_restore_the_row(
     assert f"restore {CHILD} from the trash" in answer["error"], answer
 
 
+@pytest.mark.parametrize(("up", "named"), [
+    pytest.param("rd" * 8, "database", id="as long as the reads"),
+    pytest.param("rd" * 9, "database", id="longer"),
+    pytest.param("p" + "rd" * 8, "row", id="cut before a database"),
+])
+def test_the_databases_above_count_among_the_reads_of_the_trash(
+    daemon: Daemon, fake: FakeNotion, up: str, named: str
+) -> None:
+    """From the page of the body up, all in the trash: `p` a page under a page, `r` a
+    row, `d` its database, under the next. `ABOVE_MAX` reads in all, and the last one
+    read is named."""
+    _family(fake)
+    _put(fake, CHILD, [])
+    ids = [CHILD, *(f"00000000-0000-4000-8000-0000000e{n:04d}" for n in range(1, len(up)))]
+    for kind, one, above in zip(up, ids, [*ids[1:], None], strict=True):
+        parent = ({"type": "workspace", "workspace": True} if above is None
+                  else {"type": "database_id", "database_id": above} if kind == "r"
+                  else {"type": "page_id", "page_id": above})
+        if kind == "d":
+            fake.add_source(one.replace("0e", "0c"), {}, one)
+            fake.database(one).update(in_trash=True, parent=parent)
+        else:
+            fake.put_loose_page({"id": one, "last_edited_time": EDITED}, parent)
+            fake.trash(one)
+    daemon.mark = len(fake.requests)
+
+    answer = _read(daemon, CHILD)
+
+    asked = [path for path in _gets(daemon) if "/blocks/" not in path]
+    chain = [f"/v1/{'databases' if kind == 'd' else 'pages'}/{one}"
+             for kind, one in zip(up, ids, strict=True)]
+    assert asked == chain[:body_read.ABOVE_MAX]
+    last = ids[body_read.ABOVE_MAX - 1]
+    said = f"database {last}" if named == "database" else last
+    assert f"restore {said} from the trash" in answer["error"], answer
+
+
 def test_an_empty_row_out_of_the_trash_asks_nothing_of_its_database(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
