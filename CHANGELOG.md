@@ -116,7 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the integration) is no longer given as a live page of `pages`, or of the collection it
   was a row of: the next sweep of the pages outside databases, or full pass of the
   collection, marks it gone. Before, it stayed live in its old place for good. Rows of a
-  wiki database the sync reads stay as they were. No request to Notion is added.
+  wiki database the sync reads stay as they were. No request to Notion is added. (#143)
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.

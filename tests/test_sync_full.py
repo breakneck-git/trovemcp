@@ -341,13 +341,17 @@ def test_a_row_of_a_synced_wiki_database_stays(fake, conn, spelled) -> None:
     assert counters.gone_refuted == 1 and counters.pages_gone == 0
 
 
-def test_a_database_parent_tells_nothing_where_the_schema_names_no_database(fake, conn) -> None:
+@pytest.mark.parametrize("ds", [DS, OTHER_DS])
+def test_a_database_parent_tells_nothing_where_the_schema_names_no_database(
+    fake, conn, ds
+) -> None:
+    """Neither of a row of the database synced nor of any other: the row stays."""
     fill(fake, 2)
     del fake.source(DS)["parent"]
     client = client_for(fake)
     passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
 
-    fake.set_parent(page_id(2), {"type": "database_id", "database_id": database_of(OTHER_DS)})
+    fake.set_parent(page_id(2), {"type": "database_id", "database_id": database_of(ds)})
     counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
 
     assert page_row(conn, 2)["gone_at"] is None
