@@ -19,6 +19,8 @@ from pathlib import Path
 from db_fixtures import build, settings_toml, write_toml
 from mcp.client import Client
 
+from trove import scenarios as scenario_keys
+from trove import settings
 from trove.catalog import Catalog
 from trove.db import now_utc
 from trove.scenarios import load_scenarios
@@ -126,4 +128,45 @@ def test_the_example_config_shows_every_sync_key_with_its_default(tmp_path: Path
     text = EXAMPLE.read_text(encoding="utf-8")
     assert tomllib.loads(text)["sync"] == {}  # shown, none set
     section = text.split("\n[sync]\n")[1].split("\n# -- ")[0]
-    _assert_the_defaults(tmp_path, re.findall(r"^# ([a-z_]+ = .+)$", section, re.MULTILINE))
+    shown = re.findall(r"^# ([a-z_]+ = .+)$", section, re.MULTILINE)
+    # A key unset by default is shown with a value to try, and its comment says so.
+    unset = {f.name for f in fields(SyncSettings) if f.default is None}
+    for n, line in enumerate(shown):
+        if (key := line.split(" = ")[0]) in unset:
+            assert UNSET in line.split("#")[1]
+            shown[n] = f"{key} = {UNSET}"
+    _assert_the_defaults(tmp_path, shown)
+
+
+def _keys(table: object) -> set[str]:
+    """Every key of a parsed TOML file, at any depth."""
+    if isinstance(table, list):
+        return {key for each in table for key in _keys(each)}
+    if not isinstance(table, dict):
+        return set()
+    return set(table) | {key for value in table.values() for key in _keys(value)}
+
+
+def test_the_example_config_loads_with_every_comment_sign_taken_off_and_shows_every_key(
+    tmp_path: Path,
+) -> None:
+    text = re.sub(r'^# (\[+[\w.]+\]+$|[\w"]+ = )', r"\1", EXAMPLE.read_text(encoding="utf-8"), flags=re.MULTILINE)
+    config = tmp_path / "trove.toml"
+    config.write_text(text, encoding="utf-8")
+
+    loaded = load_settings(config, "laptop")
+    scenarios = load_scenarios(config)
+
+    assert loaded.write is not None and loaded.write.accounts
+    assert scenarios.briefing_sections and scenarios.projects_collection
+    taken = (
+        settings._SOURCE_KEYS | settings._WRITEBACK_KEYS | settings._PAGES_KEYS
+        | {f.name for f in fields(settings.Host)} | {f.name for f in fields(settings.BodySettings)}
+        | {f.name for f in fields(settings.WriteSettings)} | {f.name for f in fields(SyncSettings)}
+        | scenario_keys._BRIEFING_KEYS | scenario_keys._DOSSIER_KEYS | scenario_keys._section_keys()
+    ) - {"name"}
+    assert taken - _keys(tomllib.loads(text)) == set()
+
+
+def test_readme_says_what_stands_for_today_in_a_briefing() -> None:
+    assert "today_token" in README.read_text(encoding="utf-8")

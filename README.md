@@ -402,7 +402,8 @@ changes between workspaces**. It holds:
   only with a `[[briefing.sections]]`, and `project_dossier` only with `[dossier]
   projects_collection`, the collection that holds projects (there is no default).
   A section is a `query`, or with `group_by` an `aggregate`: it takes a `title`
-  and their arguments.
+  and their arguments. In its `where`, `"$today"` stands for today's date;
+  `[briefing] today_token` sets another text for it.
 
 ```toml
 [[sources]]
@@ -979,7 +980,7 @@ tools; the rest appear only when you allow them.
 |---|---|---|
 | `describe` | what collections exist, their fields and types, what is truncated, what could not be read; per collection the Notion `data_source_id`, `schema_hash` and `properties` (type, the `options` of a select, multi-select or status, a relation's `target`) for writing; `api_limits`, what the Notion API cannot do at any level (a write that asks for it is refused `api_unsupported`) | always |
 | `query` | items from one collection, filtered, sorted, sliced; the page's own `icon` and `parent` when `fields` names them | always |
-| `search` | pages found by a text in their title or body across collections at once, each with a fragment of the text as it is read, without the signs of markdown; refused where bodies are not kept (`[bodies]`) | always |
+| `search` | pages found by a text in their title or body across collections at once, each with a fragment of the text as it is read, without the signs of markdown; `window_start` names the collections kept only from a date on (`window_days`), whose older pages may be missing; refused where bodies are not kept (`[bodies]`) | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes | always |
 | `briefing` | the standing sections your config declares | with `[[briefing.sections]]` |
 | `project_dossier` | everything pointing at one project | with `[dossier] projects_collection` |

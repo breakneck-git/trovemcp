@@ -525,3 +525,24 @@ def test_a_list_of_nothing_but_empty_values_is_no_value() -> None:
     result = aggregate([{"id": "a", "Rates": [None, None]}], group_by="Rates")
 
     assert (result.groups, result.without_value) == ([], 1)
+
+
+@pytest.mark.parametrize("asked, opens", [
+    ({"group_by": "Stage", "metric": "sum", "value_field": "Name"}, "value_field 'Name': sum needs a number"),
+    ({"group_by": "Made"}, "group_by 'Made': the field holds a date"),
+    ({"group_by": "Parts"}, "group_by 'Parts': the field's value is composite"),
+    ({"group_by": "Stage", "bucket": "day"}, "group_by 'Stage': bucket day needs a date field"),
+    ({"group_by": "Stage", "bucket": "decade"}, "group_by 'Stage': unknown bucket"),
+    ({"group_by": ["Due", "Start"], "bucket": "day"}, "group_by 'Start': bucket day is ambiguous"),
+])
+def test_a_refusal_opens_with_the_argument_that_named_the_field(
+    asked: dict[str, Any], opens: str
+) -> None:
+    items = [{"id": "a", "Name": "Drill", "Stage": "Done", "Made": {"start": "2026-10-21"},
+              "Parts": [{"n": 1}]}]
+    spec = Collection(name="example_db", date_fields={"Due": "start", "Start": "start"})
+
+    with pytest.raises(BadCondition) as refused:
+        aggregate(items, collection=spec, **asked)
+
+    assert str(refused.value).startswith(opens)

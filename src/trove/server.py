@@ -47,6 +47,7 @@ from trove.catalog import BODY_REBUILT, BODY_STATE, Answer, Catalog, KeptBody, N
 from trove.cli import answer_flags
 from trove.config import Scenarios, find_config
 from trove.db import now_utc
+from trove.describe import WINDOW_NOTE
 from trove.describe import describe as describe_database
 from trove.domain import DATE_FORMS
 from trove.errors import (
@@ -171,6 +172,7 @@ class Tools:
         unread: dict[str, int] = {}
         broken: dict[str, CollectionUnavailable] = {}
         rebuilt = False
+        windows: dict[str, str] = {}
         for name in dict.fromkeys(names):
             try:
                 title = answer.collection(name).title_field
@@ -181,6 +183,8 @@ class Tools:
                 continue
             touched += found.touched
             rebuilt = rebuilt or BODY_REBUILT in found.payload["degraded"]
+            if "window_start" in found.payload:
+                windows[name] = found.payload["window_start"]
             if found.body_unread:
                 unread[name] = found.body_unread
             hits += [{"id": item["id"], "collection": name, "title": item.get(title),
@@ -197,6 +201,7 @@ class Tools:
             "items": returned,
             **({"degraded": [BODY_REBUILT]} if rebuilt else {}),
             **({"body_unread": unread} if unread else {}),
+            **({"window_start": windows, "window_note": WINDOW_NOTE} if windows else {}),
             **({"broken": {name: exc.reason for name, exc in broken.items()}} if broken else {}),
         })
 
@@ -981,6 +986,9 @@ def build_server(tools: Tools) -> MCPServer:
             f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}). A page whose body "
             "the sync has not "
             "read yet matches nothing: 'body_unread' counts them by collection. "
+            "Of a collection kept only from a date on, older pages may be missing from the "
+            "search: 'window_start' gives that date by collection (absent when all "
+            "searched are kept whole). "
             "A collection that cannot be read now is not searched: 'broken' gives the "
             "reason by collection (absent when all were read), and with none left to "
             "search the call is refused. "

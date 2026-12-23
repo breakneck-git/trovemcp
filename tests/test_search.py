@@ -30,6 +30,7 @@ from test_body import block, text
 from test_body_search import Bodies, empty_fake, kept_settings, tools_for  # noqa: F401 - fixtures
 
 from trove import body_search, db
+from trove.describe import WINDOW_NOTE
 from trove.errors import BadCondition, CollectionUnavailable
 from trove.settings import Settings
 from trove.sync import bodies
@@ -185,6 +186,28 @@ def test_a_gone_page_is_not_found(two: Bodies, sync_db) -> None:
 
     answer = tools_for(sync_db, two_kept(sync_db)).search("spare")
     assert [hit["id"] for hit in answer["items"]] == [ALICE]
+
+
+def test_a_collection_kept_by_a_window_is_named_with_where_the_window_starts(
+    two: Bodies, sync_db
+) -> None:
+    two.put(DRILL, "spare key")
+    two.read(two_kept(sync_db))
+    tools = tools_for(sync_db, two_kept(sync_db))
+    assert not {"window_start", "window_note"} & set(tools.search("spare"))
+
+    # The start of the window as the sync stamps it on a source with window_days.
+    sync_db.conn.execute(
+        "UPDATE sync_state SET window_start = '2026-10-11', data_rev = data_rev + 1 "
+        "WHERE collection = 'members'")
+    answer = tools_for(sync_db, two_kept(sync_db)).search("spare")
+
+    assert answer["window_start"] == {"members": "2026-10-11"}
+    assert answer["window_note"] == WINDOW_NOTE
+    assert [hit["id"] for hit in answer["items"]] == [DRILL]
+    # A collection not searched is not named.
+    only = tools_for(sync_db, two_kept(sync_db)).search("spare", collections=["loans"])
+    assert "window_start" not in only
 
 
 def test_pages_whose_body_is_not_read_are_counted_by_collection(two: Bodies, sync_db) -> None:

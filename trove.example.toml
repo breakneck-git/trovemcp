@@ -31,8 +31,8 @@
 # Days the passes stay in sync_runs.
 # runs_keep_days = 7
 # Days the journal of writes keeps what each write overwrote and wrote, such as
-# 90; not set, it keeps it for ever.
-# writes_keep_days = not set
+# 90; not set, the default, it keeps it for ever.
+# writes_keep_days = 90    # not set by default
 # Pages missing from a listing that one full pass reads by id.
 # gone_check_max = 25
 # Requests one cut relation, people or text property may take to be read whole.
@@ -65,6 +65,8 @@ db_path = "trove.db"                # relative paths start at the folder of this
 # export_dir = "export"
 incremental_interval_s = 30
 # integration = "example-integration"
+# The name of the environment variable that holds the Notion token, never the token.
+# token_env = "TROVE_NOTION_TOKEN"
 
 # -- writing -----------------------------------------------------------------------
 # By default Trove only reads. Writing takes a [write] table, a profiles file you
@@ -72,6 +74,12 @@ incremental_interval_s = 30
 # [write]
 # socket = "/path/to/write.sock"
 # profiles = "/path/to/profiles.toml"
+
+# Which system account writes with which profiles of that file: a list of them,
+# ["*"] for every one, [] for none. Without this table only the account that owns
+# the profiles file writes.
+# [write.accounts]
+# alice = ["example-editor"]
 
 # -- bodies ------------------------------------------------------------------------
 # Off by default. On, the sync also keeps the body of every page it syncs, read
@@ -154,6 +162,8 @@ data_source_id = "00000000-0000-4000-8000-0000000000e3"
 # of the local database, pages without the date stay, Notion itself is not touched.
 # window_field = "exStart"  # Start
 # window_days = 90
+# With [bodies] on, false keeps no bodies of this source.
+# bodies = false
 
 [sources.relations]
 "exSpot" = "example_places"  # Place
@@ -181,12 +191,18 @@ export = false
 # A standing briefing is declared here, section by section, so another workspace
 # gets another briefing without new code. "$today" is today's date. The tool
 # briefing is offered only with a section.
+# [briefing]
+# today_token = "$today"    # the text that stands for today's date in a where
+
 # [[briefing.sections]]
 # title = "overdue"
 # collection = "example_db"
 # state = "active"
 # fields = ["Name", "Needed by", "Owner"]
 # sort = "Needed by"
+# order = "asc"    # or "desc"
+# limit = 20       # not set, every item
+# offset = 0
 # where = { "Needed by" = { before = "$today" } }
 
 # [[briefing.sections]]
@@ -201,6 +217,17 @@ export = false
 # collection = "example_log"
 # group_by = "Start"
 # bucket = "week"
+
+# Each group measured by a number field: sum, min, max, avg or median of it; the
+# default, count, takes no value_field. include_empty = true also gives the group of
+# the items with nothing in group_by.
+# [[briefing.sections]]
+# title = "cost by place"
+# collection = "example_db"
+# group_by = "Place"
+# metric = "sum"
+# value_field = "Cost"
+# include_empty = true
 
 # -- export contract ---------------------------------------------------------------
 # What the readers of the export rely on: a set of files that breaks it is not

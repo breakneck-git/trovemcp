@@ -241,7 +241,7 @@ def test_the_example_config_shows_a_briefing_and_a_dossier_commented_out(
     scenarios = load_scenarios(copy)
     assert scenarios.projects_collection == "example_places"
     assert [s["title"] for s in scenarios.briefing_sections] == [
-        "overdue", "open items by place", "log by week"
+        "overdue", "open items by place", "log by week", "cost by place"
     ]
     assert scenarios.dossier_limit == 10
 

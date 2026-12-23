@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `search` says which of the collections searched are kept only from a date on
+  (`window_days`): `window_start` gives that date by collection, with `window_note`, as
+  `query` does. Before, a page older than the window was not found with no word of why.
+- `trove.example.toml` shows every key: `token_env`, `[write.accounts]`,
+  `archived_rollup`, `bodies` of a source, `[briefing] today_token`, and `order`,
+  `limit`, `offset`, `metric`, `value_field` and `include_empty` of a section were
+  missing. Its `writes_keep_days` can be uncommented as it stands. README names
+  `today_token`.
 - README begins with a quick start, has examples of a service for launchd and systemd,
   says how to list the property ids `trove.toml` takes, and pins the version in every
   `uvx` command: without one a new release is taken at the next start.
@@ -38,6 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `aggregate` refused for what a field holds, or for a `bucket` that does not fit,
+  names the argument the field came by: `value_field 'Name': sum needs a number…` and
+  `group_by 'Stage': bucket day needs a date field…`, not `condition on …`. Only the
+  text changed. 0.3.1 did so for a field that cannot be named there at all.
+- Not said in 0.3.0: since that version `status` gives `full_error_at` in `sync_state`
+  of each collection, when its last failed full pass began, beside `full_error`.
 - A value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused
   when `trove.toml` is read, by the sync and the server alike, and the refusal names the
   field and the values there are. Before, no page had a date by it: a range answered 0

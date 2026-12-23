@@ -15,7 +15,7 @@ from typing import Any
 
 from trove.config import Collection
 from trove.domain import BUCKETS, Calendar, Reached, bucket_of, date_of
-from trove.errors import BadCondition, TroveError
+from trove.errors import BadCondition, BadGroupBy, BadValueField, TroveError
 
 
 @dataclass(frozen=True)
@@ -184,17 +184,17 @@ def _series_key(key: Any) -> tuple[bool, str, Any]:
 def _check_bucket(fields: list[str], bucket: Any, collection: Collection | None) -> str:
     """A bucket cuts one date; the field it cuts is the date among the fields."""
     if bucket not in BUCKETS:
-        raise BadCondition(fields[0], f"unknown bucket {bucket!r}; known: {', '.join(BUCKETS)}")
+        raise BadGroupBy(fields[0], f"unknown bucket {bucket!r}; known: {', '.join(BUCKETS)}")
     dates = [f for f in fields if collection is not None and f in collection.date_fields]
     if not dates:
         names = ", ".join(fields)
-        raise BadCondition(
+        raise BadGroupBy(
             fields[0],
             f"bucket {bucket} needs a date field and {names} {'is' if len(fields) == 1 else 'are'} "
             "not a date (a date property, or a time a page was created or last edited)",
         )
     if len(dates) > 1:
-        raise BadCondition(
+        raise BadGroupBy(
             dates[1],
             f"bucket {bucket} is ambiguous: {dates[0]} and {dates[1]} are both dates; "
             "group by one of them",
@@ -210,8 +210,8 @@ def _check_numbers(items: list[dict[str, Any]], metric: str, value_field: str) -
         if value in (None, "", []):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise BadCondition(
-                value_field or "value_field",
+            raise BadValueField(
+                value_field,
                 f"{metric} needs a number and {value_field} holds {type(value).__name__} "
                 f"({str(value)[:30]!r})",
             )
@@ -257,12 +257,12 @@ def _check_groupable(group_by: str, key: Any, in_list: bool) -> None:
     rollup, or a column turned into another type whose page is not read again yet.
     """
     if isinstance(key, dict) and "start" in key and not in_list:
-        raise BadCondition(
+        raise BadGroupBy(
             group_by,
             "the field holds a date but is not a date property; it cannot be grouped by",
         )
     if isinstance(key, (dict, list)):
-        raise BadCondition(group_by, "the field's value is composite; it cannot be grouped by")
+        raise BadGroupBy(group_by, "the field's value is composite; it cannot be grouped by")
 
 
 def _loses_a_link(raw: Any, resolve: Callable[[Any], list[str]] | None) -> bool:
