@@ -1144,7 +1144,8 @@ def _schema_version(conn: sqlite3.Connection) -> tuple[int, int | None]:
     return found, needs
 
 
-def _moment(stamp: str | None) -> datetime | None:
+def moment_of(stamp: object) -> datetime | None:
+    """The moment a stamp says; None where it is no text, no time or of no zone."""
     if not isinstance(stamp, str):
         return None
     try:
@@ -1158,7 +1159,7 @@ def _oldest(stamps: list[str | None]) -> str | None:
     """The earliest stamp; None when any is missing or unreadable — that one is older."""
     oldest: tuple[datetime, str] | None = None
     for stamp in stamps:
-        moment = _moment(stamp)
+        moment = moment_of(stamp)
         if moment is None or stamp is None:
             return None
         if oldest is None or moment < oldest[0]:
@@ -1171,7 +1172,7 @@ def _read_at(row: dict[str, Any]) -> str | None:
     `success_at` (an incremental one) and `full_success_at` (a full one, the only
     kind a fresh database has had until its first incremental pass)."""
     marks = [(m, stamp) for stamp in (row["success_at"], row["full_success_at"])
-             if (m := _moment(stamp)) is not None]
+             if (m := moment_of(stamp)) is not None]
     return max(marks)[1] if marks else None
 
 
@@ -1206,13 +1207,13 @@ def _full_overdue(
     has ended since the start, passed or failed, none is overdue, for twice
     `period_s` from the start at most (a full pass that never gets to end is)."""
     error = row["full_error"] if row["full_error"] != STOPPED else None
-    last = _moment(row["full_success_at"])
+    last = moment_of(row["full_success_at"])
     if last is None:
         return f"no full pass has passed yet: {error}" if error else None
-    latest = _moment(row["success_at"])
+    latest = moment_of(row["success_at"])
     if latest is None or (latest - last).total_seconds() <= 2 * period_s:
         return None
-    if _catching_up(row, period_s, now, _moment(started_at)):
+    if _catching_up(row, period_s, now, moment_of(started_at)):
         return None
     return (f"no full pass has passed since {row['full_success_at']}, one is due every "
             f"{period_s / 60:g} minutes" + (f": {error}" if error else ""))
@@ -1236,7 +1237,7 @@ def _catching_up(
     `period_s` before `now`."""
     if started is None or now is None or (now - started).total_seconds() >= 2 * period_s:
         return False
-    ended = [m for m in (_moment(row["full_success_at"]), _moment(row["full_error_at"]))
+    ended = [m for m in (moment_of(row["full_success_at"]), moment_of(row["full_error_at"]))
              if m is not None]
     return not ended or max(ended) < started
 
@@ -1262,14 +1263,14 @@ def _freshness(
     failed = [row for row in failed if row["collection"] not in refused
               or _cause(row["attempt_http"], row["attempt_error"])[1] is not None]
     full_error = _errors([row for row in rows if row["full_error"] != STOPPED], "full_error")
-    moment = _moment(success_at)
+    moment = moment_of(success_at)
     age = None if moment is None else int((now - moment).total_seconds() // 60)
     too_old = age is not None and age > threshold
     failure = _errors(failed, "attempt_error")
     if failure:
         warning: str | None = f"the last sync attempt failed: {failure}"
     elif age is None:
-        missing = [row["collection"] for row in rows if _moment(_read_at(row)) is None]
+        missing = [row["collection"] for row in rows if moment_of(_read_at(row)) is None]
         warning = f"no successful sync pass yet for {', '.join(missing)}: age unknown"
     else:
         why = None
@@ -1277,7 +1278,7 @@ def _freshness(
             why = f"the sync was stopped at {stopped_at}"
         elif too_old:
             attempts = [(m, row["attempt_at"]) for row in rows
-                        if (m := _moment(row["attempt_at"])) is not None]
+                        if (m := moment_of(row["attempt_at"])) is not None]
             last = max(attempts) if attempts else None
             if last is None or (now - last[0]).total_seconds() > threshold * 60:
                 since = f"since {last[1]}" if last else "yet"

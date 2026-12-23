@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after `export_generated_at`, in a `broken` file too. `trove-export-check` counts a
   number it does not know a problem; a file with none, of an earlier version, passes. A
   program that takes the keys of a file by name reads it as before.
+- `trove-export-check --max-age MINUTES` counts it a problem when the rows of a file the
+  contract names were read from Notion longer ago (`freshness.success_at`), or the file
+  does not say when: an export no longer written passed the check for ever. Without it a
+  set of any age passes, as before.
 - README lists every code a refusal begins with, and what each means. Before, the list ended
   in an ellipsis.
 - README says how long a healthy sync may send no heartbeat, and so how patient a monitor
@@ -60,8 +64,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory for it, no right to it, a newer schema, no WAL. It is still 1 when SQLite
   fails (damage, no space left to write the database). A service manager told to start it again after 1 alone needs 2 as well.
 
+- **Breaking:** `trove-export-check` ends with 2, not 1, when nothing was checked: no
+  config, one it cannot take, or one with no `[export.contract]`. 1 is now only a set with
+  something wrong. The lines are the same, on stdout.
+- **Breaking:** `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot
+  take, no database, or with `TROVE_PROFILE` a profile file it cannot use. The line on
+  stderr is the same.
+
 ### Fixed
 
+- `trove-export-check` that meets a set between two renames of the export, on two
+  `export_generated_at` or with a file not there yet, reads the folder once more after a
+  second and judges that. Before, it ended with 1 on a set that was whole a moment later.
 - `aggregate` refused for what a field holds, or for a `bucket` that does not fit,
   names the argument the field came by: `value_field 'Name': sum needs a number…` and
   `group_by 'Stage': bucket day needs a date field…`, not `condition on …`. Only the

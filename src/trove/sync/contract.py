@@ -9,7 +9,9 @@ set is published.
 contract is not published. A collection that cannot be read is no breach of it there
 (its file is `broken` and the set goes out), but `trove-export-check DIR` counts
 it a problem, as it does a missing file, one of a format it does not know
-(`EXPORT_FORMAT`) and mixed stamps: rc 0 is a set the readers can take.
+(`EXPORT_FORMAT`), mixed stamps and, with `--max-age`, a set read too long ago. It ends
+with 0 on a set the readers can take, 1 on one they cannot, and 2 where nothing was
+checked: no contract to go by, or arguments it does not take.
 """
 
 from __future__ import annotations
@@ -18,9 +20,12 @@ import argparse
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from time import sleep
 from typing import Any
 
+from trove.catalog import moment_of
 from trove.config import find_config
+from trove.db import now_utc
 from trove.errors import ConfigInvalid, ConfigNotFound
 from trove.settings import Shape, load_export_contract
 
@@ -29,6 +34,8 @@ Contract = Mapping[str, Shape]
 # The form of an export file, by its number: `export.py` writes it into each, and the
 # check reads no other. It is here and not there, for that module imports this one.
 EXPORT_FORMAT = 1
+# A set met between two renames is read again after this long: they take far less.
+REREAD_AFTER_S = 1.0
 
 
 def _type(value: Any) -> str:
@@ -108,13 +115,43 @@ def check(
     return problems
 
 
-def check_dir(contract: Contract, folder: Path) -> list[str]:
+def _too_old(called: str, answer: Mapping[str, Any], max_age: int) -> str | None:
+    """What is wrong with when the rows of `answer` were read, where that may be
+    `max_age` minutes ago at most by the clock here; None when nothing is. A time to
+    come is not: the clocks of two machines differ."""
+    at = _dig(answer, "freshness.success_at")
+    if at is _MISSING:
+        return f"{called}: `freshness.success_at` missing"
+    moment = moment_of(at)
+    if moment is None:
+        return f"{called}: freshness.success_at is no time: {json.dumps(at)}"
+    if (now_utc() - moment).total_seconds() > max_age * 60:
+        return f"{called}: freshness.success_at {at} is more than {max_age} minutes ago"
+    return None
+
+
+def check_dir(contract: Contract, folder: Path, max_age: int | None = None) -> list[str]:
     """What in the export in `folder` keeps the readers from taking it: a contract
     file missing or unreadable, or of a format this version does not know, a breach of
-    the contract, stamps that differ."""
+    the contract, stamps that differ, rows read more than `max_age` minutes ago.
+
+    The files are renamed into place one by one, so a set met meanwhile has two stamps,
+    or lacks a file the export had not written before: it is read again once, and
+    that reading is the one told."""
     if not folder.is_dir():
         return [f"{folder}: no such folder"]
+    problems, between = _look(contract, folder, max_age)
+    if between:
+        sleep(REREAD_AFTER_S)
+        problems, _ = _look(contract, folder, max_age)
+    return problems
+
+
+def _look(contract: Contract, folder: Path, max_age: int | None) -> tuple[list[str], bool]:
+    """One reading of the folder: its problems, and whether it may have been between
+    two renames of the export."""
     problems: list[str] = []
+    missing = False
     stamps: dict[str, Any] = {}
     for collection in contract:
         path = folder / f"{collection}.json"
@@ -122,6 +159,7 @@ def check_dir(contract: Contract, folder: Path) -> list[str]:
             answer = json.loads(path.read_text("utf-8"))
         except (OSError, ValueError) as exc:
             problems.append(f"{path.name}: {exc}")
+            missing = missing or isinstance(exc, FileNotFoundError)
             continue
         if not isinstance(answer, dict):
             problems.append(f"{path.name}: not an object")
@@ -134,33 +172,57 @@ def check_dir(contract: Contract, folder: Path) -> list[str]:
                             f"this version of Trove reads {EXPORT_FORMAT}")
             continue
         problems += check(contract, collection, answer, path.name)
-    if len(set(stamps.values())) > 1:
+        if max_age is not None and "broken" not in answer:
+            old = _too_old(path.name, answer, max_age)
+            problems += [old] if old is not None else []
+    given = list(stamps.values())
+    differ = any(stamp != given[0] for stamp in given)
+    if differ:
         seen = ", ".join(f"{name} {stamp}" for name, stamp in sorted(stamps.items()))
         problems.append(f"export_generated_at differs: {seen}")
-    return problems
+    return problems, differ or missing
+
+
+def _minutes(text: str) -> int:
+    """The value of `--max-age`."""
+    try:
+        minutes = int(text)
+    except ValueError:
+        minutes = 0
+    if minutes < 1:
+        raise argparse.ArgumentTypeError(f"whole minutes, from 1, not {text!r}")
+    return minutes
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """`trove-export-check [--config FILE] DIR`: the problems, one a line; rc 0 when
-    there are none. The contract is [export.contract] of FILE, else of the trove.toml
-    `find_config` finds; a config that names none is a problem: nothing was checked."""
+    """`trove-export-check [--config FILE] [--max-age MINUTES] DIR`: the problems, one a
+    line; rc 1 when there are any, else 0. The contract is [export.contract] of FILE,
+    else of the trove.toml `find_config` finds; with none, or no config to read it from,
+    rc 2: nothing was checked. argparse ends with 2 alike on arguments it refuses."""
     parser = argparse.ArgumentParser(
         prog="trove-export-check",
         description="Check a Trove export against its readers' contract "
                     "([export.contract] of trove.toml).",
+        epilog="It ends with 0 when the export can be read, 1 when something is wrong with "
+               "it, 2 when nothing was checked.",
     )
     parser.add_argument("dir", type=Path)
     parser.add_argument("--config", type=Path, help="trove.toml (default: TROVE_CONFIG, "
                                                      "~/.config/trove/trove.toml)")
+    parser.add_argument("--max-age", type=_minutes, metavar="MINUTES",
+                        help="the most minutes since the rows of each file were read from "
+                             "Notion (freshness.success_at), from 1 (default: any age)")
     args = parser.parse_args(argv)
     try:
         path = args.config or find_config()
         contract = load_export_contract(path)
     except (ConfigInvalid, ConfigNotFound) as exc:
         print(exc)
-        return 1
-    problems = (check_dir(contract, args.dir) if contract
-                else [f"{path}: no [export.contract]: nothing to check"])
+        return 2
+    if not contract:
+        print(f"{path}: no [export.contract]: nothing to check")
+        return 2
+    problems = check_dir(contract, args.dir, args.max_age)
     for problem in problems:
         print(problem)
     return 1 if problems else 0

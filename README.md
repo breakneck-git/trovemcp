@@ -386,9 +386,9 @@ changes between workspaces**. It holds:
   against it. With none, every set is published. A `broken` file does not hold a set
   back, but `trove-export-check` counts it a problem, as it does a missing file, an
   `export_format` it does not know (a file with none passes) and two
-  `export_generated_at` in the folder. The contract looks at the keys and the types of
+  `export_generated_at` in the folder ([below](#checking-an-export-folder)). The contract looks at the keys and the types of
   the items there are, so it does not see: a property renamed in a collection with no
-  items, an option renamed, what is inside a list or a date, or how old the set is.
+  items, an option renamed, what is inside a list or a date, or how old the set is (`--max-age` does).
   Where it names keys of `item`, a file has to have `items`, a list; an empty one passes.
 
   ```toml
@@ -633,6 +633,30 @@ failed ones: search does not list it again, and that sweep finds the page above 
 trash (or, when Trove trashed it, has it marked gone already) and marks the pages under
 it in the same pass.
 
+### Checking an export folder
+
+`trove-export-check [--config trove.toml] [--max-age MINUTES] <export folder>` says
+whether the programs that read the folder can take what is in it: the files
+`[export.contract]` names, by the keys and types it gives them. It prints one line for
+each problem and ends with one of these codes:
+
+| code | why |
+|---|---|
+| 0 | the set can be read |
+| 1 | something is wrong with it: a file breaks the contract, is missing, cannot be read, is `broken` or has an `export_format` this version does not know; two `export_generated_at`; rows read longer ago than `--max-age`; no such folder |
+| 2 | nothing was checked: no config, one it cannot take or one with no `[export.contract]`; arguments it does not take |
+
+The files of a set are renamed into place one by one. A check that finds two
+`export_generated_at`, or a file missing, waits a second, reads the folder once more and
+tells what it found then.
+
+`--max-age` is the most minutes since the rows of each file were read from Notion: its
+`freshness.success_at` against the clock of the machine the check runs on. It finds an
+export no longer written, and a collection no longer read in an export that is. A time to
+come passes, for two clocks differ. An export is written only after a full pass, so give
+at least twice `[sync] full_interval_s` (900 seconds by default) and the time a full pass
+takes: 40 where one takes ten minutes. Without it a set of any age passes.
+
 ### Heartbeat
 
 `trove-sync` can tell a monitor that it is alive. Set `TROVE_HEARTBEAT_URL` in
@@ -724,7 +748,10 @@ Asked to stop, it gives up the request to Notion it waits for, but for a write i
 sent: that one has 10 s more for its answer, and may have landed if none comes
 (`outcome_unknown`). So give it 20 s to end before it is killed, as launchd does by itself.
 
-Let the service manager start it again after 1 and 2 alike: a volume that was not
+The server, `trove`, ends with 2 too when it cannot begin, and says why in one line on
+stderr: no config, a key it does not take, no database.
+
+Let the service manager start `trove-sync` again after 1 and 2 alike: a volume that was not
 mounted yet is a 2 as well.
 
 ## A damaged database
@@ -919,7 +946,12 @@ the `sqlite3` command line tool.
      manager told to start it again after 1 alone has to be told 2 as well;
    - `trove-export-check` ends with 1 on a file with no list of `items` where
      `[export.contract]` names keys of its items, and its lines begin with the name of
-     the file, not of the collection.
+     the file, not of the collection;
+   - `trove-export-check` ends with 2, not 1, when it checked nothing: no config, one it
+     cannot take, or one with no `[export.contract]`. A script that takes 1 alone for a
+     failure has to take 2 as well;
+   - `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot take, or
+     no database.
 
    Check the `where` and the `state` of your `[briefing]` sections against these: one that
    does not fit answers `broken`.

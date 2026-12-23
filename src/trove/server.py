@@ -13,6 +13,7 @@ import inspect
 import json
 import logging
 import os
+import sys
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
 from functools import wraps
@@ -1315,7 +1316,9 @@ def main() -> None:
         catalog = Catalog(settings, now=now_utc)
         access = Access.from_env(settings, os.environ, lambda: catalog.names)
     except TroveError as exc:
-        raise SystemExit(str(exc)) from None
+        # On stderr: stdout is the client's.
+        print(exc, file=sys.stderr)
+        sys.exit(2)
     build_server(Tools(catalog, scenarios, access)).run(transport="stdio")
 
 

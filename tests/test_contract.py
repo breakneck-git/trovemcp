@@ -9,22 +9,25 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from db_fixtures import NOW_DT, SyncDb, build_for_readers, settings_for, settings_toml
 
+from trove import db
 from trove.errors import ConfigInvalid
 from trove.settings import Settings, load_export_contract, load_settings
 from trove.sync import contract, export
 from trove.sync.export import Exporter, exporter_for
 
 LATER_DT = datetime(2026, 10, 18, 8, 5, tzinfo=UTC)
+FIRST = "2026-10-18T08:00:00.000Z"
 LATER = "2026-10-18T08:05:00.000Z"
 
 CONTRACT_TOML = """
@@ -180,14 +183,14 @@ def test_the_check_without_a_contract_says_it_checked_nothing(
     empty = tmp_path / "empty.toml"
     empty.write_text("", "utf-8")
 
-    assert _check(empty, out) == 1
+    assert _check(empty, out) == 2
     assert "no [export.contract]" in capsys.readouterr().out
 
 
 def test_the_check_of_a_config_that_is_not_there_fails(
     out: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert _check(tmp_path / "nowhere.toml", out) == 1
+    assert _check(tmp_path / "nowhere.toml", out) == 2
     assert "nowhere.toml" in capsys.readouterr().out
 
 
@@ -455,6 +458,16 @@ def test_the_check_takes_the_format_it_knows_and_a_file_that_states_none(
     assert _check(config, tmp_path) == 0
 
 
+def test_stamps_that_are_no_text_are_compared_too(
+    tmp_path: Path, waits: list[float], capsys: pytest.CaptureFixture[str]
+) -> None:
+    config, folder = _two(tmp_path, LATER, LATER)
+    (folder / "log.json").write_text(json.dumps(_answer(export_generated_at=[])), "utf-8")
+
+    assert _check(config, folder) == 1
+    assert "export_generated_at differs" in capsys.readouterr().out
+
+
 def test_the_check_names_a_file_that_is_no_json(
     readers_db: SyncDb, out: Path, given: contract.Contract
 ) -> None:
@@ -485,6 +498,269 @@ def test_the_check_is_installed_as_a_command(
 
     assert (good.returncode, good.stdout) == (0, "")
     assert bad.returncode == 1 and "loans.json" in bad.stdout
+
+
+# -- what the check ends with ---------------------------------------------------------
+
+
+def _log(folder: Path, **over: Any) -> Path:
+    """A folder of one export file, `log.json`, that meets `LOG_TOML`."""
+    folder.mkdir(exist_ok=True)
+    (folder / "log.json").write_text(json.dumps(_answer(**over)), "utf-8")
+    return folder
+
+
+LOG_TOML = '[export.contract.log.item]\nid = ["str"]\n'
+
+
+def _command(*args: str | Path, home: Path) -> subprocess.CompletedProcess[str]:
+    """`trove-export-check` as it is installed, with no config to find by itself."""
+    env = {name: value for name, value in os.environ.items()
+           if not name.startswith(("TROVE_", "XDG_"))}
+    return subprocess.run(
+        [str(Path(sys.executable).with_name("trove-export-check")), *map(str, args)],
+        env={**env, "HOME": str(home)}, check=False, capture_output=True, text=True, timeout=60,
+    )
+
+
+@pytest.mark.parametrize("over", [
+    pytest.param({"items": [{"id": 1}]}, id="contract-broken"),
+    pytest.param({"broken": "gone"}, id="broken"),
+    pytest.param({"export_format": 2}, id="format-not-known"),
+])
+def test_a_set_with_something_wrong_ends_the_check_with_1(
+    tmp_path: Path, over: dict[str, Any]
+) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text(LOG_TOML, "utf-8")
+
+    good = _command("--config", config, _log(tmp_path / "good"), home=tmp_path)
+    bad = _command("--config", config, _log(tmp_path / "bad", **over), home=tmp_path)
+
+    assert (good.returncode, good.stdout, good.stderr) == (0, "", "")
+    assert bad.returncode == 1 and bad.stdout.startswith("log.json: ")
+
+
+def test_a_file_or_a_folder_that_cannot_be_read_ends_the_check_with_1(tmp_path: Path) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text(LOG_TOML, "utf-8")
+    cut = _log(tmp_path / "cut")
+    (cut / "log.json").write_text("{cut", "utf-8")
+    (tmp_path / "empty").mkdir()
+
+    for folder in (cut, tmp_path / "empty", tmp_path / "nowhere"):
+        done = _command("--config", config, folder, home=tmp_path)
+        assert done.returncode == 1 and done.stdout, folder
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param(None, id="no-config"),
+    pytest.param("[export", id="no-toml"),
+    pytest.param("[export.contract.log.item]\nid = []\n", id="contract-refused"),
+    pytest.param("", id="no-contract"),
+])
+def test_a_check_with_no_contract_to_go_by_ends_with_2(tmp_path: Path, text: str | None) -> None:
+    """Nothing was looked at, whatever the set is: this one is not there."""
+    config = tmp_path / "trove.toml"
+    if text is not None:
+        config.write_text(text, "utf-8")
+
+    done = _command("--config", config, tmp_path / "nowhere", home=tmp_path)
+
+    assert done.returncode == 2
+    assert "trove.toml" in done.stdout
+
+
+def test_a_check_that_finds_no_config_by_itself_ends_with_2(tmp_path: Path) -> None:
+    done = _command(_log(tmp_path / "out"), home=tmp_path)
+
+    assert done.returncode == 2
+    assert "trove.toml" in done.stdout
+
+
+@pytest.mark.parametrize("args", [
+    [], ["--nothing", "out"], ["--max-age", "0", "out"], ["--max-age", "-5", "out"],
+    ["--max-age", "1.5", "out"], ["--max-age", "soon", "out"],
+])
+def test_a_check_asked_wrong_ends_with_2(tmp_path: Path, args: list[str]) -> None:
+    done = _command(*args, home=tmp_path)
+
+    assert done.returncode == 2
+    assert done.stderr.startswith("usage: trove-export-check")
+    if "--max-age" in args:
+        assert f"whole minutes, from 1, not {args[1]!r}" in done.stderr
+
+
+# -- a set met between two renames ----------------------------------------------------
+
+
+TWO_TOML = LOG_TOML + '[export.contract.notes.item]\nid = ["str"]\n'
+
+
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The seconds the check waited, none of them waited out."""
+    waited: list[float] = []
+    monkeypatch.setattr(contract, "sleep", waited.append)
+    return waited
+
+
+def _two(tmp_path: Path, log: str | None, notes: str | None) -> tuple[Path, Path]:
+    """A config over `log` and `notes`, and a folder of the two at these stamps (None:
+    the file is not there)."""
+    config, folder = tmp_path / "trove.toml", tmp_path / "out"
+    config.write_text(TWO_TOML, "utf-8")
+    folder.mkdir(exist_ok=True)
+    for name, stamp in (("log", log), ("notes", notes)):
+        if stamp is not None:
+            (folder / f"{name}.json").write_text(
+                json.dumps(_answer(export_generated_at=stamp)), "utf-8")
+    return config, folder
+
+
+@pytest.mark.parametrize("before", [
+    pytest.param(FIRST, id="the-set-before"),
+    pytest.param(None, id="no-set-before"),
+])
+def test_a_set_met_between_two_renames_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    before: str | None,
+) -> None:
+    config, folder = _two(tmp_path, LATER, before)
+    waited: list[float] = []
+
+    def renamed(seconds: float) -> None:
+        waited.append(seconds)
+        _two(tmp_path, LATER, LATER)
+
+    monkeypatch.setattr(contract, "sleep", renamed)
+
+    assert _check(config, folder) == 0
+    assert capsys.readouterr().out == ""
+    assert waited == [1.0]
+
+
+def test_a_set_that_stays_on_two_stamps_is_a_problem_told_once(
+    tmp_path: Path, waits: list[float], capsys: pytest.CaptureFixture[str]
+) -> None:
+    config, folder = _two(tmp_path, LATER, FIRST)
+
+    assert _check(config, folder) == 1
+    assert capsys.readouterr().out == (
+        f"export_generated_at differs: log.json {LATER}, notes.json {FIRST}\n")
+    assert waits == [1.0]
+
+
+def test_the_second_reading_is_the_one_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What the first one found is not told: the files are others now."""
+    config, folder = _two(tmp_path, LATER, FIRST)
+
+    def published(_seconds: float) -> None:
+        _two(tmp_path, LATER, LATER)
+        (folder / "log.json").write_text(json.dumps(
+            _answer(export_generated_at=LATER, broken="gone")), "utf-8")
+
+    monkeypatch.setattr(contract, "sleep", published)
+
+    assert _check(config, folder) == 1
+    assert capsys.readouterr().out == "log.json: broken: gone\n"
+
+
+def test_a_set_of_one_stamp_is_read_once(tmp_path: Path, waits: list[float]) -> None:
+    config, folder = _two(tmp_path, LATER, LATER)
+    assert _check(config, folder) == 0
+
+    (folder / "log.json").write_text("{cut", "utf-8")
+    assert _check(config, folder) == 1
+    assert _check(config, tmp_path / "nowhere") == 1
+
+    assert waits == []
+
+
+# -- how old the set may be -----------------------------------------------------------
+
+
+def _aged(folder: Path, **ago: float) -> Path:
+    """The set of `_log`, its rows read that long before now."""
+    read = db.stamp(db.now_utc() - timedelta(**ago))
+    return _log(folder, freshness={"success_at": read})
+
+
+def test_a_set_read_longer_ago_than_the_most_allowed_ends_the_check_with_1(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text(LOG_TOML, "utf-8")
+    old = _aged(tmp_path / "old", minutes=31)
+    read = json.loads((old / "log.json").read_text("utf-8"))["freshness"]["success_at"]
+
+    done = _command("--config", config, "--max-age", "30", old, home=tmp_path)
+
+    assert done.returncode == 1
+    assert done.stdout == (
+        f"log.json: freshness.success_at {read} is more than 30 minutes ago\n")
+    assert _command("--config", config, "--max-age", "33", old, home=tmp_path).returncode == 0
+    # The age is asked for: without the flag none is too old.
+    assert _command("--config", config, old, home=tmp_path).returncode == 0
+
+
+@pytest.mark.parametrize("now, ends", [("08:30:00", 0), ("08:30:01", 1)])
+def test_the_most_allowed_is_counted_to_the_second(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: str, ends: int
+) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text(LOG_TOML, "utf-8")
+    folder = _log(tmp_path / "out", freshness={"success_at": FIRST})  # at 08:00:00
+    monkeypatch.setattr(
+        contract, "now_utc", lambda: datetime.fromisoformat(f"2026-10-18T{now}+00:00"))
+
+    assert contract.main(["--config", str(config), "--max-age", "30", str(folder)]) == ends
+
+
+def test_a_set_that_says_it_was_read_later_than_now_is_not_old(tmp_path: Path) -> None:
+    """The clocks of two machines differ."""
+    config = tmp_path / "trove.toml"
+    config.write_text(LOG_TOML, "utf-8")
+    ahead = _aged(tmp_path / "ahead", minutes=-90)
+
+    assert contract.main(["--config", str(config), "--max-age", "1", str(ahead)]) == 0
+
+
+@pytest.mark.parametrize("freshness, said", [
+    ({"success_at": None}, "null"),
+    ({"success_at": ""}, '""'),
+    ({"success_at": "yesterday"}, '"yesterday"'),
+    ({"success_at": "2026-10-18T08:00:00"}, '"2026-10-18T08:00:00"'),  # of no zone
+    ({"success_at": 5}, "5"),
+    ({}, None),
+    (None, None),
+])
+def test_a_set_that_does_not_say_when_it_was_read_is_too_old(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], freshness: Any, said: str | None
+) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text(LOG_TOML, "utf-8")
+    folder = _log(tmp_path / "out", freshness=freshness)
+
+    assert contract.main(["--config", str(config), "--max-age", "99999999999999",
+                          str(folder)]) == 1
+    assert capsys.readouterr().out == (
+        "log.json: `freshness.success_at` missing\n" if said is None else
+        f"log.json: freshness.success_at is no time: {said}\n")
+
+
+def test_a_broken_file_is_told_once_whatever_the_age_asked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text(LOG_TOML, "utf-8")
+    (tmp_path / "log.json").write_text(json.dumps(
+        {"export_generated_at": LATER, "export_format": 1, "broken": "gone"}), "utf-8")
+
+    assert contract.main(["--config", str(config), "--max-age", "5", str(tmp_path)]) == 1
+    assert capsys.readouterr().out == "log.json: broken: gone\n"
 
 
 def test_a_breach_past_the_first_item_is_found(given: contract.Contract) -> None:

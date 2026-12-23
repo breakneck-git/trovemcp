@@ -764,7 +764,7 @@ def test_a_missing_profile_file_stops_a_server_with_a_profile(
 
     done = _start(config, {"TROVE_PROFILE": "editor"})
 
-    assert done.returncode != 0
+    assert done.returncode == 2
     assert "profiles.toml is not usable" in done.stderr
 
 
@@ -774,7 +774,7 @@ def test_a_file_that_is_no_database_stops_a_server_with_a_profile(short_dir: Pat
 
     done = _start(_writing_config(other, short_dir), {"TROVE_PROFILE": "editor"})
 
-    assert done.returncode != 0
+    assert done.returncode == 2
     assert "cannot be read" in done.stderr
 
 
@@ -784,7 +784,7 @@ def test_no_database_stops_the_server_at_start(tmp_path: Path) -> None:
 
     done = _start(config)
 
-    assert done.returncode != 0
+    assert done.returncode == 2
     assert "absent.db does not exist" in done.stderr
     assert "run trove-sync first" in done.stderr
 
