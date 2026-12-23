@@ -367,7 +367,9 @@ def _upsert_row(
         body_search.retitle(conn, page["id"], old["props_json"], props_json)
     if changed:
         # Live, it may be back from the trash: the bodies held for it are read.
-        body_queue.release(conn, page["id"])
+        from trove.sync.pages import parent_database
+
+        body_queue.release(conn, page["id"], parent_database(page))
         touched.add(source.data_source_id)
         if old is not None and old["data_source_id"] != source.data_source_id:
             # The page moved here: the collection it left changed as well.

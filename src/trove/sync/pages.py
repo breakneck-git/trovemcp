@@ -73,6 +73,17 @@ def parent_page(page: dict) -> str | None:
     return found if isinstance(found, str) and found else None
 
 
+def parent_database(page: dict) -> str | None:
+    """The id of the database the page is a row of, a wiki too; None for a page that is
+    no row, or where Notion does not name the database."""
+    parent = page.get("parent")
+    if not isinstance(parent, dict) or parent.get("type") not in ("data_source_id",
+                                                                  "database_id"):
+        return None
+    found = parent.get("database_id")
+    return found if isinstance(found, str) and found else None
+
+
 def before_window(page: dict, field_id: str, start: datetime, tz: tzinfo) -> bool:
     """Whether a page read by id has left the window.
 

@@ -236,6 +236,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   description it put back mentions a person. Before, it was refused `version_conflict`
   with no edit made since: Notion names the person in the answer to a write and calls them
   `@Anonymous` in a read of the database. A mention is compared by whom or what it names.
+- `read_body` of a row whose whole database is in the trash says to restore the database,
+  by its id, and the sync tries a body it holds for that again once a row of the database
+  is back. Before, both named the row, which is not what to restore. One more request
+  to Notion tells them apart, sent only for a row already found in the trash.
 - A `trove-sync` refused its `[write] socket`, as beside an older one still at work, has
   changed nothing in the database by then. And what an older one writes while the new one
   cleans the rows of the versions before is kept: before, a row written at that moment

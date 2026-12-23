@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from daemon import DS_MAIN, EDITED, P1, Daemon, page_id
@@ -387,6 +388,77 @@ def test_an_empty_body_under_a_page_in_the_trash_is_body_not_kept(
     assert "markdown" not in answer and "body_version" not in answer
 
 
+WIKI, WIKI_DS = page_id(613), "00000000-0000-4000-c000-000000000613"
+
+
+def _row_of(fake: FakeNotion, kind: str) -> dict:
+    """An empty row of a database under TOP, both in the trash, as Notion serves a row
+    while its database is there; the database, as the fake holds it."""
+    _family(fake)
+    _put(fake, CHILD, [])
+    fake.add_source(WIKI_DS, {"title": [], "properties": {}}, database_id=WIKI)
+    above = {"type": "database_id", "database_id": WIKI}
+    if kind == "database":
+        above = {"type": "data_source_id", "data_source_id": WIKI_DS, "database_id": WIKI}
+    fake.set_parent(CHILD, above)
+    fake.trash(CHILD)
+    database = fake.database(WIKI)
+    database.update(in_trash=True, parent={"type": "page_id", "page_id": TOP})
+    return database
+
+
+@pytest.mark.parametrize("kind", ["wiki", "database"])
+def test_a_row_of_a_database_in_the_trash_says_to_restore_the_database(
+    daemon: Daemon, fake: FakeNotion, kind: str
+) -> None:
+    _row_of(fake, kind)
+
+    answer = _read(daemon, CHILD)
+
+    assert answer["ok"] is False and answer["code"] == "body_not_kept", answer
+    assert f"restore database {WIKI} from the trash" in answer["error"], answer
+    assert CHILD not in answer["error"], answer
+
+
+def test_a_row_of_a_database_that_went_with_its_page_says_to_restore_the_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _row_of(fake, "database")
+    fake.trash(TOP)
+
+    answer = _read(daemon, CHILD)
+
+    assert answer["code"] == "body_not_kept", answer
+    assert f"restore {TOP} from the trash" in answer["error"], answer
+
+
+@pytest.mark.parametrize("above", ["live", 404, 403])
+def test_a_row_alone_in_the_trash_says_to_restore_the_row(
+    daemon: Daemon, fake: FakeNotion, above: Any
+) -> None:
+    """Its database is not in the trash, or the integration may not read it."""
+    _row_of(fake, "database")["in_trash"] = False
+    if above != "live":
+        fake.fail(rf"^/v1/databases/{WIKI}$", above, times=1, method="GET",
+                  code="object_not_found" if above == 404 else "restricted_resource")
+
+    answer = _read(daemon, CHILD)
+
+    assert answer["code"] == "body_not_kept", answer
+    assert f"restore {CHILD} from the trash" in answer["error"], answer
+
+
+def test_an_empty_row_out_of_the_trash_asks_nothing_of_its_database(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _row_of(fake, "database")
+    fake.restore(CHILD)
+    daemon.mark = len(fake.requests)
+
+    assert _read(daemon, CHILD)["markdown"] == ""
+    assert not any(WIKI in path for path in _gets(daemon)), _gets(daemon)
+
+
 def test_the_pages_above_a_row_of_a_wiki_database_end_at_the_row(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -401,7 +473,7 @@ def test_the_pages_above_a_row_of_a_wiki_database_end_at_the_row(
     answer = _read(daemon, CHILD)
 
     assert answer["ok"] is False and answer["code"] == "body_not_kept", answer
-    assert not any(TOP in path for path in _gets(daemon)), _gets(daemon)
+    assert not any(f"/pages/{TOP}" in path for path in _gets(daemon)), _gets(daemon)
 
 
 def test_an_empty_body_out_of_the_trash_is_the_empty_body(

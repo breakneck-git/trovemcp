@@ -96,15 +96,18 @@ def behind(conn: sqlite3.Connection, page_id: str, version: str, now: str) -> No
     )
 
 
-def release(conn: sqlite3.Connection, page_id: str) -> None:
+def release(conn: sqlite3.Connection, page_id: str, database_id: str | None = None) -> None:
     """The bodies held for `page_id` in the trash (`body_held.held`, or in the
     words it said before) tried again at once, their count back at 0: the page is
-    written live. Inside the caller's transaction; run again, it changes none.
+    written live. So are those held for `database_id`, the database it is a row of: a
+    row is live only where its database is. Inside the caller's transaction; run again, it changes none.
     Run for every page written: found by the index `ensure` makes."""
+    held = [body_held.held(page_id), body_held.held_before(page_id)]
+    if database_id is not None:
+        held.append(body_held.held(body_held.database(database_id)))
     conn.execute(
-        "UPDATE body_queue SET not_before = NULL, attempts = 0 WHERE last_error IN (?, ?)",
-        (body_held.held(page_id), body_held.held_before(page_id)),
-    )
+        "UPDATE body_queue SET not_before = NULL, attempts = 0 "
+        f"WHERE last_error IN ({', '.join('?' * len(held))})", held)
 
 
 def first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str,

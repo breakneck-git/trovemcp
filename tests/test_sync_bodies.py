@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 from db_fixtures import host_settings
-from fake_notion import FakeNotion
+from fake_notion import FakeNotion, database_of
 from support import NOTION_VERSION, FakeClock, aged, client_for
 from test_body import block
 
@@ -551,6 +551,43 @@ def test_an_empty_body_under_a_page_in_the_trash_keeps_the_body_before(conn, fak
     assert "trash" in held and stored(conn, CHILD)["error"] == held
     # Still queued: read_body answers the copy as stale.
     assert queued(conn)[page_id(CHILD)]["last_error"] == held
+
+
+@pytest.mark.parametrize("above", ["database_id", "data_source_id"])
+def test_a_body_held_for_a_database_in_the_trash_is_tried_once_a_row_of_it_is_live(
+    conn, fake, above: str
+) -> None:
+    """Notion serves the rows of a database in the trash in the trash too: a body read
+    empty there is held for the database, and tried again at once when any row of it is
+    written live, not once the wait of a failed read is over."""
+    fake.put_page(DS_A, loan(1))
+    fake.put_page(DS_A, loan(2))
+    put_body(fake, page_id(1), [block("paragraph", "kept text")])
+    clock = FakeClock(T0, stop_after=1)
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    assert stored(conn, 1)["markdown"] == "kept text\n"
+
+    db_id = database_of(DS_A)
+    parent = {"type": above, "database_id": db_id,
+              **({"data_source_id": DS_A} if above == "data_source_id" else {})}
+    fake.database(db_id)["in_trash"] = True
+    fake.set_parent(page_id(1), parent)
+    fake.trash(page_id(1))
+    put_body(fake, page_id(1), [])
+    clock.advance(bodies.SWEEP_S + 60)
+    worker_for(conn, fake, clock).drain(60, threading.Event())
+
+    held = queued(conn)[page_id(1)]
+    assert held["last_error"] == body_held.held(body_held.database(db_id))
+    assert held["not_before"] is not None and held["attempts"] == 1
+    assert stored(conn, 1)["markdown"] == "kept text\n"
+
+    back = {**fake.page(page_id(2)), "parent": parent,
+            "last_edited_time": db.stamp(clock.now)}
+    write.upsert_page(conn, LOANS, back, {}, "v2", None, db.stamp(clock.now))
+
+    held = queued(conn)[page_id(1)]
+    assert (held["not_before"], held["attempts"]) == (None, 0)
 
 
 def test_a_body_kept_too_large_read_empty_under_a_page_in_the_trash_is_held(

@@ -50,8 +50,9 @@ itself in the trash too, its parent as it was. A body read empty is checked
 unless an empty copy of the page as it is stands before it (`Worker._emptied`):
 the page and the pages above it are read by id, and where some are in the trash
 the read is not kept, the copy before (if any) stays, and the page waits as a
-failed read does, its error `body_held.held` naming the topmost of them, until that
-page is written back live (`body_queue.release`).
+failed read does, its error `body_held.held` naming the topmost of them, a database
+whose rows went with it too, until that page, or a row of that database, is written
+back live (`body_queue.release`).
 
 The requests a round sends for the bodies of a collection, and how many of its
 bodies it finished, are added to the collection's `sync_runs` row of kind

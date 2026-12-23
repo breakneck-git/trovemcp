@@ -251,16 +251,18 @@ def _answer(blocks: list[dict], with_ids: bool) -> dict[str, Any]:
 
 
 def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
-    """The topmost of the pages in the trash from the page up, read by id up
-    the pages above by `reader`, at most `ABOVE_MAX`: the one whose restore
-    brings the body back (`body_queue.release`). Notion gives the body of a
+    """The topmost of the pages and databases in the trash from the page up, read by
+    id up the pages above by `reader`, at most `ABOVE_MAX`: the one whose restore
+    brings the body back (`body_queue.release`); a database is named as
+    `body_held.database` does. Notion gives the body of a
     page under one in the trash empty, and serves that page in the trash too,
     its parent as it was, under a page or a row of a database alike: so the
     pages above a page in the trash are read on, up to one that is not in it,
     and a page read out of it has none above it in it (None, nothing more
-    read). None too up to a parent that is no page (a data source, a database, a
-    block, the workspace) or one gone (404, `GONE`: not shared, say), which says nothing
-    of the trash beyond the pages found in it below. The page itself gone is
+    read). A row in the trash is there alone or with its database, which is read to
+    tell; one the integration may not read says nothing. None too up to a parent that
+    is neither (a block, the workspace) or one gone (404, `GONE`: not shared, say),
+    which says nothing of the trash beyond the pages found in it below. The page itself gone is
     taken for gone, as the trash. A read that fails otherwise, a 403 too, is
     `Failed`, as the read of the body."""
     current: str | None = page_id
@@ -278,6 +280,17 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
             return found  # the trash, if any, begins below this page
         found = current
         current = pages.parent_page(page)
+        if current is None and (above := pages.parent_database(page)) is not None:
+            try:
+                database = reader.get(client.get_database, above)
+            except Failed as exc:
+                if exc.status in (*GONE, 403):
+                    return found
+                raise
+            if not pages.flagged_gone(database):
+                return found
+            found = body_held.database(above)
+            current = pages.parent_page(database)
     return found
 
 

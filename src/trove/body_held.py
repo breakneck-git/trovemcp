@@ -16,6 +16,12 @@ HELD = ", the page or one above it, is in the trash: Notion gives the body empty
 _HELD_BEFORE = ", and the body before is kept"
 
 
+def database(database_id: str) -> str:
+    """How a database in the trash, its rows there with it, is named in place of the id
+    of a page in the words below."""
+    return f"database {database_id}"
+
+
 def trashed(page_id: str) -> str:
     """What a body read empty is while `page_id`, the page or one above it, is
     in the trash: said by `held`, and by a live `read_body` of a body the sync
@@ -32,7 +38,7 @@ def restore(page_id: str) -> str:
 
 
 def held_page(held: str) -> str:
-    """The page in the trash that `held` (or `held_before`) names."""
+    """The page in the trash that `held` (or `held_before`) names, or the `database`."""
     return held.partition(HELD)[0]
 
 
