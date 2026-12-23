@@ -13,14 +13,30 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from daemon import DS_OTHER, NOW, O21, P2, PROFILES, Daemon, page_id, text
+from daemon import (
+    DS_OTHER,
+    DS_PEOPLE,
+    NOW,
+    O21,
+    P2,
+    PROFILES,
+    T11,
+    T12,
+    Daemon,
+    page_id,
+    person_page,
+    text,
+)
 from fake_notion import FakeNotion
 
 from trove import db, sources
+from trove.catalog import Catalog
+from trove.server import Tools
 from trove.settings import Settings
 from trove.sync import outside, passes, write
 
@@ -280,6 +296,26 @@ def test_a_page_under_a_row_of_any_other_database_is_one_of_the_pages(daemon: Da
     refused = call(daemon, "trash_page", "wiki_only", PLAIN)
     assert refused["ok"] is False and refused["code"] == "forbidden", refused
     assert call(daemon, "trash_page", "pages_only", PLAIN)["ok"] is True
+
+
+def test_a_written_relation_shows_at_once_on_its_other_side_in_a_wiki(
+    short_dir: Path, fake: FakeNotion,
+) -> None:
+    fake.make_wiki(DS_PEOPLE)
+    under = person_page(603, [])
+    fake.put_loose_page(under, {"type": "page_id", "page_id": T11})
+    d = Daemon(short_dir, fake)
+    try:
+        done = d.call(op="update_page", profile="editor", page_id=P2,
+                      expected_version=d.version(P2),
+                      properties={"Owner": [T12, under["id"]]})
+        assert done["ok"] is True, done
+        tools = Tools(Catalog(d.settings, now=lambda: datetime.fromisoformat(NOW)))
+        linked = tools.query("example_people", where={"Back": {"exists": True}})
+    finally:
+        d.close()
+
+    assert {item["id"] for item in linked["items"]} == {T11, T12, under["id"]}
 
 
 def test_a_row_of_the_wiki_is_written_by_the_right_to_the_wiki(daemon: Daemon) -> None:

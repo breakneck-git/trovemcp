@@ -26,7 +26,7 @@ from trove.notion import (
     next_cursor,
 )
 from trove.settings import Settings, Source, bare
-from trove.sources import known
+from trove.sources import is_pages, known
 from trove.sync.pages import (
     EditTimeRefused,
     before_window,
@@ -34,6 +34,7 @@ from trove.sync.pages import (
     flagged_gone,
     props_as_read,
     refused,
+    under_held,
 )
 from trove.sync.write import RunCounters, prune_ids, upsert_page
 from trove.version import page_version
@@ -202,15 +203,22 @@ def sides(conn: sqlite3.Connection, page_ids: Iterable[str]) -> dict[str, set[st
     return out
 
 
-def _source_of(page: dict, synced: tuple[Source, ...]) -> Source | None:
-    """The synced collection the page read by id lives in; None if none or unreadable."""
+def _source_of(page: dict, synced: tuple[Source, ...], held: sqlite3.Row) -> Source | None:
+    """The synced collection the page read by id lives in; None if none or unreadable.
+    Notion names it for a row, but not for a row of a wiki database, whose parent is the
+    database, nor for a page under one, whose parent is the row: such a page is still in
+    the collection that holds it (`held`, its row in `pages`) while its parent is the same."""
     parent = page.get("parent")
-    if not isinstance(parent, dict) or parent.get("type") != "data_source_id":
+    if not isinstance(parent, dict):
         return None
     ds_id = parent.get("data_source_id")
+    if parent.get("type") != "data_source_id":
+        ds_id = held["data_source_id"] if under_held(page, held["parent_json"]) else None
     if not isinstance(ds_id, str):
         return None
-    return next((s for s in synced if bare(s.data_source_id) == bare(ds_id)), None)
+    # `pages` holds a page for its title alone: nothing there has a relation to read.
+    return next((s for s in synced
+                 if bare(s.data_source_id) == bare(ds_id) and not is_pages(s)), None)
 
 
 def reread_reverse(
@@ -249,15 +257,17 @@ def reread_reverse(
     pass would find; it counts in `pages_pruned`.
     """
     counters = RunCounters()
-    stored: dict[str, str] = {}
+    stored: dict[str, sqlite3.Row] = {}
     after = {b: seq for b, seq in (then or {}).items() if b not in pending}
     asked = {**pending, **after}
     for b in [*sorted(pending), *sorted(after)]:
         if read_at.get(b, 0) > asked[b]:
             continue
-        found = conn.execute("SELECT last_edited_time FROM pages WHERE id = ?", (b,)).fetchone()
+        found = conn.execute(
+            "SELECT last_edited_time, data_source_id, parent_json FROM pages WHERE id = ?", (b,)
+        ).fetchone()
         if found is not None:
-            stored[b] = found["last_edited_time"]
+            stored[b] = found
     todo = list(stored)
     synced = known(conn, settings)
     limit = settings.sync.reverse_reread_max if read else 0
@@ -266,12 +276,12 @@ def reread_reverse(
         try:
             page = client.get_page(b)
             fetched_at = client.received_at()
-            source = _source_of(page, synced)
+            source = _source_of(page, synced, stored[b])
             if source is None or flagged_gone(page):
                 counters.rel_deferred += 1
                 continue
             edited_at(page)
-            moved = page["last_edited_time"] != stored[b]
+            moved = page["last_edited_time"] != stored[b]["last_edited_time"]
             window = (windows or {}).get(source.name)
             if window is not None and before_window(page, *window):
                 counters.pages_pruned += prune_ids(conn, source, [b])

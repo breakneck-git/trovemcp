@@ -167,6 +167,58 @@ def test_relation_change_rereads_added_and_removed(fake, conn) -> None:
             run["rel_deferred"]) == (1, 2, 1, 0)
 
 
+def other_is_a_wiki(fake: FakeNotion) -> None:
+    """B1 is a row of the wiki, B2 a page under it: Notion names the parent of neither
+    by the data source."""
+    fake.put_page(DS_OTHER, b_page(1, []))
+    fake.make_wiki(DS_OTHER)
+    fake.put_loose_page(b_page(2, []), {"type": "page_id", "page_id": b_id(1)})
+
+
+def turned(fake: FakeNotion, n: int) -> None:
+    """Notion moves the other side in B, and nothing else of it."""
+    fake.page(b_id(n))["properties"]["Back"]["relation"] = [{"id": page_id(1)}]
+
+
+def test_the_other_side_in_a_wiki_is_read_in_the_same_pass(fake, conn) -> None:
+    fake.put_page(DS, a_page(1, []))
+    other_is_a_wiki(fake)
+    client = client_for(fake)
+    baseline(fake, conn, client)
+    assert back_ids(conn, b_id(1)) == back_ids(conn, b_id(2)) == []
+
+    fake.put_page(DS, a_page(1, [b_id(1), b_id(2)], edited=NEW_EDIT))
+    turned(fake, 1)
+    turned(fake, 2)
+    counters = passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+
+    assert back_ids(conn, b_id(1)) == [page_id(1)]
+    assert back_ids(conn, b_id(2)) == [page_id(1)]
+    assert {row(conn, b_id(n))["data_source_id"] for n in (1, 2)} == {DS_OTHER}
+    assert (counters.rel_reread, counters.rel_deferred) == (2, 0)
+
+
+@pytest.mark.parametrize("parent", [
+    {"type": "page_id", "page_id": page_id(900)},
+    {"type": "database_id", "database_id": page_id(901)},
+    {"type": "workspace", "workspace": True},
+], ids=["another page", "another database", "the workspace"])
+def test_a_page_of_a_wiki_moved_since_waits_for_the_full_pass(fake, conn, parent) -> None:
+    fake.put_page(DS, a_page(1, []))
+    other_is_a_wiki(fake)
+    client = client_for(fake)
+    baseline(fake, conn, client)
+    before = row(conn, b_id(2))
+
+    fake.put_page(DS, a_page(1, [b_id(2)], edited=NEW_EDIT))
+    turned(fake, 2)
+    fake.page(b_id(2))["parent"] = parent
+    counters = passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+
+    assert row(conn, b_id(2)) == before
+    assert (counters.rel_reread, counters.rel_deferred) == (0, 1)
+
+
 @pytest.mark.parametrize("how", ["in_trash", "is_archived", "archived", "404", "403"])
 def test_trashed_b_not_upserted_gone_untouched(fake, conn, how) -> None:
     fake.put_page(DS, a_page(1, []))
