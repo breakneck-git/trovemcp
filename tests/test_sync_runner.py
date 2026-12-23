@@ -2013,6 +2013,20 @@ def test_process_without_token_exits_2(tmp_path: Path, fake) -> None:
     assert fake.requests == []
 
 
+@pytest.mark.parametrize("hosts", ["", "[hosts]\n"])
+def test_process_with_no_host_in_its_config_is_told_to_add_one(tmp_path: Path, hosts: str) -> None:
+    env = process_env(tmp_path, "http://127.0.0.1:9/v1", hosts)
+    del env["TROVE_HOST"]
+    done = subprocess.run(
+        [trove_sync()], env=env, check=False, capture_output=True, text=True, timeout=30
+    )
+    assert done.returncode == 2
+    assert done.stderr == (
+        f"trove-sync: config {tmp_path / 'trove.toml'} is not usable: "
+        "[hosts] has no host: add [hosts.<name>]\n"
+    )
+
+
 def test_process_refuses_a_notion_url_off_this_machine(tmp_path: Path, fake) -> None:
     env = process_env(tmp_path, "https://notion.example.invalid/v1")
     done = subprocess.run([trove_sync()], env=env, check=False, capture_output=True, timeout=30)

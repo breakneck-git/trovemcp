@@ -599,14 +599,14 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
     name = wanted or os.environ.get("TROVE_HOST")
     if not name and len(table) == 1:
         (name,) = table
+    if not table:
+        raise ConfigInvalid(where, f"[hosts] has no host: add [hosts.{name or '<name>'}]")
     if not name:
         raise ConfigInvalid(
             where,
             "no host chosen: set TROVE_HOST to one of: " + ", ".join(sorted(table)),
         )
     if name not in table:
-        if not table:
-            raise ConfigInvalid(where, f"[hosts] has no host: add [hosts.{name}]")
         raise ConfigInvalid(
             where, f"no host {name!r} in [hosts]; available: {', '.join(sorted(table))}"
         )

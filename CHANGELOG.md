@@ -201,6 +201,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sync_meta` in `status` has a new key for it, `heartbeat.withheld_since`.
 - `trove-sync` says in its log when it makes a new database, and that the journal of
   writes of one that was there before is gone with it.
+- A config with no `[hosts.<name>]` is refused with the word to add one. Before, with
+  no `TROVE_HOST` either, it said to set `TROVE_HOST` to one of an empty list.
 
 ## [0.3.1] - 2026-12-22
 
