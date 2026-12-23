@@ -653,15 +653,16 @@ the `sqlite3` command line tool.
    - `[sync] writes_keep_days` is a new key. Put it in only once the new version
      is installed (step 3): neither `trove-sync` nor `trove` of 0.2.5 starts with it.
 
-   In 0.3.2, with nothing to change in `trove.toml`:
-   - `aggregate` by a relation that `[sources.relations]` does not name gives the
-     titles of the related pages as group keys, where it gave their ids;
+   In 0.3.2, with no key of `trove.toml` changed:
+   - `aggregate` by a relation into a database Trove syncs that `[sources.relations]`
+     does not name gives the titles of the related pages as group keys, where it gave
+     their ids;
    - some questions that were answered with nothing, or by the raw text, are refused
      with the reason: a range of dates on a path, or on a field that is no date and
      holds an object or a list; a name on a relation into a database Trove does not
      sync; a lone value on a date, and two dates in `group_by` with a `bucket`,
-     where `trove.toml` does not declare the date. A
-     `[briefing]` section asks the same questions: check yours.
+     where `trove.toml` does not declare the date. A `[briefing]` section asks the
+     same questions: check yours.
 2. **Stop `trove-sync`** and copy the database, as the account that runs it:
 
    ```bash
