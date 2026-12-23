@@ -450,14 +450,17 @@ def test_a_change_of_title_alone_is_stored_but_moves_nothing(fake, conn) -> None
 
 
 def test_a_pass_that_stops_on_the_window_field_still_prunes_the_journal(fake, conn) -> None:
-    run_full(fake, conn, ENTRIES, "2026-09-01T07:00:00.000Z")
-    assert conn.execute("SELECT count(*) FROM sync_runs").fetchone()[0] == 1
+    """All but the last full pass that passed, which stays for its count (`prune_runs`)."""
+    first, last = "2026-08-31T07:00:00.000Z", "2026-09-01T07:00:00.000Z"
+    run_full(fake, conn, ENTRIES, first)
+    run_full(fake, conn, ENTRIES, last)
     fake.set_schema(DS_LOG, without_start())
 
     run_full(fake, conn, ENTRIES, NOW)
 
     assert state(conn, "checkins")["full_error"].startswith("window field deleted")
-    assert [r["started_at"] for r in conn.execute("SELECT started_at FROM sync_runs")] == [NOW]
+    assert [r["started_at"] for r in conn.execute(
+        "SELECT started_at FROM sync_runs ORDER BY started_at")] == [last, NOW]
 
 
 def former_names(conn) -> dict[str, str] | None:
