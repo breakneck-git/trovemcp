@@ -66,25 +66,3 @@ archived_fields = []
 
 [sources.date_fields]
 "rRecv" = "start"  # Received
-
-# What a standing briefing is made of. Sections are declared rather than built
-# in, so a different workspace gets a different briefing without new code.
-[[briefing.sections]]
-title = "in copyedit"
-collection = "manuscripts"
-fields = ["Title", "Editor", "Word count"]
-sort = "Word count"
-limit = 10
-where = { Stage = "Copyedit" }
-
-[[briefing.sections]]
-title = "reviews by week"
-collection = "reviews"
-group_by = "Received"
-bucket = "week"
-
-[[briefing.sections]]
-title = "in the works by editor"
-collection = "manuscripts"
-state = "active"
-group_by = "Editor"

@@ -37,7 +37,6 @@ from test_server_write import _env, _text
 
 from trove import body_search, db
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import BadCondition
 from trove.notion import NotionClient
 from trove.server import Tools
@@ -93,7 +92,7 @@ def kept(sync_db: SyncDb, fake: FakeNotion) -> Bodies:
 
 def tools_for(sync_db: SyncDb, settings: Settings | None = None) -> Tools:
     cat = Catalog(settings or kept_settings(sync_db), now=lambda: NOW_DT)
-    return Tools(cat, Scenarios())
+    return Tools(cat)
 
 
 def ids(answer: dict[str, Any]) -> set[str]:
@@ -172,34 +171,10 @@ def test_the_title_is_searched_with_the_body(kept: Bodies, sync_db) -> None:
     assert ids(answer) == {SAW}  # "Bench saw"
 
 
-def test_a_briefing_section_finds_pages_by_their_body_as_query_does(
-    kept: Bodies, sync_db
-) -> None:
-    kept.put(SAW, "blade guard")
-    kept.put(DRILL, "spare bits")
-    kept.read()
-    section = {"title": "guarded", "collection": "loans",
-               "where": {"body": {"contains": "guard"}}, "fields": ["Name"]}
-    cat = Catalog(kept_settings(sync_db), now=lambda: NOW_DT)
-
-    (answered,) = Tools(cat, Scenarios(briefing_sections=(section,))).briefing(
-        "2026-10-18")["sections"]
-
-    asked = tools_for(sync_db).query("loans", where={"body": {"contains": "guard"}},
-                                     fields=["Name"])
-    assert "broken" not in answered
-    assert ids(answered) == {SAW}
-    assert answered["items"] == asked["items"]
-
-
-def test_a_briefing_for_another_day_reads_its_sections_by_that_day(
-    kept: Bodies, sync_db
-) -> None:
-    """The clock says 2026-10-18, the briefing is for 2026-10-22: every part of a
-    section reads "today" as the 22nd. Due the 20th, the drill (its body read) and
-    the ladder (its body not) are past; the hammer, due the 25th, is coming. So the
-    ladder is no page the body condition misses, and the count by day has the 25th
-    alone."""
+def test_today_is_one_day_in_every_part_of_a_question(kept: Bodies, sync_db) -> None:
+    """It is 2026-10-22. Due the 20th, the drill (its body read) and the ladder (its body
+    not) are past; the hammer, due the 25th, is coming. So the ladder is no page the body
+    condition misses, and the count by day has the 25th alone."""
     sync_db.put("loans", 13, Name="Ladder", Status="Open", Due="2026-10-20")
     sync_db.put("loans", 14, Name="Hammer", Status="Open", Due="2026-10-25")
     kept.put(DRILL, "spare bits")
@@ -209,16 +184,11 @@ def test_a_briefing_for_another_day_reads_its_sections_by_that_day(
         body_queue.forget(sync_db.conn, [LADDER])
         body_queue.edited(sync_db.conn, LADDER, NOW)
     coming = {"Due": {"on_or_after": "today"}}
-    sections = (
-        {"title": "spare", "collection": "loans",
-         "where": {**coming, "body": {"contains": "spare"}}, "sort": "Due"},
-        {"title": "by day", "collection": "loans", "where": coming,
-         "group_by": "Due", "bucket": "day"},
-    )
-    cat = Catalog(kept_settings(sync_db), now=lambda: NOW_DT)
+    cat = Catalog(kept_settings(sync_db), now=lambda: datetime(2026, 10, 22, 8, 0, tzinfo=UTC))
     try:
-        listed, counted = Tools(cat, Scenarios(briefing_sections=sections)).briefing(
-            "2026-10-22")["sections"]
+        tools = Tools(cat)
+        listed = tools.query("loans", {**coming, "body": {"contains": "spare"}}, sort="Due")
+        counted = tools.aggregate("loans", "Due", where=coming, bucket="day")
     finally:
         cat.close()
 

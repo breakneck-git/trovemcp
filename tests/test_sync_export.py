@@ -34,7 +34,6 @@ from support import FakeClock
 from trove import answers, db, sources
 from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import DatabaseBusy
 from trove.server import Tools
 from trove.settings import Settings, Source
@@ -91,7 +90,7 @@ def test_export_file_is_the_query_answer(ex: Exporter, settings: Settings, out: 
     assert ex.export() is True
 
     cat = Catalog(settings, now=lambda: NOW_DT)
-    tools = Tools(cat, Scenarios())
+    tools = Tools(cat)
     for name in EXPORTED:
         got = json.loads((out / f"{name}.json").read_text("utf-8"))
         got.pop("export_generated_at")
@@ -118,7 +117,7 @@ def test_the_file_is_byte_for_byte_the_answer_as_one_json_dumps_wrote_it(
     exporter.close()
 
     cat = Catalog(settings, now=lambda: NOW_DT)
-    tools = Tools(cat, Scenarios())
+    tools = Tools(cat)
     for name in EXPORTED:
         answer = tools.query(name, limit=None, state="any", answer_chars=None)
         whole = json.dumps({"export_generated_at": FIRST, **answer}, ensure_ascii=False)

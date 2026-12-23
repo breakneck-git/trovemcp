@@ -23,7 +23,6 @@ from db_fixtures import (
 )
 
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import BadCondition
 from trove.server import Tools
 from trove.sync import write
@@ -41,14 +40,14 @@ ELSEWHERE = page_id(99)
 @pytest.fixture
 def tools(sync_db: SyncDb) -> Iterator[Tools]:
     cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-    yield Tools(cat, Scenarios())
+    yield Tools(cat)
     cat.close()
 
 
 @pytest.fixture
 def logged(sync_db: SyncDb) -> Iterator[Tools]:
     cat = Catalog(with_loan_checkins(sync_db, page_id(49)), now=lambda: NOW_DT)
-    yield Tools(cat, Scenarios())
+    yield Tools(cat)
     cat.close()
 
 
@@ -121,33 +120,6 @@ def test_a_query_of_what_points_at_a_page_says_the_pointer_is_cut_on_a_page_not_
     assert loans["truncated"] == {"fields": ["Member"], "limit": 25}
 
 
-def test_a_briefing_section_on_a_cut_field_says_so(sync_db: SyncDb) -> None:
-    _cut_member(sync_db)
-    section = {"title": "holding", "collection": "members",
-               "where": {"Loans": {"contains": ELSEWHERE}}}
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-
-    answer = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-11-01")
-
-    assert answer["sections"][0]["count"] == 0
-    assert answer["sections"][0]["truncated"] == CUT_LOANS
-
-
-def test_a_grouped_briefing_section_on_a_cut_field_says_so(sync_db: SyncDb) -> None:
-    # Member 3 matched nothing, but its Loans was cut: it may have matched. The
-    # grouped section must hand `about` the condition and the candidates, or the
-    # cut field is never looked at.
-    _cut_member(sync_db)
-    section = {"title": "holding by status", "collection": "members", "group_by": "Status",
-               "where": {"Loans": {"contains": ELSEWHERE}}}
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-
-    answer = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-11-01")
-
-    assert answer["sections"][0]["item_count"] == 0
-    assert answer["sections"][0]["truncated"] == CUT_LOANS
-
-
 # --- the collection's own freshness --------------------------------------------
 
 
@@ -195,20 +167,10 @@ def test_aggregate_groups_a_time_checkin_by_the_start_it_holds(logged: Tools) ->
     assert answer["without_value"] == 0
 
 
-def test_a_grouped_briefing_section_groups_a_date_on_its_start(sync_db: SyncDb) -> None:
-    section = {"title": "by target", "collection": "loans", "group_by": "Due"}
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-
-    answer = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-11-01")
-
-    assert answer["sections"][0]["groups"] == [{"key": "2026-10-20", "value": 1}]
-    assert answer["sections"][0]["without_value"] == 1
-
-
 def _without_date_rules(sync_db: SyncDb) -> Tools:
     base = settings_for(sync_db.path)
     sources = tuple(replace(source, date_fields={}) for source in base.sources)
-    return Tools(Catalog(replace(base, sources=sources), now=lambda: NOW_DT), Scenarios())
+    return Tools(Catalog(replace(base, sources=sources), now=lambda: NOW_DT))
 
 
 def test_aggregate_groups_a_date_field_the_config_does_not_declare(sync_db: SyncDb) -> None:
@@ -216,17 +178,6 @@ def test_aggregate_groups_a_date_field_the_config_does_not_declare(sync_db: Sync
 
     assert answer["groups"] == [{"key": "2026-10-20", "value": 1}]
     assert answer["without_value"] == 1
-
-
-def test_a_grouped_briefing_section_groups_an_undeclared_date_field(sync_db: SyncDb) -> None:
-    section = {"title": "by target", "collection": "loans", "group_by": "Due"}
-    base = settings_for(sync_db.path)
-    sources = tuple(replace(source, date_fields={}) for source in base.sources)
-    cat = Catalog(replace(base, sources=sources), now=lambda: NOW_DT)
-
-    answer = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-11-01")
-
-    assert answer["sections"][0]["groups"] == [{"key": "2026-10-20", "value": 1}]
 
 
 def test_query_refuses_a_plain_value_on_a_date_field_instead_of_answering_zero(
@@ -240,28 +191,12 @@ def test_query_refuses_a_plain_value_on_a_date_field_instead_of_answering_zero(
     assert tools.query("loans", where={"Due": {"after": "2026-10-19"}})["count"] == 1
 
 
-def test_aggregate_passes_a_value_of_another_type_by(tools: Tools, sync_db: SyncDb) -> None:
+def test_a_value_of_another_type_is_passed_by(tools: Tools, sync_db: SyncDb) -> None:
     _retype(sync_db, "loans", "Fee", "rich_text")
 
+    assert tools.query("loans", where={"Fee": 3})["count"] == 0
     assert tools.aggregate("loans", "Member", where={"Fee": 3})["item_count"] == 0
     assert tools.aggregate("loans", "Member", where={"Name": "Drill"})["item_count"] == 1
-
-
-def test_a_briefing_section_passes_a_value_of_another_type_by(sync_db: SyncDb) -> None:
-    _retype(sync_db, "loans", "Fee", "rich_text")
-    sections: tuple[dict[str, Any], ...] = (
-        {"title": "three", "collection": "loans", "where": {"Fee": 3}},
-        {"title": "by member", "collection": "loans", "where": {"Fee": 3},
-         "group_by": "Member"},
-    )
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-
-    listed, grouped = Tools(cat, Scenarios(briefing_sections=sections)).briefing("2026-11-01")[
-        "sections"
-    ]
-
-    assert listed["count"] == 0
-    assert grouped["item_count"] == 0
 
 
 def test_a_query_of_what_points_at_a_page_passes_a_pointer_of_another_type_by(
@@ -301,24 +236,17 @@ def test_an_unreadable_window_leaves_the_answer_and_says_it_cannot_tell(
     assert answer["freshness"]["success_at"] == NOW
 
 
-def test_aggregate_and_a_briefing_section_cap_the_ids_outside_the_window(
-    logged: Tools, sync_db: SyncDb
-) -> None:
+def test_aggregate_caps_the_ids_outside_the_window(logged: Tools, sync_db: SyncDb) -> None:
     sync_db.put("loans", 14, Name="Busy", raw={"p018": {
         "id": "p018", "type": "relation",
         "relation": [{"id": page_id(1000 + n)} for n in range(30)], "has_more": False,
     }})
-    section = {"title": "by state", "collection": "loans", "group_by": "Status"}
-    scenarios = Scenarios(briefing_sections=(section,))
-    cat = Catalog(with_loan_checkins(sync_db, page_id(49)), now=lambda: NOW_DT)
 
-    asked = logged.aggregate("loans", "Status")["outside_window"]["Checkins"]
-    briefed = Tools(cat, scenarios).briefing("2026-10-18")["sections"][0]["outside_window"]["Checkins"]
+    marked = logged.aggregate("loans", "Status")["outside_window"]["Checkins"]
 
-    for marked in (asked, briefed):
-        assert marked["count"] == 31
-        assert marked["truncated"] is True
-        assert len(marked["ids"]) == 20
+    assert marked["count"] == 31
+    assert marked["truncated"] is True
+    assert len(marked["ids"]) == 20
 
 
 # --- a field the collection does not have is refused, not answered around -------
@@ -511,19 +439,6 @@ def test_a_list_as_the_one_id_is_refused_naming_the_operator_for_several(
     )
 
 
-def test_a_briefing_section_reads_an_id_as_query_does(sync_db: SyncDb) -> None:
-    sync_db.put("loans", 90, as_id=LETTERED, Name="Lathe")
-    sections = ({"title": "one", "collection": "loans", "where": {"id": BARE}},
-                {"title": "none", "collection": "loans", "where": {"id": "Lathe"}})
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-
-    found, refused = Tools(cat, Scenarios(briefing_sections=sections)).briefing()["sections"]
-    cat.close()
-
-    assert found["count"] == 1
-    assert refused["broken"] == "invalid_value: 'Lathe' is not a page id"
-
-
 # --- a page id as the value of a relation or at the end of a path --------------------
 
 MEMBER = "00000000-0000-4000-8000-00000000beef"
@@ -536,7 +451,7 @@ def linked(sync_db: SyncDb) -> Iterator[Tools]:
     sync_db.put("members", 90, as_id=MEMBER, Name="Ines", Loans=[page_id(90)])
     sync_db.put("loans", 90, Name="Lathe", Member=[MEMBER])
     cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-    yield Tools(cat, Scenarios())
+    yield Tools(cat)
     cat.close()
 
 
@@ -588,7 +503,7 @@ def test_a_relation_the_sync_does_not_follow_reads_an_id_the_same_way(
     srcs = tuple(replace(s, relations={}) for s in settings.sources if s.name != "members")
     sync = replace(settings.sync, exclude=(ds_id(2),))
     cat = Catalog(replace(settings, sources=srcs, sync=sync), now=lambda: NOW_DT)
-    tools = Tools(cat, Scenarios())
+    tools = Tools(cat)
 
     plain = MEMBER.replace("-", "")
 
@@ -651,35 +566,6 @@ def test_aggregate_refuses_a_bucket_on_a_field_that_is_not_a_date(tools: Tools) 
         tools.aggregate("loans", "Due", bucket="year")
 
 
-def test_a_grouped_briefing_section_can_bucket_a_date(sync_db: SyncDb) -> None:
-    sections = (
-        {"title": "by month", "collection": "loans", "group_by": "Due", "bucket": "month"},
-        {"title": "bad", "collection": "loans", "group_by": "Name", "bucket": "month"},
-    )
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-
-    good, bad = Tools(cat, Scenarios(briefing_sections=sections)).briefing("2026-11-01")["sections"]
-
-    assert good["groups"] == [{"key": "2026-10", "value": 1}]
-    assert good["bucket"] == "month"
-    assert "not a date" in bad["broken"]
-
-
-def test_a_briefing_section_with_a_bucket_and_no_group_by_is_broken_not_ignored(
-    sync_db: SyncDb,
-) -> None:
-    sections = (
-        {"title": "listed", "collection": "loans", "bucket": "month"},
-        {"title": "fine", "collection": "loans", "where": {"Name": "Drill"}},
-    )
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-
-    listed, fine = Tools(cat, Scenarios(briefing_sections=sections)).briefing("2026-11-01")["sections"]
-
-    assert "bucket" in listed["broken"] and "group_by" in listed["broken"]
-    assert fine["count"] == 1
-
-
 # --- two axes and the averages through the tools ---------------------------------
 
 
@@ -732,24 +618,6 @@ def test_aggregate_buckets_the_date_axis_of_a_pair(logged: Tools) -> None:
     assert answer["bucket"] == "hour"
 
 
-def test_a_grouped_briefing_section_can_group_by_two_fields(sync_db: SyncDb) -> None:
-    sections = (
-        {"title": "pair", "collection": "loans", "group_by": ["Member", "Status"]},
-        {"title": "three", "collection": "loans", "group_by": ["Member", "Status", "Name"]},
-    )
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-
-    pair, three = Tools(cat, Scenarios(briefing_sections=sections)).briefing("2026-11-01")["sections"]
-
-    assert pair["group_by"] == ["Member", "Status"]
-    # Equal sizes are listed by name.
-    assert pair["groups"] == [
-        {"key": {"Member": "Greta", "Status": "Done"}, "value": 1},
-        {"key": {"Member": "Greta", "Status": "Open"}, "value": 1},
-    ]
-    assert "at most two" in three["broken"]
-
-
 def _mixed_points(sync_db: SyncDb) -> None:
     """Two loans on one day, one with a number in Fee and one with text in it."""
     sync_db.put("loans", 13, Name="num", Status="Open", Due="2026-10-20", Fee=3)
@@ -763,21 +631,27 @@ def test_aggregate_by_a_bucketed_date_and_a_field_of_mixed_types_answers(
     _mixed_points(sync_db)
 
     answer = tools.aggregate("loans", ["Due", "Fee"], bucket="day", include_empty=True)
+    held = tools.aggregate("loans", ["Due", "Fee"], bucket="day")
 
     assert {group["key"]["Due"] for group in answer["groups"]} == {"2026-10-20", None}
+    assert {group["key"]["Due"] for group in held["groups"]} == {"2026-10-20"}
     assert answer["group_by"] == ["Due", "Fee"]
 
 
-def test_a_grouped_briefing_section_with_a_bucket_and_mixed_types_answers(sync_db: SyncDb) -> None:
-    _mixed_points(sync_db)
-    section = {"title": "mixed", "collection": "loans", "group_by": ["Due", "Fee"],
-               "bucket": "day"}
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
+def test_aggregate_counts_only_the_state_it_is_asked_for(tools: Tools) -> None:
+    assert tools.aggregate("loans", "Member")["groups"] == [{"key": "Greta", "value": 2}]
+    assert tools.aggregate("loans", "Member", state="active")["groups"] == [
+        {"key": "Greta", "value": 1}]
 
-    got = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-11-01")["sections"][0]
 
-    assert "broken" not in got
-    assert sum(group["value"] for group in got["groups"]) >= 2
+def test_the_order_and_the_offset_of_a_query_reach_its_items(tools: Tools) -> None:
+    def named(**asked: Any) -> list[str]:
+        return [item["Name"] for item in tools.query("loans", sort="Name", **asked)["items"]]
+
+    names = named()
+    assert len(set(names)) > 1
+    assert named(order="desc") == names[::-1]
+    assert named(offset=1) == names[1:]
 
 
 def test_aggregate_answers_a_string_group_by_with_a_string(tools: Tools) -> None:
@@ -859,30 +733,6 @@ def test_an_aggregate_by_a_path_passes_by_a_page_whose_first_step_is_of_another_
     assert tools.aggregate("loans", "Status", where=BY_PATH)["item_count"] == before
 
 
-def test_a_briefing_section_by_a_path_passes_by_a_page_whose_first_step_is_of_another_type(
-    sync_db: SyncDb,
-) -> None:
-    section = {"title": "open", "collection": "loans", "where": BY_PATH}
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-    briefing = Tools(cat, Scenarios(briefing_sections=(section,)))
-    before = briefing.briefing("2026-11-01")["sections"][0]["count"]
-    _mistyped_member(sync_db)
-
-    assert briefing.briefing("2026-11-01")["sections"][0]["count"] == before
-
-
-def test_a_grouped_briefing_section_by_a_path_passes_by_a_page_whose_first_step_is_of_another_type(
-    sync_db: SyncDb,
-) -> None:
-    section = {"title": "open", "collection": "loans", "group_by": "Status", "where": BY_PATH}
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-    briefing = Tools(cat, Scenarios(briefing_sections=(section,)))
-    before = briefing.briefing("2026-11-01")["sections"][0]["item_count"]
-    _mistyped_member(sync_db)
-
-    assert briefing.briefing("2026-11-01")["sections"][0]["item_count"] == before
-
-
 # --- a target collection that is gone is not asked about until a link needs it -------
 
 
@@ -898,20 +748,6 @@ def test_an_empty_aggregate_by_a_relation_answers_though_its_target_is_gone(
     answer = tools.aggregate("loans", "Member", where={"id": {"eq": ELSEWHERE}})
 
     assert answer["item_count"] == 0 and answer["groups"] == []
-
-
-def test_an_empty_grouped_briefing_section_answers_though_its_target_is_gone(
-    sync_db: SyncDb,
-) -> None:
-    _members_gone(sync_db)
-    section = {"title": "t", "collection": "loans", "group_by": "Member",
-               "where": {"id": {"eq": ELSEWHERE}}}
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-
-    got = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-11-01")["sections"][0]
-
-    assert got["item_count"] == 0 and got["groups"] == []
-    assert "broken" not in str(got)
 
 
 # --- a field of a type nobody reads, asked among the fields ----------------------
@@ -947,26 +783,6 @@ def test_fields_all_returned_say_nothing_is_left_out(tools: Tools, sync_db: Sync
     answer = tools.query("loans", where={"Name": "Glitter"}, fields=["Name"])
 
     assert "fields_not_returned" not in answer
-
-
-def test_a_briefing_section_leaves_a_field_of_a_type_not_supported_out_as_query_does(
-    tools: Tools, sync_db: SyncDb
-) -> None:
-    """Notion may change a field's type with no word in the config: the section
-    answers the rest, as query does, and is not broken whole."""
-    _add_sparkle(sync_db)
-    section = {"title": "glitter", "collection": "loans", "where": {"Name": "Glitter"},
-               "fields": ["Name", "Sparkle"]}
-    cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-
-    (answered,) = Tools(cat, Scenarios(briefing_sections=(section,))).briefing(
-        "2026-11-01")["sections"]
-
-    asked = tools.query("loans", where={"Name": "Glitter"}, fields=["Name", "Sparkle"])
-    assert "broken" not in answered
-    assert answered["items"] == asked["items"]
-    assert answered["fields_not_returned"] == {"Sparkle": "type sparkle is not supported"}
-    assert "Sparkle: type sparkle is not supported" in answered["degraded"]
 
 
 @pytest.mark.parametrize("ask", [{"where": {"Sparkle": "x"}}, {"sort": "Sparkle"},

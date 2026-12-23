@@ -12,7 +12,6 @@ import pytest
 from db_fixtures import NOW, NOW_DT, SyncDb, schema, settings_for
 
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import BadCondition, CollectionUnavailable, UnknownCollection
 from trove.server import Tools
 from trove.settings import Settings
@@ -31,8 +30,8 @@ def declaring(path: Any, **roles: Any) -> Settings:
         for source in base.sources))
 
 
-def tools_of(settings: Settings, scenarios: Scenarios | None = None) -> Tools:
-    return Tools(Catalog(settings, now=lambda: NOW_DT), scenarios or Scenarios())
+def tools_of(settings: Settings) -> Tools:
+    return Tools(Catalog(settings, now=lambda: NOW_DT))
 
 
 ASKED: list[Callable[[Tools, str, str], Any]] = [
@@ -149,18 +148,3 @@ def test_what_was_refused_before_is_refused_in_the_same_words(
     sync_db.fail("loans", NOW, "Notion answered 404", http=404)
     with pytest.raises(CollectionUnavailable, match="the data source is gone"):
         ask(tools, "loans", "active")
-
-
-def test_a_section_with_a_state_nothing_tells_is_broken_and_the_others_answer(
-    sync_db: SyncDb,
-) -> None:
-    tools = tools_of(declaring(sync_db.path), Scenarios(briefing_sections=(
-        {"title": "open", "collection": "loans", "state": "active"},
-        {"title": "open by member", "collection": "loans", "state": "active",
-         "group_by": "Member"},
-        {"title": "all", "collection": "loans"},
-    )))
-
-    listed, grouped, every = tools.briefing()["sections"]
-    assert "closed_status" in listed["broken"] and "closed_status" in grouped["broken"]
-    assert every["count"] == 2

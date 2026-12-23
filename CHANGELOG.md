@@ -13,14 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`window_days`): `window_start` gives that date by collection, with `window_note`, as
   `query` does. Before, a page older than the window was not found with no word of why.
 - `trove.example.toml` shows every key: `token_env`, `[write.accounts]`,
-  `archived_rollup`, `bodies` of a source, `[briefing] today_token`, and `order`,
-  `limit`, `offset`, `metric`, `value_field` and `include_empty` of a section were
-  missing. Its `writes_keep_days` can be uncommented as it stands. README names
-  `today_token`.
+  `archived_rollup` and `bodies` of a source were missing. Its `writes_keep_days` can be
+  uncommented as it stands.
 - README begins with a quick start, has examples of a service for launchd and systemd,
   says how to list the property ids `trove.toml` takes, and pins the version in every
   `uvx` command: without one a new release is taken at the next start.
-- `query`, `aggregate` and the sections of `briefing` say who the people in them are:
+- `query` and `aggregate` say who the people in them are:
   `people` gives by id the `name` and the `type` (`person`, `bot` or `group`) of each
   person the answer holds, in a people property, in who created or last edited a page, or
   in a rollup of these. The fields hold ids as before, and an answer with no person in it
@@ -41,8 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relations whose `target` is the collection of the page, then `query` each collection that
   has one: `query("example_db", where={"Place": {"contains": "<page id>"}},
   state="active", limit=25)`. README, *What points at a page*, has it in full.
-- **Breaking:** `state` `"active"` or `"closed"` is refused, by `query`, `aggregate` and a
-  section of `briefing`, for a database where `trove.toml` declares nothing that closes a
+- **Breaking:** the tool `briefing` and its tables `[briefing]` and `[[briefing.sections]]`
+  are removed. Delete them from `trove.toml` before you upgrade: with them the same three
+  commands end with 2, and the line names every table of a removed tool the file has.
+  Instead, ask each section yourself and keep the set in a prompt or a skill: a section
+  with a `group_by` is one call of `aggregate`, any other one of `query`, with the same
+  arguments but `title`, and `"today"` where `"$today"` stood:
+  `query("example_db", where={"Due": {"before": "today"}}, state="active", sort="Due")`.
+- **Breaking:** `state` `"active"` or `"closed"` is refused, by `query` and
+  `aggregate`, for a database where `trove.toml` declares nothing that closes a
   page: no `archived_fields`, no `archived_rollup` and no `status_field` with
   `closed_status`. The refusal names these keys and `state` `"any"`. It is refused for
   `pages` too, which have no status and no archive. Before, `"active"` gave every page and
@@ -104,14 +109,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** an empty test of a field, such as `{"Name": {}}`, is refused, as an empty
   alternative of `any_of` is. Before, it matched every item. An empty `where` is every
   item as before.
-- **Breaking:** a `[[briefing.sections]]` entry with a `group_by` and a `limit`, a `sort`
-  or `fields` answers `broken` with the reason, as with an `order` or an `offset`; the
-  other sections answer. Before, the three were not read, with no word of it, a field
-  the database lacks among them.
-- **Breaking:** a section of `briefing` that lists items stops past 100000 characters of
-  JSON, as `query` does, and then says `cut: "chars"` and `next_offset`; `count` is of all
-  that matched. Before, a section without a `limit` gave every item, however long. There
-  is still no default `limit`.
 - **Breaking:** a number is compared with a number alone and a checkbox with `true` or
   `false` alone, null aside, at the end of a path too; `contains` on either is refused.
   Before, `{"Fee": true}` found the items with 1 there and `{"Paid": 1}` the ticked ones,

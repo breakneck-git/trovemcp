@@ -21,7 +21,6 @@ from test_sync_runner import DS_A, DS_B, T0, loan, make_runner, page_id, setting
 
 from trove import db
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.server import Tools
 from trove.settings import Settings
 from trove.sync import write
@@ -69,7 +68,7 @@ def runner(
 @pytest.fixture
 def tools(runner: Runner, settings: Settings, clock: FakeClock) -> Iterator[Tools]:
     catalog = Catalog(settings, now=lambda: clock.now)
-    yield Tools(catalog, Scenarios())
+    yield Tools(catalog)
     catalog.close()
 
 

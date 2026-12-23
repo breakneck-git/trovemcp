@@ -25,7 +25,6 @@ from test_body_search import Bodies, kept, kept_settings  # noqa: F401 - fixture
 
 from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.server import Tools
 from trove.write_base import Refused
 from trove.write_protocol import WRITE_VALUE_CHARS_MAX
@@ -35,12 +34,12 @@ LONG = ANSWER_CHARS_MAX // 4
 
 
 def tools_for(sync_db: SyncDb) -> Tools:
-    return Tools(Catalog(settings_for(sync_db.path), now=lambda: NOW_DT), Scenarios())
+    return Tools(Catalog(settings_for(sync_db.path), now=lambda: NOW_DT))
 
 
 def search_tools(sync_db: SyncDb) -> Tools:
     """Tools over the file with bodies kept for loans, as `search` needs them."""
-    return Tools(Catalog(kept_settings(sync_db), now=lambda: NOW_DT), Scenarios())
+    return Tools(Catalog(kept_settings(sync_db), now=lambda: NOW_DT))
 
 
 def size(answer: dict[str, Any]) -> int:

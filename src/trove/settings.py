@@ -1,11 +1,8 @@
 """Sync, host and source settings, read from trove.toml.
 
-The sync's configuration sits beside the briefing's in the same file but is read
-separately: this module reads [sync], [hosts.*], [[sources]] and [write], and
-refuses a table it does not know at the top level; [briefing] is `scenarios.py`'s,
-read with the same `read_toml`, `as_table` and `reject_unknown`. Every mistake in
-them is a ConfigInvalid that names the key and, where there is one, the source — a
-traceback would tell the person who mistyped nothing.
+This module reads every table of the file and refuses one it does not know. Every
+mistake in them is a ConfigInvalid that names the key and, where there is one, the
+source — a traceback would tell the person who mistyped nothing.
 """
 
 from __future__ import annotations
@@ -331,8 +328,15 @@ def _types(raw: Any, label: str, where: str) -> Mapping[str, tuple[str, ...]]:
     return MappingProxyType(keys)
 
 
-# Tables trove.toml may hold at the top level; [briefing] is read by scenarios.py.
-_TOP_LEVEL = {"sync", "hosts", "sources", "write", "export", "bodies", "briefing"}
+# Tables trove.toml may hold at the top level.
+_TOP_LEVEL = {"sync", "hosts", "sources", "write", "export", "bodies"}
+# Tables an earlier version took and this one does not: what each was for, and what to
+# do instead. The one list of them, for every command that reads the file.
+_REMOVED = {
+    "briefing": "the tool briefing is removed: ask query or aggregate what each section asked",
+    "dossier": "the tool project_dossier is removed: README, What points at a page, says "
+               "what to ask instead",
+}
 # sun_path is 104 bytes on macOS, 108 on Linux, the closing NUL included.
 _SOCKET_PATH_MAX = 103
 
@@ -718,11 +722,11 @@ def _is_count(value: Any) -> TypeGuard[int]:
 
 
 def _refuse_unknown_tables(raw: dict[str, Any], where: str) -> None:
-    """Refuse a table trove.toml does not take; that of a removed tool by its name."""
-    if "dossier" in raw:
-        raise ConfigInvalid(
-            where, "the tool project_dossier is removed: delete [dossier] from the file "
-                   "(README, What points at a page, says what to ask instead)")
+    """Refuse a table trove.toml does not take. Those an earlier version took are named
+    all at once, each with what to do instead: the file is edited one time."""
+    held = [f"[{table}] ({instead})" for table, instead in _REMOVED.items() if table in raw]
+    if held:
+        raise ConfigInvalid(where, f"delete what this version no longer takes: {', '.join(held)}")
     reject_unknown(raw, _TOP_LEVEL, "the file", where)
 
 

@@ -41,9 +41,7 @@ from trove.version import page_version
 
 EXAMPLE_TOML = Path(__file__).resolve().parents[1] / "trove.example.toml"
 LATER = "2026-10-18T08:05:00.000Z"
-TOOLS = {"describe", "query", "search", "aggregate", "briefing", "status", "writes"}
-# The least that makes `briefing` a tool of the server.
-SECTION = '\n[[briefing.sections]]\ntitle = "loans"\ncollection = "loans"\n'
+TOOLS = {"describe", "query", "search", "aggregate", "status", "writes"}
 
 
 def _env(config: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -278,32 +276,6 @@ def _names(config: Path) -> set[str]:
     return set(_calls(config, [])[0])
 
 
-def test_the_briefing_is_offered_only_where_the_config_declares_a_section(
-    db_file: Path, tmp_path: Path
-) -> None:
-    config = tmp_path / "server.toml"
-    config.write_text(settings_toml(db_file))
-    names, (called,) = _calls(config, [("briefing", {})])
-
-    assert "briefing" not in names
-    assert called.is_error
-
-    # The table alone declares none.
-    config.write_text(settings_toml(db_file) + '\n[briefing]\ntoday_token = "$now"\n')
-    assert "briefing" not in _names(config)
-
-    config.write_text(settings_toml(db_file) + SECTION)
-    assert "briefing" in _names(config)
-
-
-def test_briefing_answers_over_stdio(server_config: Path) -> None:
-    _, result = _call(server_config, "briefing", {"today": "2026-11-01"})
-
-    payload = _payload(result)
-    assert [s["title"] for s in payload["sections"]] == ["due back", "loans per member"]
-    assert [i["Name"] for i in payload["sections"][0]["items"]] == ["Drill"]
-
-
 def test_an_answer_says_when_the_field_it_read_may_be_truncated(
     server_config: Path, sync_db: SyncDb
 ) -> None:
@@ -341,17 +313,16 @@ def test_envelope_keys(server_config: Path) -> None:
             ("query", {"collection": "loans", "fields": ["Name"]}),
             ("query", {"collection": "checkins"}),
             ("aggregate", {"collection": "loans", "group_by": "Member"}),
-            ("briefing", {"today": "2026-11-01"}),
             ("status", {}),
         ],
     )
     assert set(names) == TOOLS
-    describe, loans, entries, grouped, briefing, status = map(_payload, results)
-    for payload in (describe, loans, entries, grouped, briefing, status):
+    describe, loans, entries, grouped, status = map(_payload, results)
+    for payload in (describe, loans, entries, grouped, status):
         assert payload["freshness"]["success_at"] == NOW
         assert payload["freshness"]["full_success_at"] == NOW
 
-    for block in (*describe["collections"].values(), *briefing["sections"]):
+    for block in describe["collections"].values():
         assert block["degraded"] == []
         assert block["freshness"]["success_at"] == NOW
     # query and aggregate carry their block at the top: its own stamps beside the oldest.
@@ -767,7 +738,7 @@ def test_with_no_collection_at_all_the_server_starts_and_says_what_to_do(tmp_pat
     def refused(exclude: list[str]) -> None:
         config.write_text(text + f"[sync]\nexclude = {json.dumps(exclude)}\n")
         names, results = _calls(config, calls)
-        assert set(names) == TOOLS - {"briefing"}
+        assert set(names) == TOOLS
         for (tool, _args), result in zip(calls, results, strict=True):
             assert result.is_error, tool
             assert result.content[0].text.endswith(

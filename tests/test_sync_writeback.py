@@ -29,7 +29,6 @@ from support import NOTION_VERSION, FakeClock, client_for
 
 from trove import db, sources
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.notion import REFUSALS_IN_A_ROW, NotionClient
 from trove.profiles import ProfileStore
 from trove.server import Tools
@@ -859,7 +858,7 @@ def test_a_failure_of_ours_in_the_writeback_shows_in_status_and_heartbeat(
                                                     db_path=tmp_path / "trove.db"))
     catalog = Catalog(settings, now=lambda: T0)
     try:
-        runs_shown = Tools(catalog, Scenarios()).status()["sync_runs"]
+        runs_shown = Tools(catalog).status()["sync_runs"]
     finally:
         catalog.close()
     (shown,) = [run for run in runs_shown if run["kind"] == "writeback"]

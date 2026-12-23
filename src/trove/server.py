@@ -46,7 +46,7 @@ from trove import answers, body_held, write_tools
 from trove.body import NOT_CARRIED, visible
 from trove.catalog import BODY_REBUILT, BODY_STATE, Answer, Catalog, KeptBody, NotKept
 from trove.cli import answer_flags
-from trove.config import Scenarios, find_config
+from trove.config import find_config
 from trove.db import now_utc
 from trove.describe import WINDOW_NOTE
 from trove.describe import describe as describe_database
@@ -57,8 +57,6 @@ from trove.errors import (
     TroveError,
 )
 from trove.query import BODY_TEXT_MAX, body_texts
-from trove.scenarios import briefing as build_briefing
-from trove.scenarios import load_scenarios
 from trove.schema_map import BODY
 from trove.selection import aggregated
 from trove.settings import canonical_or_same, load_settings
@@ -97,16 +95,15 @@ ASKS_IN_CALL = "2026-07-28"
 
 
 class Tools:
-    """The six tools as plain functions of one Catalog, each returning its answer.
+    """The tools as plain functions of one Catalog, each returning its answer.
 
     The envelope's `freshness` is that of the oldest collection the answer
     touched, and is taken after the items: a collection reread on the way is
     reported by the stamps of that reread.
     """
 
-    def __init__(self, catalog: Catalog, scenarios: Scenarios, access: Access | None = None) -> None:
+    def __init__(self, catalog: Catalog, access: Access | None = None) -> None:
         self._catalog = catalog
-        self._scenarios = scenarios
         self.access = access or Access()
 
     @property
@@ -114,11 +111,6 @@ class Tools:
         """Whether read_body is here: a daemon to read Notion live, or the
         sync's copy of bodies to answer from."""
         return self.access.reads_live or self._catalog.keeps_bodies
-
-    @property
-    def offers_briefing(self) -> bool:
-        """Whether briefing is here: the config declares a section of it."""
-        return bool(self._scenarios.briefing_sections)
 
     def describe(self) -> dict[str, Any]:
         answer = self._catalog.answer()
@@ -215,7 +207,7 @@ class Tools:
                            calendar=answer.calendar(), metric=metric, value_field=value_field,
                            state=state, include_empty=include_empty, bucket=bucket)
         result, block = found.result, found.block
-        touched = answers.touched(answer, [block]) + found.targets + found.read
+        touched = answers.touched(answer, block) + found.targets + found.read
         return answers.wrap(answer, touched, {
             **answers.own_freshness(block),
             "group_by": result.group_by,
@@ -231,13 +223,6 @@ class Tools:
                 if result.counted_in_several_groups else {}
             ),
         })
-
-    def briefing(self, today: str | None = None) -> dict[str, Any]:
-        answer = self._catalog.answer()
-        today = today or answer.calendar().today.isoformat()
-        payload = build_briefing(answer, self._scenarios, today)
-        touched = answers.touched(answer, payload["sections"])
-        return answers.wrap(answer, touched or answers.registered(answer), payload)
 
     def writes(
         self,
@@ -1063,26 +1048,6 @@ def build_server(tools: Tools) -> MCPServer:
             collection, group_by, metric, value_field, where, state, include_empty, bucket
         ))
 
-    if tools.offers_briefing:
-        @tool(
-            name="briefing",
-            description=(
-                "The standing sections the config declares — what is live, what is "
-                "overdue, what is waiting. Which sections exist is a property of the "
-                "config rather than of the server. 'today' defaults to the "
-                "current date in the sync timezone and is what date conditions are "
-                "measured against. A section that lists items stops past "
-                f"{answers.ANSWER_CHARS_MAX} characters of JSON, as query does: it then says "
-                "'cut': 'chars' and 'next_offset', its 'count' is of all that matched, and "
-                "query with the same arguments and that offset goes on from there, at most "
-                "'limit' items a call (50 when not given): add 'returned' to the offset "
-                "until 'count' is reached."
-            ),
-            annotations=READ_ONLY,
-        )
-        def briefing(today: str | None = None) -> str:
-            return answers.as_json(tools.briefing(today))
-
     @tool(
         name="status",
         description=(
@@ -1291,14 +1256,13 @@ def main() -> None:
     try:
         path = find_config()
         settings = load_settings(path)
-        scenarios = load_scenarios(path)
         catalog = Catalog(settings, now=now_utc)
         access = Access.from_env(settings, os.environ, lambda: catalog.names)
     except TroveError as exc:
         # On stderr: stdout is the client's.
         print(exc, file=sys.stderr)
         sys.exit(2)
-    build_server(Tools(catalog, scenarios, access)).run(transport="stdio")
+    build_server(Tools(catalog, access)).run(transport="stdio")
 
 
 if __name__ == "__main__":

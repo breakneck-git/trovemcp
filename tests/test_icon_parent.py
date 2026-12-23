@@ -23,7 +23,6 @@ from test_icon_parent_sync import (  # noqa: F401 - plain_fixture is the fixture
 
 from trove import answers, db
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import BadCondition, BadSort
 from trove.server import Tools
 
@@ -173,7 +172,7 @@ def test_icon_and_parent_are_refused_anywhere_but_fields(plain: SyncDb, field: s
     cat = Catalog(settings_for(plain.path), now=lambda: NOW_DT)
     try:
         with pytest.raises(BadCondition, match="only in fields"):
-            Tools(cat, Scenarios()).aggregate("loans", group_by=field)
+            Tools(cat).aggregate("loans", group_by=field)
     finally:
         cat.close()
 
@@ -187,7 +186,7 @@ def test_aggregate_names_the_argument_that_asked_for_icon_or_parent(
     plain.put("loans", 11, Name="Drill", page_keys={"icon": EMOJI})
     cat = Catalog(settings_for(plain.path), now=lambda: NOW_DT)
     try:
-        tools = Tools(cat, Scenarios())
+        tools = Tools(cat)
         with pytest.raises(BadCondition, match=rf"^group_by '{field}': .*only in fields"):
             tools.aggregate("loans", group_by=field)
         with pytest.raises(BadCondition, match=rf"^value_field '{field}': .*only in fields"):

@@ -24,7 +24,6 @@ from db_fixtures import (
 
 from trove.answers import query
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import BadCondition
 from trove.schema_map import SchemaMap, resolve
 from trove.server import Tools
@@ -58,8 +57,8 @@ def undeclared(settings: Settings) -> Settings:
         replace(source, date_fields={}, relations={}) for source in settings.sources))
 
 
-def tools_of(settings: Settings, scenarios: Scenarios | None = None) -> Tools:
-    return Tools(Catalog(settings, now=lambda: NOW_DT), scenarios or Scenarios())
+def tools_of(settings: Settings) -> Tools:
+    return Tools(Catalog(settings, now=lambda: NOW_DT))
 
 
 def outcome(call: Callable[[], Any]) -> Any:
@@ -267,14 +266,6 @@ def test_a_range_on_the_title_or_a_key_of_the_page_that_is_no_date_is_refused(
             tools.query("loans", {field: {"before": "2026-10-10"}})
 
 
-def test_a_section_with_a_range_on_no_date_is_broken_and_says_why(dated: SyncDb) -> None:
-    tools = tools_of(settings_for(dated.path), Scenarios(briefing_sections=(
-        {"title": "late", "collection": "loans", "where": {"Name": {"before": "$today"}}},)))
-
-    (section,) = tools.briefing()["sections"]
-    assert "Name" in section["broken"] and "before" in section["broken"], section
-
-
 def of_text(kind: str, text: str) -> Any:
     """The value of a property of type `kind` that holds `text`."""
     if kind == "select":
@@ -462,15 +453,9 @@ RELATION_QUESTIONS: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = [
     ("aggregate", ("loans", "Member"), {}),
     ("aggregate", ("loans", ["Member", "Due"]), {"bucket": "month"}),
     ("aggregate", ("checkins", "Loan.Member"), {}),
-    ("briefing", ("2026-10-18",), {}),
     ("describe", (), {}),
     ("status", (), {}),
 ]
-SCENARIOS = Scenarios(briefing_sections=(
-    {"title": "late", "collection": "loans", "where": {"Due": {"before": "$today"}},
-     "sort": "Due"},
-    {"title": "by member", "collection": "loans", "group_by": "Member"},
-))
 
 
 @pytest.fixture
@@ -486,9 +471,9 @@ def test_a_relation_the_schema_says_answers_as_a_declared_one(
 ) -> None:
     declared = settings_for(lent.path)
 
-    said = outcome(lambda: getattr(tools_of(declared, SCENARIOS), tool)(*args, **kwargs))
+    said = outcome(lambda: getattr(tools_of(declared), tool)(*args, **kwargs))
     read = outcome(
-        lambda: getattr(tools_of(undeclared(declared), SCENARIOS), tool)(*args, **kwargs))
+        lambda: getattr(tools_of(undeclared(declared)), tool)(*args, **kwargs))
 
     assert read == said
 
@@ -496,7 +481,7 @@ def test_a_relation_the_schema_says_answers_as_a_declared_one(
 def test_the_shortest_config_reads_dates_and_relations(lent: SyncDb, tmp_path: Path) -> None:
     config = tmp_path / "trove.toml"
     config.write_text(settings_toml(lent.path, []))
-    tools = tools_of(load_settings(config), SCENARIOS)
+    tools = tools_of(load_settings(config))
 
     assert names(tools.query("loans", {"Due": {"before": "today"}})) == ["Overdue"]
     assert tools.query("loans", {"Member": "Greta"})["count"] == 4
@@ -504,9 +489,6 @@ def test_the_shortest_config_reads_dates_and_relations(lent: SyncDb, tmp_path: P
     by_member = tools.aggregate("loans", "Member")
     assert by_member["groups"] == [{"key": "Greta", "value": 4}]
     assert by_member["unresolved"] == 1
-    late, grouped = tools.briefing("2026-10-18")["sections"]
-    assert names(late) == ["Overdue"]
-    assert grouped["groups"] == [{"key": "Greta", "value": 4}]
     assert tools.query("notices", {"Member": {"contains": page_id(1)}})["count"] == 1
 
 
@@ -622,7 +604,7 @@ def test_a_database_that_comes_or_goes_changes_the_next_answer_without_reading_p
     sync.put("loans", 11, Name="Drill", Member=[page_id(1)])
     sync.succeed("loans", NOW)
     cat = Catalog(replace(settings_for(sync.path), sources=()), now=lambda: NOW_DT)
-    tools = Tools(cat, Scenarios())
+    tools = Tools(cat)
     by_name, by_id = {"Member": "Greta"}, {"Member": {"contains": page_id(1)}}
 
     before = cat.answer()

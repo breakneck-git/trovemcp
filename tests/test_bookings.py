@@ -16,7 +16,6 @@ from db_fixtures import NOW, NOW_DT, page_id
 
 from trove import db
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.server import Tools
 from trove.settings import Source, load_settings
 from trove.sync import write
@@ -68,7 +67,7 @@ def _bookings(tmp_path: Path) -> Tools:
     write.record_full(conn, "bookings", NOW, None)
     conn.close()
     host = dataclasses.replace(settings.host, db_path=path)
-    return Tools(Catalog(dataclasses.replace(settings, host=host), now=lambda: NOW_DT), Scenarios())
+    return Tools(Catalog(dataclasses.replace(settings, host=host), now=lambda: NOW_DT))
 
 
 def test_the_collection_is_listed_and_closes_on_its_status(tmp_path: Path) -> None:

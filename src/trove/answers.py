@@ -9,7 +9,6 @@ loads the MCP server: the sync daemon imports this module.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -65,7 +64,7 @@ def query_one(
     """`query` of one collection, before the envelope."""
     found = queried(answer, collection, where, fields=fields, sort=sort, limit=limit,
                     calendar=answer.calendar(), order=order, offset=offset, state=state)
-    return Queried(touched(answer, [found.block]) + found.read, {
+    return Queried(touched(answer, found.block) + found.read, {
         **own_freshness(found.block),
         "count": found.result.count,
         "returned": found.result.returned,
@@ -93,21 +92,15 @@ def registered(answer: Answer) -> list[str]:
     return [name for name in held if name != PAGES] or held
 
 
-def touched(answer: Answer, blocks: Iterable[dict[str, Any]]) -> list[str]:
-    """The collections behind these collection blocks: each block's own, and the
-    windowed one its `outside_window` read. A block that is `broken` touched none."""
-    names: list[str] = []
-    for block in blocks:
-        if "broken" in block:
-            continue
-        names.append(block["collection"])
-        relations = answer.collection(block["collection"]).relations
-        # A key that is a path (join.Notes) is read through collections in `joined_with`
-        # or the answer's own `read`.
-        names += [relations[field] for field, ids in (block.get("outside_window") or {}).items()
-                  if ids is not None and field in relations]
-        names += block.get("joined_with") or []
-    return names
+def touched(answer: Answer, block: dict[str, Any]) -> list[str]:
+    """The collections behind a collection block: its own, and the windowed ones its
+    `outside_window` read."""
+    relations = answer.collection(block["collection"]).relations
+    # A key that is a path (join.Notes) is read through collections in the answer's
+    # own `read`.
+    return [block["collection"],
+            *(relations[field] for field, ids in (block.get("outside_window") or {}).items()
+              if ids is not None and field in relations)]
 
 
 @dataclass(frozen=True)

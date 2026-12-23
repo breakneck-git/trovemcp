@@ -11,7 +11,6 @@ import pytest
 from db_fixtures import NOW_DT, SyncDb, page_id, settings_for, spellings
 
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import BadCondition, NothingRegistered
 from trove.server import WRITES_MAX, Tools
 from trove.write_base import (
@@ -19,10 +18,9 @@ from trove.write_base import (
 )
 
 
-def tools_for(sync_db: SyncDb, timezone: str | None = None,
-              scenarios: Scenarios | None = None) -> Tools:
+def tools_for(sync_db: SyncDb, timezone: str | None = None) -> Tools:
     settings = settings_for(sync_db.path, timezone=timezone)
-    return Tools(Catalog(settings, now=lambda: NOW_DT), scenarios or Scenarios())
+    return Tools(Catalog(settings, now=lambda: NOW_DT))
 
 
 # -- writes: since ------------------------------------------------------------------
@@ -114,7 +112,7 @@ def test_the_writes_to_a_page_are_found_by_its_id_however_spelled(
 
 def test_the_writes_to_a_page_are_read_by_the_index_of_targets(sync_db: SyncDb) -> None:
     catalog = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-    tools = Tools(catalog, Scenarios())
+    tools = Tools(catalog)
     tools.writes()
     asked: list[str] = []
     catalog._connection().set_trace_callback(asked.append)

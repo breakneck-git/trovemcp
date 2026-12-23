@@ -1,12 +1,9 @@
-"""Select the items of one collection and describe them: the one way `query`,
-`aggregate` and the briefing's sections read a collection.
+"""Select the items of one collection and describe them: the one way `query`
+and `aggregate` read a collection.
 
 Each answers with its items or groups and the collection's block (`about`):
 what a reader needs to judge the answer, the notes of the paths a condition
-went through, and the collections it read beyond its own. A section of the
-briefing is a `query` or an `aggregate` declared in the config, and answers as
-they do: a condition on the body, a field of a type nobody reads among the
-fields, the same rules.
+went through, and the collections it read beyond its own.
 """
 
 from __future__ import annotations

@@ -14,7 +14,6 @@ import pytest
 from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
 
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import BadCondition
 from trove.server import Tools
 from trove.write_base import Refused
@@ -34,7 +33,7 @@ def tools(tmp_path: Path) -> Iterator[Tools]:
     sync.put("loans", 13, Name="Saw", Status="Done", Member=[page_id(2)], Tags=["b"], Fee=0,
              Due={"start": "2026-10-22", "end": None}, Paid=False)
     sync.succeed_all()
-    yield Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT), Scenarios())
+    yield Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
     sync.close()
 
 
@@ -80,7 +79,7 @@ def test_null_inside_a_list_of_values_does_not_make_the_field_empty(tmp_path: Pa
                 "type": "array", "function": "show_original",
                 "array": [{"type": "number", "number": each} for each in held]}}})
     sync.succeed_all()
-    tools = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT), Scenarios())
+    tools = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
 
     assert tools.query("loans", {"Fees": [0, None]})["count"] == 1
     assert found(tools, {"Fees": {"in": [None]}}) == [11]

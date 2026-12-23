@@ -15,7 +15,6 @@ import pytest
 
 from trove import settings
 from trove.errors import ConfigInvalid, UnknownCollection
-from trove.scenarios import load_scenarios
 
 EXAMPLE_TOML = Path(__file__).resolve().parent.parent / "trove.example.toml"
 
@@ -409,13 +408,6 @@ def test_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
     path.write_bytes((HOSTS + '\n# r\xe9sum\xe9\n').encode("latin-1"))
     with pytest.raises(ConfigInvalid, match="UTF-8"):
         settings.load_settings(path, host="example-replica")
-
-
-def test_scenarios_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
-    path = tmp_path / "trove.toml"
-    path.write_bytes('[briefing]\ntoday_token = "Caf\xe9"\n'.encode("latin-1"))
-    with pytest.raises(ConfigInvalid, match="UTF-8"):
-        load_scenarios(path)
 
 
 def test_an_empty_hosts_table_says_it_has_no_host(tmp_path: Path) -> None:

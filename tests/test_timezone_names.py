@@ -19,7 +19,7 @@ from support import NOTION_VERSION
 
 from trove.aggregate import aggregate
 from trove.catalog import Catalog
-from trove.config import Collection, Scenarios
+from trove.config import Collection
 from trove.domain import Calendar
 from trove.notion import NotionClient
 from trove.query import run_query
@@ -114,7 +114,7 @@ def tools_at(sync_db: SyncDb) -> Iterator[Callable[[datetime], Tools]]:
 
     def at(moment: datetime) -> Tools:
         made.append(Catalog(settings_for(sync_db.path, timezone=ATHENS), now=lambda: moment))
-        return Tools(made[-1], Scenarios())
+        return Tools(made[-1])
 
     yield at
     for cat in made:
@@ -127,8 +127,15 @@ def tools_at(sync_db: SyncDb) -> Iterator[Callable[[datetime], Tools]]:
     (datetime(2026, 10, 24, 21, 30, tzinfo=UTC), "2026-10-25"),
     (datetime(2026, 10, 25, 21, 30, tzinfo=UTC), "2026-10-25"),
 ])
-def test_today_is_the_date_there_at_that_moment(tools_at, now: datetime, today: str) -> None:
-    assert tools_at(now).briefing()["today"] == today
+def test_today_is_the_date_there_at_that_moment(
+    tools_at, sync_db: SyncDb, now: datetime, today: str
+) -> None:
+    sync_db.put("loans", 13, Name="That day", Due=today)
+
+    found = tools_at(now).query(
+        "loans", where={"Due": {"on_or_after": "today", "on_or_before": "today"}})
+
+    assert [item["Name"] for item in found["items"]] == ["That day"]
 
 
 # The one loan with a target date has 2026-10-20.

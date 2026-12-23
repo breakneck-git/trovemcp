@@ -44,7 +44,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time
+from datetime import datetime, time
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -377,17 +377,12 @@ class Catalog:
         """What degrades answers right now, one line each, for `status`."""
         return self.answer().problems()
 
-    def calendar(self, today: str | None = None) -> Calendar:
+    def calendar(self) -> Calendar:
         """The one meaning of "today" and of a day: the date in the `[sync] timezone`
-        at this moment, or the date a caller names. Query, aggregate and the
-        briefing all take it from here, so none can disagree with another."""
+        at this moment. Query and aggregate take it from here, so neither can disagree
+        with the other."""
         zone = zone_of(self._settings.sync.timezone)
-        if today is None:
-            return Calendar(zone=zone, today=self._now().astimezone(zone).date())
-        try:
-            return Calendar(zone=zone, today=date.fromisoformat(today))
-        except ValueError:
-            raise BadCondition("today", f"expected a date such as 2026-10-21, got {today!r}") from None
+        return Calendar(zone=zone, today=self._now().astimezone(zone).date())
 
     def close(self) -> None:
         with self._lock:
@@ -538,8 +533,8 @@ class Answer:
             return db.SWEEP_S
         return self._catalog._settings.sync.full_interval_s
 
-    def calendar(self, today: str | None = None) -> Calendar:
-        return self._catalog.calendar(today)
+    def calendar(self) -> Calendar:
+        return self._catalog.calendar()
 
     def window_start(self, name: str) -> str | None:
         return self._state(name)["window_start"]

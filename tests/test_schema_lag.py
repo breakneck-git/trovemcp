@@ -25,7 +25,6 @@ from test_write_admin import (
 
 from trove import db
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.notion import STOPPED, NotionClient, Stopped
 from trove.server import Tools
 from trove.sync import passes
@@ -36,7 +35,7 @@ ADDED = [{"op": "add_property", "name": "Size", "type": "number", "config": {}}]
 
 def freshness(d: Daemon) -> dict[str, Any]:
     # update_schema stamps the change with the wall clock: read as of now.
-    tools = Tools(Catalog(d.settings, now=lambda: datetime.now(UTC)), Scenarios())
+    tools = Tools(Catalog(d.settings, now=lambda: datetime.now(UTC)))
     return tools.query("example_db")["freshness"]
 
 

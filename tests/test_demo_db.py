@@ -21,7 +21,7 @@ from trove.aggregate import aggregate
 from trove.catalog import Answer, Catalog
 from trove.domain import select_state
 from trove.query import run_query
-from trove.scenarios import load_scenarios
+from trove.selection import aggregated, queried
 from trove.settings import load_settings
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -151,7 +151,7 @@ def test_every_demo_collection_is_kept_whole(demo: Answer) -> None:
 
 
 def test_the_demo_has_a_schema_of_its_own(demo: Answer) -> None:
-    """A publishing house's words, in its collections, fields, stages and briefing:
+    """A publishing house's words, in its collections, fields and stages:
     the demo shows a workspace, not the one Trove was first written against."""
     assert set(demo.names) - {"pages"} == {"manuscripts", "authors", "imprints", "reviews"}
     manuscripts = demo.load("manuscripts").items
@@ -166,17 +166,16 @@ def test_the_demo_has_a_schema_of_its_own(demo: Answer) -> None:
     settings = load_settings(DEMO, "demo")
     stages = next(s for s in settings.sources if s.name == "manuscripts")
     assert stages.closed_status == ("Printed", "Withdrawn")
-    scenarios = load_scenarios(DEMO)
-    titles = [s["title"] for s in scenarios.briefing_sections]
-    assert titles == ["in copyedit", "reviews by week", "in the works by editor"]
 
 
-def test_every_demo_briefing_section_answers(demo: Answer) -> None:
-    """A section the demo declares but cannot answer would show a broken briefing
-    to the first person who tries it."""
-    from trove.scenarios import briefing
+def test_the_demo_answers_what_a_newcomer_would_ask_it(demo: Answer) -> None:
+    """A list, a count by week and a count by editor: a question the demo cannot answer
+    would show an empty server to the first person who tries it."""
+    calendar = demo.calendar()
+    listed = queried(demo, "manuscripts", {"Stage": "Copyedit"}, sort="Word count", limit=10,
+                     fields=["Title", "Editor", "Word count"], calendar=calendar)
+    by_week = aggregated(demo, "reviews", {}, "Received", bucket="week", calendar=calendar)
+    by_editor = aggregated(demo, "manuscripts", {}, "Editor", state="active", calendar=calendar)
 
-    answered = briefing(demo, load_scenarios(DEMO), "2026-03-05")
-    for section in answered["sections"]:
-        assert "broken" not in section, section
-        assert section.get("count") or section.get("item_count"), section["title"]
+    assert listed.result.items
+    assert by_week.result.groups and by_editor.result.groups

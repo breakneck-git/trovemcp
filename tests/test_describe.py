@@ -166,11 +166,10 @@ def test_the_envelope_is_as_old_as_the_window_the_answer_read(
     logged: Catalog, sync_db: SyncDb
 ) -> None:
     """outside_window reads entries; an older entries collection makes the answer older."""
-    from trove.config import Scenarios
     from trove.server import Tools
 
     sync_db.last_read("checkins", "2026-10-18T07:30:00.000Z")
-    tools = Tools(logged, Scenarios())
+    tools = Tools(logged)
 
     assert tools.query("loans")["freshness"]["success_at"] == "2026-10-18T07:30:00.000Z"
     assert tools.query("members")["freshness"]["success_at"] == "2026-10-18T08:00:00.000Z"
@@ -200,7 +199,6 @@ def test_describe_gives_the_hash_of_the_schema_s_properties(cat: Catalog, sync_d
 def test_a_property_whose_name_is_null_is_named_by_its_key(
     cat: Catalog, sync_db: SyncDb
 ) -> None:
-    from trove.config import Scenarios
     from trove.server import Tools
 
     nameless = schema("loans")
@@ -208,7 +206,7 @@ def test_a_property_whose_name_is_null_is_named_by_its_key(
     write.store_schema(sync_db.conn, sync_db.sources["loans"], nameless, LATER)
 
     fields = describe(cat.answer())["collections"]["loans"]["fields"]
-    items = Tools(cat, Scenarios()).query("loans", fields=["Fee"], where={"Fee": 3})["items"]
+    items = Tools(cat).query("loans", fields=["Fee"], where={"Fee": 3})["items"]
 
     assert fields["Fee"] == "number"
     assert None not in fields

@@ -16,9 +16,9 @@ the only part that talks to Notion, and the only part that writes the database.
 ## Why
 
 The official Notion MCP returns at most 25 items per request. That is fine for
-"find me this page" and useless for anything that needs the whole picture — a
-morning briefing, a digest, "which imprints sign authors but have nothing in the
-works". Those questions are about *all* of the corpus at once, and a paged API
+"find me this page" and useless for anything that needs the whole picture —
+everything overdue, a count by week, "which imprints sign authors but have nothing
+in the works". Those questions are about *all* of the corpus at once, and a paged API
 answers them with a slice while looking like it answered them completely.
 
 TroveMCP reads the synced database, computes the answer over the entire corpus,
@@ -214,8 +214,7 @@ stale. Generate it again to have it fresh.
    [`trove.example.toml`](https://github.com/breakneck-git/trovemcp/blob/main/trove.example.toml) shows every key with comments;
    copy it to `trove.toml` (git ignores that name) and replace its example
    `[[sources]]` entries with your own, or delete them. Its
-   `[briefing]` and `[export.contract]` are commented out: the first adds a tool once
-   you fill it in.
+   `[export.contract]` is commented out.
 4. **Run the sync**, with the secret in the environment (the variable is
    `TROVE_NOTION_TOKEN` unless the host's `token_env` names another):
 
@@ -402,11 +401,6 @@ changes between workspaces**. It holds:
   year. Names come from the system's time zone database. Where there is none
   (some minimal container images) a name is refused at start until the
   Python package `tzdata` is installed beside Trove; an offset needs neither.
-- `[briefing]` — optional: what the standing briefing is made of. The tool
-  `briefing` is offered only with a `[[briefing.sections]]`.
-  A section is a `query`, or with `group_by` an `aggregate`: it takes a `title`
-  and their arguments. In its `where`, `"$today"` stands for today's date;
-  `[briefing] today_token` sets another text for it.
 
 ```toml
 [[sources]]
@@ -863,7 +857,7 @@ the `sqlite3` command line tool.
    - a `revert` that would restore a page is refused `version_conflict` if its
      fields changed in the trash: use `restore_page`;
    - a value on `id` (`eq`, `in`, `not`, `not_in`) that is no page id is
-     refused, in a `[briefing]` section too.
+     refused.
 
    In 0.2.1:
    - `trove-sync` with `[write]` does not start on a system other than Linux and
@@ -888,10 +882,8 @@ the `sqlite3` command line tool.
    - the server reads only a database at schema 13: start `trove-sync` (step 4)
      before the clients. It then reads every page body again, at the pace of
      `[bodies]`;
-   - a `data_source_id` or an `exclude` entry that is no Notion id, a key
-     `[briefing]` or a `[[briefing.sections]]` entry does not take,
-     and such an entry without a `title` or a `collection` are refused: neither
-     `trove-sync` nor `trove` starts with the first, `trove` not with the other two;
+   - a `data_source_id` or an `exclude` entry that is no Notion id is refused: neither
+     `trove-sync` nor `trove` starts with it;
    - `[sync] writes_keep_days` is a new key. Put it in only once the new version
      is installed (step 3): neither `trove-sync` nor `trove` of 0.2.5 starts with it.
 
@@ -903,22 +895,23 @@ the `sqlite3` command line tool.
      with the reason: a range of dates on a path, or on a field that is no date and
      holds an object or a list; a name on a relation into a database Trove does not
      sync; a lone value on a date, and two dates in `group_by` with a `bucket`,
-     where `trove.toml` does not declare the date. A `[briefing]` section asks the
-     same questions: check yours.
+     where `trove.toml` does not declare the date.
 
    In the next version:
-   - the tool `project_dossier` is gone: delete `[dossier]` from `trove.toml` before you
-     start the new version, for with it neither `trove-sync`, nor `trove`, nor
-     `trove-export-check` starts. [What to ask instead](#what-points-at-a-page);
+   - the tools `project_dossier` and `briefing` are gone: delete `[dossier]`, `[briefing]`
+     and every `[[briefing.sections]]` from `trove.toml` before you start the new version,
+     for with any of them neither `trove-sync`, nor `trove`, nor `trove-export-check`
+     starts, and the refusal names all it found. For the first,
+     [ask what points at a page](#what-points-at-a-page). For the second, keep the
+     sections as calls in the prompt or the skill that asked for the briefing: a section
+     with a `group_by` is one call of `aggregate`, any other one of `query`, with the same
+     arguments but `title`, and `"today"` in place of `"$today"`; `query` gives 50 items
+     unless `limit` says more;
    - null among the values of `in` and `not_in` finds or leaves out the items with no
      value: a condition that has it may select other items than before. On `id` it is
      refused, as before: every page has one;
    - an empty test of a field, such as `{"Name": {}}`, is refused: leave the field out,
      or write `{"exists": true}`;
-   - a `[[briefing.sections]]` entry with a `group_by` takes no `limit`, `sort` or
-     `fields`: that section answers `broken` until you delete them from `trove.toml`;
-   - a section of `briefing` lists at most 100000 characters of items: one that is longer
-     says `cut: "chars"` and `next_offset`, and `query` gives the rest;
    - a condition on a number takes a number, not `true` or `"5"`, and one on a checkbox
      takes `true` or `false`, not `1`; `contains` on either is refused;
    - a range of dates on a field that is no date, such as a status, a number or a rollup,
@@ -944,9 +937,6 @@ the `sqlite3` command line tool.
      failure has to take 2 as well;
    - `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot take, or
      no database.
-
-   Check the `where` and the `state` of your `[briefing]` sections against these: one that
-   does not fit answers `broken`.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:
@@ -1005,10 +995,7 @@ the `sqlite3` command line tool.
    `archived_fields` in every source but `pages` (`[]` if it has none), `integration` in
    every host (any label), and `TROVE_HOST` in the environment of the sync and of the
    server, with one host too; and in `[sync] timezone` write an offset such as `"+02:00"`
-   in place of a zone name. Before 0.3.0, take `writes_keep_days` out of `[sync]`; the
-   arguments of `query` and `aggregate` that 0.3.0 added to a `[[briefing.sections]]`
-   entry (`order`, `offset`, `metric`, `value_field`, `include_empty`) are passed
-   over by 0.2.5, which starts with them.
+   in place of a zone name. Before 0.3.0, take `writes_keep_days` out of `[sync]`.
 3. Put the copy back, as the account that runs `trove-sync`:
 
    ```bash
@@ -1044,7 +1031,6 @@ tools; the rest appear only when you allow them.
 | `query` | items from one collection, filtered, sorted, sliced; the page's own `icon` and `parent` when `fields` names them; the names of the people in them, in `people` | always |
 | `search` | pages found by a text in their title or body across collections at once, each with a fragment of the text as it is read, without the signs of markdown; `window_start` names the collections kept only from a date on (`window_days`), whose older pages may be missing; refused where bodies are not kept (`[bodies]`) | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes; the names of the people it is grouped by, in `people` | always |
-| `briefing` | the standing sections your config declares | with `[[briefing.sections]]` |
 | `status` | how far behind the database is and what the last sync passes did | always |
 | `writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | always |
 | `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); an empty body read live under a page or a database in the trash is refused `body_not_kept`, naming that page or database, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale`, and `with_ids` is refused `body_not_kept` | with `[write]` or `[bodies]` |
@@ -1080,13 +1066,13 @@ says who they are:
 }
 ```
 
-`query`, `aggregate`, a section of `briefing` and a file of the export have it, with the
-people of the items or the groups they answer and no others; an answer that holds no
-person has no such key. `type` is `person`, `bot` or `group`. The names are those Notion
-gave with the pages, so guests and groups have theirs too; where pages differ, the one
-read last stands, and a person renamed in Notion has the new name after the next full
-pass. `name` is `null` where Notion gave none: the integration needs *Read user
-information without email addresses*.
+`query`, `aggregate` and a file of the export have it, with the people of the items or
+the groups they answer and no others; an answer that holds no person has no such key.
+`type` is `person`, `bot` or `group`. The names are those Notion gave with the pages, so
+guests and groups have theirs too; where pages differ, the one read last stands, and a
+person renamed in Notion has the new name after the next full pass. `name` is `null`
+where Notion gave none: the integration needs *Read user information without email
+addresses*.
 
 What a call may ask for is bounded, and past a bound it is refused with
 `invalid_value` naming the bound: the text `search` looks for, and a

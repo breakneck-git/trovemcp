@@ -20,7 +20,6 @@ from db_fixtures import NOW_DT, SyncDb, page_id, settings_for, settings_toml
 
 from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.server import Tools
 from trove.sync import contract
 from trove.sync.export import Exporter
@@ -84,8 +83,8 @@ def put(sync: SyncDb, n: int, *, at: str = EARLY, name: str = "", owner: Any = (
                     raw={**crew(), **(raw or {})}, **values)
 
 
-def tools_for(sync: SyncDb, scenarios: Scenarios | None = None) -> Tools:
-    return Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT), scenarios or Scenarios())
+def tools_for(sync: SyncDb) -> Tools:
+    return Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
 
 
 def no_address(answer: Any) -> None:
@@ -243,21 +242,6 @@ def test_a_path_that_ends_in_people_names_them_and_the_later_name_stands(
                                BEN: {"name": "Ben Hale", "type": "person"}}
     for pair in (["Owner", "Member.Keeper"], ["Member.Keeper", "Owner"]):
         assert tools.aggregate("loans", pair)["people"] == alone["people"]
-
-
-def test_the_sections_of_a_briefing_name_their_people(people_db: SyncDb) -> None:
-    put(people_db, 11, name="first", owner=[ADA_C])
-    put(people_db, 12, name="second", owner=[BEN_H])
-    report = tools_for(people_db, Scenarios(briefing_sections=(
-        {"title": "list", "collection": "loans", "fields": ["Owner"], "sort": "Name", "limit": 1},
-        {"title": "groups", "collection": "loans", "group_by": "Owner"},
-        {"title": "none", "collection": "loans", "fields": ["Name"]},
-    ))).briefing()
-
-    listed, grouped, none = report["sections"]
-    assert set(listed["people"]) == {ADA}
-    assert set(grouped["people"]) == {ADA, BEN}
-    assert "people" not in none
 
 
 # -- the address ---------------------------------------------------------------

@@ -23,7 +23,6 @@ from support import NOTION_VERSION, client_for
 
 from trove import db
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.notion import (
     REFUSALS_IN_A_ROW,
     NotionClient,
@@ -1315,7 +1314,7 @@ def status_of(tmp_path: Path) -> dict:
     settings = replace(SETTINGS, host=replace(SETTINGS.host, db_path=tmp_path / "trove.db"))
     catalog = Catalog(settings, now=lambda: datetime.fromisoformat(T3))
     try:
-        return Tools(catalog, Scenarios()).status()
+        return Tools(catalog).status()
     finally:
         catalog.close()
 

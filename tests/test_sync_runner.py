@@ -1916,7 +1916,7 @@ def test_the_smallest_config_of_readme_syncs_and_serves(tmp_path: Path, fake) ->
         for state in ({}, {"state": "active"}, {"state": "closed"})
     ], {"TROVE_HOST": ""})
 
-    assert set(names) == TOOLS - {"briefing"}
+    assert set(names) == TOOLS
     assert _payload(every)["count"] == 1
     # Nothing in it says what closes a page.
     for refused in told:

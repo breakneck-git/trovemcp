@@ -130,18 +130,31 @@ def test_a_path_under_no_home_ends_the_command_with_2(
     assert f"no home folder for '{NO_HOME}/" in done.stderr
 
 
+# Each table of a removed tool: as a config held it, and what the refusal says of it.
+REMOVED = {
+    "[briefing]": ('[[briefing.sections]]\ntitle = "loans"\ncollection = "loans"\n',
+                   "query or aggregate"),
+    "[dossier]": ("[dossier]\nlimit = 10\n", "What points at a page"),
+}
+
+
+@pytest.mark.parametrize("held", [
+    pytest.param(tables, id="+".join(tables))
+    for tables in (["[briefing]"], ["[dossier]"], ["[briefing]", "[dossier]"])
+])
 @pytest.mark.parametrize("command", [*COMMANDS, "trove-export-check"])
-def test_a_config_with_the_table_of_the_removed_tool_is_refused_in_a_line_that_says_so(
-    command: str, tmp_path: Path
+def test_a_config_with_tables_of_removed_tools_is_refused_in_one_line_that_names_each(
+    command: str, held: list[str], tmp_path: Path
 ) -> None:
     config = tmp_path / ".config" / "trove" / "trove.toml"
     config.parent.mkdir(parents=True)
-    config.write_text("[sync]\n\n[dossier]\nlimit = 10\n")
+    config.write_text("[sync]\n\n" + "\n".join(REMOVED[table][0] for table in held))
 
     done = _run(command, *([str(tmp_path)] if command == "trove-export-check" else []),
                 home=tmp_path)
 
     assert done.returncode == 2, done.stderr
     (line,) = (done.stdout + done.stderr).splitlines()
-    assert str(config) in line
-    assert "project_dossier is removed" in line and "delete [dossier]" in line
+    assert str(config) in line and "delete" in line
+    for table, (_, instead) in REMOVED.items():
+        assert (table in line) == (instead in line) == (table in held), line

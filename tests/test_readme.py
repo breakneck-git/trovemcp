@@ -2,7 +2,7 @@
 
 Both ways: a tool the server lists has a row, and a row names a tool the server
 lists. The rows offered "always" are the list of a session whose config has
-none of [write], [bodies] and [[briefing.sections]]. The table of [sync] keys is written into a config and
+neither [write] nor [bodies]. The table of [sync] keys is written into a config and
 loaded, and so are the keys trove.example.toml shows commented out: both must
 give the settings of a file that sets nothing.
 """
@@ -18,11 +18,9 @@ from pathlib import Path
 from db_fixtures import build, settings_toml, write_toml
 from mcp.client import Client
 
-from trove import scenarios as scenario_keys
 from trove import settings
 from trove.catalog import Catalog
 from trove.db import now_utc
-from trove.scenarios import load_scenarios
 from trove.server import Tools, build_server
 from trove.settings import SyncSettings, load_settings
 from trove.write_access import Access
@@ -55,7 +53,7 @@ def _rows() -> dict[str, str]:
 
 def _listed(tmp_path: Path, *, everything: bool) -> set[str]:
     """What `tools/list` gives a client: of a config with nothing added, or with
-    [write], [bodies], a briefing section and a profile that holds every level."""
+    [write], [bodies] and a profile that holds every level."""
     build(tmp_path / "t.db")
     text = settings_toml(tmp_path / "t.db")
     environ: dict[str, str] = {}
@@ -64,14 +62,13 @@ def _listed(tmp_path: Path, *, everything: bool) -> set[str]:
         profiles.write_text('[profiles.example-admin]\nadmin = ["*"]\n')
         # A listing opens no socket; the path only has to fit one.
         text += write_toml("/nonexistent/w.sock", profiles) + "[bodies]\nenabled = true\n"
-        text += '[[briefing.sections]]\ntitle = "loans"\ncollection = "loans"\n'
         environ["TROVE_PROFILE"] = "example-admin"
     config = tmp_path / "trove.toml"
     config.write_text(text)
     settings = load_settings(config, "example-host")
     catalog = Catalog(settings, now=now_utc)
     access = Access.from_env(settings, environ, lambda: catalog.names)
-    server = build_server(Tools(catalog, load_scenarios(config), access))
+    server = build_server(Tools(catalog, access))
 
     async def listed() -> set[str]:
         async with Client(server) as client:
@@ -153,15 +150,12 @@ def test_the_example_config_loads_with_every_comment_sign_taken_off_and_shows_ev
     config.write_text(text, encoding="utf-8")
 
     loaded = load_settings(config, "laptop")
-    scenarios = load_scenarios(config)
 
     assert loaded.write is not None and loaded.write.accounts
-    assert scenarios.briefing_sections
     taken = (
         settings._SOURCE_KEYS | settings._WRITEBACK_KEYS | settings._PAGES_KEYS
         | {f.name for f in fields(settings.Host)} | {f.name for f in fields(settings.BodySettings)}
         | {f.name for f in fields(settings.WriteSettings)} | {f.name for f in fields(SyncSettings)}
-        | scenario_keys._BRIEFING_KEYS | scenario_keys._section_keys()
     ) - {"name"}
     assert taken - _keys(tomllib.loads(text)) == set()
 
@@ -169,7 +163,3 @@ def test_the_example_config_loads_with_every_comment_sign_taken_off_and_shows_ev
 def test_readme_says_how_long_the_server_waits_for_the_daemon() -> None:
     text = " ".join(README.read_text(encoding="utf-8").split())
     assert f"waits up to {ANSWER_TIMEOUT_S:g} s for the daemon's answer" in text
-
-
-def test_readme_says_what_stands_for_today_in_a_briefing() -> None:
-    assert "today_token" in README.read_text(encoding="utf-8")

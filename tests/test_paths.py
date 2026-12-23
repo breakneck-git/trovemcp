@@ -25,7 +25,6 @@ from db_fixtures import (
 
 from trove import join
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import BadCondition, CollectionUnavailable
 from trove.server import Tools
 
@@ -35,7 +34,7 @@ EARLIER = "2026-10-18T07:30:00.000Z"
 @pytest.fixture
 def tools(sync_db: SyncDb) -> Iterator[Tools]:
     cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
-    yield Tools(cat, Scenarios())
+    yield Tools(cat)
     cat.close()
 
 
@@ -81,39 +80,6 @@ def test_an_aggregate_filtered_by_member_name_still_groups_by_the_name(tools: To
 
     assert answer["groups"] == [{"key": "Greta", "value": 2}]
     assert tools.aggregate("loans", "Status", where={"Member": "Greta"})["item_count"] == 2
-
-
-def test_a_briefing_section_can_filter_by_a_member_name(sync_db: SyncDb) -> None:
-    section = {"title": "garden", "collection": "loans", "where": {"Member": "Greta"}}
-    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
-
-    got = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-18")["sections"][0]
-
-    assert got["count"] == 2
-
-
-def test_a_briefing_section_that_reads_another_collection_is_as_old_as_it(sync_db: SyncDb) -> None:
-    section = {"title": "by member", "collection": "checkins", "group_by": "Loan.Member"}
-    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
-    sync_db.last_read("members", EARLIER)
-
-    briefing = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-18")
-
-    assert briefing["sections"][0]["joined_with"] == ["loans", "members"]
-    assert briefing["freshness"]["success_at"] == EARLIER
-
-
-def test_a_briefing_section_filtered_through_another_collection_is_as_old_as_it(
-    sync_db: SyncDb,
-) -> None:
-    section = {"title": "garden", "collection": "loans", "where": {"Member": "Greta"}}
-    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
-    sync_db.last_read("members", EARLIER)
-
-    briefing = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-18")
-
-    assert briefing["sections"][0]["joined_with"] == ["members"]
-    assert briefing["freshness"]["success_at"] == EARLIER
 
 
 def test_a_name_filter_is_as_old_as_the_collection_it_read(tools: Tools, sync_db: SyncDb) -> None:
@@ -170,7 +136,7 @@ def test_a_related_page_with_no_title_is_found_by_its_whole_id_alone(
 def readers(tmp_path) -> Iterator[Tools]:
     sync = build_for_readers(tmp_path / "trove.db")
     cat = Catalog(settings_for(sync.path), now=lambda: NOW_DT)
-    yield Tools(cat, Scenarios())
+    yield Tools(cat)
     cat.close()
     sync.close()
 
@@ -187,7 +153,7 @@ def gaps(tmp_path) -> Iterator[Tools]:
         sync.put("checkins", number, Visit=f"Visit {number}", Loan=loan)
     sync.succeed_all()
     cat = Catalog(settings_for(sync.path), now=lambda: NOW_DT)
-    yield Tools(cat, Scenarios())
+    yield Tools(cat)
     cat.close()
     sync.close()
 
@@ -363,15 +329,6 @@ def test_aggregate_buckets_the_own_date_of_a_pair_with_a_path(tools: Tools) -> N
 def test_a_bucket_with_a_date_path_and_a_date_field_is_ambiguous(tools: Tools) -> None:
     with pytest.raises(BadCondition, match="ambiguous"):
         tools.aggregate("checkins", ["Loan.Due", "Start"], bucket="day")
-
-
-def test_a_grouped_briefing_section_can_group_by_a_path(sync_db: SyncDb) -> None:
-    section = {"title": "by member", "collection": "checkins", "group_by": "Loan.Member"}
-    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
-
-    got = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-18")["sections"][0]
-
-    assert got["groups"] == [{"key": "Greta", "value": 1}]
 
 
 def test_a_path_answer_is_as_old_as_every_collection_on_the_way(
@@ -567,21 +524,6 @@ def test_a_cut_relation_beyond_the_first_step_of_a_path_is_reported(
     assert tools.aggregate("checkins", "Loan.Member.Branch")["truncated"] == cut
 
 
-def test_a_cut_beyond_the_first_step_reaches_a_briefing_section(sync_db: SyncDb) -> None:
-    _cut_loan_member(sync_db)
-    sections = (
-        {"title": "grouped", "collection": "checkins", "group_by": "Loan.Member"},
-        {"title": "plain", "collection": "checkins", "where": {"Loan.Member": "Amos"}},
-    )
-    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
-
-    grouped, plain = Tools(cat, Scenarios(briefing_sections=sections)).briefing(
-        "2026-10-18"
-    )["sections"]
-
-    assert grouped["truncated"] == plain["truncated"] == {"fields": ["Loan.Member"], "limit": 25}
-
-
 def test_the_ids_outside_the_window_beyond_the_first_step_are_reported(
     sync_db: SyncDb,
 ) -> None:
@@ -591,7 +533,7 @@ def test_the_ids_outside_the_window_beyond_the_first_step_are_reported(
     old = page_id(49)
     cat = Catalog(with_loan_checkins(sync_db, old), now=lambda: NOW_DT)
     sync_db.put("members", 3, Name="Shed", Status="Active", Loans=[page_id(13)])
-    tools = Tools(cat, Scenarios())
+    tools = Tools(cat)
 
     direct = tools.aggregate("loans", "Checkins")
     over_path = tools.aggregate("members", "Loans.Checkins")
@@ -697,44 +639,6 @@ def test_aggregate_does_not_say_it_when_a_path_puts_each_checkin_in_one_group(
     assert "counted_in_several_groups" not in tools.aggregate("checkins", "Loan.Member.Branch")
 
 
-# --- what a grouped briefing section says it left out or counted twice ---------------
-
-
-def _section(sync_db: SyncDb, section: dict[str, Any]) -> dict[str, Any]:
-    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
-    tools = Tools(cat, Scenarios(briefing_sections=(section,)))
-    return tools.briefing("2026-10-18")["sections"][0]
-
-
-def test_a_grouped_briefing_section_says_how_many_items_hold_a_lost_link(sync_db: SyncDb) -> None:
-    sync_db.put("loans", 14, Name="Half", Status="Open", Member=[page_id(1), page_id(99)])
-
-    section = _section(sync_db, {"title": "t", "collection": "loans", "group_by": "Member"})
-
-    assert section["partly_unresolved"] == 1
-    assert "counted_in_several_groups" not in section
-
-
-def test_a_grouped_briefing_section_says_how_many_checkins_count_in_several_groups(
-    sync_db: SyncDb,
-) -> None:
-    sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(1), page_id(2)])
-
-    section = _section(sync_db, {"title": "t", "collection": "checkins", "group_by": "Loan.Member"})
-
-    assert section["counted_in_several_groups"] == 1
-    assert "partly_unresolved" not in section
-
-
-def test_a_grouped_briefing_section_leaves_both_counts_out_when_they_are_zero(
-    sync_db: SyncDb,
-) -> None:
-    section = _section(sync_db, {"title": "t", "collection": "loans", "group_by": "Member"})
-
-    assert "partly_unresolved" not in section
-    assert "counted_in_several_groups" not in section
-
-
 # --- a negation passed only because the page a link leads to is unknown -------------
 
 
@@ -829,26 +733,13 @@ def test_undetermined_counts_every_matched_row_not_only_the_returned_ones(
     assert (got["count"], len(got["ids"]), got["truncated"]) == (25, 20, True)
 
 
-def test_aggregate_and_a_briefing_section_name_the_undetermined_rows_too(
-    sync_db: SyncDb,
-) -> None:
-    where = {"Loan.Member": {"not": "Greta"}}
-    sections = (
-        {"title": "grouped", "collection": "checkins", "group_by": "Visit", "where": where},
-        {"title": "plain", "collection": "checkins", "where": where},
-    )
-    cat = Catalog(with_member_branches(sync_db), now=lambda: NOW_DT)
+def test_aggregate_names_the_undetermined_rows_too(tools: Tools, sync_db: SyncDb) -> None:
     _lost_links(sync_db)
-    tools = Tools(cat, Scenarios(briefing_sections=sections))
 
-    answers = [tools.aggregate("checkins", "Visit", where=where),
-               *tools.briefing("2026-10-18")["sections"]]
+    got = tools.aggregate(
+        "checkins", "Visit", where={"Loan.Member": {"not": "Greta"}})["undetermined"]
 
-    for answer in answers:
-        got = answer["undetermined"]
-        assert (got["fields"], sorted(got["ids"])) == (
-            ["Loan.Member"], [page_id(42), page_id(43)]
-        )
+    assert (got["fields"], sorted(got["ids"])) == (["Loan.Member"], [page_id(42), page_id(43)])
 
 
 @pytest.mark.parametrize(

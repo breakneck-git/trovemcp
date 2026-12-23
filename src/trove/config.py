@@ -1,10 +1,8 @@
-"""What trove.toml says beyond the sync's own tables, and where it is found.
+"""How a collection's fields are read, and where trove.toml is found.
 
 The engine knows nothing about manuscripts, authors or imprints. It knows about
-collections, and this module is where a particular workspace is described: how a
-collection's fields are read (`Collection`, built from a source's roles and its
-schema) and what the server composes beyond single queries (`Scenarios`).
-[sync], [hosts.*] and [[sources]] are `settings.py`'s.
+collections, and `Collection`, built from a source's roles and its schema, says how
+the fields of one are read. The tables of trove.toml are `settings.py`'s.
 """
 
 from __future__ import annotations
@@ -13,7 +11,6 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from trove.errors import ConfigNotFound
 from trove.settings import expanded
@@ -37,15 +34,6 @@ class Collection:
     # relation not followed. Not in the schema: a description made for one query,
     # never read from trove.toml.
     joined: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class Scenarios:
-    """What the server composes beyond single queries: the briefing's sections
-    ([briefing])."""
-
-    briefing_sections: tuple[Mapping[str, Any], ...] = ()
-    today_token: str = "$today"
 
 
 def find_config() -> Path:

@@ -42,28 +42,6 @@ from fake_notion import FakeNotion
 from trove import db
 from trove.catalog import Catalog
 
-# What the server answers with beyond [[sources]]: field names are those of
-# `db_fixtures.SCHEMAS`.
-SCENARIOS = """
-[briefing]
-today_token = "$today"
-
-[[briefing.sections]]
-title = "due back"
-collection = "loans"
-state = "active"
-fields = ["Name", "Due"]
-sort = "Due"
-limit = 10
-where = { Due = { before = "$today" } }
-
-[[briefing.sections]]
-title = "loans per member"
-collection = "loans"
-state = "active"
-group_by = "Member"
-"""
-
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """A test marked `host` runs only when asked for with `-m host`: a full run and CI
@@ -175,7 +153,7 @@ def out(tmp_path: Path) -> Path:
 @pytest.fixture
 def server_config(db_file: Path, tmp_path: Path) -> Path:
     """trove.toml of the server over `db_file`: host `example-host`, the five synthetic
-    sources, the briefing above."""
+    sources."""
     path = tmp_path / "server.toml"
-    path.write_text(settings_toml(db_file) + SCENARIOS)
+    path.write_text(settings_toml(db_file))
     return path

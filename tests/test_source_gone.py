@@ -21,7 +21,6 @@ from fake_notion import FakeNotion
 from support import NOTION_VERSION, client_for
 
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import CollectionUnavailable
 from trove.notion import (
     STOPPED,
@@ -191,7 +190,7 @@ def test_limits_and_outages_leave_the_mark(sync, fake, cat, status, raised, befo
 def refusal(cat: Catalog) -> str:
     """What `query` on the removed data source is refused with."""
     with pytest.raises(CollectionUnavailable) as caught:
-        Tools(cat, Scenarios()).query("members")
+        Tools(cat).query("members")
     return caught.value.reason
 
 
@@ -251,7 +250,7 @@ def test_a_stop_after_the_refusal_is_not_called_a_failure(sync, fake, cat) -> No
 
 
 def _served(cat: Catalog) -> dict:
-    return Tools(cat, Scenarios()).query("members")
+    return Tools(cat).query("members")
 
 
 def test_a_403_serves_the_rows_stale_with_a_warning(sync, fake, cat) -> None:

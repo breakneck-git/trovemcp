@@ -676,8 +676,7 @@ def _bound(
     """What a date operand stands for, or the reason it cannot be one.
 
     A day count too large for any calendar overflows `timedelta` or `date`; left to
-    surface it would be a crash that a briefing, which only expects a refused
-    condition, does not survive.
+    surface it would be a crash with no word of the condition.
     """
     try:
         bound = resolve_bound(operand, calendar)

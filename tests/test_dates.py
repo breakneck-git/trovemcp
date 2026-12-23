@@ -13,7 +13,7 @@ import pytest
 from db_fixtures import SyncDb, settings_for
 
 from trove.catalog import Catalog
-from trove.config import Collection, Scenarios
+from trove.config import Collection
 from trove.domain import Calendar
 from trove.errors import BadCondition
 from trove.query import run_query
@@ -217,7 +217,7 @@ def clock_tools(sync_db: SyncDb) -> Iterator[Callable[[datetime], Tools]]:
     def at(moment: datetime) -> Tools:
         cat = Catalog(settings_for(sync_db.path, timezone="+02:00"), now=lambda: moment)
         made.append(cat)
-        return Tools(cat, Scenarios())
+        return Tools(cat)
 
     yield at
     for cat in made:
@@ -249,45 +249,6 @@ def test_aggregate_counts_by_the_same_today(clock_tools) -> None:
     assert (past["item_count"], coming["item_count"]) == (1, 0)
 
 
-def test_the_briefing_without_a_date_is_the_same_today_as_a_query(clock_tools) -> None:
-    tools = clock_tools(datetime(2026, 3, 9, 23, 0, tzinfo=UTC))
-
-    assert tools.briefing()["today"] == "2026-03-10"
-
-
-def test_a_briefing_section_can_use_a_day_word(sync_db: SyncDb) -> None:
-    section = {"title": "soon", "collection": "loans",
-               "where": {"Due": {"on_or_after": "today", "before": "today+3d"}}}
-    cat = Catalog(settings_for(sync_db.path), now=lambda: datetime(2026, 10, 18, 8, 0, tzinfo=UTC))
-
-    got = Tools(cat, Scenarios(briefing_sections=(section,))).briefing("2026-10-19")
-
-    assert got["sections"][0]["count"] == 1
-    cat.close()
-
-
-@pytest.mark.parametrize("group_by", [None, "Status"])
-def test_a_briefing_section_counts_from_the_day_the_briefing_is_for(
-    sync_db: SyncDb, group_by: str | None
-) -> None:
-    """The briefing for another day than the clock's reads its day words from that
-    day: the one loan due 2026-10-20 is coming on the 19th and past on the 25th."""
-    section = {"title": "coming", "collection": "loans", "where": {"Due": {"on_or_after": "today"}},
-               **({"group_by": group_by} if group_by else {})}
-    cat = Catalog(settings_for(sync_db.path), now=lambda: datetime(2026, 10, 19, 8, 0, tzinfo=UTC))
-    tools = Tools(cat, Scenarios(briefing_sections=(section,)))
-    counted = "item_count" if group_by else "count"
-
-    assert tools.briefing("2026-10-19")["sections"][0][counted] == 1
-    assert tools.briefing("2026-10-25")["sections"][0][counted] == 0
-    cat.close()
-
-
-def test_a_briefing_date_that_is_no_date_is_refused(clock_tools) -> None:
-    with pytest.raises(BadCondition, match="today"):
-        clock_tools(datetime(2026, 10, 20, tzinfo=UTC)).briefing("tomorrow")
-
-
 # --- a day count that no calendar holds is a refused condition, not a crash --------
 
 HUGE = ["today+99999999d", "today-9999999999d", "today+" + "9" * 5000 + "d"]
@@ -308,23 +269,6 @@ def test_a_day_count_beyond_the_calendar_is_refused_by_the_tools(clock_tools, bo
         tools.query("loans", where={"Due": {"after": bound}})
     with pytest.raises(BadCondition, match="outside the calendar"):
         tools.aggregate("loans", "Status", where={"Due": {"before": bound}})
-
-
-def test_a_briefing_section_with_such_a_day_count_is_broken_and_the_rest_answers(
-    sync_db: SyncDb,
-) -> None:
-    sections = (
-        {"title": "absurd", "collection": "loans",
-         "where": {"Due": {"after": "today+99999999d"}}},
-        {"title": "fine", "collection": "loans", "where": {"Name": "Drill"}},
-    )
-    cat = Catalog(settings_for(sync_db.path), now=lambda: datetime(2026, 10, 18, 8, 0, tzinfo=UTC))
-
-    absurd, fine = Tools(cat, Scenarios(briefing_sections=sections)).briefing("2026-10-19")["sections"]
-
-    assert "outside the calendar" in absurd["broken"]
-    assert fine["count"] == 1
-    cat.close()
 
 
 def test_a_bound_with_a_time_and_no_offset_is_read_in_the_calendars_zone_not_utc() -> None:

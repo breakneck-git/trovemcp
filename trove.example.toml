@@ -178,48 +178,6 @@ last_edited_time = ""
 name = "pages"
 export = false
 
-# -- briefing ----------------------------------------------------------------------
-# A standing briefing is declared here, section by section, so another workspace
-# gets another briefing without new code. "$today" is today's date. The tool
-# briefing is offered only with a section.
-# [briefing]
-# today_token = "$today"    # the text that stands for today's date in a where
-
-# [[briefing.sections]]
-# title = "overdue"
-# collection = "example_db"
-# state = "active"
-# fields = ["Name", "Needed by", "Owner"]
-# sort = "Needed by"
-# order = "asc"    # or "desc"
-# limit = 20       # not set, every item, up to 100000 characters of them
-# offset = 0
-# where = { "Needed by" = { before = "$today" } }
-
-# [[briefing.sections]]
-# title = "open items by place"
-# collection = "example_db"
-# state = "active"
-# group_by = "Place"
-
-# A date field cut into weeks; the week is counted in [sync] timezone.
-# [[briefing.sections]]
-# title = "log by week"
-# collection = "example_log"
-# group_by = "Start"
-# bucket = "week"
-
-# Each group measured by a number field: sum, min, max, avg or median of it; the
-# default, count, takes no value_field. include_empty = true also gives the group of
-# the items with nothing in group_by.
-# [[briefing.sections]]
-# title = "cost by place"
-# collection = "example_db"
-# group_by = "Place"
-# metric = "sum"
-# value_field = "Cost"
-# include_empty = true
-
 # -- export contract ---------------------------------------------------------------
 # What the readers of the export rely on: a set of files that breaks it is not
 # published, and `trove-export-check --config trove.toml <export folder>` checks a

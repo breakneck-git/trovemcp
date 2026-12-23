@@ -40,7 +40,6 @@ from test_body import block
 
 from trove import body, write_access, write_tools
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.notion import Stopped
 from trove.profiles import TRASH_LEVEL
 from trove.server import Tools, build_server
@@ -207,7 +206,7 @@ def test_without_a_profile_file_no_write_tool_is_registered(daemon: Daemon) -> N
     """The second layer under the filter of the list: the server has no such tool
     at all. Read from the SDK's registry, past `_Server.list_tools`."""
     catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
-    server = build_server(Tools(catalog, Scenarios(), Access()))
+    server = build_server(Tools(catalog, Access()))
 
     registered = {t.name for t in asyncio.run(MCPServer.list_tools(server))}
 
@@ -1636,7 +1635,7 @@ def test_without_a_profile_a_write_is_forbidden_before_the_socket_and_a_read_goe
     stub = Stub(daemon.root / "stub.sock", b'{"ok": true, "markdown": ""}\n')
     try:
         access = Access(socket_path=daemon.root / "stub.sock")
-        tools = Tools(Catalog(daemon.settings, now=lambda: datetime.now(UTC)), Scenarios(), access)
+        tools = Tools(Catalog(daemon.settings, now=lambda: datetime.now(UTC)), access)
         with pytest.raises(Refused) as refused:
             tools.update_page(page_id=P1, expected_version="v", properties={"Done": True})
         assert refused.value.code == "forbidden"
@@ -1654,7 +1653,7 @@ def test_read_body_with_ids_is_read_live_and_refused_without_a_daemon(daemon: Da
     stub = Stub(daemon.root / "stub.sock", b'{"ok": true, "markdown": "<!-- b:x -->\\np\\n"}\n')
     catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
     try:
-        tools = Tools(catalog, Scenarios(), Access(socket_path=daemon.root / "stub.sock"))
+        tools = Tools(catalog, Access(socket_path=daemon.root / "stub.sock"))
         answer = tools.read_body(P1, with_ids=True)
     finally:
         stub.close()
@@ -1662,7 +1661,7 @@ def test_read_body_with_ids_is_read_live_and_refused_without_a_daemon(daemon: Da
     assert [json.loads(line) for line in stub.requests] == [
         {"op": "read_body", "page_id": P1, "with_ids": True}]
     with pytest.raises(Refused) as refused:
-        Tools(catalog, Scenarios(), Access()).read_body(P1, with_ids=True)
+        Tools(catalog, Access()).read_body(P1, with_ids=True)
     assert refused.value.code == "sync_down"
 
 
@@ -2353,7 +2352,7 @@ def test_without_a_profile_a_database_that_breaks_inside_a_call_is_said_the_same
     _rooted(daemon, editor="proj")
     catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
     access = Access.from_env(load_settings(_config(daemon), "example-host"), {}, lambda: catalog.names)
-    server = build_server(Tools(catalog, Scenarios(), access))
+    server = build_server(Tools(catalog, access))
     offer, broken = access.tools, False
 
     def then_broken() -> frozenset[str]:
@@ -2388,7 +2387,7 @@ def test_a_database_that_breaks_inside_a_call_is_refused_should_the_sdk_answer_i
     catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
     access = Access.from_env(load_settings(_config(daemon), "example-host"), {},
                              lambda: catalog.names)
-    server = build_server(Tools(catalog, Scenarios(), access))
+    server = build_server(Tools(catalog, access))
     offer, broken = access.tools, False
 
     def then_broken() -> frozenset[str]:

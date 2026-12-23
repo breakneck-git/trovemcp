@@ -40,7 +40,6 @@ from test_sync_full import restored_while_checked
 
 from trove import db, sources
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.errors import ConfigInvalid, TroveError
 from trove.notion import (
     REFUSALS_IN_A_ROW,
@@ -1100,7 +1099,7 @@ def test_a_failing_pass_of_pages_does_not_make_the_answers_stale(
 
     catalog = Catalog(settings_for(db_path=path), now=lambda: clock.now)
     try:
-        tools = Tools(catalog, Scenarios())
+        tools = Tools(catalog)
         status = tools.status()
         assert status["freshness"]["stale"] is False
         assert status["freshness"]["full_error"] is None

@@ -12,7 +12,6 @@ from db_fixtures import NOW, NOW_DT, SCHEMAS, SyncDb, schema, settings_for
 
 from trove import db
 from trove.catalog import Catalog
-from trove.config import Scenarios
 from trove.server import Tools
 from trove.sync import write
 
@@ -21,7 +20,7 @@ LATER = "2026-10-18T08:05:00.000Z"
 
 @pytest.fixture
 def tools(sync_db: SyncDb) -> Tools:
-    return Tools(Catalog(settings_for(sync_db.path), now=lambda: NOW_DT), Scenarios())
+    return Tools(Catalog(settings_for(sync_db.path), now=lambda: NOW_DT))
 
 
 def _run(sync_db: SyncDb, n: int) -> None:
@@ -78,7 +77,7 @@ def test_status_names_a_full_pass_overdue_while_the_edits_come_in(sync_db: SyncD
     # One within twice its period is no problem.
     sync_db.succeed("members", "2026-10-18T08:29:00.000Z")
     later = datetime(2026, 10, 20, 8, 2, tzinfo=UTC)
-    tools = Tools(Catalog(settings_for(sync_db.path), now=lambda: later), Scenarios())
+    tools = Tools(Catalog(settings_for(sync_db.path), now=lambda: later))
 
     report = tools.status()
 
