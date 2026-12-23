@@ -492,14 +492,21 @@ def _refuse_foreign(conn: sqlite3.Connection) -> None:
 def _refuse_foreign_unopened(path: Path) -> None:
     """`_refuse_foreign` before the writer opens the file: a writer's close moves into
     it what its -wal holds, and a read-only one leaves both as they are. What cannot be
-    read so (a journal to roll back, a lock) is asked again of the writer."""
+    read so (a journal to roll back, a lock) is asked again of the writer.
+
+    A file left in WAL mode with nothing in a -wal is whole by itself, and is read as one
+    that does not change: any other reader makes a -wal and a -shm and leaves them, of
+    this account, where the other program may have no right to write them. With a -wal
+    that holds something there is no other way, and the -shm is used, or made."""
+    wal = path.with_name(path.name + "-wal")
     try:
-        conn = open_reader(path)
+        whole = _header_mode(path) == _WAL and not (wal.exists() and wal.stat().st_size)
+        conn = open_reader(path, immutable=whole)
         try:
             _refuse_foreign(conn)
         finally:
             conn.close()
-    except (sqlite3.Error, DatabaseNotReadable):
+    except (sqlite3.Error, OSError, DatabaseNotReadable):
         return
 
 
@@ -667,13 +674,14 @@ def check_there(path: Path) -> None:
         raise DatabaseNotReadable(path)
 
 
-def open_reader(path: Path) -> sqlite3.Connection:
+def open_reader(path: Path, *, immutable: bool = False) -> sqlite3.Connection:
     """Open an existing database read-only; one that is not there, or not to be read
-    by this account, is an error (`check_there`)."""
+    by this account, is an error (`check_there`). `immutable`: the file alone, with no
+    lock and no look at a -wal, for one that nobody changes meanwhile."""
     path = Path(path)
     check_there(path)
     # as_uri() escapes '#', '?' and '%', which would otherwise end or alter the path.
-    uri = path.resolve().as_uri() + "?mode=ro"
+    uri = path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if immutable else "")
     # The MCP server reads from worker threads; the caller serialises the use.
     conn = sqlite3.connect(uri, uri=True, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row

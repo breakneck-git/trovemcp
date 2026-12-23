@@ -893,15 +893,22 @@ def test_the_database_of_another_program_is_refused_and_not_touched(
 ) -> None:
     made(db_path)
     db_path.chmod(0o644)
-    wal = db_path.with_name(db_path.name + "-wal")
-    before = db_path.read_bytes(), wal.read_bytes() if wal.exists() else b""
+    before = _files_beside(db_path)
 
     for _ in range(2):
         with pytest.raises(DatabaseUnfit, match="another program"):
             db.open_writer(db_path)
 
-    assert (db_path.read_bytes(), wal.read_bytes() if wal.exists() else b"") == before
+    after = _files_beside(db_path)
+    if made is _killed_in_wal:
+        # What it holds is in the -wal, and SQLite reads that by an index of its own.
+        after.pop(db_path.name + "-shm")
+    assert after == before
     assert db_path.stat().st_mode & 0o777 == 0o644
+
+
+def _files_beside(path: Path) -> dict[str, bytes]:
+    return {file.name: file.read_bytes() for file in path.parent.glob(path.name + "*")}
 
 
 def _with_a_schema_of_its_own(path: Path, version: str = "'spring'") -> None:
