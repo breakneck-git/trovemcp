@@ -1740,7 +1740,8 @@ the copy states by how much and warns past a threshold you set (`[sync]
 stale_after_minutes`, 20 by default). It never refuses to answer: working while
 the API is down is half the point. An answer read from Notion at the call
 (`comments`, `list_templates`, `list_views`, and `read_body` with `source` `live`)
-has no `freshness`: there is no copy in it to be behind.
+has no `freshness`: there is no copy in it to be behind. Nor has
+the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
 
 ## What it does not do
 

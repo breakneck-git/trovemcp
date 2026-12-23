@@ -125,7 +125,8 @@ class Attempt:
 
         Nothing is written while each tick begins sooner than half of `minutes` after the
         one before. With `stale_after_minutes` near twice `incremental_interval_s` or under
-        it, the beginning is written on every tick, a commit for each collection."""
+        it, the beginning is written on every tick: two commits for each collection, as the
+        end of a pass whose beginning is recorded is written at once too, not kept."""
         row = self._conn.execute("SELECT attempt_at FROM sync_state WHERE collection = ?",
                                  (self._collection,)).fetchone()
         last = None if row is None else row[0]
