@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
 ### Added
 
 - `search` says which of the collections searched are kept only from a date on
@@ -2155,7 +2157,8 @@ Changes since the first public commit:
   in `status` as a failed `writeback` run and makes the heartbeat down, as a
   failed pass does; the export and the next tick still go.
 
-[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.4.0
 [0.3.2]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.3.2
 [0.3.1]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.3.1
 [0.3.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.3.0

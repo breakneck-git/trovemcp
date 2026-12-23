@@ -76,7 +76,7 @@ To see it answer before you give it anything, take
 3. **Start the sync** and leave it running:
 
    ```bash
-   (set -a && . ~/.config/trove/env && uvx --from trovemcp@0.3.2 trove-sync)
+   (set -a && . ~/.config/trove/env && uvx --from trovemcp@0.4.0 trove-sync)
    ```
 
    It works when the log of this first start has both of these for every database you
@@ -92,7 +92,7 @@ To see it answer before you give it anything, take
 4. **Add the server** to your client, here Claude Code, in another terminal:
 
    ```bash
-   claude mcp add --scope user trove -- uvx trovemcp@0.3.2
+   claude mcp add --scope user trove -- uvx trovemcp@0.4.0
    ```
 5. **Ask** "what does trove hold?" in a new session. The answer names your databases.
 
@@ -103,13 +103,13 @@ Then [keep the sync running](#keeping-the-sync-running) without the terminal.
 From PyPI, with nothing installed by hand — the command a client starts:
 
 ```bash
-uvx trovemcp@0.3.2
+uvx trovemcp@0.4.0
 ```
 
 and the sync, from the same package:
 
 ```bash
-uvx --from trovemcp@0.3.2 trove-sync
+uvx --from trovemcp@0.4.0 trove-sync
 ```
 
 **Keep the version in the command**, the same for the server and the sync. Without it
@@ -127,14 +127,14 @@ Or clone the repository, at the latest release:
 ```bash
 git clone https://github.com/breakneck-git/trovemcp.git
 cd trovemcp
-git checkout v0.3.2
+git checkout v0.4.0
 uv sync
 ```
 
 or let a client start it straight from git, with nothing installed by hand:
 
 ```bash
-uvx --from git+https://github.com/breakneck-git/trovemcp@v0.3.2 trove
+uvx --from git+https://github.com/breakneck-git/trovemcp@v0.4.0 trove
 ```
 
 These commands come with it:
@@ -220,12 +220,12 @@ stale. Generate it again to have it fresh.
    ```
 
    Installed from PyPI, the last word of that command is replaced:
-   `uvx --from trovemcp@0.3.2 trove-sync` instead of `uv run trove-sync`. It keeps
+   `uvx --from trovemcp@0.4.0 trove-sync` instead of `uv run trove-sync`. It keeps
    running and keeps the database in step; [run it as a
    service](#keeping-the-sync-running) to keep it going. One `trove-sync` works on a
    database at a time (see *One sync on a database*).
 5. **Add the server** as in the demo, with your `TROVE_CONFIG` and without `TROVE_DB`.
-   From PyPI the `command` is `uvx` and the `args` are `["trovemcp@0.3.2"]`. The server
+   From PyPI the `command` is `uvx` and the `args` are `["trovemcp@0.4.0"]`. The server
    needs no token.
 
 ### Keeping the sync running
@@ -248,7 +248,7 @@ of your terminal. First stop a `trove-sync` you started by hand.
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>set -a; . "$HOME/.config/trove/env"; exec /path/to/uvx --from trovemcp@0.3.2 trove-sync 2&gt;&gt;"$HOME/Library/Logs/trove-sync.log"</string>
+    <string>set -a; . "$HOME/.config/trove/env"; exec /path/to/uvx --from trovemcp@0.4.0 trove-sync 2&gt;&gt;"$HOME/Library/Logs/trove-sync.log"</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -275,7 +275,7 @@ Description=Trove sync
 
 [Service]
 EnvironmentFile=%h/.config/trove/env
-ExecStart=/path/to/uvx --from trovemcp@0.3.2 trove-sync
+ExecStart=/path/to/uvx --from trovemcp@0.4.0 trove-sync
 Restart=always
 RestartSec=30
 
@@ -753,7 +753,7 @@ the account that runs `trove-sync`.
 
 A newer `trove-sync` moves the database to its schema when it starts, and
 nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
-(schema 10) to `v0.3.2` (schema 13); `/path/to/trove.db` is your
+(schema 10) to `v0.4.0` (schema 13); `/path/to/trove.db` is your
 database, your `db_path` (`TROVE_DB`, if you set it). The copy takes
 the `sqlite3` command line tool.
 
@@ -815,7 +815,7 @@ the `sqlite3` command line tool.
      sync; a lone value on a date, and two dates in `group_by` with a `bucket`,
      where `trove.toml` does not declare the date.
 
-   In the next version:
+   In 0.4.0:
    - before you delete anything from `trove.toml`, as several of the points below ask,
      keep a copy of it for the way back:
 
@@ -935,14 +935,14 @@ the `sqlite3` command line tool.
 
    ```bash
    git fetch --tags
-   git checkout v0.3.2
+   git checkout v0.4.0
    uv sync
    ```
 
    From PyPI, put the new version in every command that starts Trove, the clients' and
-   the service's: `trovemcp@0.3.2`. A command with no version may have taken the new
+   the service's: `trovemcp@0.4.0`. A command with no version may have taken the new
    release already: give it one. Straight from git, put the tag there:
-   `git+https://github.com/breakneck-git/trovemcp@v0.3.2`.
+   `git+https://github.com/breakneck-git/trovemcp@v0.4.0`.
 4. **Start `trove-sync`**, and restart the clients so that they start the new
    server.
 
@@ -972,7 +972,7 @@ the `sqlite3` command line tool.
    cp -p /path/to/trove-before-upgrade.toml /path/to/trove.toml
    ```
 
-   With it 0.3.2 has again what the next version took out: `state`, the sections of
+   With it 0.3.2 has again what 0.4.0 took out: `state`, the sections of
    `briefing`, `project_dossier`, the export and the completion dates, and the heartbeat
    once `TROVE_HEARTBEAT_URL` is set again. Set `TROVE_HOST` again too, if you unset it.
 
