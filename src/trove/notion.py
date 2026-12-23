@@ -88,6 +88,10 @@ class NotionHTTPError(TroveError):
         self.message = message
 
 
+# How the reason of a NotionUnavailable begins for a write no byte of which went.
+NOT_SENT = "not sent: "
+
+
 class NotionUnavailable(TroveError):
     """No attempt got an answer that can be used. `reached`: the last one got as far
     as Notion, which answered a 5xx or no JSON, or nothing in time; False where the
@@ -1132,7 +1136,7 @@ class NotionClient:
                 if self._hanging >= HANGING_MAX:
                     reason = f"{self._hanging} requests are still hanging"
                     if write:
-                        raise NotionUnavailable(f"not sent: {reason}")
+                        raise NotionUnavailable(NOT_SENT + reason)
                     raise _Retry(reason, _backoff(attempt), reached=False)
                 self.seq += 1
                 self._requests += 1
@@ -1236,7 +1240,7 @@ class NotionClient:
     def _not_sent(self, reason: str) -> NotionUnavailable:
         """The error of a write no byte of which went, no longer counted as sent."""
         self._mine.writes_sent = self.writes_sent() - 1
-        return NotionUnavailable(f"not sent: {reason}")
+        return NotionUnavailable(NOT_SENT + reason)
 
     def _carried_out(self, request: _Request) -> _Reply:
         """The request sent and its answer read whole, an error's too. In a thread of its

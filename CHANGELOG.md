@@ -93,7 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other. While 8 requests cut so still hang in the system, no new one is begun.
 - A write whose connection to Notion was never made (refused, no name found, no TLS) is
   `notion_error`, `not sent`, and its `idempotency_key` is free again. Before, it was
-  said to have maybe landed. One whose connection broke once made still is.
+  said to have maybe landed. One whose connection broke once made still is. Where an
+  earlier request of the call did go and its answer was lost, the answer says so, and that
+  the write could not be sent again.
 
 ## [0.3.2] - 2026-12-23
 

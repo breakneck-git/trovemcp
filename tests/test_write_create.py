@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from broken_connections import writes_meet
 from daemon import (
     DS_MAIN,
     DS_OTHER,
@@ -2002,7 +2001,7 @@ def test_an_id_in_any_spelling_is_found_as_asked_after_a_lost_answer(
 def test_a_create_whose_connection_was_refused_was_not_sent_and_frees_its_key(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with _connections_of_writes_refused(monkeypatch):
+    with writes_meet(monkeypatch, "refused"):
         answer = create(daemon, properties={"Name": "One"}, idempotency_key="k-refused")
 
     assert answer["ok"] is False and answer["code"] == "notion_error", answer
@@ -2023,32 +2022,10 @@ def test_a_create_whose_connection_was_refused_was_not_sent_and_frees_its_key(
 def test_an_update_whose_connection_was_refused_was_not_sent(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with _connections_of_writes_refused(monkeypatch):
+    with writes_meet(monkeypatch, "refused"):
         answer = daemon.call(profile="editor", page_id=P1, properties={"Amount": 7},
                              expected_version=daemon.version(P1))
 
     assert answer["code"] == "notion_error" and "not sent: " in answer["error"], answer
     assert daemon.writes()[-1]["state"] == "failed"
     assert daemon.sent() == []
-
-
-@contextmanager
-def _connections_of_writes_refused(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Reads are answered; a request that writes goes to a port nobody listens on."""
-    with socket.create_server(("127.0.0.1", 0)) as closed:
-        port = closed.getsockname()[1]
-    real = NotionClient._send
-
-    def send(self: NotionClient, method: str, path: str, body: dict | None,
-             attempt: int, write: bool = False) -> dict:
-        url = self._base_url
-        if write:
-            self._base_url = f"http://127.0.0.1:{port}/v1"
-        try:
-            return real(self, method, path, body, attempt, write)
-        finally:
-            self._base_url = url
-
-    with monkeypatch.context() as patch:
-        patch.setattr(NotionClient, "_send", send)
-        yield

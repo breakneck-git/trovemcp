@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from broken_connections import writes_meet
 from daemon import DS_MAIN, P1, P2, P4, Daemon, page_id
 from fake_notion import FakeNotion
 from test_write_live_place import _body_version
@@ -554,6 +555,57 @@ def test_an_answer_lost_twice_on_a_page_as_it_was_says_when_it_did_not_land(
 
     assert answer["code"] == "notion_error", answer
     assert "the page is as it was, the write did not land when last read" in answer["error"]
+
+
+@pytest.mark.parametrize("what", PATHS)
+def test_a_write_broken_off_and_then_refused_a_connection_is_not_told_as_not_sent(
+        daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, what: str) -> None:
+    """The first request went whole and may land yet, whatever became of the second. The
+    page is read once more, and is as it was; a block is not, so its outcome is unknown."""
+    path = PATHS[what]
+    send = path.ready(daemon, fake)
+
+    with writes_meet(monkeypatch, "broken", "refused") as met:
+        answer = send()
+
+    assert met == ["broken", "refused"]
+    if path.target == "^/v1/blocks/":
+        _assert_unknown(daemon, answer)
+    else:
+        _assert_failed(daemon, answer, "notion_error")
+        assert "the write did not land when last read" in answer["error"], answer
+    said = answer["error"]
+    assert "not sent" not in said and "could not be read" not in said, answer
+    assert "the answer to the write was lost (network error (ConnectionResetError" in said, answer
+    assert "could not be sent again: network error" in said, answer
+    assert "Connection refused" in said, answer
+
+
+def test_a_write_broken_off_that_landed_as_the_second_was_refused_a_connection_is_done(
+        daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch) -> None:
+    send = PATHS["update_page"].ready(daemon, fake)
+
+    with writes_meet(monkeypatch, "broken", "refused", refusing=lambda: rename(fake, P1, "Ours")):
+        answer = send()
+
+    _assert_done(daemon, answer)
+
+
+def test_a_write_broken_off_then_refused_a_connection_and_not_read_is_unknown(
+        daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = PATHS["update_page"]
+    send = path.ready(daemon, fake)
+
+    with writes_meet(monkeypatch, "broken", "refused",
+                     refusing=lambda: break_reads(daemon, fake, path.read, "fails")):
+        answer = send()
+    _going_on(daemon, fake)
+
+    _assert_unknown(daemon, answer)
+    said = answer["error"]
+    assert "could not be read to see whether it landed" in said, answer
+    assert "could not be sent again: network error" in said and "not sent" not in said, answer
+    assert "did not land" not in said, answer
 
 
 def test_a_move_whose_answer_was_lost_and_page_is_where_it_was_says_when_it_did_not_land(

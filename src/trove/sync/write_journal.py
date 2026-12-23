@@ -18,6 +18,7 @@ from typing import Any, TypeVar
 from trove import db
 from trove.flatten import strip_record
 from trove.notion import (
+    NOT_SENT,
     REFUSED,
     NotionClient,
     NotionHTTPError,
@@ -716,13 +717,13 @@ def whether_landed(sent: bool, before: bool, said: str, what: str) -> bool:
 
 
 def landed_after(stop: Failed | Unknown, lost: str | None,
-                 look: Callable[[str], T | None]) -> T:
+                 look: Callable[[str], T | None], as_it_was: Failed | None = None) -> T:
     """What a write ends as whose last request ended in `stop` (a 429 waited out to
     the last, a refusal, a look before the repeat that stops it), `lost` the reason
     the answer to an earlier request of it was lost (None: none was). With none
     lost, `stop`. Else that request may have landed late, and the last one too:
     `look(lost)` reads once more whether the write is there, and gives what it
-    read where it is, the write done, or None, `stop`. A look that cannot be taken
+    read where it is, the write done, or None: `as_it_was`, else `stop`. A look that cannot be taken
     leaves the outcome unknown (`look_failed`), and so does one that raises Unknown
     (`whether_landed`), and the answer names `stop` too; a `stop` unknown stays so.
     Called as the error `stop` was made of is handled: that one is not shown with it."""
@@ -738,7 +739,7 @@ def landed_after(stop: Failed | Unknown, lost: str | None,
                             f"{stop.code}: {stop.message}")
         raise ended from None
     if found is None:
-        raise stop from None
+        raise as_it_was or stop from None
     return found
 
 
@@ -781,8 +782,9 @@ def send_write(
     a 429 waited out to the last, a look that stops it — the last two telling `stopped`
     what stopped it where the write landed all the same — and, with `unavailable_late`,
     Notion unavailable. Without it Notion unavailable, as the daemon stopping, leaves the
-    outcome unknown once an answer was lost (`look_failed`); with none lost, each ends
-    the write as what it is (`failure`)."""
+    outcome unknown once an answer was lost; with none lost, each ends the write as what
+    it is (`failure`). Notion unavailable is of the last request alone, "not sent" too:
+    once an answer was lost the write ends in words that tell the two apart."""
     look_late = landed if late is None else late
     lost: str | None = None
     for attempt in range(1, times + 1):
@@ -803,9 +805,16 @@ def send_write(
             stopped(stop)
             return late_found
         except NotionUnavailable as exc:
-            if unavailable_late:
-                return landed_after(failure(exc), lost, look_late)
-            raise look_failed(failure(exc), lost) from None
+            if lost is None:
+                raise failure(exc) from None
+            first = f"the answer to the write was lost ({lost})"
+            not_again = f"it could not be sent again: {exc.reason.removeprefix(NOT_SENT)}"
+            if not unavailable_late:
+                raise Unknown(f"{first}; {not_again}") from None
+            return landed_after(
+                Failed("notion_error", not_again), lost, look_late,
+                Failed("notion_error", f"{first} and the write did not land when last read; "
+                                       f"{not_again}"))
         except Stopped as exc:
             raise look_failed(failure(exc), lost) from None
         found = landed(lost)
