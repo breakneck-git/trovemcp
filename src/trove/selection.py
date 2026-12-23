@@ -71,7 +71,8 @@ def _refuse_untold_state(answer: Answer, collection: str, state: str) -> None:
     raise BadCondition("state", (
         f"nothing in trove.toml says what closes a page of {collection}, so there is no "
         f"telling which are {state!r}; declare archived_fields, archived_rollup, or "
-        "status_field with closed_status in its [[sources]] entry, or ask with state \"any\""))
+        "status_field with closed_status in its [[sources]] entry (add the entry where it "
+        "has none), or ask with state \"any\""))
 
 
 def queried(

@@ -899,10 +899,10 @@ the `sqlite3` command line tool.
      or a title or a text whose values hold no date, is refused: compare a date property,
      or look for a month in a text with `{"contains": "2026-10"}`. A title or a text with
      no value on any page answers 0, as before;
-   - `state` `"active"` or `"closed"` is refused for a database whose `[[sources]]` entry
-     has none of `archived_fields`, `archived_rollup` and `status_field` with
-     `closed_status`, and for `pages`: declare what closes a page there, or leave `state`
-     out;
+   - `state` `"active"` or `"closed"` is refused for a database with no `[[sources]]` entry,
+     or whose entry has none of `archived_fields`, `archived_rollup` and `status_field`
+     with `closed_status`: add the entry or complete it, or leave `state` out. It is
+     refused for `pages` too: leave `state` out there;
    - a value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused:
      neither `trove-sync` nor `trove` starts with it in `trove.toml`;
    - a second `trove-sync` on a database is refused, with or without `[write]`: if you
