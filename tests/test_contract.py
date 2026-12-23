@@ -13,14 +13,13 @@ import os
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from db_fixtures import NOW_DT, SyncDb, build_for_readers, settings_for, settings_toml
 
-from trove import db
 from trove.errors import ConfigInvalid
 from trove.settings import Settings, load_export_contract, load_settings
 from trove.sync import contract, export
@@ -567,16 +566,13 @@ def test_a_check_that_finds_no_config_by_itself_ends_with_2(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize("args", [
-    [], ["--nothing", "out"], ["--max-age", "0", "out"], ["--max-age", "-5", "out"],
-    ["--max-age", "1.5", "out"], ["--max-age", "soon", "out"],
+    [], ["--nothing", "out"],
 ])
 def test_a_check_asked_wrong_ends_with_2(tmp_path: Path, args: list[str]) -> None:
     done = _command(*args, home=tmp_path)
 
     assert done.returncode == 2
     assert done.stderr.startswith("usage: trove-export-check")
-    if "--max-age" in args:
-        assert f"whole minutes, from 1, not {args[1]!r}" in done.stderr
 
 
 # -- a set met between two renames ----------------------------------------------------
@@ -665,90 +661,6 @@ def test_a_set_of_one_stamp_is_read_once(tmp_path: Path, waits: list[float]) -> 
     assert _check(config, tmp_path / "nowhere") == 1
 
     assert waits == []
-
-
-# -- how old the set may be -----------------------------------------------------------
-
-
-def _aged(folder: Path, **ago: float) -> Path:
-    """The set of `_log`, its rows read that long before now."""
-    read = db.stamp(db.now_utc() - timedelta(**ago))
-    return _log(folder, freshness={"success_at": read})
-
-
-def test_a_set_read_longer_ago_than_the_most_allowed_ends_the_check_with_1(
-    tmp_path: Path,
-) -> None:
-    config = tmp_path / "trove.toml"
-    config.write_text(LOG_TOML, "utf-8")
-    old = _aged(tmp_path / "old", minutes=31)
-    read = json.loads((old / "log.json").read_text("utf-8"))["freshness"]["success_at"]
-
-    done = _command("--config", config, "--max-age", "30", old, home=tmp_path)
-
-    assert done.returncode == 1
-    assert done.stdout == (
-        f"log.json: freshness.success_at {read} is more than 30 minutes ago\n")
-    assert _command("--config", config, "--max-age", "33", old, home=tmp_path).returncode == 0
-    # The age is asked for: without the flag none is too old.
-    assert _command("--config", config, old, home=tmp_path).returncode == 0
-
-
-@pytest.mark.parametrize("now, ends", [("08:30:00", 0), ("08:30:01", 1)])
-def test_the_most_allowed_is_counted_to_the_second(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: str, ends: int
-) -> None:
-    config = tmp_path / "trove.toml"
-    config.write_text(LOG_TOML, "utf-8")
-    folder = _log(tmp_path / "out", freshness={"success_at": FIRST})  # at 08:00:00
-    monkeypatch.setattr(
-        contract, "now_utc", lambda: datetime.fromisoformat(f"2026-10-18T{now}+00:00"))
-
-    assert contract.main(["--config", str(config), "--max-age", "30", str(folder)]) == ends
-
-
-def test_a_set_that_says_it_was_read_later_than_now_is_not_old(tmp_path: Path) -> None:
-    """The clocks of two machines differ."""
-    config = tmp_path / "trove.toml"
-    config.write_text(LOG_TOML, "utf-8")
-    ahead = _aged(tmp_path / "ahead", minutes=-90)
-
-    assert contract.main(["--config", str(config), "--max-age", "1", str(ahead)]) == 0
-
-
-@pytest.mark.parametrize("freshness, said", [
-    ({"success_at": None}, "null"),
-    ({"success_at": ""}, '""'),
-    ({"success_at": "yesterday"}, '"yesterday"'),
-    ({"success_at": "2026-10-18T08:00:00"}, '"2026-10-18T08:00:00"'),  # of no zone
-    ({"success_at": 5}, "5"),
-    ({}, None),
-    (None, None),
-])
-def test_a_set_that_does_not_say_when_it_was_read_is_too_old(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], freshness: Any, said: str | None
-) -> None:
-    config = tmp_path / "trove.toml"
-    config.write_text(LOG_TOML, "utf-8")
-    folder = _log(tmp_path / "out", freshness=freshness)
-
-    assert contract.main(["--config", str(config), "--max-age", "99999999999999",
-                          str(folder)]) == 1
-    assert capsys.readouterr().out == (
-        "log.json: `freshness.success_at` missing\n" if said is None else
-        f"log.json: freshness.success_at is no time: {said}\n")
-
-
-def test_a_broken_file_is_told_once_whatever_the_age_asked(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    config = tmp_path / "trove.toml"
-    config.write_text(LOG_TOML, "utf-8")
-    (tmp_path / "log.json").write_text(json.dumps(
-        {"export_generated_at": LATER, "broken": "gone"}), "utf-8")
-
-    assert contract.main(["--config", str(config), "--max-age", "5", str(tmp_path)]) == 1
-    assert capsys.readouterr().out == "log.json: broken: gone\n"
 
 
 def test_a_breach_past_the_first_item_is_found(given: contract.Contract) -> None:

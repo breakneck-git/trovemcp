@@ -20,10 +20,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README begins with a quick start, has examples of a service for launchd and systemd,
   says how to list the property ids `trove.toml` takes, and pins the version in every
   `uvx` command: without one a new release is taken at the next start.
-- `trove-export-check --max-age MINUTES` counts it a problem when the rows of a file the
-  contract names were read from Notion longer ago (`freshness.success_at`), or the file
-  does not say when: an export no longer written passed the check for ever. Without it a
-  set of any age passes, as before.
 - `query`, `aggregate` and the sections of `briefing` say who the people in them are:
   `people` gives by id the `name` and the `type` (`person`, `bot` or `group`) of each
   person the answer holds, in a people property, in who created or last edited a page, or
