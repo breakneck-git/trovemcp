@@ -605,7 +605,7 @@ def test_an_unfollowed_relation_is_compared_by_id(unfollowed: Tools) -> None:
     "", 5, {"not": 5},
 ], ids=str)
 def test_an_unfollowed_relation_compared_by_name_is_refused(unfollowed: Tools, test: Any) -> None:
-    said = "Member points at a database Trove does not sync: compare it by page id"
+    said = "Member points at .*: compare it by page id"
 
     for where in ({"Member": test}, {"any_of": [{"Name": "Drill"}, {"Member": test}]}):
         with pytest.raises(BadCondition, match=said):
@@ -617,12 +617,50 @@ def test_an_unfollowed_relation_compared_by_name_is_refused(unfollowed: Tools, t
 
 
 def test_an_unfollowed_relation_ends_a_path_and_groups_by_id(unfollowed: Tools) -> None:
-    with pytest.raises(BadCondition, match="Member.Name.*Member in loans points at a database "
-                                           "Trove does not sync"):
+    with pytest.raises(BadCondition, match="Member.Name.*Member in loans points at .*, so the "
+                                           "path cannot go on through it"):
         unfollowed.query("loans", {"Member.Name": "Greta"})
 
     assert unfollowed.aggregate("loans", "Member")["groups"] == [
         {"key": page_id(1), "value": 4}, {"key": UNKNOWN, "value": 1}]
+
+
+# Why a database Trove does sync cannot be followed into, in the words its own answers
+# refuse with. Of the ways in LOST, one takes it out of the sync, and one leaves the
+# schema saying nothing of where the relation points.
+_REASONS = [
+    (_gone, "the data source is gone: Notion answered 404"),
+    (_unread, "the sync has not read its schema yet"),
+    (_untitled, "its schema cannot be read: the schema has 0 title properties, not one"),
+    (_without_properties, "its schema cannot be read: "),
+    (_damaged, "its schema cannot be read: "),
+    (_unregistered, "no sync_state row: the sync has not registered it"),
+]
+_BY_REASON = pytest.mark.parametrize(
+    ("how", "reason"), _REASONS, ids=[how.__name__.strip("_") for how, _ in _REASONS])
+
+
+@_BY_REASON
+def test_a_relation_into_a_synced_database_that_cannot_be_read_says_why(
+    lent: SyncDb, how: Callable[..., Settings], reason: str
+) -> None:
+    tools = tools_of(how(lent, undeclared(settings_for(lent.path)), "members"))
+
+    for where in ({"Member": "Greta"}, {"Member.Name": "Greta"}):
+        with pytest.raises(BadCondition) as refused:
+            tools.query("loans", where)
+        said = str(refused.value)
+        assert f"points at collection 'members', which cannot be read ({reason}" in said
+        assert "does not sync" not in said
+
+
+@pytest.mark.parametrize("how", [_excluded, _unnamed], ids=["excluded", "unnamed"])
+def test_a_relation_into_no_synced_database_says_so(
+    lent: SyncDb, how: Callable[..., Settings]
+) -> None:
+    tools = tools_of(how(lent, undeclared(settings_for(lent.path)), "members"))
+    with pytest.raises(BadCondition, match="Member points at a database Trove does not sync"):
+        tools.query("loans", {"Member": "Greta"})
 
 
 def _lead(settings: Settings, name: str, prop: str, target: str) -> Settings:
@@ -702,7 +740,7 @@ def test_a_database_that_comes_or_goes_changes_the_next_answer_without_reading_p
     assert dict(cat.answer().collection("loans").relations) == {"Member": "members"}
 
     sync.fail("members", NOW, "Notion answered 404", http=404)
-    with pytest.raises(BadCondition, match="does not sync"):
+    with pytest.raises(BadCondition, match="members.*Notion answered 404"):
         tools.query("loans", by_name)
     assert names(tools.query("loans", by_id)) == ["Drill"]
 
@@ -941,7 +979,8 @@ def _lost(how: Callable[..., Settings], name: str) -> Callable[..., Settings]:
     return lambda sync, settings: how(sync, settings, name)
 
 
-# The schemas name the database of the pages, `members`, and Trove does not sync it.
+# The schemas name the database of the pages, `members`, and Trove does not sync it or
+# cannot read it.
 NAMED = [pytest.param(_lost(how, "members"), id=f"members {how.__name__.strip('_')}")
          for how in LOST if how is not _unnamed]
 # The schemas do not say which database it is: it may be one Trove syncs.
@@ -979,18 +1018,29 @@ NO_TARGET = (r"Borrower.* points at a database Trove does not know.*"
              r"\[sources\.relations\]")
 
 
-def test_a_rollup_into_a_database_not_synced_is_not_told_to_name_its_collection(
+def test_a_rollup_into_a_database_the_schemas_name_is_not_told_to_name_its_collection(
     unsynced: Tools,
 ) -> None:
-    """There is none to name: `[sources.relations]` takes a collection Trove syncs."""
-    said = "Borrower points at a database Trove does not sync: compare it by page id"
+    """There is none to name: Trove syncs none there, or it is the one it cannot read."""
+    said = "Borrower points at .*: compare it by page id"
     with pytest.raises(BadCondition, match=said) as by_name:
         unsynced.query("checkins", {"Borrower": "Greta"})
-    with pytest.raises(BadCondition, match="Borrower in checkins points at a database Trove does "
-                                           "not sync, so the path cannot go on") as by_path:
+    with pytest.raises(BadCondition, match="Borrower in checkins points at .*, so the path "
+                                           "cannot go on") as by_path:
         unsynced.query("checkins", {"Borrower.Name": "Greta"})
     for refused in (by_name, by_path):
         assert "sources.relations" not in str(refused.value)
+
+
+@_BY_REASON
+def test_a_rollup_into_a_synced_database_that_cannot_be_read_says_why(
+    sync_db: SyncDb, how: Callable[..., Settings], reason: str
+) -> None:
+    tools = _tools_with(_lost(how, "members"), sync_db)
+    with pytest.raises(BadCondition) as refused:
+        tools.query("checkins", {"Borrower": "Greta"})
+    assert (f"Borrower points at collection 'members', which cannot be read ({reason}"
+            in str(refused.value))
 
 
 @pytest.mark.parametrize("test", [

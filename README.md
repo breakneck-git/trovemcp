@@ -368,8 +368,9 @@ schema of each database, field by field.
 - A date property is read by its start. A created or last edited time, a property
   or the page's own `created_time` and `last_edited_time`, is a date too.
 - A relation is followed into the collection it points at, so it is compared, grouped
-  and walked by the title of the page. Where Trove does not sync that database, it is
-  compared and grouped by page id, and a condition by name is refused.
+  and walked by the title of the page. Where Trove does not sync that database, or cannot
+  read it, it is compared and grouped by page id, and a condition by name is refused with
+  the reason.
 - A rollup that shows a relation of the related page (*Show original*) is read as that
   relation is, by title, where Trove syncs both databases: the one between and the one
   the pages are in. `describe` then gives it a `target`.

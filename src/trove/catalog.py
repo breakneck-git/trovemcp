@@ -319,8 +319,8 @@ class _Leads:
     targets: dict[str, str]
     # Its rollups that show a relation (`rollup_targets`).
     rollups: dict[str, str]
-    # Those whose data source the schemas name, synced or not (`rollup_sources`).
-    named: frozenset[str] = frozenset()
+    # The data source the schemas name for each, bare, synced or not (`rollup_sources`).
+    named: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -389,7 +389,7 @@ class Catalog:
         # One whose schema cannot be read is no more followed into than one with none.
         targets = {key: name for key, name in targets.items() if key in schemas}
         leads = {name: _Leads(targets, rollup_targets(schemas[key], schemas, targets),
-                              frozenset(rollup_sources(schemas[key], schemas)))
+                              rollup_sources(schemas[key], schemas))
                  if key in schemas else _Leads(targets, {})
                  for name, key in ((s.name, bare(s.data_source_id)) for s in known)}
         return Answer(self, states, {s.name: s for s in known}, leads)
@@ -816,6 +816,20 @@ class Answer:
         cached = self._current(name)
         return (self.shows_pages(name, field_name)
                 and cached.schema.id_of(field_name) not in cached.leads.named)
+
+    def unreadable_target(self, name: str, field_name: str) -> CollectionUnavailable | None:
+        """Of an `unfollowed` field: the refusal of the collection the schemas lead it to,
+        where Trove syncs that one and cannot read it now; None where they lead to none."""
+        cached = self._current(name)
+        pid = cached.schema.id_of(field_name) or ""
+        target = bare(cached.schema.target_of(pid) or cached.leads.named.get(pid) or "")
+        for source in self._known.values():
+            if target and bare(source.data_source_id) == target:
+                try:
+                    self._current(source.name)
+                except CollectionUnavailable as exc:
+                    return exc
+        return None
 
     def field_problem(self, name: str, field_name: str) -> str | None:
         """Why the collection cannot answer for this field, or None when it can: a

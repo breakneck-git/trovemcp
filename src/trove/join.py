@@ -109,8 +109,11 @@ _DECLARE = "name its collection in [sources.relations]"
 
 
 def _nowhere(answer: Answer, name: str, field_name: str) -> str:
-    """Why the pages an unfollowed field holds have no names (`Answer.unfollowed`). The
-    database of a rollup may be one Trove syncs, only the schemas do not lead there."""
+    """Why the pages an unfollowed field holds have no names (`Answer.unfollowed`). Their
+    database may be one Trove syncs and cannot read now, and that of a rollup one the
+    schemas do not lead to."""
+    if refusal := answer.unreadable_target(name, field_name):
+        return f"points at collection {refusal.name!r}, which cannot be read ({refusal.reason})"
     known = "know" if answer.declarable(name, field_name) else "sync"
     return f"points at a database Trove does not {known}"
 
