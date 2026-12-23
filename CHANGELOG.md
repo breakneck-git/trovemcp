@@ -65,12 +65,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line names every place that has one. The folder with the files stays on the disk and is
   not updated: **a program that goes on reading it gets old data with no word of it.** Move
   the program first, then delete the folder: the files of 0.3.2 and older may hold email
-  addresses of people too. Instead, let a script of yours that is an MCP
-  client ask `query("example_db", limit=1000)` and go on with `offset` until it has `count`
-  items: an answer stops at 1000 items or 100,000 characters. A collection that cannot be
-  read is refused there, where the export wrote a file with `broken`. The schema of the
-  database stays 13: 0.3.2 opens it as before, and an old `export.last_at` or
-  `export.last_error` in `status` means nothing.
+  addresses of people too. Instead, let a script of yours that is an MCP client ask
+  `query("example_db", limit=1000)` and go on with `offset` until it has `count` items: an
+  answer stops at 1000 items or 100,000 characters. A collection that cannot be read is
+  refused there, where the export wrote a file with `broken`. The schema of the database
+  stays 13: 0.3.2 opens it as before, and an old `export.last_at` or `export.last_error`
+  in `status` means nothing.
 - **Breaking:** the sync sends no heartbeat any more, and `[sync] heartbeat_interval_s` is
   removed. Delete it from `trove.toml` before you upgrade: with it the same two commands
   end with 2, and the line names it. `TROVE_HEARTBEAT_URL` does nothing; while it is set,
@@ -116,7 +116,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old `trove-sync` before you start this one**, and this one before you go back.
 - **Breaking:** `trove-sync` ends with 2, not 1, when its database cannot be opened: no
   directory for it, no right to it, a newer schema, no WAL. It is still 1 when SQLite
-  fails (damage, no space left to write the database). A service manager told to start it again after 1 alone needs 2 as well.
+  fails (damage, no space left to write the database). A service manager told to start it
+  again after 1 alone needs 2 as well.
 - **Breaking:** `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot
   take, no database, or with `TROVE_PROFILE` a profile file it cannot use. The line on
   stderr is the same.
@@ -222,9 +223,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answers again once the right is given. Before, it ended with a traceback, and the client
   said only that the connection was closed.
 - A `[write] socket` that another `trove-sync` takes writes on, or that cannot be made, is
-  told in one line that names it, with exit code 2, not in a traceback with 1. A live socket this account may not connect to is no longer deleted as
-  one a dead process left, nor is that of a `trove-sync` started or stopped at the same
-  moment: each holds a lock on a new file beside its socket, `<socket>-sync.lock`.
+  told in one line that names it, with exit code 2, not in a traceback with 1. A live
+  socket this account may not connect to is no longer deleted as one a dead process left,
+  nor is that of a `trove-sync` started or stopped at the same moment: each holds a lock
+  on a new file beside its socket, `<socket>-sync.lock`.
 - A call the daemon fails on is always answered with a code. A write on a full disk is
   `internal_error`, with `database or disk is full` and that nothing was written, where no
   request of it went to Notion, and `outcome_unknown` where one did. Before, the

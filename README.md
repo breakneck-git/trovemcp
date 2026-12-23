@@ -494,9 +494,10 @@ Two things to know of one:
 - **More than 10,000 rows created in the same minute**, as an import may make them,
   cannot all be had: Notion gives no way to the rest of them. The other rows are
   read, but each full pass of that database ends in an error that names the minute
-  (`full_error` in `status`), and pages deleted from it are not noticed. Where no pass of it has gone through yet, as on a new installation,
-  edits to the rows that can be read come with the full passes alone, every
-  `full_interval_s`; one read whole before gets edits as usual. A window
+  (`full_error` in `status`), and pages deleted from it are not noticed. Where no pass
+  of it has gone through yet, as on a new installation, edits to the rows that can be
+  read come with the full passes alone, every `full_interval_s`; one read whole before
+  gets edits as usual. A window
   ([above](#keeping-only-the-recent-part-of-a-database)) that leaves fewer than 10,000
   rows of that minute lets the pass through.
 - **A full pass of it takes long**: about 2 minutes for 10,000 rows. That is an
@@ -527,9 +528,9 @@ pages are not read. Where the page the first search ended at was edited or delet
 the second came to it, `full_error` says instead that whether the two met is not known:
 the list may have been read whole, and the next day's sweep looks again. Either way the
 sweep's `full` row in `sync_runs` is not `ok`, and
-`full_success_at` stays where it was. The
-databases themselves are not affected: their rows are read by queries. To have the
-list whole, share less with the integration; `[sync] exclude` does not shorten it.
+`full_success_at` stays where it was. The databases themselves are not affected: their
+rows are read by queries. To have the list whole, share less with the integration;
+`[sync] exclude` does not shorten it.
 
 A page outside databases that stands under a row of a database goes with the row late.
 Read by id, Notion serves such a page in the trash while the row is; whether search
@@ -580,9 +581,9 @@ the data grows old only with time.
 
 One failure `freshness` does not tell; look in the log for `discovery of data sources
 failed`. It is the search for databases shared with the integration since, made at the
-start and at each full pass. The databases known already are read as before. `sync_runs` in `status` has it as a `discover`
-row that is not `ok`, but shows the last ten rows only: with ten collections or more the
-passes that follow push it out at once.
+start and at each full pass. The databases known already are read as before. `sync_runs`
+in `status` has it as a `discover` row that is not `ok`, but shows the last ten rows only:
+with ten collections or more the passes that follow push it out at once.
 
 **How old the data of a healthy sync may get.** After a 429 the passes begin 120 s apart,
 twice that after each round of them that meets another, up to 480 s (`backoff_floor_s`,
@@ -640,9 +641,9 @@ mounted yet is a 2 as well.
 
 The log of `trove-sync` ends with `database disk image is malformed` or `file is
 not a database`, it ends with 1 at every start, and calls of the server are
-refused with `cannot be read` and the same words once they read a damaged place. With `TROVE_PROFILE` set the
-server may not start at all: the client says `Connection closed`, and the reason is
-in the server's stderr.
+refused with `cannot be read` and the same words once they read a damaged place. With
+`TROVE_PROFILE` set the server may not start at all: the client says `Connection closed`,
+and the reason is in the server's stderr.
 
 The pages and their bodies are a copy of what is in Notion, and the sync reads them
 anew. The journal of writes is nowhere else: without it `revert` cannot undo an
