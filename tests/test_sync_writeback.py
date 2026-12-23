@@ -1049,6 +1049,51 @@ def test_with_no_write_waiting_the_write_back_writes_every_page_in_a_row(
     assert dates_written(fake) == [(page_id(n), EDITED) for n in (1, 2, 3)]
 
 
+def test_the_write_back_does_not_wait_for_the_write_of_a_body(
+    conn: sqlite3.Connection, fake: FakeNotion
+) -> None:
+    fake.put_page(DS, page(1, "Done"))
+    client = client_for(fake)
+    settings = settings_for()
+    passes.full_pass(conn, client, settings, SOURCE, db.stamp(T0))
+    assert client.body_turn.acquire(0)  # a write of a body, under way
+    try:
+        writeback.run(conn, client, settings, db.stamp(T0))
+    finally:
+        client.body_turn.release()
+
+    assert dates_written(fake) == [(page_id(1), EDITED)]
+
+
+def test_the_write_back_goes_before_a_trash_that_waits_for_the_write_of_a_body(
+    conn: sqlite3.Connection, fake: FakeNotion, tmp_path: Path
+) -> None:
+    """A write that takes both turns stands in the line of the write-back only once it
+    has the turn of bodies."""
+    fake.put_page(DS, page(1, "Done"))
+    client = client_for(fake)
+    settings = settings_for()
+    passes.full_pass(conn, client, settings, SOURCE, db.stamp(T0))
+    service = a_write_service(conn, client, settings, tmp_path)
+    trash = threading.Thread(target=lambda: service.handle(
+        {"op": "trash_page", "profile": "editor", "caller": "test", "page_id": page_id(1)},
+        os.getuid()))
+    assert client.body_turn.acquire(0)  # a write of a body, under way
+    try:
+        trash.start()
+        deadline = time.monotonic() + 5
+        while client.body_turn.writes_waiting() == 0:
+            assert time.monotonic() < deadline, "the trash never waited"
+            time.sleep(0.01)
+        writeback.run(conn, client, settings, db.stamp(T0))
+        assert trash.is_alive()
+    finally:
+        client.body_turn.release()
+        trash.join(timeout=30)
+
+    assert dates_written(fake) == [(page_id(1), EDITED)]
+
+
 def test_a_stop_while_the_write_back_waits_for_its_turn_ends_it_at_once(
     conn: sqlite3.Connection, fake: FakeNotion
 ) -> None:

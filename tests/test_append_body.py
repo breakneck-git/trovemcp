@@ -17,7 +17,7 @@ from daemon import P1, P2, Daemon
 from fake_notion import FakeNotion
 from test_body import block, other
 from test_read_body import _put
-from test_write_daemon import _update_in_thread, _wait_for_request
+from test_write_daemon import _wait_for_request
 
 from trove import body, write_protocol
 from trove.sync import body_read, body_revert, body_write, writes
@@ -1688,14 +1688,19 @@ def test_the_wait_for_the_write_under_way_comes_off_the_call(
     seconds: int, lands: bool,
 ) -> None:
     # 5 requests at 0.2 s fit in a call of 1 s alone, not after 0.6 s of waiting
-    # for the write before: the client would stop waiting for the answer first.
+    # for the trash of a page before: the client would stop waiting for the answer first.
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]
     clock = priced(monkeypatch, seconds, get=0.2, patch=0.2)
     release = threading.Event()
     fake.hold(f"/v1/pages/{P2}$", release)
     answers: dict[str, dict] = {}
-    first = _update_in_thread(daemon, P2, answers)
+
+    def send_first() -> None:
+        answers[P2] = daemon.call(op="trash_page", profile="wide", page_id=P2)
+
+    first = threading.Thread(target=send_first)
+    first.start()
     _wait_for_request(daemon, f"/pages/{P2}")
 
     def send() -> None:
@@ -1723,7 +1728,7 @@ def test_the_wait_for_the_write_under_way_comes_off_the_call(
     assert fake.appends() == []
 
 
-# -- the markdown is parsed before the daemon's one turn of writes is taken ----
+# -- the markdown is parsed before the write takes its turn ---------------------
 
 
 @pytest.mark.parametrize("op", ["append_body", "replace_body", "create_page"])
@@ -1732,15 +1737,16 @@ def test_the_markdown_of_a_body_is_parsed_while_other_writes_may_go(
 ) -> None:
     """A large body takes seconds to parse: no other write waits for it, so no
     other write is refused busy for it. The turn is free while it is parsed."""
-    turn = daemon.client.write_turn
+    turns = [daemon.client.body_turn, daemon.client.write_turn]
     free: list[bool] = []
     parsed = body.parsed
 
     def watched(markdown: str) -> body.Parsed:
-        took = turn.acquire(timeout=0)
-        if took:
-            turn.release()
-        free.append(took)
+        for turn in turns:
+            took = turn.acquire(timeout=0)
+            if took:
+                turn.release()
+            free.append(took)
         return parsed(markdown)
 
     if op == "create_page":

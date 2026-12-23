@@ -28,7 +28,8 @@ is passed over page by page, counted in the row's `error` with the first named.
 A page written is read back by GET and into the database before the export,
 as the daemon does with its own writes (`passes.write_through`). A page is read, written
 and read back in one turn of the daemon's writes (`NotionClient.write_turn`); a
-write through the daemon that waits goes before the next page.
+write through the daemon that waits for it goes before the next page. Writes of
+bodies have a turn of their own and go beside it.
 
 Each source written to leaves a `sync_runs` row of kind `writeback`:
 `pages_read` the pages read by GET, `pages_upserted` the dates written,

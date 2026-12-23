@@ -1081,7 +1081,7 @@ _PARSED_AHEAD = {"append_body": "markdown", "replace_body": "markdown", "create_
 
 def parsed_ahead(op: str, request: Mapping[str, Any]) -> Callable[[str], body.Parsed]:
     """The markdown of an append_body or a replace_body, and the body of a
-    create_page, parsed now, before the daemon's one turn of writes is taken: a
+    create_page, parsed now, before its turn among the writes is taken: a
     large body takes seconds to parse, and no other write waits for it. What it
     gives back is the parse the call makes where it read the markdown, after the
     profile: what was parsed now, or the refusal parsing it made, there; any

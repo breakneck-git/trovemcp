@@ -6,7 +6,7 @@ a JSON line in, a JSON line out. Each call is taken in a thread of its own,
 beside the sync loop, at once: a read of Notion live takes seconds, and a call
 left in the listen queue while it ran would be turned away once the queue is
 full. The service behind the socket decides and writes, and keeps its writes
-one at a time itself.
+in their turns itself (`NotionClient.body_turn`, `NotionClient.write_turn`).
 
 Who connected is the kernel's word, asked of each connection before its line
 is read (`kernel_peer`): the uid goes to the service beside the request, and

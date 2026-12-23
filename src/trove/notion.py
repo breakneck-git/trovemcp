@@ -275,14 +275,15 @@ def _retry_after(raw: str | None, attempt: int) -> float:
 
 
 class WriteTurn:
-    """The turn to change pages in Notion. Two take it: a write through the daemon
-    (`acquire`), for the whole call, and the sync's write-back (`background`), for
+    """A turn to change pages in Notion: of a client's two (`NotionClient.body_turn`,
+    `NotionClient.write_turn`), one. It is taken by a write through the daemon
+    (`acquire`), for the whole call, and by the sync's write-back (`background`), for
     one page it reads, writes and reads back. The write-back gives way: before each
     page it waits until no write waits and none holds the turn, so a write that
     comes while it is on a page goes right after that page, before the next. Writes
     among themselves take it in no order. The write-back does not wait for ever:
-    writes end; a stop (`stop`) ends its wait, with Stopped. `holder` says why it is
-    held, for a write kept waiting to tell; None while a write holds it, or nobody."""
+    writes end; a stop (`stop`) ends its wait, with Stopped. `holder` says who holds
+    it, for a write kept waiting to tell; None when nobody does, or it was not said."""
 
     # How often the write-back's wait looks at the stop.
     _STOP_LOOK_S = 0.05
@@ -402,7 +403,11 @@ class NotionClient:
         self._clock = clock
         self._timeout_s = timeout_s
         self._lock = threading.Lock()
-        # The turn to change a page (`WriteTurn`).
+        # The turn to write the body of a page, and the turn of every other write
+        # (`WriteTurn`): a large body takes a minute, and the others do not wait for
+        # it. A write that takes both takes `body_turn` first, always: two that each
+        # held one and waited for the other would never end.
+        self.body_turn = WriteTurn(stop)
         self.write_turn = WriteTurn(stop)
         # The slot: one request at a time goes through the throttle, a waiting
         # priority request first.
@@ -412,16 +417,15 @@ class NotionClient:
         self._last_sent: float | None = None
         self._requests = 0
         self._http_429 = 0
-        # Requests that write, sent: never zeroed (`writes_sent`).
-        self._writes_sent = 0
         self._last_429_seq = 0
         # (seq, pause) of the 429s that no later-numbered 429 matches or
         # exceeds in pause: the largest pause after any mark is among them.
         # Only the latest _429_PAUSES_KEPT stay.
         self._429_pauses: list[tuple[int, float]] = []
         self.seq = 0
-        # The number of the last request this thread sent: `seq` may already
-        # count one another thread sent since.
+        # What is of one thread: the number of the last request it sent (`seq` may
+        # already count one another thread sent since), how many of its requests
+        # write (`writes_sent`).
         self._mine = threading.local()
         # Loopback (the fake Notion in tests) must not go through a proxy.
         host = urlsplit(self._base_url).hostname
@@ -837,11 +841,11 @@ class NotionClient:
             return RequestStats(self._requests, self._http_429)
 
     def writes_sent(self) -> int:
-        """How many requests that write have gone out, from any thread: counted once
-        past the last point where one can still stop unsent, as its sending begins. The
-        same count before and after a call says that the call wrote nothing."""
-        with self._lock:
-            return self._writes_sent
+        """How many requests that write have gone out from this thread, never zeroed:
+        counted once past the last point where one can still stop unsent, as its sending
+        begins. The same count before and after a call says that the call wrote nothing,
+        whatever a write in another thread sent meanwhile."""
+        return getattr(self._mine, "writes_sent", 0)
 
     def saw_429_since(self, mark: int) -> bool:
         """Whether a 429 came back on any request numbered after `mark`."""
@@ -942,9 +946,9 @@ class NotionClient:
             with self._lock:
                 self.seq += 1
                 self._requests += 1
-                if write:
-                    self._writes_sent += 1
                 seq = self.seq
+            if write:
+                self._mine.writes_sent = self.writes_sent() + 1
         self._mine.seq = seq
         sent = self._clock()
         try:

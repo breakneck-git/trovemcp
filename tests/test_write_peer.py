@@ -194,7 +194,7 @@ def test_a_request_wrong_every_way_is_refused_busy_then_forbidden_then_config_in
 ) -> None:
     wrong = {"profile": "ghost", "page_id": "no-such-page", "nonsense": 1,
              "caller": ["c" * 5000]}
-    turn = daemon.service._one_write
+    turn = daemon.client.write_turn
     daemon.service._write_wait_s = 0.05
     assert turn.acquire(timeout=1, holder="a test")
     try:

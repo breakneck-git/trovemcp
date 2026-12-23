@@ -106,7 +106,7 @@ import sqlite3
 import time
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
@@ -134,6 +134,7 @@ from trove.notion import (
     NotionUnavailable,
     RateLimited,
     Stopped,
+    WriteTurn,
     WriteUncertain,
     next_cursor,
 )
@@ -322,10 +323,23 @@ def _check_tables() -> None:
 
 
 _check_tables()
-# How long a write waits for the one under way before it is refused `busy`: well
-# inside the client's wait for an answer (`write_protocol.ANSWER_TIMEOUT_S`), so a
-# write kept waiting is told so and is never an answer lost.
+# The writes of a body alone: they take the turn of bodies (`NotionClient.body_turn`)
+# and leave the others theirs (`NotionClient.write_turn`).
+_BODY_ALONE = frozenset({"append_body", "replace_body", "update_block", "delete_blocks"})
+# Those that change the body of a page and more, or take a page away with its body, or
+# to another place: they take both turns. create_page is one of them under a page, whose
+# body gets a block of it (`_turns`). Every other write takes `write_turn` alone.
+_BODY_AND_MORE = frozenset({
+    "apply_template", "apply_template_destructive", "move_page", "trash_page", "restore_page",
+    "create_database", "trash_database", "restore_database",
+})
+# How long a write waits for those under way before it is refused `busy`, for all the
+# turns it takes together: well inside the client's wait for an answer
+# (`write_protocol.ANSWER_TIMEOUT_S`), so a write kept waiting is told so and is never
+# an answer lost.
 WRITE_WAIT_S = 60.0
+# The largest id a row can have: SQLite takes no larger number.
+_ROW_ID_MAX = 2**63 - 1
 
 
 @dataclass(frozen=True)
@@ -527,11 +541,11 @@ class WriteService:
         # The id of the token's bot, asked at the first look and kept: the
         # daemon starts while Notion cannot be reached too.
         self._bot_id: str | None = None
-        # Writes go one at a time, the sync's write-back a page at a time among
-        # them, a write waiting before its next page (`WriteTurn`): what one
-        # checks (the version, an idempotency key, a row left without an
-        # outcome) holds until it is done. Reads take no turn.
-        self._one_write = client.write_turn
+        # Writes of bodies go one at a time, and so do the others, the sync's
+        # write-back a page at a time among them, a write waiting before its next
+        # page (`WriteTurn`, `_turns`): what one checks (the version, an idempotency
+        # key, a row left without an outcome) holds until it is done. Reads take no
+        # turn.
         self._write_wait_s = write_wait_s
 
     @property
@@ -631,28 +645,62 @@ class WriteService:
                 )
 
     def _call(self, call: Call) -> dict:
-        """One write, in its turn: the profile is read once the turn is taken."""
+        """One write, in its turns: the profile is read once they are taken."""
         # The client waits from here: what goes before the write's first request
         # comes off what the call has for them (`write_protocol.over_budget`).
         arrived = time.monotonic()
-        # Before the turn: a large body takes seconds to parse, no other write waits.
+        # Before the turns: a large body takes seconds to parse, no other write waits.
         parse = body_write.parsed_ahead(call.op, call.args)
-        held = self._one_write.acquire(timeout=self._write_wait_s)
-        # Who kept it, as the wait ended: a write, or the sync's write-back.
-        holder = None if held else self._one_write.holder
-        try:
-            return self._journaled(call, held=held, arrived=arrived, holder=holder,
-                                   parse=parse)
-        finally:
-            if held:
-                self._one_write.release()
+        with self._in_turn(call) as kept_by:
+            return self._journaled(call, kept_by=kept_by, arrived=arrived, parse=parse)
 
-    def _journaled(self, call: Call, *, held: bool,
-                   arrived: float, holder: str | None = None,
+    @contextmanager
+    def _in_turn(self, call: Call) -> Iterator[str | None]:
+        """The turns of the call held (`_turns`), within `_write_wait_s` for all of them:
+        None; or, when one did not come, who held it as the wait ended, those taken
+        given back at once. Whatever ends the call, they are given back."""
+        until = time.monotonic() + self._write_wait_s
+        kept_by: str | None = None
+        with ExitStack() as taken:
+            for turn in self._turns(call):
+                if not turn.acquire(max(0.0, until - time.monotonic()),
+                                    holder=f"another write ({call.op})"):
+                    kept_by = turn.holder or "another write"
+                    taken.close()
+                    break
+                taken.callback(turn.release)
+            yield kept_by
+
+    def _turns(self, call: Call) -> tuple[WriteTurn, ...]:
+        """The turns the call takes, in the one order they are taken in: that of bodies
+        first. A revert takes those of the reverse it carries out, told by its row
+        before the turns are taken: what a row did never changes. Of a row that has no
+        reverse, or that there is none of, both: more than enough is safe."""
+        bodies, others = self._client.body_turn, self._client.write_turn
+        op: str | None = call.op
+        if op == "revert":
+            op = self._reverse_asked(call.args.get("write_id"))
+        elif op == "create_page":
+            parent = call.args.get("parent")
+            under_page = isinstance(parent, dict) and "page_id" in parent
+            return (bodies, others) if under_page else (others,)
+        if op in _BODY_ALONE:
+            return (bodies,)
+        return (bodies, others) if op is None or op in _BODY_AND_MORE else (others,)
+
+    def _reverse_asked(self, write_id: Any) -> str | None:
+        """The operation a revert of `write_id` carries out; None where none is told."""
+        if isinstance(write_id, bool) or not isinstance(write_id, int) \
+                or not 0 < write_id <= _ROW_ID_MAX:
+            return None
+        row = self._conn.execute("SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
+        return None if row is None else REVERSE.get(self._done_op(row))
+
+    def _journaled(self, call: Call, *, kept_by: str | None, arrived: float,
                    parse: Callable[[str], body_blocks.Parsed]) -> dict:
-        """One call, from the profile to its row's last state; `busy` without its turn,
-        saying who kept it (`WriteTurn.holder`). `parse`: the markdown of a body,
-        parsed before the turn (`body_write.parsed_ahead`)."""
+        """One call, from the profile to its row's last state; `busy` where a turn it
+        takes did not come, `kept_by` another (`_in_turn`). `parse`: the markdown of a
+        body, parsed before the turns (`body_write.parsed_ahead`)."""
         op, request, peer_uid = call.op, call.args, call.peer_uid
         loaded = self._profiles.load()
         journal = _Journal(
@@ -668,8 +716,8 @@ class WriteService:
             return self._client.writes_sent() != sent
 
         try:
-            if not held:
-                raise Refused("busy", f"{holder or 'another write'} held the daemon for "
+            if kept_by is not None:
+                raise Refused("busy", f"{kept_by} held the daemon for "
                               f"{self._write_wait_s:g} s; nothing was written: call again")
             name = call.profile_name
             # The account is checked first, before the profile file is asked for

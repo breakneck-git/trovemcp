@@ -1127,12 +1127,25 @@ before calling again, as a retry without `idempotency_key` may do it twice. Wher
 Notion's answer was lost the daemon reads what the write changes, and gives this code
 too if that holds neither what was there before nor what was sent: someone edited it
 meanwhile, so read it before writing it again.
-`sync_down` is a call that was never sent: the daemon cannot be reached. Writes
-through Trove and the sync's write-back of completion dates go one at a time, the
-write-back a page at a time, and reads beside them: a write kept waiting a minute
-is refused `busy`, with nothing written, and the refusal says whether the sync
-was writing a page back. A write waiting goes before the write-back's next
-page. A read whose answer is lost is `sync_down` too: nothing was read.
+`sync_down` is a call that was never sent: the daemon cannot be reached. A read whose
+answer is lost is `sync_down` too: nothing was read.
+
+Writes through Trove wait for each other in two lines, one write of each at a time, and
+reads wait for neither:
+
+- writes of a body: `append_body`, `replace_body`, `update_block`, `delete_blocks`;
+- writes of the rest: properties, comments, a page made in a collection, schemas, views,
+  and the sync's write-back of completion dates, a page at a time. A write waiting goes
+  before the write-back's next page.
+
+So an `update_page` or an `add_comment` does not wait while a large body is edited, which
+may take over a minute. It does wait for a page being made, its body with it, and for a
+write that stands in both lines. A write that changes a body and more stands in both:
+`apply_template`, a page or a database made under a page, `move_page`, and a page or a
+database sent to the trash or brought back. A `revert` stands where the write it makes
+would. A write kept waiting a minute, in both lines together, is refused `busy`, with
+nothing written: call again. The refusal names the operation it waited for, or says that
+the sync was writing a page back.
 
 A write whose answer was lost may land late, after the last time the daemon looked for
 it: the answer then says it failed (it "did not land when last read"), has no known

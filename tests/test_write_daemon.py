@@ -797,8 +797,8 @@ def _wait_for_request(daemon: Daemon, part: str) -> None:
 
 
 def test_a_write_waits_for_the_write_under_way(daemon: Daemon, fake: FakeNotion) -> None:
-    """Writes go one at a time: the version checked, the journal and the PATCH of
-    one are not interleaved with another's."""
+    """Writes of properties go one at a time: the version checked, the journal and the
+    PATCH of one are not interleaved with another's."""
     release = threading.Event()
     fake.hold(f"/v1/pages/{P1}$", release)
     answers: dict[str, dict] = {}
