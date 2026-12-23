@@ -670,6 +670,9 @@ window well over that, or it calls down a sync that is well. A sync that its dat
 ends says `down` once at each start: with the database damaged there is nowhere to keep
 that it was said, so how often is up to the pause the supervisor makes between starts.
 
+A sync whose write socket is taken by another, or cannot be made, says `down` with
+`write socket: <why>` and exits too.
+
 ### One sync on a database
 
 A second `trove-sync` on a database another one works on is refused before it touches
@@ -694,7 +697,7 @@ Clients and the server never meet it. Two things it does not stop:
 |---|---|---|
 | 0 | asked to stop (SIGTERM, SIGINT) | |
 | 1 | it failed: SQLite did (damage, no space left to write the database, an error of reading or writing), or an error nobody foresaw | a traceback |
-| 2 | the config or the database did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, the database of another program, a file system with no locks, another `trove-sync` at work | one line |
+| 2 | the config, the database or the write socket did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made | one line, after what it logged before |
 
 Let the service manager start it again after 1 and 2 alike: a volume that was not
 mounted yet is a 2 as well.

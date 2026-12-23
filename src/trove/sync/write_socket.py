@@ -29,7 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from trove.errors import ConfigInvalid
+from trove.errors import ConfigInvalid, SocketNotTaken
 from trove.write_protocol import MAX_REQUEST, json_line
 
 log = logging.getLogger("trove.sync.write")
@@ -165,6 +165,8 @@ class WriteServer:
         old = os.umask(0o117)
         try:
             self._server = _Server(str(self._path), service.handle, peer)
+        except OSError as exc:
+            raise SocketNotTaken(self._path, exc.strerror or str(exc)) from exc
         finally:
             os.umask(old)
         os.chmod(self._path, 0o660)
@@ -194,19 +196,24 @@ class WriteServer:
 
 
 def _clear_stale(path: Path) -> None:
-    """Remove a socket left by a process that died; anything else at the path stays."""
+    """Remove a socket left by a process that died, which refuses a connection; anything
+    else at the path stays: SocketNotTaken."""
     try:
         mode = os.lstat(path).st_mode
     except FileNotFoundError:
         return
+    except OSError as exc:
+        raise SocketNotTaken(path, exc.strerror or str(exc)) from exc
     if not stat.S_ISSOCK(mode):
-        raise FileExistsError(f"{path} is there and is not a socket")
-    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        probe.connect(str(path))
-    except OSError:
-        path.unlink()
-    else:
-        raise FileExistsError(f"{path}: another process takes writes on it")
-    finally:
-        probe.close()
+        raise SocketNotTaken(path, "what is there is not a socket")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        try:
+            probe.connect(str(path))
+        except ConnectionRefusedError:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            # It may be alive: one this account may not connect to, say.
+            raise SocketNotTaken(path, exc.strerror or str(exc)) from exc
+        else:
+            raise SocketNotTaken(path, "another process takes writes on it; "
+                                 "give each sync a socket of its own")

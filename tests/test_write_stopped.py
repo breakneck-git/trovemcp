@@ -20,6 +20,7 @@ from test_append_body import stopped_revert
 from test_write_update_window import MANY, OURS, crowd, owner, set_owner, update
 
 from trove import sources
+from trove.errors import SocketNotTaken
 from trove.profiles import ProfileStore
 from trove.sync import accounts, passes
 from trove.sync.write_socket import WriteServer
@@ -87,7 +88,7 @@ def test_a_second_daemon_on_a_live_socket_leaves_the_rows_of_the_live_one_pendin
     write_id = _stopped_after_patch(d, 42)  # pending: as a write under way stands
     store = ProfileStore(d.profiles_path, lambda: sources.names(d.conn, d.settings))
 
-    with pytest.raises(FileExistsError):
+    with pytest.raises(SocketNotTaken):
         WriteServer(d.socket_path, WriteService(d.conn, d.client, d.settings, store,
                                                 accounts=accounts.Accounts(None)))
 

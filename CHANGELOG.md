@@ -69,6 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With no right to read the database the server says so in the answer to each call, and
   answers again once the right is given. Before, it ended with a traceback, and the client
   said only that the connection was closed.
+- A `[write] socket` that another `trove-sync` takes writes on, or that cannot be made, is
+  told in one line that names it, with exit code 2 and a `down` to the monitor, not in a
+  traceback with 1. A live socket this account may not connect to is no longer deleted as
+  one a dead process left.
 
 ## [0.3.2] - 2026-12-23
 

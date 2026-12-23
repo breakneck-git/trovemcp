@@ -185,6 +185,16 @@ class DatabaseTaken(TroveError):
         self.pid = pid
 
 
+class SocketNotTaken(TroveError):
+    """The sync cannot take writes on its socket. `why` is without the path, for the
+    monitor."""
+
+    def __init__(self, path: Path | str, why: str) -> None:
+        super().__init__(f"the write socket {path} cannot be taken: {why}")
+        self.path = str(path)
+        self.why = why
+
+
 class DatabaseSchema(TroveError):
     """The file's `db_schema` is not one this server reads."""
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -19,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from daemon import ask
+from db_fixtures import write_toml
 from test_server_stdio import _call, _payload
 from test_sync_heartbeat import monitor, ran, said  # noqa: F401 - fixture
 from test_sync_runner import (  # noqa: F401 - fixture
@@ -30,6 +33,8 @@ from test_sync_runner import (  # noqa: F401 - fixture
 )
 
 from trove import db
+from trove.errors import SocketNotTaken
+from trove.sync.write_socket import WriteServer
 
 # One pass at the start and then nothing: what changes afterwards, another changed.
 STILL = CONFIG.replace("incremental_interval_s = 1", "incremental_interval_s = 3600")
@@ -310,4 +315,89 @@ def test_a_file_system_with_no_locks_is_refused(
     assert ended.stderr.count("\n") == 1 and str(lock_of(path)) in ended.stderr
     (told,) = said(monitor)
     assert told.startswith("down database: ") and "not supported" in told
+    assert not path.exists()
+
+
+def _writing(root: Path, socket_path: Path) -> str:
+    profiles = root / "profiles.toml"
+    profiles.write_text('[profiles.editor]\nwrite = ["loans"]\n')
+    return STILL + write_toml(socket_path, profiles)
+
+
+def refused_after_its_log(env: dict[str, str]) -> str:
+    """As `refused`, by a sync that had opened its database: what it logged on the way
+    comes before the one line."""
+    ended = ran(env)
+    assert ended.returncode == 2, ended.stderr
+    assert "Traceback" not in ended.stderr
+    *_log, line = ended.stderr.splitlines()
+    assert line.startswith("trove-sync: "), ended.stderr
+    return line
+
+
+def test_a_socket_another_sync_takes_writes_on_is_refused_in_one_line(
+    tmp_path: Path, short_dir: Path, fake, monitor  # noqa: F811
+) -> None:
+    """Two databases, each with its sync, and one `[write] socket` for both."""
+    taken = short_dir / "w.sock"
+    roots = [tmp_path / name for name in ("first", "second")]
+    for root in roots:
+        root.mkdir()
+    mine, other = (process_env(root, fake.base_url, _writing(root, taken)) for root in roots)
+    other["TROVE_HEARTBEAT_URL"] = monitor.url
+    with syncing(mine, roots[0] / "t.db") as first:
+        until = time.monotonic() + 30
+        while not taken.exists() and time.monotonic() < until:
+            time.sleep(0.05)
+
+        line = refused_after_its_log(other)
+
+        assert str(taken) in line and "another process takes writes on it" in line
+        (told,) = said(monitor)
+        assert told.startswith("down ") and str(short_dir) not in told
+        assert first.poll() is None
+        answer = ask(taken, {"op": "none"})
+        assert answer["code"] == "invalid_value"
+
+
+@pytest.mark.parametrize("left", ["a file", "no directory"])
+def test_a_socket_that_cannot_be_made_is_refused_in_one_line(
+    tmp_path: Path, short_dir: Path, fake, left: str
+) -> None:
+    path = short_dir / "w.sock"
+    if left == "a file":
+        path.write_text("kept")
+    else:
+        path = short_dir / "missing" / "w.sock"
+
+    line = refused_after_its_log(process_env(tmp_path, fake.base_url, _writing(tmp_path, path)))
+
+    assert str(path) in line
+    if left == "a file":
+        assert path.read_text() == "kept"
+
+
+@not_root
+def test_a_live_socket_this_account_may_not_connect_to_is_left_in_its_place(
+    short_dir: Path
+) -> None:
+    path = short_dir / "w.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as live:
+        live.bind(str(path))
+        live.listen()
+        path.chmod(0)
+
+        with pytest.raises(SocketNotTaken, match="Permission denied"):
+            WriteServer(path, object())
+
+        assert path.is_socket()
+
+
+def test_a_socket_a_dead_sync_left_is_taken(short_dir: Path) -> None:
+    path = short_dir / "w.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as dead:
+        dead.bind(str(path))
+
+    WriteServer(path, type("S", (), {"handle": None})()).close()
+
     assert not path.exists()

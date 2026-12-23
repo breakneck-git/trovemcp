@@ -72,6 +72,7 @@ from trove.errors import (
     DatabaseNotOpened,
     DatabaseTaken,
     DatabaseUnfit,
+    SocketNotTaken,
     TroveError,
 )
 from trove.notion import (
@@ -777,8 +778,8 @@ def main() -> None:
     the pass under way ends as failed, its attempt with the error, and the
     writer is closed well inside launchd's ExitTimeOut.
 
-    It ends with 2, and one line of why, when its config or its database does not
-    let it begin, another `trove-sync` on the database included; with 1 and a
+    It ends with 2, and one line of why, when its config, its database or its write
+    socket does not let it begin, another `trove-sync` on either included; with 1 and a
     traceback when SQLite fails (damage, a full disk), at the start too.
 
     TROVE_NOTION_URL is for tests only: it points the process at a fake Notion
@@ -826,6 +827,10 @@ def main() -> None:
     except DatabaseNotOpened as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         heartbeat.send(heartbeat_url, False, f"database: {exc.why}")
+        sys.exit(2)
+    except SocketNotTaken as exc:
+        print(f"trove-sync: {exc}", file=sys.stderr)
+        heartbeat.send(heartbeat_url, False, f"write socket: {exc.why}")
         sys.exit(2)
     except sqlite3.Error as exc:
         # It ends the process, and a supervisor starts it again: the monitor is told.
