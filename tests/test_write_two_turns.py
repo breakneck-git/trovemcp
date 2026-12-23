@@ -490,7 +490,7 @@ def test_a_revert_whose_row_cannot_be_read_is_journaled_as_any_write_that_breaks
     def broken(row: object) -> str:
         raise RuntimeError("synthetic")
 
-    monkeypatch.setattr(daemon.service, "_done_op", broken)
+    monkeypatch.setattr(daemon.service._page_reverts, "_done_op", broken)
 
     answer = daemon.revert(write_id, profile="wide")
 

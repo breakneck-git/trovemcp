@@ -69,6 +69,15 @@ def asked_page_id(value: Any, field: str = "page_id") -> str:
     return page_id_of(value, f"{field} must be a page id")
 
 
+def asked_block_id(value: Any) -> str:
+    """A block id asked for, as the API spells it; it goes into the path of a
+    request to Notion: nothing else may."""
+    if not is_id(value):
+        raise Refused("invalid_value", "block_id must be the id of a block, as read_body "
+                      "with_ids names it")
+    return hyphenated(value)
+
+
 class Places:
     """The places of pages as Notion and Trove have them, and the profile's right to
     each: what every write of a page asks before it is sent, and before it is sent

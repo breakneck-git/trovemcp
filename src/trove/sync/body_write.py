@@ -92,7 +92,7 @@ needs the level
 that trashes them (`profiles.trash_level`), asked of its caller (`admit`) before any
 request but the reads. `delete_blocks` keeps their types (`"own"`) in its row, with
 where the blocks stood (`"siblings"`), before the first DELETE: its revert needs the
-level of those (`WriteService._revert`).
+level of those (`PageReverts.revert`).
 """
 
 from __future__ import annotations
