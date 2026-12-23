@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- README says how long a healthy sync may send no heartbeat, and so how patient a monitor
+  has to be, that a refused completion date is not told to it, and what an export file
+  looks like when its collection cannot be read.
+
 ### Changed
 
 - **Breaking:** one `trove-sync` at a time works on a database: a second one is refused in one line

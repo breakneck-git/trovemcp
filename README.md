@@ -232,6 +232,12 @@ changes between workspaces**. It holds:
   `export_generated_at` among them reads them again. A rename that fails after
   another went through cannot be taken back, so the set stays on two stamps
   until the next export, and `export.last_error` names the files on the new one.
+  Two things a reader of the folder has to know. A collection that cannot be read
+  (Notion answers 404 for it, or its schema is not there) still has its file, with two
+  keys alone: `{"export_generated_at": …, "broken": "<why>"}`, no `items`; the rest of
+  the set is published, and `export.last_error` names it. And the keys of an item are
+  the names of the properties in Notion: rename one there, and the next export has the
+  new key and not the old one, with no error unless `[export.contract]` names it.
 - `[sources.writeback]` — optional, off without it, and the one write that
   goes past the profiles of `[write]`: switch it on only if you want it.
   `completed_field`, the
@@ -247,7 +253,12 @@ changes between workspaces**. It holds:
   its `items` (`item`), each with the types its value may have (`str`, `bool`,
   `number`, `list`, `dict`, `null`). A set that breaks it is not published, and
   `trove-export-check --config trove.toml <export folder>` checks a folder
-  against it. With none, every set is published.
+  against it. With none, every set is published. A `broken` file does not hold a set
+  back, but `trove-export-check` counts it a problem, as it does a missing file and two
+  `export_generated_at` in the folder. The contract looks at the keys and the types of
+  the items there are, so it does not see: a property renamed in a collection with no
+  items, an option renamed, what is inside a list or a date, or how old the set is.
+  Where it names keys of `item`, a file has to have `items`, a list; an empty one passes.
 
   ```toml
   [export.contract.manuscripts.item]
@@ -487,6 +498,21 @@ it. Unset or empty: nothing is sent. A heartbeat that fails (an error, a 4xx /
 again on the next tick; it changes nothing else. A GET the monitor still holds
 open (an answer that comes bit by bit, never 5 s apart) is left to run: until it
 ends, a tick sends nothing and logs `previous heartbeat still pending`.
+
+**How long a healthy sync may be silent.** A heartbeat follows a tick, so none is sent
+while a pass runs or the sync waits for Notion. After a 429 the ticks begin 120 s
+apart, twice that after each tick that meets another, up to 480 s (`backoff_floor_s`,
+`backoff_cap_s`), and at the host's own interval again 600 s after the last 429. With
+`[bodies]` on, a 429 late in such a pause adds the wait Notion asked for, up to 300 s:
+about 780 s in all, and the next pass on top of it, with waits of its own if it meets
+a 429. So let the monitor call the sync down after 15 minutes of silence at the least,
+and later by as much as your full pass takes over two minutes; one interval missed says
+nothing.
+
+**What it does not tell.** A completion date (`[sources.writeback]`) that Notion refuses,
+at every pass even, as when the integration has no Update content: the heartbeat stays
+`up`. The log warns of it, and `status` has it in `sync_runs`: a row of kind
+`writeback` that is not `ok`, with the reason in `error`.
 
 When the database fails (damaged, no space left) or cannot be opened (no directory for
 it, no right to write it, a newer schema), the sync says `down` with
