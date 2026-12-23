@@ -246,15 +246,18 @@ def test_a_tick_of_edits_a_failure_and_nothing_new_says_what_each_pass_did(stand
     assert [tuple(row) for row in own] == [("shelf_1", 1, 1), ("shelf_3", 0, 0)]
 
 
-def test_a_long_pass_that_writes_holds_back_no_mark_of_those_before_it(stand) -> None:
-    """After an hour with no sync: from the first rows it writes the sync is seen to run,
-    and the collection read before it is as fresh as it is."""
+@pytest.mark.parametrize("silence", [0, 3600])
+def test_a_long_pass_that_writes_holds_back_no_mark_of_those_before_it(
+    stand, silence: int
+) -> None:
+    """From the first rows it writes the sync is seen to run, and the collection read
+    before it is as fresh as it is: after an hour with no sync, and with none."""
     at = stand(3)
     before = at.marks()
-    at.clock.advance(3600)
+    at.clock.advance(silence)
     for n in range(100, 350):  # three answers of the listing
         at.fake.put_page(ds(1), page(n, at.clock.now))
-    seen: list[tuple[list, list, str]] = []
+    seen: list[tuple[list, list, str | None]] = []
     asked = at.during(1, lambda: seen.append(
         (at.marks(), at.marks("attempt_at"), at.status()["freshness"]["warning"])))
 
@@ -265,7 +268,7 @@ def test_a_long_pass_that_writes_holds_back_no_mark_of_those_before_it(stand) ->
     marks, attempts, warning = seen[2]  # the first answer is written once the second came
     assert marks == [now, before[1], before[2]]
     assert attempts == [now, now, before[2]]
-    assert "no sync attempt" not in warning
+    assert "no sync attempt" not in (warning or "")
     assert at.marks() == [now] * 3
 
 
@@ -385,6 +388,8 @@ def test_a_long_tick_of_nothing_new_records_once_an_interval(stand) -> None:
 
 
 def test_a_clock_put_back_does_not_hold_the_ends(stand) -> None:
+    """By more than an interval, yet not past the last full pass: past it, each collection
+    is read whole, which records the ends too."""
     at = stand(3)
     before = at.marks()
     asked: list[list] = []
@@ -392,7 +397,7 @@ def test_a_clock_put_back_does_not_hold_the_ends(stand) -> None:
     def back() -> None:
         asked.append(at.marks())
         if len(asked) == 2:
-            at.clock.advance(-3600)
+            at.clock.advance(-INTERVAL - 10)
 
     at.fake.slow("POST", back)
     at.tick()
