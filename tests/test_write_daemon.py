@@ -1146,15 +1146,14 @@ def test_the_row_turns_done_only_after_the_answer_is_built(
 ) -> None:
     """Review backlog: a row closed done before the answer was made would be
     rewritten to failed if making it broke; done is the last thing written."""
-    from trove.sync import page_values, writes
+    from trove.sync import page_values
 
     states: list[str] = []
     def watching(*args: Any, **kwargs: Any) -> Any:
         states.append(daemon.writes()[0]["state"])
         raise RuntimeError("the answer could not be made")
 
-    for module in (page_values, writes):
-        monkeypatch.setattr(module, "flatten_page", watching)
+    monkeypatch.setattr(page_values, "flatten_page", watching)
     may_have_landed(daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
                                            "page_id": P1, "expected_version": daemon.version(P1),
                                            "properties": {"Amount": 42}}, os.getuid()))

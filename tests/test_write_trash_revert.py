@@ -645,14 +645,13 @@ def test_revert_of_a_failed_write_is_refused(daemon: Daemon, fake: FakeNotion) -
 def test_revert_of_a_write_that_landed_and_failed_after_says_it_landed(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from trove.sync import page_values, writes
+    from trove.sync import page_values
 
     def broken(*_args: object, **_kwargs: object) -> object:
         raise RuntimeError("the answer could not be made")
 
     with monkeypatch.context() as m:
-        for module in (page_values, writes):
-            m.setattr(module, "flatten_page", broken)
+        m.setattr(page_values, "flatten_page", broken)
         may_have_landed(daemon.service.handle({"op": "update_page", "profile": "editor", "caller": "t",
                                                "page_id": P1, "expected_version": daemon.version(P1),
                                                "properties": {"Amount": 42}}, os.getuid()))
