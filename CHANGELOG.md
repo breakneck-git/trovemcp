@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.
+- Half of an emoji in a text of one page (a text cut in the middle of it) no longer stops
+  the sync of its whole database: it is read as U+FFFD, the replacement character.
 - A page outside databases taken out of the trash through the daemon while the daily sweep
   read the pages (moved from under a page in the trash, or the page above it restored) is no
   longer marked gone until the next sweep.

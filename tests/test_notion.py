@@ -1339,3 +1339,34 @@ def test_a_network_error_names_its_cause_and_not_the_address() -> None:
     assert text.startswith("Notion is unavailable: network error (URLError: ")
     assert "refused" in text.lower()
     assert "127.0.0.1" not in text and "/pages" not in text and TOKEN not in text
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"a \\ud83d": [{"b": "x \\uD83D"}, "\\ude00", "\\ud83d\\ude00", 1, null]}',
+        b'{"a \xed\xa0\xbd": [{"b": "x \xed\xa0\xbd"}, "\xed\xb8\x80", "\xf0\x9f\x98\x80", 1, null]}',
+    ],
+    ids=["escaped", "bytes"],
+)
+def test_a_lone_surrogate_is_read_as_the_replacement_character(
+    fake: FakeNotion, time_: FakeTime, raw: bytes
+) -> None:
+    client = timed_client(fake, time_)
+    fake.fail("/pages/", 200, times=1, raw=raw)
+
+    answer = client.get_page(page_id(1))
+
+    assert answer == {"a \ufffd": [{"b": "x \ufffd"}, "\ufffd", "\U0001f600", 1, None]}
+
+
+def test_a_lone_surrogate_in_the_message_of_a_refusal_is_replaced_too(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    client = timed_client(fake, time_)
+    fake.fail("/pages/", 400, times=1, raw=b'{"code": "validation_error", "message": "\\ud83d"}')
+
+    with pytest.raises(NotionHTTPError) as refusal:
+        client.get_page(page_id(1))
+
+    assert refusal.value.message == "\ufffd"

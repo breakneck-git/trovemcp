@@ -1476,6 +1476,28 @@ def test_a_source_that_fails_for_now_is_tried_again_every_tick(conn, fake, statu
     assert [run["ok"] for run in _of(conn, "full", "loans")] == [0, 0, 0, 1]
 
 
+def test_half_of_a_surrogate_pair_in_one_page_does_not_stop_its_collection(conn, fake) -> None:
+    """A text cut in the middle of an emoji: JSON carries the half left, UTF-8 cannot.
+    The page is kept with U+FFFD in its place, and so are the pages beside it."""
+    clock = FakeClock(T0)
+    note = {"id": "nt", "type": "rich_text", "rich_text": [
+        {"type": "text", "plain_text": "cut \ud83d", "text": {"content": "cut \ud83d"}},
+        {"type": "text", "plain_text": "whole \U0001f600", "text": {"content": "whole \U0001f600"}},
+    ]}
+    fake.put_page(DS_A, {**loan(3), "properties": {"Note": note}})
+    fake.put_page(DS_A, loan(4))
+    r = make_runner(conn, fake, clock)
+    r.start()
+    _ticks(r, clock, 2)
+
+    loans = state(conn, "loans")
+    assert loans["attempt_error"] is None and loans["pages_live"] == 3
+    held = json.loads(conn.execute(
+        "SELECT props_json FROM pages WHERE id = ?", (page_id(3),)).fetchone()[0])
+    assert [part["plain_text"] for part in held["nt"]["rich_text"]] == [
+        "cut \ufffd", "whole \U0001f600"]
+
+
 # -- the Trove export ----------------------------------------
 
 

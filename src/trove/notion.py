@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import threading
 import time
 import urllib.error
@@ -249,6 +250,30 @@ class _Retry(Exception):
 
 def _backoff(attempt: int) -> float:
     return _BACKOFF_BASE_S * (2**attempt)
+
+
+# A surrogate in the bytes of an answer: escaped (a pair, which is one character, too), or
+# as the bytes UTF-8 does not allow and `json.loads` lets through.
+_SURROGATE_BYTES = re.compile(rb"\\u[dD][89a-fA-F]|\xed[\xa0-\xbf]")
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _parsed(payload: bytes) -> Any:
+    """The JSON of an answer. A lone surrogate, half of a character a text was cut
+    in the middle of, becomes U+FFFD: JSON carries it, while UTF-8 cannot, so nothing
+    downstream could hash, store or send the text."""
+    answer = json.loads(payload)
+    return _no_surrogates(answer) if _SURROGATE_BYTES.search(payload) else answer
+
+
+def _no_surrogates(value: Any) -> Any:
+    if isinstance(value, str):
+        return _SURROGATE.sub("\ufffd", value)
+    if isinstance(value, list):
+        return [_no_surrogates(one) for one in value]
+    if isinstance(value, dict):
+        return {_no_surrogates(key): _no_surrogates(one) for key, one in value.items()}
+    return value
 
 
 def _no_json(write: bool, attempt: int) -> Exception:
@@ -956,7 +981,7 @@ class NotionClient:
                 payload = response.read()
             self._mine.at = db.utc_now()
             self._mine.answer = Answer(response.headers.get("Date"), self._clock() - sent)
-            answer = json.loads(payload)
+            answer = _parsed(payload)
             if not isinstance(answer, dict):
                 raise _no_json(write, attempt)
             return answer
@@ -1008,7 +1033,7 @@ class NotionClient:
 def _error_body(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
     """`code` and `message` of an error answer; None for what is not there."""
     try:
-        body = json.loads(err.read())
+        body = _parsed(err.read())
     except (ValueError, OSError):
         return None, None
     if not isinstance(body, dict):
