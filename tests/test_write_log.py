@@ -61,3 +61,16 @@ def test_a_move_landed_though_its_answer_was_lost(
         assert to_other(daemon)["ok"] is True
     assert _names(caplog, f"{P2}: the move landed though its answer was lost") == [
         (LOGGER, logging.INFO)]
+
+
+def test_a_revert_whose_row_cannot_be_read(
+    daemon: Daemon, caplog: pytest.LogCaptureFixture
+) -> None:
+    write_id = _update(daemon)["write_id"]
+    with daemon.conn:  # a text SQLite cannot decode: a row damaged on disk
+        daemon.conn.execute("UPDATE writes SET reason = CAST(x'ff' AS TEXT) WHERE id = ?",
+                            (write_id,))
+    with caplog.at_level(logging.INFO):
+        assert daemon.revert(write_id, profile="editor")["code"] == "internal_error"
+    assert _names(caplog, f"which turns the revert of write {write_id} takes is not known") == [
+        (LOGGER, logging.WARNING)]
