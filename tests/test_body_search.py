@@ -325,6 +325,23 @@ def test_a_change_of_another_property_leaves_the_index_alone(kept: Bodies, sync_
     assert _found(sync_db, "mitre") == _found(sync_db, "blade") == {SAW}
 
 
+def test_a_page_whose_body_is_empty_is_found_by_its_new_title(kept: Bodies, sync_db) -> None:
+    """An empty body is a text kept, not none: its page is in the index by its title."""
+    # A body read empty is asked after: whether its page is in the trash.
+    kept.fake.put_loose_page({"id": SAW, "last_edited_time": "2026-10-17T10:00:00.000Z"},
+                             {"type": "workspace", "workspace": True})
+    kept.put(SAW)
+    kept.read()
+    assert sync_db.conn.execute(
+        "SELECT markdown FROM bodies WHERE page_id = ?", (SAW,)).fetchone()[0] == ""
+    assert _found(sync_db, "bench") == {SAW}
+
+    sync_db.put("loans", 12, Name="Mitre saw")
+
+    assert _found(sync_db, "mitre") == {SAW}
+    assert _found(sync_db, "bench") == set()
+
+
 def test_a_title_formatted_anew_with_the_same_text_leaves_the_index_alone(
     kept: Bodies, sync_db
 ) -> None:
@@ -371,13 +388,12 @@ def test_a_page_with_no_text_kept_is_written_with_no_title_read(
     """To read the two titles is to parse the properties of the page twice: with bodies
     off, or none kept of the page, there is no row of the index to keep in step."""
     if body != "never on":
-        kept.put(DRILL, "chuck")
+        kept.put(SAW, "blade")
         kept.read()
-        if body == "not read":
-            sync_db.conn.execute("DELETE FROM bodies WHERE page_id = ?", (SAW,))
-        else:
-            sync_db.conn.execute(
-                "UPDATE bodies SET markdown = NULL WHERE page_id = ?", (SAW,))
+        gone = sync_db.conn.execute(
+            "DELETE FROM bodies WHERE page_id = ?" if body == "not read" else
+            "UPDATE bodies SET markdown = NULL WHERE page_id = ?", (SAW,))
+        assert gone.rowcount == 1  # its text was kept until now
     assert body_search.exists(sync_db.conn) == (body != "never on")
     read: list[str] = []
     title = body_search.title
