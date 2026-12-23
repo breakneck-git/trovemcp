@@ -29,7 +29,7 @@ from test_write_outside import (
 from test_write_place_repeat import WHY, _assert_failed, _going_on, _reads, _wait_out
 from test_write_trash_window import break_reads
 
-from trove.sync import writes
+from trove.sync import page_create
 from trove.write_base import (
     Refused,
 )
@@ -315,7 +315,7 @@ def test_the_key_of_a_page_not_made_at_the_repeat_is_free(
         return create_row(daemon, properties={"Name": "One"}, idempotency_key="k-1")
 
     with monkeypatch.context() as meanwhile:
-        _wait_out(fake, "POST", lambda: meanwhile.setattr(writes, "_allow", refuse))
+        _wait_out(fake, "POST", lambda: meanwhile.setattr(page_create, "allow", refuse))
         stopped = ask()
     _assert_failed(daemon, stopped, "forbidden")
 

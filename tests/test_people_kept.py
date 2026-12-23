@@ -386,7 +386,7 @@ def test_an_answer_without_the_id_of_the_integration_is_not_repeated_in_the_erro
     monkeypatch.setattr(daemon.client, "get_self",
                         lambda: {k: v for k, v in BOT.items() if k != "id"})
     with pytest.raises(Exception, match="answered no id") as told:
-        daemon.service._bot()
+        daemon.service._page_creates.bot()
     holds_no_mail(str(told.value))
 
 
