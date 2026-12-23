@@ -280,7 +280,8 @@ def _keys(value: Any, resolve: Callable[[Any], list[str]] | None) -> list[Any]:
 
     A relation holds several ids, so an item can land in several groups, in each
     once: a rollup gives the same value for each page it reads it from. An
-    item with nothing there belongs to the group of items with nothing there.
+    item with nothing there belongs to the group of items with nothing there; an
+    empty text is nothing, in a list too.
     """
     if resolve is not None:
         names: list[Any] = resolve(value)
@@ -288,10 +289,11 @@ def _keys(value: Any, resolve: Callable[[Any], list[str]] | None) -> list[Any]:
     if isinstance(value, list):
         once: list[Any] = []
         for one in value:
+            one = None if one == "" else one
             if one not in once:  # not a dict's keys: a composite value is refused after
                 once.append(one)
         return once or [None]
-    return [value if value not in ("", None) else None]
+    return [None if value == "" else value]
 
 
 def _value(item: dict[str, Any], value_field: str | None) -> Any:

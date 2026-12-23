@@ -76,6 +76,23 @@ def test_items_with_nothing_to_group_by_are_counted_even_when_not_shown() -> Non
     assert all(g["key"] is not None for g in result.groups)
 
 
+def test_empty_texts_in_a_list_are_no_group_as_one_alone_is_none() -> None:
+    """A rollup gives the text of each page it reads, the empty ones too."""
+    items: list[dict[str, Any]] = [
+        {"id": "a", "Note": ["", ""]}, {"id": "b", "Note": ""},
+        {"id": "c", "Note": ["", "late"]}, {"id": "d", "Note": ["late"]}]
+
+    shown = aggregate(items, group_by="Note")
+    assert (shown.groups, shown.without_value) == ([{"key": "late", "value": 2}], 2)
+
+    # An empty one beside others is in the group of nothing, as a number missing there is.
+    whole = aggregate(items, group_by="Note", include_empty=True)
+    assert whole.groups == [{"key": None, "value": 3}, {"key": "late", "value": 2}]
+    numbers: list[dict[str, Any]] = [{"id": "c", "Fee": [None, 5]}, {"id": "d", "Fee": [5]}]
+    assert aggregate(numbers, group_by="Fee", include_empty=True).groups == [
+        {"key": 5, "value": 2}, {"key": None, "value": 1}]
+
+
 def test_that_count_is_zero_when_every_item_has_a_value() -> None:
     result = aggregate(ITEMS, group_by="Stage")
 
