@@ -673,7 +673,9 @@ that it was said, so how often is up to the pause the supervisor makes between s
 
 A sync whose write socket is taken by another, or cannot be made, says `down` with
 `write socket: <why>` and exits too. While it runs it holds a lock on a file beside the
-socket, `<socket>-sync.lock`, as it does on its database (below).
+socket, `<socket>-sync.lock`, as it does on its database (below). Both files are the
+account's that first ran the sync, and no other's to open: when the sync is to run as
+another account, stop it, then give that account both, or delete them.
 
 ### One sync on a database
 
