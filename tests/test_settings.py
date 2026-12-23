@@ -372,11 +372,16 @@ def test_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
         settings.load_settings(path, host="example-replica")
 
 
-def test_an_empty_hosts_table_says_it_has_no_host(tmp_path: Path) -> None:
-    path = write(tmp_path, "[hosts]\n", SOURCES)
-    with pytest.raises(ConfigInvalid, match=r"\[hosts\] has no host") as caught:
-        settings.load_settings(path, host="example-replica")
-    assert "available: " not in caught.value.reason
+@pytest.mark.parametrize("text", ["", "[sync]\nrps = 1.0\n", "[hosts]\n"])
+def test_a_file_with_no_db_path_is_told_to_put_one_in_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    path = write(tmp_path, text, SOURCES)
+    with pytest.raises(ConfigInvalid, match=r"\[sync\] has no db_path.*TROVE_DB"):
+        settings.load_settings(path)
+
+    monkeypatch.setenv("TROVE_DB", str(tmp_path / "other.db"))
+    assert settings.load_settings(path).host.db_path == tmp_path / "other.db"
 
 
 @pytest.mark.parametrize("value", ["pages", "loans-db", "00000000-0000-4000-8000-0000000000e"])
@@ -667,11 +672,87 @@ def test_sync_value_of_the_wrong_type_is_rejected(tmp_path: Path) -> None:
     assert "timezone" in load_error(path)
 
 
-@pytest.mark.parametrize("key", ["db_path", "incremental_interval_s"])
-def test_host_keys_are_required(tmp_path: Path, key: str) -> None:
-    lines = [ln for ln in HOSTS.splitlines() if not ln.startswith(key)]
-    message = load_error(write(tmp_path, "\n".join(lines), SOURCES))
-    assert key in message
+def test_db_path_alone_in_sync_is_a_whole_file(tmp_path: Path) -> None:
+    host = settings.load_settings(write(tmp_path, '[sync]\ndb_path = "trove.db"\n')).host
+
+    assert host == settings.Host(name="", db_path=tmp_path / "trove.db",
+                                 incremental_interval_s=30, token_env="TROVE_NOTION_TOKEN")
+
+
+SYNC_HOST = '[sync]\ndb_path = "trove.db"\nincremental_interval_s = 45\ntoken_env = "TEST_NOTION_TOKEN"\n'
+
+
+def test_sync_takes_the_keys_of_a_host_beside_its_own(tmp_path: Path) -> None:
+    loaded = settings.load_settings(write(tmp_path, SYNC_HOST + "rps = 1.0\n", SOURCES))
+
+    assert loaded.host == settings.Host(name="", db_path=tmp_path / "trove.db",
+                                        incremental_interval_s=45, token_env="TEST_NOTION_TOKEN")
+    assert loaded.sync == settings.SyncSettings(rps=1.0)
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ('"trove.db"', "5"), ('"trove.db"', '""'), ("45", '"45"'), ("45", "0"),
+    ('"TEST_NOTION_TOKEN"', "5"), ('"TEST_NOTION_TOKEN"', '"secret-pasted-token.value"'),
+])
+def test_a_key_of_a_host_with_a_wrong_value_in_sync_is_named_there(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    (key,) = [line.split(" = ")[0] for line in SYNC_HOST.splitlines() if line.endswith(old)]
+
+    with pytest.raises(ConfigInvalid) as caught:
+        settings.load_settings(write(tmp_path, SYNC_HOST.replace(old, new)))
+
+    assert f"[sync] {key} must be" in caught.value.reason
+    assert "secret-pasted" not in caught.value.reason
+
+
+def test_a_host_takes_from_sync_what_it_does_not_say_itself(tmp_path: Path) -> None:
+    hosts = '[hosts.laptop]\ndb_path = "mine.db"\n'
+
+    host = settings.load_settings(write(tmp_path, "[sync]\nincremental_interval_s = 45", hosts)).host
+
+    assert host == settings.Host(name="laptop", db_path=tmp_path / "mine.db",
+                                 incremental_interval_s=45)
+    # Neither says it: the default.
+    assert settings.load_settings(write(tmp_path, hosts)).host.incremental_interval_s == 30
+
+
+def test_a_key_in_sync_and_in_the_chosen_host_is_refused_with_both_places(
+    tmp_path: Path
+) -> None:
+    path = write(tmp_path, SYNC_HOST, HOSTS)
+
+    assert ("db_path, incremental_interval_s and token_env are both in [sync] and in "
+            "[hosts.example-host]") in load_error(path, "example-host")
+    # The same value in both is no exception, and TROVE_DB does not settle it.
+    one = write(tmp_path, "[sync]\nincremental_interval_s = 30", HOSTS)
+    assert "incremental_interval_s is both in [sync] and in [hosts.example-replica]" in load_error(one)
+
+
+def test_a_host_not_chosen_is_not_compared_with_sync(tmp_path: Path) -> None:
+    path = write(tmp_path, '[sync]\ntoken_env = "OTHER_TOKEN"', HOSTS)
+
+    assert settings.load_settings(path, "example-replica").host.token_env == "OTHER_TOKEN"
+    assert "token_env is both in" in load_error(path, "example-host")
+
+
+def test_a_host_named_for_a_file_without_hosts_is_not_looked_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TROVE_HOST often stays in a service once the file has been changed."""
+    monkeypatch.setenv("TROVE_HOST", "example-host")
+
+    assert settings.load_settings(write(tmp_path, SYNC_HOST)).host.name == ""
+
+
+def test_a_token_missing_with_no_host_to_name_is_told_of_the_file(tmp_path: Path) -> None:
+    host = settings.load_settings(write(tmp_path, SYNC_HOST)).host
+
+    with pytest.raises(ConfigInvalid) as caught:
+        settings.token(host)
+
+    assert str(caught.value) == ("config trove.toml is not usable: environment variable "
+                                 "TEST_NOTION_TOKEN (token_env) is not set")
 
 
 def test_unknown_source_name_lists_the_known_ones(tmp_path: Path) -> None:

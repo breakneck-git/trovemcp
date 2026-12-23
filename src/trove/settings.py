@@ -110,12 +110,19 @@ class Source:
 
 @dataclass(frozen=True)
 class Host:
+    """What this machine's process works on: `HOST_KEYS`, wherever the file has them."""
+
+    # That of the [hosts.<name>] read; "" for a file without [hosts].
     name: str
     db_path: Path
-    incremental_interval_s: float
+    incremental_interval_s: float = 30
     # A label kept in the database (`sync_meta`); "" for none.
     integration: str = ""
     token_env: str = "TROVE_NOTION_TOKEN"
+
+
+# The keys of `Host` the file sets, in [sync] or, till 1.0, in a [hosts.<name>].
+HOST_KEYS = ("db_path", "incremental_interval_s", "token_env")
 
 
 @dataclass(frozen=True)
@@ -194,10 +201,11 @@ class Settings:
 
 
 def load_settings(path: Path, host: str | None = None) -> Settings:
-    """Read [sync], the chosen [hosts.*] entry and every [[sources]] entry.
+    """Read [sync], the chosen [hosts.*] entry, if the file has any, and every
+    [[sources]] entry.
 
-    The host is the argument, else TROVE_HOST, else the only one there is.
-    TROVE_DB replaces its db_path.
+    The host is the argument, else TROVE_HOST, else the only one there is; neither is
+    read for a file without [hosts]. TROVE_DB replaces db_path.
     A path in the file is read from the file's folder (see _file_path); a path
     from the environment is the process's own: `~` expanded, relative to the cwd.
     """
@@ -217,7 +225,7 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
             )
     loaded = Settings(
         sync=sync,
-        host=_host(raw.get("hosts", {}), host, where, path),
+        host=_host(raw, host, where, path),
         sources=sources,
         write=_write(raw["write"], where, path) if "write" in raw else None,
         bodies=_bodies(raw.get("bodies", {}), where),
@@ -337,7 +345,7 @@ def token(host: Host) -> str:
     value = os.environ.get(host.token_env)
     if not value:
         raise ConfigInvalid(
-            f"host {host.name!r}",
+            f"host {host.name!r}" if host.name else "trove.toml",
             f"environment variable {host.token_env} (token_env) is not set",
         )
     return value
@@ -531,7 +539,8 @@ def _bodies(raw: Any, where: str) -> BodySettings:
 def _sync(raw: Any, where: str) -> SyncSettings:
     table = as_table(raw, "[sync]", where)
     known = {f.name for f in fields(SyncSettings)}
-    reject_unknown(table, known, "[sync]", where)
+    reject_unknown(table, known | set(HOST_KEYS), "[sync]", where)
+    table = {key: value for key, value in table.items() if key in known}  # the rest: `_host`
     defaults = SyncSettings()
     for key, value in table.items():
         if key == "exclude":
@@ -577,13 +586,15 @@ def _sync(raw: Any, where: str) -> SyncSettings:
     return SyncSettings(**table)
 
 
-def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
+def _chosen(hosts: Any, wanted: str | None, where: str) -> tuple[str, dict[str, Any]]:
+    """The name of the [hosts.<name>] table this machine's process reads, and what it
+    sets; "" and nothing for a file with none."""
     table = as_table(hosts, "[hosts]", where)
+    if not table:
+        return "", {}
     name = wanted or os.environ.get("TROVE_HOST")
     if not name and len(table) == 1:
         (name,) = table
-    if not table:
-        raise ConfigInvalid(where, f"[hosts] has no host: add [hosts.{name or '<name>'}]")
     if not name:
         raise ConfigInvalid(
             where,
@@ -602,29 +613,54 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
         label,
         where,
     )
-    for key in ("db_path", "incremental_interval_s"):
-        if key not in entry:
-            raise ConfigInvalid(where, f"{label} has no {key}")
-    db_path = text_value(entry, "db_path", label, where)
-    token_env = text_value({"token_env": entry.get("token_env", "TROVE_NOTION_TOKEN")}, "token_env", label, where)
-    if not _TOKEN_ENV.fullmatch(token_env):
-        # The value is not quoted: a token pasted here must not reach the message.
+    return name, entry
+
+
+def _host(raw: dict[str, Any], wanted: str | None, where: str, config: Path) -> Host:
+    """`HOST_KEYS` of the file, each from [sync] or from the chosen [hosts.<name>]. One
+    that stands in both is refused: either may be the one meant, and the wrong db_path
+    is another database. `_sync` has checked that [sync] is a table."""
+    name, own = _chosen(raw.get("hosts", {}), wanted, where)
+    shared = {key: value for key, value in raw.get("sync", {}).items() if key in HOST_KEYS}
+    twice = [key for key in HOST_KEYS if key in own and key in shared]
+    if twice:
         raise ConfigInvalid(
             where,
-            f"{label} token_env must be the NAME of an environment variable "
-            "(capital letters, digits, underscore), not a token",
+            f"{_and(twice)} {'is' if len(twice) == 1 else 'are'} both in [sync] and in "
+            f"[hosts.{name}]: leave one of the two, [sync] if you will not go back to "
+            "0.3.2 or older",
         )
-    interval = _number(entry, "incremental_interval_s", label, where)
-    _in_range(interval, f"{label} incremental_interval_s", False, None, where)
+    entry = {**shared, **own}
+    label = {key: f"[hosts.{name}]" if key in own else "[sync]" for key in entry}
+    set_here: dict[str, Any] = {}
+    if "token_env" in entry:
+        token_env = text_value(entry, "token_env", label["token_env"], where)
+        if not _TOKEN_ENV.fullmatch(token_env):
+            # The value is not quoted: a token pasted here must not reach the message.
+            raise ConfigInvalid(
+                where,
+                f"{label['token_env']} token_env must be the NAME of an environment variable "
+                "(capital letters, digits, underscore), not a token",
+            )
+        set_here["token_env"] = token_env
+    if (key := "incremental_interval_s") in entry:
+        interval = _number(entry, key, label[key], where)
+        _in_range(interval, f"{label[key]} {key}", False, None, where)
+        set_here[key] = interval
+    if "db_path" in entry:
+        db_path = _file_path(text_value(entry, "db_path", label["db_path"], where), config)
+    if env_db := os.environ.get("TROVE_DB"):
+        db_path = expanded(env_db, "TROVE_DB")
+    elif "db_path" not in entry:
+        raise ConfigInvalid(
+            where,
+            '[sync] has no db_path, the path of the database: add one, such as db_path = '
+            '"trove.db", which is beside this file, or set TROVE_DB',
+        )
     return Host(
-        name=name,
-        db_path=(
-            expanded(env_db, "TROVE_DB") if (env_db := os.environ.get("TROVE_DB"))
-            else _file_path(db_path, config)
-        ),
-        incremental_interval_s=interval,
-        integration=text_value(entry, "integration", label, where, optional=True) or "",
-        token_env=token_env,
+        name=name, db_path=db_path,
+        integration=text_value(own, "integration", f"[hosts.{name}]", where, optional=True) or "",
+        **set_here,
     )
 
 

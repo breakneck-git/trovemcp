@@ -28,6 +28,7 @@ from db_fixtures import (
     schema,
     settings_for,
     settings_toml,
+    sources,
     write_toml,
 )
 from mcp import ClientSession, StdioServerParameters
@@ -106,6 +107,16 @@ def test_the_test_config_reads_back_as_the_fixture_settings(
     server_config: Path, db_file: Path
 ) -> None:
     assert load_settings(server_config, "example-host") == settings_for(db_file)
+
+
+def test_a_file_with_db_path_alone_serves(db_file: Path) -> None:
+    """The quick start's trove.toml: the database beside it, no host, no TROVE_HOST."""
+    config = db_file.parent / "trove.toml"
+    config.write_text(f'[sync]\ndb_path = "{db_file.name}"\n')
+
+    _, status = _call(config, "status", TROVE_HOST="")
+
+    assert set(_payload(status)["sync_state"]) == {s.name for s in sources()} | {db.PAGES}
 
 
 def test_initialize_names_the_version_of_the_installed_package(server_config: Path) -> None:
