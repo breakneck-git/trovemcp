@@ -560,6 +560,28 @@ def test_a_live_socket_this_account_may_not_connect_to_is_left_in_its_place(
         assert path.is_socket()
 
 
+@pytest.mark.parametrize("alive", [True, False], ids=["at work", "dead since"])
+def test_a_sync_with_no_lock_that_came_after_the_place_was_taken_is_met_at_the_bind(
+    short_dir: Path, alive: bool
+) -> None:
+    """The place is taken, then the database is cleaned, which may take a minute: a sync
+    of 0.3.2 or older may make a socket there meanwhile. At work, it is named and left
+    as it is; dead since, what it left is no one's."""
+    path = short_dir / "w.sock"
+    place = write_socket.Place(path)
+    service = type("S", (), {"handle": None})()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as older:
+        older.bind(str(path))
+        if alive:
+            older.listen()
+            with pytest.raises(SocketNotTaken, match="another process takes writes on it"):
+                WriteServer(path, service, place=place)
+            assert path.is_socket() and not place.held
+            return
+    WriteServer(path, service, place=place).close()
+    assert not path.exists() and not place.held
+
+
 def test_a_socket_a_dead_sync_left_is_taken(short_dir: Path) -> None:
     path = short_dir / "w.sock"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as dead:
