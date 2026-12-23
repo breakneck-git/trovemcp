@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import multiprocessing
 import os
 import re
+import socket
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -328,41 +330,29 @@ def test_reader_opens_exactly_the_file_it_is_given(tmp_path: Path, name: str) ->
     assert sorted(p.name for p in tmp_path.iterdir()) == before
 
 
-def _open_new_database(path: str, barrier, results) -> None:
-    try:
-        barrier.wait(timeout=10)
-        conn = db.open_writer(Path(path))
-        version = conn.execute(
-            "SELECT value FROM sync_meta WHERE key='db_schema'"
-        ).fetchone()[0]
-        conn.close()
-        results.put(("ok", version))
-    except BaseException as exc:  # noqa: BLE001 - reported to the parent, which asserts on it
-        results.put(("error", repr(exc)))
-
-
 def test_two_processes_can_create_the_same_database(tmp_path: Path) -> None:
-    # forkserver, not fork: a worker of a parallel run has threads, and a fork
-    # of a process with threads may deadlock. The barrier makes the start
-    # simultaneous whatever starts the processes.
-    if "forkserver" not in multiprocessing.get_all_start_methods():
-        pytest.skip("needs forkserver")
-    ctx = multiprocessing.get_context("forkserver")
-    for round_ in range(10):
-        path = tmp_path / f"new{round_}.db"
-        barrier = ctx.Barrier(2)
-        results = ctx.Queue()
-        procs = [
-            ctx.Process(target=_open_new_database, args=(str(path), barrier, results))
-            for _ in range(2)
-        ]
+    # A round is cheap, and a writer that does not wait for the other fails only in some.
+    paths = [str(tmp_path / f"new{round_}.db") for round_ in range(40)]
+    script = str(Path(__file__).with_name("database_creator.py"))
+    ends = socket.socketpair()
+    procs = []
+    try:
+        for end in ends:
+            procs.append(subprocess.Popen(
+                [sys.executable, script, str(end.fileno()), *paths], pass_fds=[end.fileno()],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+            # The child's copy is the only one left: when it dies the other is told.
+            end.close()
+        # A process that fails ends, and ends the other: the time is only for one that hangs.
+        said = [proc.communicate(timeout=120) for proc in procs]
+    finally:
+        for end in ends:
+            end.close()
         for proc in procs:
-            proc.start()
-        outcomes = [results.get(timeout=30) for _ in procs]
-        for proc in procs:
-            proc.join(timeout=30)
-        want = ("ok", str(db.SCHEMA_VERSION))
-        assert outcomes == [want, want], f"round {round_}: {outcomes}"
+            proc.kill()
+            proc.communicate()
+    want = [str(db.SCHEMA_VERSION)] * len(paths)
+    assert [out.split() for out, _ in said] == [want, want], "\n".join(err for _, err in said)
 
 
 def test_a_migration_with_a_trigger_body_runs_whole(
