@@ -200,7 +200,7 @@ def _update_open(
     arrived: float, back_of: int | None,
 ) -> dict:
     waited = time.monotonic() - arrived
-    live, pace = read_paced(conn, client, journal, page_id, expected)
+    live, pace = read_paced(conn, client, journal, page_id, expected, arrived=arrived)
     target, parent = _target(live, page_id, block_id)
     _updatable(target)
     with nullcontext() if back_of is None else kept_before(back_of):
@@ -208,7 +208,7 @@ def _update_open(
     # The block's markdown before is what its revert writes back: lossless (`_updatable`).
     journal.update(before_json=canonical_json(body.own(target)[0]),
                    after_json=canonical_json({"block_id": target["id"]}))
-    within_one_call(live, live, 1, 0, "update_block", waited, arrived=arrived, pace=pace)
+    within_one_call(live, live, 1, 0, "update_block", waited, pace=pace)
     if dry_run:
         return warned(journal.dry_run(notion_request={
             "method": "PATCH", "path": f"/v1/blocks/{target['id']}", "body": sent}), changed)
@@ -711,23 +711,21 @@ def _after_open(
     # A body one call does not read takes no piece by append_body, however small.
     with nullcontext() if replace else or_else(_NO_PIECE):
         live, pace = read_paced(
-            conn, client, journal, page_id, expected,
+            conn, client, journal, page_id, expected, arrived=arrived,
             erased_by=("replace_body", "append_body") if replace else None)
     return after_read(conn, client, journal, page_id, request, blocks, position, expected,
-                       writer, live, replace=replace, admit=admit, arrived=arrived, waited=waited,
-                       pace=pace)
+                       writer, live, replace=replace, admit=admit, waited=waited, pace=pace)
 
 
 def after_read(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, blocks: list[dict[str, Any]], position: Any, expected: str,
     writer: Writer, live: list[dict[str, Any]], *, replace: bool,
-    admit: Callable[[str], None] | None, arrived: float, waited: float, pace: Pace,
+    admit: Callable[[str], None] | None, waited: float, pace: Pace,
     way: str | None = None,
 ) -> dict:
     """The write of `blocks` to the body `live`, read at `expected` (`read_paced`).
-    `arrived`: when the call came; `waited`: how long after it that read began; `pace`:
-    how it went.
+    `waited`: how long after the call came that read began; `pace`: how it went.
     `way`: what a refusal `body_too_large` says is next; None, that of an append
     (`_less`)."""
     above = 0.0
@@ -741,7 +739,7 @@ def after_read(
         patches, finds = appends(blocks)
         within_one_call(live, blocks if replace else [*live, *blocks], patches,
                          len(live) if replace else 0, "replace" if replace else "append",
-                         waited, more=finds, above=above, arrived=arrived, pace=pace)
+                         waited, more=finds, above=above, pace=pace)
     anchor = _anchor(position, live)
     writer.there = {bare(b["id"]) for b in live}
     if replace:
@@ -764,23 +762,22 @@ def after_read(
 def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
                      patches: int, trashed: int, op: str, waited: float, *,
                      more: int = 0, above: float = 0.0, known: Container[str] = (),
-                     arrived: float | None = None, pace: Pace | None = None) -> None:
+                     pace: Pace | None = None) -> None:
     """Refused before anything is written when the write that makes the body
     `live` the body `after` does not fit in one call (`write_protocol.over_budget`),
     each request at its price: the read before, `patches` appends, a DELETE for
     each of `trashed` blocks, and the read after (None: none), `more` requests
     besides those of `after`, none for what is under its blocks `known`
     (`body_read.reads`). `waited`: the seconds the call spent before its
-    first request; `above`: those `admit` took (`admit_trash`). `arrived`: when the call
-    came, and `pace`: how the read before went, of a write that cannot be left off half
-    way; it is `busy` too where the rest at that pace would end past the wait for the
+    first request; `above`: those `admit` took (`admit_trash`). `pace`: how the read before
+    went, of a write that cannot be left off half way; it is `busy` too where the rest at that pace would end past the wait for the
     answer (`write_protocol.past_answer`). None, of one that stops by the clock
     (`Writer.until`)."""
     gets, seconds = _priced(live, after, patches, trashed, more, known)
     code = write_protocol.over_budget(seconds, waited + above)
     if code is None:
-        if arrived is not None and pace is not None:
-            _answered_in_time(live, seconds, op, time.monotonic() - arrived, pace)
+        if pace is not None:
+            _answered_in_time(live, seconds, op, pace)
         return
     whole = write_protocol.CALL_SECONDS_MAX
     if code == "busy":
@@ -801,11 +798,12 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
                   f"{doing}; one call has {whole:.0f} s; nothing was written")
 
 
-def _answered_in_time(live: list[dict[str, Any]], seconds: float, op: str, spent: float,
+def _answered_in_time(live: list[dict[str, Any]], seconds: float, op: str,
                       pace: Pace) -> None:
-    """Refused `busy` when a write of `seconds` in all, `spent` seconds after its call
-    came, would end past the wait for the answer at the `pace` of the read of its body
-    `live`. What that read lost to requests sent again is in `spent` and not in the pace."""
+    """Refused `busy` when a write of `seconds` in all would end past the wait for the
+    answer at the `pace` of the read of its body `live`. What that read lost to requests
+    sent again is in the time since the call came and not in the pace."""
+    spent = time.monotonic() - pace.arrived
     price = write_protocol.call_seconds(body_read.reads(live)[0])
     if not write_protocol.past_answer(spent, seconds - price, pace.took / price):
         return
@@ -814,8 +812,8 @@ def _answered_in_time(live: list[dict[str, Any]], seconds: float, op: str, spent
         why.append(f"its read of the body took {pace.took:.0f} s where {price:.0f} s is usual, "
                    "for other calls or the sync send requests to Notion too")
     if pace.lost >= 0.5:
-        why.append(f"{pace.lost:.0f} s went on requests sent again, for Notion asked to wait "
-                   "(a 429) or did not answer")
+        why.append(f"{pace.lost:.0f} s went on requests sent again, for Notion asked to wait, "
+                   "failed or did not answer")
     raise Refused("busy", f"this {op} would end after its answer is no longer waited for: "
                   f"{'; '.join(why) or f'the call has taken {spent:.0f} s already'}; nothing "
                   "was written: call again")
@@ -876,23 +874,25 @@ def read_before(
 
 
 class Pace(NamedTuple):
-    """The seconds a read of a body took: `took` those of the requests that brought it,
-    their turns among the requests of others with them, and `lost` those of the requests
-    sent again (`NotionClient.lost_s`)."""
+    """How the read of a body went in a call that came at `arrived` (`time.monotonic`):
+    `took`, the seconds of the requests that brought it, their turns among the requests of
+    others with them, and `lost`, those of the requests sent again
+    (`NotionClient.lost_s`)."""
 
+    arrived: float
     took: float
     lost: float
 
 
 def read_paced(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    expected: str, *, erased_by: tuple[str, str] | None = None,
+    expected: str, *, arrived: float, erased_by: tuple[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], Pace]:
-    """`read_before`, and how it went."""
+    """`read_before`, and how it went in the call that came at `arrived`."""
     began, before = time.monotonic(), client.lost_s()
     live = read_before(conn, client, journal, page_id, expected, erased_by=erased_by)
     lost = client.lost_s() - before
-    return live, Pace(time.monotonic() - began - lost, lost)
+    return live, Pace(arrived, time.monotonic() - began - lost, lost)
 
 
 def carries_all(before: body.Body, op: str, way: str) -> None:

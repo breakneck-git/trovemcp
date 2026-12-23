@@ -105,12 +105,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An edit of a large body made while other calls write too is answered. The server waits
   180 s for the daemon, not 120, and an edit that would not end in time, by how slowly its
-  read of the body went, is refused `busy` with nothing written. A wait Notion asks for
-  in that read (a 429) is time gone, not a sign that the rest will go as slowly. Before,
-  an edit answered late was said to have an unknown outcome (`outcome_unknown`) though it
-  was done. It takes a restart of the clients, whose servers do the waiting. Where the
-  daemon is alive but answers nothing, `read_body` gives the copy the sync keeps after
-  180 s too, not after 120.
+  read of the body went, is refused `busy` with nothing written. What
+  requests sent again took in that read (after a 429 or a 529, another 5xx, a network
+  error), the failed tries and the waits after them, is time gone, not a sign that the
+  rest will go as slowly. Before, an edit answered late was said to have an unknown
+  outcome (`outcome_unknown`) though it was done. It takes a restart of the clients, whose
+  servers do the waiting. Where the daemon is alive but answers nothing, `read_body` gives
+  the copy the sync keeps after 180 s too, not after 120.
 - A path with a `~` the system knows no home folder for, in `TROVE_CONFIG`, `TROVE_DB` or
   `trove.toml`, is told in one line, and `trove`, `trove-sync` and `trove-export-check` end
   with 2. So is a `~/.config/trove` closed to the account. Before, they ended with a

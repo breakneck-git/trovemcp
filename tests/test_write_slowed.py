@@ -9,6 +9,10 @@ is invented.
 
 from __future__ import annotations
 
+import os
+from functools import partial
+
+import daemon as daemon_module
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
@@ -105,6 +109,7 @@ def test_a_write_whose_read_went_too_slowly_is_refused_before_it_begins(
 
     assert answer.get("code") == "busy", answer
     assert "its read of the body took " in answer["error"], answer
+    assert "sent again" not in answer["error"], answer  # none was
     assert daemon.sent() == []
 
 
@@ -143,17 +148,22 @@ def _nested(many: int) -> str:
     return "".join(f"- a{n}\n  - b{n}\n" for n in range(many))
 
 
-def _limited(monkeypatch: pytest.MonkeyPatch, daemon: Daemon, fake: FakeNotion, clock: Clock,
-             pause: int, *, times: int = 1) -> None:
-    """The next `times` reads of a list of blocks are answered 429, with `pause` seconds to
-    wait, which the client waits on the clock of the test."""
-    def wait(seconds: float) -> None:
-        clock.now += seconds
+def wait(clock: Clock, seconds: float) -> None:
+    clock.now += seconds
 
+
+def _limited(monkeypatch: pytest.MonkeyPatch, daemon: Daemon, fake: FakeNotion, clock: Clock,
+             pause: int, *, times: int = 1, status: int = 429, path: str = r"/children$") -> None:
+    """The next `times` reads of a list of blocks (of `path`) are answered 429, with `pause` seconds to
+    wait, which the client waits on the clock of the test; with another `status` the answer
+    asks for no wait and comes after as long."""
     monkeypatch.setattr(daemon.client, "_clock", clock.monotonic)
     monkeypatch.setattr(daemon.client, "_last_sent", None)  # a time of the clock before
-    monkeypatch.setattr(daemon.client, "_sleep", wait)
-    fake.fail(r"/children$", 429, times, retry_after=str(pause), method="GET")
+    monkeypatch.setattr(daemon.client, "_sleep", partial(wait, clock))
+    if status == 429:
+        fake.fail(path, status, times, retry_after=str(pause), method="GET")
+    else:
+        fake.fail(path, status, times, method="GET", then=lambda: wait(clock, pause))
 
 
 @pytest.mark.parametrize(("held", "added", "pause"), [
@@ -215,6 +225,61 @@ def test_a_pause_that_leaves_no_time_for_the_write_is_told(
     assert answer.get("code") == "busy", answer
     assert "121 s went on requests sent again" in answer["error"], answer
     assert "other calls" not in answer["error"], answer
+    assert daemon.sent() == []
+
+
+def test_a_failed_answer_that_leaves_no_time_for_the_write_is_told_as_that(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Notion answered, and asked for no wait: the refusal does not say otherwise."""
+    _line, version = _body(daemon, fake, 0)
+    clock = _timed(monkeypatch, fake)
+    _limited(monkeypatch, daemon, fake, clock, 120, status=503)
+
+    answer = _append(daemon, _nested(70), expected_body_version=version)
+
+    assert answer.get("code") == "busy", answer
+    assert ("121 s went on requests sent again, for Notion asked to wait, failed or did not "
+            "answer") in answer["error"], answer
+    assert daemon.sent() == []
+
+
+def test_a_pause_before_the_read_of_the_body_does_not_make_a_slow_read_fast(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 429 on the read of where the page is, in the same call: taken off the time of the
+    read of the body, its wait would hide how slowly that went."""
+    line, version = _body(daemon, fake, 40)
+    clock = _timed(monkeypatch, fake, more=0.8)
+    _limited(monkeypatch, daemon, fake, clock, 28, path=rf"/pages/{P1}$")
+
+    answer = _update(daemon, line, "edited", expected_body_version=version)
+
+    assert answer.get("code") == "busy", answer
+    assert "its read of the body took " in answer["error"], answer
+    assert "sent again" not in answer["error"], answer
+    assert daemon.sent() == []
+
+
+def test_a_pause_in_the_call_before_does_not_make_a_slow_read_fast_either(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two calls carried out by one thread: what the client counts as lost is of the
+    thread, and never begins anew."""
+    monkeypatch.setattr(daemon_module, "ask",
+                        lambda _path, request: daemon.service.handle(request, os.getuid()))
+    line, version = _body(daemon, fake, 57)
+    clock = _timed(monkeypatch, fake)
+    _limited(monkeypatch, daemon, fake, clock, 120)
+    before = _update(daemon, line, "edited", expected_body_version=version)
+    assert "121 s went on requests sent again" in before["error"], before
+    fake.slow("GET", lambda: wait(clock, GET_COST_S + 1.5))
+
+    answer = _update(daemon, line, "edited", expected_body_version=version)
+
+    assert answer.get("code") == "busy", answer
+    assert "its read of the body took " in answer["error"], answer
+    assert "sent again" not in answer["error"], answer
     assert daemon.sent() == []
 
 

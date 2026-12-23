@@ -242,6 +242,35 @@ def test_past_so_many_requests_that_hang_none_is_begun_until_one_ends(
     assert len(server.got) == 1
 
 
+def test_a_try_that_never_went_loses_only_the_wait_after_it(
+    server: Server, lookups: Lookups
+) -> None:
+    """Too many requests hang for it to go. The thread has sent others long before: the time
+    since then is not lost on this one."""
+    now = 0.0
+
+    def wait(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+        lookups.answer.set()
+        _until(lambda: c._hanging == 0)
+        c._request_s = 10
+
+    c = NotionClient("synthetic-token-0000", version=NOTION_VERSION, base_url=server.url,
+                     rps=1000, max_retries=1, request_s=0.05, clock=lambda: now, sleep=wait)
+    c._interval_s = 0  # the clock of the test stands still between two requests
+    for _ in range(HANGING_MAX):
+        with pytest.raises(NotionUnavailable, match="no whole answer"):
+            c.get_page("p")
+    assert c.lost_s() == 0
+    now += 100
+    c._attempts = 2
+
+    assert c.get_page("p") == {"object": "page"}
+
+    assert c.lost_s() == now - 100 > 0
+
+
 def test_a_stop_ends_the_wait_for_a_read_at_once(dripping: Server) -> None:
     stop = threading.Event()
     _stop_once(dripping.asked, stop)
