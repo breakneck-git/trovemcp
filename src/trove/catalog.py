@@ -163,6 +163,15 @@ _RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
 # The last search for databases that ended; `write.prune_runs` keeps it in the journal.
 _SEARCH = (f"SELECT ok, error, started_at FROM sync_runs WHERE {db.SEARCH_ENDED} "
            "ORDER BY id DESC LIMIT 1")
+# The full passes of a collection that failed after a moment, the first one first; both this
+# and the next by the index of the starts (`sync_runs_by_start`).
+_FULL_FAILURES = ("SELECT started_at, error FROM sync_runs WHERE kind = 'full' "
+                  "AND collection = ? AND NOT ok AND started_at > ? ORDER BY started_at")
+# The end of the first pass of the edits that passed after a moment. The row of an hour
+# with no edits begins with the hour (`write.add_to_hour`), and ends with the last pass of it.
+_EDITS_READ = ("SELECT min(finished_at) FROM sync_runs "
+               "WHERE kind IN ('incremental', 'incremental_idle') AND collection = ?1 AND ok "
+               "AND started_at >= substr(?2, 1, 13) AND finished_at > ?2")
 # A queue row of these says the page was edited or written since its body was
 # read; `first`, `sweep` and `render` only check a body that may
 # well be current. A body made by another version of `body.render` is not
@@ -565,7 +574,25 @@ class Answer:
         stopped_at = meta.get("process_stopped_at") or None
         periods = {name: self._full_period(name) for name in names}
         return _freshness(rows, self._catalog._now(), threshold, stopped_at, periods,
-                          _catching_up_since(meta))
+                          _catching_up_since(meta),
+                          {name: self._answers_since(name) for name in periods})
+
+    def _answers_since(self, name: str) -> str | None:
+        """Since when the source of a collection whose last full pass it refused answers the
+        passes of the edits: the first of them that passed after the first refusal there was
+        since a full pass passed. Counted from the last refusal it would move with each, and
+        a source that refuses the full pass alone would never be named. None where the full
+        pass was not refused, which asks nothing of the journal, or none passed since."""
+        state = self._state(name)
+        if not _source_refused(state["full_error"]):
+            return None
+        with self._catalog._lock, self._catalog._reading() as conn:
+            failures = conn.execute(_FULL_FAILURES, (name, state["full_success_at"] or ""))
+            first = next((r["started_at"] for r in failures.fetchall()
+                          if _source_refused(r["error"])), None)
+            if first is None:
+                return None
+            return conn.execute(_EDITS_READ, (name, first)).fetchone()[0]
 
     def _full_period(self, name: str) -> float:
         """How often a full pass of the collection is due, in seconds: the daily sweep
@@ -881,7 +908,7 @@ class Answer:
             try:
                 out.extend(f"{name}: {line}" for line in self.degraded(name))
                 overdue = _full_overdue(self._state(name), self._full_period(name), now,
-                                        started_at)
+                                        started_at, self._answers_since(name))
             except CollectionUnavailable as exc:
                 out.append(f"{name}: {exc.reason}")
                 continue
@@ -1305,7 +1332,7 @@ def _errors(rows: list[dict[str, Any]], key: str) -> str | None:
 
 def _full_overdue(
     row: dict[str, Any], period_s: float, now: datetime | None = None,
-    started_at: str | None = None,
+    started_at: str | None = None, answers_since: str | None = None,
 ) -> str | None:
     """Why the collection's full pass is overdue, or None: passes went on for twice
     `period_s` after the last full one that passed (so not a sync that is down, which
@@ -1318,32 +1345,30 @@ def _full_overdue(
     has ended since the start, passed or failed, none is overdue, for twice
     `period_s` from the start at most (a full pass that never gets to end is).
 
-    A source that refused the last full pass and has answered since (`_refusal_over`), one
-    back from the trash say, is no cause any more, and its full pass is due from then on."""
+    The full pass of a source that refused it and answers the edits since `answers_since`
+    (`Answer._answers_since`), one back from the trash say, is due from then on: the time
+    before is the refusal's, which is over."""
     error = row["full_error"] if row["full_error"] != STOPPED else None
-    last = due_from = _moment(row["full_success_at"])
-    if _refusal_over(row):
-        error, due_from = None, _moment(row["full_error_at"])
-    if last is None or due_from is None:
-        return f"no full pass has passed yet: {error}" if error else None
+    last = _moment(row["full_success_at"])
+    due_from = _moment(answers_since) or last
     latest = _moment(row["success_at"])
-    if latest is None or (latest - due_from).total_seconds() <= 2 * period_s:
+    if due_from is not None and (
+            latest is None or (latest - due_from).total_seconds() <= 2 * period_s):
         return None
+    if last is None:
+        return f"no full pass has passed yet: {error}" if error else None
     if _catching_up(row, period_s, now, _moment(started_at)):
         return None
     return (f"no full pass has passed since {row['full_success_at']}, one is due every "
             f"{period_s / 60:g} minutes" + (f": {error}" if error else ""))
 
 
-def _refusal_over(row: dict[str, Any]) -> bool:
-    """Whether the last full pass failed on a refusal of the data source itself (it is in
-    the trash, a 404, a 403) and a pass begun after it passed: the source answers. What
-    else fails a full pass, one that reads only the edits may not meet."""
-    refusals = tuple(f"Notion answered {status}" for status in REFUSED)
-    if not (row["full_error"] or "").startswith((IN_TRASH, *refusals)):
-        return False
-    failed, passed = _moment(row["full_error_at"]), _moment(row["success_at"])
-    return failed is not None and passed is not None and passed > failed
+def _source_refused(error: str | None) -> bool:
+    """Whether a full pass failed on a refusal of the data source itself: it is in the
+    trash, a 404, a 403. A pass of the edits that passes says that one is over; of what
+    else fails a full pass it says nothing."""
+    return (error or "").startswith(
+        (IN_TRASH, *(f"Notion answered {status}" for status in REFUSED)))
 
 
 def _catching_up_since(meta: dict[str, str]) -> str | None:
@@ -1372,6 +1397,7 @@ def _catching_up(
 def _freshness(
     rows: list[dict[str, Any]], now: datetime, threshold: float, stopped_at: str | None = None,
     periods: dict[str, float] | None = None, started_at: str | None = None,
+    answers_since: dict[str, str | None] | None = None,
 ) -> Freshness:
     """How fresh the collections of `rows` are. An attempt cut short by a stop
     (`STOPPED`) is no failure. With no failure, the warning says why the data is
@@ -1421,7 +1447,8 @@ def _freshness(
         (f"{row['collection']}: " if len(rows) > 1 else "") + line
         for row in rows
         if periods and row["collection"] in periods
-        and (line := _full_overdue(row, periods[row["collection"]], now, started_at)))
+        and (line := _full_overdue(row, periods[row["collection"]], now, started_at,
+                                   (answers_since or {}).get(row["collection"]))))
     warning = "; ".join(
         part for part in (*refused.values(), warning, lag, overdue) if part) or None
     return Freshness(

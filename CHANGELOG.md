@@ -45,8 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `search` finds a collection by either Unicode spelling of its name also where a client
   sends `collections` as the text of a JSON list.
 - `status` no longer says of a database back from the trash, or shared again, that no full
-  pass has passed because it is in the trash. Its full pass counts as late once passes have
-  gone on for twice its period after the last one that was refused.
+  pass has passed because it is in the trash. Its full pass is late once the edits have been
+  read for twice its period since the database answers again; `status` then names what
+  the last full pass failed for.
 
 ## [0.4.0] - 2026-12-24
 
