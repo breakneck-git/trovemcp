@@ -20,6 +20,7 @@ import argparse
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from stat import S_ISDIR
 from time import sleep
 from typing import Any
 
@@ -138,7 +139,13 @@ def check_dir(contract: Contract, folder: Path, max_age: int | None = None) -> l
     The files are renamed into place one by one, so a set met meanwhile has two stamps,
     or lacks a file the export had not written before: it is read again once, and
     that reading is the one told."""
-    if not folder.is_dir():
+    try:
+        there = S_ISDIR(folder.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        there = False
+    except OSError as exc:
+        return [f"{folder}: {exc.strerror}"]
+    if not there:
         return [f"{folder}: no such folder"]
     problems, between = _look(contract, folder, max_age)
     if between:

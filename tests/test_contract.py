@@ -553,6 +553,23 @@ def test_a_file_or_a_folder_that_cannot_be_read_ends_the_check_with_1(tmp_path: 
         assert done.returncode == 1 and done.stdout, folder
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+def test_a_folder_behind_a_closed_one_is_told_in_one_line(tmp_path: Path) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text(LOG_TOML, "utf-8")
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    folder = _log(closed / "out")
+    closed.chmod(0)
+    try:
+        done = _command("--config", config, folder, home=tmp_path)
+    finally:
+        closed.chmod(0o700)
+
+    assert (done.returncode, done.stderr) == (1, "")
+    assert done.stdout == f"{folder}: Permission denied\n"
+
+
 @pytest.mark.parametrize("text", [
     pytest.param(None, id="no-config"),
     pytest.param("[export", id="no-toml"),

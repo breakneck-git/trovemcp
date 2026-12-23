@@ -13,6 +13,7 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
 from test_readme import _table
 
 from trove.write_base import CODES
@@ -41,7 +42,23 @@ def _trees() -> dict[str, ast.Module]:
 
 
 def _named(node: ast.expr) -> str:
-    return node.id if isinstance(node, ast.Name) else ""
+    """A name as the source spells it, one of a module (`write_base.Refused`) too."""
+    return ast.unparse(node) if isinstance(node, ast.Name | ast.Attribute) else ""
+
+
+def _last(node: ast.expr) -> str:
+    """The name without the module it is spelled through."""
+    return _named(node).rpartition(".")[2]
+
+
+def _modules(tree: ast.Module) -> Iterator[tuple[str, str]]:
+    """What the module may have imported as a module: how it spells it, and its path."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            yield from ((alias.asname or alias.name, f"{node.module}.{alias.name}")
+                        for alias in node.names)
+        elif isinstance(node, ast.Import):
+            yield from ((alias.asname or alias.name, alias.name) for alias in node.names)
 
 
 def _classes(trees: dict[str, ast.Module]) -> dict[str, bool]:
@@ -51,7 +68,7 @@ def _classes(trees: dict[str, ast.Module]) -> dict[str, bool]:
     classes = [node for tree in trees.values() for node in ast.walk(tree)
                if isinstance(node, ast.ClassDef)]
     while more := [c for c in classes if c.name not in found
-                   and any(_named(base) in found for base in c.bases)]:
+                   and any(_last(base) in found for base in c.bases)]:
         for each in more:
             found[each.name] = not any(isinstance(item, ast.FunctionDef)
                                        and item.name == "__init__" for item in each.body)
@@ -62,7 +79,8 @@ def _makers(tree: ast.Module, classes: dict[str, bool]) -> set[str]:
     """The names a call of which takes a code first in this module, as it imports,
     defines or is given them."""
     names = {name for name, takes in classes.items() if takes}
-    makers = set()
+    makers = {f"{spelled}.{name}" for spelled, module in _modules(tree)
+              for name in (names | {ANSWER[0]} if module == ANSWER[1] else names)}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             makers |= {alias.asname or alias.name for alias in node.names
@@ -88,7 +106,8 @@ def _given(tree: ast.Module, classes: dict[str, bool]) -> Iterator[ast.expr]:
                     yield call.args[0]
         elif isinstance(node, ast.Call):
             # `partial(_closed, ..., code=...)` names what it calls among its arguments.
-            if (makers | {CLOSED}) & {_named(name) for name in (node.func, *node.args)}:
+            if any(_named(name) in makers or _last(name) == CLOSED
+                   for name in (node.func, *node.args)):
                 yield from (word.value for word in node.keywords if word.arg == "code")
             # `type(exc)(exc.code, ...)`: the refusal caught, with more said.
             if node.args and (_named(node.func) in makers
@@ -115,9 +134,8 @@ def _parts(node: ast.expr, tree: ast.Module) -> Iterator[ast.expr]:
         yield node
 
 
-def _in_use() -> tuple[set[str], set[tuple[str, str]]]:
+def _in_use(trees: dict[str, ast.Module]) -> tuple[set[str], set[tuple[str, str]]]:
     """The codes the source names, and the expressions that are no literal, by file."""
-    trees = _trees()
     classes = _classes(trees)
     codes: set[str] = set()
     others: set[tuple[str, str]] = set()
@@ -132,11 +150,28 @@ def _in_use() -> tuple[set[str], set[tuple[str, str]]]:
 
 
 def test_the_codes_declared_are_the_codes_in_use() -> None:
-    assert _in_use()[0] == CODES
+    assert _in_use(_trees())[0] == CODES
+
+
+@pytest.mark.parametrize("raised", [
+    pytest.param("from trove import write_base\nraise write_base.Refused('new', 'x')",
+                 id="module"),
+    pytest.param("from trove import write_base as wb\nraise wb.Refused('new', 'x')", id="as"),
+    pytest.param("import trove.write_base\nraise trove.write_base.Refused('new', 'x')",
+                 id="dotted"),
+    pytest.param("from trove import write_base\nclass Own(write_base.Refused): pass\n"
+                 "raise Own('new', 'x')", id="class-of-it"),
+    pytest.param("from trove.sync import write_socket\nwrite_socket.refusal('new', 'x')",
+                 id="answer"),
+    pytest.param("from trove.sync import body_write\nbody_write._closed(code='new')",
+                 id="closed"),
+])
+def test_a_code_given_through_a_module_is_seen(raised: str) -> None:
+    assert "new" in _in_use({"added.py": ast.parse(raised)})[0]
 
 
 def test_a_code_that_is_no_literal_is_one_passed_on() -> None:
-    assert {(name, code) for name, code in _in_use()[1] if code != "exc.code"} == PASSED_ON
+    assert {(name, code) for name, code in _in_use(_trees())[1] if code != "exc.code"} == PASSED_ON
 
 
 def test_readme_has_a_row_for_each_code_and_no_other() -> None:

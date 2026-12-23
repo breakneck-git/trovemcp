@@ -272,11 +272,20 @@ def load_export_contract(path: Path) -> Mapping[str, Shape]:
     return _export(raw.get("export", {}), str(path))
 
 
+def expanded(text: str, where: str) -> Path:
+    """The path `text` with `~` as the home folder; ConfigInvalid, naming `where` it was
+    given, when the system knows none for it."""
+    try:
+        return Path(text).expanduser()
+    except RuntimeError:
+        raise ConfigInvalid(where, f"no home folder for {text!r}") from None
+
+
 def _file_path(text: str, config: Path) -> Path:
     """The one rule for a path written in trove.toml: `~` is the home folder, a
     relative path starts at the folder of the file, never at the working
     directory (a client may start the server anywhere)."""
-    return (config.parent / Path(text).expanduser()).absolute()
+    return (config.parent / expanded(text, str(config))).absolute()
 
 
 def read_toml(path: Path) -> dict[str, Any]:
@@ -656,7 +665,7 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
         name=name,
         role=role,
         db_path=(
-            Path(env_db).expanduser() if (env_db := os.environ.get("TROVE_DB"))
+            expanded(env_db, "TROVE_DB") if (env_db := os.environ.get("TROVE_DB"))
             else _file_path(db_path, config)
         ),
         incremental_interval_s=interval,

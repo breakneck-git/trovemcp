@@ -14,11 +14,16 @@ import pytest
 COMMANDS = ["trove", "trovemcp", "trove-sync"]
 
 
-def _run(command: str, *flags: str, home: Path) -> subprocess.CompletedProcess[str]:
-    """The command started where there is no config to find."""
+# An account no system has: `~` before it stands for no folder.
+NO_HOME = "~no-such-account-here"
+
+
+def _run(command: str, *flags: str, home: Path, **given: str) -> subprocess.CompletedProcess[str]:
+    """The command started where there is no config to find, with `given` in its
+    environment."""
     env = {name: value for name, value in os.environ.items()
            if not name.startswith(("TROVE_", "XDG_"))}
-    env["HOME"] = str(home)
+    env |= {"HOME": str(home), **given}
     return subprocess.run(
         [str(Path(sys.executable).with_name(command)), *flags], env=env, cwd=home, input="",
         check=False, capture_output=True, text=True, timeout=60,
@@ -62,3 +67,64 @@ def test_a_config_it_cannot_begin_with_ends_the_command_with_2(
     assert "trove.toml" in done.stderr
     assert "Traceback" not in done.stderr
     assert done.stdout == ""
+
+
+@pytest.mark.parametrize("args", [[command] for command in COMMANDS]
+                         + [["trove-export-check", "out"]], ids=lambda args: args[0])
+def test_a_config_under_no_home_ends_the_command_with_2(args: list[str], tmp_path: Path) -> None:
+    done = _run(*args, home=tmp_path, TROVE_CONFIG=f"{NO_HOME}/trove.toml")
+
+    assert done.returncode == 2, done.stderr
+    # The check tells everything on stdout, the others on stderr.
+    said = done.stdout + done.stderr
+    assert len(said.splitlines()) == 1, said
+    assert f"no home folder for '{NO_HOME}/trove.toml'" in said
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+@pytest.mark.parametrize("args", [[command] for command in COMMANDS]
+                         + [["trove-export-check", "out"]], ids=lambda args: args[0])
+def test_a_config_folder_closed_to_the_account_ends_the_command_with_2(
+    args: list[str], tmp_path: Path
+) -> None:
+    folder = tmp_path / ".config" / "trove"
+    folder.mkdir(parents=True)
+    folder.chmod(0)
+    try:
+        done = _run(*args, home=tmp_path)
+    finally:
+        folder.chmod(0o700)
+
+    assert done.returncode == 2, done.stderr
+    said = done.stdout + done.stderr
+    assert len(said.splitlines()) == 1, said
+    assert "trove.toml" in said
+
+
+HOST = """[hosts.here]
+role = "primary"
+db_path = "t.db"
+incremental_interval_s = 60
+"""
+WRITE = '[write]\nsocket = "/s"\nprofiles = "p.toml"\n'
+
+
+@pytest.mark.parametrize(("text", "given"), [
+    pytest.param(HOST.replace("t.db", f"{NO_HOME}/t.db"), {}, id="db_path"),
+    pytest.param(HOST + f'export_dir = "{NO_HOME}/out"\n', {}, id="export_dir"),
+    pytest.param(HOST + WRITE.replace('"/s"', f'"{NO_HOME}/s"'), {}, id="socket"),
+    pytest.param(HOST + WRITE.replace("p.toml", f"{NO_HOME}/p.toml"), {}, id="profiles"),
+    pytest.param(HOST, {"TROVE_DB": f"{NO_HOME}/t.db"}, id="TROVE_DB"),
+])
+@pytest.mark.parametrize("command", ["trove", "trove-sync"])
+def test_a_path_under_no_home_ends_the_command_with_2(
+    command: str, text: str, given: dict[str, str], tmp_path: Path
+) -> None:
+    config = tmp_path / "trove.toml"
+    config.write_text(text)
+
+    done = _run(command, home=tmp_path, TROVE_CONFIG=str(config), **given)
+
+    assert done.returncode == 2, done.stderr
+    assert len(done.stderr.splitlines()) == 1, done.stderr
+    assert f"no home folder for '{NO_HOME}/" in done.stderr

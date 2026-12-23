@@ -80,6 +80,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A path with a `~` the system knows no home folder for, in `TROVE_CONFIG`, `TROVE_DB` or
+  `trove.toml`, is told in one line, and `trove`, `trove-sync` and `trove-export-check` end
+  with 2. So is a `~/.config/trove` closed to the account. Before, they ended with a
+  traceback and 1.
+- `trove-export-check` says why in one line, and ends with 1, when a folder above the
+  export is closed to the account. Before, it ended with a traceback.
 - `trove-export-check` that meets a set between two renames of the export, on two
   `export_generated_at` or with a file not there yet, reads the folder once more after a
   second and judges that. Before, it ended with 1 on a set that was whole a moment later.

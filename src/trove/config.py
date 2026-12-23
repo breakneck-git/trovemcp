@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from trove.errors import ConfigNotFound, DossierNotConfigured
+from trove.settings import expanded
 
 
 @dataclass(frozen=True)
@@ -68,9 +69,13 @@ def find_config() -> Path:
     """
     from_env = os.environ.get("TROVE_CONFIG")
     if from_env:
-        return Path(from_env).expanduser()
+        return expanded(from_env, "TROVE_CONFIG")
 
-    candidate = Path.home() / ".config" / "trove" / "trove.toml"
-    if candidate.is_file():
+    candidate = expanded("~/.config/trove/trove.toml", "~/.config/trove/trove.toml")
+    try:
+        found = candidate.is_file()
+    except PermissionError:
+        found = True  # whoever reads it is told why it cannot
+    if found:
         return candidate
     raise ConfigNotFound([str(candidate)])
