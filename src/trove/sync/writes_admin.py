@@ -174,8 +174,9 @@ class _Target:
     `kind`, which names its path, its words and its key in the answer; how it is read
     and written; a field of it as the row keeps it (`taken`); what a revert refuses in
     it (`unchanged`); whether a field as read holds what was sent (`holds`); how the
-    answer shows it whole (`shown`) and a field of it in the diff (`flat`); and what
-    else the answer says, from what it held before (`extra`)."""
+    answer shows it whole (`shown`) and a field of it in the diff (`flat`); what
+    else the answer says, from what it held before (`extra`); and what is done with it
+    once the write landed, before the answer (`then`)."""
 
     kind: str
     get: Callable[[str], dict]
@@ -186,6 +187,7 @@ class _Target:
     shown: Callable[[dict], dict[str, Any]]
     flat: Callable[[str, Any], Any]
     extra: Callable[[dict], dict[str, bool]]
+    then: Callable[[dict], None]
 
 
 @dataclass(frozen=True)
@@ -678,7 +680,20 @@ class AdminWrites:
         what the write being reverted left. `says_revertible`: the answer says
         whether a revert can put back the icon and the cover the write sets — an
         update_database's; a trash, a restore and a revert are writes whose answer
-        does not say it."""
+        does not say it.
+
+        One taken out of the trash has the schema of each of its collections read again:
+        the answer takes back the 404 kept of it, for which the passes between two full
+        ones leave out a database confirmed gone (`db.GONE_AT`), and the next pass reads
+        its rows. One not read waits for a full pass, and the answer is the same."""
+        def read_again(database: dict) -> None:
+            if body.get("in_trash") is not False:
+                return
+            for held in database.get("data_sources") or []:
+                source = sources.of_data_source(self._conn, self._settings, held["id"])
+                if source is not None:
+                    passes.schema_read_again(self._conn, self._client, source)
+
         def revertible(held: dict) -> dict[str, bool]:
             return {"revertible": _database_revertible(held)} if says_revertible else {}
 
@@ -687,7 +702,7 @@ class AdminWrites:
                 "database", self._client.get_database, self._client.patch_database,
                 lambda database, key: strip_file(database.get(key)),
                 lambda database: _unchanged_flat("database", expect, database),
-                _database_holds, _database_shown, _database_flat, revertible),
+                _database_holds, _database_shown, _database_flat, revertible, read_again),
             dry_run=dry_run)
 
     # -- views ----------------------------------------------------------------
@@ -792,7 +807,7 @@ class AdminWrites:
                 "view", self._client.get_view, self._client.patch_view,
                 lambda view, key: view.get(key), unchanged,
                 lambda key, now, sent: bool(now == sent), _view_shown,
-                lambda _key, raw: raw, lambda _held: {}),
+                lambda _key, raw: raw, lambda _held: {}, lambda _view: None),
             dry_run=dry_run)
 
     def _patch_target(self, journal: Journal, look: _Look, body: dict, target: _Target, *,
@@ -816,6 +831,7 @@ class AdminWrites:
         patched = _send(self._client, lambda: target.patch(target_id, body),
                         before.again, look.since, check, f"the {target.kind}").target
         with journal.failed_once_sent():
+            target.then(look.first)
             after = {key: target.taken(patched, key) for key in body}
             answer = {
                 "ok": True, "write_id": journal.id, target.kind: target.shown(patched),

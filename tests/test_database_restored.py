@@ -1,0 +1,220 @@
+"""A database confirmed gone and brought back by Trove itself: its rows are read by the next
+pass, not by the next full one.
+
+The daemon writes over its socket and a `Runner` syncs beside it, on the one connection and
+client, over the fake Notion; a test reads what `query` answers. The collections are ones the
+sync found by itself, for one named in [[sources]] is never confirmed gone. Every id, name
+and value is invented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from daemon import DS_MAIN, DS_OTHER, Daemon
+from fake_notion import FakeNotion, database_of
+from support import FakeClock
+from test_write_admin import PROFILES_4
+
+from trove.catalog import Catalog
+from trove.errors import CollectionUnavailable
+from trove.server import Tools
+from trove.sync.runner import Runner
+
+DB_MAIN = database_of(DS_MAIN)
+IN_TRASH = "the data source is gone: it is in the trash in Notion"
+BOTH = """
+[profiles.both]
+admin = ["example_db", "other_db"]
+"""
+
+
+class Stand:
+    """The daemon, the sync beside it and the tools over their database."""
+
+    def __init__(self, root: Path, fake: FakeNotion) -> None:
+        self.fake = fake
+        self.daemon = Daemon(root, fake)
+        self.daemon.profiles_path.write_text(PROFILES_4 + BOTH)
+        # Known from here on as found by the sync, under the names they have.
+        object.__setattr__(self.daemon.settings, "sources", ())
+        self.clock = FakeClock(datetime(2026, 10, 17, 8, 0, tzinfo=UTC))
+        self.runner = Runner(self.daemon.conn, self.daemon.client, self.daemon.settings,
+                             clock=self.clock, sleep=self.clock.sleep)
+        self.tools = Tools(Catalog(self.daemon.settings, now=lambda: self.clock.now))
+        self.runner.start()
+        self.tick()  # the first tick goes on from the marks there are
+        self.full()
+
+    def tick(self) -> None:
+        self.clock.advance(self.daemon.settings.host.incremental_interval_s)
+        assert self.runner.tick() == "incremental"
+
+    def full(self) -> None:
+        self.clock.advance(self.daemon.settings.sync.full_interval_s)
+        assert self.runner.tick() == "full"
+
+    def call(self, op: str, **request: Any) -> dict:
+        answer = self.daemon.call(op=op, profile="both", **request)
+        assert answer["ok"] is True, answer
+        return answer
+
+    def query(self, collection: str = "example_db") -> Any:
+        """The names of its rows, or why there are none."""
+        try:
+            return sorted(row["Name"] for row in self.tools.query(collection)["items"])
+        except CollectionUnavailable as exc:
+            return exc.reason
+
+    def trash(self) -> dict:
+        """Trashed by Trove, and confirmed gone by a full pass."""
+        trashed = self.call("trash_database", collection="example_db")
+        self.full()
+        assert self.query() == IN_TRASH
+        self.tick()
+        assert self.query() == IN_TRASH
+        return trashed
+
+    def reads(self) -> list[str]:
+        """The data sources whose schema was read since the write of the last call."""
+        log = [(method, path) for method, path, *_ in self.daemon.requests()]
+        sent = max(n for n, (method, _path) in enumerate(log) if method == "PATCH")
+        return [path.removeprefix("/v1/data_sources/") for method, path in log[sent + 1:]
+                if method == "GET" and path.startswith("/v1/data_sources/")]
+
+
+@pytest.fixture
+def stand(short_dir: Path, fake: FakeNotion) -> Iterator[Stand]:
+    stand = Stand(short_dir, fake)
+    assert stand.query() == ["Item 1", "Item 2"]
+    yield stand
+    stand.daemon.close()
+
+
+def _restore(stand: Stand, _trashed: dict) -> dict:
+    return stand.call("restore_database", collection="example_db")
+
+
+def _revert(stand: Stand, trashed: dict) -> dict:
+    return stand.call("revert", write_id=trashed["write_id"])
+
+
+def _answer_lost(back: Callable[[Stand, dict], dict]) -> Callable[[Stand, dict], dict]:
+    def lost(stand: Stand, trashed: dict) -> dict:
+        stand.fake.fail(f"/v1/databases/{DB_MAIN}$", 502, 1, method="PATCH", applied=True)
+        return back(stand, trashed)
+
+    return lost
+
+
+def _back_already(stand: Stand, trashed: dict) -> dict:
+    """Taken out of the trash in Notion, and then restored by Trove all the same."""
+    stand.fake.database(DB_MAIN)["in_trash"] = False
+    stand.tick()
+    assert stand.query() == IN_TRASH
+    return _restore(stand, trashed)
+
+
+BACK = {
+    "restore_database": _restore,
+    "revert of a trash_database": _revert,
+    "restore_database, its answer lost": _answer_lost(_restore),
+    "revert of a trash_database, its answer lost": _answer_lost(_revert),
+    "restore_database of one that is back already": _back_already,
+}
+
+
+@pytest.mark.parametrize("how", BACK)
+def test_a_database_trove_brings_back_is_read_by_the_next_pass(stand: Stand, how: str) -> None:
+    trashed = stand.trash()
+
+    answer = BACK[how](stand, trashed)
+    stand.tick()
+
+    assert stand.query() == ["Item 1", "Item 2"]
+    assert stand.tools.status()["freshness"]["stale"] is False
+    assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] is None
+    assert set(answer) == {"ok", "write_id", "database", "diff"}
+    assert stand.daemon.writes()[-1]["state"] == "done"
+
+
+def test_every_collection_of_the_database_is_read_by_the_next_pass(
+    stand: Stand, fake: FakeNotion
+) -> None:
+    fake.source(DS_OTHER)["parent"] = {"type": "database_id", "database_id": DB_MAIN}
+    fake.database(DB_MAIN)["data_sources"].append({"id": DS_OTHER, "name": ""})
+    stand.trash()
+    assert stand.query("other_db") == IN_TRASH
+
+    stand.call("restore_database", collection="example_db")
+    stand.tick()
+
+    assert stand.query() == ["Item 1", "Item 2"]
+    assert stand.query("other_db") == ["Other"]
+
+
+def test_one_collection_that_is_not_read_does_not_hold_back_the_other(
+    stand: Stand, fake: FakeNotion
+) -> None:
+    fake.source(DS_OTHER)["parent"] = {"type": "database_id", "database_id": DB_MAIN}
+    fake.database(DB_MAIN)["data_sources"].append({"id": DS_OTHER, "name": ""})
+    stand.trash()
+    # The first GET is of the check before the write.
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 400, 1, method="GET", after=1,
+              code="validation_error")
+
+    stand.call("restore_database", collection="example_db")
+    stand.tick()
+
+    assert stand.query() == IN_TRASH
+    assert stand.query("other_db") == ["Other"]
+
+
+def test_a_restore_whose_schema_is_not_read_answers_the_same_and_waits_for_a_full_pass(
+    stand: Stand, fake: FakeNotion
+) -> None:
+    stand.trash()
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 400, 1, method="GET", after=1,
+              code="validation_error")
+
+    answer = stand.call("restore_database", collection="example_db")
+
+    assert set(answer) == {"ok", "write_id", "database", "diff"}
+    assert answer["diff"] == {"in_trash": [True, False]}
+    stand.tick()
+    assert stand.query() == IN_TRASH
+    stand.full()
+    assert stand.query() == ["Item 1", "Item 2"]
+
+
+def test_only_a_restore_reads_the_schema_again(stand: Stand) -> None:
+    def asked(op: str, **request: Any) -> tuple[list[str], dict]:
+        stand.daemon.mark = len(stand.fake.requests)
+        answer = stand.call(op, **request)
+        return stand.reads(), answer
+
+    updated, update = asked("update_database", collection="example_db", title="Ours")
+    unupdated, _ = asked("revert", write_id=update["write_id"])
+    trashed, _ = asked("trash_database", collection="example_db")
+    restored, restore = asked("restore_database", collection="example_db")
+    trashed_again, _ = asked("revert", write_id=restore["write_id"])
+
+    assert (updated, unupdated, trashed, trashed_again) == ([], [], [], [])
+    assert restored == [DS_MAIN]
+
+
+def test_a_dry_run_of_a_restore_leaves_it_gone(stand: Stand) -> None:
+    stand.trash()
+    stand.daemon.mark = len(stand.fake.requests)
+
+    answer = stand.call("restore_database", collection="example_db", dry_run=True)
+    stand.tick()
+
+    assert answer["dry_run"] is True
+    assert stand.query() == IN_TRASH
+    asked = [path for _method, path in stand.daemon.since_mark() if DS_MAIN in path]
+    assert asked == [f"/v1/data_sources/{DS_MAIN}"]  # the check before the write

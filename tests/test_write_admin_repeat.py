@@ -138,6 +138,7 @@ DATABASES = {
     "revert of a restore_database": Write("PATCH", _revert_of(_untrash, DB_MAIN)),
     "revert of a create_database": Write("PATCH", _revert_of(make), "star_admin"),
 }
+BROUGHT_BACK = {"restore_database", "revert of a trash_database"}
 # A revert of a database write goes to the database its row names by id.
 REVERTED_DATABASES = {what for what in DATABASES if what.startswith("revert of")}
 NEW_VIEW = {"create_view": Write("POST", _plain(_new_view, DB_MAIN))}
@@ -480,5 +481,7 @@ def test_a_write_that_does_not_wait_takes_no_second_look(
     asked = [m for m, _p, _b, _h in daemon.requests()]
     reads = len(_read_by_look(what, ready.target))
     assert asked.index("GET") == 0 and asked[:reads + 1].count("GET") == reads
-    # A schema is read again into Trove once written, a new one for the first time.
-    assert len(_gets(daemon, fake)) == reads + (what in SCHEMAS or what in NEW_DATABASE)
+    # A schema is read again into Trove once written, a new one for the first time,
+    # and that of a database taken out of the trash.
+    read_again = what in SCHEMAS or what in NEW_DATABASE or what in BROUGHT_BACK
+    assert len(_gets(daemon, fake)) == reads + read_again
