@@ -143,6 +143,31 @@ def test_describe_names_where_each_demo_relation_points(demo: Answer) -> None:
     assert all(target in collections for target in targets.values()), targets
 
 
+def test_the_demo_needs_no_relation_declared(demo: Answer) -> None:
+    """The schema says where each relation leads, and the rollup of the author's imprint."""
+    from trove.describe import describe
+
+    settings = demo._catalog._settings
+    catalog = Catalog(dataclasses.replace(settings, sources=tuple(
+        dataclasses.replace(source, relations={}) for source in settings.sources
+    )), now=lambda: datetime.now(UTC))
+    bare = catalog.answer()
+    try:
+        by_imprint = [
+            aggregated(answer, "manuscripts", IN_THE_WORKS, "Imprint",
+                       calendar=answer.calendar()).result.groups for answer in (demo, bare)]
+        assert by_imprint[1] == by_imprint[0]
+        assert "Harbour Light" in [group["key"] for group in by_imprint[1]]
+        properties = [{name: block["properties"] for name, block in
+                       describe(answer)["collections"].items()} for answer in (demo, bare)]
+        assert properties[1] == properties[0]
+        assert properties[1]["manuscripts"]["Imprint"] == {"type": "rollup", "target": "imprints"}
+        declared = next(s for s in settings.sources if s.name == "manuscripts").relations
+        assert "mImp" not in declared
+    finally:
+        catalog.close()
+
+
 def test_every_demo_collection_is_kept_whole(demo: Answer) -> None:
     from trove.describe import describe
 

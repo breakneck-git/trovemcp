@@ -21,7 +21,6 @@ data_source_id = "00000000-0000-4000-8000-0000000000d1"
 
 [sources.relations]
 "mAuth" = "authors"  # Author
-"mImp" = "imprints"  # Imprint (a rollup of the author's imprint)
 
 [sources.date_fields]
 "mDue" = "start"  # Due date

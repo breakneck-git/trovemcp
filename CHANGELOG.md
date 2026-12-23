@@ -115,6 +115,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `where={"any_of": [{"Status": {"in": ["Resolved"]}}, {"Shelved": true}, {"Place closed": {"contains": true}}]}`.
   They give the same items, those with no status and with an empty rollup among the live.
   README, *Live items and finished ones*, has more.
+- **Breaking:** a rollup that shows a relation of another page is followed with nothing in
+  `[sources.relations]`, when Trove syncs both databases, the one between and the one the
+  pages are in: a condition on it takes a title, a path goes on through it, `aggregate` by
+  it gives titles as group keys, and `describe` gives its `target`. Before, `aggregate` by
+  it was refused, for the value is composite, and at the end of a path it gave page ids.
+  Where the collection of the pages is not known, a condition by title is refused, where
+  `contains` found nothing with no word of why, and `aggregate` gives page ids. What
+  `[sources.relations]` declares still wins, and is needed only there: README, *The roles
+  of fields*, says when that is.
 - A write of properties, a comment or a new row no longer waits for an edit of a body.
   Before, an edit of one block of a large page kept every other write waiting for a
   minute or more, and some were refused `busy`. Writes of bodies still go one at a time,

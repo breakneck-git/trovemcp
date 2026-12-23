@@ -22,6 +22,7 @@ from db_fixtures import (
     schema,
     settings_for,
     settings_toml,
+    shown_pages,
     with_borrowers,
     with_loan_checkins,
 )
@@ -780,6 +781,17 @@ def test_a_rollup_that_shows_no_relation_of_a_known_page_leads_nowhere(
     assert _followed(rollup, keeper) == {}
 
 
+def _borrower(tools: Tools) -> Any:
+    return tools.describe()["collections"]["checkins"]["properties"]["Borrower"]
+
+
+def test_describe_names_where_a_rollup_leads(sync_db: SyncDb) -> None:
+    declared = with_borrowers(sync_db)
+
+    for settings in (declared, undeclared(declared)):
+        assert _borrower(tools_of(settings)) == {"type": "rollup", "target": "members"}
+
+
 # A rollup that shows a relation, and whose target is not known.
 
 
@@ -847,6 +859,10 @@ def test_a_rollup_of_unknown_pages_is_compared_and_grouped_by_id(unled: Tools) -
         "Borrower": greta, "Visit": "Both back"}
 
 
+def test_describe_gives_no_target_to_a_rollup_of_unknown_pages(unled: Tools) -> None:
+    assert _borrower(unled) == {"type": "rollup"}
+
+
 def test_a_path_does_not_go_on_through_a_rollup_of_unknown_pages(unled: Tools) -> None:
     with pytest.raises(BadCondition, match="Borrower in checkins" + NO_TARGET[len("Borrower.*"):]):
         unled.query("checkins", {"Borrower.Name": "Greta"})
@@ -865,6 +881,15 @@ def test_a_path_that_ends_in_a_rollup_of_unknown_pages_is_read_by_id(sync_db: Sy
     assert names(tools.query("loans", {"Checkins.Borrower": page_id(1)})) == ["Drill"]
     assert tools.aggregate("loans", "Checkins.Borrower")["groups"] == [
         {"key": page_id(1), "value": 1}]
+
+
+def test_a_rollup_of_relations_with_no_page_in_them_is_one_of_pages(sync_db: SyncDb) -> None:
+    loans_with(sync_db, "Shown", "rollup", shown_pages([], [])["rollup"])
+    tools = tools_of(settings_for(sync_db.path))
+
+    with pytest.raises(BadCondition, match="Shown points at a database Trove does not know"):
+        tools.query("loans", {"Shown": {"contains": "Greta"}})
+    assert tools.query("loans", {"Shown": {"contains": page_id(1)}})["count"] == 0
 
 
 @pytest.mark.parametrize(("value", "found"), [

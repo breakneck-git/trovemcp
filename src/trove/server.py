@@ -816,7 +816,8 @@ def build_server(tools: Tools) -> MCPServer:
             "read. Each collection also gives its Notion data_source_id and, per "
             "stored property, `properties`: the Notion type, `options` of a select, "
             "multi_select or status, and the `target` of a relation (a collection "
-            "name, else the data source id). `api_limits` lists what the Notion "
+            "name, else the data source id) and of a rollup that shows one, where its "
+            "collection is known. `api_limits` lists what the Notion "
             "API cannot do at any level (a write that asks for it is refused "
             "api_unsupported). Call this before querying an unfamiliar workspace."
         ),
@@ -871,6 +872,8 @@ def build_server(tools: Tools) -> MCPServer:
             "digits that is the title of one page and the id of another matches both, and "
             "not excludes both. A relation into a database Trove does not sync has "
             "no titles here: it takes ids, null and exists, and a name is refused. "
+            "A rollup that shows a relation is read as a relation is, by title where "
+            "describe gives its `target`, else by id alone. "
             "A path through relations, field names joined by dots, reads a value of "
             "another collection: on reviews {\"Manuscript.Author\": \"Ada Corran\"} "
             "is the author of the reviewed manuscript, {\"Manuscript.Author.Imprint\": "

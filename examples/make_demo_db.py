@@ -101,6 +101,14 @@ SCHEMAS: dict[str, dict[str, tuple[str, str]]] = {
     },
 }
 
+# What the schema says of a rollup: the relation it reads through and the property of the
+# related page it shows, by id and by name.
+ROLLUPS = {
+    "mImp": {"function": "show_original",
+             "relation_property_id": "mAuth", "relation_property_name": "Author",
+             "rollup_property_id": "aImp", "rollup_property_name": "Imprint"},
+}
+
 # Page-level fields; the rest of a generated row is a property.
 _PAGE = ("id", "created_time", "last_edited_time")
 
@@ -151,8 +159,9 @@ def put(conn, source, schema_names: dict[str, tuple[str, str]], row: dict[str, A
 
 def schema(settings: Settings, collection: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
     """The data source's schema; a status or multi-select lists as its options every
-    value the rows hold, with the ids `encode` gives them, and a relation names the
-    data source it points into, as demo.toml's relations say."""
+    value the rows hold, with the ids `encode` gives them, a relation names the
+    data source it points into, as demo.toml's relations say, and a rollup what it
+    shows (`ROLLUPS`)."""
     source = next(s for s in settings.sources if s.name == collection)
     ids = {s.name: s.data_source_id for s in settings.sources}
 
@@ -161,6 +170,8 @@ def schema(settings: Settings, collection: str, rows: list[dict[str, Any]]) -> d
             return {"options": _options(rows, name)}
         if kind == "relation":
             return {"data_source_id": ids[source.relations[pid]]}
+        if kind == "rollup":
+            return dict(ROLLUPS[pid])
         return {}
 
     return {

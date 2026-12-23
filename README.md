@@ -343,7 +343,7 @@ name = "manuscripts"
 data_source_id = "<the data source's id>"
 
 [sources.relations]
-"<property id>" = "authors"          # optional: a rollup that shows another source's pages
+"<property id>" = "authors"          # optional: a rollup of pages the schema does not lead to
 
 [sources.date_fields]
 "<property id>" = "end"              # optional: read this date by its end, not its start
@@ -365,6 +365,9 @@ schema of each database, field by field.
 - A relation is followed into the collection it points at, so it is compared, grouped
   and walked by the title of the page. Where Trove does not sync that database, it is
   compared and grouped by page id, and a condition by name is refused.
+- A rollup that shows a relation of the related page (*Show original*) is read as that
+  relation is, by title, where Trove syncs both databases: the one between and the one
+  the pages are in. `describe` then gives it a `target`.
 
 What `trove.toml` declares for a field wins over the schema, and the other fields are
 still read from it. Declare a role only for what the schema does not say:
@@ -372,9 +375,11 @@ still read from it. Declare a role only for what the schema does not say:
 - `[sources.date_fields]`: `"end"` for a date to be read by its end. The other values
   are `"start"` and, for a created or last edited time, `""`; any other is refused when
   the config is read.
-- `[sources.relations]`: a rollup that shows a relation of another page. It holds
-  page ids, but its schema does not say of which database: undeclared, a `contains`
-  with a name on it matches nothing.
+- `[sources.relations]`: a rollup that holds pages and has no `target` in `describe`. The
+  schema does not lead to their collection where the database between is not synced, where
+  the rollup shows unique values, not the original ones, and where it shows another
+  rollup. Undeclared, it is compared and grouped by page id, and a condition by name is
+  refused.
 - `window_field` with `window_days`: how far back to keep the database.
 
 A formula or a rollup that gives a date is no date to Trove: a range on it is
@@ -802,6 +807,12 @@ the `sqlite3` command line tool.
      where `trove.toml` does not declare the date.
 
    In the next version:
+   - a rollup that shows a relation of another page is read by title with nothing in
+     `[sources.relations]`, where Trove syncs both databases: a condition on it takes a
+     title, and `aggregate` gives titles. Where the collection of the pages is not known, a
+     condition by name is refused, where it found nothing, and `aggregate` gives page ids.
+     What `[sources.relations]` declares still wins
+     ([The roles of fields](#the-roles-of-fields));
    - the tools `project_dossier` and `briefing` are gone: delete `[dossier]`,
      `[briefing]` and every `[[briefing.sections]]` from `trove.toml` before you start
      the new version, for with any of them neither `trove-sync` nor `trove` starts, and
@@ -978,7 +989,7 @@ tools; the rest appear only when you allow them.
 
 | tool | answers | offered |
 |---|---|---|
-| `describe` | what collections exist, their fields and types, what is truncated, what could not be read; per collection the Notion `data_source_id`, `schema_hash` and `properties` (type, the `options` of a select, multi-select or status, a relation's `target`) for writing; `api_limits`, what the Notion API cannot do at any level (a write that asks for it is refused `api_unsupported`) | always |
+| `describe` | what collections exist, their fields and types, what is truncated, what could not be read; per collection the Notion `data_source_id`, `schema_hash` and `properties` (type, the `options` of a select, multi-select or status, the `target` of a relation and of a rollup that shows one) for writing; `api_limits`, what the Notion API cannot do at any level (a write that asks for it is refused `api_unsupported`) | always |
 | `query` | items from one collection, filtered, sorted, sliced; the page's own `icon` and `parent` when `fields` names them; the names of the people in them, in `people` | always |
 | `search` | pages found by a text in their title or body across collections at once, each with a fragment of the text as it is read, without the signs of markdown; `window_start` names the collections kept only from a date on (`window_days`), whose older pages may be missing; refused where bodies are not kept (`[bodies]`) | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes; the names of the people it is grouped by, in `people` | always |
@@ -1051,6 +1062,7 @@ one `query` a collection, by the id of the page:
 
 1. `describe` names in `properties` the relations of each collection, and in `target` the
    collection each points at: `Place` of `example_db` has `example_places` there.
+   A rollup with a `target` points there too, through another page.
 2. For each such relation ask its collection: `query` of `example_db` with `where`
    `{"Place": {"contains": "<page id>"}}` and `limit` 25. To leave the finished ones out
    add [a condition of your own](#live-items-and-finished-ones); where two of its

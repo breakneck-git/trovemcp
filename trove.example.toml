@@ -95,8 +95,9 @@ db_path = "trove.db"
 # letters and digits, of any script, and _.
 # Dates and relations are read from the Notion schema, and a role declared here wins:
 # [sources.date_fields] is needed for a date read by its "end", and [sources.relations]
-# for a rollup that shows another page's relation. The ones below say what the schema
-# says already, to show the form; delete them and nothing changes.
+# for a rollup of pages that `describe` gives no `target` (README says which those are).
+# The ones below say what the schema says already, to show the form; delete them and
+# nothing changes.
 
 # Requests: each has a date it is needed by and a relation to a place.
 [[sources]]

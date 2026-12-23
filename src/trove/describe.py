@@ -232,7 +232,9 @@ def _properties(
 ) -> dict[str, dict[str, Any]]:
     """What a writer needs of each stored property: its Notion type, the option names
     of a select, multi_select or status, and where a relation points: the Trove
-    collection of the target data source (`by_source`, by bare id), else its id."""
+    collection of the target data source (`by_source`, by bare id), else its id. A
+    rollup that shows a relation has the collection it is followed into, if any."""
+    followed = answer.collection(name).relations
     out: dict[str, dict[str, Any]] = {}
     for prop_name, prop in answer.stored_properties(name).items():
         kind = prop["type"]
@@ -246,5 +248,7 @@ def _properties(
                 ] if isinstance(options, list) else []
             elif (target := relation_target(prop)) is not None:
                 entry["target"] = by_source.get(bare(target), target)
+            elif kind == "rollup" and prop_name in followed:
+                entry["target"] = followed[prop_name]
         out[prop_name] = entry
     return out
