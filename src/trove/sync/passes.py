@@ -415,10 +415,12 @@ def incremental_pass(
     own: its counters go to the hour's `incremental_idle` row. The end of one that
     wrote nothing at all is left to `ends`, which records it with others; without it,
     it is recorded at once. That the attempt began is recorded before the first rows
-    are written, and not at all where there are none.
+    are written, and not at all where there are none, but after a long silence
+    (`Attempt.begin_after`).
     """
     since = read_since(conn, source, settings.sync.overlap_s, started_at)
     attempt = Attempt(conn, ends or IdleEnds(conn), source.name, started_at)
+    attempt.begin_after(settings.sync.stale_after_minutes)
     counters = RunCounters()
     reverse = _Reverse()
     lag_from = datetime.fromisoformat(started_at) if baseline_ok else None

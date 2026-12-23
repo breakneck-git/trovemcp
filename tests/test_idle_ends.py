@@ -255,6 +255,40 @@ def test_a_long_pass_that_writes_holds_back_no_mark_of_those_before_it(stand) ->
     assert at.marks() == [now] * 3
 
 
+def test_after_an_hour_with_no_sync_a_pass_under_way_is_told_of(stand) -> None:
+    """A pass with nothing new may wait long for its answer: the data is old, yet the sync
+    runs, and no answer says otherwise."""
+    at = stand(3)
+    at.clock.advance(3600)
+    at.runner._last_full = at.clock.now  # no full pass is due
+    seen: list[tuple[list, dict]] = []
+    at.during(0, lambda: seen.append((at.marks("attempt_at"), at.status()["freshness"])))
+    before = at.marks("attempt_at")
+
+    now = at.tick()
+
+    [(attempts, freshness)] = seen
+    assert attempts == [now, *before[1:]]
+    assert freshness["stale"]
+    assert "minutes old" in freshness["warning"]
+    assert "no sync attempt" not in freshness["warning"]
+    at.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    at.tick()
+    assert written(at.conn)[0] == 1  # the next tick is as any
+
+
+def test_an_attempt_ahead_of_the_clock_is_not_taken_for_a_long_silence(stand) -> None:
+    """As a clock put back leaves it."""
+    at = stand(3)
+    at.conn.execute("UPDATE sync_state SET attempt_at = ?",
+                    (db.stamp(at.clock.now + timedelta(hours=1)),))
+    at.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    at.tick()
+
+    assert written(at.conn)[0] == 1
+
+
 def test_an_attempt_that_ends_a_failure_is_told_at_once(stand) -> None:
     at = stand(3)
     at.fake.fail(rf"/data_sources/{ds(0)}/query$", 400, times=1, code="validation_error")

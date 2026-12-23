@@ -132,6 +132,8 @@ def outside_pass(
     attempt = Attempt(conn, ends or IdleEnds(conn), source.name, now)
     if sweep:
         attempt.begin("full")
+    else:
+        attempt.begin_after(settings.sync.stale_after_minutes)
     counters = RunCounters()
     before = client.stats()
 

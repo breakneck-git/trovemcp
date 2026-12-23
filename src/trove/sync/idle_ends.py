@@ -108,7 +108,8 @@ class IdleEnds:
 
 class Attempt:
     """An attempt of a pass that may end with nothing written: its beginning is recorded
-    only once there is something to write, for its end records the same."""
+    only once there is something to write, for its end records the same, or at once after
+    a long silence (`begin_after`)."""
 
     def __init__(self, conn: sqlite3.Connection, ends: IdleEnds, collection: str,
                  at: str) -> None:
@@ -116,6 +117,18 @@ class Attempt:
         self.ends = ends
         # The kind it was recorded to begin as; None before that.
         self.begun: str | None = None
+
+    def begin_after(self, minutes: float) -> None:
+        """Record that the attempt begins, now, where the last one recorded of the
+        collection is older than `minutes`, or there is none. Given the age past which an
+        answer says that no attempt is made (`[sync] stale_after_minutes`), it writes
+        nothing while each tick begins sooner than that after the one before."""
+        row = self._conn.execute("SELECT attempt_at FROM sync_state WHERE collection = ?",
+                                 (self._collection,)).fetchone()
+        last = None if row is None else row[0]
+        if last is None or (datetime.fromisoformat(self._at) - datetime.fromisoformat(last)
+                            > timedelta(minutes=minutes)):
+            self.begin()
 
     def begin(self, kind: str | None = None) -> None:
         """Record that the attempt begins, with the ends kept: before the first rows it

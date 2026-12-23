@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The sync writes far less to disk while nothing changes in Notion: what the passes of one
   round over the collections found is written once for all of them, not once for each, and
-  in a long round once per `incremental_interval_s`. So `success_at` of a collection with
-  no edits may move later than its pass ended, by about that interval.
+  in a long round once per `incremental_interval_s`. So `success_at` and `attempt_at`
+  of a collection with no edits may move later than its pass ended: by that interval at
+  the most, and the time the pass then under way still takes.
 - A page body read again with the text it had is not written again to disk, and neither is
   its part of the search index, many times its size.
 - With tens of thousands of page bodies still to read, the sync reads them as fast as
