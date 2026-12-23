@@ -427,3 +427,20 @@ def test_a_section_stops_at_the_characters_an_answer_of_query_holds(
     # Cut by its own limit alone: nothing is said, as query says nothing.
     assert rest["items"] == whole["items"][1:2]
     assert not {"cut", "next_offset"} & set(rest)
+
+
+def test_a_cut_section_with_an_offset_says_the_offset_to_go_on_with_from_the_start(
+    cat: Catalog, sync_db: SyncDb, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`next_offset` counts from the first item that matched, not from the section's own."""
+    for n in (13, 14):
+        sync_db.put("loans", n, Name=f"Water {n}", Status="Open")
+    whole, *_ = _sections(cat, tmp_path, 'sort = "Name"')
+    monkeypatch.setattr(answers, "ANSWER_CHARS_MAX", 2)
+
+    first, *_ = _sections(cat, tmp_path, 'sort = "Name"\noffset = 1')
+    assert first["items"] == whole["items"][1:2]
+    assert (first["cut"], first["next_offset"], first["count"]) == ("chars", 2, 4)
+
+    then, *_ = _sections(cat, tmp_path, f'sort = "Name"\noffset = {first["next_offset"]}')
+    assert then["items"] == whole["items"][2:3]

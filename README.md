@@ -885,7 +885,8 @@ the `sqlite3` command line tool.
 
    In the next version:
    - null among the values of `in` and `not_in` finds or leaves out the items with no
-     value, on every field: a condition that has it may select other items than before;
+     value: a condition that has it may select other items than before. On `id` it is
+     refused, as before: every page has one;
    - an empty test of a field, such as `{"Name": {}}`, is refused: leave the field out,
      or write `{"exists": true}`;
    - a `[[briefing.sections]]` entry with a `group_by` takes no `limit`, `sort` or

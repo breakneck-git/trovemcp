@@ -17,6 +17,7 @@ from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.errors import BadCondition
 from trove.server import Tools
+from trove.write_base import Refused
 
 
 @pytest.fixture
@@ -67,6 +68,32 @@ def test_null_among_alternatives_is_a_path_that_reaches_nothing(tools: Tools) ->
     assert found(tools, {"Member.Status": {"in": [None]}}) == found(tools, {"Member.Status": None})
     assert found(tools, {"Member.Status": {"not_in": [None]}}) == [12]
     assert found(tools, {"Member.Status": {"in": [None, "Active"]}}) == [11, 12, 13]
+
+
+def test_null_inside_a_list_of_values_does_not_make_the_field_empty(tmp_path: Path) -> None:
+    """A rollup of numbers of which one is not filled in holds a value all the same."""
+    sync = SyncDb(tmp_path / "rollup.db", {"loans": {"Fees": ("p122", "rollup")}})
+    sync.register()
+    for n, held in ((11, []), (12, [0, None])):
+        sync.put("loans", n, Name=f"Loan {n}", raw={"p122": {
+            "id": "p122", "type": "rollup", "rollup": {
+                "type": "array", "function": "show_original",
+                "array": [{"type": "number", "number": each} for each in held]}}})
+    sync.succeed_all()
+    tools = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT), Scenarios())
+
+    assert tools.query("loans", {"Fees": [0, None]})["count"] == 1
+    assert found(tools, {"Fees": {"in": [None]}}) == [11]
+    assert found(tools, {"Fees": {"exists": False}}) == [11]
+    assert found(tools, {"Fees": {"not_in": [None]}}) == [12]
+    assert found(tools, {"Fees": {"in": [None, 0]}}) == [11, 12]
+    sync.close()
+
+
+@pytest.mark.parametrize("operator", ["in", "not_in"])
+def test_null_is_no_page_id(tools: Tools, operator: str) -> None:
+    with pytest.raises(Refused, match="None is not a page id"):
+        tools.query("loans", {"id": {operator: [None]}})
 
 
 # --- a test that says nothing -----------------------------------------------------

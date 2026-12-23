@@ -1076,7 +1076,9 @@ def build_server(tools: Tools) -> MCPServer:
                 "measured against. A section that lists items stops past "
                 f"{answers.ANSWER_CHARS_MAX} characters of JSON, as query does: it then says "
                 "'cut': 'chars' and 'next_offset', its 'count' is of all that matched, and "
-                "query with the same arguments and that offset gives the rest."
+                "query with the same arguments and that offset goes on from there, at most "
+                "'limit' items a call (50 when not given): add 'returned' to the offset "
+                "until 'count' is reached."
             ),
             annotations=READ_ONLY,
         )
