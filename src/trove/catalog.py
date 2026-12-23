@@ -96,7 +96,7 @@ from trove.schema_map import (
     window_line,
 )
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
-from trove.sources import is_pages, merge
+from trove.sources import is_pages, merge, unknown_targets
 from trove.version import schema_hash, stored_version
 from trove.write_base import CALLER_MAX, cut
 from trove.write_values import page_id_of
@@ -543,7 +543,21 @@ class Answer:
         try:
             return self._known[name]
         except KeyError:
-            raise UnknownCollection(name, self.names) from None
+            raise UnknownCollection(name, self.names, self._declared_into(name)) from None
+
+    def _declared_into(self, name: str) -> list[tuple[str, str]]:
+        """The relations trove.toml says lead into `name`, which is no collection: each with
+        its collection, by name, or by id where the schema does not give it."""
+        found = []
+        for holder, pid, target in unknown_targets(self._known.values()):
+            if target != name:
+                continue
+            try:
+                field_name = self._current(holder).schema.name_of(pid)
+            except CollectionUnavailable:
+                field_name = None
+            found.append((holder, field_name or pid))
+        return found
 
     def load(self, name: str) -> Loaded:
         return self._current(name).loaded

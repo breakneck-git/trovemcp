@@ -6,6 +6,7 @@ what was wrong and, where there is a choice, what the valid choices were.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 
@@ -14,10 +15,17 @@ class TroveError(Exception):
 
 
 class UnknownCollection(TroveError):
-    def __init__(self, name: str, available: list[str]) -> None:
-        super().__init__(
-            f"unknown collection {name!r}; available: {', '.join(sorted(available))}"
-        )
+    """`declared`: the relations trove.toml says lead into it, `(collection, field)`: the
+    name is then most likely not the caller's, who asked about one of them."""
+
+    def __init__(
+        self, name: str, available: list[str], declared: Iterable[tuple[str, str]] = ()
+    ) -> None:
+        said = f"unknown collection {name!r}; available: {', '.join(sorted(available))}"
+        if where := ", and ".join(f"of {holder}, for {field}" for holder, field in declared):
+            said += (f"; trove.toml names it in [sources.relations] {where}: name there a "
+                     "collection Trove syncs")
+        super().__init__(said)
         self.name = name
         self.available = available
 

@@ -29,7 +29,7 @@ from db_fixtures import (
 
 from trove.answers import query
 from trove.catalog import Catalog
-from trove.errors import BadCondition
+from trove.errors import BadCondition, UnknownCollection
 from trove.schema_map import SchemaMap, resolve, rollup_targets
 from trove.server import Tools
 from trove.settings import Settings, bare, load_settings
@@ -623,6 +623,55 @@ def test_an_unfollowed_relation_ends_a_path_and_groups_by_id(unfollowed: Tools) 
 
     assert unfollowed.aggregate("loans", "Member")["groups"] == [
         {"key": page_id(1), "value": 4}, {"key": UNKNOWN, "value": 1}]
+
+
+def _lead(settings: Settings, name: str, prop: str, target: str) -> Settings:
+    """The settings with a relation of `name` declared to lead into `target`."""
+    pid = schema(name)["properties"][prop]["id"]
+    return replace(settings, sources=tuple(
+        replace(source, relations={**source.relations, pid: target}) if source.name == name
+        else source for source in settings.sources))
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("query", ("loans", {"Member": "Greta"})),
+    ("query", ("loans", {"Member": page_id(1)})),
+    ("query", ("loans", {"Member.Name": "Greta"})),
+    ("query", ("checkins", {"Loan.Member": "Greta"})),
+    ("query", ("loans",)),
+    ("aggregate", ("loans", "Member")),
+    ("describe", ()),
+], ids=str)
+def test_a_relation_declared_into_no_collection_is_refused_with_its_name(
+    lent: SyncDb, tool: str, args: tuple[Any, ...]
+) -> None:
+    tools = tools_of(_lead(settings_for(lent.path), "loans", "Member", "nowhere"))
+
+    with pytest.raises(UnknownCollection) as refused:
+        getattr(tools, tool)(*args)
+
+    said = str(refused.value)
+    assert said.startswith("unknown collection 'nowhere'; available: branches, ")
+    assert said.endswith("; trove.toml names it in [sources.relations] of loans, for Member: "
+                         "name there a collection Trove syncs")
+
+
+def test_every_relation_declared_into_no_collection_is_named(lent: SyncDb) -> None:
+    """One whose schema cannot be read by the id it has in trove.toml."""
+    settings = _lead(settings_for(lent.path), "loans", "Member", "nowhere")
+    settings = _lead(settings, "checkins", "Loan", "nowhere")
+    _untitled(lent, settings, "checkins")
+    loan = schema("checkins")["properties"]["Loan"]["id"]
+
+    with pytest.raises(UnknownCollection) as refused:
+        tools_of(settings).query("loans", {"Member": "Greta"})
+    assert f"of loans, for Member, and of checkins, for {loan}: name" in str(refused.value)
+
+
+def test_a_collection_no_relation_names_is_refused_with_those_there_are(lent: SyncDb) -> None:
+    with pytest.raises(UnknownCollection) as refused:
+        tools_of(_lead(settings_for(lent.path), "loans", "Member", "nowhere")).query("elsewhere")
+    assert "trove.toml" not in str(refused.value)
 
 
 # The set of collections moves under one server.

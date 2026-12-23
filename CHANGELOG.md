@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Where `[sources.relations]` names a collection Trove does not have, what is refused for it
+  says so: `trove.toml`, the collection and the field. Before, it was `unknown collection`
+  alone, of a name the question did not have.
 - `aggregate` by a rollup counts an item whose texts there are all empty in `without_value`,
   as it does one with a single empty text, and no longer gives a group with the key `""`.
 - With `[bodies]` on and a SQLite that cannot build their index (before 3.43), `trove-sync`
