@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The sync writes far less to disk while nothing changes in Notion: what the passes of one
+  round over the collections found is written once for all of them, not once for each, and
+  in a long round once per `incremental_interval_s`. So `success_at` of a collection with
+  no edits may move later than its pass ended, by about that interval.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

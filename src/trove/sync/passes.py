@@ -44,6 +44,7 @@ from trove.notion import (
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
 from trove.settings import Settings, Source, bare, zone_of
 from trove.sync import body_queue, relations, write
+from trove.sync.idle_ends import Attempt, IdleEnds
 from trove.sync.pages import (
     EditTimeRefused,
     before_window,
@@ -171,8 +172,9 @@ class Answer:
     and an interrupt while the answer is gathered leaves none of it."""
 
     def __init__(self, conn: sqlite3.Connection, source: Source, now: str,
-                 keep_body: bool, counters: RunCounters) -> None:
+                 keep_body: bool, counters: RunCounters, attempt: Attempt | None = None) -> None:
         self._conn, self._source, self._now = conn, source, now
+        self._attempt = attempt
         self._keep_body, self._counters = keep_body, counters
         self._seq: int | None = None
         self.rows: list[write.Row] = []
@@ -198,7 +200,9 @@ class Answer:
 
     def write(self) -> None:
         """Write what is gathered, but for the pages stored as they came, and begin
-        anew."""
+        anew. The attempt, where one was given, is recorded to begin before that."""
+        if self.rows and self._attempt is not None:
+            self._attempt.begin()
         results = write.upsert_pages(self._conn, self._source, self.rows, self._now,
                                      keep_body=self._keep_body, skip_equal=True)
         self._counters.pages_upserted += sum(result.changed for result in results)
@@ -376,6 +380,7 @@ def incremental_pass(
     started_at: str,
     *,
     baseline_ok: bool = False,
+    ends: IdleEnds | None = None,
 ) -> RunCounters:
     """List the pages edited since the last successful pass, less the overlap,
     and write them; `started_at` is the start of the pass.
@@ -407,10 +412,13 @@ def incremental_pass(
     Only a pass that read the whole listing moves `success_at`. An exception
     partway is recorded (attempt, a failed run) and raised again; what was
     written before it stays. A pass that changed no page writes no row of its
-    own: its counters go to the hour's `incremental_idle` row.
+    own: its counters go to the hour's `incremental_idle` row. The end of one that
+    wrote nothing at all is left to `ends`, which records it with others; without it,
+    it is recorded at once. That the attempt began is recorded before the first rows
+    are written, and not at all where there are none.
     """
     since = read_since(conn, source, settings.sync.overlap_s, started_at)
-    write.begin_attempt(conn, source.name, "incremental", started_at)
+    attempt = Attempt(conn, ends or IdleEnds(conn), source.name, started_at)
     counters = RunCounters()
     reverse = _Reverse()
     lag_from = datetime.fromisoformat(started_at) if baseline_ok else None
@@ -418,7 +426,8 @@ def incremental_pass(
     try:
         try:
             _incremental_listing(
-                conn, client, settings, source, started_at, since, counters, reverse, lag_from
+                conn, client, settings, source, started_at, since, counters, reverse, lag_from,
+                attempt,
             )
         except Exception as exc:
             # The pages A written before the failure are stored with their new
@@ -429,26 +438,26 @@ def incremental_pass(
             # error stands.
             if not isinstance(exc, sqlite3.Error):
                 _other_side(
-                    conn, client, settings, started_at, reverse, counters,
+                    conn, client, settings, started_at, reverse, counters, attempt,
                     read=not isinstance(exc, (RateLimited, NotionUnavailable, Stopped)),
                 )
             raise
         # A's data is read whole by now: a B that fails is deferred, never an
         # error of this pass.
-        _other_side(conn, client, settings, started_at, reverse, counters, read=True)
+        _other_side(conn, client, settings, started_at, reverse, counters, attempt, read=True)
     except BaseException as exc:
         finish_incremental(
-            conn, client, source, started_at, counters, before, describe(exc)
+            conn, client, source, started_at, counters, before, describe(exc), attempt
         )
         raise
     try:
-        finish_incremental(conn, client, source, started_at, counters, before, None)
+        finish_incremental(conn, client, source, started_at, counters, before, None, attempt)
     except BaseException as exc:
-        # An end that committed stands, though the process was interrupted
-        # right after it; one rolled back makes the pass a failure.
-        if not _incremental_ended(conn, source, started_at):
+        # An end that committed, or is kept to be, stands, though the process was
+        # interrupted right after it; one rolled back makes the pass a failure.
+        if not _incremental_ended(conn, source, started_at, attempt.ends):
             finish_incremental(
-                conn, client, source, started_at, counters, before, describe(exc)
+                conn, client, source, started_at, counters, before, describe(exc), attempt
             )
         raise
     return counters
@@ -464,6 +473,7 @@ def _incremental_listing(
     counters: RunCounters,
     reverse: _Reverse,
     lag_from: datetime | None,
+    attempt: Attempt,
 ) -> None:
     """List and write the pages edited from `since` on, as incremental_pass says."""
     window = window_of(settings, source, started_at)
@@ -473,7 +483,7 @@ def _incremental_listing(
     try:
         write_listing(
             conn, client, settings, source, started_at, flt, counters,
-            repeats=True, reverse=reverse, lag_from=lag_from,
+            repeats=True, reverse=reverse, lag_from=lag_from, attempt=attempt,
         )
     except NotionHTTPError as exc:
         # A window field that went after the schema was read: read it again,
@@ -492,7 +502,7 @@ def _incremental_listing(
         counters.pages_read = read_before
         write_listing(
             conn, client, settings, source, started_at, again, counters,
-            repeats=True, reverse=reverse, lag_from=lag_from,
+            repeats=True, reverse=reverse, lag_from=lag_from, attempt=attempt,
         )
 
 
@@ -503,6 +513,7 @@ def _other_side(
     started_at: str,
     reverse: _Reverse,
     counters: RunCounters,
+    attempt: Attempt,
     *,
     read: bool,
 ) -> None:
@@ -510,6 +521,8 @@ def _other_side(
     Bs of its own differences first, then, as far as `reverse_reread_max` goes, the
     Bs of the pages it marked (`_Reverse.mark`), found in one look through the
     database."""
+    if read and (reverse.pending or reverse.marked):
+        attempt.begin()  # what is read is written page by page
     windows = windows_of(conn, settings, started_at)
     then: dict[str, int] = {}
     if read and reverse.marked:
@@ -577,10 +590,15 @@ def finish_incremental(
     counters: RunCounters,
     before: RequestStats,
     error: str | None,
+    attempt: Attempt,
 ) -> None:
-    """Record the end of an incremental pass in one transaction."""
+    """Record the end of an incremental pass in one transaction, those kept before it
+    first; one that went well and wrote nothing is kept itself (`IdleEnds`)."""
     counters.charge(before, client.stats())
-    with write.transaction(conn):
+    if error is None and attempt.begun is None:
+        attempt.ends.add(source.name, started_at, counters)
+        return
+    with attempt.ends.recorded():
         write.record_attempt(conn, source.name, "incremental", started_at, error)
         if error is None:
             write.record_success(conn, source.name, started_at)
@@ -594,11 +612,15 @@ def finish_incremental(
             )
 
 
-def _incremental_ended(conn: sqlite3.Connection, source: Source, started_at: str) -> bool:
-    """Whether the clean end of the incremental pass begun at `started_at` committed.
+def _incremental_ended(conn: sqlite3.Connection, source: Source, started_at: str,
+                       ends: IdleEnds) -> bool:
+    """Whether the clean end of the incremental pass begun at `started_at` committed, or
+    is kept in `ends`.
 
     Read from the database: an interrupt can land between COMMIT and any flag.
     """
+    if ends.holds(source.name, started_at):
+        return True
     row = conn.execute(
         "SELECT success_at FROM sync_state WHERE collection = ?", (source.name,)
     ).fetchone()
@@ -648,6 +670,7 @@ def write_listing(
     repeats: bool,
     reverse: _Reverse | None = None,
     lag_from: datetime | None = None,
+    attempt: Attempt | None = None,
 ) -> set[str]:
     """Write every page the query lists that is not stored as it came
     (`write.upsert_pages`, `skip_equal`); the ids seen.
@@ -658,14 +681,15 @@ def write_listing(
     With `reverse`, the request that brought each page is noted, and so are the
     pages on the other side of each relation that changed. With `lag_from`, the
     pass's start, `seen_lag_max_s` takes the largest `lag_from − last_edited_time`
-    of the pages listed at a version other than the stored one.
+    of the pages listed at a version other than the stored one. `attempt` is recorded
+    to begin before the first rows are written; None for a pass that has recorded it.
     """
     seen: set[str] = set()
     schema = write.stored_schema(conn, source) if reverse is not None else {}
     # A collection with no relation has no other side: its pages are not marked.
     mark = success_mark(conn, source, now) if reverse is not None else None
     related = relations.has_relation(schema)
-    answer = Answer(conn, source, now, settings.keeps_bodies(source), counters)
+    answer = Answer(conn, source, now, settings.keeps_bodies(source), counters, attempt)
     for seq, fetched_at, page in answer.read(_query(conn, client, source, flt)):
         counters.pages_read += 1
         seen.add(page["id"])

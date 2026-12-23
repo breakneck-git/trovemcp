@@ -139,11 +139,12 @@ def spy_incremental(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     calls: list[dict] = []
     real = passes.incremental_pass
 
-    def spy(conn, client, settings, source, started_at, *, baseline_ok=False):
+    def spy(conn, client, settings, source, started_at, *, baseline_ok=False, ends=None):
         calls.append(
             {"source": source.name, "started_at": started_at, "baseline_ok": baseline_ok}
         )
-        return real(conn, client, settings, source, started_at, baseline_ok=baseline_ok)
+        return real(conn, client, settings, source, started_at, baseline_ok=baseline_ok,
+                    ends=ends)
 
     monkeypatch.setattr(passes, "incremental_pass", spy)
     return calls
@@ -459,20 +460,21 @@ def test_pause_after_a_429_is_less_the_tick_and_at_least_retry_after(conn, fake)
     assert r.tick() == "full"
 
     # Each reading of the clock is 5 s later: run reads it before and after the
-    # tick, the tick at its start and at each of its two collections (the source
-    # and the pages outside databases) — 20 s a tick.
+    # tick, the tick at its start and twice at each of its two collections (the source
+    # and the pages outside databases), at the start of its pass and where its end is
+    # kept (`IdleEnds.add`) — 30 s a tick.
     clock.step = 5
     fake.fail(r"/query$", 429, times=1, retry_after="1")
     clock.stop_after = 1
     r.run(clock.stop)
-    assert clock.sleeps == [120 - 20]
+    assert clock.sleeps == [120 - 30]
 
     clock.stop.clear()
     fake.fail(r"/query$", 429, times=1, retry_after="300")
     clock.stop_after = 2
     r.run(clock.stop)
-    # 240 − 15 is less than what is left of the 300, two readings of the clock later.
-    assert clock.sleeps[1] == 300 - 10
+    # 240 − 30 is less than what is left of the 300, four readings of the clock later.
+    assert clock.sleeps[1] == 300 - 20
 
 
 def test_swallowed_429_still_pauses_by_retry_after(conn, fake) -> None:
@@ -776,10 +778,10 @@ def test_an_end_that_did_not_commit_is_not_taken_for_the_last_pass_s(
 
     real = passes.finish_incremental
 
-    def interrupted(conn, client, source, started_at, counters, before, error):
+    def interrupted(conn, client, source, started_at, counters, before, error, attempt):
         if error is None:
             raise KeyboardInterrupt  # before its COMMIT: nothing of this end stays
-        return real(conn, client, source, started_at, counters, before, error)
+        return real(conn, client, source, started_at, counters, before, error, attempt)
 
     monkeypatch.setattr(passes, "finish_incremental", interrupted)
     clock.now = datetime.fromisoformat(last)  # the clock is back where it was

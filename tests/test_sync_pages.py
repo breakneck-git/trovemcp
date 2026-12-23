@@ -1026,10 +1026,14 @@ def test_a_failed_attempt_on_the_pages_is_told_until_a_later_one_passes(
     fake.slow("POST", look)
     sweep(conn, fake, path, at)
 
-    kinds = {"incremental": ["incremental"], "sweep": ["full"],
-             "became a sweep": ["incremental", "full"]}[kind]
-    assert list(dict.fromkeys(during)) == [(db.stamp(at), one, failed) for one in kinds]
-    assert (state(conn)["attempt_kind"], state(conn)["attempt_error"]) == (kinds[-1], None)
+    # An incremental attempt is recorded to begin only once it has rows to write: until
+    # then the one before it is told of.
+    before = (db.stamp(T0 + timedelta(minutes=1)), "incremental", failed)
+    swept = (db.stamp(at), "full", failed)
+    assert list(dict.fromkeys(during)) == {
+        "incremental": [before], "sweep": [swept], "became a sweep": [before, swept]}[kind]
+    assert (state(conn)["attempt_kind"], state(conn)["attempt_error"]) == (
+        "incremental" if kind == "incremental" else "full", None)
 
 
 def test_a_cut_search_is_read_on_to_a_mark_past_its_first_page(

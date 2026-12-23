@@ -74,6 +74,7 @@ from trove.notion import (
 )
 from trove.settings import Settings, Source
 from trove.sync import passes, relations, write
+from trove.sync.idle_ends import Attempt, IdleEnds
 from trove.sync.pages import (
     EditTimeRefused,
     edited_at,
@@ -101,6 +102,7 @@ def outside_pass(
     settings: Settings,
     source: Source,
     now: str,
+    ends: IdleEnds | None = None,
 ) -> RunCounters:
     """Read the pages outside databases edited since the mark, or, once a day, all
     of them and those that went; `now` is the start of the pass.
@@ -108,7 +110,8 @@ def outside_pass(
     Recorded as a full pass when it sweeps, one that became a sweep on the way too,
     else as an incremental one; an exception partway, in either search, is recorded
     and raised again, the marks left where they were. A sweep whose two searches did
-    not meet moves `success_at` alone, the gap in `full_error` and the journal.
+    not meet moves `success_at` alone, the gap in `full_error` and the journal. The end
+    of one that wrote nothing is left to `ends`, as in `passes.incremental_pass`.
     """
     # The notes that a sweep is needed (`write.sweep_needed`) that the whole list read
     # here meets.
@@ -126,7 +129,9 @@ def outside_pass(
             # this tick's failure too: the pages are not read.
             raise NoSweepYet(conn, source) from None
     write.ensure_source(conn, source, None)
-    write.begin_attempt(conn, source.name, "full" if sweep else "incremental", now)
+    attempt = Attempt(conn, ends or IdleEnds(conn), source.name, now)
+    if sweep:
+        attempt.begin("full")
     counters = RunCounters()
     before = client.stats()
 
@@ -141,23 +146,24 @@ def outside_pass(
             passes.finish_pass(conn, client, settings, source, now, counters, before, error,
                                attempt_failed=not newest_read, newest_read=newest_read)
         else:
-            passes.finish_incremental(conn, client, source, now, counters, before, error)
+            passes.finish_incremental(conn, client, source, now, counters, before, error,
+                                      attempt)
 
     try:
         met = _Met()
         gap: str | None = None
-        first = _read(conn, client, settings, source, now, counters, met, until=since)
+        first = _read(conn, client, settings, source, now, counters, met, attempt, until=since)
         if first.cut:
             if not sweep:
                 # Short of the mark: the edits between are unread. A sweep from here on,
                 # and the attempt is one.
                 sweep = True
-                write.begin_attempt(conn, source.name, "full", now)
-            second = _read(conn, client, settings, source, now, counters, met,
+                attempt.begin("full")
+            second = _read(conn, client, settings, source, now, counters, met, attempt,
                            until=first.last, oldest_first=True)
             gap = _gap(first, second)
         trash = _Trash(conn, client, source, met, settings.sync.gone_check_max)
-        _write_held(conn, client, settings, source, now, counters, met, trash)
+        _write_held(conn, client, settings, source, now, counters, met, trash, attempt)
         if sweep:
             live = {
                 row[0] for row in conn.execute(
@@ -183,6 +189,8 @@ def outside_pass(
         # it counted refuted is marked gone here.
         under = {i for i, seen in list(met.seen.items())
                  if not flagged_gone(seen) and trash.under(i)}
+        if under:
+            attempt.begin()
         counters.pages_gone += _mark_under(conn, source, met, under, now)
     except BaseException as exc:
         finish(passes.describe(exc))
@@ -456,10 +464,11 @@ def _write_held(
     counters: RunCounters,
     met: _Met,
     trash: _Trash,
+    attempt: Attempt,
 ) -> None:
     """Write the held pages whose page above is not in the trash after all; the
     others stay held, and those of them that are live are marked gone with the rest."""
-    answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters)
+    answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters, attempt)
     for page_id, (page, fetched_at, refusal) in list(met.held.items()):
         if trash.under(page_id) is not False:
             continue
@@ -523,6 +532,7 @@ def _read(
     now: str,
     counters: RunCounters,
     met: _Met,
+    attempt: Attempt,
     *,
     until: datetime | None,
     oldest_first: bool = False,
@@ -532,7 +542,7 @@ def _read(
     that is there already is passed by."""
     search = _Search()
     # Written an answer at a time, as a pass over a collection writes its listing.
-    answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters)
+    answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters, attempt)
     pages = answer.read(client.iter_search_pages(oldest_first=oldest_first))
     refusals = PageRefusals(passes.live_page_probe(conn, client, source))
     while True:

@@ -95,6 +95,7 @@ from trove.sync import (
     write,
     write_journal,
 )
+from trove.sync.idle_ends import IdleEnds
 from trove.sync.write_socket import Peer, Place, WriteServer, kernel_peer
 from trove.sync.writes import WriteService
 
@@ -240,6 +241,9 @@ class Runner:
         # The sources this process has begun a full pass of: one still with no mark is
         # read whole again by its own pass (`NoBaseline`), not by a full tick of all.
         self._tried: set[str] = set()
+        # The ends of the passes of this tick that found nothing to write, recorded
+        # together: at the end of it, or an interval after the first of them (`tick`).
+        self._idle = IdleEnds(conn, settings.host.incremental_interval_s, clock)
         self._bodies = bodies.Worker(conn, client, settings, clock)
 
     # -- start --------------------------------------------------------------
@@ -297,7 +301,9 @@ class Runner:
         discovering the data sources; an incremental one leaves out those confirmed
         gone (`_confirm_gone`), which a full one asks for again.
 
-        A stop asked for between two collections ends the tick there.
+        A stop asked for between two collections ends the tick there. The ends of the
+        passes that found nothing to write are recorded together, an interval after the
+        first of them or at the end of the tick, however it ends (`idle_ends.py`).
         """
         now = self._clock()
         kind = self._choose(now)
@@ -310,38 +316,42 @@ class Runner:
             found = discover.discover(self._conn, self._client, self._settings, db.stamp(now))
         else:
             skipped = db.gone(self._conn)
-        for source in sources.known(self._conn, self._settings):
-            if self._stop.is_set():
-                whole = False
-                break
-            if source.name in skipped:
-                continue
-            missing = self._answered_gone(source.name)
-            started = self._clock()
-            at = self._pass_stamp(source.name, started)
-            try:
-                if sources.is_pages(source):
-                    outside.outside_pass(self._conn, self._client, self._settings, source, at)
-                elif kind == "full":
-                    self._full_pass(source, at)
+        try:
+            for source in sources.known(self._conn, self._settings):
+                if self._stop.is_set():
+                    whole = False
+                    break
+                if source.name in skipped:
+                    continue
+                missing = self._answered_gone(source.name)
+                started = self._clock()
+                at = self._pass_stamp(source.name, started)
+                try:
+                    if sources.is_pages(source):
+                        outside.outside_pass(self._conn, self._client, self._settings, source, at,
+                                             self._idle)
+                    elif kind == "full":
+                        self._full_pass(source, at)
+                    else:
+                        self._incremental_pass(source, started, at, in_backoff)
+                except TroveError as exc:
+                    # The pass has recorded it in sync_state and sync_runs.
+                    self._failed(source.name, self._kind_of(source.name, at, kind), exc)
+                    self._confirm_gone(source, exc, at, missing, found)
+                except (sqlite3.Error, MemoryError):
+                    # Everyone's, not the collection's: it ends the process.
+                    raise
+                except Exception as exc:  # noqa: BLE001 - recorded and logged, see below
+                    # A bug of ours or an answer of a shape we do not expect: the pass
+                    # has recorded it as it does any error, `_failed` logs it with its
+                    # traceback; the other collections go on.
+                    self._failed(source.name, self._kind_of(source.name, at, kind), exc)
                 else:
-                    self._incremental_pass(source, started, at, in_backoff)
-            except TroveError as exc:
-                # The pass has recorded it in sync_state and sync_runs.
-                self._failed(source.name, self._kind_of(source.name, at, kind), exc)
-                self._confirm_gone(source, exc, at, missing, found)
-            except (sqlite3.Error, MemoryError):
-                # Everyone's, not the collection's: it ends the process.
-                raise
-            except Exception as exc:  # noqa: BLE001 - recorded and logged, see below
-                # A bug of ours or an answer of a shape we do not expect: the pass
-                # has recorded it as it does any error, `_failed` logs it with its
-                # traceback; the other collections go on.
-                self._failed(source.name, self._kind_of(source.name, at, kind), exc)
-            else:
-                passed = True
-                self._passed(source.name)
-                self._journal_full(source.name, at, started)
+                    passed = True
+                    self._passed(source.name)
+                    self._journal_full(source.name, at, started)
+        finally:
+            self._idle.record()
         self._ticks += 1
         # A pass that went through had its answers of Notion: one is enough, for a
         # source may always fail on its own. A tick of none says that it is down.
@@ -512,6 +522,7 @@ class Runner:
     def _full_pass(self, source: Source, at: str) -> None:
         key: tuple[str, Kind] = (source.name, "full")
         self._tried.add(source.name)
+        self._idle.record()  # a full pass may take long
         held = self._held.get(key)
         if held is not None:
             # Tried now. If it fails otherwise, the source stays failed, yet with no mark
@@ -541,6 +552,7 @@ class Runner:
             passes.incremental_pass(
                 self._conn, self._client, self._settings, source, at,
                 baseline_ok=self._baseline_ok(source.name, started, in_backoff),
+                ends=self._idle,
             )
             ok = True
         except NotionIncomplete as exc:
