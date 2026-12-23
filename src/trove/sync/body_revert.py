@@ -95,6 +95,7 @@ from trove.sync.body_write import (
     within_one_call,
 )
 from trove.sync.write_journal import (
+    PAST_KEEP,
     STOPPED,
     UNKNOWN,
     UNSENT,
@@ -106,6 +107,7 @@ from trove.sync.write_journal import (
     before_repeat,
     broke_once_sent,
     once_sent,
+    past_keep,
 )
 from trove.version import canonical_json
 from trove.write_base import Refused
@@ -1027,21 +1029,51 @@ class Reverts:
         """The row whose `before_json` and `version_before` are the body before
         what `row` did: its own, but for a revert that went on from others of the
         same write (`_moved_by_reverts`), where it is the first of those: each
-        after it read a body the ones before had moved already."""
+        after it read a body the ones before had moved already. One of them whose
+        bodies are gone past [sync] writes_keep_days holds none and is not it: the
+        row given may then hold a body the first had moved (`keeps_the_start`)."""
         first = row
         if row["op"] == "revert" and row["reverts"] is not None:
-            for earlier, _progress in self._moved_by_reverts(
+            for earlier, progress in self._moved_by_reverts(
                     row["reverts"], self._made_by(row["reverts"]), row["id"]):
-                first = earlier
+                if PAST_KEEP not in progress:
+                    first = earlier
         return first
+
+    def keeps_the_start(self, row: sqlite3.Row, began: sqlite3.Row) -> bool:
+        """Whether `began`, the row `row` begins from, holds the body the write that
+        `row` reverts left. Not so only where a revert before it took a part of that
+        write out and its bodies are gone past [sync] writes_keep_days: the write is
+        older, so its own are gone too, and `began` then found another version than
+        the write left, which a row keeps past the keep."""
+        if row["op"] != "revert" or row["reverts"] is None:
+            return True
+        undone = self._conn.execute(
+            "SELECT * FROM writes WHERE id = ?", (row["reverts"],)).fetchone()
+        return undone is None or not past_keep(undone) \
+            or began["version_before"] == undone["version_after"]
 
     def _made_by(self, write_id: int) -> bool:
         """Whether the row of write `write_id` keeps the blocks it made by their
-        ids (`made`): an append, or the revert that put back a row of them."""
+        ids (`made`): an append, or the revert that put back a row of them. Its
+        bodies gone past [sync] writes_keep_days, `made` with them, it is told by
+        what the row still says: an append, or the revert of a revert of one.
+        That one may have written the body before whole instead; whether a row
+        of blocks goes back is for the version of the body to say (`_row_out`)."""
         undone = self._conn.execute(
-            "SELECT after_json FROM writes WHERE id = ?", (write_id,)).fetchone()
-        kept = after_of(undone) if undone is not None else {}
-        return isinstance(kept, dict) and "made" in kept
+            "SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
+        if undone is None:
+            return False
+        if not past_keep(undone):
+            kept = after_of(undone)
+            return isinstance(kept, dict) and "made" in kept
+        if undone["op"] != "revert":
+            return bool(undone["op"] == "append_body")
+        taken = self._conn.execute(
+            "SELECT reverts FROM writes WHERE op = 'revert' AND id = ?",
+            (undone["reverts"],)).fetchone()
+        return taken is not None and taken["reverts"] is not None \
+            and self._made_by(taken["reverts"])
 
     def put_back_unknown(self, write_id: int) -> int | None:
         """The last revert of write `write_id` that puts back the blocks it took

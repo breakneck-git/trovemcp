@@ -98,6 +98,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now as any status is. The refusal names the dates of the collection and, for a text, a
   `contains` that finds a month in it. As before, a title or a text such as `2026-10-21`
   is compared as the date it is, and a field with no value on any page answers 0.
+- With `[sync] writes_keep_days`, the `revert` of the revert of an `append_body` whose own
+  row is past the keep puts back only the blocks the append made, where they stood, as it
+  does with the row kept. Before, it wrote the whole body anew: the blocks around them
+  went to the trash and came back with new ids, and a body with a block Trove does not
+  write was refused `invalid_value`.
+- With `[sync] writes_keep_days`, the `revert` of a revert made in several calls, the
+  first of them past the keep, is refused `invalid_value`, nothing written: the body to
+  bring back is no longer kept. Before, it brought back the part of the body the last
+  call had found, and answered `ok`.
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.

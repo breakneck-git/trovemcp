@@ -2271,6 +2271,14 @@ class WriteService:
                 # is the last of the reverts of a write made in several calls, the
                 # one the first of them found, not what the last still had to trash.
                 began = self._reverts.began(row)
+                if not self._reverts.keeps_the_start(row, began):
+                    raise Refused(
+                        "invalid_value",
+                        f"write {write_id} is one of the reverts that took write "
+                        f"{row['reverts']} out in parts, and the journal row of the first is "
+                        f"past writes_keep_days: the body write {row['reverts']} left is no "
+                        "longer kept; nothing was written: bring it back from the page "
+                        "history in Notion")
                 # What an earlier revert of it left to trash, at the version that
                 # one left: this one goes on with it, as that of an append does.
                 rest, version, gone = self._reverts.left_by_reverts(
