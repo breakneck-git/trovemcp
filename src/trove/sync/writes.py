@@ -492,34 +492,45 @@ def _in_words(exc: Exception) -> str:
     return f"internal error: {type(exc).__name__}{said}"
 
 
-def _broke(journal: _Journal, exc: Exception) -> dict:
+def _nothing_written(journal: _Journal, args: Mapping[str, Any]) -> str:
+    """What a call says that ended before any request of it went. One with a key that
+    ended with no row of its own, nor an earlier one taken up, may have ended before it
+    looked for that: it cannot say that an earlier call with the key made nothing."""
+    if journal.id is None and args.get("idempotency_key") is not None:
+        return ("nothing was written by this call; an earlier one with its idempotency_key "
+                "may have landed: retry with the same key")
+    return "nothing was written"
+
+
+def _broke(journal: _Journal, args: Mapping[str, Any], exc: Exception) -> dict:
     """The answer to a call a bug of ours ended before any request of it was sent:
     `internal_error`, nothing written. Its row, unless a way out ended it already,
     says the type of the error, and the row of a write with a key that no request
     of it went (`UNSENT`): a create_page or an add_comment that asks the same again
     makes it at once (`Journal.again_unsent`). The error is in the log."""
     log.exception("a write failed in the daemon before any request of it was sent")
+    said = _nothing_written(journal, args)  # before the call gets its row
     if journal.id is None or journal.pending():
         after = journal.sent_none()
         write_id = journal.end("failed", reason=type(exc).__name__,
                                **({"after_json": after} if after is not None else {}))
     else:
         write_id = journal.id
-    return refusal("internal_error", f"{_in_words(exc)}; nothing was written", write_id)
+    return refusal("internal_error", f"{_in_words(exc)}; {said}", write_id)
 
 
-def _unanswered(op: str, journal: _Journal, exc: Exception, *, sent: bool) -> dict:
+def _unanswered(call: Call, journal: _Journal, exc: Exception, *, sent: bool) -> dict:
     """The answer to a call that ended with none of its own: what broke it broke outside
     its row, or kept the row from being ended (no space left for it), or came once a
     request of it was `sent`. The row stays as it is."""
     log.error("a write ended in the daemon with no answer of its own", exc_info=exc)
     if sent or journal.keeps_lost_at:
         which = "the write" if journal.id is None else f"write {journal.id}"
-        then = write_protocol.SECOND_PAGE if op == "create_page" else journal.next_step()
+        then = write_protocol.SECOND_PAGE if call.op == "create_page" else journal.next_step()
         return refusal("outcome_unknown", f"{_in_words(exc)}; {which} may have landed: {then}",
                        journal.id)
     return refusal("sync_down" if isinstance(exc, Stopped) else "internal_error",
-                   f"{_in_words(exc)}; nothing was written", journal.id)
+                   f"{_in_words(exc)}; {_nothing_written(journal, call.args)}", journal.id)
 
 
 def _unended(journal: _Journal, exc: BaseException, *, sent: bool) -> None:
@@ -687,7 +698,7 @@ class WriteService:
                 return self._journaled(call, journal, kept_by=kept_by, arrived=arrived,
                                        parse=parse)
         except Exception as exc:  # noqa: BLE001 - logged and answered there
-            return _unanswered(call.op, journal, exc,
+            return _unanswered(call, journal, exc,
                                sent=self._client.writes_sent() != sent)
 
     @contextmanager
@@ -868,7 +879,7 @@ class WriteService:
             # call that takes up no row an earlier one left: nothing was written.
             if (op != writes_admin.READ_ONLY and not isinstance(exc, Stopped)
                     and not journal.keeps_lost_at and self._client.writes_sent() == sent):
-                return _broke(journal, exc)
+                return _broke(journal, request, exc)
             _unended(journal, exc, sent=went())
             raise
         except BaseException as exc:

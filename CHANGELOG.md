@@ -78,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `internal_error`, with `database or disk is full` and that nothing was written, where no
   request of it went to Notion, and `outcome_unknown` where one did. Before, the
   connection was closed with no answer, and every such write was said to have maybe landed.
+  A call with an `idempotency_key` that failed before it looked for an earlier one says
+  that the earlier one may have landed.
 - One request to Notion takes 30 s at the most, from the look-up of its name to the last
   byte of its answer. Before, an answer that came a byte at a time, or a name the system
   looked up for ever, held the sync, or the write that waited for it, for as long as it

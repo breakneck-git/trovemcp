@@ -1133,7 +1133,8 @@ again, before a request was sent again after a 429 or sent the first time once a
 the call had to wait; nothing was written, the row in `writes` is `failed` with the type
 of the error, and the error is in its log. Where the database itself failed the answer has
 its words (`database or disk is full`), and `writes` may have no row of the call, or one
-left `pending`. `outcome_unknown`
+left `pending`. A call with an `idempotency_key` that failed before it looked for an earlier
+one says that the earlier one may have landed: retry with the same key. `outcome_unknown`
 says an answer was lost after the write was sent — Notion's to the daemon, or
 the daemon's to the server (it closed the connection, the answer did not come
 in time or is not one) — or the daemon failed after a request of the write

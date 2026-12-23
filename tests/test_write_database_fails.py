@@ -14,10 +14,13 @@ from typing import Any
 
 import pytest
 from daemon import P1, Daemon
+from failing_database import FailingDatabase
 from fake_notion import FakeNotion
+from test_write_create import age, create
 
 from trove.notion import NotionClient, Stopped
 from trove.sync import body_read
+from trove.write_protocol import SECOND_PAGE
 
 LONG = "a synthetic sentence. " * 80
 
@@ -124,3 +127,70 @@ def test_a_write_a_stop_ends_before_it_was_sent_is_told_that_nothing_was_written
 
     assert answer["code"] == "sync_down", answer
     assert answer["error"].endswith("nothing was written"), answer
+
+
+def test_a_create_the_database_fails_once_sent_names_its_row_and_the_second_page(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fails = FailingDatabase(monkeypatch)
+    _once_sent(monkeypatch, lambda: fails.at(1))
+
+    answer = create(daemon, properties={"Name": "Made by us"})
+
+    (row,) = daemon.writes()
+    assert answer["code"] == "outcome_unknown", answer
+    assert answer["write_id"] == row["id"]
+    assert f"write {row['id']} may have landed: {SECOND_PAGE}" in answer["error"], answer
+
+
+@pytest.mark.parametrize("name", ["Draft", "Draft again"])  # the same request, another
+def test_a_retry_with_a_key_never_says_only_that_nothing_was_written(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The first request with the key lost its answer: it may have made its page. The
+    retry fails at each statement in turn, before a request of its own went."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties={"Name": "Draft"}, idempotency_key="k-lost")
+    assert first["code"] == "outcome_unknown", first
+    age(daemon, first["write_id"], 3600)
+    daemon.mark = len(fake.requests)
+    fails = FailingDatabase(monkeypatch)
+    taken_up = []
+
+    for n in range(1, 100):
+        fails.at(n)
+        answer = create(daemon, properties={"Name": name}, idempotency_key="k-lost")
+        fails.mend()
+        if fake.posts()[1:]:
+            break
+        assert answer["ok"] is False, answer
+        taken_up.append(answer["code"] == "outcome_unknown")
+        if taken_up[-1]:
+            assert answer["write_id"] == first["write_id"], answer
+            assert f"write {first['write_id']} may have landed" in answer["error"], answer
+        else:
+            assert answer["code"] == "internal_error" and answer["write_id"] is None, answer
+            assert answer["error"].endswith(
+                "nothing was written by this call; an earlier one with its idempotency_key "
+                "may have landed: retry with the same key"), answer
+        if name != "Draft" and _row(daemon, first["write_id"])["state"] == "failed":
+            break  # it did not land, and the key is free
+
+    assert True in taken_up and False in taken_up
+
+
+def test_a_retry_with_a_key_that_failed_once_has_a_row_and_says_the_same(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    FailingDatabase(monkeypatch).at(2, once=True)  # past the names of the collections
+
+    answer = create(daemon, properties={"Name": "Draft"}, idempotency_key="k-lost")
+
+    (row,) = daemon.writes()
+    assert answer["code"] == "internal_error" and answer["write_id"] == row["id"], answer
+    assert (row["state"], row["idempotency_key"]) == ("failed", None)
+    assert answer["error"].endswith("may have landed: retry with the same key"), answer
+
+
+def _row(daemon: Daemon, write_id: int) -> dict:
+    return next(r for r in daemon.writes() if r["id"] == write_id)
