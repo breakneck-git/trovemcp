@@ -84,31 +84,53 @@ def test_a_revert_that_writes_the_body_before_says_it_too(
     assert back["warning"] == LANGUAGE.replace("line 3", "line 1")
 
 
-def test_update_block_says_the_language_and_not_the_number(
-    daemon: Daemon, fake: FakeNotion
-) -> None:
+def test_update_block_says_the_language(daemon: Daemon, fake: FakeNotion) -> None:
     code = block("code", "x", caption=[], language="python")
-    item = block("numbered_list_item", "one")
-    _put(fake, P1, [code, item])
+    _put(fake, P1, [code])
 
     dry = _update(daemon, code["id"], "```brainfudge\n+\n```", dry_run=True)
     done = _update(daemon, code["id"], "```brainfudge\n+\n```")
-    numbered = _update(daemon, item["id"], "7. seven")
 
     assert dry["ok"] is True and done["ok"] is True, done
     assert dry["warning"] == done["warning"] == LANGUAGE.replace("line 3", "line 1")
-    assert numbered["ok"] is True and "warning" not in numbered, numbered
 
 
-def test_the_revert_of_an_update_of_code_says_the_language(
+def test_update_block_says_nothing_of_the_number_of_an_item(
     daemon: Daemon, fake: FakeNotion
+) -> None:
+    item = block("numbered_list_item", "one")
+    _put(fake, P1, [item])
+
+    for dry_run in (True, False):
+        answer = _update(daemon, item["id"], "7. seven", dry_run=dry_run)
+        assert answer["ok"] is True and "warning" not in answer, answer
+
+
+def test_update_block_keeps_the_warning_of_an_edit_beside_the_language(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    code = block("code", "x", caption=[], language="python")
+    _put(fake, P1, [code])
+    version = daemon.read_ok()["body_version"]
+    _before_the_read_after(
+        fake, lambda: fake._children[P1].append(block("paragraph", "theirs")))
+
+    answer = _update(daemon, code["id"], "```brainfudge\n+\n```", expected_body_version=version)
+
+    assert answer["ok"] is True and answer["body_version"] is None, answer
+    assert answer["warning"] == f"{WARNING} {LANGUAGE.replace('line 3', 'line 1')}"
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_the_revert_of_an_update_of_code_says_the_language(
+    daemon: Daemon, fake: FakeNotion, dry_run: bool
 ) -> None:
     code = block("code", "x", caption=[], language="python")
     _put(fake, P1, [code])
     done = _update(daemon, code["id"], "```rust\ny\n```")
     _kept_as(daemon, done["write_id"], "python", "brainfudge")
 
-    back = daemon.revert(done["write_id"])
+    back = daemon.revert(done["write_id"], dry_run=dry_run)
 
     assert back["ok"] is True, back
     assert back["warning"] == LANGUAGE.replace("line 3", "line 1")

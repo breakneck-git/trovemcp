@@ -1143,9 +1143,10 @@ written, by a `revert` too.
 
 Two things are written otherwise than the markdown says, and the answer's `warning` names
 each by its line, that of a `dry_run` too. Code in a language Notion does not have is
-written as plain text. A numbered list that starts elsewhere than 1 starts at 1, for
-Notion's API takes no start of a list; `update_block`, which writes one item where it
-stands, says nothing of its number. Of more than ten such changes the first ten are named
+written as plain text: `append_body`, `replace_body`, `create_page`, `update_block` and a
+`revert` that writes markdown back say so. A numbered list that starts elsewhere than 1
+starts at 1, for Notion's API takes no start of a list: the same tools say so, but for
+`update_block`, which writes one item where it stands and leaves its number alone. Of more than ten such changes the first ten are named
 and the rest counted. A body with code in a language the API does not take reads as
 `lossless: false`, and `replace_body` does not take it.
 
